@@ -1,5 +1,6 @@
 # Run the editor from this checkout.
 #
+#   make desktop
 #   make run FONT=path/to/Font.designspace
 #   make run-release FONT=path/to/Font.designspace
 
@@ -17,3 +18,8 @@ run:
 .PHONY: run-release
 run-release:
 	RUSTFLAGS="-C target-cpu=native" cargo run --profile performance --locked -- $(FONT)
+
+# Build the desktop executable with the pinned toolchain, without launching it.
+.PHONY: desktop
+desktop:
+	cargo build --locked --bin runebender
