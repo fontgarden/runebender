@@ -22,6 +22,26 @@ The [browser entry point](../src/application/browser.rs) already builds the shar
 The current editor opens UFO/designspace folders, checks for conflicting source changes on save, offers an editable ZIP when directory writes are unavailable, checkpoints edits in IndexedDB, and exports TTF.
 Keep the [browser runbook](../web/README.md) as the reference for building, saving, recovering, and running CI locally.
 
+## What the GPUI team learned
+
+Cameron describes reusing the Linux renderer's WGSL shaders for WebGPU and adding WebGL2 after the first port left some Linux browser and GPU combinations behind.
+In automatic mode GPUI requests a canvas-compatible adapter and device, removes the first canvas on initialization failure, and retries with GL on a fresh canvas.
+Its forced-backend modes report a failure to the caller, which makes it possible to prove which path actually ran. [Interview at 1:30](https://www.youtube.com/watch?v=4fj9CynHK64&t=90s) · [WebGL backend change](https://github.com/zed-industries/zed/pull/62165) · [GPUI startup code](https://github.com/zed-industries/zed/blob/a0e666ae930a85ab38947e2d49222b0ea99f1c2f/crates/gpui_web/src/platform.rs#L230-L305) · [GPU device setup](https://github.com/zed-industries/zed/blob/a0e666ae930a85ab38947e2d49222b0ea99f1c2f/crates/gpui_wgpu/src/wgpu_context.rs#L353-L459)
+
+WebGL2 lacks the storage buffers GPUI uses for instance data, so the fallback packs each styled rectangle into ten texture pixels.
+The old shader fetched each pixel four times while decoding it.
+Cameron's merged change reports roughly 23× faster scrolling frame times on a Pixel 10 Pro and 3.3× on a 1440p desktop with integrated graphics, both in Firefox.
+The interview recalls roughly 30× and describes comparing with a Pixel 7 to isolate the issue.
+For Runebender, benchmark the same glyph grid and point drag on physical devices under both backends before changing a Vello shader. [Interview at 17:30](https://www.youtube.com/watch?v=4fj9CynHK64&t=1050s) · [Shader change and measurements](https://github.com/zed-industries/zed/pull/64337)
+
+- **Text input.** Delta mirrored focus into one hidden input, tracked the visual viewport when keyboard dismissal left that input focused, and drew its own selection controls.
+  Exercise selection, paste, and keyboard dismissal in an actual Runebender text field. [Keyboard and selection](https://www.youtube.com/watch?v=4fj9CynHK64&t=270s) · [iOS demonstration](https://www.youtube.com/watch?v=4fj9CynHK64&t=780s)
+- **Fonts and loading.** Loading a missing UI font could shift text under a selection.
+  Test delayed font loading while editing mixed-script text and keep project-font proofs faithful to the source.
+  The team put Delta's whole-app load at about 23 MB without specifying the encoding. [Font fallback and bundle size](https://www.youtube.com/watch?v=4fj9CynHK64&t=630s)
+- **Scrolling.** CPU work on offscreen content and the browser's animation-frame cadence both affected perceived scrolling.
+  Time glyph-grid layout separately from rendering, and record actual frame intervals and power mode on a phone or tablet. [CPU profiling](https://www.youtube.com/watch?v=4fj9CynHK64&t=930s) · [Touch scrolling and frame pacing](https://www.youtube.com/watch?v=4fj9CynHK64&t=1380s)
+
 ## The editing session to beat
 
 Use a disposable copy of the same multilingual, two-master designspace in native Runebender, the browser build, Counterpunch, and Fontra.
@@ -61,11 +81,20 @@ Use an actual cold network load for the transfer baseline.
 ### 2. Present the shared scene directly on the GPU
 
 Start with an outline and the glyph grid, keeping the font, widget tree, and undo history alive while changing only the presenter.
-Try WebGPU first and verify that the surface can present a frame.
-If initialization has already bound the canvas to a context, recreate the canvas before trying WebGL2 or the Vello CPU fallback.
-Upstream Vello GPU uses CPU path preparation and GPU rasterization with wgpu and WebGL2 backends.
-The browser currently builds the CPU adapter, and the corresponding generation of Imaging offers a GPU adapter under the older `imaging_vello_hybrid` name.
-First prove that the pinned Masonry scene can be presented directly to a browser texture without a full-frame pixel readback. [Vello renderer guide](https://github.com/linebender/vello#choose-a-renderer) · [Masonry Imaging](https://github.com/linebender/xilem/blob/main/masonry_imaging/src/lib.rs)
+The proposed startup order is **WebGPU → WebGL2 → Vello CPU with Canvas2D**.
+GPUI supplies the precedent for the first two attempts, and Runebender already has the third.
+
+1. **Share the GPU renderer.** Prototype both GPU paths through `imaging_vello_hybrid` 0.0.1, Vello Hybrid 0.0.7, and wgpu 28 in the browser workspace.
+   Enable wgpu's `webgpu` and `webgl` features and request the appropriate backend explicitly on each attempt.
+   The Vello example from that exact Hybrid revision requests GL with WebGL2-compatible limits.
+   Vello also offers a separate direct WebGL2 renderer if the shared wgpu path exposes a concrete problem. [Versioned Vello example](https://github.com/linebender/vello/blob/6a8d981c5d3a0599ab1fee376251657b49b5f9dd/sparse_strips/vello_hybrid/examples/wgpu_webgl/src/lib.rs) · [wgpu 28 features](https://docs.rs/crate/wgpu/28.0.0/features)
+2. **Prove presentation on each surface.** Encode the same retained Masonry scene and call `render_to_texture_view`.
+   This Imaging adapter configures its renderer for `Rgba8Unorm`, so inspect the surface formats and use a GPU blit from an intermediate texture if the display format differs.
+   Present a frame with outlines and text, with no full-frame readback to JavaScript. [Versioned Imaging adapter](https://github.com/forest-rs/imaging/blob/eea0e47503fdab1c4159a939797ba74acab19876/imaging_vello_hybrid/src/lib.rs)
+3. **Prove automatic fallback.** Defer the current eager `getContext('2d')` until the CPU presenter is selected.
+   Replace a canvas bound by a failed attempt and reconnect resize, focus, and input handlers.
+   Record the requested and selected backend and the reason for each failed attempt.
+   A forced WebGL2 test should fail visibly if it cannot render, while automatic mode should continue to CPU if both GPU attempts fail.
 
 Force each backend in tests and compare visible outlines, handles, text, clipping, and overlays against the CPU reference.
 Adapt the current pixel checks to sample a browser screenshot so the same assertions work across presenters.
