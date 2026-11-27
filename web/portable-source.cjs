@@ -33,10 +33,10 @@ function createFamily(directory) {
   fs.writeFileSync(path.join(directory, attachment), Buffer.from([0x00, 0xff, 0x38, 0x80]));
 }
 
-async function openFolder(page, directory) {
-  await page.goto(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
+async function openFolder(page, directory, url = process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/') {
+  await page.goto(url);
   await page.waitForFunction(() => window.runebender);
-  await page.locator('canvas').focus();
+  await page.locator('#app').focus();
   await page.keyboard.press('Control+o');
   const input = page.locator('input[type=file][webkitdirectory]');
   await input.waitFor({ state: 'visible' });
@@ -50,8 +50,8 @@ async function openFolder(page, directory) {
   assert.equal(state.modified, false);
 }
 
-async function openGlyph(page) {
-  await page.mouse.dblclick(425, 150, { delay: 100 });
+async function openGlyph(page, x = 425) {
+  await page.mouse.dblclick(x, 150, { delay: 100 });
   await page.waitForFunction(() => window.runebender.state().mode === 'editor');
   const { glyph, points } = await page.evaluate(() => window.runebender.state());
   assert.ok(points.length > 0, 'the selected glyph has an outline');
@@ -136,7 +136,7 @@ async function roundTrip(engine, original, scratch) {
   }
 }
 
-(async () => {
+async function main() {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'runebender-portable-'));
   try {
     const family = path.join(scratch, 'Portable Family');
@@ -145,4 +145,7 @@ async function roundTrip(engine, original, scratch) {
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
-})().catch(error => { console.error(error); process.exitCode = 1; });
+}
+
+module.exports = { createFamily, openFolder, openGlyph, verifySource };
+if (require.main === module) main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,9 +1,9 @@
 # Runebender in the browser
 
 This is the desktop application's Xilem/Masonry widget tree, compiled to WASM.
-`src/application/browser.rs` embeds that tree in a browser host, sends real input through
-Masonry, and paints its retained scene into a canvas using Vello CPU. There is
-no screenshot player and no separate JavaScript implementation of the editor.
+`src/application/browser.rs` embeds that tree in a browser host and sends input through Masonry.
+The default build paints its retained scene with Vello CPU and Canvas2D.
+The optional GPU build can paint that same scene with Vello Hybrid through WebGPU or WebGL2.
 
 The bundled Virtua Grotesk source opens in memory.
 File → Open accepts a UFO or a project folder with one top-level designspace and its referenced masters, including masters in subdirectories.
@@ -65,6 +65,25 @@ Install Python 3.11 or later, the Rust `wasm32-unknown-unknown` target, and wasm
 Normal preparation and builds validate the browser's Xilem pins and never rewrite tracked Cargo manifests.
 Serve `web/` over HTTP and open `index.html`.
 Deploy only `index.html`, `app.js`, `pkg/`, `licenses/`, `manifest.webmanifest`, and `icons/`; build caches and source font JSON are not separate runtime requests.
+
+## Test WebGPU and WebGL2 presentation
+
+Build with `./web/build.sh --gpu`, serve `web/` on localhost, and open `/?renderer=auto`.
+Automatic selection tries WebGPU, WebGL2, then Canvas2D.
+Use `?renderer=webgpu` or `?renderer=webgl2` to require a specific backend at startup.
+The URL without a renderer parameter selects the CPU reference.
+Inspect `window.runebender.metrics().backend` for the active presenter.
+
+Both GPU paths render the recorded Masonry scene directly into an RGBA8 canvas surface.
+The browser host keeps keyboard and pointer input on the original canvas and replaces only the visual surface when a device or context is lost.
+The open project, selection, and undo history belong to the same Rust editor throughout.
+
+With the GPU build served on port 4326 and Playwright installed, run `node web/gpu-fallback.cjs` in an environment with working WebGPU and WebGL2.
+Set `RUNEBENDER_CHROME` to select a Chrome executable and `RUNEBENDER_PROOFS` to save the compositor screenshots.
+The test compares the glyph grid, a cubic outline, and its control points against the CPU reference.
+It drags a point, destroys the WebGPU device, checks the edited outline on WebGL2, undoes and redoes the move, and saves through the portable source workflow.
+It reopens the extracted ZIP in a fresh browser session and compares every source file with the original.
+It also forces WebGL context loss during the session and tests automatic startup with unavailable adapters.
 
 ## Installable web app
 

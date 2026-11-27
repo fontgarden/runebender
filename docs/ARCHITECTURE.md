@@ -90,7 +90,7 @@ Application order: `design`, `app_action`, `widgets`, `design::recipes`, `local_
 | 13 | `launch_options` | `src/application/launch_options.rs` | `LaunchOptions`: the `RUNEBENDER_*` capture and scene variables, read once, and the steps that apply them to a new workspace. |
 | 14 | `cli` | `src/application/cli.rs` | Argument parsing and the headless subcommands. |
 | 15 | `launch` | `src/application/launch.rs` | The event loop, the window and the first frame. |
-| 16 | `browser` | `src/application/browser.rs` | The browser host. It compiles only for `wasm32`. |
+| 16 | `browser` | `src/application/browser.rs` | The Wasm host records the shared widget scene. Optional GPU surface presentation lives in `src/application/browser`. |
 
 `local_models`, `pieces`, `font_model`, `workspace` and `actions` are the state layer.
 `cli`, `launch` and `browser` are the entry layer.

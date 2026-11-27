@@ -6,7 +6,12 @@ cd "$(dirname "$0")/.."
 # Pin updates are explicit: python3 web/prepare.py --update-pins
 python3 web/prepare.py
 # Vello CPU selects its SIMD pipeline at compile time on WebAssembly.
-CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" cargo build --manifest-path web/Cargo.toml --locked --target wasm32-unknown-unknown --release
+case "${1:-}" in
+  --gpu) set -- --features gpu ;;
+  "") set -- ;;
+  *) echo "Usage: $0 [--gpu]" >&2; exit 2 ;;
+esac
+CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" cargo build --manifest-path web/Cargo.toml --locked --target wasm32-unknown-unknown --release "$@"
 bindgen_tool=${RUNEBENDER_WASM_BINDGEN:-wasm-bindgen}
 if [ "$("$bindgen_tool" --version)" != 'wasm-bindgen 0.2.127' ]; then
   echo 'This lockfile needs wasm-bindgen-cli 0.2.127. Set RUNEBENDER_WASM_BINDGEN to that executable.' >&2

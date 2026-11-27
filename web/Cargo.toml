@@ -65,7 +65,14 @@ workspace = true
 [lib]
 path = "../src/main.rs"
 crate-type = ["cdylib"]
+[features]
+gpu = ["dep:imaging_vello_hybrid", "dep:wgpu", "dep:web-sys", "dep:wasm-bindgen-futures"]
+
 [dependencies]
+imaging_vello_hybrid = { version = "=0.0.1", optional = true }
+wgpu = { version = "28", default-features = false, features = ["webgpu", "webgl", "wgsl"], optional = true }
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"], optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
 xilem = { package = "runebender-xilem-browser", path = "compat" }
 masonry = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf", default-features = false }
 wasm-bindgen = "=0.2.127"

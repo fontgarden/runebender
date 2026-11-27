@@ -1,6 +1,10 @@
-import init, { BrowserEditor, fontRecovery } from './pkg/runebender_browser.js';
+import init, * as wasm from './pkg/runebender_browser.js';
+const { BrowserEditor, fontRecovery, GpuPresenter } = wasm;
 const canvas = document.querySelector('#app');
-const context = canvas.getContext('2d', { alpha: false });
+// Keep this canvas as the input and accessibility target across presenter changes.
+let context;
+const requested = new URLSearchParams(location.search).get('renderer') || 'cpu';
+let backend = 'cpu', presenter, surface, switching = false, repaint = true, surfaceId = 0;
 const textInput = document.querySelector('#text-input');
 let composing = false;
 const loading = document.querySelector('#loading');
@@ -359,16 +363,76 @@ function feedback() {
   }
   return state;
 }
+async function selectPresenter(choices) {
+  switching = true;
+  try {
+    surface?.remove();
+    presenter?.free();
+    presenter = surface = undefined;
+    for (const choice of choices) {
+      if (choice === 'cpu') {
+        context ??= canvas.getContext('2d', { alpha: false });
+        backend = 'cpu';
+        break;
+      }
+      const candidate = document.createElement('canvas');
+      candidate.className = 'gpu-surface';
+      candidate.setAttribute('aria-hidden', 'true');
+      candidate.width = canvas.width;
+      candidate.height = canvas.height;
+      try {
+        if (!GpuPresenter) throw new Error('Build with ./web/build.sh --gpu to enable GPU presentation');
+        presenter = await GpuPresenter.open(candidate, choice, ++surfaceId);
+      } catch (error) {
+        if (choices.length === 1) throw error;
+        console.warn(choice + ' unavailable:', error);
+        continue;
+      }
+      candidate.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        if (candidate === surface) recoverPresenter('WebGL context lost');
+      });
+      canvas.after(candidate);
+      surface = candidate;
+      backend = choice;
+      break;
+    }
+    repaint = true;
+  } finally {
+    switching = false;
+  }
+  schedule();
+}
+function recoverPresenter(reason) {
+  if (switching || !presenter) return;
+  console.warn(backend + ' fallback:', reason);
+  selectPresenter(backend === 'webgpu' ? ['webgl2', 'cpu'] : ['cpu']).catch(fail);
+}
+window.addEventListener('runebender-device-lost', event => {
+  if (backend === 'webgpu' && event.detail === surfaceId) recoverPresenter('WebGPU device lost');
+});
 function draw(now) {
   pending = false;
-  if (stopped || !editor) return;
+  if (stopped || switching || !editor) return;
   try {
     flushMove();
     const state = feedback();
-    if (state.dirty || state.animate) {
+    if (repaint || state.dirty || state.animate) {
       const start = performance.now();
-      const bytes = editor.frame(lastFrame ? now - lastFrame : 16);
-      context.putImageData(new ImageData(new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength), canvas.width, canvas.height), 0, 0);
+      const elapsed = lastFrame ? now - lastFrame : 16;
+      if (presenter) {
+        try { presenter.paint(editor, elapsed); }
+        catch (error) {
+          if (measurements.frames === 0 && requested === backend) throw error;
+          recoverPresenter(error);
+          return;
+        }
+      } else {
+        const bytes = editor.frame(elapsed);
+        const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        context.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+      }
+      repaint = false;
       lastFrame = now;
       measurements.frames++;
       measurements.renderMs.push(performance.now() - start);
@@ -394,6 +458,7 @@ function resize() {
   canvas.width = width;
   canvas.height = height;
   Object.assign(measurements, { width, height, scale });
+  if (surface) { surface.width = width; surface.height = height; }
   editor?.resize(width, height, scale);
   schedule();
 }
@@ -499,6 +564,8 @@ setInterval(() => {
 try {
   await init();
   resize();
+  if (!['cpu', 'auto', 'webgpu', 'webgl2'].includes(requested)) throw new Error('Unknown renderer: ' + requested);
+  await selectPresenter(requested === 'auto' ? ['webgpu', 'webgl2', 'cpu'] : [requested]);
   editor = new BrowserEditor(canvas.width, canvas.height, scale);
   let recovered = false;
   try {
@@ -515,7 +582,7 @@ try {
     } catch (error) { editor.host_result('open', false, String(error?.message ?? error)); }
   }
   window.runebender = { state: () => JSON.parse(editor.state()),
-    metrics: () => ({ ...measurements, renderMs: [...measurements.renderMs] }),
+    metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }),
     // Test hooks: the same open and save paths without a folder picker.
     openFiles: (ufoName, files) => {
       const error = editor.open_bundle(ufoName, bundle(files));
@@ -526,6 +593,6 @@ try {
     saveFiles: () => { const bytes = editor.save_bundle(false); return bytes.length ? unbundle(bytes) : null; },
     saved: () => { editor.host_result('save', true, ''); schedule(); } };
   draw(performance.now());
-  loading.hidden = true;
+  if (!stopped) loading.hidden = true;
   canvas.focus({ preventScroll: true });
 } catch (error) { fail(error); }

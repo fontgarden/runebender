@@ -80,26 +80,24 @@ Use an actual cold network load for the transfer baseline.
 
 ### 2. Present the shared scene directly on the GPU
 
-Start with an outline and the glyph grid, keeping the font, widget tree, and undo history alive while changing only the presenter.
-The proposed startup order is **WebGPU → WebGL2 → Vello CPU with Canvas2D**.
-GPUI supplies the precedent for the first two attempts, and Runebender already has the third.
+The first opt-in implementation uses Imaging 0.0.1, Vello Hybrid 0.0.7, and wgpu 28 to paint the same retained Masonry scene through WebGPU or WebGL2.
+Each attempt requests a single backend on a fresh canvas, using wgpu’s webgpu and webgl features and WebGL2-compatible device limits. [Versioned Vello example](https://github.com/linebender/vello/blob/6a8d981c5d3a0599ab1fee376251657b49b5f9dd/sparse_strips/vello_hybrid/examples/wgpu_webgl/src/lib.rs) · [wgpu 28 features](https://docs.rs/crate/wgpu/28.0.0/features)
+The browser host owns renderer selection, and the Rust editor owns the open font, selection, and undo history.
+The normal build uses Vello CPU with Canvas2D. [Presenter implementation](../src/application/browser/gpu.rs) · [Build and test instructions](../web/README.md#test-webgpu-and-webgl2-presentation)
 
-1. **Share the GPU renderer.** Prototype both GPU paths through `imaging_vello_hybrid` 0.0.1, Vello Hybrid 0.0.7, and wgpu 28 in the browser workspace.
-   Enable wgpu's `webgpu` and `webgl` features and request the appropriate backend explicitly on each attempt.
-   The Vello example from that exact Hybrid revision requests GL with WebGL2-compatible limits.
-   Vello also offers a separate direct WebGL2 renderer if the shared wgpu path exposes a concrete problem. [Versioned Vello example](https://github.com/linebender/vello/blob/6a8d981c5d3a0599ab1fee376251657b49b5f9dd/sparse_strips/vello_hybrid/examples/wgpu_webgl/src/lib.rs) · [wgpu 28 features](https://docs.rs/crate/wgpu/28.0.0/features)
-2. **Prove presentation on each surface.** Encode the same retained Masonry scene and call `render_to_texture_view`.
-   This Imaging adapter configures its renderer for `Rgba8Unorm`, so inspect the surface formats and use a GPU blit from an intermediate texture if the display format differs.
-   Present a frame with outlines and text, with no full-frame readback to JavaScript. [Versioned Imaging adapter](https://github.com/forest-rs/imaging/blob/eea0e47503fdab1c4159a939797ba74acab19876/imaging_vello_hybrid/src/lib.rs)
-3. **Prove automatic fallback.** Defer the current eager `getContext('2d')` until the CPU presenter is selected.
-   Replace a canvas bound by a failed attempt and reconnect resize, focus, and input handlers.
-   Record the requested and selected backend and the reason for each failed attempt.
-   A forced WebGL2 test should fail visibly if it cannot render, while automatic mode should continue to CPU if both GPU attempts fail.
+On November 26, 2026, headless Chrome 158 on Apple Silicon rendered the Core fixture’s glyph grid and cubic `zero` outline through both GPU backends at 1280 × 800 and DPR 1.
+The test compared compositor screenshots with the CPU reference, including the on-curve nodes and off-curve handles.
+The full WebGPU and WebGL2 screenshots in this run were pixel-identical for both the grid and the outline.
+Destroying the WebGPU device after dragging an on-curve node switched the running editor to WebGL2 with the node still selected.
+Undo restored the original points, redo restored the edited points, and Save produced a ZIP that reopened with those coordinates.
+Only the edited GLIF changed across the 75-file project.
+The test also forced WebGL2 context loss and denied adapters at startup to exercise the final CPU fallback. [Regression test](../web/gpu-fallback.cjs)
 
-Force each backend in tests and compare visible outlines, handles, text, clipping, and overlays against the CPU reference.
-Adapt the current pixel checks to sample a browser screenshot so the same assertions work across presenters.
-Force initialization failure and mid-session device loss after a point edit, then undo, redo, and save the project.
-Enable GPU presentation by default on configurations where those checks pass and frame pacing or main-thread time improves on representative work.
+Before switching defaults, repeat the drawing and save workflow on Firefox, Safari, and representative mobile hardware.
+Measure frame pacing during grid scrolling and point drags, startup transfer size, and memory under both GPU backends.
+The Imaging adapter targets `Rgba8Unorm`.
+Chrome on the tested Mac accepted that format and reported an extra copy because the preferred WebGPU canvas format is BGRA8.
+Measure its cost alongside a preferred-format GPU blit before changing the presentation path. [Imaging adapter](https://github.com/forest-rs/imaging/blob/eea0e47503fdab1c4159a939797ba74acab19876/imaging_vello_hybrid/src/lib.rs)
 
 ### 3. Carry real browser input through to Masonry
 

@@ -3,6 +3,9 @@
 
 //! Live browser host for the same desktop Xilem/Masonry widget tree.
 //! DOM input is delivered to Masonry; every frame comes from its retained scene.
+#[cfg(feature = "gpu")]
+mod gpu;
+
 use crate::application::font_model::FontModel;
 use crate::application::view::render::root_logic;
 use crate::application::view::{UI_FONT, default_property_set};
@@ -99,7 +102,8 @@ trait BrowserApp {
     );
     fn key(&mut self, down: bool, key: &str, code: &str, modifiers: u8, repeat: bool);
     fn resize(&mut self, width: u32, height: u32, scale: f64);
-    fn frame(&mut self, elapsed_ms: f64) -> Vec<u8>;
+    fn scene(&mut self, elapsed_ms: f64) -> Scene;
+    fn dimensions(&self) -> (u32, u32);
     fn state(&self) -> String;
     fn feedback(&mut self) -> String;
     fn text(&mut self, kind: u8, text: String);
@@ -184,7 +188,6 @@ struct Host<V: WidgetView<AppState, Widget: Sized>, F> {
     logic: F,
     root: RenderRoot,
     signals: Rc<RefCell<Vec<RenderRootSignal>>>,
-    renderer: imaging_vello_cpu::VelloCpuRenderer,
     width: u32,
     height: u32,
     scale: f64,
@@ -444,7 +447,11 @@ where
             .handle_window_event(WindowEvent::Resize(PhysicalSize::new(width, height)));
         self.drain();
     }
-    fn frame(&mut self, elapsed_ms: f64) -> Vec<u8> {
+    fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn scene(&mut self, elapsed_ms: f64) -> Scene {
         if self.painted_theme != self.app.theme_id {
             // Theme changes must invalidate cached widget paint as well as view state.
             // Reapplying the unchanged logical scale requests a complete repaint.
@@ -474,10 +481,7 @@ where
                 );
             }
         }
-        self.renderer
-            .render_source(&mut scene, self.width, self.height)
-            .unwrap()
-            .data
+        scene
     }
     fn feedback(&mut self) -> String {
         let workspace = self.app.workspace.as_ref();
@@ -707,7 +711,6 @@ where
         logic,
         root,
         signals,
-        renderer: imaging_vello_cpu::VelloCpuRenderer::new(1, 1),
         width,
         height,
     };
@@ -723,6 +726,7 @@ where
     reason = "this opaque handle is exported to JavaScript rather than as a Rust API"
 )]
 pub struct BrowserEditor {
+    software: imaging_vello_cpu::VelloCpuRenderer,
     host: Box<dyn BrowserApp>,
 }
 #[wasm_bindgen]
@@ -731,6 +735,7 @@ impl BrowserEditor {
     pub fn new(width: u32, height: u32, scale: f64) -> Self {
         console_error_panic_hook::set_once();
         Self {
+            software: imaging_vello_cpu::VelloCpuRenderer::new(1, 1),
             host: create(
                 demo_state(),
                 |app| sized_box(root_logic(app)),
@@ -762,7 +767,12 @@ impl BrowserEditor {
         self.host.resize(width, height, scale);
     }
     pub fn frame(&mut self, elapsed_ms: f64) -> Vec<u8> {
-        self.host.frame(elapsed_ms)
+        let (width, height) = self.host.dimensions();
+        let mut scene = self.host.scene(elapsed_ms);
+        self.software
+            .render_source(&mut scene, width, height)
+            .unwrap()
+            .data
     }
     pub fn feedback(&mut self) -> String {
         self.host.feedback()
