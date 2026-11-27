@@ -242,6 +242,7 @@ jobs:
             sleep 1
           done
           node web/quality.cjs
+          node web/accessibility.cjs
           node web/pointer-input.cjs
           node web/folder.cjs
           node web/hoi-editing.cjs

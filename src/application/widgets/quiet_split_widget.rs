@@ -477,16 +477,21 @@ where
         let child1_size = self.split_axis.pack_size(child1_split_space, cross_space);
         let child2_size = self.split_axis.pack_size(child2_split_space, cross_space);
 
-        ctx.run_layout(&mut self.child1, child1_size);
-        ctx.run_layout(&mut self.child2, child2_size);
-
-        // Top-left align both children.
-        let child1_origin = Point::ORIGIN;
-        let child2_origin = self
-            .split_axis
-            .pack_point(child1_split_space + bar_thickness, 0.);
-        ctx.place_child(&mut self.child1, child1_origin);
-        ctx.place_child(&mut self.child2, child2_origin);
+        // A zero-width dock keeps its widget state, but it must leave the focus chain
+        // and accessibility tree until it has visible space again.
+        ctx.set_stashed(&mut self.child1, child1_split_space == 0.0);
+        ctx.set_stashed(&mut self.child2, child2_split_space == 0.0);
+        if child1_split_space > 0.0 {
+            ctx.run_layout(&mut self.child1, child1_size);
+            ctx.place_child(&mut self.child1, Point::ORIGIN);
+        }
+        if child2_split_space > 0.0 {
+            ctx.run_layout(&mut self.child2, child2_size);
+            let origin = self
+                .split_axis
+                .pack_point(child1_split_space + bar_thickness, 0.0);
+            ctx.place_child(&mut self.child2, origin);
+        }
     }
 
     fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Painter<'_>) {}

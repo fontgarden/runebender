@@ -342,6 +342,7 @@ where
         name,
         sized_box(input_typography::input_typography(
             text_input(value, move |app: &mut Workspace, v| on_change(app, v))
+                .placeholder(name)
                 .text_color(pal.text)
                 .placeholder_color(pal.placeholder_ink()),
             pal.text,
@@ -547,7 +548,7 @@ where
     F: Fn(&mut Workspace, String) + Send + Sync + 'static,
     G: Fn(&mut Workspace, String) + Send + Sync + 'static,
 {
-    labeled_control(pal, name, field_bare(pal, "", value, on_change, on_enter))
+    labeled_control(pal, name, field_bare(pal, name, value, on_change, on_enter))
 }
 
 /// A plain filter row: label left, trailing text right, keylined when active.
@@ -753,13 +754,18 @@ pub(crate) fn mark_swatch<F>(
     pal: &Palette,
     color: xilem::Color,
     selected: bool,
-    clear: bool,
+    mark: Option<String>,
     on_click: F,
 ) -> impl WidgetView<Workspace, Widget = ControlWidget> + use<F>
 where
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
     use crate::application::design::MARK_SELECTED_RING_INSET;
+    let clear = mark.is_none();
+    let label = mark.map_or_else(
+        || "Clear glyph mark".to_owned(),
+        |name| format!("Mark {name}"),
+    );
     let outline = pal.mark_outline.unwrap_or(pal.outline);
     let selected_ring = pal.outline;
     let clear_ink = pal.editor_control_ink();
@@ -773,39 +779,42 @@ where
         clear_ink,
         line,
     );
-    let face = sized_box(keyed_canvas(key, move |_, scene, size| {
-        use masonry::imaging::Painter;
-        use masonry::kurbo::{Circle, Rect, Stroke as Pen};
-        let mut painter = Painter::new(scene);
-        let half = size.width.min(size.height) / 2.0;
-        let center = (half, half);
-        painter.fill(Circle::new(center, half), color).draw();
-        painter
-            .stroke(
-                Circle::new(center, half - line / 2.0),
-                &Pen::new(line),
-                outline,
-            )
-            .draw();
-        if selected {
+    let face = sized_box(
+        keyed_canvas(key, move |_, scene, size| {
+            use masonry::imaging::Painter;
+            use masonry::kurbo::{Circle, Rect, Stroke as Pen};
+            let mut painter = Painter::new(scene);
+            let half = size.width.min(size.height) / 2.0;
+            let center = (half, half);
+            painter.fill(Circle::new(center, half), color).draw();
             painter
                 .stroke(
-                    Circle::new(center, half - MARK_SELECTED_RING_INSET - line / 2.0),
+                    Circle::new(center, half - line / 2.0),
                     &Pen::new(line),
-                    selected_ring,
+                    outline,
                 )
                 .draw();
-        }
-        if clear {
-            let r = ControlSize::Dot.px() / 2.0;
-            icon_paint::paint(
-                &mut painter.as_dyn(),
-                "close",
-                Rect::new(half - r, half - r, half + r, half + r),
-                clear_ink,
-            );
-        }
-    }))
+            if selected {
+                painter
+                    .stroke(
+                        Circle::new(center, half - MARK_SELECTED_RING_INSET - line / 2.0),
+                        &Pen::new(line),
+                        selected_ring,
+                    )
+                    .draw();
+            }
+            if clear {
+                let r = ControlSize::Dot.px() / 2.0;
+                icon_paint::paint(
+                    &mut painter.as_dyn(),
+                    "close",
+                    Rect::new(half - r, half - r, half + r, half + r),
+                    clear_ink,
+                );
+            }
+        })
+        .alt_text(label),
+    )
     .dims(Dimensions::new(Dim::Stretch, Dim::Stretch));
     button(
         ControlStyle::new(pal, ControlKind::Swatch),

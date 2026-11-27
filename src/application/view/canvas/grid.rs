@@ -725,11 +725,14 @@ impl GridWidget {
     fn step_selection(&mut self, offset: isize) -> Option<usize> {
         let current = self
             .selected
-            .and_then(|selected| self.cells.iter().position(|cell| cell.index == selected))?;
-        let target = current
-            .saturating_add_signed(offset)
-            .min(self.cells.len().saturating_sub(1));
-        if target == current {
+            .and_then(|selected| self.cells.iter().position(|cell| cell.index == selected));
+        let last = self.cells.len().checked_sub(1)?;
+        let target = match current {
+            Some(position) => position.saturating_add_signed(offset).min(last),
+            None if offset < 0 => last,
+            None => 0,
+        };
+        if current == Some(target) {
             return None;
         }
         self.pixel_scroll_remainder = 0.0;
@@ -1106,6 +1109,15 @@ impl Widget for GridWidget {
         {
             return;
         }
+        if key.key == Key::Named(NamedKey::Enter) {
+            if let Some(index) = self.selected
+                && self.cells.iter().any(|cell| cell.index == index)
+            {
+                ctx.submit_action::<GridEvent>(GridEvent::Open(index));
+            }
+            ctx.set_handled();
+            return;
+        }
         let columns = isize::try_from(self.columns()).unwrap_or(isize::MAX);
         let offset = match key.key {
             Key::Named(NamedKey::ArrowLeft) => -1,
@@ -1137,7 +1149,16 @@ impl Widget for GridWidget {
         _props: &PropertiesRef<'_>,
         node: &mut Node,
     ) {
-        node.set_description(format!("Glyph grid, {} glyphs", self.cells.len()));
+        node.set_label("Glyph grid");
+        let selected = self
+            .selected
+            .and_then(|index| self.cells.iter().find(|cell| cell.index == index));
+        let selection =
+            selected.map_or_else(String::new, |cell| format!("{} selected. ", cell.name));
+        node.set_description(format!(
+            "{selection}{} glyphs. Use the arrow keys to select and Enter to open.",
+            self.cells.len()
+        ));
     }
 
     fn children_ids(&self) -> ChildrenIds {
@@ -1647,6 +1668,19 @@ mod thumbnail_tests {
         }));
         let pitch = harness.edit_root_widget(|root| root.widget.row_pitch());
         assert_eq!(harness.edit_root_widget(|root| root.widget.scroll), pitch);
+    }
+
+    #[test]
+    fn keyboard_navigation_starts_inside_the_current_filter() {
+        let mut grid = rail();
+        grid.selected = Some(usize::MAX);
+        let first = grid.cells.first().unwrap().index;
+        let last = grid.cells.last().unwrap().index;
+        assert_eq!(grid.step_selection(1), Some(first));
+        grid.selected = None;
+        assert_eq!(grid.step_selection(-1), Some(last));
+        grid.cells = Arc::default();
+        assert_eq!(grid.step_selection(1), None);
     }
 
     #[test]

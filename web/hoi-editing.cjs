@@ -91,8 +91,32 @@ function readFiles(directory, files = []) {
     await page.mouse.click(1220, 283); // Scrub the exact preview.
     await pause();
     assert.ok((await state()).interpolation.progress > 0.5);
+    // Hold completed worker responses while the normal UI changes the document.
+    await page.evaluate(() => {
+      const compile = window.runebender.compilePreview;
+      window.previewReplies = [];
+      window.holdPreviewReplies = true;
+      window.runebender.compilePreview = async snapshot => {
+        const hold = window.holdPreviewReplies;
+        const bytes = await compile(snapshot);
+        if (!hold) return bytes;
+        return new Promise(resolve => window.previewReplies.push(() => resolve(bytes)));
+      };
+    });
+    const waitForReply = count => page.waitForFunction(n => window.previewReplies.length === n, count);
+    const release = index => page.evaluate(i => window.previewReplies[i](), index);
     await page.mouse.click(1207, 314); // Compare Export.
+    await waitForReply(1);
+    await page.keyboard.press('Meta+z');
+    await page.keyboard.press('Meta+Shift+z');
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.previewReplies.length), 1);
+    await release(0);
+    await waitForReply(2);
+    assert.match((await state()).interpolation.comparison, /Compiling/, 'the stale revision cannot publish');
+    await release(1);
     await page.waitForFunction(() => window.runebender.state().interpolation.comparison === 'Export overlay ready');
+    await page.evaluate(() => { window.holdPreviewReplies = false; });
     await page.mouse.click(1148, 556); // Select all paths.
     await pause();
     assert.equal((await state()).interpolation.selected.length, 4);
@@ -154,8 +178,64 @@ function readFiles(directory, files = []) {
     await open([...merged]);
     assert.deepEqual((await state()).interpolation.records, authored, 'saved trajectories reopen');
     assert.deepEqual((await state()).points, original.points);
+    // A newly opened document can already have a compiled font from another view.
+    // Start each held job with a real edit after its initial overlay is ready.
+    async function editAndHoldPreview(count, easingX) {
+      await page.mouse.click(1207, 314);
+      await page.waitForFunction(() => window.runebender.state().interpolation.comparison === 'Export overlay ready');
+      await page.evaluate(() => { window.holdPreviewReplies = true; });
+      await page.mouse.click(1148, 556); // Select all paths.
+      await page.mouse.click(easingX, 462);
+      await waitForReply(count);
+      await page.evaluate(() => { window.holdPreviewReplies = false; });
+    }
+    await editAndHoldPreview(3, 1200); // Ease Out.
+    const reference = [...fs.readFileSync(path.join(__dirname, '../assets/fonts/VirtuaGrotesk-Regular.ttf'))];
+    const samples = label => [...Buffer.from(`defaults = false\n[sample.package]\nlabel = "${label}"\ntext = "AAA"\n`)];
+    await open([...files,
+      ['sources/proof-samples.toml', samples('Project specimen')],
+      ['proof-samples.toml', samples('Secondary specimen')],
+      ['reference-fonts/subfolder/Virtua.TTF', reference],
+      ['reference-fonts/duplicate.otf', reference],
+      ['reference-fonts/invalid.otf', [0]],
+      ['reference-fonts/.hidden/ignore.otf', [0]],
+    ]);
+    await editAndHoldPreview(4, 1127); // Ease In.
+    await release(2);
+    await pause();
+    assert.match((await state()).interpolation.comparison, /Compiling/, 'replaced document cannot supply this preview');
+    await release(3);
+    await page.waitForFunction(() => window.runebender.state().interpolation.comparison === 'Export overlay ready');
+    // Opening Proof pins a separate Before specimen while Working keeps its cached font.
+    async function clickControl(label) {
+      const control = page.locator('#semantics').getByRole('button', { name: label, exact: true });
+      const box = await control.boundingBox();
+      assert.ok(box, `the ${label} control has a canvas hit area`);
+      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    }
+    await page.evaluate(() => { window.holdPreviewReplies = true; });
+    await clickControl('Proof view');
+    await waitForReply(5);
+    await clickControl('Waterfall');
+    const controls = page.locator('#semantics');
+    await controls.getByText('Compiling this revision…', { exact: true }).waitFor({state: 'attached'});
+    await release(4);
+    await controls.getByText('Compiling this revision…', { exact: true }).waitFor({state: 'detached'});
+    assert.equal(await controls.getByText('Before', { exact: true }).count(), 1);
+    assert.equal(await controls.getByText('Working', { exact: true }).count(), 1);
+    assert.equal(await controls.getByText(/Cannot compile/).count(), 0);
+    assert.equal(await controls.getByText('Project specimen', { exact: true }).count(), 1);
+    assert.equal(await controls.getByText('Secondary specimen', { exact: true }).count(), 0);
+    assert.equal(await controls.getByText(/invalid\.otf:/).count(), 1);
+    assert.equal(await controls.getByText(/ignore\.otf:/).count(), 0);
+    const referenceCaption = controls.getByText('Virtua Grotesk', { exact: true });
+    assert.equal(await referenceCaption.count(), 1, 'matching reference file content is deduplicated');
+    await clickControl('References');
+    await referenceCaption.waitFor({ state: 'detached' });
+    await clickControl('References');
+    await referenceCaption.waitFor({ state: 'attached' });
     assert.deepEqual(errors, []);
-    console.log('HOI browser editing passed: drag, control cancel, easing, scrub, export overlay, group nudge, read-only preview, reset, interval scope, undo/redo, save/reopen; all 18 GLIFs unchanged.');
+    console.log('HOI browser editing passed: drag, control cancel, easing, scrub, export overlay, group nudge, read-only preview, reset, interval scope, undo/redo, save/reopen, stale revision and replaced-document workers, pinned reading proof with project-local references and samples; all 18 GLIFs unchanged.');
   } finally {
     await browser.close();
   }

@@ -1053,12 +1053,11 @@ pub(crate) fn mark_section(app: &Workspace) -> impl WidgetView<Workspace> + use<
         .and_then(|g| g.mark.clone());
     let swatch = |mark_label: Option<String>, color: xilem::Color| {
         let selected = mark_label == current;
-        let clear = mark_label.is_none();
         sized_box(recipes::mark_swatch(
             pal,
             color,
             selected,
-            clear,
+            mark_label.clone(),
             move |app: &mut Workspace| {
                 app.set_mark(mark_label.clone());
             },

@@ -26,3 +26,6 @@ printf '\nexport { fontRecovery } from "./recovery.js?v=%s";\n' "$recovery_hash"
 cp web/export-worker.js web/pkg/export-worker.js
 worker_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/export-worker.js").read_bytes()).hexdigest()[:16])')
 printf '\nexport const exportWorkerUrl = new URL("./export-worker.js?v=%s", import.meta.url);\nexport const bindingsUrl = import.meta.url;\n' "$worker_hash" >> web/pkg/runebender_browser.js
+cp web/accessibility.js web/pkg/accessibility.js
+access_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/accessibility.js").read_bytes()).hexdigest()[:16])')
+printf '\nexport { accessibilityBridge } from "./accessibility.js?v=%s";\n' "$access_hash" >> web/pkg/runebender_browser.js

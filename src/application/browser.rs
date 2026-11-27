@@ -3,6 +3,7 @@
 
 //! Live browser host for the same desktop Xilem/Masonry widget tree.
 //! DOM input is delivered to Masonry; every frame comes from its retained scene.
+mod access;
 #[cfg(feature = "gpu")]
 mod gpu;
 
@@ -48,6 +49,10 @@ extern "C" {
     pub(crate) async fn download_export(name: &str, snapshot: Vec<u8>) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(js_namespace = ["window", "runebender"], js_name = exportFinished)]
     pub(crate) fn export_finished();
+    #[wasm_bindgen(catch, js_namespace = ["window", "runebender"], js_name = compilePreview)]
+    async fn compile_preview(snapshot: Vec<u8>) -> Result<web_sys::js_sys::Uint8Array, JsValue>;
+    #[wasm_bindgen(js_namespace = ["window", "runebender"], js_name = previewFinished)]
+    pub(crate) fn preview_finished();
 }
 
 /// Compile the immutable font snapshot in a dedicated browser worker.
@@ -75,12 +80,30 @@ impl RawProxy for BrowserProxy {
     }
 }
 
+/// Compile a project or reading specimen snapshot in the module worker.
+pub(crate) async fn compile_specimen(
+    snapshot: Vec<u8>,
+) -> Result<Arc<runebender::font::compiler::CompiledFont>, String> {
+    let bytes = compile_preview(snapshot)
+        .await
+        .map_err(|error| error.as_string().unwrap_or_else(|| format!("{error:?}")))?;
+    runebender::font::compiler::CompiledFont::from_bytes(bytes.to_vec()).map(Arc::new)
+}
+
+fn start_preview(snapshot: Vec<u8>, job: runebender::font::compiler::PreviewJob) {
+    wasm_bindgen_futures::spawn_local(async move {
+        job.finish_worker(compile_specimen(snapshot).await);
+        preview_finished();
+    });
+}
+
 fn demo_state() -> AppState {
     let project = runebender::font::persistence::memory::project_from_embedded_glif_json(
         "VirtuaGrotesk-Regular.ufo".into(),
         include_str!("../../web/demo-font.json"),
     )
     .expect("the embedded browser demo font is valid");
+    project.set_preview_worker(start_preview);
     let mut workspace = Workspace::from_model(FontModel::from_project(project)).unwrap();
     // Open a real, editable graph in memory so Graph is useful on first visit.
     workspace.new_graph_file();
@@ -106,6 +129,7 @@ trait BrowserApp {
     fn dimensions(&self) -> (u32, u32);
     fn state(&self) -> String;
     fn feedback(&mut self) -> String;
+    fn access_action(&mut self, id: &str, kind: &str, anchor: usize, focus: usize);
     fn text(&mut self, kind: u8, text: String);
     fn focus(&mut self, focused: bool);
     fn open_bundle(&mut self, ufo_name: Option<String>, bundle: &[u8]) -> String;
@@ -192,6 +216,7 @@ struct Host<V: WidgetView<AppState, Widget: Sized>, F> {
     height: u32,
     scale: f64,
     dirty: bool,
+    accessibility: access::Accessibility,
     ime_active: bool,
     ime_position: [f64; 2],
     clipboard: Option<String>,
@@ -208,8 +233,20 @@ where
     F: Fn(&mut AppState) -> V + 'static,
 {
     /// Replace the workspace with `project`, keeping the chosen theme.
-    fn install_project(&mut self, project: Project, label: &str) -> Result<(), String> {
+    fn install_project(
+        &mut self,
+        project: Project,
+        label: &str,
+        project_files: &[(String, Vec<u8>)],
+    ) -> Result<(), String> {
+        project.set_preview_worker(start_preview);
         let mut workspace = Workspace::from_model(FontModel::from_project(project))?;
+        workspace
+            .review
+            .reading
+            .references
+            .load_project_files(project_files);
+        workspace.proof_samples.load_project_files(project_files);
         if workspace.theme_id != self.app.theme_id {
             workspace.set_theme(self.app.theme_id);
         }
@@ -412,7 +449,10 @@ where
         }
         self.drain();
         self.dirty = false;
-        let (layers, _) = self.root.redraw();
+        let (layers, update) = self.root.redraw();
+        if let Some(update) = update {
+            self.accessibility.update(update);
+        }
         let mut scene = Scene::new();
         Painter::new(&mut scene).fill_rect(
             kurbo::Rect::new(0., 0., self.width as f64, self.height as f64),
@@ -429,10 +469,21 @@ where
         }
         scene
     }
+    fn access_action(&mut self, id: &str, kind: &str, anchor: usize, focus: usize) {
+        if let Some(request) = self.accessibility.request(id, kind, anchor, focus) {
+            self.root.handle_access_event(request);
+            self.drain();
+            self.dirty = true;
+        }
+    }
     fn feedback(&mut self) -> String {
         let workspace = self.app.workspace.as_ref();
         serde_json::json!({"cursor": self.root.cursor_icon().to_string(),
+            "access": self.accessibility.take(self.scale),
             "dirty": self.dirty, "animate": self.root.needs_anim(),
+            "previewWaiting": workspace.is_some_and(|w| w.font.project.preview_pending()
+                && w.font.project.preview_job().is_none()
+                && !w.font.project.preview_hold().load(std::sync::atomic::Ordering::Relaxed)),
             "revision": workspace.filter(|w| w.modified).map(|w| w.font.project.document_revision()),
             "featureDraft": workspace.filter(|w| w.features_edited).map(|w| &w.features_buf),
             "master": workspace.map(|w| w.font.active()),
@@ -458,7 +509,7 @@ where
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "font".into());
-        match self.install_project(opened.project, &label) {
+        match self.install_project(opened.project, &label, opened.bookkeeping.project_files()) {
             Ok(()) => {
                 self.bookkeeping = Some(opened.bookkeeping);
                 self.ufo_root = ufo_name;
@@ -504,6 +555,18 @@ where
     }
     fn host_result(&mut self, kind: &str, ok: bool, message: &str) {
         let note = match (kind, ok) {
+            ("poll-preview", _) => {
+                let Some(w) = &self.app.workspace else {
+                    return;
+                };
+                if w.font.project.preview_pending() {
+                    let _ = w.font.project.request_preview();
+                }
+                // A pinned reading specimen can finish independently of the working font.
+                self.rebuild();
+                self.dirty = true;
+                return;
+            }
             ("export-finished", _) => {
                 if let Some(workspace) = self.app.workspace.as_mut() {
                     workspace.export_pump();
@@ -647,10 +710,12 @@ where
             test_font: Some(xilem::Blob::new(Arc::new(UI_FONT))),
         },
     );
+    root.handle_window_event(WindowEvent::EnableAccessTree);
     root.register_fonts(xilem::Blob::new(Arc::new(UI_FONT)));
     let mut host = Host {
         scale,
         dirty: true,
+        accessibility: access::Accessibility::default(),
         ime_active: false,
         ime_position: [0., 0.],
         clipboard: None,
@@ -757,6 +822,9 @@ impl BrowserEditor {
             .render_source(&mut scene, width, height)
             .unwrap()
             .data
+    }
+    pub fn access_action(&mut self, id: &str, kind: &str, anchor: usize, focus: usize) {
+        self.host.access_action(id, kind, anchor, focus);
     }
     pub fn feedback(&mut self) -> String {
         self.host.feedback()

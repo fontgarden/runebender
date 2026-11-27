@@ -179,6 +179,13 @@ pub struct MemoryBookkeeping {
     )>,
 }
 
+impl MemoryBookkeeping {
+    /// Validated, unmodified project files beside the font sources, relative to the opened folder.
+    pub fn project_files(&self) -> &[(String, Vec<u8>)] {
+        &self.project_files
+    }
+}
+
 /// A project opened from in-memory files plus the host's save bookkeeping.
 #[derive(Debug)]
 pub struct MemoryProject {

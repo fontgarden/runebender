@@ -48,8 +48,9 @@ pub(super) struct CompileCache {
     hold: Arc<std::sync::atomic::AtomicBool>,
     /// When the sources last changed while a preview was wanted; the snapshot and compile
     /// wait until the edits pause.
-    #[cfg(not(target_arch = "wasm32"))]
-    wanted: Option<std::time::Instant>,
+    wanted: Option<web_time::Instant>,
+    #[cfg(target_arch = "wasm32")]
+    worker: Option<fn(Vec<u8>, PreviewJob)>,
 }
 
 /// How long the sources have to stay unchanged before a preview compile starts.
@@ -57,7 +58,6 @@ pub(super) struct CompileCache {
 /// A drag ends with a commit, and the next one often follows within a second. Compiling
 /// after every commit would take the snapshot on the UI thread each time and keep a compiler
 /// thread busy while the next drag wants the frame budget.
-#[cfg(not(target_arch = "wasm32"))]
 const PREVIEW_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 struct CompileSourceInput {
@@ -92,13 +92,6 @@ fn canonical_design_location(
 pub struct PreviewJob {
     finished: Arc<std::sync::Mutex<Option<CompileResult>>>,
     /// What the snapshot of this job changed so that it compiles.
-    #[cfg_attr(
-        target_arch = "wasm32",
-        expect(
-            dead_code,
-            reason = "the browser compiles on the calling thread and starts no job"
-        )
-    )]
     exceptions: Arc<[PreviewException]>,
 }
 
@@ -109,6 +102,15 @@ impl PreviewJob {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .is_some()
+    }
+
+    /// Complete this particular job with the font or error returned by its worker.
+    #[cfg(target_arch = "wasm32")]
+    pub fn finish_worker(&self, result: Result<Arc<CompiledFont>, String>) {
+        *self
+            .finished
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(result);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -315,7 +317,11 @@ impl CompiledFont {
         let source = BabelfontIrSource::new(font, options);
         let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())
             .map_err(|error| one_line(&error.to_string()))?;
-        let bytes = stable_modified_timestamp(bytes)?;
+        Self::from_bytes(stable_modified_timestamp(bytes)?)
+    }
+
+    /// Index the glyphs and variation axes of a compiled OpenType font for proofing.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
         let shaping = ShapingFont::from_bytes(bytes.clone())?;
         use skrifa::MetadataProvider as _;
         let axis_tags = skrifa::FontRef::new(&bytes)
@@ -796,6 +802,7 @@ impl Project {
             cache.exceptions = exceptions;
             cache.key = Some(key);
             cache.pending = None;
+            cache.wanted = None;
         }
         cache.result.as_ref().expect("compiled revision").clone()
     }
@@ -810,60 +817,78 @@ impl Project {
         self.compile_cache().hold.clone()
     }
 
-    /// Request the latest preview without blocking the desktop event loop.
+    /// Install the browser host's asynchronous compiler for this document.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_preview_worker(&self, worker: fn(Vec<u8>, PreviewJob)) {
+        self.compile_cache().worker = Some(worker);
+    }
+
+    /// Request the latest preview, scheduling compilation on the host's worker.
     /// One compile runs at a time. Edits during a compile wait for it to end, then one
     /// snapshot of the latest sources starts the next compile; stale results never publish.
-    /// Browser hosts currently compile synchronously because Rust threads are unavailable.
     pub fn request_preview(&self) -> Result<Option<Arc<CompiledFont>>, String> {
         #[cfg(target_arch = "wasm32")]
-        {
-            self.compiled_preview().map(Some)
+        if self.compile_cache().worker.is_none() {
+            return self.compiled_preview().map(Some);
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        let key = self.compile_key();
+        let mut cache = self.compile_cache();
+        let hold = cache.hold.load(std::sync::atomic::Ordering::Relaxed);
+        if cache.key.as_ref() != Some(&key) {
+            cache.result = None;
+            cache.exceptions = Arc::from([]);
+            cache.key = Some(key);
+            cache.wanted = Some(web_time::Instant::now());
+        }
+        if cache.pending.as_ref().is_some_and(PreviewJob::is_finished) {
+            let job = cache.pending.take().expect("finished job");
+            let result = job
+                .finished
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+                .expect("finished result");
+            if cache.wanted.is_none() {
+                // A pending debounce means the key changed after this job started,
+                // so its result belongs to an older revision.
+                cache.result = Some(result);
+                cache.exceptions = job.exceptions;
+            }
+        }
+        // The snapshot copies the whole font on this thread. Take it only when no
+        // compile is running, so one compile needs one copy, and never during a pointer
+        // gesture.
+        if cache.pending.is_none()
+            && !hold
+            && cache
+                .wanted
+                .is_some_and(|since| since.elapsed() >= PREVIEW_DEBOUNCE)
         {
-            let key = self.compile_key();
-            let mut cache = self.compile_cache();
-            let hold = cache.hold.load(std::sync::atomic::Ordering::Relaxed);
-            if cache.key.as_ref() != Some(&key) {
-                cache.result = None;
-                cache.exceptions = Arc::from([]);
-                cache.key = Some(key);
-                cache.wanted = Some(std::time::Instant::now());
-            }
-            if cache.pending.as_ref().is_some_and(PreviewJob::is_finished) {
-                let job = cache.pending.take().expect("finished job");
-                let result = job
-                    .finished
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .take()
-                    .expect("finished result");
-                if cache.wanted.is_none() {
-                    // A pending debounce means the key changed after this job started,
-                    // so its result belongs to an older revision.
-                    cache.result = Some(result);
-                    cache.exceptions = job.exceptions;
-                }
-            }
-            // The snapshot copies the whole font on this thread. Take it only when no
-            // compile is running, so one compile needs one copy, and never during a pointer
-            // gesture.
-            if cache.pending.is_none()
-                && !hold
-                && cache
-                    .wanted
-                    .is_some_and(|since| since.elapsed() >= PREVIEW_DEBOUNCE)
-            {
-                cache.wanted = None;
-                match self.preview_snapshot() {
-                    Ok((font, exceptions)) => {
+            cache.wanted = None;
+            match self.preview_snapshot() {
+                Ok((font, exceptions)) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
                         cache.pending = Some(PreviewJob::start(font, exceptions.into()));
                     }
-                    Err(error) => cache.result = Some(Err(error)),
+                    #[cfg(target_arch = "wasm32")]
+                    match serde_json::to_vec(&font) {
+                        Ok(snapshot) => {
+                            let job = PreviewJob {
+                                finished: Arc::default(),
+                                exceptions: exceptions.into(),
+                            };
+                            cache.pending = Some(job.clone());
+                            let worker = cache.worker.expect("browser worker installed");
+                            worker(snapshot, job);
+                        }
+                        Err(error) => cache.result = Some(Err(error.to_string())),
+                    }
                 }
+                Err(error) => cache.result = Some(Err(error)),
             }
-            cache.result.clone().transpose()
         }
+        cache.result.clone().transpose()
     }
 
     /// The current background job, if the UI should arrange a completion wakeup.
@@ -875,10 +900,6 @@ impl Project {
     /// for their pause before one starts. The UI polls [`Self::request_preview`] while true.
     pub fn preview_pending(&self) -> bool {
         let cache = self.compile_cache();
-        #[cfg(not(target_arch = "wasm32"))]
-        let waiting = cache.wanted.is_some();
-        #[cfg(target_arch = "wasm32")]
-        let waiting = false;
-        cache.pending.is_some() || waiting
+        cache.pending.is_some() || cache.wanted.is_some()
     }
 }

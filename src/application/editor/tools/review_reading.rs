@@ -4,6 +4,7 @@
 //! Captured fonts and presentation-only controls for selectable reading proofs.
 //! Compilation owns immutable engine inputs. Neither sample edits nor proof axes mutate the font.
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::application::launch_options::CompileMode;
 use crate::application::platform::reference_fonts::References;
 use crate::application::workspace::Workspace;
@@ -43,10 +44,14 @@ pub(crate) struct CompileJob(Arc<Mutex<Option<CompileResult>>>);
 impl CompileJob {
     /// Compile in the compile mode of this process.
     pub(crate) fn new(input: Result<proof::CompileProofInput, String>) -> Self {
-        Self::with_mode(input, CompileMode::current())
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self::with_mode(input, CompileMode::current());
+        #[cfg(target_arch = "wasm32")]
+        Self::in_browser(input, false)
     }
 
     /// Compile on the calling thread or on a worker thread.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn with_mode(
         input: Result<proof::CompileProofInput, String>,
         mode: CompileMode,
@@ -59,11 +64,34 @@ impl CompileJob {
     }
 
     fn proposal_preview(input: Result<proof::CompileProofInput, String>) -> Self {
-        Self::run(CompileMode::current(), move || {
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self::run(CompileMode::current(), move || {
             input.and_then(proof::CompileProofInput::compile_preview)
-        })
+        });
+        #[cfg(target_arch = "wasm32")]
+        Self::in_browser(input, true)
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn in_browser(
+        input: Result<proof::CompileProofInput, String>,
+        tolerate_unfinished: bool,
+    ) -> Self {
+        let job = Self(Arc::default());
+        let output = job.0.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let compiled =
+                match input.and_then(|input| input.into_worker_snapshot(tolerate_unfinished)) {
+                    Ok(snapshot) => crate::application::browser::compile_specimen(snapshot).await,
+                    Err(error) => Err(error),
+                };
+            *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(compiled);
+            crate::application::browser::preview_finished();
+        });
+        job
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
     fn run(mode: CompileMode, compile: impl FnOnce() -> CompileResult + Send + 'static) -> Self {
         let job = Self(Arc::new(Mutex::new(None)));
         let result = job.0.clone();
@@ -334,7 +362,8 @@ impl Workspace {
     /// Read the reference fonts and the proof samples of the project again when they changed.
     /// The reference fonts are read only for the proof view.
     pub(crate) fn refresh_proof_files(&mut self) {
-        if self.untitled {
+        // Browser document paths identify in-memory entries, not host filesystem locations.
+        if cfg!(target_arch = "wasm32") || self.untitled {
             return;
         }
         if self.proof_view {

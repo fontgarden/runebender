@@ -86,15 +86,41 @@ impl ProofSamples {
         }
         self.document = document;
         self.signature = signature;
-        let (samples, error) = match &self.signature {
+        let file = self.signature.as_ref().map(|(path, len, _)| {
+            (
+                display_name(path),
+                parse(*len, || {
+                    std::fs::read_to_string(path).map_err(|e| e.to_string())
+                }),
+            )
+        });
+        self.set_file(file)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn load_project_files(&mut self, files: &[(String, Vec<u8>)]) {
+        let file = [format!("sources/{FILE_NAME}"), FILE_NAME.to_owned()]
+            .into_iter()
+            .find_map(|name| files.iter().find(|entry| entry.0 == name))
+            .map(|(name, bytes)| {
+                (
+                    name.clone(),
+                    parse(bytes.len() as u64, || {
+                        String::from_utf8(bytes.clone()).map_err(|error| error.to_string())
+                    }),
+                )
+            });
+        self.set_file(file);
+    }
+
+    fn set_file(&mut self, file: Option<(String, Result<Vec<ProofSample>, String>)>) -> bool {
+        let (samples, error) = match file {
             None => (proof_samples::default_samples(), None),
-            Some((path, len, _)) => match read(path, *len) {
-                Ok(samples) => (samples, None),
-                Err(error) => (
-                    proof_samples::default_samples(),
-                    Some(format!("{}: {error}", display_name(path))),
-                ),
-            },
+            Some((_, Ok(samples))) => (samples, None),
+            Some((name, Err(error))) => (
+                proof_samples::default_samples(),
+                Some(format!("{name}: {error}")),
+            ),
         };
         let changed = samples != self.samples || error != self.error;
         self.samples = samples;
@@ -103,12 +129,14 @@ impl ProofSamples {
     }
 }
 
-fn read(path: &Path, len: u64) -> Result<Vec<ProofSample>, String> {
+fn parse(
+    len: u64,
+    read: impl FnOnce() -> Result<String, String>,
+) -> Result<Vec<ProofSample>, String> {
     if len > MAX_FILE_BYTES {
         return Err("the file exceeds 1 MiB".into());
     }
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let file = proof_samples::parse(&text)?;
+    let file = proof_samples::parse(&read()?)?;
     Ok(proof_samples::merge(proof_samples::default_samples(), file))
 }
 

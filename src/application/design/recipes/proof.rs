@@ -207,6 +207,7 @@ where
         name,
         sized_box(input_typography(
             text_input(value, on_change)
+                .placeholder(name)
                 .on_enter(on_enter)
                 .text_color(pal.text)
                 .caret_color(pal.text)

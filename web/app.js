@@ -6,6 +6,11 @@ let context;
 const requested = new URLSearchParams(location.search).get('renderer') || (GpuPresenter ? 'auto' : 'cpu');
 let backend = 'cpu', presenter, surface, switching = false, repaint = true, surfaceId = 0;
 const textInput = document.querySelector('#text-input');
+const semantics = document.querySelector('#semantics');
+const accessibility = wasm.accessibilityBridge(semantics, textInput, canvas, (id, kind, a = 0, b = 0) => {
+  editor?.access_action(id, kind, a, b);
+  schedule();
+});
 let composing = false;
 const loading = document.querySelector('#loading');
 let editor, pending = false, stopped = false, scale = 1, lastFrame = 0, move;
@@ -300,23 +305,26 @@ async function saveSources(intoNewFolder) {
     downloadSources(true);
   }
 }
-async function downloadExport(name, snapshot) {
+async function compileSnapshot(snapshot) {
   const worker = new Worker(wasm.exportWorkerUrl, { type: 'module' });
   try {
-    const bytes = await new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       worker.onmessage = ({ data }) => data.error ? reject(data.error) : resolve(data.bytes);
-      worker.onerror = event => reject(event.message || 'Could not start the export worker');
+      worker.onerror = event => reject(event.message || 'Could not start the font compiler worker');
       worker.onmessageerror = () => reject('Could not read the compiled font');
       worker.postMessage({ bindingsUrl: wasm.bindingsUrl, snapshot }, [snapshot.buffer]);
     });
-    const url = URL.createObjectURL(new Blob([bytes], { type: 'font/ttf' }));
-    const link = document.createElement('a');
-    link.download = name;
-    link.href = url;
-    try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 60_000); }
   } finally {
     worker.terminate();
   }
+}
+async function downloadExport(name, snapshot) {
+  const bytes = await compileSnapshot(snapshot);
+  const url = URL.createObjectURL(new Blob([bytes], { type: 'font/ttf' }));
+  const link = document.createElement('a');
+  link.download = name;
+  link.href = url;
+  try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 60_000); }
 }
 async function hostRequest(request) {
   if (folder.busy) {
@@ -361,8 +369,32 @@ canvas.addEventListener('drop', async e => {
     finishFolderRequest();
   }
 });
+let previewTimer;
+let imeActive = false;
+function keyboardViewport() {
+  const viewport = window.visualViewport;
+  // At pinch zoom the user controls the viewport. During ordinary text entry, lay the
+  // editor out above an overlay keyboard (iOS can shrink only the visual viewport).
+  const unzoomed = viewport && Math.abs(viewport.scale - 1) < 0.01;
+  const height = imeActive && unzoomed && viewport.height < document.documentElement.clientHeight
+    ? `${viewport.height}px` : '';
+  if (canvas.style.height !== height) {
+    canvas.style.height = height;
+    if (surface) surface.style.height = height;
+    resize();
+  }
+  if (imeActive && unzoomed) accessibility.revealField();
+}
+window.visualViewport?.addEventListener('resize', keyboardViewport);
+function pollPreview() {
+  editor.host_result('poll-preview', true, '');
+  schedule();
+}
 function feedback() {
   const state = JSON.parse(editor.feedback());
+  if (state.previewWaiting && !previewTimer) {
+    previewTimer = setTimeout(() => { previewTimer = undefined; pollPreview(); }, 250);
+  }
   recovery.observe(state, folder.archiveDownload);
   canvas.style.cursor = state.cursor;
   if (state.request) hostRequest(state.request);
@@ -371,14 +403,17 @@ function feedback() {
   }
   if (state.ime) {
     textInput.style.left = `${state.imePosition[0]}px`;
-    textInput.style.top = `${state.imePosition[1]}px`;
+    const viewport = window.visualViewport;
+    const bottom = viewport ? viewport.offsetTop + viewport.height : innerHeight;
+    textInput.style.top = `${Math.max(viewport?.offsetTop || 0, Math.min(state.imePosition[1], bottom - textInput.offsetHeight))}px`;
   }
-  if (state.ime && document.activeElement === canvas) {
-    textInput.focus({ preventScroll: true });
-    editor.text(3, '');
-  } else if (!state.ime && document.activeElement === textInput) {
-    canvas.focus({ preventScroll: true });
+  const hadInput = document.activeElement === textInput;
+  accessibility.feedback(state, composing);
+  if (imeActive !== state.ime) {
+    imeActive = state.ime;
+    keyboardViewport();
   }
+  if (!hadInput && document.activeElement === textInput) editor.text(3, '');
   return state;
 }
 async function selectPresenter(choices) {
@@ -395,6 +430,7 @@ async function selectPresenter(choices) {
       }
       const candidate = document.createElement('canvas');
       candidate.className = 'gpu-surface';
+      candidate.style.height = canvas.style.height;
       candidate.setAttribute('aria-hidden', 'true');
       candidate.width = canvas.width;
       candidate.height = canvas.height;
@@ -577,10 +613,21 @@ canvas.addEventListener('wheel', e => {
   editor.scroll(at.x, at.y, -e.deltaX * unit * scale, -e.deltaY * unit * scale, mods(e));
   schedule();
 }, { passive: false });
-for (const target of [canvas, textInput]) for (const name of ['keydown', 'keyup']) target.addEventListener(name, e => {
+for (const target of [canvas, textInput, semantics]) for (const name of ['keydown', 'keyup']) target.addEventListener(name, e => {
+  // The focused HTML text control lives inside its semantic widget.
+  if (target === semantics && e.target === textInput) return;
+  if (e.key === 'Tab' && (target !== textInput || accessibility.mirroredValue !== null)) return;
+  if (target === semantics) {
+    if (e.target.dataset.click && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      if (name === 'keydown' && !e.repeat) e.target.click();
+      return;
+    }
+  }
   if (!editor || e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) return;
-  // Let the browser produce its paste event; cancelling Cmd/Ctrl-V suppresses it.
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') return;
+  // Browser clipboard shortcuts must reach their trusted copy/cut/paste event.
+  if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'v' ||
+      (target === textInput && accessibility.mirroredValue !== null && ['c', 'x'].includes(e.key.toLowerCase())))) return;
   if (e.isComposing || composing || e.key === 'Process' || e.key === 'Dead') return;
   e.preventDefault();
   if (name === 'keydown') heldKeys.set(e.code, e.key); else heldKeys.delete(e.code);
@@ -598,31 +645,111 @@ function blur() {
   editor.focus(false);
   schedule();
 }
-for (const target of [canvas, textInput]) target.addEventListener('blur', e => { if (e.relatedTarget !== canvas && e.relatedTarget !== textInput) blur(); });
-for (const target of [canvas, textInput]) target.addEventListener('focus', () => { if (editor) { editor.focus(true); schedule(); } });
-textInput.addEventListener('compositionstart', () => { composing = true; });
+function ownsFocus(el) {
+  return el === canvas || el === textInput || accessibility.contains(el);
+}
+for (const target of [canvas, semantics, textInput]) {
+  target.addEventListener('focusout', e => {
+    if (target === semantics && e.target === textInput) return;
+    if (ownsFocus(e.relatedTarget)) return;
+    // Replacing an active semantic node can temporarily move focus to the body.
+    // Wait until the new tree has restored focus before deactivating the editor.
+    queueMicrotask(() => { if (!ownsFocus(document.activeElement)) blur(); });
+  });
+  target.addEventListener('focusin', e => {
+    if (target === semantics && e.target === textInput) return;
+    if (editor) { editor.focus(true); schedule(); }
+  });
+}
+textInput.addEventListener('select', () => { if (!composing) accessibility.selection(); });
+let replacedByComposition, compositionEndValue;
+textInput.addEventListener('compositionstart', () => {
+  accessibility.selection();
+  replacedByComposition = textInput.value.slice(textInput.selectionStart, textInput.selectionEnd);
+  composing = true;
+});
 textInput.addEventListener('compositionupdate', e => { editor.text(1, e.data); schedule(); });
 textInput.addEventListener('compositionend', e => {
-  editor.text(2, e.data); composing = false; textInput.value = ''; schedule();
+  // Cancelling the candidate restores any selection which the first preedit replaced.
+  editor.text(2, e.data || replacedByComposition || '');
+  replacedByComposition = undefined;
+  composing = false;
+  // Some engines deliver a final input event after compositionend.
+  compositionEndValue = textInput.value;
+  if (accessibility.mirroredValue === null) textInput.value = '';
+  schedule();
 });
-// Software keyboards can send edits without a usable keydown event.
+function pressKey(key) {
+  editor.key(true, key, key, 0, false);
+  editor.key(false, key, key, 0, false);
+}
+// Software keyboards, replacement suggestions and dictation can bypass keydown.
+let valueBeforeInput;
 textInput.addEventListener('beforeinput', e => {
-  if (!editor || !e.cancelable || composing || e.isComposing) return;
-  if (e.inputType === 'insertText' && e.data != null) {
+  if (!editor || composing || e.isComposing) return;
+  if (e.inputType === 'insertFromComposition') {
+    if (e.cancelable) e.preventDefault();
+    return;
+  }
+  compositionEndValue = undefined;
+  valueBeforeInput = textInput.value;
+  if (!e.cancelable) return;
+  accessibility.selection();
+  if (['insertText', 'insertReplacementText'].includes(e.inputType) && e.data != null) {
     editor.text(2, e.data);
   } else {
     const key = { deleteContentBackward: 'Backspace', deleteContentForward: 'Delete',
       insertLineBreak: 'Enter', insertParagraph: 'Enter' }[e.inputType];
     if (!key) return;
-    editor.key(true, key, key, 0, false);
-    editor.key(false, key, key, 0, false);
+    pressKey(key);
   }
   e.preventDefault();
+  valueBeforeInput = undefined;
   schedule();
 });
-for (const target of [canvas, textInput]) target.addEventListener('paste', e => {
-  if (!editor) return;
+textInput.addEventListener('input', e => {
+  if (!editor || composing || e.isComposing || e.inputType === 'insertFromComposition') return;
+  if (compositionEndValue !== undefined && textInput.value === compositionEndValue) {
+    compositionEndValue = undefined;
+    return;
+  }
+  const old = valueBeforeInput ?? accessibility.mirroredValue ?? '';
+  const next = textInput.value;
+  valueBeforeInput = undefined;
+  if (old === next) return;
+  // Recover the actual replacement range, including browser autocorrection outside the caret.
+  // Compare code points so the replacement never splits a UTF-16 surrogate pair.
+  const before = Array.from(old), after = Array.from(next);
+  let start = 0, prefix = 0, end = before.length, stop = after.length;
+  while (start < end && start < stop && before[start] === after[start]) {
+    prefix += before[start++].length;
+  }
+  let suffix = 0;
+  while (end > start && stop > start && before[end - 1] === after[stop - 1]) {
+    suffix += before[--end].length;
+    stop--;
+  }
+  accessibility.replaceRange(prefix, old.length - suffix);
+  editor.text(2, after.slice(start, stop).join(''));
+  if (accessibility.mirroredValue === null) textInput.value = '';
+  schedule();
+});
+for (const kind of ['copy', 'cut']) textInput.addEventListener(kind, e => {
+  if (!editor || !e.clipboardData || accessibility.mirroredValue === null) return;
+  const { selectionStart, selectionEnd, value } = textInput;
+  if (selectionStart === selectionEnd) return;
+  e.clipboardData.setData('text/plain', value.slice(selectionStart, selectionEnd));
   e.preventDefault();
+  if (kind === 'cut' && !textInput.readOnly) {
+    accessibility.selection();
+    pressKey('Backspace');
+    schedule();
+  }
+});
+for (const target of [canvas, textInput]) target.addEventListener('paste', e => {
+  if (!editor || !e.clipboardData) return;
+  e.preventDefault();
+  if (target === textInput) accessibility.selection();
   editor.text(0, e.clipboardData.getData('text/plain'));
   schedule();
 });
@@ -663,7 +790,7 @@ try {
       if (await remembered.queryPermission({ mode: 'read' }) === 'granted') await openFolder(remembered);
     } catch (error) { editor.host_result('open', false, String(error?.message ?? error)); }
   }
-  window.runebender = { downloadExport,
+  window.runebender = { downloadExport, compilePreview: compileSnapshot, previewFinished: pollPreview,
     exportFinished: () => { editor.host_result('export-finished', true, ''); schedule(); },
     state: () => JSON.parse(editor.state()),
     metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }),

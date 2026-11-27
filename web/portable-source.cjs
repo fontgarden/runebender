@@ -29,6 +29,11 @@ function createFamily(directory) {
   fs.writeFileSync(info, annotated);
   fs.writeFileSync(path.join(regular, 'glyphs', 'layerinfo.plist'),
     '<?xml version="1.0"?>\n<plist version="1.0"><dict><!-- Empty by choice. --></dict></plist>\n');
+  fs.mkdirSync(path.join(directory, 'reference-fonts'));
+  fs.copyFileSync(path.join(__dirname, '../assets/fonts/VirtuaGrotesk-Regular.ttf'),
+    path.join(directory, 'reference-fonts/reference.ttf'));
+  fs.writeFileSync(path.join(directory, 'proof-samples.toml'),
+    'defaults = false\n[sample.portable]\nlabel = "Portable specimen"\ntext = "A"\n');
   fs.mkdirSync(path.dirname(path.join(directory, attachment)), { recursive: true });
   fs.writeFileSync(path.join(directory, attachment), Buffer.from([0x00, 0xff, 0x38, 0x80]));
 }

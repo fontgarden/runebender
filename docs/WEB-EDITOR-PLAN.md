@@ -99,7 +99,7 @@ All three reopened an edited two-master project with 74 unchanged source files.
 During a 60-frame Chrome drag on the Core fixture at DPR 2, p95 main-thread render and submission time was 8.0 ms on WebGPU, 10.4 ms on WebGL2, and 11.3 ms on CPU.
 At DPR 1, the same measurements were 6.6, 6.3, and 6.6 ms respectively.
 These timings end at submission and exclude compositor and display latency.
-The local GPU-enabled Wasm module measured 30.67 MB raw and 6.88 MB with Brotli quality 6, before HTTP headers and other assets.
+With the browser accessibility and preview-worker paths included, the local GPU-enabled Wasm module measured 30,825,091 bytes raw and 6,919,582 bytes with Brotli quality 6, excluding HTTP headers and other assets.
 Before public rollout, repeat the workflow in shipping Safari and on physical touch and pen devices.
 Measure frame pacing during grid scrolling and point drags, startup transfer size, and memory under both GPU backends.
 The Imaging adapter targets `Rgba8Unorm`.
@@ -113,23 +113,32 @@ The Chromium touch regression exercises a committed point drag, an OS cancellati
 Test mouse dragging, trackpad pan and zoom, pen drawing, and a second finger interrupting a drag.
 A cancelled drag must leave the source and undo history in the state specified by the shared tool.
 
-Extend the existing textarea bridge to mirror the focused text and selection, following [GPUI's IME implementation](https://github.com/zed-industries/zed/blob/main/crates/gpui_web/src/ime_mirror.rs).
-Test composition, replacing a selection, browser-menu cut/copy/paste, and keeping the caret visible when a tablet keyboard opens.
-Expose Masonry's accessibility updates through browser semantics and route focus and actions back to the same widgets.
-Check keyboard-only glyph selection and inspector editing with a screen reader, and exercise the pen and software keyboard on physical hardware.
-Use fallback fonts for interface labels while keeping missing glyphs visible in proofs of the project font.
+Masonry now sends its AccessKit tree to the browser after a redraw.
+The host exposes named controls to assistive technology and sends focus, activation, and selection actions back to the originating widget.
+The focused field uses a browser textarea that mirrors the shared editor's text and selection in UTF-16 units.
+A keyboard user can navigate the glyph grid with arrow keys, open a glyph with Enter, and edit its inspector fields.
+Collapsed docks are stashed in Masonry so their controls leave both the keyboard path and the accessibility tree. [AccessKit adapter](../src/application/browser/access.rs) · [Browser semantics](../web/accessibility.js) · [Browser input regression](../web/accessibility.cjs)
+
+For release qualification, check inspector editing with a screen reader, then exercise the pen, the on-screen keyboard, and keyboard dismissal on physical hardware.
+Check mixed-script interface text and distinguish UI fallback coverage from missing glyphs in the project font.
 
 ### 4. Keep compiled work off the interaction thread
 
-TTF export snapshots the requested revision and runs the shared Rust compiler in a dedicated module worker.
-The browser test pauses worker startup, undoes the edit, and compares the resulting glyph table with an export of the original requested revision.
-Compiled preview still needs revision-aware worker scheduling. [Font compiler](../src/font/compiler/mod.rs) · [Export worker](../web/export-worker.js)
-Keep live drawing and mark positioning on the shared editing path described in the [Arabic text layout plan](ARABIC-TEXT-LAYOUT-PLAN.md).
-Send an immutable input snapshot with its document identity and revision, coalesce pending previews, and publish only preview results that still match the open document.
-Measure the main-thread cost of preparing and transferring that snapshot as well as the worker's compile time.
-An export should finish from the snapshot the user requested.
-Start a large compile, continue drawing, and switch documents before the result arrives.
-Verify that input stays responsive, a late proof cannot replace the current one, and the downloaded font contains the requested revision.
+TTF export captures the requested revision and sends the snapshot to a dedicated module worker running the shared Rust compiler.
+Working-font previews share the desktop compiler's debounce and allow one job in flight per project.
+A drag defers the next snapshot, and intervening edits coalesce into one request for the latest revision.
+A completed job belongs to the project that started it, even if the user opens another project while it runs.
+The Proof view also dispatches its pinned reading specimens to the worker.
+Snapshot preparation and serialization and indexing of the returned font bytes still use the editor thread. [Font compiler](../src/font/compiler/mod.rs) · [Browser compiler host](../src/application/browser.rs) · [Worker](../web/export-worker.js)
+
+The export test pauses the worker while the user undoes an edit and checks which outlines reach the downloaded font.
+The interpolation test holds completed worker replies across undo, redo, and opening a different project before releasing them. [Export regression](../web/quality.cjs) · [Preview regression](../web/hoi-editing.cjs)
+On the M4 Pro in headless Chrome, five HOI Shapes edits produced 28,405-byte snapshots and a median worker round trip of 26.1 ms.
+The corresponding editor-thread poll, including snapshot preparation, serialization, and widget rebuilding, took a median 5.2 ms.
+One cold preview of the 863-glyph, two-master Virtua Grotesk project produced a 2.23 MB snapshot, a 21.8 ms editor-thread poll, and a 163.9 ms worker round trip.
+That poll exceeded the 16.7 ms budget for one 60 Hz frame.
+Repeat this measurement during drawing on physical tablets before setting a frame-rate target.
+Live drawing and mark positioning continue to use the shared editing path described in the [Arabic text layout plan](ARABIC-TEXT-LAYOUT-PLAN.md).
 
 ### 5. Qualify a browser editing release
 

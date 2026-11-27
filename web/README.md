@@ -12,7 +12,20 @@ Local AI processes stay outside the browser version.
 File → Export compiles the current in-memory font in Rust and downloads a TTF.
 The editor snapshots the font on the main thread and sends the snapshot to a dedicated Web Worker for TTF compilation.
 Later edits belong to the next export.
-Compiled preview still runs on the main thread.
+The browser also compiles working-font previews and pinned Proof specimens in module workers.
+Working previews wait for an editing pause, keep at most one job outstanding per project, and discard a result when its source revision has changed.
+Preparing the snapshot and indexing the returned OpenType bytes still use the main thread.
+For project proofs, choose the folder that directly contains the designspace and the `reference-fonts/` directory.
+The same layout works with a single UFO inside the selected folder.
+The browser searches within that folder for `sources/proof-samples.toml` first and then `proof-samples.toml`.
+For example, if the designspace is at `MyFamily/sources/MyFamily.designspace`, choose `MyFamily/sources` and put companion fonts in `MyFamily/sources/reference-fonts/` and samples in `MyFamily/sources/proof-samples.toml`.
+
+## Keyboard and assistive technology
+
+The browser exposes the shared Masonry widget tree through AccessKit.
+Use the arrow keys on the glyph grid to change selection and press Enter to open the glyph.
+Text fields expose their current contents and selection to browser input, including clipboard and composition events.
+Run `node web/accessibility.cjs` with the Playwright settings below to exercise the grid, inspector, Unicode text editing, and collapsed panels.
 
 ## Open and save editable sources
 
@@ -23,7 +36,7 @@ File → Download Editable Sources (.zip) also makes a portable copy while leavi
 
 When the directory picker is unavailable or access is denied, Open offers a directory input.
 Save and Save As then download the editable project as a ZIP.
-Extract the archive and open the extracted folder to continue editing.
+Extract the archive and choose the folder that directly contains the designspace or UFO to continue editing.
 If the browser denies a write to a connected folder, Runebender downloads a backup and keeps the edits pending for a retry.
 A download notice means the browser received the archive for download.
 
@@ -56,6 +69,7 @@ The check also copies the family into Chromium's temporary origin-private file s
 It exercises ordinary Save after both a failed and a successful copy of a standalone UFO.
 Run `node web/hoi-editing.cjs` to exercise the interpolation tool with real pointer and keyboard input at 1280 × 800, DPR 1.
 It covers trajectory and control dragging, cancellation, selection, easing, scrubbing, compiled comparison, a read-only filled preview, history, interval scope, and save/reopen with all 18 GLIFs unchanged.
+It also delays preview-worker replies across edits and document replacement, and opens the shared Proof view.
 Set `RUNEBENDER_HOI_PROOF_DIR` to save a screenshot of the authored result.
 The browser host refreshes Masonry's keyboard-focus fallback after rebuilding, so shortcuts remain available after panel controls leave no widget focused.
 

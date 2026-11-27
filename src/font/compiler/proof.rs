@@ -229,6 +229,15 @@ impl CompileProofInput {
         CompiledFont::build(self.font).map(Arc::new)
     }
 
+    /// Encode a captured reading specimen for compilation in the browser worker.
+    #[cfg(target_arch = "wasm32")]
+    pub fn into_worker_snapshot(mut self, tolerate_unfinished: bool) -> Result<Vec<u8>, String> {
+        if tolerate_unfinished {
+            super::preview_tolerance::make_tolerant(&mut self.font)?;
+        }
+        serde_json::to_vec(&self.font).map_err(|error| error.to_string())
+    }
+
     /// Derive a full-font specimen with only the reviewed persisted proposal glyph replaced.
     /// Foreground revision guards are identical to Apply; the canonical project is unchanged.
     pub fn with_proposal_glyph(

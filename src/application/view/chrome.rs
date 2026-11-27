@@ -186,10 +186,15 @@ pub(crate) fn marks_bar(app: &Workspace) -> impl WidgetView<Workspace, Widget: S
         .into_iter()
         .map(|(mark, color)| {
             let selected = mark == current;
-            let clear = mark.is_none();
-            recipes::mark_swatch(pal, color, selected, clear, move |app: &mut Workspace| {
-                app.set_mark(mark.clone());
-            })
+            recipes::mark_swatch(
+                pal,
+                color,
+                selected,
+                mark.clone(),
+                move |app: &mut Workspace| {
+                    app.set_mark(mark.clone());
+                },
+            )
             .dims(Dimensions::new(Dim::Stretch, Dim::Stretch))
             .flex(1.0)
         })
