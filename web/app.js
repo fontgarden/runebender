@@ -3,7 +3,7 @@ const { BrowserEditor, fontRecovery, GpuPresenter } = wasm;
 const canvas = document.querySelector('#app');
 // Keep this canvas as the input and accessibility target across presenter changes.
 let context;
-const requested = new URLSearchParams(location.search).get('renderer') || 'cpu';
+const requested = new URLSearchParams(location.search).get('renderer') || (GpuPresenter ? 'auto' : 'cpu');
 let backend = 'cpu', presenter, surface, switching = false, repaint = true, surfaceId = 0;
 const textInput = document.querySelector('#text-input');
 let composing = false;
@@ -300,6 +300,24 @@ async function saveSources(intoNewFolder) {
     downloadSources(true);
   }
 }
+async function downloadExport(name, snapshot) {
+  const worker = new Worker(wasm.exportWorkerUrl, { type: 'module' });
+  try {
+    const bytes = await new Promise((resolve, reject) => {
+      worker.onmessage = ({ data }) => data.error ? reject(data.error) : resolve(data.bytes);
+      worker.onerror = event => reject(event.message || 'Could not start the export worker');
+      worker.onmessageerror = () => reject('Could not read the compiled font');
+      worker.postMessage({ bindingsUrl: wasm.bindingsUrl, snapshot }, [snapshot.buffer]);
+    });
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'font/ttf' }));
+    const link = document.createElement('a');
+    link.download = name;
+    link.href = url;
+    try { link.click(); } finally { setTimeout(() => URL.revokeObjectURL(url), 60_000); }
+  } finally {
+    worker.terminate();
+  }
+}
 async function hostRequest(request) {
   if (folder.busy) {
     if (request === 'save') folder.queuedSave = folder.generation;
@@ -468,40 +486,86 @@ function sample(e) {
     y: (e.clientY - rect.top) * canvas.height / rect.height,
     button: e.button, buttons: e.buttons, modifiers: mods(e) };
 }
-function pointer(kind, e, count = 0, dx = 0, dy = 0) {
-  editor.pointer(kind, e.x, e.y, e.button, e.buttons, count, e.modifiers, dx, dy);
-}
+let activePointer;
+const touches = new Map();
+let pinching = false;
 function flushMove() {
-  if (move) { pointer(0, move); move = undefined; }
+  if (move) { editor.pointer(move, 'move', 0, scale); move = undefined; }
+}
+function cancelPointer() {
+  move = undefined;
+  if (activePointer) editor.pointer(activePointer, 'cancel', 0, scale);
+  activePointer = undefined;
+  lastDown.count = 0;
+  schedule();
+}
+function touchPair() {
+  if (touches.size !== 2) return null;
+  const [a, b] = touches.values();
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) };
 }
 canvas.addEventListener('pointerdown', e => {
   if (!editor) return;
   e.preventDefault();
+  const at = sample(e);
+  canvas.setPointerCapture(e.pointerId);
+  if (e.pointerType === 'touch') {
+    touches.set(e.pointerId, at);
+    if (touches.size > 1) {
+      if (!pinching) cancelPointer();
+      pinching = true;
+      return;
+    }
+  }
+  if (pinching || (activePointer && e.pointerId !== activePointer.pointerId)) return;
   flushMove();
   canvas.focus({ preventScroll: true });
-  canvas.setPointerCapture(e.pointerId);
-  const at = sample(e);
-  const count = e.timeStamp - lastDown.time < 450 && Math.hypot(at.x - lastDown.x, at.y - lastDown.y) < 6 * scale
-    ? lastDown.count % 3 + 1 : 1;
-  lastDown = { time: e.timeStamp, x: at.x, y: at.y, count };
-  pointer(1, at, count);
+  activePointer = e;
+  const same = lastDown.type === e.pointerType && e.timeStamp - lastDown.time < 450
+    && Math.hypot(at.x - lastDown.x, at.y - lastDown.y) < 6 * scale;
+  const count = same ? lastDown.count % 3 + 1 : 1;
+  lastDown = { type: e.pointerType, time: e.timeStamp, x: at.x, y: at.y, count };
+  editor.pointer(e, 'down', count, scale);
   schedule();
 });
-canvas.addEventListener('pointerup', e => {
+canvas.addEventListener('pointermove', e => {
   if (!editor) return;
-  e.preventDefault();
-  flushMove();
-  pointer(2, sample(e), lastDown.count);
-  if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+  if (pinching) {
+    if (!touches.has(e.pointerId)) return;
+    const previous = touchPair();
+    touches.set(e.pointerId, sample(e));
+    const next = touchPair();
+    if (previous?.distance > 0 && next?.distance > 0) {
+      editor.pinch(next.x, next.y, next.distance / previous.distance - 1);
+      schedule();
+    }
+    return;
+  }
+  if (activePointer && e.pointerId !== activePointer.pointerId) return;
+  if (touches.has(e.pointerId)) touches.set(e.pointerId, sample(e));
+  move = e;
   schedule();
 });
-canvas.addEventListener('pointermove', e => { if (editor) { move = sample(e); schedule(); } });
-canvas.addEventListener('pointercancel', e => {
+function endPointer(e) {
   if (!editor) return;
-  flushMove();
-  pointer(2, { ...sample(e), buttons: 0 }, 1);
-  schedule();
-});
+  touches.delete(e.pointerId);
+  if (pinching) {
+    if (!touches.size) pinching = false;
+    return;
+  }
+  if (activePointer?.pointerId !== e.pointerId) return;
+  if (e.type === 'pointerup') {
+    flushMove();
+    editor.pointer(e, 'up', lastDown.count, scale);
+    activePointer = undefined;
+    schedule();
+  } else {
+    cancelPointer();
+  }
+}
+for (const name of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+  canvas.addEventListener(name, endPointer);
+}
 canvas.addEventListener('contextmenu', e => e.preventDefault());
 canvas.addEventListener('wheel', e => {
   if (!editor) return;
@@ -509,7 +573,8 @@ canvas.addEventListener('wheel', e => {
   flushMove();
   const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? canvas.clientHeight : 1;
   // Wheel distances are logical browser pixels; pointer positions are physical.
-  pointer(3, sample(e), 0, -e.deltaX * unit, -e.deltaY * unit);
+  const at = sample(e);
+  editor.scroll(at.x, at.y, -e.deltaX * unit * scale, -e.deltaY * unit * scale, mods(e));
   schedule();
 }, { passive: false });
 for (const target of [canvas, textInput]) for (const name of ['keydown', 'keyup']) target.addEventListener(name, e => {
@@ -527,7 +592,9 @@ function blur() {
   flushMove();
   for (const [code, key] of heldKeys) editor.key(false, key, code, 0, false);
   heldKeys.clear();
-  editor.pointer(2, -1, -1, 0, 0, 1, 0, 0, 0);
+  cancelPointer();
+  touches.clear();
+  pinching = false;
   editor.focus(false);
   schedule();
 }
@@ -537,6 +604,21 @@ textInput.addEventListener('compositionstart', () => { composing = true; });
 textInput.addEventListener('compositionupdate', e => { editor.text(1, e.data); schedule(); });
 textInput.addEventListener('compositionend', e => {
   editor.text(2, e.data); composing = false; textInput.value = ''; schedule();
+});
+// Software keyboards can send edits without a usable keydown event.
+textInput.addEventListener('beforeinput', e => {
+  if (!editor || !e.cancelable || composing || e.isComposing) return;
+  if (e.inputType === 'insertText' && e.data != null) {
+    editor.text(2, e.data);
+  } else {
+    const key = { deleteContentBackward: 'Backspace', deleteContentForward: 'Delete',
+      insertLineBreak: 'Enter', insertParagraph: 'Enter' }[e.inputType];
+    if (!key) return;
+    editor.key(true, key, key, 0, false);
+    editor.key(false, key, key, 0, false);
+  }
+  e.preventDefault();
+  schedule();
 });
 for (const target of [canvas, textInput]) target.addEventListener('paste', e => {
   if (!editor) return;
@@ -581,7 +663,9 @@ try {
       if (await remembered.queryPermission({ mode: 'read' }) === 'granted') await openFolder(remembered);
     } catch (error) { editor.host_result('open', false, String(error?.message ?? error)); }
   }
-  window.runebender = { state: () => JSON.parse(editor.state()),
+  window.runebender = { downloadExport,
+    exportFinished: () => { editor.host_result('export-finished', true, ''); schedule(); },
+    state: () => JSON.parse(editor.state()),
     metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }),
     // Test hooks: the same open and save paths without a folder picker.
     openFiles: (ufoName, files) => {

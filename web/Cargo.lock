@@ -1719,6 +1719,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0fbe853b403ae61a04233030ae8a79d94975281ed9770a1f9e246732b534b28d"
 dependencies = [
  "bitflags 2.13.1",
+ "serde",
 ]
 
 [[package]]
@@ -2783,6 +2784,7 @@ dependencies = [
  "skrifa 0.46.2",
  "tokio",
  "toml",
+ "ui-events-web",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -3642,6 +3644,18 @@ dependencies = [
  "dpi",
  "keyboard-types",
  "kurbo 0.13.1",
+]
+
+[[package]]
+name = "ui-events-web"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0cfdc8b924968ede205c46222a4392cc817ee11b250168d2aefe81b5b1b8ead"
+dependencies = [
+ "dpi",
+ "js-sys",
+ "ui-events",
+ "web-sys",
 ]
 
 [[package]]

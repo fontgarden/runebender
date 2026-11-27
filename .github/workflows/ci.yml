@@ -134,6 +134,8 @@ jobs:
           python3 web/prepare.py
           cargo clippy --manifest-path web/Cargo.toml --locked \
             --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo clippy --manifest-path web/Cargo.toml --locked --features gpu \
+            --target wasm32-unknown-unknown --no-deps -- -D warnings
       - name: doc
         run: cargo doc --workspace --no-deps --locked
       - name: Install pinned proof renderer
@@ -240,6 +242,7 @@ jobs:
             sleep 1
           done
           node web/quality.cjs
+          node web/pointer-input.cjs
           node web/folder.cjs
           node web/hoi-editing.cjs
           node web/hoi-preservation.cjs

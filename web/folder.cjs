@@ -1,6 +1,7 @@
 // Fonts on disk through the browser host: open a folder's files, edit, and save them back.
 // The test hooks stand in for the File System Access folder picker.
 const assert = require('node:assert/strict');
+const { withPixels } = require('./capture-pixels.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
@@ -41,10 +42,10 @@ function readTree(root, directory, out) {
     await page.mouse.dblclick(410, 150, { delay: 100 });
     await page.waitForTimeout(300);
     assert.equal((await state()).mode, 'editor', 'a glyph is open');
-    const marker = await page.evaluate(() => {
-      const c = document.querySelector('canvas'), s = devicePixelRatio;
+    const marker = await withPixels(page, ctx => {
+      const s = devicePixelRatio;
       const x = Math.round(450 * s), y = Math.round(70 * s), w = Math.round(500 * s), h = Math.round(460 * s);
-      const data = c.getContext('2d').getImageData(x, y, w, h).data;
+      const data = ctx.getImageData(x, y, w, h).data;
       for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
         const i = (py * w + px) * 4, [r, g, b] = data.subarray(i, i + 3);
         if (g > r * 1.25 && g > b * 1.15 && g > 80) return [(x + px + 1) / s, (y + py + 1) / s];

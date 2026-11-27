@@ -7,7 +7,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
+const { chromium, firefox, webkit } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
 const { createFamily, openFolder, openGlyph, verifySource } = require('./portable-source.cjs');
 
 const base = process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/';
@@ -94,7 +94,9 @@ async function main() {
   if (proofDir) fs.mkdirSync(proofDir, { recursive: true });
   const family = path.join(scratch, 'Core Family');
   createFamily(family);
-  const browser = await chromium.launch({ executablePath: process.env.RUNEBENDER_CHROME });
+  const engine = { chromium, firefox, webkit }[process.env.RUNEBENDER_ENGINE || 'chromium'];
+  assert.ok(engine, 'select chromium, firefox or webkit with RUNEBENDER_ENGINE');
+  const browser = await engine.launch({ executablePath: engine === chromium ? process.env.RUNEBENDER_CHROME : undefined });
   try {
     const reference = {};
     for (const backend of ['cpu', 'webgl2', 'webgpu']) {

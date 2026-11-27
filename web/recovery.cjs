@@ -62,7 +62,7 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     const original = await context.newPage();
     await original.goto(url);
     await original.waitForFunction(() => window.runebender);
-    await original.locator('canvas').focus();
+    await original.locator('#app').focus();
     const [chooser] = await Promise.all([
       original.waitForEvent('filechooser'),
       original.keyboard.press('Control+o'),
@@ -166,7 +166,7 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     await features.goto(url);
     await features.getByRole('button', { name: 'Recover', exact: true }).click();
     await features.waitForFunction(() => window.runebender);
-    await features.locator('canvas').focus();
+    await features.locator('#app').focus();
     await features.keyboard.press('Control+s');
     await features.waitForFunction(() => window.runebender.state().note.includes('Apply or Revert feature edits'));
     await features.mouse.click(1068, 451);

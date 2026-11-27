@@ -82,7 +82,7 @@ function readFiles(directory, files = []) {
     assert.deepEqual(authoring[1], authoring[0], 'scoped HOI records survive the browser save boundary');
 
     const fileCommand = async (keys, note) => {
-      await page.locator('canvas').focus();
+      await page.locator('#app').focus();
       await page.keyboard.press(keys);
       await page.waitForFunction(note => {
         const state = window.runebender.state();

@@ -18,7 +18,7 @@ Apply that division of responsibilities to Linebender's stack. [Delta announceme
 | Browser host | Frame scheduling and presentation, browser events, native HTML dialogs and text input, accessibility, workers, file access, and recovery. |
 | Linebender | Reusable browser input conversion, Masonry surface presentation, and Wasm-compatible runtime setup. |
 
-The [browser entry point](../src/application/browser.rs) already builds the shared `root_logic`, and [the host](../web/app.js) schedules redraws on demand and uploads a Vello CPU image to Canvas2D.
+The [browser entry point](../src/application/browser.rs) already builds the shared `root_logic`, and [the host](../web/app.js) schedules redraws on demand and chooses WebGPU, WebGL2, or Canvas2D.
 The current editor opens UFO/designspace folders, checks for conflicting source changes on save, offers an editable ZIP when directory writes are unavailable, checkpoints edits in IndexedDB, and exports TTF.
 Keep the [browser runbook](../web/README.md) as the reference for building, saving, recovering, and running CI locally.
 
@@ -80,10 +80,10 @@ Use an actual cold network load for the transfer baseline.
 
 ### 2. Present the shared scene directly on the GPU
 
-The first opt-in implementation uses Imaging 0.0.1, Vello Hybrid 0.0.7, and wgpu 28 to paint the same retained Masonry scene through WebGPU or WebGL2.
+The browser build uses Imaging 0.0.1, Vello Hybrid 0.0.7, and wgpu 28 to paint the same retained Masonry scene through WebGPU or WebGL2.
 Each attempt requests a single backend on a fresh canvas, using wgpu’s webgpu and webgl features and WebGL2-compatible device limits. [Versioned Vello example](https://github.com/linebender/vello/blob/6a8d981c5d3a0599ab1fee376251657b49b5f9dd/sparse_strips/vello_hybrid/examples/wgpu_webgl/src/lib.rs) · [wgpu 28 features](https://docs.rs/crate/wgpu/28.0.0/features)
 The browser host owns renderer selection, and the Rust editor owns the open font, selection, and undo history.
-The normal build uses Vello CPU with Canvas2D. [Presenter implementation](../src/application/browser/gpu.rs) · [Build and test instructions](../web/README.md#test-webgpu-and-webgl2-presentation)
+Vello CPU with Canvas2D remains available when both GPU paths fail or when explicitly selected. [Presenter implementation](../src/application/browser/gpu.rs) · [Build and test instructions](../web/README.md#test-webgpu-and-webgl2-presentation)
 
 On November 26, 2026, headless Chrome 158 on Apple Silicon rendered the Core fixture’s glyph grid and cubic `zero` outline through both GPU backends at 1280 × 800 and DPR 1.
 The test compared compositor screenshots with the CPU reference, including the on-curve nodes and off-curve handles.
@@ -93,7 +93,14 @@ Undo restored the original points, redo restored the edited points, and Save pro
 Only the edited GLIF changed across the 75-file project.
 The test also forced WebGL2 context loss and denied adapters at startup to exercise the final CPU fallback. [Regression test](../web/gpu-fallback.cjs)
 
-Before switching defaults, repeat the drawing and save workflow on Firefox, Safari, and representative mobile hardware.
+The local standard build now selects its presenter automatically.
+In headless tests on the M4 Pro, Chrome 158 and Playwright WebKit 27.2 selected WebGPU and Firefox 157 selected WebGL2.
+All three reopened an edited two-master project with 74 unchanged source files.
+During a 60-frame Chrome drag on the Core fixture at DPR 2, p95 main-thread render and submission time was 8.0 ms on WebGPU, 10.4 ms on WebGL2, and 11.3 ms on CPU.
+At DPR 1, the same measurements were 6.6, 6.3, and 6.6 ms respectively.
+These timings end at submission and exclude compositor and display latency.
+The local GPU-enabled Wasm module measured 30.67 MB raw and 6.88 MB with Brotli quality 6, before HTTP headers and other assets.
+Before public rollout, repeat the workflow in shipping Safari and on physical touch and pen devices.
 Measure frame pacing during grid scrolling and point drags, startup transfer size, and memory under both GPU backends.
 The Imaging adapter targets `Rgba8Unorm`.
 Chrome on the tested Mac accepted that format and reported an extra copy because the preferred WebGPU canvas format is BGRA8.
@@ -101,8 +108,8 @@ Measure its cost alongside a preferred-format GPU blit before changing the prese
 
 ### 3. Carry real browser input through to Masonry
 
-The current host converts all pointers to one mouse and sends a release on browser cancellation.
-Use the [UI Events web adapter](https://docs.rs/ui-events-web/latest/ui_events_web/index.html) to carry pointer IDs, device kind, pressure, coalesced samples, and cancellation into the shared tools.
+The host forwards pointer identities, device kinds, pressure, coalesced samples, and cancellation through Linebender's [UI Events web adapter](https://docs.rs/ui-events-web/latest/ui_events_web/index.html).
+The Chromium touch regression exercises a committed point drag, an OS cancellation, and adding a second finger to zoom. [Input check](../web/pointer-input.cjs)
 Test mouse dragging, trackpad pan and zoom, pen drawing, and a second finger interrupting a drag.
 A cancelled drag must leave the source and undo history in the state specified by the shared tool.
 
@@ -114,7 +121,9 @@ Use fallback fonts for interface labels while keeping missing glyphs visible in 
 
 ### 4. Keep compiled work off the interaction thread
 
-Move compiled preview and TTF export to a Web Worker using the shared [font compiler](../src/font/compiler/mod.rs).
+TTF export snapshots the requested revision and runs the shared Rust compiler in a dedicated module worker.
+The browser test pauses worker startup, undoes the edit, and compares the resulting glyph table with an export of the original requested revision.
+Compiled preview still needs revision-aware worker scheduling. [Font compiler](../src/font/compiler/mod.rs) · [Export worker](../web/export-worker.js)
 Keep live drawing and mark positioning on the shared editing path described in the [Arabic text layout plan](ARABIC-TEXT-LAYOUT-PLAN.md).
 Send an immutable input snapshot with its document identity and revision, coalesce pending previews, and publish only preview results that still match the open document.
 Measure the main-thread cost of preparing and transferring that snapshot as well as the worker's compile time.

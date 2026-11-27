@@ -42,11 +42,22 @@ thread_local! {
     static HOST_REQUEST: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
-#[wasm_bindgen(
-    inline_js = "export function download_font(name, data) { const url = URL.createObjectURL(new Blob([data], {type:'font/ttf'})); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }"
-)]
+#[wasm_bindgen]
 extern "C" {
-    pub(crate) fn download_font(name: &str, data: &[u8]);
+    #[wasm_bindgen(catch, js_namespace = ["window", "runebender"], js_name = downloadExport)]
+    pub(crate) async fn download_export(name: &str, snapshot: Vec<u8>) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(js_namespace = ["window", "runebender"], js_name = exportFinished)]
+    pub(crate) fn export_finished();
+}
+
+/// Compile the immutable font snapshot in a dedicated browser worker.
+#[wasm_bindgen]
+#[expect(unreachable_pub, reason = "exported to JavaScript by wasm-bindgen")]
+pub fn compile_export(snapshot: &[u8]) -> Result<Vec<u8>, JsError> {
+    let font = serde_json::from_slice(snapshot)?;
+    let compiled = runebender::font::compiler::CompiledFont::build(font)
+        .map_err(|error| JsError::new(&error))?;
+    Ok(Arc::unwrap_or_clone(compiled.bytes))
 }
 use xilem::WidgetView;
 use xilem::core::ViewPathTracker;
@@ -88,18 +99,7 @@ fn demo_state() -> AppState {
 }
 
 trait BrowserApp {
-    fn pointer(
-        &mut self,
-        kind: u8,
-        x: f64,
-        y: f64,
-        button: i16,
-        buttons: u16,
-        count: u8,
-        modifiers: u8,
-        dx: f64,
-        dy: f64,
-    );
+    fn pointer(&mut self, event: PointerEvent);
     fn key(&mut self, down: bool, key: &str, code: &str, modifiers: u8, repeat: bool);
     fn resize(&mut self, width: u32, height: u32, scale: f64);
     fn scene(&mut self, elapsed_ms: f64) -> Scene;
@@ -365,61 +365,7 @@ where
     V: WidgetView<AppState, Widget: Sized> + 'static,
     F: Fn(&mut AppState) -> V + 'static,
 {
-    fn pointer(
-        &mut self,
-        kind: u8,
-        x: f64,
-        y: f64,
-        button: i16,
-        buttons: u16,
-        count: u8,
-        mods: u8,
-        dx: f64,
-        dy: f64,
-    ) {
-        let mut state = PointerState {
-            position: PhysicalPosition::new(x, y),
-            modifiers: modifiers(mods),
-            count,
-            ..Default::default()
-        };
-        for (bit, b) in [
-            (1, PointerButton::Primary),
-            (2, PointerButton::Secondary),
-            (4, PointerButton::Auxiliary),
-        ] {
-            if buttons & bit != 0 {
-                state.buttons.insert(b);
-            }
-        }
-        let button = Some(match button {
-            1 => PointerButton::Auxiliary,
-            2 => PointerButton::Secondary,
-            _ => PointerButton::Primary,
-        });
-        let event = match kind {
-            1 => PointerEvent::Down(PointerButtonEvent {
-                pointer: MOUSE,
-                button,
-                state,
-            }),
-            2 => PointerEvent::Up(PointerButtonEvent {
-                pointer: MOUSE,
-                button,
-                state,
-            }),
-            3 => PointerEvent::Scroll(PointerScrollEvent {
-                pointer: MOUSE,
-                delta: ScrollDelta::PixelDelta(PhysicalPosition::new(dx, dy)),
-                state,
-            }),
-            _ => PointerEvent::Move(PointerUpdate {
-                pointer: MOUSE,
-                current: state,
-                coalesced: vec![],
-                predicted: vec![],
-            }),
-        };
+    fn pointer(&mut self, event: PointerEvent) {
         self.root.handle_pointer_event(event);
         self.drain();
     }
@@ -558,6 +504,14 @@ where
     }
     fn host_result(&mut self, kind: &str, ok: bool, message: &str) {
         let note = match (kind, ok) {
+            ("export-finished", _) => {
+                if let Some(workspace) = self.app.workspace.as_mut() {
+                    workspace.export_pump();
+                }
+                self.rebuild();
+                self.dirty = true;
+                return;
+            }
             ("recovery", false) => {
                 format!("Local recovery unavailable: {message}. Save a source copy.")
             }
@@ -745,20 +699,50 @@ impl BrowserEditor {
             ),
         }
     }
-    pub fn pointer(
-        &mut self,
-        kind: u8,
-        x: f64,
-        y: f64,
-        button: i16,
-        buttons: u16,
-        count: u8,
-        mods: u8,
-        dx: f64,
-        dy: f64,
-    ) {
+    pub fn pointer(&mut self, event: &web_sys::PointerEvent, kind: &str, count: u8, scale: f64) {
+        use ui_events_web::pointer as dom;
+        let mut event = match kind {
+            "down" => dom::down_from_pointer_event(event, scale),
+            "up" => dom::up_from_pointer_event(event, scale),
+            "cancel" => dom::cancel_from_pointer_event(event),
+            _ => dom::move_from_pointer_event(
+                event,
+                &dom::Options {
+                    scale_factor: scale,
+                    collect_coalesced: true,
+                    collect_predicted: false,
+                },
+            ),
+        };
+        if let PointerEvent::Down(button) | PointerEvent::Up(button) = &mut event {
+            button.state.count = count;
+        }
+        self.host.pointer(event);
+    }
+    pub fn scroll(&mut self, x: f64, y: f64, dx: f64, dy: f64, mods: u8) {
+        self.host.pointer(PointerEvent::Scroll(PointerScrollEvent {
+            pointer: MOUSE,
+            state: PointerState {
+                position: PhysicalPosition::new(x, y),
+                modifiers: modifiers(mods),
+                ..Default::default()
+            },
+            delta: ScrollDelta::PixelDelta(PhysicalPosition::new(dx, dy)),
+        }));
+    }
+    pub fn pinch(&mut self, x: f64, y: f64, delta: f32) {
         self.host
-            .pointer(kind, x, y, button, buttons, count, mods, dx, dy);
+            .pointer(PointerEvent::Gesture(PointerGestureEvent {
+                pointer: PointerInfo {
+                    pointer_type: PointerType::Touch,
+                    ..MOUSE
+                },
+                state: PointerState {
+                    position: PhysicalPosition::new(x, y),
+                    ..Default::default()
+                },
+                gesture: PointerGesture::Pinch(delta),
+            }));
     }
     pub fn key(&mut self, down: bool, key: &str, code: &str, mods: u8, repeat: bool) {
         self.host.key(down, key, code, mods, repeat);

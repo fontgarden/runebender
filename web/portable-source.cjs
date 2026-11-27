@@ -102,6 +102,7 @@ async function roundTrip(engine, original, scratch) {
   try {
     const page = await newPage();
     await openFolder(page, original);
+    const backend = await page.evaluate(() => window.runebender.metrics().backend);
     const before = await openGlyph(page);
     await page.mouse.click(650, 350);
     await page.keyboard.press('Control+a');
@@ -130,7 +131,7 @@ async function roundTrip(engine, original, scratch) {
     assert.deepEqual(await openGlyph(reopened), { glyph: before.glyph, points: edited },
       'the edited outline survives opening the downloaded source in a fresh browser session');
     assert.deepEqual(pageErrors, []);
-    console.log(`${engine.name()} portable source passed: fresh reopen with the edited glyph and ${preserved} byte-identical files`);
+    console.log(`${engine.name()} (${backend}) portable source passed: fresh reopen with the edited glyph and ${preserved} byte-identical files`);
   } finally {
     await browser.close();
   }

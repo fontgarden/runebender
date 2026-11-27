@@ -7,9 +7,9 @@ cd "$(dirname "$0")/.."
 python3 web/prepare.py
 # Vello CPU selects its SIMD pipeline at compile time on WebAssembly.
 case "${1:-}" in
-  --gpu) set -- --features gpu ;;
-  "") set -- ;;
-  *) echo "Usage: $0 [--gpu]" >&2; exit 2 ;;
+  ""|--gpu) set -- --features gpu ;;
+  --cpu) set -- ;;
+  *) echo "Usage: $0 [--gpu|--cpu]" >&2; exit 2 ;;
 esac
 CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="-C target-feature=+simd128" cargo build --manifest-path web/Cargo.toml --locked --target wasm32-unknown-unknown --release "$@"
 bindgen_tool=${RUNEBENDER_WASM_BINDGEN:-wasm-bindgen}
@@ -23,3 +23,6 @@ cp web/recovery.js web/pkg/recovery.js
 # so a recovery-only update also gets a new loader and a fresh helper request.
 recovery_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/recovery.js").read_bytes()).hexdigest()[:16])')
 printf '\nexport { fontRecovery } from "./recovery.js?v=%s";\n' "$recovery_hash" >> web/pkg/runebender_browser.js
+cp web/export-worker.js web/pkg/export-worker.js
+worker_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/export-worker.js").read_bytes()).hexdigest()[:16])')
+printf '\nexport const exportWorkerUrl = new URL("./export-worker.js?v=%s", import.meta.url);\nexport const bindingsUrl = import.meta.url;\n' "$worker_hash" >> web/pkg/runebender_browser.js

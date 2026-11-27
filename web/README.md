@@ -2,8 +2,7 @@
 
 This is the desktop application's Xilem/Masonry widget tree, compiled to WASM.
 `src/application/browser.rs` embeds that tree in a browser host and sends input through Masonry.
-The default build paints its retained scene with Vello CPU and Canvas2D.
-The optional GPU build can paint that same scene with Vello Hybrid through WebGPU or WebGL2.
+The standard browser build paints the retained scene with Vello Hybrid through WebGPU or WebGL2 and falls back to Vello CPU with Canvas2D.
 
 The bundled Virtua Grotesk source opens in memory.
 File → Open accepts a UFO or a project folder with one top-level designspace and its referenced masters, including masters in subdirectories.
@@ -11,7 +10,9 @@ Choose the project folder you want included in an editable copy.
 Runebender includes sidecar files and skips Git internals and Finder metadata.
 Local AI processes stay outside the browser version.
 File → Export compiles the current in-memory font in Rust and downloads a TTF.
-Compilation currently runs on the main browser thread.
+The editor snapshots the font on the main thread and sends the snapshot to a dedicated Web Worker for TTF compilation.
+Later edits belong to the next export.
+Compiled preview still runs on the main thread.
 
 ## Open and save editable sources
 
@@ -68,10 +69,10 @@ Deploy only `index.html`, `app.js`, `pkg/`, `licenses/`, `manifest.webmanifest`,
 
 ## Test WebGPU and WebGL2 presentation
 
-Build with `./web/build.sh --gpu`, serve `web/` on localhost, and open `/?renderer=auto`.
+Build with `./web/build.sh`, serve `web/` on localhost, and open `/`.
 Automatic selection tries WebGPU, WebGL2, then Canvas2D.
 Use `?renderer=webgpu` or `?renderer=webgl2` to require a specific backend at startup.
-The URL without a renderer parameter selects the CPU reference.
+Use `?renderer=cpu` for the CPU reference or `./web/build.sh --cpu` for a smaller CPU-only artifact.
 Inspect `window.runebender.metrics().backend` for the active presenter.
 
 Both GPU paths render the recorded Masonry scene directly into an RGBA8 canvas surface.
@@ -79,7 +80,7 @@ The browser host keeps keyboard and pointer input on the original canvas and rep
 The open project, selection, and undo history belong to the same Rust editor throughout.
 
 With the GPU build served on port 4326 and Playwright installed, run `node web/gpu-fallback.cjs` in an environment with working WebGPU and WebGL2.
-Set `RUNEBENDER_CHROME` to select a Chrome executable and `RUNEBENDER_PROOFS` to save the compositor screenshots.
+Set `RUNEBENDER_ENGINE=webkit` for Playwright WebKit, `RUNEBENDER_CHROME` to select a Chrome executable and `RUNEBENDER_PROOFS` to save the compositor screenshots.
 The test compares the glyph grid, a cubic outline, and its control points against the CPU reference.
 It drags a point, destroys the WebGPU device, checks the edited outline on WebGL2, undoes and redoes the move, and saves through the portable source workflow.
 It reopens the extracted ZIP in a fresh browser session and compares every source file with the original.
@@ -161,8 +162,9 @@ When a check fails on a coordinate, measure the new position before you change t
 The default matrix of `quality.cjs` covers
 1×, 2×, and 1.25× displays; 1000–1440px windows; density changes without reload;
 actual outline dragging and undo/redo; painted zoom; splitter cursors; themes;
-keyboard focus; paste; composition events; and the Graph canvas. It also checks
-that the application does not continually repaint while idle.
+keyboard focus; paste; composition events; and the Graph canvas.
+It also checks that a pending worker export retains its original glyph data while the editor undoes the edit.
+An idle editor should stop requesting frames.
 
 Environment variables:
 
@@ -180,9 +182,13 @@ The composition checks dispatch DOM events; they do not certify every OS IME.
 The canvas tracks physical resolution independently of CSS layout. Masonry receives
 that same scale for layout, painting, and pointer input. Browser resize, resolution,
 and focus events keep it in sync. Mouse motion is coalesced per animation frame;
-only requested repaints run the renderer. A hidden native text input bridges paste
-and composition to the focused Masonry widget. The bundled Graph example is editable
-in memory; executing its proof/export workflow requires the desktop application.
+only requested repaints run the renderer.
+Linebender’s UI Events web adapter carries mouse, pen, and touch events into Masonry.
+A cancelled pointer or a second touch cancels the active drawing gesture on the outline canvas, and a two-finger spread zooms the glyph.
+`node web/pointer-input.cjs` exercises these paths with Chromium touch input.
+A hidden text area bridges paste, composition, and software-keyboard insertions and deletions to the focused widget.
+The bundled Graph example is editable in memory.
+Executing its proof and export workflow requires the desktop application.
 
 Run `node web/portable-source.cjs` to edit and reopen a downloaded two-master family in Firefox, WebKit, and Chromium.
 The check compares the entire file inventory and every untouched file byte-for-byte and exercises the permission fallback in Chromium.
