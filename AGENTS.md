@@ -66,9 +66,15 @@ cargo build --workspace --release --locked
 cargo deny --locked check advisories
 ```
 
-On hosts with less than 24 GiB of physical RAM, never overlap Cargo build, check, Clippy, doc, or test commands, including background jobs and subagents.
-Wait for one Cargo command to finish before starting the next; do not overlap browser smoke checks with a Cargo build on these hosts.
-On these hosts, set `CARGO_BUILD_JOBS=2` for Cargo commands; leave higher-memory hosts at their normal Cargo defaults unless memory pressure occurs.
+On laptops and hosts with less than 24 GiB of RAM, set `CARGO_BUILD_JOBS=2` and run only one heavy job at a time across all agents.
+This includes Cargo builds, checks, Clippy, docs, tests, and browser or GPU verification.
+Prefer an available hardware-backed browser for local rendering checks and run browser engines sequentially.
+If the user reports heat, stop the task's active workloads and verify that their child processes exited.
+
+Reuse each workspace's default Cargo target directory throughout a task.
+Keep temporary scripts, logs, and screenshots in one task directory and preserve evidence linked to the user.
+On this laptop, after final verification, check for other active builds and clean each workspace used (`cargo clean` at the root and `cargo clean --manifest-path web/Cargo.toml` for the browser).
+Keep requested deliverables outside Cargo target directories and remove disposable task files when finished.
 
 Ordinary unit tests use the repository-owned synthetic fonts in `tests/fixtures/core`.
 Full-font tests require `--features integration-fonts`; set `RUNEBENDER_TEST_FONTS` to the pinned Virtua Grotesk `sources` directory when the adjacent checkout is unavailable.
