@@ -310,7 +310,8 @@ pub(crate) struct EditorWidget {
     /// The resize handle under the pointer, for its hover state.
     ai_hover: Option<(i8, i8)>,
     ai_ghost: Option<Arc<ShapeGhost>>,
-    /// Text caret blink phase; reset whenever the person moves or edits it.
+    /// Shaped glyph under the Text tool pointer, including the mark within a cluster.
+    proof_hover: Option<(usize, Option<usize>)>,
     kern_hover: Option<(usize, String)>,
     kern_alt_down: bool,
     cursor_blink_elapsed_ns: u64,
@@ -496,7 +497,11 @@ impl Widget for EditorWidget {
             ctx.request_anim_frame();
             ctx.request_paint_only();
         }
-        if matches!(event, Update::HoveredChanged(false)) && self.kern_hover.take().is_some() {
+        if matches!(event, Update::HoveredChanged(false))
+            && (self.proof_hover.is_some() || self.kern_hover.is_some())
+        {
+            self.proof_hover = None;
+            self.kern_hover = None;
             ctx.request_render();
         }
     }

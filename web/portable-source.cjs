@@ -115,6 +115,12 @@ async function roundTrip(engine, original, scratch) {
     await page.waitForFunction(() => window.runebender.state().modified);
     const edited = await page.evaluate(() => window.runebender.state().points);
     assert.notDeepEqual(edited, before.points, 'the keyboard nudge moved the outline');
+    await page.keyboard.press('Control+z');
+    assert.deepEqual(await page.evaluate(() => window.runebender.state().points), before.points,
+      'undo restores the imported outline');
+    await page.keyboard.press('Control+Shift+z');
+    assert.deepEqual(await page.evaluate(() => window.runebender.state().points), edited,
+      'redo restores the outline about to be saved');
 
     const [download] = await Promise.all([
       page.waitForEvent('download').catch(async error => {

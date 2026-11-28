@@ -729,10 +729,15 @@ impl TextBuffer {
 
     /// The name of the glyph that a layout item draws.
     pub fn item_glyph_name(&self, item: &TextLayoutItem) -> Option<&str> {
-        match item.cluster_glyph {
-            None => self.sort(item.index)?.glyph_name(),
+        self.glyph_name_at(item.index, item.cluster_glyph)
+    }
+
+    /// The shaped glyph at a sort and cluster position, as returned by hit testing.
+    pub fn glyph_name_at(&self, index: usize, cluster_glyph: Option<usize>) -> Option<&str> {
+        match cluster_glyph {
+            None => self.sort(index)?.glyph_name(),
             Some(position) => self
-                .cluster_glyphs(item.index)
+                .cluster_glyphs(index)
                 .get(position)
                 .map(|glyph| glyph.name.as_str()),
         }
@@ -750,14 +755,7 @@ impl TextBuffer {
     /// The name of the glyph that is being edited: the active sort's own glyph, or the glyph
     /// of its cluster that [`Self::activate_cluster_glyph`] chose.
     pub fn active_glyph_name(&self) -> Option<&str> {
-        let active = self.active_sort?;
-        match self.active_cluster_glyph() {
-            Some(position) => self
-                .cluster_glyphs(active)
-                .get(position)
-                .map(|glyph| glyph.name.as_str()),
-            None => self.sort(active)?.glyph_name(),
-        }
+        self.glyph_name_at(self.active_sort?, self.active_cluster_glyph())
     }
 
     /// Make the sort at `index` the active one, editing the glyph of its cluster at

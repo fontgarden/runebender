@@ -33,7 +33,7 @@ pub(crate) struct IconClicked;
 
 pub(crate) struct IconWidget {
     icon: &'static str,
-    label: &'static str,
+    label: std::borrow::Cow<'static, str>,
     style: ControlStyle,
     /// Whether this is a rail tab: announced as a tab, with a fixed icon size.
     tab: bool,
@@ -202,7 +202,7 @@ impl Widget for IconWidget {
         _props: &PropertiesRef<'_>,
         node: &mut Node,
     ) {
-        node.set_label(self.label);
+        node.set_label(self.label.as_ref());
         node.add_action(Action::Click);
         if self.tab {
             node.set_selected(self.style.is_selected());
@@ -222,7 +222,7 @@ impl Widget for IconWidget {
 
 pub(crate) struct IconView<State> {
     icon: &'static str,
-    label: &'static str,
+    label: std::borrow::Cow<'static, str>,
     style: ControlStyle,
     tab: bool,
     icon_size: Option<f64>,
@@ -236,12 +236,12 @@ pub(crate) struct IconView<State> {
 pub(crate) fn icon_button<State: 'static, F: Fn(&mut State) + Send + Sync + 'static>(
     style: ControlStyle,
     icon: &'static str,
-    label: &'static str,
+    label: impl Into<std::borrow::Cow<'static, str>>,
     on_click: F,
 ) -> IconView<State> {
     IconView {
         icon,
-        label,
+        label: label.into(),
         style,
         tab: false,
         icon_size: None,
@@ -286,7 +286,7 @@ impl<State: 'static> View<State, (), ViewCtx> for IconView<State> {
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
         let w = IconWidget {
             icon: self.icon,
-            label: self.label,
+            label: self.label.clone(),
             style: self.style,
             tab: self.tab,
             icon_size: self.icon_size,
@@ -320,7 +320,10 @@ impl<State: 'static> View<State, (), ViewCtx> for IconView<State> {
             el.ctx.request_layout();
             el.ctx.request_render();
         }
-        el.widget.label = self.label;
+        if self.label != prev.label {
+            el.widget.label.clone_from(&self.label);
+            el.ctx.request_accessibility_update();
+        }
         el.widget.focus_target = self.focus_target.clone();
     }
 
@@ -356,7 +359,7 @@ mod tests {
     fn tool(focus_target: Option<Arc<Mutex<Option<WidgetId>>>>) -> IconWidget {
         IconWidget {
             icon: "text",
-            label: "Text tool",
+            label: "Text tool".into(),
             style: ControlStyle::new(&Palette::load("gray"), ControlKind::Tool),
             tab: false,
             icon_size: None,

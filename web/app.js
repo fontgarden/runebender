@@ -582,6 +582,12 @@ canvas.addEventListener('pointermove', e => {
   move = e;
   schedule();
 });
+canvas.addEventListener('pointerleave', e => {
+  if (!editor || activePointer || pinching) return;
+  move = undefined;
+  editor.pointer(e, 'leave', 0, scale);
+  schedule();
+});
 function endPointer(e) {
   if (!editor) return;
   touches.delete(e.pointerId);

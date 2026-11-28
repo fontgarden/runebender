@@ -157,6 +157,21 @@ impl Workspace {
         canvas::editor::Underlay {
             background,
             reference,
+            comparison_anchors: self
+                .font
+                .project
+                .document_sources()
+                .enumerate()
+                .filter(|(index, _)| {
+                    *index != self.font.active() && self.reference_layers.contains(index)
+                })
+                .filter_map(|(_, source)| {
+                    self.font
+                        .project
+                        .document_layer(&self.session.glyph_name, &source.default_layer())
+                })
+                .flat_map(|layer| layer.anchors().map(|anchor| anchor.position()))
+                .collect(),
             mark_cloud,
             proposal,
             brush_candidate,

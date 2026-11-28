@@ -30,6 +30,21 @@ async function checkOpeningProof(page) {
     await page.mouse.click(x, y);
     await page.waitForFunction(expected => window.runebender.state().glyph === expected, glyph);
   }
+  const weight = page.getByRole('group', { name: 'Weight', exact: true }).getByRole('slider');
+  if (!await weight.count()) {
+    const axes = await page.getByRole('button', { name: 'Axes', exact: true }).boundingBox();
+    await page.mouse.click(axes.x + axes.width / 2, axes.y + axes.height / 2);
+  }
+  assert.equal(await weight.getAttribute('aria-valuenow'), '400', 'Regular opens at Weight 400');
+  const track = await weight.boundingBox();
+  await page.mouse.click(track.x + track.width / 2, track.y + track.height / 2);
+  await page.getByText('Interpolated preview', { exact: true }).waitFor({ state: 'attached' });
+  assert.equal(Math.round(Number(await weight.getAttribute('aria-valuenow'))), 550);
+  await weight.focus();
+  await page.keyboard.press('End');
+  await weight.and(page.locator('[aria-valuenow="700"]')).waitFor({ state: 'attached' });
+  await page.keyboard.press('Home');
+  await weight.and(page.locator('[aria-valuenow="400"]')).waitFor({ state: 'attached' });
 }
 
 async function checkDemoCopy(page) {

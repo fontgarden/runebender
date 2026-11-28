@@ -2890,13 +2890,14 @@ impl Workspace {
                 "Mark",
                 "Shaping",
                 "Related",
-                "Editor Layers",
-                "Editor Axes",
                 "Measure",
                 "Samples",
                 "Neural",
                 "Local AI Shapes",
             ]);
+            if self.font.master_count() == 1 {
+                self.collapsed.extend(["Editor Layers", "Editor Axes"]);
+            }
         }
         self.mode = Mode::Editor(index);
     }

@@ -10,7 +10,7 @@ pub(in super::super) fn begin_kern(editor: &mut EditorWidget, at: Point) -> bool
     let Some(text) = editor.text.as_ref() else {
         return false;
     };
-    let Some(index) = text.kern_hit(at) else {
+    let Some((index, _)) = text.glyph_hit(at) else {
         return false;
     };
     let Some((a, b, boundary, rtl, original)) = text.buffer.drag_pair(index) else {

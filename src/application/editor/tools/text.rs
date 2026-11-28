@@ -932,6 +932,7 @@ impl TextState {
                     .is_some_and(|range| range.start < cluster_end && range.end > item.index);
                 Some(PlacedSort {
                     index: item.index,
+                    cluster_glyph: item.cluster_glyph,
                     outline: outline.clone(),
                     origin: Point::new(item.x, item.y),
                     advance: item.advance_width,
@@ -990,12 +991,13 @@ impl TextState {
         })
     }
 
-    /// Prefer visible ink where two heavily kerned advance boxes overlap.
-    pub(crate) fn kern_hit(&self, at: Point) -> Option<usize> {
-        self.ink_hit(at).map(|(index, _)| index).or_else(|| {
-            self.buffer
-                .hit_test(at.x, at.y, self.line_height, self.ascender, self.descender)
-                .active_sort
+    /// The shaped glyph targeted by the pointer, including its position within a cluster.
+    pub(crate) fn glyph_hit(&self, at: Point) -> Option<(usize, Option<usize>)> {
+        self.ink_hit(at).or_else(|| {
+            let hit =
+                self.buffer
+                    .hit_test(at.x, at.y, self.line_height, self.ascender, self.descender);
+            Some((hit.active_sort?, hit.cluster_glyph))
         })
     }
 
@@ -1004,13 +1006,10 @@ impl TextState {
     /// Ink wins over a sort box, so a click on a mark, or on the dots of a letter that `ccmp`
     /// decomposes, reports that glyph.
     pub(crate) fn click(&mut self, at: Point) -> Option<(usize, Option<usize>)> {
-        let hit = self
-            .buffer
-            .hit_test(at.x, at.y, self.line_height, self.ascender, self.descender);
-        let ink = self.ink_hit(at);
+        let glyph = self.glyph_hit(at);
         self.buffer
             .place_cursor_at(at.x, at.y, self.line_height, self.ascender, self.descender);
-        ink.or_else(|| Some((hit.active_sort?, hit.cluster_glyph)))
+        glyph
     }
 
     /// Activate the sort box under `at` without moving the text caret.
@@ -1046,6 +1045,7 @@ pub(crate) struct PlacedSort {
     pub nominal_width: f64,
     pub spacing_before: f64,
     pub index: usize,
+    pub cluster_glyph: Option<usize>,
     pub outline: Arc<BezPath>,
     pub origin: Point,
     pub advance: f64,

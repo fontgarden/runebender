@@ -5,21 +5,21 @@
 
 use super::tools::{hand, label, measure, metaball, pen, select, shapes, sketch, text};
 use super::*;
+use masonry::ui_events::pointer::PointerType;
 
 impl EditorWidget {
-    fn update_kern_hover(&mut self, ctx: &mut EventCtx<'_>, at: Point, alt: bool) {
+    fn update_text_hover(&mut self, ctx: &mut EventCtx<'_>, at: Point, alt: bool) {
         let design = self.session.viewport.screen_to_design(at);
         let over_card = self
             .metrics_panel_origin()
             .is_some_and(|(x, y)| Rect::new(x, y, x + PANEL_WIDTH, y + PANEL_HEIGHT).contains(at));
-        let hint = self
+        let text = self
             .text
             .as_ref()
-            .filter(|_| !over_card && self.interp.is_none())
-            .and_then(|t| {
-                let index = t.kern_hit(design)?;
-                Some((index, t.buffer.drag_pair(index)?))
-            })
+            .filter(|text| !over_card && self.interp.is_none() && text.preedit.is_empty());
+        let glyph = text.and_then(|t| t.glyph_hit(design));
+        let hint = glyph
+            .and_then(|(index, _)| Some((index, text?.buffer.drag_pair(index)?)))
             .map(|(index, (a, b, _, rtl, _))| {
                 (index, {
                     if rtl {
@@ -29,7 +29,8 @@ impl EditorWidget {
                     }
                 })
             });
-        if self.kern_hover != hint || self.kern_alt_down != alt {
+        if self.proof_hover != glyph || self.kern_hover != hint || self.kern_alt_down != alt {
+            self.proof_hover = glyph;
             self.kern_alt_down = alt;
             self.kern_hover = hint;
             ctx.request_cursor_icon_change();
@@ -98,7 +99,14 @@ impl EditorWidget {
             }
         }
         match event {
-            PointerEvent::Down(PointerButtonEvent { button, state, .. }) => {
+            PointerEvent::Down(PointerButtonEvent {
+                button,
+                state,
+                pointer,
+            }) => {
+                if pointer.pointer_type == PointerType::Touch && self.proof_hover.take().is_some() {
+                    ctx.request_render();
+                }
                 ctx.request_focus();
                 let at = ctx.local_position(state.position);
                 // GPUI and Web let any editing tool follow a composed sort on
@@ -200,10 +208,15 @@ impl EditorWidget {
                 }
                 ctx.set_handled();
             }
-            PointerEvent::Move(PointerUpdate { current, .. }) => {
+            PointerEvent::Move(PointerUpdate {
+                current, pointer, ..
+            }) => {
                 let at = ctx.local_position(current.position);
-                if self.tool == Tool::Text && matches!(self.drag, Drag::None) {
-                    self.update_kern_hover(ctx, at, current.modifiers.alt());
+                if self.tool == Tool::Text
+                    && matches!(self.drag, Drag::None)
+                    && pointer.pointer_type != PointerType::Touch
+                {
+                    self.update_text_hover(ctx, at, current.modifiers.alt());
                 }
                 let glyph_design = self.screen_to_glyph_design(at);
                 let glyph_affine = self.glyph_affine();
@@ -255,7 +268,7 @@ impl EditorWidget {
                                 .viewport
                                 .screen_to_design(ctx.local_position(up.state.position));
                             let _ = text::move_kern(self, pos.x);
-                            self.update_kern_hover(
+                            self.update_text_hover(
                                 ctx,
                                 ctx.local_position(up.state.position),
                                 up.state.modifiers.alt(),
@@ -299,6 +312,9 @@ impl EditorWidget {
                 };
                 let factor = (dy / 300.0).exp();
                 self.session.viewport.zoom_about(at, factor, 0.02, 64.0);
+                if self.tool == Tool::Text {
+                    self.update_text_hover(ctx, at, state.modifiers.alt());
+                }
                 ctx.request_render();
                 ctx.set_handled();
             }
@@ -311,6 +327,7 @@ impl EditorWidget {
                 let at = ctx.local_position(state.position);
                 let factor = (1.0 + f64::from(*delta)).max(0.1);
                 self.session.viewport.zoom_about(at, factor, 0.02, 64.0);
+                self.proof_hover = None;
                 ctx.request_render();
                 ctx.set_handled();
             }

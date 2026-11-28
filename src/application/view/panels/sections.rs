@@ -41,7 +41,19 @@ pub(crate) fn layers_section(app: &Workspace) -> Option<impl WidgetView<Workspac
             let (eye_layer, edit_layer) = (row.layer.clone(), row.layer);
             rows.push(layer_row(
                 pal,
-                row.name,
+                if row.editing && app.font.master_count() > 1 {
+                    format!(
+                        "{} · {}",
+                        row.name,
+                        if app.on_active_master() {
+                            "Editing"
+                        } else {
+                            "Source"
+                        }
+                    )
+                } else {
+                    row.name
+                },
                 row.editing,
                 row.visible,
                 Box::new(move |app| app.toggle_glyph_layer_visible(&eye_layer)),
@@ -141,7 +153,7 @@ fn layer_row(
             icon_button::icon_button(
                 ControlStyle::new(pal, ControlKind::Bare),
                 if visible { "eye-open" } else { "eye-closed" },
-                "Show this layer behind the edited layer",
+                format!("{} {name} overlay", if visible { "Hide" } else { "Show" }),
                 move |app: &mut Workspace| on_eye(app),
             )
             .icon_size(design::STATUS_ICON_SIZE)

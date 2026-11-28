@@ -383,6 +383,27 @@ mod layer_tests {
     }
 
     #[test]
+    fn comparing_master_anchors_keeps_the_editable_source_and_location() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core.designspace");
+        let mut app = Workspace::open(&fixture).unwrap();
+        app.open_glyph(app.font.index_of("A").unwrap());
+        assert!(!app.collapsed.contains("Editor Layers"));
+        assert!(!app.collapsed.contains("Editor Axes"));
+        assert!(app.underlay().comparison_anchors.is_empty());
+
+        app.reference_layers.insert(1);
+        assert_eq!(
+            app.underlay().comparison_anchors,
+            [kurbo::Point::new(320.0, 720.0)]
+        );
+        assert_eq!(app.font.active(), 0);
+        assert_eq!(app.axis_values, [400.0]);
+        app.set_master(1);
+        assert!(app.underlay().comparison_anchors.is_empty());
+    }
+
+    #[test]
     fn comparing_a_glyph_can_repair_a_rotated_master_and_undo_it() {
         use crate::application::app_action::AppAction;
         use runebender::font::LayerPointType::{Curve, Line, OffCurve};

@@ -11,6 +11,18 @@ impl EditorWidget {
     /// [`Widget::on_text_event`] calls this.
     pub(super) fn handle_text_event(&mut self, ctx: &mut EventCtx<'_>, event: &TextEvent) {
         if self.tool == Tool::Text {
+            let dismiss_hover = match event {
+                TextEvent::Keyboard(key) => {
+                    key.state == KeyState::Down && key.key != Key::Named(NamedKey::Alt)
+                }
+                TextEvent::Ime(_)
+                | TextEvent::ClipboardPaste(_)
+                | TextEvent::WindowFocusChange(false) => true,
+                _ => false,
+            };
+            if dismiss_hover && self.proof_hover.take().is_some() {
+                ctx.request_render();
+            }
             let alt = match event {
                 TextEvent::Keyboard(key) if key.key == Key::Named(NamedKey::Alt) => {
                     key.state == KeyState::Down

@@ -180,6 +180,8 @@ pub(crate) struct Underlay {
     pub background: Option<Arc<kurbo::BezPath>>,
     /// Another glyph, shown behind this one.
     pub reference: Option<Arc<kurbo::BezPath>>,
+    /// Anchor positions of the other masters whose overlay is visible.
+    pub comparison_anchors: Vec<Point>,
     /// Marks positioned by matching `_anchor`/`anchor` pairs.
     pub mark_cloud: Vec<Arc<kurbo::BezPath>>,
     /// A waiting proposal for this glyph, shown in warm amber.
@@ -270,6 +272,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
             ai_box: None,
             ai_hover: None,
             ai_ghost: None,
+            proof_hover: None,
             kern_hover: None,
             kern_alt_down: false,
             cursor_blink_elapsed_ns: 0,
@@ -357,6 +360,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                 .zip(prev.text.as_ref())
                 .is_some_and(|(a, b)| !a.same_context(b) || a.replaced_text(b))
         {
+            element.widget.proof_hover = None;
             element.widget.kern_hover = None;
             if matches!(element.widget.drag, Drag::Kern { .. })
                 && let Some(event) = tools::text::finish_kern(element.widget, true)

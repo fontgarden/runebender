@@ -767,6 +767,7 @@ impl BrowserEditor {
             "down" => dom::down_from_pointer_event(event, scale),
             "up" => dom::up_from_pointer_event(event, scale),
             "cancel" => dom::cancel_from_pointer_event(event),
+            "leave" => dom::leave_from_pointer_event(event),
             _ => dom::move_from_pointer_event(
                 event,
                 &dom::Options {

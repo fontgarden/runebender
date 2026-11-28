@@ -508,8 +508,8 @@ fn frame_budget_report() {
         time("text active origin", &|| {
             std::hint::black_box(state.active_origin());
         });
-        time("text kern hit", &|| {
-            std::hint::black_box(state.kern_hit(Point::new(300.0, 300.0)));
+        time("text glyph hit", &|| {
+            std::hint::black_box(state.glyph_hit(Point::new(300.0, 300.0)));
         });
     }
 

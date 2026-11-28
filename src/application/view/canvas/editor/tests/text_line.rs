@@ -682,6 +682,49 @@ fn the_frames_around_a_release_show_the_same_layout() {
     );
 }
 
+#[test]
+fn proof_caption_stays_inside_the_canvas_for_clipped_glyphs_and_long_names() {
+    let viewport = Size::new(250.0, 180.0);
+    for ink in [
+        Rect::new(-60.0, -30.0, 8.0, 6.0),
+        Rect::new(245.0, 155.0, 360.0, 260.0),
+        Rect::new(-500.0, -400.0, 1250.0, 900.0),
+    ] {
+        for width in [80.0, 300.0] {
+            let rect = paint::proof_caption_rect(viewport, ink, Size::new(width, 14.0), 2.0);
+            assert_eq!(rect.intersect(viewport.to_rect()), rect);
+        }
+    }
+}
+
+#[test]
+fn text_hover_names_the_shaped_glyph_without_changing_selection() {
+    let app = arabic_workspace("twodotshorizontalabove-ar");
+    let mut editor = line_editor(&app, "تت");
+    editor.tool = Tool::Text;
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (900, 700));
+    for (at, name) in [
+        (Point::new(190.0, 420.0), "twodotshorizontalabove-ar"),
+        (Point::new(240.0, 40.0), "behDotless-ar.fina"),
+    ] {
+        let screen = harness.edit_root_widget(|root| root.widget.session.viewport.affine() * at);
+        harness.mouse_move(screen);
+        harness.edit_root_widget(|root| {
+            let text = root.widget.text.as_ref().unwrap();
+            let (index, cluster) = root.widget.proof_hover.expect("hovering a placed glyph");
+            assert_eq!(text.buffer.glyph_name_at(index, cluster), Some(name));
+            assert_eq!(
+                text.buffer.active_glyph_name(),
+                Some("twodotshorizontalabove-ar")
+            );
+        });
+        assert!(harness.pop_action::<EditorEvent>().is_none());
+    }
+    harness.mouse_move(Point::new(-1.0, -1.0));
+    assert!(harness.edit_root_widget(|root| root.widget.proof_hover.is_none()));
+}
+
 /// `ccmp` decomposes each teh into the dotless skeleton and the dots: the line draws all four
 /// glyphs, and the dots, open in the editor, are edited at their own place in the line.
 #[test]

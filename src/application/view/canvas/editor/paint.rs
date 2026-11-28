@@ -241,11 +241,28 @@ impl EditorWidget {
                 }
             }
         }
+        let hover = self.proof_hover.filter(|_| {
+            self.tool == Tool::Text
+                && matches!(self.drag, Drag::None)
+                && !self.kern_alt_down
+                && self.interp.is_none()
+                && text.preedit.is_empty()
+        });
+        let mut caption = None;
         for sort in &placed {
             if !sort.active || self.tool == Tool::Text {
                 let affine = view_affine * Affine::translate(sort.origin.to_vec2());
-                painter.fill(&*sort.outline, ink).transform(affine).draw();
-                if fixed_scale {
+                let hovered = hover == Some((sort.index, sort.cluster_glyph));
+                let fill = if hovered { pal.role("selection") } else { ink };
+                painter.fill(&*sort.outline, fill).transform(affine).draw();
+                if hovered {
+                    let bounds = affine.transform_rect_bbox(sort.outline.bounding_box());
+                    caption = text
+                        .buffer
+                        .glyph_name_at(sort.index, sort.cluster_glyph)
+                        .map(|name| (bounds, name));
+                }
+                if fixed_scale && !hovered {
                     self.paint_heat(painter, &sort.outline, affine, false);
                 }
             }
@@ -268,6 +285,24 @@ impl EditorWidget {
                 let bottom = (view_affine * Point::new(0.0, sort.origin.y + sort_bottom)).y;
                 paint_metric_crosses(painter, [x0, x1], [top, bottom], ys, mark, pal.outline);
             }
+        }
+        if let Some((bounds, name)) = caption {
+            use crate::application::design::Space;
+            let pad = Space::Xs.px();
+            let size = TextSize::Body.px();
+            let label_size = Size::new(text_label::width(name, size), f64::from(size));
+            let rect = proof_caption_rect(self.size, bounds, label_size, pad);
+            painter.fill(rect, pal.canvas).draw();
+            painter.stroke(rect, &rule, pal.outline).draw();
+            text_label::draw_elided(
+                painter,
+                rect.center(),
+                name,
+                size,
+                pal.text,
+                Anchor::Middle,
+                rect.width() - 2.0 * pad,
+            );
         }
         if self.tool == Tool::Text && self.cursor_visible && !matches!(self.drag, Drag::Kern { .. })
         {
@@ -414,6 +449,18 @@ impl EditorWidget {
             painter
                 .stroke(
                     &(affine * (**ghost).clone()),
+                    &Stroke::new(pal.stroke),
+                    pal.layer_outline(),
+                )
+                .draw();
+        }
+        let radius = POINT_CURVE_RADIUS
+            * point_marker::widths(self.session.viewport.zoom).scale
+            * ANCHOR_DIAMOND_SCALE;
+        for anchor in &self.underlay.comparison_anchors {
+            painter
+                .stroke(
+                    anchor_diamond(affine * *anchor, radius),
                     &Stroke::new(pal.stroke),
                     pal.layer_outline(),
                 )
@@ -837,13 +884,7 @@ impl EditorWidget {
             let r = (POINT_CURVE_RADIUS + if selected { POINT_SELECTED_GROW } else { 0.0 })
                 * marker_scale
                 * ANCHOR_DIAMOND_SCALE;
-            let diamond = kurbo::BezPath::from_vec(vec![
-                kurbo::PathEl::MoveTo(Point::new(p.x, p.y - r)),
-                kurbo::PathEl::LineTo(Point::new(p.x + r, p.y)),
-                kurbo::PathEl::LineTo(Point::new(p.x, p.y + r)),
-                kurbo::PathEl::LineTo(Point::new(p.x - r, p.y)),
-                kurbo::PathEl::ClosePath,
-            ]);
+            let diamond = anchor_diamond(p, r);
             let halo = pal.point_halo.then(|| pal.role("halo"));
             point_marker::paint_ground(painter, &diamond, ink.interior, halo, widths);
             self.paint_marker_grid(painter, affine, p, r, marks::GridWindow::Diamond, ink.ring);
@@ -1213,4 +1254,28 @@ impl EditorWidget {
             }
         }
     }
+}
+
+fn anchor_diamond(p: Point, r: f64) -> kurbo::BezPath {
+    kurbo::BezPath::from_vec(vec![
+        kurbo::PathEl::MoveTo(Point::new(p.x, p.y - r)),
+        kurbo::PathEl::LineTo(Point::new(p.x + r, p.y)),
+        kurbo::PathEl::LineTo(Point::new(p.x, p.y + r)),
+        kurbo::PathEl::LineTo(Point::new(p.x - r, p.y)),
+        kurbo::PathEl::ClosePath,
+    ])
+}
+
+/// Keep the proof glyph's caption in the canvas even when zoom crops the glyph itself.
+pub(super) fn proof_caption_rect(canvas: Size, ink: Rect, label: Size, pad: f64) -> Rect {
+    let width = (label.width + 2.0 * pad).min(canvas.width);
+    let height = (label.height + 2.0 * pad).min(canvas.height);
+    let x = (ink.center().x - width / 2.0).clamp(0.0, canvas.width - width);
+    let preferred_y = if ink.y0 >= height + pad {
+        ink.y0 - height - pad
+    } else {
+        ink.y1 + pad
+    };
+    let y = preferred_y.clamp(0.0, canvas.height - height);
+    Rect::new(x, y, x + width, y + height)
 }

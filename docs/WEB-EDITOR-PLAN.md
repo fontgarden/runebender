@@ -142,6 +142,21 @@ Live drawing and mark positioning continue to use the shared editing path descri
 
 ### 5. Qualify a browser editing release
 
+The opening demo uses the repository's pinned two-master Virtua Grotesk designspace, including its OpenType features and original source files.
+In the Text tool, enter `A بَبِ A`, then target the final beh and the marks above and below it.
+In the outline editor, enable the Bold overlay while editing Regular to compare the source outlines and anchor positions.
+Use the Weight slider to inspect intermediate locations.
+
+The November 28 local round-trip check opened a two-master Core designspace, edited an outline, undid and redid the edit, downloaded the source ZIP, and reopened it in a fresh browser context.
+Firefox presented through WebGL2, and installed Chrome and Playwright WebKit through WebGPU.
+Every run retained the edited coordinates and preserved the other 76 files byte for byte. [Reproducible round-trip](../web/portable-source.cjs)
+
+| Manual qualification | Status and acceptance check |
+| --- | --- |
+| Physical tablet and pen | Pending. Draw and cancel a stroke, interrupt a drag with a second finger, enter proof text, dismiss the on-screen keyboard, then save and reopen the edit. |
+| Screen reader | Pending. Use a screen reader to navigate the grid, open a glyph and edit a named inspector field, then check the announced value after undo. |
+| Shipping Safari | Pending. The local Safari 26.6.2 WebDriver requires remote automation to be enabled before it can run an editing session. |
+
 Run the design session across desktop Chromium, Firefox, and WebKit, using each browser's available save path.
 Retain the existing [source round-trip](../web/portable-source.cjs) and [recovery](../web/recovery.cjs) checks, and repeat the interactive workflow on a Retina desktop and a touch or pen tablet.
 Record browser-specific limitations and compare each result with the baseline before claiming parity.

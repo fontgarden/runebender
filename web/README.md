@@ -63,7 +63,7 @@ Clearing site data also clears checkpoints.
 Selection, undo history, and graph-panel work are session-only.
 
 Run `node web/folder.cjs` with the Playwright variables below to check the opening demo and folder import.
-The check compares the demo ZIP with every bundled source file and selects an Arabic final form and both combining marks in the opening proof.
+The check compares the demo ZIP with every bundled source file, selects an Arabic final form and both combining marks in the opening proof, and exercises Regular, Bold, and an intermediate weight.
 It then opens the Virtua Grotesk sources through the test hooks, edits a point, and compares the saved file set with the opened one.
 
 Run `node web/hoi-preservation.cjs` against the built editor to check that HOI Shapes opens and all 18 unchanged GLIFs retain their exact bytes in a browser save package.

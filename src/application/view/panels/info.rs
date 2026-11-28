@@ -216,6 +216,12 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         },
     );
     Either::B(recipes::panel_stack((
+        editing.then(|| {
+            recipes::panel_stack((
+                layers_section(app).map(|body| recipes::panel_group(pal, body)),
+                axes_section(app, "Editor Axes").map(|body| recipes::panel_group(pal, body)),
+            ))
+        }),
         // GPUI leads edit mode with selection geometry and its tools;
         // the overview still begins with glyph identity because these
         // optional edit groups disappear there.
@@ -273,9 +279,8 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         (!editing).then(|| recipes::panel_group(pal, groups_section(app))),
         (!editing).then(|| recipes::panel_group(pal, compare_section(app))),
         (!editing).then(|| recipes::panel_group(pal, features_section(app))),
-        layers_section(app).map(|body| recipes::panel_group(pal, body)),
-        editing
-            .then(|| axes_section(app, "Editor Axes"))
+        (!editing)
+            .then(|| layers_section(app))
             .flatten()
             .map(|body| recipes::panel_group(pal, body)),
         editing.then(|| recipes::panel_group(pal, measure_section(app))),
