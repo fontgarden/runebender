@@ -9,6 +9,10 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 
 ### Added
 
+- The browser demo opens the full Virtua Grotesk designspace, including Regular, Bold, OpenType features, and the source license.
+- The browser renderer can switch from WebGPU to WebGL2 after an edit and preserve the selection and undo history.
+  Canvas2D provides a further fallback.
+- In the glyph editor, Layers can overlay another master’s outline and anchors, and the Text tool highlights the shaped glyph under the pointer and displays its name.
 - The native `check-proof` command checks a project's words at chosen axis locations and compares their glyphs, positions, and optional reference images.
   Pass `--trace-case` to inspect the OpenType lookups that shaped one case using HarfBuzz.
 - The Shaping panel lists the scripts, language systems and features in the font and can enable discretionary features.

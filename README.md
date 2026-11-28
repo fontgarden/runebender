@@ -21,6 +21,9 @@ cargo install --git https://github.com/fontgarden/runebender
 This installs development source rather than the frozen alpha release.
 Linux source builds and the [browser editor](https://runebender.org/wasm-editor/) are experimental; this release has no Intel Mac or Windows installer.
 
+The browser opens the editable Virtua Grotesk Regular and Bold sources.
+Try a weight between the masters, edit a glyph, and use Save As to keep an editable copy. [Open the demo](https://runebender.org/wasm-editor/) · [Browser guide](web/README.md)
+
 ## Font formats
 
 Runebender opens and saves UFO and Designspace sources.

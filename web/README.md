@@ -7,6 +7,9 @@ The standard browser build paints the retained scene with Vello Hybrid through W
 The opening demo loads the pinned Virtua Grotesk designspace, both UFO masters, and their OpenType features from `assets/font-sources/variable-fonts/VirtuaGrotesk`.
 The build packs these files for the same in-memory importer used by File → Open.
 An editable copy includes the original license.
+In a glyph editor, open Layers and turn on the Bold eye while editing Regular to compare outlines and anchor positions.
+Use the Weight slider to preview locations between 400 and 700.
+With the Text tool, type `A بَبِ A` and hover over a vowel mark or the final beh to see the shaped glyph name before selecting it.
 File → Open accepts a UFO or a project folder with one top-level designspace and its referenced masters, including masters in subdirectories.
 Choose the project folder you want included in an editable copy.
 Runebender includes sidecar files and skips Git internals and Finder metadata.

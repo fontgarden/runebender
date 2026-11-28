@@ -296,7 +296,8 @@ Run on macOS with Rust from `rust-toolchain.toml`, Python 3.12 or later, and App
 This runs `cargo build --release --locked --bin runebender --features macos-updater` before packaging.
 It gets the version and output directory from Cargo and the minimum macOS version from the built executable.
 The default package targets the current Mac's architecture.
-On hosts with less than 24 GiB of memory, the command sets `CARGO_BUILD_JOBS=2`; do not run another Cargo command concurrently on those hosts.
+The command sets `CARGO_BUILD_JOBS=2` automatically below 24 GiB of memory.
+On laptops, set this explicitly and serialize builds and browser checks as described in [the repository instructions](../AGENTS.md#build-and-test).
 
 Each build goes into a fresh timestamped directory under `target/macos/` on an Apple Silicon host with Cargo's default target directory.
 The directory contains the `.dmg`, `SHA256SUMS`, `build-info.json`, and `volume/Runebender.app`.

@@ -73,7 +73,8 @@ cargo doc --workspace --no-deps --locked
 
 CI also checks TOML formatting with `taplo fmt --check` and spelling with `typos`; tool versions and all platform-specific commands live in the [CI workflow](../.github/workflows/ci.yml).
 For dependency changes, run the root and browser advisory checks described there and review both lockfiles when both workspaces are affected.
-On machines with less than 24 GiB RAM, set `CARGO_BUILD_JOBS=2` and run Cargo and browser checks sequentially, not in parallel.
+On laptops and hosts with less than 24 GiB of RAM, set `CARGO_BUILD_JOBS=2` and run Cargo and browser checks one at a time across all agents.
+Follow the [repository instructions](../AGENTS.md#build-and-test) for final cleanup.
 Shared editor changes also need the [browser build and smoke checks](../web/README.md#browser-quality-checks).
 Use [headless screenshots](UI-DESIGN.md#headless-screenshots) for visual work, but do not treat screenshots as proof of native input, accessibility, or GPU behavior.
 See [engine benchmarks](BENCHMARKS.md) for repeatable performance measurements rather than timing a debug build.

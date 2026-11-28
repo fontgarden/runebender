@@ -142,6 +142,10 @@ Live drawing and mark positioning continue to use the shared editing path descri
 
 ### 5. Qualify a browser editing release
 
+The [public editor](https://runebender.org/wasm-editor/) shipped the full demo and GPU fallback from revision `2c10624f`.
+The live smoke check verified the WASM digest, Arabic mark selection, the weight sweep, and a downloaded source ZIP identical to the bundled project.
+The [live build manifest](https://runebender.org/app/build-info.json) identifies the currently deployed revision.
+
 The opening demo uses the repository's pinned two-master Virtua Grotesk designspace, including its OpenType features and original source files.
 In the Text tool, enter `A بَبِ A`, then target the final beh and the marks above and below it.
 In the outline editor, enable the Bold overlay while editing Regular to compare the source outlines and anchor positions.
