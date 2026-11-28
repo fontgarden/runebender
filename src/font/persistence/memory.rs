@@ -43,7 +43,7 @@ struct EmbeddedGlifFontInfo {
 
 /// Decode an embedded font-info plus raw-GLIF JSON bundle into canonical Project ownership.
 ///
-/// This is the browser demo's compact transport format, not a persisted font format.
+/// This compact transport is available for hosts that only supply a single layer of outlines.
 pub fn project_from_embedded_glif_json(
     source_path: PathBuf,
     json: &str,
@@ -1024,14 +1024,16 @@ mod tests {
 
     #[test]
     fn embedded_glif_json_enters_project_canonically() {
-        let project = project_from_embedded_glif_json(
-            PathBuf::from("VirtuaGrotesk-Regular.ufo"),
-            include_str!("../../../web/demo-font.json"),
-        )
-        .expect("the browser demo imports");
+        let embedded = serde_json::json!({
+            "info": {"familyName": "Sample", "styleName": "Regular", "unitsPerEm": 1000.0,
+                     "ascender": 800.0, "descender": -200.0, "capHeight": 700.0, "xHeight": 500.0},
+            "glyphs": [std::str::from_utf8(GLIF).unwrap()],
+        });
+        let project = project_from_embedded_glif_json("Sample.ufo".into(), &embedded.to_string())
+            .expect("the single-layer fixture imports");
         let source = project.source_id(0).unwrap();
         let layer = project.document_source(source).unwrap().default_layer();
-        assert_eq!(project.glyph_names().count(), 863);
+        assert_eq!(project.glyph_names().count(), 1);
         assert_eq!(
             project
                 .document_font_info(source)
@@ -1039,7 +1041,7 @@ mod tests {
                 .names
                 .family_name
                 .as_deref(),
-            Some("Virtua Grotesk")
+            Some("Sample")
         );
         assert_eq!(
             project
@@ -1047,10 +1049,10 @@ mod tests {
                 .unwrap()
                 .metrics
                 .units_per_em,
-            Some(1024.0)
+            Some(1000.0)
         );
         let a = project.document_layer("A", &layer).unwrap();
-        assert_eq!(a.width(), 716.0);
+        assert_eq!(a.width(), 600.0);
         assert_eq!(a.codepoints().collect::<Vec<_>>(), ['A']);
         assert!(!project.is_modified());
     }

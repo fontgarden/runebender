@@ -65,6 +65,25 @@ def check_browser_pins(root, url, rev, *, update_pins=False):
         print(f'Pinned {manifest.relative_to(root)} to {url}@{rev[:8]}', file=sys.stderr)
 
 
+def prepare_demo(root):
+    """Pack the pinned source tree in the same format as an opened browser folder."""
+    source = root / 'assets/font-sources/variable-fonts/VirtuaGrotesk'
+    entries = []
+    payload = bytearray()
+    for path in sorted(source.rglob('*')):
+        relative = path.relative_to(source)
+        if any(part.startswith('.') for part in relative.parts) or not path.is_file():
+            continue
+        content = path.read_bytes()
+        entries.append([relative.as_posix(), len(payload), len(content)])
+        payload.extend(content)
+    manifest = json.dumps(entries, separators=(',', ':')).encode()
+    bundle = len(manifest).to_bytes(4, 'little') + manifest + payload
+    target = root / 'web/target/demo.bundle'
+    if not target.exists() or target.read_bytes() != bundle:
+        target.write_bytes(bundle)
+
+
 def prepare(root, *, update_pins=False):
     metadata = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--locked', '--format-version', '1'], cwd=root
@@ -111,6 +130,7 @@ tracing = "{plain('tracing')}"
 tokio = {{ version = "1.50", features = ["rt", "time", "sync"] }}
 usvg = "{plain('usvg')}"
 ''')
+    prepare_demo(root)
     print(
         f'Prepared pinned Xilem widget adapter {version} from {url}@{rev[:8]} '
         'with a single-thread browser runtime'

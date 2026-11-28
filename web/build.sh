@@ -2,7 +2,7 @@
 # Build the real Xilem widget tree for the browser; desktop dependencies stay untouched.
 set -eu
 cd "$(dirname "$0")/.."
-# Validate tracked pins; only the ignored web/target adapter is generated.
+# Validate tracked pins and generate the adapter and demo source bundle under web/target.
 # Pin updates are explicit: python3 web/prepare.py --update-pins
 python3 web/prepare.py
 # Vello CPU selects its SIMD pipeline at compile time on WebAssembly.

@@ -97,14 +97,13 @@ fn start_preview(snapshot: Vec<u8>, job: runebender::font::compiler::PreviewJob)
     });
 }
 
-fn demo_state() -> AppState {
-    let project = runebender::font::persistence::memory::project_from_embedded_glif_json(
-        "VirtuaGrotesk-Regular.ufo".into(),
-        include_str!("../../web/demo-font.json"),
-    )
-    .expect("the embedded browser demo font is valid");
-    project.set_preview_worker(start_preview);
-    let mut workspace = Workspace::from_model(FontModel::from_project(project)).unwrap();
+fn demo_state() -> (AppState, MemoryBookkeeping) {
+    let files = parse_bundle(include_bytes!("../../web/target/demo.bundle"))
+        .expect("the bundled Virtua Grotesk sources have a valid manifest");
+    let opened =
+        open_memory_project(None, &files).expect("the bundled Virtua Grotesk project opens");
+    opened.project.set_preview_worker(start_preview);
+    let mut workspace = Workspace::from_model(FontModel::from_project(opened.project)).unwrap();
     // Open a real, editable graph in memory so Graph is useful on first visit.
     workspace.new_graph_file();
     let graph = serde_json::from_str(include_str!("../../web/demo.graph.json")).unwrap();
@@ -112,13 +111,14 @@ fn demo_state() -> AppState {
     workspace.graph.open.as_mut().unwrap().path = "example.graph.json".into();
     workspace.mode = Mode::Overview;
     workspace.note = "Browser session — Save As to keep an editable copy".into();
-    AppState {
+    let app = AppState {
         palette: workspace.palette.clone(),
         theme_id: workspace.theme_id,
         workspace: Some(workspace),
         notice: None,
         running: true,
-    }
+    };
+    (app, opened.bookkeeping)
 }
 
 trait BrowserApp {
@@ -221,8 +221,8 @@ struct Host<V: WidgetView<AppState, Widget: Sized>, F> {
     ime_position: [f64; 2],
     clipboard: Option<String>,
     painted_theme: &'static str,
-    /// Save bookkeeping for a font opened from the page's folder; none for the demo font.
-    bookkeeping: Option<MemoryBookkeeping>,
+    /// Original source files and paths for editable copies and subsequent saves.
+    bookkeeping: MemoryBookkeeping,
     /// The folder's own name when the user opened a UFO directory itself.
     ufo_root: Option<String>,
     pending_save: Option<PendingSave>,
@@ -266,15 +266,12 @@ where
         self.rebuild();
         self.dirty = true;
     }
-    fn encode_save(&mut self, full_copy: bool) -> Result<MemorySave, String> {
+    fn encode_save(&self, full_copy: bool) -> Result<MemorySave, String> {
         let workspace = self.app.workspace.as_ref().ok_or("no open font")?;
-        let bookkeeping = self
-            .bookkeeping
-            .get_or_insert_with(MemoryBookkeeping::default);
         if full_copy {
-            memory_save_as_files(&workspace.font.project, bookkeeping)
+            memory_save_as_files(&workspace.font.project, &self.bookkeeping)
         } else {
-            memory_save_files(&workspace.font.project, bookkeeping)
+            memory_save_files(&workspace.font.project, &self.bookkeeping)
         }
     }
 
@@ -511,7 +508,7 @@ where
             .unwrap_or_else(|| "font".into());
         match self.install_project(opened.project, &label, opened.bookkeeping.project_files()) {
             Ok(()) => {
-                self.bookkeeping = Some(opened.bookkeeping);
+                self.bookkeeping = opened.bookkeeping;
                 self.ufo_root = ufo_name;
                 self.pending_save = None;
                 String::new()
@@ -678,7 +675,7 @@ where
     }
 }
 fn create<V, F>(
-    mut app: AppState,
+    (mut app, bookkeeping): (AppState, MemoryBookkeeping),
     logic: F,
     width: u32,
     height: u32,
@@ -720,7 +717,7 @@ where
         ime_position: [0., 0.],
         clipboard: None,
         painted_theme: app.theme_id,
-        bookkeeping: None,
+        bookkeeping,
         ufo_root: None,
         pending_save: None,
         app,

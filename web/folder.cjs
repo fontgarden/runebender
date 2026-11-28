@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const { withPixels } = require('./capture-pixels.cjs');
 const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
 const fonts = process.env.RUNEBENDER_TEST_FONTS || path.join(__dirname, '../../virtua-grotesk/sources');
@@ -14,6 +15,41 @@ function readTree(root, directory, out) {
     else out.push([path.relative(root, full).split(path.sep).join('/'), [...fs.readFileSync(full)]]);
   }
 }
+// Open the first grid cell, type the mixed-script proof and select the joined glyph and marks.
+// At 1280 × 800 these coordinates lie inside the ink of the Regular master.
+async function checkOpeningProof(page) {
+  await page.mouse.dblclick(362, 105, { delay: 100 });
+  await page.waitForFunction(() => window.runebender.state().mode === 'editor');
+  const text = await page.getByRole('button', { name: 'Text', exact: true }).boundingBox();
+  await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
+  await page.mouse.click(560, 387);
+  await page.keyboard.insertText('A بَبِ A');
+  for (const [x, y, glyph] of [
+    [745, 245, 'fatha-ar'], [625, 338, 'beh-ar.fina'], [641, 427, 'kasra-ar'],
+  ]) {
+    await page.mouse.click(x, y);
+    await page.waitForFunction(expected => window.runebender.state().glyph === expected, glyph);
+  }
+}
+
+async function checkDemoCopy(page) {
+  await page.locator('#app').focus();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'), page.keyboard.press('Control+Shift+s'),
+  ]);
+  const demo = path.join(__dirname, '../assets/font-sources/variable-fonts/VirtuaGrotesk');
+  execFileSync('python3', ['-c', `
+import pathlib, sys, zipfile
+source = pathlib.Path(sys.argv[2])
+files = {p.relative_to(source).as_posix(): p for p in source.rglob('*')
+         if p.is_file() and not any(part.startswith('.') for part in p.relative_to(source).parts)}
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    assert set(archive.namelist()) == set(files), 'the demo copy has a different source inventory'
+    for name, original in files.items():
+        assert archive.read(name) == original.read_bytes(), name
+`, await download.path(), demo]);
+}
+
 (async () => {
   const files = [];
   for (const name of fs.readdirSync(fonts)) {
@@ -25,12 +61,15 @@ function readTree(root, directory, out) {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.RUNEBENDER_CHROME });
   try {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    await page.addInitScript(() => { window.showDirectoryPicker = undefined; });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
     await page.waitForFunction(() => window.runebender);
     const state = () => page.evaluate(() => window.runebender.state());
-    assert.equal((await state()).source, 'VirtuaGrotesk-Regular.ufo', 'the demo font is open first');
+    assert.equal((await state()).source, 'VirtuaGrotesk.designspace', 'the full variable demo opens first');
+    await checkDemoCopy(page);
+    await checkOpeningProof(page);
     const error = await page.evaluate(files => window.runebender.openFiles(null, files.map(([p, b]) => [p, new Uint8Array(b)])), files);
     assert.equal(error, '', 'the folder opens');
     let opened = await state();

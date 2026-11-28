@@ -4,7 +4,9 @@ This is the desktop application's Xilem/Masonry widget tree, compiled to WASM.
 `src/application/browser.rs` embeds that tree in a browser host and sends input through Masonry.
 The standard browser build paints the retained scene with Vello Hybrid through WebGPU or WebGL2 and falls back to Vello CPU with Canvas2D.
 
-The bundled Virtua Grotesk source opens in memory.
+The opening demo loads the pinned Virtua Grotesk designspace, both UFO masters, and their OpenType features from `assets/font-sources/variable-fonts/VirtuaGrotesk`.
+The build packs these files for the same in-memory importer used by File → Open.
+An editable copy includes the original license.
 File → Open accepts a UFO or a project folder with one top-level designspace and its referenced masters, including masters in subdirectories.
 Choose the project folder you want included in an editable copy.
 Runebender includes sidecar files and skips Git internals and Finder metadata.
@@ -60,9 +62,9 @@ A downloaded copy keeps its last checkpoint available because the browser can st
 Clearing site data also clears checkpoints.
 Selection, undo history, and graph-panel work are session-only.
 
-Run `node web/folder.cjs` with the Playwright variables below to check this path: it
-opens the Virtua Grotesk sources through the test hooks, edits a point, and compares the
-saved file set with the opened one.
+Run `node web/folder.cjs` with the Playwright variables below to check the opening demo and folder import.
+The check compares the demo ZIP with every bundled source file and selects an Arabic final form and both combining marks in the opening proof.
+It then opens the Virtua Grotesk sources through the test hooks, edits a point, and compares the saved file set with the opened one.
 
 Run `node web/hoi-preservation.cjs` against the built editor to check that HOI Shapes opens and all 18 unchanged GLIFs retain their exact bytes in a browser save package.
 The check also copies the family into Chromium's temporary origin-private file system with Save As and reopens it.
