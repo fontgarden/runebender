@@ -1,5 +1,6 @@
 # Runebender documentation
 
+[Why Runebender?](why-runebender.md) makes the case for the stack and its role in AI-assisted type design.
 The [main README](../README.md) introduces the project and its local build commands.
 The [contributor guide](CONTRIBUTING.md) covers setup, tests, source ownership, and review policy.
 [AGENTS.md](../AGENTS.md) records detailed engineering instructions and links to the canonical architecture and design documentation on [runebender.org](https://runebender.org).
