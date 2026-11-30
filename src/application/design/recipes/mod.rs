@@ -10,7 +10,9 @@
 //! Body layouts use `Region::Form`, `Region::Inline`, or `Region::List` without
 //! adding another outer inset. See `docs/UI-DESIGN.md` for a complete contributor example.
 
+mod bounds;
 pub(crate) mod proof;
+pub(crate) use bounds::{BoundsEditor, BoundsField};
 
 use crate::application::design::controls::control::{ControlWidget, control};
 use crate::application::widgets::icon_paint;

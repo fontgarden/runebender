@@ -13,11 +13,10 @@ use crate::application::design::{
 };
 use crate::application::editor::session::Session;
 use crate::application::view::chrome::direction_chips;
+use crate::application::view::label;
 use crate::application::view::panels::tabs::tab_chip;
-use crate::application::view::{label, text_input};
-use crate::application::widgets::icon_paint;
-use crate::application::widgets::input_typography;
 use crate::application::workspace::{Mode, Workspace};
+
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
 use xilem::WidgetView;
@@ -672,158 +671,36 @@ pub(crate) fn tbtn(
     })
 }
 
-/// Coordinates: the 9-point reference picker beside compact X/Y/W/H fields.
-/// GPUI keeps this panel up whether or not anything is selected, so the
-/// inspector does not jump.
+/// The selection's position and size about a reference point, also shown when no points are selected.
 pub(crate) fn coordinates_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::design::{
-        COORD_LABEL_WIDTH, COORD_PICKER_EDGE, COORD_PICKER_GAP, COORD_PICKER_INSET,
-    };
-    use runebender::outline::path::Quadrant;
-    const QUADRANTS: [Quadrant; 9] = [
-        Quadrant::TopLeft,
-        Quadrant::Top,
-        Quadrant::TopRight,
-        Quadrant::Left,
-        Quadrant::Center,
-        Quadrant::Right,
-        Quadrant::BottomLeft,
-        Quadrant::Bottom,
-        Quadrant::BottomRight,
-    ];
-    let pal = &app.palette;
-    let dot = |q: Quadrant| {
-        let active = app.coord_quadrant == q;
-        let (icon, color) = if active {
-            ("coordinate-dot-selected", pal.editor_control_ink())
-        } else {
-            ("coordinate-dot", pal.outline)
-        };
-        let label = match q {
-            Quadrant::TopLeft => "Top left reference",
-            Quadrant::Top => "Top reference",
-            Quadrant::TopRight => "Top right reference",
-            Quadrant::Left => "Left reference",
-            Quadrant::Center => "Center reference",
-            Quadrant::Right => "Right reference",
-            Quadrant::BottomLeft => "Bottom left reference",
-            Quadrant::Bottom => "Bottom reference",
-            Quadrant::BottomRight => "Bottom right reference",
-        };
-        sized_box(
-            // A swatch's opaque face hides the grid lines that run through each ring.
-            button(
-                ControlStyle::new(pal, ControlKind::Swatch),
-                icon_paint::view(icon, label, color, ControlSize::Dot.px()),
-                move |app: &mut Workspace| {
-                    app.coord_quadrant = q;
-                    app.refresh_coord_bufs();
-                },
-            )
-            .padding(Space::None),
-        )
-        .dims(Dimensions::fixed(
-            ControlSize::Dot.length(),
-            ControlSize::Dot.length(),
-        ))
-    };
-    let row = |a: usize| {
-        xrow(
-            Region::List,
-            (
-                dot(QUADRANTS[a]),
-                dot(QUADRANTS[a + 1]),
-                dot(QUADRANTS[a + 2]),
-            ),
-        )
-        .gap(Length::px(COORD_PICKER_GAP))
-    };
-    let picker_buttons = sized_box(
-        xcolumn(Region::List, (row(0), row(3), row(6))).gap(Length::px(COORD_PICKER_GAP)),
-    )
-    .padding(Length::px(COORD_PICKER_INSET));
-    let picker = sized_box(xilem::view::zstack((
-        icon_paint::view(
-            "coordinate-grid",
-            "Reference grid",
-            pal.outline,
-            COORD_PICKER_EDGE,
+    use recipes::{BoundsEditor, BoundsField, Group, Row};
+
+    let positioned = app.coord_bounds.is_some();
+    let bounds = BoundsEditor {
+        reference: app.coord_quadrant,
+        on_reference: Workspace::set_coord_reference,
+        x: BoundsField::new(&app.coord_x_buf, positioned, |app, value| {
+            app.set_coord(0, value);
+        }),
+        y: BoundsField::new(&app.coord_y_buf, positioned, |app, value| {
+            app.set_coord(1, value);
+        }),
+        width: BoundsField::new(
+            &app.coord_w_buf,
+            app.can_resize_coords(true),
+            |app, value| app.set_coord_size(true, value),
         ),
-        picker_buttons,
-    )))
-    .dims(Dimensions::fixed(
-        Length::px(COORD_PICKER_EDGE),
-        Length::px(COORD_PICKER_EDGE),
-    ));
-    let field = |name: &'static str, value: String, axis: usize| {
-        xrow(
-            Region::Inline,
-            (
-                sized_box(
-                    // Right-aligned, so every letter sits the same distance from its field.
-                    label(name)
-                        .text_size(TextSize::Body.px())
-                        .text_alignment(masonry::TextAlign::End)
-                        .color(pal.text_muted),
-                )
-                .dims(Dimensions::new(
-                    Dim::Fixed(Length::px(COORD_LABEL_WIDTH)),
-                    Dim::Auto,
-                )),
-                sized_box(input_typography::input_typography(
-                    text_input(value, move |app: &mut Workspace, v| {
-                        if axis < 2 {
-                            app.set_coord(axis, v);
-                        } else {
-                            app.set_coord_size(axis == 2, v);
-                        }
-                    })
-                    .text_color(pal.text),
-                    pal.text,
-                ))
-                .dims(Dimensions::new(
-                    Dim::Stretch,
-                    Dim::from(ControlSize::Control),
-                ))
-                .flex(1.0),
-            ),
-        )
-        .gap(Space::Sm)
+        height: BoundsField::new(
+            &app.coord_h_buf,
+            app.can_resize_coords(false),
+            |app, value| app.set_coord_size(false, value),
+        ),
     };
-    recipes::section(
+    recipes::section_of(
         app,
         "Coordinates",
         "Coordinates",
-        xrow(
-            Region::Inline,
-            (
-                picker,
-                xcolumn(
-                    Region::List,
-                    (
-                        xrow(
-                            Region::Inline,
-                            (
-                                field("X", app.coord_x_buf.clone(), 0).flex(1.0),
-                                field("W", app.coord_w_buf.clone(), 2).flex(1.0),
-                            ),
-                        )
-                        .gap(Space::Md),
-                        xrow(
-                            Region::Inline,
-                            (
-                                field("Y", app.coord_y_buf.clone(), 1).flex(1.0),
-                                field("H", app.coord_h_buf.clone(), 3).flex(1.0),
-                            ),
-                        )
-                        .gap(Space::Md),
-                    ),
-                )
-                .gap(Space::Sm)
-                .flex(1.0),
-            ),
-        )
-        .gap(Space::Md),
+        vec![Group::new("", vec![Row::Bounds(bounds)])],
     )
 }
 

@@ -53,6 +53,7 @@ macos-updater = ["application", "dep:sparkle-updater"]
 # Optional real-font integration tests; ordinary tests use repository-owned fixtures.
 integration-fonts = []
 application = [
+    "dep:accesskit_consumer",
     "dep:base64",
     "dep:neuraltype-core",
     "dep:clap",
@@ -76,6 +77,8 @@ application = [
 workspace = true
 
 [dependencies]
+# Read the same resolved widget names and transforms as the browser accessibility bridge.
+accesskit_consumer = { version = "=0.38.0", optional = true }
 # Temporary Metal premultiplication workaround for gfx-rs/wgpu#9922.
 # Based on upstream Xilem 271a27a; return upstream when a compatible wgpu includes the fix.
 xilem = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf", optional = true }

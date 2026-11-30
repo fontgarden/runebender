@@ -55,6 +55,35 @@ async function exercise(engine) {
     await page.keyboard.press('Escape');
     await hint.waitFor({ state: 'detached' });
     assert.equal(await page.evaluate(() => window.runebender.state().mode), 'editor');
+
+    const xPosition = field('X position');
+    assert.equal(await xPosition.isDisabled(), true, 'position needs a selection');
+    const topLeft = controls.getByRole('button', { name: 'Top left reference', exact: true });
+    await topLeft.focus();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() =>
+      document.querySelector('[aria-label="Top left reference"]')?.getAttribute('aria-pressed') === 'true');
+    const points = await page.evaluate(() => window.runebender.state().points);
+    await page.keyboard.press('Control+a');
+    await page.waitForFunction(() => window.runebender.state().selected_points > 0);
+    await page.waitForFunction(() =>
+      document.querySelector('[role="textbox"][aria-label="X position"]')?.tabIndex === 0);
+    await xPosition.focus();
+    await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement &&
+      document.activeElement.getAttribute('aria-label') === 'X position');
+    const x = Number(await xPosition.inputValue());
+    await xPosition.evaluate(input => input.select());
+    await page.keyboard.insertText(String(x + 10));
+    await page.waitForFunction(before => {
+      const after = window.runebender.state().points;
+      const dx = after[0][0] - before[0][0];
+      return Math.abs(dx - 10) <= 0.5 && after.length === before.length &&
+        after.every(([x, y], i) => Math.abs(x - before[i][0] - dx) < 1e-6 && y === before[i][1]);
+    }, points);
+    await transforms.focus();
+    await page.keyboard.press('Control+z');
+    await page.waitForFunction(before =>
+      JSON.stringify(window.runebender.state().points) === JSON.stringify(before), points);
     await page.keyboard.press('Escape');
     await grid.waitFor({ state: 'attached' });
 

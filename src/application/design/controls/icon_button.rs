@@ -43,6 +43,7 @@ pub(crate) struct IconWidget {
     /// Whether this is a rail tab: announced as a tab, with a fixed icon size.
     tab: bool,
     icon_size: Option<f64>,
+    mark_frame: Option<Rect>,
     tile_size: f64,
     hint: Option<CommandHint>,
     hover_wait_ns: Option<u64>,
@@ -110,7 +111,10 @@ impl Widget for IconWidget {
     ) {
         // Paint in the pixel-aligned box, not the unrounded layout size, so neighboring
         // tabs keep whole-pixel edges and equal gaps.
-        let rect = ctx.border_box();
+        let target = ctx.border_box();
+        let rect = self
+            .mark_frame
+            .map_or(target, |frame| frame + target.origin().to_vec2());
         let size = rect.size();
         let face = self.style.face(self.hovered, self.pressed);
         let line = self.style.stroke();
@@ -126,7 +130,7 @@ impl Widget for IconWidget {
                 .draw();
         }
         if ctx.is_focus_target() {
-            let ring = rect
+            let ring = target
                 .inset(-line * 1.5)
                 .to_rounded_rect((self.style.radius() - line).max(0.0));
             painter
@@ -346,6 +350,7 @@ pub(crate) struct IconView<State> {
     style: ControlStyle,
     tab: bool,
     icon_size: Option<f64>,
+    mark_frame: Option<Rect>,
     tile_size: f64,
     hint: Option<CommandHint>,
     focus_target: Option<Arc<Mutex<Option<WidgetId>>>>,
@@ -366,6 +371,7 @@ pub(crate) fn icon_button<State: 'static, F: Fn(&mut State) + Send + Sync + 'sta
         style,
         tab: false,
         icon_size: None,
+        mark_frame: None,
         tile_size: TILE,
         hint: None,
         focus_target: None,
@@ -389,6 +395,13 @@ impl<State> IconView<State> {
     /// Rail tabs default to the rail's own icon-size token.
     pub(crate) fn icon_size(mut self, size: f64) -> Self {
         self.icon_size = Some(size.max(0.0));
+        self
+    }
+
+    /// Paint a smaller face and glyph inside a full-size hit target and focus ring.
+    pub(crate) fn mark_frame(mut self, frame: Rect) -> Self {
+        self.icon_size = Some(frame.width().min(frame.height()));
+        self.mark_frame = Some(frame);
         self
     }
 
@@ -423,6 +436,7 @@ impl<State: 'static> View<State, (), ViewCtx> for IconView<State> {
             style: self.style,
             tab: self.tab,
             icon_size: self.icon_size,
+            mark_frame: self.mark_frame,
             tile_size: self.tile_size,
             hint: self.hint.clone(),
             hover_wait_ns: None,
@@ -449,6 +463,7 @@ impl<State: 'static> View<State, (), ViewCtx> for IconView<State> {
             || self.style != prev.style
             || self.tab != prev.tab
             || self.icon_size != prev.icon_size
+            || self.mark_frame != prev.mark_frame
             || self.tile_size != prev.tile_size
         {
             el.widget.icon = self.icon;
@@ -456,6 +471,7 @@ impl<State: 'static> View<State, (), ViewCtx> for IconView<State> {
             el.ctx.set_disabled(self.style.is_disabled());
             el.widget.tab = self.tab;
             el.widget.icon_size = self.icon_size;
+            el.widget.mark_frame = self.mark_frame;
             el.widget.tile_size = self.tile_size;
             el.ctx.request_layout();
             el.ctx.request_render();
@@ -504,6 +520,7 @@ mod tests {
             style: ControlStyle::new(&Palette::load("gray"), ControlKind::Tool),
             tab: false,
             icon_size: None,
+            mark_frame: None,
             tile_size: TILE,
             hint: None,
             hover_wait_ns: None,

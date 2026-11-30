@@ -46,10 +46,12 @@ pub(crate) enum ControlKind {
     /// rules and edges around it; it shows no hover or press, and folding
     /// the section is its feedback.
     Disclosure,
-    /// A control whose content is its face, such as a color swatch or a
-    /// reference dot: the content covers the fill, so hover and pressed
-    /// show as a ring, and the shape is a circle.
+    /// A color swatch: the content covers the fill, so hover and pressed
+    /// show as a ring around its circular face.
     Swatch,
+    /// One choice in a reference-point picker. Both the hollow and filled marks
+    /// use control ink over an opaque face that masks the decorative grid.
+    ReferencePoint,
     /// A bare icon or word in a bar that does something: full ink, never
     /// a face. Hover and press show in the ink.
     Bare,
@@ -238,6 +240,11 @@ impl ControlStyle {
                 outline: none,
                 ink: pal.text,
             },
+            (ControlKind::ReferencePoint, _) => Face {
+                fill: ground_fill,
+                outline: none,
+                ink: bare_strong,
+            },
             (ControlKind::Bare, _) => bare(bare_strong),
             (ControlKind::Tool, false) => bare(bare_ink),
             (ControlKind::Tool, true) => bare(bare_strong),
@@ -297,7 +304,7 @@ impl ControlStyle {
                     ..rest
                 },
             )
-        } else if kind == ControlKind::Swatch {
+        } else if matches!(kind, ControlKind::Swatch | ControlKind::ReferencePoint) {
             // The content covers any fill, so the states draw on the edge.
             (
                 Face {
@@ -341,7 +348,9 @@ impl ControlStyle {
             // Sidebar selection rows use half the control radius, as the theme documents.
             ControlKind::Row | ControlKind::Disclosure => pal.control_radius * 0.5,
             ControlKind::Chip => ControlSize::Swatch.px() / 2.0,
-            ControlKind::Swatch => ButtonShape::Circular.radius().get(),
+            ControlKind::Swatch | ControlKind::ReferencePoint => {
+                ButtonShape::Circular.radius().get()
+            }
             _ => pal.control_radius,
         };
         Self {
@@ -421,6 +430,7 @@ impl ControlStyle {
             ControlKind::Toggle
                 | ControlKind::Chip
                 | ControlKind::Row
+                | ControlKind::ReferencePoint
                 | ControlKind::Tool
                 | ControlKind::Tab
         )
@@ -441,7 +451,7 @@ fn shift(color: Color, step: f32) -> Color {
 mod tests {
     use super::*;
 
-    const KINDS: [ControlKind; 11] = [
+    const KINDS: [ControlKind; 12] = [
         ControlKind::Primary,
         ControlKind::Secondary,
         ControlKind::Quiet,
@@ -450,6 +460,7 @@ mod tests {
         ControlKind::Row,
         ControlKind::Disclosure,
         ControlKind::Swatch,
+        ControlKind::ReferencePoint,
         ControlKind::Bare,
         ControlKind::Tool,
         ControlKind::Tab,
@@ -496,6 +507,24 @@ mod tests {
             assert_eq!(hover.ink, style.ink());
             let disabled = style.disabled(&pal, true);
             assert_eq!(disabled.face(true, false), disabled.face(false, false));
+        }
+    }
+
+    #[test]
+    fn reference_marks_read_on_every_bundled_panel() {
+        for &id in runebender::ui::theme::BUILTIN_THEME_IDS {
+            let pal = Palette::load(id);
+            let style = ControlStyle::new(&pal, ControlKind::ReferencePoint);
+            for selected in [false, true] {
+                let face = style.selected(&pal, selected).face(false, false);
+                let ink = face.ink.discard_alpha().relative_luminance();
+                let ground = face.fill.discard_alpha().relative_luminance();
+                let contrast = (ink.max(ground) + 0.05) / (ink.min(ground) + 0.05);
+                assert!(
+                    contrast >= 3.0,
+                    "{id} reference selected={selected}: {contrast:.2}"
+                );
+            }
         }
     }
 

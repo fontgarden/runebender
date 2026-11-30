@@ -42,9 +42,9 @@
 use sparkle_updater as _;
 #[cfg(feature = "application")]
 use {
-    base64 as _, clap as _, copypasta as _, cpal as _, imaging_vello_cpu as _, masonry as _,
-    masonry_winit as _, neuraltype_core as _, notify as _, regex as _, rfd as _, tokio as _,
-    winit as _, xilem as _,
+    accesskit_consumer as _, base64 as _, clap as _, copypasta as _, cpal as _,
+    imaging_vello_cpu as _, masonry as _, masonry_winit as _, neuraltype_core as _, notify as _,
+    regex as _, rfd as _, tokio as _, winit as _, xilem as _,
 };
 #[cfg(all(feature = "application", target_os = "macos"))]
 use {muda as _, objc2 as _, objc2_app_kit as _};

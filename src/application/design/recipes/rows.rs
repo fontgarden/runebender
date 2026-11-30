@@ -140,6 +140,8 @@ pub(crate) enum Row {
     Tiles(Vec<Tile>),
     /// Related icon commands in equal-width slots, each with a discoverable name and shortcut.
     CommandGrid(Vec<IconCommand>),
+    /// X, Y, width and height edit the selection about the picked reference point.
+    Bounds(super::BoundsEditor),
     /// Shaped font proof lines, sized by their existing spacing or waterfall layout.
     /// This keeps each sidebar proof inside the standard folding section vocabulary.
     Specimen {
@@ -314,6 +316,7 @@ fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
         Row::Status { text, fraction } => status(pal, text, fraction).boxed(),
         Row::Tiles(tiles) => tiles_view(pal, tiles).boxed(),
         Row::CommandGrid(commands) => command_grid(app, commands).boxed(),
+        Row::Bounds(bounds) => bounds.view(pal).boxed(),
         Row::KeyValue(pairs) => column(
             Region::List,
             pairs

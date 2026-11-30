@@ -1,8 +1,8 @@
 # Panel language
 
-A panel section is built from `recipes::Row` values grouped under captions.
-There is no other way to put content in a section.
-The vocabulary, its rules, and every measurement live in [`src/application/design/recipes/rows.rs`](../src/application/design/recipes/rows.rs); this page is the summary.
+A new panel section is built from `recipes::Row` values grouped under captions.
+Choose the row in [the panel vocabulary](../src/application/design/recipes/rows.rs).
+Its renderer applies the [shared measurements](../src/application/design/tokens.rs) and the active theme.
 `tests/panel_vocabulary.rs` counts the lines in each panel module that reach past the vocabulary to a bare label, column, or button, and fails the build when a count rises above its budget.
 
 ## The design system
@@ -49,6 +49,7 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `Status` | One sentence and a thin bar | Something in progress |
 | `Tiles` | Squares with a caption each | Samples, layers, masters |
 | `CommandGrid` | Five equal-width slots per row, with a named icon for each command | A compact set of related editor commands, such as Transformations |
+| `Bounds` | Nine reference points beside X, Y, width and height fields | Moving or resizing rectangular bounds about a chosen point |
 | `Specimen` | Shaped font proof lines | Sidebar spacing, waterfall, and script previews |
 | `KeyValue` | Name left, value right | Facts: steps, loss, folder |
 | `Details` | Disclosure, closed by default | Rows nobody needs every day |
@@ -80,6 +81,9 @@ fn width_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 ```
 
 `recipes::section_of` owns the header, collapse state, inset, group dividers, and the full-width rule.
+Use an empty group caption when a single group is already named by its section title.
+Mount an editor inspector section in the appropriate mode of [the inspector](../src/application/view/panels/info.rs), alongside Coordinates or Transformations.
+Insert the result of `section_of` directly so the dock applies the section inset once.
 `recipes::section_with_details` adds a Details strip under the section rule.
 `recipes::panel_stack` stacks sections.
 The reference section is `src/application/view/panels/ai_shapes.rs`; the Local AI rail in `panels/local_ai.rs` is the second.
@@ -91,6 +95,25 @@ The helper resolves each action's label, keyboard shortcut and availability from
 The grid owns the slot sizes, gaps and pointer targets and leaves unused slots empty.
 Keep a command in place when it becomes unavailable so the other targets stay under the pointer.
 Review the section beside its neighbors at the minimum and a wider dock width, and check the same edit with the keyboard and Undo.
+
+For a selection's position and size, use [Coordinates](../src/application/view/panels/sections.rs) as the working example.
+Give [`BoundsEditor`](../src/application/design/recipes/bounds.rs) the reference point and four fields with their current values, edit callbacks and availability.
+The recipe owns field order, target sizes, labels and the spacing between them.
+Leave the reference picker available with an empty selection so a designer can set the origin for the next edit.
+Keep the four fields in place and disable them until the selection provides bounds.
+One selected point has an editable X and Y.
+Keep a zero width or height visible and disable that dimension until it can be scaled.
+
+### Changing the theme of a field
+
+An inspector field uses the stock input's fill, outline, corner radius, text and focus states.
+Start a change to those states in [stock widget properties](../src/application/design/stock.rs).
+The theme supplies the color and stroke roles, and the recipe owns field height, alignment and gaps.
+An unavailable field uses the neutral control surface and a subdued field outline, so an empty field can still communicate whether it accepts input.
+The reference dots use control ink for both hollow and filled marks, while the lines joining them use the quieter outline color.
+If a theme assigns the same color to its field outline and focus ring, the stock input uses a heavier stroke inside the field on focus and compensates its padding to keep the caret in place.
+The native and browser hosts apply the active palette to open controls when the theme changes.
+Check an existing field through a theme switch as well as at startup.
 
 ## Older sections
 
@@ -239,6 +262,14 @@ Run `make preview-transformations` to see the expanded Transformations section i
 It opens the core fixture’s `zero` glyph and writes `transformations-empty.png` and `transformations-selected.png` to `output/panel-previews/`, showing the same two contours before and after selecting their points.
 Each PNG has a matching `.json` file with the viewport’s logical width, height and scale and a `commands` object keyed by accessible command title.
 Each title lists its widget instances, with `x`, `y`, `width`, `height` in logical pixels from the window’s top-left corner and a `disabled` flag.
+Run `make preview-coordinates` to capture the same fixture with its reference picker and all four numeric inputs.
+The JSON also lists named editable text regions under `fields` and controls with a toggle state under `choices`.
+Text bounds describe the editable region inside the painted field border.
+Named field groups, including all four Coordinates fields, also expose the outer `controlBounds` for checking panel margins and target sizes.
+Choices report `toggled` as a boolean or `"mixed"` for a three-state control.
+The snapshots omit typed text.
+To compare the same Coordinates states in Light, run `make preview-coordinates RUNEBENDER_THEME=light PREVIEW_DIR=output/panel-previews/light`.
+Run `cargo test --locked --bin runebender coordinates_ -- --test-threads=1` for the picker, field layout and selection edits.
 Set `PREVIEW_DIR` on the make command line to save the images elsewhere.
 Run `cargo test --locked --bin runebender transformations_ -- --test-threads=1` to check the shared command names, target sizes and alignment at 246 and 384 pixels, plus keyboard activation and Undo.
 
@@ -260,7 +291,8 @@ Most of them exist for captures, but each one also applies to a window unless it
 | Variable | Effect |
 | --- | --- |
 | `RUNEBENDER_SCREENSHOT=<path>` | Render one frame to this PNG file and exit without a window. |
-| `RUNEBENDER_COMMAND_LAYOUT=1` | In a capture, write the named icon commands and their measured bounds to a sibling JSON file. |
+| `RUNEBENDER_PANEL_LAYOUT=1` | In a capture, write the measured commands, text fields and choices to a sibling JSON file. |
+| `RUNEBENDER_COMMAND_LAYOUT=1` | Older spelling of RUNEBENDER_PANEL_LAYOUT. |
 | `RUNEBENDER_SIZE=1100x720` | Logical size of the capture; the default is 1100 by 720. |
 | `RUNEBENDER_SCALE=2` | Device-pixel scale of the capture at the same logical layout. |
 | `RUNEBENDER_GLYPH=<name>` | Open this glyph in the editor. |

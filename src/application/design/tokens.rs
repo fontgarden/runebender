@@ -245,8 +245,7 @@ pub(crate) const GROUP_CHIP_HEIGHT: f64 = 23.0;
 /// Coordinates inspector geometry measured in the Gray reference.
 pub(crate) const COORD_PICKER_EDGE: f64 = ControlSize::Control.px() * 2.0 + Space::Sm.px();
 pub(crate) const COORD_PICKER_INSET: f64 = 3.0;
-pub(crate) const COORD_PICKER_GAP: f64 =
-    (COORD_PICKER_EDGE - COORD_PICKER_INSET * 2.0 - ControlSize::Dot.px() * 3.0) / 2.0;
+pub(crate) const COORD_PICKER_TARGET: f64 = COORD_PICKER_EDGE / 3.0;
 pub(crate) const COORD_LABEL_WIDTH: f64 = 14.0;
 
 /// Floating metrics-card geometry, measured against the Gray reference capture.
@@ -715,10 +714,7 @@ mod tests {
             COORD_PICKER_EDGE,
             ControlSize::Control.px() * 2.0 + Space::Sm.px()
         );
-        assert_eq!(
-            COORD_PICKER_INSET * 2.0 + ControlSize::Dot.px() * 3.0 + COORD_PICKER_GAP * 2.0,
-            COORD_PICKER_EDGE
-        );
+        assert_eq!(COORD_PICKER_TARGET * 3.0, COORD_PICKER_EDGE);
     }
 }
 

@@ -29,6 +29,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use crate::application::design::controls::icon_button::IconWidget;
 use crate::application::view::default_property_set;
+use masonry::accesskit::{Role, Toggled, TreeUpdate};
 use masonry::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
 };
@@ -64,6 +65,63 @@ fn collect_command_layout(
     }
     for child in widget.children() {
         collect_command_layout(child, commands);
+    }
+}
+
+fn logical_bounds(rect: masonry::accesskit::Rect, scale: f64) -> Value {
+    json!({
+        "x": rect.x0 / scale, "y": rect.y0 / scale,
+        "width": rect.width() / scale, "height": rect.height() / scale,
+    })
+}
+
+/// The semantic bounds of named inputs and choices, including any nested scroll transforms.
+/// Leave input contents out of the layout report.
+fn collect_form_layout(
+    node: &accesskit_consumer::Node<'_>,
+    scale: f64,
+    fields: &mut BTreeMap<String, Vec<Value>>,
+    choices: &mut BTreeMap<String, Vec<Value>>,
+) {
+    if node.is_hidden() {
+        return;
+    }
+    let toggled = node.toggled();
+    if (node.is_text_input() || toggled.is_some())
+        && let Some(label) = node
+            .label()
+            .or_else(|| node.data().placeholder().map(str::to_owned))
+        && !label.is_empty()
+        && let Some(rect) = node.bounding_box()
+    {
+        let mut target = logical_bounds(rect, scale);
+        target["disabled"] = json!(node.is_disabled());
+        if let Some(state) = toggled {
+            target["toggled"] = match state {
+                Toggled::True => json!(true),
+                Toggled::False => json!(false),
+                Toggled::Mixed => json!("mixed"),
+            };
+            choices.entry(label).or_default().push(target);
+        } else {
+            // A named field group encloses the stock editor and its painted border.
+            // With no such group only the editable text region is known.
+            let group = std::iter::successors(node.parent(), |parent| parent.parent())
+                .find(|parent| parent.role() != Role::GenericContainer);
+            if let Some(group) = group
+                && group.role() == Role::Group
+                && group.label().as_deref() == Some(label.as_str())
+                && let Some(control) = group.bounding_box()
+            {
+                target["controlBounds"] = logical_bounds(control, scale);
+            }
+            fields.entry(label).or_default().push(target);
+        }
+    }
+    if !node.is_text_input() {
+        for child in node.children() {
+            collect_form_layout(&child, scale, fields, choices);
+        }
     }
 }
 
@@ -259,8 +317,8 @@ where
     }
 
     /// Rasterize the current frame over `background` and write it to `path`.
-    pub(crate) fn write_png(&mut self, background: Color, path: &str) {
-        let (layers, _tree) = self.root.redraw();
+    fn write_png(&mut self, background: Color, path: &str) -> Option<TreeUpdate> {
+        let (layers, tree) = self.root.redraw();
         let physical_size = self.physical_size;
         let mut scene = Scene::new();
         {
@@ -295,6 +353,7 @@ where
             .save(path)
             .unwrap_or_else(|e| panic!("screenshot: could not write {path}: {e}"));
         eprintln!("wrote {path}");
+        tree
     }
 }
 
@@ -311,7 +370,7 @@ pub(crate) fn render_to<State, V, F>(
     size: (u32, u32),
     scale: f64,
     path: &str,
-    command_layout: bool,
+    panel_layout: bool,
 ) -> State
 where
     State: 'static,
@@ -328,13 +387,25 @@ where
     // auto-hiding portal scrollbars do not get frozen visible in every
     // screenshot solely because this renderer exits after its first paint.
     headless.anim_frame(Duration::from_millis(500));
-    headless.write_png(background, path);
-    if command_layout {
+    if panel_layout {
+        headless
+            .root
+            .handle_window_event(WindowEvent::EnableAccessTree);
+    }
+    let update = headless.write_png(background, path);
+    if panel_layout {
+        let update = update.expect("the capture requested an accessibility tree for this frame");
+        let tree = accesskit_consumer::Tree::new(update, true);
+        let mut fields = BTreeMap::new();
+        let mut choices = BTreeMap::new();
+        collect_form_layout(&tree.state().root(), scale, &mut fields, &mut choices);
         let mut commands = BTreeMap::new();
         collect_command_layout(headless.root.get_layer_root(0), &mut commands);
         let layout = json!({
             "viewport": { "width": size.0, "height": size.1, "scale": scale },
             "commands": commands,
+            "fields": fields,
+            "choices": choices,
         });
         let output = Path::new(path).with_extension("json");
         let json = serde_json::to_string_pretty(&layout).expect("command layout is JSON data");
@@ -343,4 +414,42 @@ where
         eprintln!("wrote {}", output.display());
     }
     headless.app
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::view::panels::sections::coordinates_section;
+    use crate::application::view::render::panel_resize_tests_support::workspace_for_layout;
+    use xilem::view::sized_box;
+
+    #[test]
+    fn form_layout_reports_logical_text_and_control_bounds_at_both_scales() {
+        let snapshot = |scale| {
+            let mut app = workspace_for_layout();
+            app.collapsed.remove("Coordinates");
+            let mut headless = Headless::new(
+                app,
+                |app| sized_box(coordinates_section(app)),
+                (246, 160),
+                scale,
+            );
+            headless
+                .root
+                .handle_window_event(WindowEvent::EnableAccessTree);
+            let update = headless.root.redraw().1.expect("capture tree");
+            let tree = accesskit_consumer::Tree::new(update, true);
+            let mut fields = BTreeMap::new();
+            let mut choices = BTreeMap::new();
+            collect_form_layout(&tree.state().root(), scale, &mut fields, &mut choices);
+            (fields, choices)
+        };
+        let (fields, choices) = snapshot(1.0);
+        let x = &fields["X position"][0];
+        assert_eq!(x["controlBounds"]["height"], 28.0);
+        assert!(x["height"].as_f64().unwrap() < 28.0);
+        assert!(x.get("value").is_none());
+        assert_eq!(choices["Center reference"][0]["toggled"], true);
+        assert_eq!(snapshot(2.0), (fields, choices));
+    }
 }

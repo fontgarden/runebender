@@ -21,6 +21,15 @@ use runebender::font::project::DocumentHistoryReplayOutcome;
 use runebender::outline::glyph_paths::round_units;
 use std::sync::Arc;
 
+fn resizable_extent(bounds: kurbo::Rect, width: bool) -> Option<f64> {
+    let extent = if width {
+        bounds.width()
+    } else {
+        bounds.height()
+    };
+    (extent.is_finite() && extent >= 1e-9).then_some(extent)
+}
+
 fn kerning_participant(raw: &str, side: KerningSide) -> Option<KerningParticipant> {
     if raw.starts_with(side.prefix()) {
         KerningParticipant::group(side, raw).ok()
@@ -179,7 +188,6 @@ impl Workspace {
         }
     }
 
-    /// Recompute the LSB/RSB/advance text buffers from the current session.
     /// The selection's reference point, at the picked corner.
     pub(crate) fn coord_point(&self) -> Option<kurbo::Point> {
         let bounds = self.session.selection_bounds()?;
@@ -189,22 +197,48 @@ impl Workspace {
     /// Refill the Coordinates fields from the selection.
     pub(crate) fn refresh_coord_bufs(&mut self) {
         self.anchor_name_draft = None;
-        if let Some(bounds) = self.session.selection_bounds() {
+        self.show_coord_bounds(self.session.selection_bounds());
+    }
+
+    /// Keep in-progress inspector text when a command leaves its geometry and anchor unchanged.
+    pub(super) fn refresh_command_coordinates(&mut self) {
+        if let Some((id, _)) = &self.anchor_name_draft
+            && self.session.selected_anchor() != Some(*id)
+        {
+            self.anchor_name_draft = None;
+        }
+        let bounds = self.session.selection_bounds();
+        if bounds != self.coord_bounds {
+            self.show_coord_bounds(bounds);
+        }
+    }
+
+    /// Pick a reference without modifying the selection or its drawing.
+    pub(crate) fn set_coord_reference(&mut self, reference: runebender::outline::path::Quadrant) {
+        self.coord_quadrant = reference;
+        self.show_coord_bounds(self.coord_bounds);
+    }
+
+    /// Whether the selected dimension can scale about the chosen reference.
+    pub(crate) fn can_resize_coords(&self, width: bool) -> bool {
+        self.coord_bounds
+            .and_then(|bounds| resizable_extent(bounds, width))
+            .is_some()
+    }
+
+    fn show_coord_bounds(&mut self, bounds: Option<kurbo::Rect>) {
+        self.coord_bounds = bounds;
+        if let Some(bounds) = bounds {
+            let p = self.coord_quadrant.point_in_dspace_rect(bounds);
+            self.coord_x_buf = format!("{}", round_units(p.x));
+            self.coord_y_buf = format!("{}", round_units(p.y));
             self.coord_w_buf = format!("{}", round_units(bounds.width()));
             self.coord_h_buf = format!("{}", round_units(bounds.height()));
         } else {
+            self.coord_x_buf.clear();
+            self.coord_y_buf.clear();
             self.coord_w_buf.clear();
             self.coord_h_buf.clear();
-        }
-        match self.coord_point() {
-            Some(p) => {
-                self.coord_x_buf = format!("{}", round_units(p.x));
-                self.coord_y_buf = format!("{}", round_units(p.y));
-            }
-            None => {
-                self.coord_x_buf.clear();
-                self.coord_y_buf.clear();
-            }
         }
     }
 
@@ -248,11 +282,10 @@ impl Workspace {
         } else {
             (0.0, target - now.y)
         };
-        if dx == 0.0 && dy == 0.0 {
+        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
             return;
         }
-        self.apply_op(|s| s.nudge(dx, dy));
-        self.refresh_coord_bufs();
+        self.apply_coordinate_edit(|s| s.nudge(dx, dy));
     }
 
     /// Resize selected points about the chosen reference, through the undoable transform path.
@@ -267,14 +300,12 @@ impl Workspace {
         else {
             return;
         };
-        let current = if width {
-            bounds.width()
-        } else {
-            bounds.height()
-        };
-        if !target.is_finite() || target <= 0.0 || current.abs() < 1e-9 {
+        if !target.is_finite() || target <= 0.0 {
             return;
         }
+        let Some(current) = resizable_extent(bounds, width) else {
+            return;
+        };
         let scale = target / current;
         if !scale.is_finite() || (scale - 1.0).abs() < 1e-9 {
             return;
@@ -285,8 +316,16 @@ impl Workspace {
         let transform = kurbo::Affine::translate(-reference)
             .then_scale_non_uniform(sx, sy)
             .then_translate(reference);
-        self.apply_op(|session| session.transform(transform));
-        self.refresh_coord_bufs();
+        self.apply_coordinate_edit(|session| session.transform(transform));
+    }
+
+    fn apply_coordinate_edit(&mut self, edit: impl FnOnce(&mut Session) -> bool) {
+        let before = self.coord_bounds;
+        self.apply_op(edit);
+        if self.coord_bounds == before {
+            // A valid request can snap back to its original position or size.
+            self.show_coord_bounds(before);
+        }
     }
 
     pub(crate) fn refresh_metric_bufs(&mut self) {
@@ -1608,6 +1647,11 @@ mod size_tests {
         let before = projected_glyph(&app.session);
         for invalid in ["NaN", "inf", "0", "-10", "-"] {
             app.set_coord_size(true, invalid.into());
+            assert_eq!(projected_glyph(&app.session), before);
+        }
+        for invalid in ["-", "NaN", "inf", "-inf"] {
+            app.set_coord(0, invalid.into());
+            app.set_coord(1, invalid.into());
             assert_eq!(projected_glyph(&app.session), before);
         }
         app.undo_open_glyph(false);

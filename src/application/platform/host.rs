@@ -346,6 +346,7 @@ impl Workspace {
             text_proof_selection: None,
             theme_id,
             coord_quadrant: runebender::outline::path::Quadrant::Center,
+            coord_bounds: None,
             coord_x_buf: String::new(),
             anchor_name_draft: None,
             coord_y_buf: String::new(),

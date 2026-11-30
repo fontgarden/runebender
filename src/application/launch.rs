@@ -64,7 +64,7 @@ pub(crate) fn run(
             capture.size,
             capture.scale,
             &capture.path,
-            capture.command_layout,
+            capture.panel_layout,
         );
         return Ok(());
     }

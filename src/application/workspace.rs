@@ -373,6 +373,8 @@ pub(crate) struct Workspace {
     pub(crate) theme_id: &'static str,
     /// Reference corner for the Coordinates fields (the 9-point picker).
     pub(crate) coord_quadrant: runebender::outline::path::Quadrant,
+    /// The unrounded selection bounds used to populate the Coordinates inspector.
+    pub(crate) coord_bounds: Option<kurbo::Rect>,
     pub(crate) coord_x_buf: String,
     pub(crate) coord_y_buf: String,
     pub(crate) coord_w_buf: String,

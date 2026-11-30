@@ -4740,6 +4740,7 @@ dependencies = [
 name = "runebender"
 version = "0.1.0-alpha.1"
 dependencies = [
+ "accesskit_consumer 0.38.0",
  "babelfont",
  "base64",
  "clap",

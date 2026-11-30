@@ -4,6 +4,7 @@
 #   make run FONT=path/to/Font.designspace
 #   make run-release FONT=path/to/Font.designspace
 #   make preview-transformations
+#   make preview-coordinates
 
 FONT ?=
 
@@ -27,15 +28,17 @@ desktop:
 
 # Capture the same editor with an empty point selection and with both contours selected.
 PREVIEW_DIR ?= output/panel-previews
-.PHONY: preview-transformations
-preview-transformations: export CARGO_BUILD_JOBS ?= 2
-preview-transformations: export RUNEBENDER_THEME = gray
-preview-transformations: export RUNEBENDER_SIZE = 1280x860
-preview-transformations: export RUNEBENDER_GLYPH = zero
+panel_previews := preview-transformations preview-coordinates
+.PHONY: $(panel_previews)
+$(panel_previews): export CARGO_BUILD_JOBS ?= 2
+$(panel_previews): export RUNEBENDER_THEME = gray
+$(panel_previews): export RUNEBENDER_SIZE = 1280x860
+$(panel_previews): export RUNEBENDER_GLYPH = zero
+$(panel_previews): export RUNEBENDER_PANEL_LAYOUT = 1
 preview-transformations: export RUNEBENDER_EXPAND = Transformations
-preview-transformations: export RUNEBENDER_COMMAND_LAYOUT = 1
-preview-transformations: capture = cargo run --locked --bin runebender -- tests/fixtures/core/Core.designspace
-preview-transformations:
+preview-coordinates: export RUNEBENDER_EXPAND = Coordinates
+$(panel_previews): capture = cargo run --locked --bin runebender -- tests/fixtures/core/Core.designspace
+$(panel_previews): preview-%:
 	mkdir -p "$(PREVIEW_DIR)"
-	env -u RUNEBENDER_SELECTALL RUNEBENDER_SCREENSHOT="$(PREVIEW_DIR)/transformations-empty.png" $(capture)
-	env RUNEBENDER_SELECTALL=1 RUNEBENDER_SCREENSHOT="$(PREVIEW_DIR)/transformations-selected.png" $(capture)
+	env -u RUNEBENDER_SELECTALL RUNEBENDER_SCREENSHOT="$(PREVIEW_DIR)/$*-empty.png" $(capture)
+	env RUNEBENDER_SELECTALL=1 RUNEBENDER_SCREENSHOT="$(PREVIEW_DIR)/$*-selected.png" $(capture)

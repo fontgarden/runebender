@@ -2103,6 +2103,9 @@ impl Session {
 
     /// Bounding box of the selected points in design space, if any.
     pub(crate) fn selection_bounds(&self) -> Option<Rect> {
+        if self.selection.is_empty() {
+            return None;
+        }
         let mut min = (f64::INFINITY, f64::INFINITY);
         let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for point in self

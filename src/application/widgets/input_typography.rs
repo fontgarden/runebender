@@ -40,14 +40,24 @@ fn color_input(input: &mut WidgetMut<'_, TextInput>, text_color: Color) {
     }
 }
 
-fn style_input(mut input: WidgetMut<'_, TextInput>, text_color: Color) {
+fn set_field_name(input: &mut WidgetMut<'_, TextInput>, name: Option<&'static str>) {
+    // The stock editable TextArea exposes a semantic placeholder. Its visible caption is separate.
+    TextInput::set_placeholder(input, name.unwrap_or_default());
+    Label::set_text(&mut TextInput::placeholder_mut(input), "");
+}
+
+fn style_input(mut input: WidgetMut<'_, TextInput>, text_color: Color, name: Option<&'static str>) {
     color_input(&mut input, text_color);
+    if name.is_some() {
+        set_field_name(&mut input, name);
+    }
     style_placeholder(input);
 }
 
 pub(crate) struct InputTypography {
     child: WidgetPod<TextInput>,
     text_color: Color,
+    field_name: Option<&'static str>,
 }
 impl InputTypography {
     fn child_mut<'a>(this: &'a mut WidgetMut<'_, Self>) -> WidgetMut<'a, TextInput> {
@@ -62,7 +72,10 @@ impl Widget for InputTypography {
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _: &mut PropertiesMut<'_>, event: &Update) {
         if matches!(event, Update::WidgetAdded) {
             let text_color = self.text_color;
-            ctx.mutate_child_later(&mut self.child, move |input| style_input(input, text_color));
+            let name = self.field_name;
+            ctx.mutate_child_later(&mut self.child, move |input| {
+                style_input(input, text_color, name);
+            });
         }
     }
     fn measure(
@@ -88,9 +101,17 @@ impl Widget for InputTypography {
     ) {
     }
     fn accessibility_role(&self) -> Role {
-        Role::GenericContainer
+        if self.field_name.is_some() {
+            Role::Group
+        } else {
+            Role::GenericContainer
+        }
     }
-    fn accessibility(&mut self, _: &mut AccessCtx<'_>, _: &PropertiesRef<'_>, _: &mut Node) {}
+    fn accessibility(&mut self, _: &mut AccessCtx<'_>, _: &PropertiesRef<'_>, node: &mut Node) {
+        if let Some(name) = self.field_name {
+            node.set_label(name);
+        }
+    }
     fn children_ids(&self) -> ChildrenIds {
         ChildrenIds::from_slice(&[self.child.id()])
     }
@@ -99,9 +120,21 @@ impl Widget for InputTypography {
 pub(crate) struct InputTypographyView<V> {
     input: V,
     text_color: Color,
+    field_name: Option<&'static str>,
 }
 pub(crate) fn input_typography<V>(input: V, text_color: Color) -> InputTypographyView<V> {
-    InputTypographyView { input, text_color }
+    InputTypographyView {
+        input,
+        text_color,
+        field_name: None,
+    }
+}
+impl<V> InputTypographyView<V> {
+    /// Name a stock editable field that already has a visible caption beside it.
+    pub(crate) fn field_name(mut self, name: &'static str) -> Self {
+        self.field_name = Some(name);
+        self
+    }
 }
 impl<V> ViewMarker for InputTypographyView<V> {}
 impl<V, State: 'static> View<State, (), ViewCtx> for InputTypographyView<V>
@@ -116,6 +149,7 @@ where
             ctx.create_pod(InputTypography {
                 child: child.new_widget.to_pod(),
                 text_color: self.text_color,
+                field_name: self.field_name,
             }),
             state,
         )
@@ -129,9 +163,16 @@ where
         app: &mut State,
     ) {
         element.widget.text_color = self.text_color;
+        if self.field_name != prev.field_name {
+            element.widget.field_name = self.field_name;
+            element.ctx.request_accessibility_update();
+        }
         let mut child = InputTypography::child_mut(&mut element);
         self.input
             .rebuild(&prev.input, state, ctx, child.reborrow_mut(), app);
+        if self.field_name != prev.field_name {
+            set_field_name(&mut child, self.field_name);
+        }
         // The placeholder keeps the font and size it got when the widget was added.
         // Setting them again here clears the label's layout and requests layout on
         // every rebuild of the application.
@@ -350,6 +391,7 @@ mod tests {
             InputTypography {
                 child: input.to_pod(),
                 text_color: Color::BLACK,
+                field_name: None,
             }
             .prepare(),
             (170, 28),
@@ -395,6 +437,7 @@ mod tests {
             InputTypography {
                 child: input.to_pod(),
                 text_color: Color::BLACK,
+                field_name: None,
             }
             .prepare(),
             (170, 28),

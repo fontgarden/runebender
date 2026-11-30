@@ -2411,6 +2411,10 @@ pub(crate) mod panel_resize_tests_support {
 mod transformations_tests;
 
 #[cfg(test)]
+#[path = "coordinates_tests.rs"]
+mod coordinates_tests;
+
+#[cfg(test)]
 mod idle_tests {
     //! Count-based checks of wasted work: what a rebuild invalidates when nothing changed.
 

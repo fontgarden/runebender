@@ -84,6 +84,7 @@ impl Workspace {
             let mut session = (*self.session).clone();
             let _ = session.select_component_id(component_id);
             self.session = Arc::new(session);
+            self.refresh_command_coordinates();
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 tab.session = self.session.clone();
             }
@@ -312,6 +313,7 @@ impl Workspace {
             if matches!(self.mode, Mode::Editor(_)) {
                 let _ = self.reload_canonical_layer(&address);
                 Arc::make_mut(&mut self.session).selection.clear();
+                self.refresh_command_coordinates();
             }
             self.cells = Arc::new(cells_of(&self.font, &self.palette));
             self.modified = true;
@@ -1242,6 +1244,7 @@ impl Workspace {
                         session.select_all();
                     }
                     self.session = Arc::new(session);
+                    self.refresh_command_coordinates();
                 }
             }
             A::DeselectAll => {
@@ -1249,6 +1252,7 @@ impl Workspace {
                     let mut session = (*self.session).clone();
                     session.selection.clear();
                     self.session = Arc::new(session);
+                    self.refresh_command_coordinates();
                 }
             }
             A::InvertSelection => {
@@ -1258,6 +1262,7 @@ impl Workspace {
                         session.points().into_iter().map(|point| point.id).collect();
                     session.selection = all.difference(&session.selection).copied().collect();
                     self.session = Arc::new(session);
+                    self.refresh_command_coordinates();
                 }
             }
         }
@@ -1350,6 +1355,7 @@ impl Workspace {
             let mut session = (*self.session).clone();
             session.select_canonical_points(layer, &pasted.points);
             self.session = Arc::new(session);
+            self.refresh_command_coordinates();
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 tab.session = self.session.clone();
             }
@@ -1483,6 +1489,7 @@ impl Workspace {
         let mut sess = (*self.session).clone();
         if f(&mut sess) && self.sync_session_from(&mut sess) == SessionSyncOutcome::Changed {
             self.finish_open_glyph_refresh();
+            self.refresh_command_coordinates();
         }
     }
 }
