@@ -84,13 +84,13 @@ Application order: `design`, `app_action`, `widgets`, `design::recipes`, `local_
 | 7 | `font_model` | `src/application/font_model.rs` | `FontModel`: the `Project` and the glyph cache that the grid paints from. |
 | 8 | `workspace` | `src/application/workspace.rs` | `Workspace` and `AppState`: the state of one open document and of the window. |
 | 9 | `actions` | `src/application/actions.rs` | The `ACTIONS` table for the menus and the keymap, and the native menu bar. |
-| 10 | `platform` | `src/application/platform` | Files, dialogs, file watching, export, configuration, themes, updates, headless capture, script jobs, and the live editor host. |
+| 10 | `platform` | `src/application/platform` | Files, dialogs, file watching, export, browser font worker bindings, configuration, themes, updates, headless capture, script jobs, and the live editor host. |
 | 11 | `editor` | `src/application/editor` | Commands, edit sessions, the inspector fields, history, and the tools. |
 | 12 | `view` | `src/application/view` | The canvases, the panels, the window chrome and the render tree. |
 | 13 | `launch_options` | `src/application/launch_options.rs` | `LaunchOptions`: the `RUNEBENDER_*` capture and scene variables, read once, and the steps that apply them to a new workspace. |
 | 14 | `cli` | `src/application/cli.rs` | Argument parsing and the headless subcommands. |
 | 15 | `launch` | `src/application/launch.rs` | The event loop, the window and the first frame. |
-| 16 | `browser` | `src/application/browser.rs` | The Wasm host presents the shared widget scene, exposes its AccessKit tree, and dispatches font compilation to browser workers. The surface and accessibility adapters live in `src/application/browser`. |
+| 16 | `browser` | `src/application/browser.rs` | The Wasm host presents the shared widget scene, exposes its AccessKit tree, and registers the preview worker for each opened document. The surface and accessibility adapters live in `src/application/browser`. |
 
 `local_models`, `pieces`, `font_model`, `workspace` and `actions` are the state layer.
 `cli`, `launch` and `browser` are the entry layer.
@@ -107,6 +107,7 @@ To list the files and paths behind each pair, run `cargo test --locked --test mo
 
 These are the counts at the start, measured at commit `a8d0682`.
 The test holds the current counts.
+Browser font compilation now uses `platform::font_worker` for preview and export, eliminating the historical `platform` to `browser` dependency shown below.
 
 Library: 9 pairs, 90 references.
 

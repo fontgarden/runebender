@@ -6,6 +6,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::application::launch_options::CompileMode;
+#[cfg(target_arch = "wasm32")]
+use crate::application::platform::font_worker;
 use crate::application::platform::reference_fonts::References;
 use crate::application::workspace::Workspace;
 use runebender::font::compiler::{CompiledFont, proof};
@@ -82,11 +84,11 @@ impl CompileJob {
         wasm_bindgen_futures::spawn_local(async move {
             let compiled =
                 match input.and_then(|input| input.into_worker_snapshot(tolerate_unfinished)) {
-                    Ok(snapshot) => crate::application::browser::compile_specimen(snapshot).await,
+                    Ok(snapshot) => font_worker::compile_specimen(snapshot).await,
                     Err(error) => Err(error),
                 };
             *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(compiled);
-            crate::application::browser::preview_finished();
+            font_worker::preview_finished();
         });
         job
     }

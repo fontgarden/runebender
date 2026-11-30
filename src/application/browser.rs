@@ -9,6 +9,7 @@ mod gpu;
 
 use crate::application::design::theme::Palette;
 use crate::application::font_model::FontModel;
+use crate::application::platform::font_worker;
 use crate::application::view::UI_FONT;
 use crate::application::view::render::root_logic;
 use crate::application::workspace::{AppState, Mode, Workspace};
@@ -45,18 +46,6 @@ thread_local! {
     static HOST_REQUEST: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(catch, js_namespace = ["window", "runebender"], js_name = downloadExport)]
-    pub(crate) async fn download_export(name: &str, snapshot: Vec<u8>) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(js_namespace = ["window", "runebender"], js_name = exportFinished)]
-    pub(crate) fn export_finished();
-    #[wasm_bindgen(catch, js_namespace = ["window", "runebender"], js_name = compilePreview)]
-    async fn compile_preview(snapshot: Vec<u8>) -> Result<web_sys::js_sys::Uint8Array, JsValue>;
-    #[wasm_bindgen(js_namespace = ["window", "runebender"], js_name = previewFinished)]
-    pub(crate) fn preview_finished();
-}
-
 /// Compile the immutable font snapshot in a dedicated browser worker.
 #[wasm_bindgen]
 #[expect(unreachable_pub, reason = "exported to JavaScript by wasm-bindgen")]
@@ -82,20 +71,10 @@ impl RawProxy for BrowserProxy {
     }
 }
 
-/// Compile a project or reading specimen snapshot in the module worker.
-pub(crate) async fn compile_specimen(
-    snapshot: Vec<u8>,
-) -> Result<Arc<runebender::font::compiler::CompiledFont>, String> {
-    let bytes = compile_preview(snapshot)
-        .await
-        .map_err(|error| error.as_string().unwrap_or_else(|| format!("{error:?}")))?;
-    runebender::font::compiler::CompiledFont::from_bytes(bytes.to_vec()).map(Arc::new)
-}
-
 fn start_preview(snapshot: Vec<u8>, job: runebender::font::compiler::PreviewJob) {
     wasm_bindgen_futures::spawn_local(async move {
-        job.finish_worker(compile_specimen(snapshot).await);
-        preview_finished();
+        job.finish_worker(font_worker::compile_specimen(snapshot).await);
+        font_worker::preview_finished();
     });
 }
 

@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_arch = "wasm32")]
+use super::font_worker;
 use crate::application::workspace::Workspace;
 
 /// One export in progress.
@@ -69,12 +71,12 @@ impl Workspace {
                 source.file_stem().unwrap_or_default().to_string_lossy()
             );
             wasm_bindgen_futures::spawn_local(async move {
-                let result = crate::application::browser::download_export(&name, encoded)
+                let result = font_worker::download_export(&name, encoded)
                     .await
                     .map(|_| format!("Exported {name}"))
                     .map_err(|error| error.as_string().unwrap_or_else(|| format!("{error:?}")));
                 *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
-                crate::application::browser::export_finished();
+                font_worker::export_finished();
             });
         }
         self.export_job = Some(ExportJob { finished });

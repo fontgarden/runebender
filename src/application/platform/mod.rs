@@ -10,6 +10,39 @@ pub(crate) mod dialogs;
 #[path = "browser_dialogs.rs"]
 pub(crate) mod dialogs;
 pub(crate) mod export;
+
+/// Browser font compilation and completion signals provided by the page.
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod font_worker {
+    use runebender::font::compiler::CompiledFont;
+    use std::sync::Arc;
+    use wasm_bindgen::prelude::*;
+    use web_sys::js_sys::Uint8Array;
+
+    #[wasm_bindgen]
+    extern "C" {
+        #[wasm_bindgen(catch, js_namespace = ["window", "runebender"], js_name = downloadExport)]
+        pub(crate) async fn download_export(
+            name: &str,
+            snapshot: Vec<u8>,
+        ) -> Result<JsValue, JsValue>;
+        #[wasm_bindgen(js_namespace = ["window", "runebender"], js_name = exportFinished)]
+        pub(crate) fn export_finished();
+        #[wasm_bindgen(catch, js_namespace = ["window", "runebender"], js_name = compilePreview)]
+        async fn compile_preview(snapshot: Vec<u8>) -> Result<Uint8Array, JsValue>;
+        #[wasm_bindgen(js_namespace = ["window", "runebender"], js_name = previewFinished)]
+        pub(crate) fn preview_finished();
+    }
+
+    /// Compile a project or reading specimen snapshot in the page's module worker.
+    pub(crate) async fn compile_specimen(snapshot: Vec<u8>) -> Result<Arc<CompiledFont>, String> {
+        let bytes = compile_preview(snapshot)
+            .await
+            .map_err(|error| error.as_string().unwrap_or_else(|| format!("{error:?}")))?;
+        CompiledFont::from_bytes(bytes.to_vec()).map(Arc::new)
+    }
+}
+
 pub(crate) mod frame_times;
 pub(crate) mod model;
 pub(crate) mod proof_samples;
