@@ -6,7 +6,8 @@ Runebender could return a usable font, the shaped title with its advance, and a 
 The layout assistant would own the page and the conversation.
 Runebender would own the answer about the font.
 
-The first investment I would make is a separately installable headless runner that delivers the exact font it proofed.
+The primary interface for an agent with a shell should be the Runebender CLI.
+The first investment I would make is a separately installable headless runner where an agent can identify a source, make a scoped edit and verify it in the exact font it delivers.
 The next is a way to reopen an agent’s proposed edit after the agent has gone away.
 Both would pay off in an ordinary font build or pull request, on any timetable for agent adoption.
 
@@ -51,6 +52,52 @@ HarfBuzz independently reproduced all four advances from the exported TTFs.
 The repository’s separate Arabic fixture also passed its glyph placement and reference-pixel checks for a fatha on joining behs.
 These cases demonstrate a useful unattended task with a known answer.
 Judging whether new spacing reads well across unfamiliar words is a different experiment. [HarfBuzz utilities](https://harfbuzz.github.io/utilities.html) · [Arabic proof case](../tests/fixtures/arabic/proofs.json) · [Spacing trial and its limits](AGENT-SPACING.md#example-proof-sheet)
+
+## Working from a shell
+
+An agent with a checkout can discover a subcommand through `--help`, pass a file or JSON on stdin, filter a report locally, and save the successful invocation in the project’s build.
+It can also talk directly to an explicitly selected live Unix editor with `runebender agent call NAME --session SOCKET --args-file -`.
+A chat client without a shell can use MCP to discover operations and receive structured results and proof images or retrievable resources.
+Both adapters should call the same typed Rust operation in process, with the same targeting, edit validation and result semantics. [CLI dispatch](../src/application/cli/agent_commands.rs) · [MCP tools and resources](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
+
+For a shell-only edit trial, the agent copied the Arabic fixture, read the revision of `beh-ar.init`, and piped a typed `set_anchor` edit to `propose_edits` to raise its top anchor by 24 font units.
+The foreground revision stayed the same until the agent installed the proposal on the copy.
+After installation, `check-proof` reported that the fatha’s vertical offset in **بَب** had moved from 320 to 344.
+The glyph sequence and advances stayed the same, and the rendered word differed from the approved reference image.
+This exercised source inspection, an actual edit and verification in context using the existing executable. [Arabic fixture](../tests/fixtures/arabic/proofs.json) · [Typed edits](../src/font/edit_batch.rs)
+
+**Fix target selection before promoting the CLI.**
+On the two-master Core fixture, `info` asks the caller to open the editor, while the disk tool `project_info` already lists both masters.
+Reading Bold A with `master: 1` returns the correct 672-unit advance but also `source_id: 0`, because the glyph reader reopens the selected UFO on its own.
+Passing that ID to the family’s `spacing-scan --source 0` selects Regular.
+Accept one unambiguous family-scoped source selector throughout and return it on every relevant result.
+Give an explicit file or session target precedence over environment defaults.
+Today the inherited `RUNEBENDER_LIVE_SESSION` can redirect even an explicit `agent call --font`.
+Test both cases by feeding the output of one command directly to the next. [File and session selection](../src/application/cli/agent_commands.rs) · [Family spacing scan](../src/application/cli/font_commands.rs)
+
+**Design for the cost of the whole task.**
+On this checkout, requesting all disk tool contracts returns 54,886 bytes for 12 tools, their contracts and the agent prompt.
+Offer per-command help with a runnable example and let an agent request one schema when it needs to construct an edit batch.
+Give `info` the family and axes, let a glyph query select metrics or geometry for a list of glyphs, and let an ad hoc text proof accept the literal word, direction, language, features and axis location.
+Read a family once per batch and reuse the compiled snapshot for multiple words or locations.
+Return small, versioned JSON by default in machine mode, send progress to stderr, and return paths for large images and outlines with the option to request detail.
+Accept complex edits from a file or stdin, validate the whole batch before applying it and return enough detail to recover from a stale revision or unsupported operation.
+The shell can handle iteration and filtering while Runebender owns font semantics such as moving a sidebearing with its anchors and components. [Existing stdin and result handling](../src/application/cli/agent_commands.rs) · [Selectable JSON fields in GitHub CLI](https://cli.github.com/manual/gh_help_formatting)
+
+For example, the following proposed command would answer a typesetter’s question in one call.
+The JSON would give glyphs, advances and mark offsets, and the PNG would show the same run.
+
+```sh
+runebender shape Family.designspace --text 'بَب' --at wght=550 \
+  --direction rtl --script arab --language ar --image word.png --json
+```
+
+There is little reason to predict an inherent speed advantage for either transport.
+In Mario Zechner’s comparison on three terminal-control tasks, the equivalent CLI and MCP interfaces both completed every trial and MCP was faster in that setup.
+MCP clients can also defer discovery and filter intermediate data before presenting it to the model.
+For Runebender, give both routes the same model, fixtures and briefs.
+Ask each to identify the correct master, repair a planted mark-placement error, and deliver a candidate with a word proof.
+Score the font and artifact first, then compare time, tool calls, retries and tokens consumed per successful job. [Terminal agent comparison](https://mariozechner.at/posts/2025-08-15-mcp-vs-cli/) · [Programmatic MCP tool use](https://www.anthropic.com/research/code-execution-with-mcp)
 
 ## Decisions to make now
 
