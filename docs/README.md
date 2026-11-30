@@ -44,6 +44,7 @@ These checklists retain implementation decisions, unfinished work, and earlier v
 Check their dates and the current implementation before treating an item as completed or as the next task.
 
 - [Desktop and web editor plan](WEB-EDITOR-PLAN.md) follows Delta's approach to sharing one editor and sets the tests for rendering, input, and font editing in the browser.
+- [Headless font jobs in Runebender](HEADLESS-FONT-JOBS.md) compares Blender, FFmpeg and Fontra and proposes how outside applications could deliver a proofed font or an editable candidate.
 - [Arabic text layout: research and plan](ARABIC-TEXT-LAYOUT-PLAN.md): the comparison with Fontra, Counterpunch and Glyphs, measurements, the design that computes layout from live values, and the work checklist.
 - [Higher-order interpolation research and plan](HOI-RESEARCH-PLAN.md): research, accepted design decisions, the synthetic test font, and the phased implementation plan.
 - [Virtua Regular AI checklist](VIRTUA-REGULAR-AI-CHECKLIST.md)
