@@ -8,8 +8,8 @@ mod access;
 mod gpu;
 
 use crate::application::font_model::FontModel;
+use crate::application::view::UI_FONT;
 use crate::application::view::render::root_logic;
-use crate::application::view::{UI_FONT, default_property_set};
 use crate::application::workspace::{AppState, Mode, Workspace};
 use masonry::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
@@ -433,8 +433,9 @@ where
 
     fn scene(&mut self, elapsed_ms: f64) -> Scene {
         if self.painted_theme != self.app.theme_id {
-            // Theme changes must invalidate cached widget paint as well as view state.
-            // Reapplying the unchanged logical scale requests a complete repaint.
+            self.root
+                .set_default_properties(self.app.palette.widget_properties());
+            // Canvas scene caches can also contain palette colors drawn directly by views.
             self.root
                 .handle_window_event(WindowEvent::Rescale(self.scale));
             self.painted_theme = self.app.theme_id;
@@ -699,7 +700,7 @@ where
         pod.new_widget.erased(),
         move |s| sink.borrow_mut().push(s),
         RenderRootOptions {
-            default_properties: Arc::new(default_property_set()),
+            default_properties: app.palette.widget_properties(),
             use_system_fonts: false,
             size_policy: WindowSizePolicy::User,
             size: PhysicalSize::new(width, height),

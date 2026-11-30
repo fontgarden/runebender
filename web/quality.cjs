@@ -154,9 +154,41 @@ if (output) fs.mkdirSync(output, { recursive: true });
       await page.mouse.move(splitter + 60, 350); await page.mouse.down();
       await page.mouse.move(splitter, 350, { steps: 12 }); await page.mouse.up(); await settle();
       assert.ok(await divider(splitter) > .95, 'drag restores the original panel width');
+      const search = frame.getByRole('textbox', { name: 'Search glyphs', exact: true });
+      const stockFieldAndCanvas = async () => {
+        const field = await search.evaluate(el => {
+          const bounds = el.getBoundingClientRect();
+          const origin = document.querySelector('#app').getBoundingClientRect();
+          // Sample the empty end of the editing surface, clear of text and the outline.
+          return { id: el.dataset.widget, x: bounds.right - origin.left - 3,
+            y: bounds.top - origin.top + bounds.height / 2 };
+        });
+        return withPixels(frame, (ctx, field) => {
+          const scale = devicePixelRatio;
+          const px = value => Math.round(value * scale);
+          const fill = ctx.getImageData(px(field.x), px(field.y), 1, 1).data[0];
+          // Most of this patch above the glyph is the canvas ground. The median
+          // excludes a fine grid line when it crosses the patch at fractional DPI.
+          const patch = ctx.getImageData(px(436), px(116), px(9), px(9)).data;
+          const canvas = [];
+          for (let i = 0; i < patch.length; i += 4) canvas.push(patch[i]);
+          canvas.sort((a, b) => a - b);
+          return { id: field.id, field: fill, canvas: canvas[Math.floor(canvas.length / 2)] };
+        }, field);
+      };
+      const gray = await stockFieldAndCanvas();
+      assert.ok(gray.id, 'the open stock field has a Masonry widget ID');
       let previousSurface;
       for (const theme of ['light', 'light-gray', 'dark', 'dark-gray', 'strawberry', 'campfire', 'gray']) {
         await setTheme(theme); await settle();
+        if (theme === 'light') {
+          const light = await stockFieldAndCanvas();
+          assert.equal(light.id, gray.id, 'the same stock field survives the theme change');
+          assert.ok(light.field > gray.field + 25, 'open stock field repaints in Light');
+          assert.ok(light.canvas > gray.canvas + 25, 'glyph canvas repaints in Light');
+        } else if (theme === 'gray') {
+          assert.deepEqual(await stockFieldAndCanvas(), gray, 'Gray restores field and canvas colors');
+        }
         assert.ok((await markers()).count > 30, `${theme}: outline survives theme changes`);
         const surface = await withPixels(frame, ctx => ctx
           .getImageData(Math.round(2 * devicePixelRatio), Math.round(35 * devicePixelRatio), 1, 1).data[0]);
