@@ -566,7 +566,9 @@ mod tests {
     fn reference_focus_is_centered_on_the_mark_and_clear_of_the_target_edges() {
         use crate::application::design::{COORD_PICKER_INSET, COORD_PICKER_TARGET, ControlSize};
 
-        let size = COORD_PICKER_TARGET;
+        let pixels = 20_u32;
+        let size = f64::from(pixels);
+        assert_eq!(size, COORD_PICKER_TARGET);
         let mark = ControlSize::Dot.px();
         let near = COORD_PICKER_INSET + mark / 2.0;
         let palette = Palette::load("gray");
@@ -586,11 +588,8 @@ mod tests {
                 ..tool(None)
             });
             let id = widget.id();
-            let mut harness = TestHarness::create_with_size(
-                default_property_set(),
-                widget,
-                (size as u32, size as u32),
-            );
+            let mut harness =
+                TestHarness::create_with_size(default_property_set(), widget, (pixels, pixels));
             let rest = harness.render();
             harness.focus_on(Some(id));
             let focused = harness.render();
