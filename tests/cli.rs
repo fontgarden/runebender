@@ -1405,6 +1405,8 @@ fn mcp_install_writes_every_client_config_with_the_binary_path() {
     let run_home = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_runebender"))
             .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("APPDATA", home.join("AppData/Roaming"))
             .arg("--json")
             .args(args)
             .output()
@@ -1416,7 +1418,32 @@ fn mcp_install_writes_every_client_config_with_the_binary_path() {
     };
     let (code, dry) = run_home(&["mcp", "--install", "--dry-run"]);
     assert_eq!(code, 0, "{dry}");
-    assert_eq!(dry["clients"].as_array().expect("list").len(), 4);
+    assert_eq!(dry["clients"].as_array().expect("list").len(), 5);
+    assert!(!home.join(".cursor/mcp.json").exists());
+    assert!(!home.join(".gemini").exists());
+
+    let google_dir = home.join(".gemini/config");
+    std::fs::create_dir_all(&google_dir).expect("Antigravity config directory");
+    let google_config = google_dir.join("mcp_config.json");
+    let seed = r#"{"mcpServers":{"other":{"command":"keep"},"runebender":{"command":"stale"}}}"#;
+    std::fs::write(&google_config, seed).expect("existing servers");
+    let (code, dry) = run_home(&["mcp", "--install", "antigravity", "--dry-run"]);
+    assert_eq!(code, 0, "{dry}");
+    assert_eq!(dry["clients"].as_array().expect("list").len(), 1);
+    assert_eq!(dry["clients"][0]["client"], "antigravity");
+    assert_eq!(dry["clients"][0]["written"], false);
+    assert_eq!(std::fs::read_to_string(&google_config).unwrap(), seed);
+
+    let (code, google) = run_home(&["mcp", "--install", "antigravity"]);
+    assert_eq!(code, 0, "{google}");
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(google_config).unwrap()).unwrap();
+    let executable = std::fs::canonicalize(env!("CARGO_BIN_EXE_runebender")).unwrap();
+    assert_eq!(
+        config["mcpServers"]["runebender"],
+        serde_json::json!({"command": executable, "args": ["mcp", "--live"]})
+    );
+    assert_eq!(config["mcpServers"]["other"]["command"], "keep");
     assert!(!home.join(".cursor/mcp.json").exists());
 
     let (code, out) = run_home(&["mcp", "--install"]);

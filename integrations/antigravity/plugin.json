@@ -1,0 +1,13 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "runebender",
+  "displayName": "RuneBender",
+  "version": "0.1.0",
+  "description": "Review glyphs, spacing, kerning and master compatibility in a connected RuneBender font editor.",
+  "homepage": "https://runebender.org",
+  "license": "Apache-2.0 OR MIT",
+  "suggestedPrompts": [
+    "Use RuneBender to find the open font and list its sources. Ask me which font I mean if several are open.",
+    "Use the RuneBender spacing skill to scan the Regular source of the open font. Show me the most unusual sidebearing and its measured reference before proposing an edit."
+  ]
+}

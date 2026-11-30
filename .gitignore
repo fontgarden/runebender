@@ -1,5 +1,6 @@
 /target
 /output/panel-previews/
+/output/antigravity/
 # Steam Deck container builds (steamdeck/build.sh).
 /target-*/
 /steamdeck/bin/

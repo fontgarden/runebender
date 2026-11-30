@@ -277,7 +277,7 @@ The `design_context` tool and the Chat prompt read these files.
 
 | Command | Purpose |
 | --- | --- |
-| `runebender mcp --install [clients] [--dry-run]` | Registers `runebender mcp --live` by absolute path in Claude Code, Codex, Claude Desktop and Cursor |
+| `runebender mcp --install [clients] [--dry-run]` | Registers `runebender mcp --live` by absolute path in Claude Code, Codex, Claude Desktop, Cursor and Google Antigravity |
 | `runebender mcp --live` | Live server for open editors |
 | `runebender mcp --font <path>` | Server for saved files |
 | `runebender agent serve --font <path>` | Headless unsaved session (Unix) |
@@ -289,6 +289,8 @@ The `design_context` tool and the Chat prompt read these files.
 
 `runebender agent tools` does not list the three host tools `editor_sessions`,
 `editor_connect` and `export_proof`. MCP `tools/list` lists all of them.
+
+See the [Antigravity setup and spacing test](ANTIGRAVITY.md) to run these tools from a Gemini session in the App or CLI.
 
 ### 3.2 Live tools
 
