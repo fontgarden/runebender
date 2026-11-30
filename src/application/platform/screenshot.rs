@@ -438,8 +438,12 @@ mod tests {
     fn a_headless_stock_field_paints_the_active_palette_on_open_and_rebuild() {
         let light = Arc::new(Palette::load("light"));
         let gray = Arc::new(Palette::load("gray"));
-        let field =
-            |_: &mut Arc<Palette>| sized_box(crate::application::view::text_input("", |_, _| ()));
+        let field = |_: &mut Arc<Palette>| {
+            sized_box(crate::application::view::text_input(
+                String::new(),
+                |_, _| (),
+            ))
+        };
         let mut host = Headless::new(light.clone(), field, (100, 28), 1.0);
         let check_fill = |host: &mut Headless<_, _>, palette: &Palette| {
             let (image, _) = host.render_image(Color::TRANSPARENT);
