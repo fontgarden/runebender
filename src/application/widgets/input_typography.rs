@@ -471,11 +471,11 @@ mod tests {
             ));
             let path_string = path.to_string_lossy().into_owned();
             crate::application::platform::screenshot::render_to(
-                contents.to_owned(),
+                std::sync::Arc::new(crate::application::design::theme::Palette::load("gray")),
                 Color::BLACK,
-                |state| {
+                |_| {
                     xilem::view::sized_box(crate::application::view::text_input(
-                        state.clone(),
+                        contents.to_owned(),
                         |_, _| (),
                     ))
                     .width(Length::px(170.0))

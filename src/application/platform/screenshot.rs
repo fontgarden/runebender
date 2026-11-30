@@ -28,12 +28,12 @@ use std::time::Duration;
 use std::{cell::RefCell, rc::Rc};
 
 use crate::application::design::controls::icon_button::IconWidget;
-use crate::application::view::default_property_set;
+use crate::application::design::theme::Palette;
 use masonry::accesskit::{Role, Toggled, TreeUpdate};
 use masonry::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
 };
-use masonry::core::{Widget, WidgetRef, WindowEvent};
+use masonry::core::{DefaultProperties, Widget, WidgetRef, WindowEvent};
 use masonry::dpi::PhysicalSize;
 use masonry::imaging::Painter;
 use masonry::imaging::record::{Scene, replay_transformed};
@@ -184,12 +184,13 @@ pub(crate) struct Headless<State: 'static, V: WidgetView<State>> {
     view: V,
     view_state: V::ViewState,
     root: RenderRoot,
+    properties: Arc<DefaultProperties>,
     signals: Rc<RefCell<Vec<RenderRootSignal>>>,
     scale: f64,
     physical_size: PhysicalSize<u32>,
 }
 
-impl<State: 'static, V> Headless<State, V>
+impl<State: AsRef<Palette> + 'static, V> Headless<State, V>
 where
     V: WidgetView<State>,
     V::Widget: Sized,
@@ -229,11 +230,12 @@ where
             }
         };
         let physical_size = PhysicalSize::new(physical(size.0), physical(size.1));
+        let properties = app.as_ref().widget_properties();
         let mut root = RenderRoot::new(
             pod.new_widget.erased(),
             move |signal| signal_sink.borrow_mut().push(signal),
             RenderRootOptions {
-                default_properties: Arc::new(default_property_set()),
+                default_properties: properties.clone(),
                 // The setting this file exists for.
                 use_system_fonts: true,
                 size_policy: WindowSizePolicy::User,
@@ -253,6 +255,7 @@ where
             view,
             view_state,
             root,
+            properties,
             signals,
             scale,
             physical_size,
@@ -264,6 +267,13 @@ where
     /// Returns whether the rebuild made the widget tree ask for a new frame.
     pub(crate) fn rebuild(&mut self, logic: impl Fn(&mut State) -> V) -> bool {
         let again = logic(&mut self.app);
+        let properties = self.app.as_ref().widget_properties();
+        if !Arc::ptr_eq(&properties, &self.properties) {
+            self.root.set_default_properties(properties.clone());
+            self.root
+                .handle_window_event(WindowEvent::Rescale(self.scale));
+            self.properties = properties;
+        }
         let Self {
             ctx,
             view,
@@ -316,8 +326,8 @@ where
         walk::<W>(self.root.get_layer_root(0))
     }
 
-    /// Rasterize the current frame over `background` and write it to `path`.
-    fn write_png(&mut self, background: Color, path: &str) -> Option<TreeUpdate> {
+    /// Rasterize the current frame over `background` with its matching accessibility update.
+    fn render_image(&mut self, background: Color) -> (image::RgbaImage, Option<TreeUpdate>) {
         let (layers, tree) = self.root.redraw();
         let physical_size = self.physical_size;
         let mut scene = Scene::new();
@@ -349,11 +359,7 @@ where
             .expect("screenshot: render failed");
         let image = image::RgbaImage::from_vec(rendered.width, rendered.height, rendered.data)
             .expect("screenshot: bad image buffer");
-        image
-            .save(path)
-            .unwrap_or_else(|e| panic!("screenshot: could not write {path}: {e}"));
-        eprintln!("wrote {path}");
-        tree
+        (image, tree)
     }
 }
 
@@ -373,7 +379,7 @@ pub(crate) fn render_to<State, V, F>(
     panel_layout: bool,
 ) -> State
 where
-    State: 'static,
+    State: AsRef<Palette> + 'static,
     V: WidgetView<State>,
     V::Widget: Sized,
     F: Fn(&mut State) -> V,
@@ -392,7 +398,11 @@ where
             .root
             .handle_window_event(WindowEvent::EnableAccessTree);
     }
-    let update = headless.write_png(background, path);
+    let (image, update) = headless.render_image(background);
+    image
+        .save(path)
+        .unwrap_or_else(|e| panic!("screenshot: could not write {path}: {e}"));
+    eprintln!("wrote {path}");
     if panel_layout {
         let update = update.expect("the capture requested an accessibility tree for this frame");
         let tree = accesskit_consumer::Tree::new(update, true);
@@ -402,6 +412,7 @@ where
         let mut commands = BTreeMap::new();
         collect_command_layout(headless.root.get_layer_root(0), &mut commands);
         let layout = json!({
+            "theme": headless.app.as_ref().id,
             "viewport": { "width": size.0, "height": size.1, "scale": scale },
             "commands": commands,
             "fields": fields,
@@ -422,6 +433,27 @@ mod tests {
     use crate::application::view::panels::sections::coordinates_section;
     use crate::application::view::render::panel_resize_tests_support::workspace_for_layout;
     use xilem::view::sized_box;
+
+    #[test]
+    fn a_headless_stock_field_paints_the_active_palette_on_open_and_rebuild() {
+        let light = Arc::new(Palette::load("light"));
+        let gray = Arc::new(Palette::load("gray"));
+        let field =
+            |_: &mut Arc<Palette>| sized_box(crate::application::view::text_input("", |_, _| ()));
+        let mut host = Headless::new(light.clone(), field, (100, 28), 1.0);
+        let check_fill = |host: &mut Headless<_, _>, palette: &Palette| {
+            let (image, _) = host.render_image(Color::TRANSPARENT);
+            let rgba = palette.field().to_rgba8();
+            assert_eq!(image.get_pixel(50, 14).0, [rgba.r, rgba.g, rgba.b, rgba.a]);
+        };
+        assert_ne!(light.field(), gray.field());
+        check_fill(&mut host, &light);
+        for palette in [gray, light] {
+            host.app = palette.clone();
+            host.rebuild(field);
+            check_fill(&mut host, &palette);
+        }
+    }
 
     #[test]
     fn form_layout_reports_logical_text_and_control_bounds_at_both_scales() {

@@ -95,6 +95,7 @@ A panel section is built only from `recipes::Row` values; read [the panel langua
 For a panel of icon commands, start from Transformations and run the [panel preview](docs/UI-DESIGN.md#headless-screenshots) to check the section beside its neighbors with and without a selection.
 For a selection's position and size, start from Coordinates and its `Row::Bounds` recipe, and run `make preview-coordinates`.
 Read [the theme guide](https://runebender.org/docs/themes.html) before changing colors; it names the Base UI and Rainbow palettes and traces their tokens through the editor.
+For the current TOML format, role ownership and checkout preview commands, use the [theme baseline](docs/UI-DESIGN.md#built-in-theme-baseline) and validate the file with `cargo run --locked -- theme validate <file>`.
 Views read workspace state; commands own intent; the font engine owns font behavior.
 
 Use the [headless screenshot path](docs/UI-DESIGN.md#headless-screenshots) for visual checks.

@@ -143,7 +143,7 @@ The built-in Rainbow palette contains the seven mark-picker hues: red, orange, y
 The `[drawing]` section follows the palettes and controls how their colors appear on glyph tiles and outline points.
 It contains `markStep`, `markStyle`, `markOutline`, `markInk`, `pointStyle`, `pointOutline`, and `pointHalo`.
 Glyph tiles, the metrics card header, the mark picker and points all use the same Rainbow colors, so a mark has one color everywhere.
-Existing custom themes can keep these settings at the top level, but must not also define the same setting in `[drawing]`.
+Use the `[drawing]` table for these settings in a v1 TOML theme.
 Dark, Dark Gray, Gray, Light Gray, Light, Strawberry, and Campfire explicitly define panel, tile, and control rounding, slider states, header ink, backdrop tint, and panel shadows.
 Gray uses 6-pixel tile corners; the other built-ins use 8-pixel tile corners.
 All built-ins use 10-pixel panel corners and 4-pixel control corners while keeping their own palettes and point styles.
@@ -154,6 +154,10 @@ The open tab takes the side panel's face, and the other tabs keep the `inactiveT
 No tab changes size or position when it opens.
 Icons that are inset in their frame draw at 14 pixels and icons that fill their frame draw at 12, so all tab icons look the same size.
 Optional `text.inactiveTabInk` supplies solid inactive icon ink; older themes retain their previous opacity treatment.
+Use `surfaces.divider` for the rules that separate panel sections and groups, `surfaces.outline` for the perimeter of a floating panel or glyph tile, and `surfaces.fieldOutline` for the edge of an input.
+These keys already belong to `formatVersion = 1`, so an existing theme can assign a quieter color to its dividers without changing its outlines.
+To test a custom theme from this checkout, validate the file with `cargo run --locked -- theme validate my-theme.theme.toml`.
+Capture it with `RUNEBENDER_THEME_PATH="$PWD/my-theme.theme.toml" make preview-coordinates RUNEBENDER_THEME=my-theme PREVIEW_DIR=output/panel-previews/my-theme`, substituting the file's `id` for `my-theme`.
 Panel outlines sit outside the content clip, with matching concentric radii and paint bounds that include the full stroke.
 Selected glyph and sidebar labels use the theme's yellow mark; other selected controls use `controlSelectedInk`.
 Both inks must remain readable against `controlSelected`, including in Dark.
@@ -161,7 +165,7 @@ Dark uses charcoal glyph tiles with colored outlines and matching glyph/caption 
 The native grid must honor `[drawing] markStyle` rather than assuming a filled mark.
 The floating metrics card follows the same mark treatment.
 The inspector outline preview uses `surfaces.glyphPreview`, falling back to `surfaces.canvas` in existing custom themes.
-Gray uses `baseUi.08` for that preview while its main drawing canvas stays `baseUi.07`.
+Gray assigns `baseUi.07` to both surfaces.
 The preview boundary owns a full-strength section keyline inside the scroll viewport.
 Inspector preview markers use 75% of the main editor point radius.
 Optional `roles.proofInk` separates proof-strip type from neutral `previewFill` in the editing canvas.
@@ -189,12 +193,14 @@ Headless proofs cover solid-mode layout and colors; wallpaper blur still needs n
 ## Window backdrops
 
 All built-ins enable the optional macOS `[window] blurBackground` setting.
-Keep it `false` or omit it for the supported solid background; Gray uses `surfaces.app` and `surfaces.header`, both `baseUi.02`.
+Keep it `false` or omit it to inspect a theme's solid window colors.
+In solid mode, `surfaces.app` paints the window ground, `surfaces.titlebar` paints the application-drawn macOS title row, and `surfaces.header` paints the in-window menu bar and its menus.
+Gray assigns `baseUi.02` to all three.
 View > Translucent Window flips the setting while the application runs, for comparing the two; the theme's own value applies again at the next start.
 Linux, browser, and headless hosts always use flat colors.
 The native experiment places an AppKit behind-window effect below the GPU view and adds a `surfaces.backdropTint` overlay.
 That optional color defaults to `surfaces.app` in older themes.
-Dark uses the approved `#404040` tint; Dark Gray uses `#505050`; Gray uses `#808080` at 50% opacity to keep the window ground lighter over dark wallpaper.
+Dark uses a `#404040` tint, Dark Gray uses `#505050`, and Gray uses `#606060` at 50% opacity.
 Dark and Dark Gray use 25% opacity; Light uses a `#F0F0F0` tint at 65% to stay light over dark wallpaper.
 Light Gray uses `#E5E5E5` at 65%, Strawberry uses `#F3B8C4` at 75%, and Campfire uses `#774D2F` at 38%.
 Unsupported hosts keep their opaque theme colors.
@@ -256,11 +262,30 @@ Reuse shared recipe tests for common spacing instead of adding identical tests t
 Headless screenshots do not verify native pointer, input method, accessibility, or GPU behavior; validate those separately when the change requires it.
 See [`AGENTS.md`](../AGENTS.md) for the full validation guidance and the [design principles](https://runebender.org/docs/design-principles.html) for the broader visual rules.
 
+To try the current checkout in a browser, build from the repository root and serve its `web/` directory.
+The [browser build guide](../web/README.md#build) lists the prerequisites.
+
+```sh
+CARGO_BUILD_JOBS=2 ./web/build.sh
+python3 -m http.server 4326 --bind 127.0.0.1 --directory web
+```
+
+Open [the local editor](http://127.0.0.1:4326/) and use its bundled Virtua Grotesk demo.
+
+1. Double-click an outline glyph such as **B** in the grid and expand **Coordinates** if needed.
+   With no points selected, the four fields are disabled and the nine reference points still work.
+2. Choose the top-left reference point, then **Edit → Select All**.
+   Select the X value, paste a value 10 units higher, and check that the outline moves right while its width stays fixed.
+3. Choose **View → Theme → Light** with the section still open.
+   The fields and canvas should change color together and keep the same alignment, X value and reference point.
+4. Choose **Edit → Undo** and confirm that the outline and X return to their starting positions.
+
 ## Headless screenshots
 
 Run `make preview-transformations` to see the expanded Transformations section in the full Gray editor at 1280 × 860.
 It opens the core fixture’s `zero` glyph and writes `transformations-empty.png` and `transformations-selected.png` to `output/panel-previews/`, showing the same two contours before and after selecting their points.
-Each PNG has a matching `.json` file with the viewport’s logical width, height and scale and a `commands` object keyed by accessible command title.
+Each PNG has a matching `.json` file with the resolved `theme` ID, the viewport’s logical width, height and scale, and a `commands` object keyed by accessible command title.
+Check that ID when reviewing a custom theme because the editor falls back to Gray if it cannot load the requested theme.
 Each title lists its widget instances, with `x`, `y`, `width`, `height` in logical pixels from the window’s top-left corner and a `disabled` flag.
 Run `make preview-coordinates` to capture the same fixture with its reference picker and all four numeric inputs.
 The JSON also lists named editable text regions under `fields` and controls with a toggle state under `choices`.
