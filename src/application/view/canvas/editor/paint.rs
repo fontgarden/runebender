@@ -715,7 +715,7 @@ impl EditorWidget {
                         .stroke(
                             affine * segment.seg.to_path(0.1),
                             &Stroke::new(pal.stroke + 1.0),
-                            pal.role("pointSelected"),
+                            pal.role("pathSelected"),
                         )
                         .draw();
                 }

@@ -4,8 +4,27 @@
 //! The floating metrics card: its field positions, key handling and painting.
 
 use super::*;
+use crate::application::design::Space;
 
-const METRIC_CAPTION: &str = "LSB Width RSB";
+/// The shaped label under each numeric field, centered on the field's own rectangle.
+pub(super) fn metric_captions(
+    fields: &[(MetricField, Rect)],
+) -> impl Iterator<Item = (&'static str, Rect)> {
+    fields.iter().filter_map(|&(field, rect)| {
+        let label = match field {
+            MetricField::Lsb => "LSB",
+            MetricField::Width => "Width",
+            MetricField::Rsb => "RSB",
+            _ => return None,
+        };
+        let center = rect.center() + kurbo::Vec2::new(0.0, rect.height() + Space::Sm.px());
+        let width = text_label::width(label, TextSize::Caption.px());
+        Some((
+            label,
+            Rect::from_center_size(center, (width, rect.height())),
+        ))
+    })
+}
 
 impl EditorWidget {
     /// The metrics panel that floats over the drawing, centered at its bottom.
@@ -42,13 +61,16 @@ impl EditorWidget {
                 fields.push((field, box_at(col)));
             }
         }
-        let down = kurbo::Vec2::new(0.0, PANEL_ROW + 4.0);
-        let center = left + PANEL_WIDTH / 2.0;
-        let caption_half = text_label::width(METRIC_CAPTION, TextSize::Body.px()) / 2.0;
+        let down = kurbo::Vec2::new(0.0, PANEL_ROW + Space::Sm.px());
         let mut group_left = box_at(-1.0) + down;
         let mut group_right = box_at(3.0) + down;
-        group_left.x1 = center - caption_half - METRICS_FIELD_GAP;
-        group_right.x0 = center + caption_half + METRICS_FIELD_GAP;
+        // The group names share the caption row and get equal room on either side.
+        let width = metric_captions(&fields)
+            .map(|(_, label)| (label.x0 - group_left.x0).min(group_right.x1 - label.x1))
+            .fold(f64::INFINITY, f64::min)
+            - METRICS_FIELD_GAP;
+        group_left.x1 = group_left.x0 + width;
+        group_right.x0 = group_right.x1 - width;
         fields.push((MetricField::GroupLeft, group_left));
         fields.push((MetricField::GroupRight, group_right));
         Some(fields)
@@ -467,15 +489,16 @@ impl EditorWidget {
         // no measured ink bounds, so the left value is the origin and the
         // right value is its full advance.
         if let Some(boxes) = self.metric_boxes() {
-            let middle = boxes[1].1.center();
-            text_label::draw(
-                painter,
-                Point::new(middle.x, middle.y + PANEL_ROW + 4.0),
-                METRIC_CAPTION,
-                TextSize::Body.px(),
-                pal.text,
-                Anchor::Middle,
-            );
+            for (label, rect) in metric_captions(&boxes) {
+                text_label::draw(
+                    painter,
+                    rect.center(),
+                    label,
+                    TextSize::Caption.px(),
+                    pal.text,
+                    Anchor::Middle,
+                );
+            }
             for (field, rect) in boxes {
                 let focused = self.field == Some(field);
                 let mut ink = pal.text;

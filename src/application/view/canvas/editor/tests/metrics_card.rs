@@ -75,6 +75,35 @@ fn metric_boxes_sit_in_the_panel() {
 }
 
 #[test]
+fn metric_captions_align_with_their_values_and_leave_room_for_both_groups() {
+    use super::super::metrics_card::metric_captions;
+
+    let mut widget = widget();
+    widget.size = Size::new(600.0, 400.0);
+    let boxes = widget.metric_boxes().unwrap();
+    let rect = |field| boxes.iter().find(|(id, _)| *id == field).unwrap().1;
+    let left = rect(MetricField::GroupLeft);
+    let right = rect(MetricField::GroupRight);
+    let captions: Vec<_> = metric_captions(&boxes).collect();
+    assert_eq!(captions.len(), 3);
+    for (field, text) in [
+        (MetricField::Lsb, "LSB"),
+        (MetricField::Width, "Width"),
+        (MetricField::Rsb, "RSB"),
+    ] {
+        let caption = captions.iter().find(|(label, _)| *label == text).unwrap().1;
+        let field = rect(field);
+        assert!((caption.center().x - field.center().x).abs() < 1e-9);
+        assert!(caption.y0 > field.y1);
+        assert_eq!((caption.y0, caption.y1), (left.y0, left.y1));
+        assert!(caption.x0 - left.x1 >= METRICS_FIELD_GAP - 1e-9);
+        assert!(right.x0 - caption.x1 >= METRICS_FIELD_GAP - 1e-9);
+    }
+    assert!(left.width() > METRICS_FIELD_WIDTH);
+    assert!((left.width() - right.width()).abs() < 1e-9);
+}
+
+#[test]
 fn moved_metrics_fields_receive_clicks_and_commit_through_keyboard_events() {
     use masonry::core::keyboard::KeyboardEvent;
     let mut harness =

@@ -99,6 +99,7 @@ For the current TOML format, role ownership and checkout preview commands, use t
 Views read workspace state; commands own intent; the font engine owns font behavior.
 
 Use the [headless screenshot path](docs/UI-DESIGN.md#headless-screenshots) for visual checks.
+Evaluate the screenshot's hierarchy, label placement and legibility in the full editor as part of [checking a section](docs/UI-DESIGN.md#check-a-new-section).
 For ordinary UI work, inspect only the default theme (currently Gray), and wait for idle auto-hide before accepting a capture.
 Check other themes when working on themes or when the user explicitly requests them.
 A headless image does not prove native pointer, IME, accessibility, or GPU behavior.

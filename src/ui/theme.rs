@@ -531,6 +531,7 @@ const REQUIRED_ROLES: &[&str] = &[
     "popcount3",
     "popcount4",
 ];
+const ROLE_FALLBACKS: &[(&str, &str)] = &[("pathSelected", "pointSelected")];
 const OPTIONAL_ROLES: &[&str] = &[
     "proofDarkBackground",
     "proofInk",
@@ -738,7 +739,7 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         &file.roles,
         REQUIRED_ROLES,
         OPTIONAL_ROLES,
-        &[],
+        ROLE_FALLBACKS,
     )?;
     let mark_step = file.drawing.mark_step.as_deref().unwrap_or("base");
     let marks_at = |step: &str| {
@@ -1896,6 +1897,21 @@ mod ui_contrast {
                 }
             }
         }
+    }
+
+    #[test]
+    fn selected_contours_read_on_gray_and_inherit_the_point_ink_in_legacy_themes() {
+        let source = builtin_theme_source("gray").expect("Gray source");
+        let mut file: toml::Value = toml::from_str(source).expect("Gray TOML");
+        let gray = parse_theme(source).expect("Gray theme");
+        let edge = gray.role("pathSelected");
+        assert!(contrast(edge, gray.surface("canvas")) >= 3.0);
+        assert_eq!(gray.role("pointSelected"), gray.mark("yellow").unwrap());
+
+        file["roles"].as_table_mut().unwrap().remove("pathSelected");
+        file["roles"]["pointSelected"] = "#2468AC".into();
+        let legacy = parse_theme(&toml::to_string(&file).unwrap()).expect("legacy theme");
+        assert_eq!(legacy.role("pathSelected"), legacy.role("pointSelected"));
     }
 
     /// Point colours are drawn on the canvas, not the panel. Checking

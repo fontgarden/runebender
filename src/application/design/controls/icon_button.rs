@@ -23,7 +23,7 @@ use runebender::ui::icons::icons;
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx};
 
-use crate::application::design::{ControlStyle, RAIL_TAB_ICON};
+use crate::application::design::{ControlStyle, RAIL_TAB_ICON, Space};
 use crate::application::widgets::icon_paint;
 
 #[path = "command_hint.rs"]
@@ -130,11 +130,26 @@ impl Widget for IconWidget {
                 .draw();
         }
         if ctx.is_focus_target() {
-            let ring = target
-                .inset(-line * 1.5)
-                .to_rounded_rect((self.style.radius() - line).max(0.0));
+            let (ring, width) = if self.mark_frame.is_some() {
+                // The outer reference dots sit off-center in their pointer targets.
+                // Reserve a narrow halo around the visible mark, including its stroke.
+                let halo = Space::Xs.px();
+                let width = line.clamp(1.0, halo);
+                (
+                    rect.inset(halo - width / 2.0)
+                        .to_rounded_rect(self.style.radius()),
+                    width,
+                )
+            } else {
+                (
+                    target
+                        .inset(-line * 1.5)
+                        .to_rounded_rect((self.style.radius() - line).max(0.0)),
+                    line.max(1.0),
+                )
+            };
             painter
-                .stroke(ring, &Stroke::new(line.max(1.0)), self.style.focus_ring())
+                .stroke(ring, &Stroke::new(width), self.style.focus_ring())
                 .draw();
         }
         let Some(icon) = icons().get(self.icon) else {
@@ -398,7 +413,7 @@ impl<State> IconView<State> {
         self
     }
 
-    /// Paint a smaller face and glyph inside a full-size hit target and focus ring.
+    /// Center the face, glyph and focus halo on this mark inside the full-size hit target.
     pub(crate) fn mark_frame(mut self, frame: Rect) -> Self {
         self.icon_size = Some(frame.width().min(frame.height()));
         self.mark_frame = Some(frame);
@@ -545,6 +560,49 @@ mod tests {
         harness.mouse_click_on(tool_id, Some(PointerButton::Primary));
 
         assert_eq!(harness.focused_widget_id(), Some(editor_id));
+    }
+
+    #[test]
+    fn reference_focus_is_centered_on_the_mark_and_clear_of_the_target_edges() {
+        use crate::application::design::{COORD_PICKER_INSET, COORD_PICKER_TARGET, ControlSize};
+
+        let size = COORD_PICKER_TARGET;
+        let mark = ControlSize::Dot.px();
+        let near = COORD_PICKER_INSET + mark / 2.0;
+        let palette = Palette::load("gray");
+        for center in [
+            (near, near),
+            (size / 2.0, size / 2.0),
+            (size - near, size - near),
+        ] {
+            let widget = NewWidget::new(IconWidget {
+                icon: "coordinate-dot-selected",
+                icon_size: Some(mark),
+                label: "Reference point".into(),
+                mark_frame: Some(Rect::from_center_size(center, (mark, mark))),
+                tile_size: size,
+                style: ControlStyle::new(&palette, ControlKind::ReferencePoint)
+                    .selected(&palette, true),
+                ..tool(None)
+            });
+            let id = widget.id();
+            let mut harness = TestHarness::create_with_size(
+                default_property_set(),
+                widget,
+                (size as u32, size as u32),
+            );
+            let rest = harness.render();
+            harness.focus_on(Some(id));
+            let focused = harness.render();
+            let halo = focused
+                .enumerate_pixels()
+                .filter(|(x, y, pixel)| *pixel != rest.get_pixel(*x, *y))
+                .map(|(x, y, _)| Rect::from_origin_size((f64::from(x), f64::from(y)), (1., 1.)))
+                .reduce(|bounds, pixel| bounds.union(pixel))
+                .expect("the focused reference dot paints a halo");
+            assert_eq!(halo.center(), center.into());
+            assert!(halo.x0 > 0.0 && halo.y0 > 0.0 && halo.x1 < size && halo.y1 < size);
+        }
     }
 
     #[test]

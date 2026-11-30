@@ -237,6 +237,8 @@ kernActive = "rainbow.blue.deep"
 kernPrevious = "rainbow.orange.base"
 # Glyph outline path color.
 pathStroke = "baseUi.00"
+# Gold edge on a selected segment; its nodes keep the brighter pointSelected fill.
+pathSelected = "oklch(0.36 0.073 96)"
 # Filled proof glyphs and compact editor marks.
 previewFill = "baseUi.02"
 # Background-layer geometry color; this is not the window background (surfaces.app).

@@ -140,6 +140,7 @@ textCursor = "rainbow.orange.base"
 kernActive = "rainbow.blue.base"
 kernPrevious = "rainbow.orange.base"
 pathStroke = "baseUi.08"
+pathSelected = "rainbow.yellow.bright"
 previewFill = "baseUi.07"
 # Yellow belongs to the proof strip; editable outlines remain neutral.
 proofInk = "rainbow.yellow.base"

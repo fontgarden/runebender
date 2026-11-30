@@ -248,32 +248,27 @@ fn the_view_layer_styles_only_through_the_design_system() {
     );
 }
 
-/// Role names a theme file must or may define, read from the parser.
-fn theme_roles() -> Vec<String> {
-    let source = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/theme.rs"))
-        .expect("theme parser");
-    let mut roles = Vec::new();
-    for list in ["const REQUIRED_ROLES", "const OPTIONAL_ROLES"] {
-        let start = source.find(list).expect("role list");
-        let body = &source[start..start + source[start..].find("];").expect("list end")];
-        roles.extend(body.split('"').skip(1).step_by(2).map(str::to_owned));
-    }
-    roles
-}
-
 #[test]
-fn every_role_the_view_asks_for_is_one_a_theme_defines() {
-    let roles = theme_roles();
+fn every_role_the_view_asks_for_resolves_in_each_builtin_theme() {
+    use runebender::ui::theme::{BUILTIN_THEME_IDS, load_theme_checked};
+
+    let themes: Vec<_> = BUILTIN_THEME_IDS
+        .iter()
+        .map(|id| load_theme_checked(id).expect("built-in theme resolves"))
+        .collect();
     let mut failures = Vec::new();
     for (name, source) in view_files() {
         for (number, code) in production_lines(&source) {
             for (at, _) in code.match_indices(".role(\"") {
                 let rest = &code[at + ".role(\"".len()..];
                 let role = rest.split('"').next().unwrap_or("");
-                if !roles.iter().any(|known| known == role) {
-                    failures.push(format!(
-                        "{name}:{number}: no theme defines the role `{role}`; it would panic"
-                    ));
+                for theme in &themes {
+                    if !theme.roles.contains_key(role) {
+                        failures.push(format!(
+                            "{name}:{number}: theme '{}' is missing role `{role}`",
+                            theme.id
+                        ));
+                    }
                 }
             }
         }

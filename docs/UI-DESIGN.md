@@ -169,6 +169,9 @@ Gray assigns `baseUi.07` to both surfaces.
 The preview boundary owns a full-strength section keyline inside the scroll viewport.
 Inspector preview markers use 75% of the main editor point radius.
 Optional `roles.proofInk` separates proof-strip type from neutral `previewFill` in the editing canvas.
+Use `roles.pathSelected` for a selected contour segment and `roles.pointSelected` for its nodes.
+Omitting the segment color inherits the node color.
+Gray gives the segment a darker gold so a thin selected edge stays visible against the canvas while the nodes keep their yellow centers.
 Optional `roles.headerActiveInk` colors active title-bar tools and tabs without changing the document title.
 Optional `roles.controlSelectedOutline` colors selected control keylines.
 Optional `roles.savedInk` and `roles.unsavedInk` keep save-state text readable without changing glyph mark colors.
@@ -256,6 +259,9 @@ Open a base glyph in its own tab from the context menu when it needs its own tex
 ## Check a new section
 
 Check the expanded and collapsed section, including its last control and the next divider, in a headless screenshot using the default Gray theme.
+Look at the full window first and check whether the selected contour is easier to follow than the rail or the panel separators.
+Then inspect the section at its rendered size and check that each label reads with its value and each focus ring sits on its visible control.
+Record a specific visual finding or a before-and-after pair alongside the geometry check.
 Check its narrowest supported dock width and any other mode that reuses the same contents.
 Run focused tests for changed interaction or layout behavior and the repository formatting checks.
 Reuse shared recipe tests for common spacing instead of adding identical tests to every section.
