@@ -180,7 +180,7 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     });
     properties.insert::<ProgressBar, _>(stroke);
     properties.insert::<ProgressBar, _>(BarColor(pal.role("accent")));
-    properties.insert::<Divider, _>(ContentColor::new(pal.outline));
+    properties.insert::<Divider, _>(ContentColor::new(pal.divider));
 
     properties
 }
@@ -233,6 +233,20 @@ mod tests {
         assert_ne!(rest, hover, "hover");
         assert_ne!(hover, pressed, "pressed");
         let _ = Button::new(Label::new("").prepare()).accepts_focus();
+    }
+
+    #[test]
+    fn a_stock_divider_uses_the_same_surface_as_section_rules() {
+        let palette = Palette::load("light");
+        let harness = TestHarness::create_with_size(
+            widget_properties(&palette),
+            NewWidget::new(Divider::horizontal()),
+            (120, 8),
+        );
+        assert_eq!(
+            harness.root_widget().get_prop::<ContentColor>().color,
+            palette.divider
+        );
     }
 
     #[test]

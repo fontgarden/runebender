@@ -69,6 +69,8 @@ pub(crate) fn set_translucency_override(translucent: Option<bool>) {
 /// A resolved palette: named surfaces, text, roles, and mark colors.
 #[derive(Clone)]
 pub(crate) struct Palette {
+    /// The installed theme whose tokens produced this palette.
+    pub(crate) id: &'static str,
     pub app: Color,
     /// Independent gray overlay for the translucent macOS window ground.
     backdrop_tint: Color,
@@ -90,6 +92,10 @@ pub(crate) struct Palette {
     /// Text on the window ground; custom themes can supply the optional `appInk` token.
     pub app_ink: Color,
     pub panel: Color,
+    /// Rules between panels, sections, and groups.
+    pub divider: Color,
+    /// The solid title bar used when the host draws it separately from the menus.
+    titlebar: Color,
     /// The recessed surface behind editor-rail tabs.
     pub tab_rail: Color,
     /// The face of an inactive editor-rail tab.
@@ -98,7 +104,7 @@ pub(crate) struct Palette {
     pub inactive_tab_ink: Color,
     /// Icon ink on the active rail tab.
     pub active_tab_ink: Color,
-    /// The background behind the title and tools.
+    /// The application menu bar and its popup surfaces.
     pub header: Color,
     /// The contrasting ink used on the header background.
     pub header_ink: Color,
@@ -183,17 +189,18 @@ impl Palette {
         let t = crate::application::platform::themes::catalog()
             .get(theme_id)
             .unwrap_or_else(|| panic!("unknown Runebender theme '{theme_id}'"));
-        let mut palette = Self::from_theme(t);
+        let mut palette = Self::from_theme(&t.id, t);
         if let Some(translucent) = translucency_override() {
             palette.blur_background = translucent;
         }
         palette
     }
 
-    fn from_theme(t: &CoreTheme) -> Self {
+    fn from_theme(id: &'static str, t: &CoreTheme) -> Self {
         let panel = color(t.surface("panel"));
         let text = color(t.text("primary"));
         Self {
+            id,
             app: color(t.surface("app")),
             backdrop_tint: color(t.surface("backdropTint")),
             blur_background: t.window.blur_background,
@@ -208,6 +215,8 @@ impl Palette {
             blur_appearance: t.window.blur_appearance,
             app_ink: color(t.text("appInk")),
             panel,
+            divider: color(t.surface("divider")),
+            titlebar: color(t.surface("titlebar")),
             tab_rail: color(t.surface("tabRail")),
             inactive_tab: color(t.surface("inactiveTab")),
             active_tab_ink: color(t.text("activeTabInk")),
@@ -354,22 +363,21 @@ impl Palette {
         }
     }
 
-    /// The title bar row: the window ground over the native backdrop, else the header.
+    /// A separate title bar shares the window tint over the native backdrop.
     pub(crate) fn titlebar_background(&self) -> Color {
         if self.native_backdrop_active() {
             self.app_background()
         } else {
-            self.header
+            self.titlebar
         }
     }
 
-    /// Controls on the title bar: clear over the native backdrop, where the bar already
-    /// carries the ground, else the header.
-    pub(crate) fn header_background(&self) -> Color {
+    /// The separate title bar already paints the window tint beneath its controls.
+    pub(crate) fn titlebar_control_background(&self) -> Color {
         if self.native_backdrop_active() {
             Color::TRANSPARENT
         } else {
-            self.header
+            self.titlebar
         }
     }
 
@@ -555,6 +563,7 @@ impl Palette {
         page.text_subdued = ink;
         page.control_ink = ink;
         page.outline = ink;
+        page.divider = ink;
         page.field_outline = ink;
         page.focus_ring = ink;
         page.slider_track_color = ink;
@@ -818,6 +827,37 @@ mod tests {
     }
 
     #[test]
+    fn separate_titlebar_controls_follow_their_own_surface() {
+        use crate::application::design::{ControlKind, ControlStyle, Ground};
+
+        let mut theme = runebender::ui::theme::load_theme("gray").expect("Gray theme");
+        theme.window.blur_background = false;
+        let titlebar = theme.surface("field");
+        theme.surfaces.insert("titlebar".into(), titlebar);
+        let palette = Palette::from_theme("gray", &theme);
+        assert_ne!(palette.header, color(titlebar));
+        assert_eq!(palette.titlebar_background(), color(titlebar));
+        for selected in [false, true] {
+            let tab = ControlStyle::new(&palette, ControlKind::Toggle).selected(&palette, selected);
+            let native = tab.on(&palette, Ground::Titlebar);
+            let menu = tab.on(&palette, Ground::Header);
+            assert_eq!(native.face(false, false).fill, color(titlebar));
+            assert_eq!(menu.face(false, false).fill, palette.header);
+            assert_ne!(native.face(true, false).fill, menu.face(true, false).fill);
+        }
+    }
+
+    #[test]
+    fn divider_and_outline_follow_independent_surfaces() {
+        let theme = runebender::ui::theme::load_theme("light").expect("Light theme");
+        let palette = Palette::from_theme("light", &theme);
+        assert_ne!(theme.surface("divider"), theme.surface("outline"));
+        assert_eq!(palette.divider, color(theme.surface("divider")));
+        assert_eq!(palette.outline, color(theme.surface("outline")));
+        assert_eq!(palette.proof_page(true).divider, palette.canvas);
+    }
+
+    #[test]
     fn legacy_themes_keep_their_optional_appearance_colors() {
         for &id in runebender::ui::theme::BUILTIN_THEME_IDS {
             let mut theme = runebender::ui::theme::load_theme(id).expect("theme");
@@ -830,7 +870,7 @@ mod tests {
             ] {
                 theme.roles.remove(role);
             }
-            let palette = Palette::from_theme(&theme);
+            let palette = Palette::from_theme(id, &theme);
             assert_eq!(palette.proof_ink(), palette.editor_ink());
             assert_eq!(palette.header_active_ink(), palette.header_ink);
             assert_eq!(palette.selected_outline(palette.outline), palette.outline);

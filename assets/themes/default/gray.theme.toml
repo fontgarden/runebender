@@ -99,7 +99,7 @@ field = "baseUi.08"
 outline = "baseUi.00"
 # Text field outline.
 fieldOutline = "baseUi.00"
-# Shared divider color; native panel rules currently use outline.
+# Rules between panel sections, groups, and bars.
 divider = "baseUi.00"
 # Editing canvas background inside its floating panel.
 canvas = "baseUi.07"

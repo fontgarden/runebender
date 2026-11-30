@@ -364,7 +364,7 @@ impl Widget for MenuShell {
         painter
             .fill(
                 Rect::new(0.0, BAR_HEIGHT - 1.0, self.size.width, BAR_HEIGHT),
-                pal.outline,
+                pal.divider,
             )
             .draw();
         for (index, title) in MENUS.iter().enumerate() {
@@ -966,7 +966,7 @@ impl Widget for MenuPopup {
                     .stroke(
                         Line::new(Point::new(6.0, top), Point::new(POPUP_WIDTH - 6.0, top)),
                         &Stroke::new(pal.stroke),
-                        pal.outline,
+                        pal.divider,
                     )
                     .draw();
             }

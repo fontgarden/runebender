@@ -47,8 +47,7 @@ use super::{Marker, button, kv, marker, prose, prose_muted};
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, DOCK_WIDTH, Region, Space, Stroke, TextSize, column,
-    row,
+    ControlKind, ControlSize, ControlStyle, DOCK_WIDTH, Region, Space, TextSize, column, row,
 };
 use crate::application::view::label;
 use crate::application::workspace::Workspace;
@@ -227,22 +226,11 @@ pub(crate) fn body_of(app: &Workspace, groups: Vec<Group>) -> impl WidgetView<Wo
     let mut children: Vec<Box<AnyWidgetView<Workspace>>> = Vec::new();
     for (index, group) in groups.into_iter().enumerate() {
         if index > 0 {
-            children.push(group_divider(pal).boxed());
+            children.push(super::section_rule(pal).boxed());
         }
         children.push(group_view(app, group).boxed());
     }
     column(Region::List, children).gap(Space::Lg)
-}
-
-/// The hairline between two groups. It is a child of the section body,
-/// so it stops at the section margin instead of the panel edge.
-fn group_divider(pal: &Palette) -> impl WidgetView<Workspace> + use<> {
-    sized_box(label(""))
-        .dims(Dimensions::new(
-            Dim::Stretch,
-            Dim::Fixed(Stroke::Hairline.length()),
-        ))
-        .background_color(pal.outline)
 }
 
 fn group_view(app: &Workspace, group: Group) -> impl WidgetView<Workspace> + use<> {

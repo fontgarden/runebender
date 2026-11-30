@@ -6,7 +6,7 @@
 //! Save state follows the menus; tools and tabs stay at the trailing edge.
 //! The document name remains in the footer.
 
-use crate::application::design::Space;
+use crate::application::design::{Ground, Space};
 use crate::application::view::chrome::header_tools;
 use crate::application::view::label;
 use crate::application::view::panels::tabs::tab_strip;
@@ -24,8 +24,8 @@ fn document(app: &mut Workspace) -> Box<xilem::AnyWidgetView<Workspace>> {
             app.modified || app.untitled,
         ),
         FlexSpacer::Flex(1.0),
-        matches!(app.mode, Mode::Editor(_)).then(|| header_tools(app)),
-        tab_strip(app),
+        matches!(app.mode, Mode::Editor(_)).then(|| header_tools(app, Ground::Header)),
+        tab_strip(app, Ground::Header),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Center)
     .gap(Space::Md)

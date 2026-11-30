@@ -312,8 +312,8 @@ impl Entry {
         match self.action {
             A::SortByName => workspace.map(|app| app.sort == Sort::Name),
             A::SortByUnicode => workspace.map(|app| app.sort == Sort::Unicode),
-            A::Theme(id) => Some(app.theme_id == id),
-            A::ToggleTranslucency => Some(app.palette.blur_background),
+            A::Theme(id) => Some(app.active_palette().id == id),
+            A::ToggleTranslucency => Some(app.active_palette().blur_background),
             A::ShowAllMasters => workspace.map(|app| app.show_all_masters),
             A::GridDots => workspace.map(|app| !app.view.grid_lines),
             A::GridLines => workspace.map(|app| app.view.grid_lines),

@@ -71,8 +71,8 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             }),
             flex_row((
                 drag_region().flex(1.0),
-                editing.then(|| header_tools(app)),
-                tab_strip(app),
+                editing.then(|| header_tools(app, Ground::Titlebar)),
+                tab_strip(app, Ground::Titlebar),
             ))
             .gap(Space::Md)
             .flex(if editing { 5.0 } else { 1.0 }),
@@ -121,7 +121,7 @@ pub(crate) fn direction_chips(app: &Workspace) -> impl WidgetView<Workspace> + u
 }
 
 /// The tools as a horizontal row in the header.
-pub(crate) fn header_tools(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+pub(crate) fn header_tools(app: &Workspace, ground: Ground) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
     // Tool state is carried by icon contrast, not an inverted tile. This keeps
     // the header as quiet as the adjacent outlined tabs while making the
@@ -129,7 +129,7 @@ pub(crate) fn header_tools(app: &Workspace) -> impl WidgetView<Workspace> + use<
     let editor_focus = app.editor_focus.clone();
     let tile = move |icon: &'static str, title: &'static str, tool: Tool| {
         let style = ControlStyle::new(pal, ControlKind::Tool)
-            .on(pal, Ground::Header)
+            .on(pal, ground)
             .selected(pal, app.tool == tool);
         let button = icon_button(style, icon, title, move |app: &mut Workspace| {
             app.review.pencil = false;

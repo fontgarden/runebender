@@ -79,20 +79,20 @@ pub(crate) fn run(
         event_loop
     };
     let initial_background = app.background();
-    let initial_theme = app.palette.window_theme();
+    let initial_theme = app.active_palette().window_theme();
     let window_theme = Rc::new(Cell::new(initial_theme));
     let theme_for_view = window_theme.clone();
     #[cfg(target_os = "macos")]
-    let initial_transparency = app.palette.blur_background;
+    let initial_transparency = app.active_palette().blur_background;
     let window_id = WindowId::next();
     let application = Xilem::new(app, move |app| {
-        theme_for_view.set(app.palette.window_theme());
+        theme_for_view.set(app.active_palette().window_theme());
         #[cfg(target_os = "macos")]
         if let Some(workspace) = app.workspace.as_mut() {
             workspace.fullscreen = crate::application::platform::window::is_fullscreen();
         }
         #[cfg(target_os = "macos")]
-        crate::application::platform::window::set_backdrop(app.palette.backdrop_style());
+        crate::application::platform::window::set_backdrop(app.active_palette().backdrop_style());
         let background = app.background();
         #[cfg(target_os = "macos")]
         let background = if crate::application::platform::window::backdrop_active() {
@@ -115,14 +115,16 @@ pub(crate) fn run(
                 if let Some(workspace) = app.workspace.as_mut() {
                     workspace.fullscreen = crate::application::platform::window::is_fullscreen();
                 }
-                crate::application::platform::window::set_backdrop(app.palette.backdrop_style());
+                crate::application::platform::window::set_backdrop(
+                    app.active_palette().backdrop_style(),
+                );
             },
             content,
         );
         #[cfg(target_os = "macos")]
         let content = crate::application::platform::window::with_backdrop(
             content,
-            app.palette.blur_background,
+            app.active_palette().blur_background,
         );
         // An open document cannot shrink the window past its panels' minimum widths.
         // The option is reactive, so collapsing a dock lowers the limit.
@@ -134,7 +136,7 @@ pub(crate) fn run(
         });
         let view = xilem::window(window_id, "Runebender", content)
             // Stock widgets follow the active theme; the window swaps them on a theme change.
-            .with_default_properties(app.palette.widget_properties())
+            .with_default_properties(app.active_palette().widget_properties())
             .with_options(|options| {
                 let options = options
                     .with_initial_inner_size(LogicalSize::new(

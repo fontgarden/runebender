@@ -1387,9 +1387,7 @@ mod tests {
         let Some(directory) = std::env::var_os("RUNEBENDER_NODES_PROOFS") else {
             return app;
         };
-        use crate::application::design::theme::Palette;
         use crate::application::workspace::Mode;
-        use std::sync::Arc;
         use xilem::WidgetView as _;
 
         let directory = std::path::PathBuf::from(directory);
@@ -1399,8 +1397,7 @@ mod tests {
         app.graph.live_scope = "A".into();
         app.sync_live_graph_presentation();
         for theme in ["gray", "light"] {
-            app.theme_id = theme;
-            app.palette = Arc::new(Palette::load(theme));
+            app.set_theme(theme);
             let background = app.palette.app;
             app = crate::application::platform::screenshot::render_to(
                 app,

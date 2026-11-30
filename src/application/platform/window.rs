@@ -60,7 +60,7 @@ pub(crate) fn with_backdrop<V: xilem::WidgetView<AppState>>(
                         }
                     }
                 },
-                |app: &mut AppState, ()| set_backdrop(app.palette.backdrop_style()),
+                |app: &mut AppState, ()| set_backdrop(app.active_palette().backdrop_style()),
             )
         }),
     )

@@ -344,7 +344,6 @@ impl Workspace {
             rail_cell_size: design::RAIL_CELL_SIZE,
             axis_values,
             text_proof_selection: None,
-            theme_id,
             coord_quadrant: runebender::outline::path::Quadrant::Center,
             coord_bounds: None,
             coord_x_buf: String::new(),
@@ -519,7 +518,7 @@ impl Workspace {
             Ok(mut fresh) => {
                 fresh.font.set_active(active_master);
                 fresh.axis_values = fresh.font.master_axis_values(fresh.font.active());
-                fresh.set_theme(self.theme_id);
+                fresh.set_palette(self.palette.clone());
                 fresh.sel = self.sel;
                 fresh.sort = self.sort;
                 fresh.filter = self.filter.clone();
@@ -619,7 +618,7 @@ impl Workspace {
         }
         match Self::untitled() {
             Ok(mut fresh) => {
-                fresh.set_theme(self.theme_id);
+                fresh.set_palette(self.palette.clone());
                 *self = fresh;
             }
             Err(e) => self.note = e,

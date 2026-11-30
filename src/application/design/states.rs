@@ -72,8 +72,10 @@ pub(crate) enum Ground {
     /// Panels, sidebars, and the center column's bars.
     #[default]
     Panel,
-    /// The dark window header with the document tabs and tools.
+    /// The in-window menu bar and the popups attached to it.
     Header,
+    /// The separate title bar with the document tabs and tools.
+    Titlebar,
 }
 
 /// The colors of one state.
@@ -194,25 +196,35 @@ impl ControlStyle {
                     ink: pal.selected_ink(),
                 },
             ),
-            // The header is dark in every theme: an outlined control is
-            // keylined in the header's quiet ink, and the selected one
-            // brightens its ink and keyline instead of inverting.
-            Ground::Header => (
-                Face {
-                    fill: pal.header_background(),
-                    outline: pal.header_inactive_ink(Alpha::HeaderKeyline.value()),
-                    ink: pal.header_inactive_ink(Alpha::HeaderInk.value()),
-                },
-                Face {
-                    fill: pal.header_background(),
-                    outline: pal.header_active_ink(),
-                    ink: pal.header_active_ink(),
-                },
-            ),
+            // Header controls brighten their keyline and ink when selected.
+            Ground::Header | Ground::Titlebar => {
+                let fill = if ground == Ground::Titlebar {
+                    pal.titlebar_control_background()
+                } else {
+                    pal.header
+                };
+                (
+                    Face {
+                        fill,
+                        outline: pal.header_inactive_ink(Alpha::HeaderKeyline.value()),
+                        ink: pal.header_inactive_ink(Alpha::HeaderInk.value()),
+                    },
+                    Face {
+                        fill,
+                        outline: pal.header_active_ink(),
+                        ink: pal.header_active_ink(),
+                    },
+                )
+            }
         };
         let (ground_fill, bare_ink, bare_strong) = match ground {
             Ground::Panel => (pal.panel, pal.text_subdued, pal.editor_control_ink()),
             Ground::Header => (pal.header, pal.tool_inactive_ink(), pal.tool_active_ink()),
+            Ground::Titlebar => (
+                pal.titlebar_background(),
+                pal.tool_inactive_ink(),
+                pal.tool_active_ink(),
+            ),
         };
         let bare = |ink| Face {
             fill: none,
@@ -472,7 +484,7 @@ mod tests {
             let pal = Palette::load(id);
             for kind in KINDS {
                 for selected in [false, true] {
-                    for ground in [Ground::Panel, Ground::Header] {
+                    for ground in [Ground::Panel, Ground::Header, Ground::Titlebar] {
                         let style = ControlStyle::new(&pal, kind)
                             .on(&pal, ground)
                             .selected(&pal, selected);
@@ -533,7 +545,7 @@ mod tests {
         for id in crate::application::platform::themes::catalog().ids() {
             let pal = Palette::load(id);
             for kind in [ControlKind::Bare, ControlKind::Tool] {
-                for ground in [Ground::Panel, Ground::Header] {
+                for ground in [Ground::Panel, Ground::Header, Ground::Titlebar] {
                     let style = ControlStyle::new(&pal, kind).on(&pal, ground);
                     let rest = style.face(false, false);
                     let hover = style.face(true, false);

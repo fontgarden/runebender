@@ -254,8 +254,8 @@ fn rail_tabs(app: &Workspace, editing: bool) -> impl WidgetView<Workspace> + use
     sized_box(xilem::view::zstack((
         sized_box({
             let background = pal.tab_rail.with_alpha(pal.side_panel_alpha());
-            let outline = pal.outline;
-            keyed_canvas((background, outline), move |_, scene, size| {
+            let divider = pal.divider;
+            keyed_canvas((background, divider), move |_, scene, size| {
                 use masonry::imaging::Painter;
                 use masonry::kurbo::Rect;
                 let mut painter = Painter::new(scene);
@@ -268,7 +268,7 @@ fn rail_tabs(app: &Workspace, editing: bool) -> impl WidgetView<Workspace> + use
                 painter
                     .fill(
                         Rect::new(0.0, size.height - stroke, size.width, size.height),
-                        outline,
+                        divider,
                     )
                     .draw();
             })
@@ -338,7 +338,7 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 Dim::Stretch,
                 Dim::from(ControlSize::Control),
             )),
-            app.palette.outline,
+            app.palette.divider,
         ),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -437,6 +437,7 @@ where
 /// A title-bar tab with the theme's active ink and keyline.
 fn header_tab_chip<F>(
     pal: &Palette,
+    ground: Ground,
     text: String,
     active: bool,
     on_click: F,
@@ -445,7 +446,7 @@ where
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
     let style = ControlStyle::new(pal, ControlKind::Toggle)
-        .on(pal, Ground::Header)
+        .on(pal, ground)
         .selected(pal, active)
         .with_radius(design::HEADER_TAB_HEIGHT * 0.5);
     sized_box(
@@ -469,6 +470,7 @@ where
 /// A compact title-bar button whose visible symbol comes from `icons.ufo`.
 fn header_icon_chip<F>(
     pal: &Palette,
+    ground: Ground,
     icon: &'static str,
     label: &'static str,
     on_click: F,
@@ -477,7 +479,7 @@ where
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
     let style = ControlStyle::new(pal, ControlKind::Secondary)
-        .on(pal, Ground::Header)
+        .on(pal, ground)
         .with_radius(design::HEADER_TAB_HEIGHT * 0.5);
     sized_box(
         button(
@@ -511,7 +513,7 @@ fn tab_label(text: &str, glyph_name: &str) -> String {
     label
 }
 
-pub(crate) fn tab_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+pub(crate) fn tab_strip(app: &Workspace, ground: Ground) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
     let editing = matches!(app.mode, Mode::Editor(_));
     let active = app.active_tab;
@@ -527,14 +529,21 @@ pub(crate) fn tab_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 (
                     header_tab_chip(
                         pal,
+                        ground,
                         label,
                         editing && index == active,
                         move |app: &mut Workspace| app.activate_tab(index),
                     ),
                     closable.then(|| {
-                        header_icon_chip(pal, "close", "Close tab", move |app: &mut Workspace| {
-                            app.close_tab(index);
-                        })
+                        header_icon_chip(
+                            pal,
+                            ground,
+                            "close",
+                            "Close tab",
+                            move |app: &mut Workspace| {
+                                app.close_tab(index);
+                            },
+                        )
                     }),
                 ),
             )
@@ -548,6 +557,7 @@ pub(crate) fn tab_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             // tab, not pressing a back button.
             header_tab_chip(
                 pal,
+                ground,
                 "Font".into(),
                 matches!(app.mode, Mode::Overview),
                 |app: &mut Workspace| app.back_to_overview(),
@@ -556,12 +566,13 @@ pub(crate) fn tab_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             // boxes and wires.
             header_tab_chip(
                 pal,
+                ground,
                 "Graph".into(),
                 matches!(app.mode, Mode::Graph),
                 |app: &mut Workspace| app.enter_graph_mode(),
             ),
             xrow(Region::Inline, tabs),
-            header_icon_chip(pal, "plus", "New tab", |app: &mut Workspace| {
+            header_icon_chip(pal, ground, "plus", "New tab", |app: &mut Workspace| {
                 app.new_tab();
             }),
         ),

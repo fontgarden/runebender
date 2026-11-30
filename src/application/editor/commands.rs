@@ -913,15 +913,19 @@ impl Workspace {
     /// colors. Exercises the design-token kernel: one id swaps every role.
     pub(crate) fn cycle_theme(&mut self) {
         let ids = crate::application::platform::themes::catalog().ids();
-        let i = ids.iter().position(|id| id == self.theme_id).unwrap_or(0);
+        let i = ids.iter().position(|id| id == self.palette.id).unwrap_or(0);
         self.set_theme(&ids[(i + 1) % ids.len()]);
     }
 
     /// Apply an installed theme and rebuild glyph cells with its mark palette.
     pub(crate) fn set_theme(&mut self, id: &'static str) {
-        self.theme_id = id;
-        self.palette = Arc::new(Palette::load(id));
-        self.cells = Arc::new(cells_of(&self.font, &self.palette));
+        self.set_palette(Arc::new(Palette::load(id)));
+    }
+
+    /// Carry a resolved palette to a workspace and color its current glyph cells.
+    pub(crate) fn set_palette(&mut self, palette: Arc<Palette>) {
+        self.cells = Arc::new(cells_of(&self.font, &palette));
+        self.palette = palette;
     }
 
     pub(crate) fn command_expand_stroke(&mut self) {

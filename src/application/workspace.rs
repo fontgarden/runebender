@@ -369,8 +369,6 @@ pub(crate) struct Workspace {
     pub(crate) axis_values: Vec<f64>,
     /// Last widget-owned text proof selection, bound to its tab and source.
     pub(crate) text_proof_selection: Option<TextProofCapture>,
-    /// Active built-in or installed theme ID.
-    pub(crate) theme_id: &'static str,
     /// Reference corner for the Coordinates fields (the 9-point picker).
     pub(crate) coord_quadrant: runebender::outline::path::Quadrant,
     /// The unrounded selection bounds used to populate the Coordinates inspector.
@@ -517,14 +515,24 @@ impl Workspace {
 pub(crate) struct AppState {
     /// The active font workspace, absent on the welcome screen.
     pub(crate) workspace: Option<Workspace>,
-    /// Palette used before a document has supplied its workspace palette.
-    pub(crate) palette: Arc<Palette>,
-    /// Active palette before and after a workspace is opened.
-    pub(crate) theme_id: &'static str,
+    /// The theme used when no document is open.
+    pub(crate) welcome_palette: Arc<Palette>,
     /// A load failure to report on the welcome screen.
     pub(crate) notice: Option<String>,
     /// False only after an accepted window-close or Quit request.
     pub(crate) running: bool,
+}
+
+impl AsRef<Palette> for Workspace {
+    fn as_ref(&self) -> &Palette {
+        &self.palette
+    }
+}
+
+impl AsRef<Palette> for AppState {
+    fn as_ref(&self) -> &Palette {
+        self.active_palette()
+    }
 }
 
 /// User decision when an operation would discard a dirty document.
@@ -539,27 +547,39 @@ impl AppState {
     /// Opens `path`, or starts an in-memory untitled font in the glyph grid.
     pub(crate) fn open(path: Option<&std::path::Path>) -> Self {
         let theme_id = crate::application::platform::themes::catalog().initial_id();
-        let palette = Arc::new(Palette::load(theme_id));
-        let Some(path) = path else {
-            let mut app = Self {
-                workspace: None,
-                palette,
-                theme_id,
-                notice: None,
-                running: true,
-            };
-            app.dispatch(crate::application::app_action::AppAction::NewFont);
-            return app;
-        };
         let mut app = Self {
             workspace: None,
-            palette,
-            theme_id,
+            welcome_palette: Arc::new(Palette::load(theme_id)),
             notice: None,
             running: true,
         };
-        app.open_path(path);
+        if let Some(path) = path {
+            app.open_path(path);
+        } else {
+            app.dispatch(crate::application::app_action::AppAction::NewFont);
+        }
         app
+    }
+
+    /// The palette shared by the live workspace, window chrome and rendering hosts.
+    pub(crate) fn active_palette(&self) -> &Arc<Palette> {
+        self.workspace
+            .as_ref()
+            .map(|workspace| &workspace.palette)
+            .unwrap_or(&self.welcome_palette)
+    }
+
+    /// Attach a newly opened document to the window's current theme.
+    pub(crate) fn install_workspace(&mut self, mut workspace: Workspace) {
+        let active = self.active_palette().clone();
+        if workspace.palette.id == active.id {
+            // The fresh cells already carry this theme's mark colors.
+            workspace.palette = active;
+        } else {
+            workspace.set_palette(active);
+        }
+        self.workspace = Some(workspace);
+        self.notice = None;
     }
 
     /// A file dropped on the window. A picture is placed behind the open glyph, as Place Image
@@ -611,14 +631,8 @@ impl AppState {
             return false;
         }
         match Workspace::open(path) {
-            Ok(mut workspace) => {
-                if workspace.theme_id != self.theme_id {
-                    workspace.set_theme(self.theme_id);
-                }
-                self.theme_id = workspace.theme_id;
-                self.palette = workspace.palette.clone();
-                self.workspace = Some(workspace);
-                self.notice = None;
+            Ok(workspace) => {
+                self.install_workspace(workspace);
                 true
             }
             Err(error) => {
@@ -633,10 +647,7 @@ impl AppState {
 
     /// The base colour of whichever window state is active.
     pub(crate) fn background(&self) -> xilem::Color {
-        self.workspace
-            .as_ref()
-            .map(|workspace| workspace.palette.app)
-            .unwrap_or(self.palette.app)
+        self.active_palette().app
     }
 
     /// Dispatch an application command, routing document commands to the live
@@ -664,16 +675,18 @@ impl AppState {
             // The native window follows the palette on the next view rebuild; the theme's
             // own setting applies again after a restart.
             crate::application::design::theme::set_translucency_override(Some(
-                !self.palette.blur_background,
+                !self.active_palette().blur_background,
             ));
             self.dispatch(crate::application::app_action::AppAction::Theme(
-                self.theme_id,
+                self.active_palette().id,
             ));
             return;
         }
-        if let crate::application::app_action::AppAction::Theme(id) = action {
-            self.theme_id = id;
-            self.palette = Arc::new(Palette::load(id));
+        if self.workspace.is_none()
+            && let crate::application::app_action::AppAction::Theme(id) = action
+        {
+            self.welcome_palette = Arc::new(Palette::load(id));
+            return;
         }
         if action == crate::application::app_action::AppAction::OpenFont {
             let directory = self
@@ -694,15 +707,7 @@ impl AppState {
         if action == crate::application::app_action::AppAction::NewFont && self.workspace.is_none()
         {
             match Workspace::untitled() {
-                Ok(mut workspace) => {
-                    if workspace.theme_id != self.theme_id {
-                        workspace.set_theme(self.theme_id);
-                    }
-                    self.theme_id = workspace.theme_id;
-                    self.palette = workspace.palette.clone();
-                    self.workspace = Some(workspace);
-                    self.notice = None;
-                }
+                Ok(workspace) => self.install_workspace(workspace),
                 Err(error) => self.notice = Some(format!("could not create new font: {error}")),
             }
             return;
@@ -714,8 +719,7 @@ impl AppState {
         }
         if let Some(workspace) = self.workspace.as_mut() {
             workspace.dispatch(action);
-            self.theme_id = workspace.theme_id;
-            self.palette = workspace.palette.clone();
+            self.welcome_palette = workspace.palette.clone();
         }
     }
 
@@ -878,10 +882,13 @@ mod tests {
     #[test]
     fn welcome_new_font_opens_the_canonical_project() {
         let mut app = AppState::open(None);
+        app.workspace = None;
         app.dispatch(crate::application::app_action::AppAction::Theme("dark"));
+        let palette = app.active_palette().clone();
+        assert_eq!(palette.id, "dark");
         app.dispatch(crate::application::app_action::AppAction::NewFont);
         let workspace = app.workspace.as_ref().expect("the new project opens");
-        assert_eq!(workspace.theme_id, "dark");
+        assert!(Arc::ptr_eq(&palette, &workspace.palette));
         let source = workspace.font.project.source_id(0).unwrap();
         let layer = workspace
             .font
@@ -919,11 +926,16 @@ mod tests {
             .save(&path)
             .expect("the empty UFO fixture saves");
         let mut app = AppState::open(None);
-        app.dispatch(crate::application::app_action::AppAction::Theme("dark"));
-
+        // A workspace can choose its theme directly, as happens in headless captures.
+        app.workspace.as_mut().unwrap().set_theme("dark");
+        let palette = app.active_palette().clone();
+        assert_eq!(app.as_ref().id, "dark");
         assert!(app.open_path(&path));
-        assert_eq!(app.theme_id, "dark");
-        assert_eq!(app.workspace.as_ref().expect("font opens").theme_id, "dark");
+        assert_eq!(app.active_palette().id, "dark");
+        assert!(Arc::ptr_eq(
+            &palette,
+            &app.workspace.as_ref().expect("font opens").palette
+        ));
 
         std::fs::remove_dir_all(path).expect("the empty UFO fixture is removed");
     }

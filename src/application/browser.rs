@@ -7,6 +7,7 @@ mod access;
 #[cfg(feature = "gpu")]
 mod gpu;
 
+use crate::application::design::theme::Palette;
 use crate::application::font_model::FontModel;
 use crate::application::view::UI_FONT;
 use crate::application::view::render::root_logic;
@@ -112,8 +113,7 @@ fn demo_state() -> (AppState, MemoryBookkeeping) {
     workspace.mode = Mode::Overview;
     workspace.note = "Browser session — Save As to keep an editable copy".into();
     let app = AppState {
-        palette: workspace.palette.clone(),
-        theme_id: workspace.theme_id,
+        welcome_palette: workspace.palette.clone(),
         workspace: Some(workspace),
         notice: None,
         running: true,
@@ -220,7 +220,7 @@ struct Host<V: WidgetView<AppState, Widget: Sized>, F> {
     ime_active: bool,
     ime_position: [f64; 2],
     clipboard: Option<String>,
-    painted_theme: &'static str,
+    painted_palette: Arc<Palette>,
     /// Original source files and paths for editable copies and subsequent saves.
     bookkeeping: MemoryBookkeeping,
     /// The folder's own name when the user opened a UFO directory itself.
@@ -247,14 +247,8 @@ where
             .references
             .load_project_files(project_files);
         workspace.proof_samples.load_project_files(project_files);
-        if workspace.theme_id != self.app.theme_id {
-            workspace.set_theme(self.app.theme_id);
-        }
         workspace.note = format!("Opened {label}");
-        self.app.theme_id = workspace.theme_id;
-        self.app.palette = workspace.palette.clone();
-        self.app.workspace = Some(workspace);
-        self.app.notice = None;
+        self.app.install_workspace(workspace);
         self.rebuild();
         self.dirty = true;
         Ok(())
@@ -432,13 +426,14 @@ where
     }
 
     fn scene(&mut self, elapsed_ms: f64) -> Scene {
-        if self.painted_theme != self.app.theme_id {
+        let palette = self.app.active_palette();
+        if !Arc::ptr_eq(&self.painted_palette, palette) {
             self.root
-                .set_default_properties(self.app.palette.widget_properties());
+                .set_default_properties(palette.widget_properties());
             // Canvas scene caches can also contain palette colors drawn directly by views.
             self.root
                 .handle_window_event(WindowEvent::Rescale(self.scale));
-            self.painted_theme = self.app.theme_id;
+            self.painted_palette = palette.clone();
         }
         if self.root.needs_anim() {
             self.root.handle_window_event(WindowEvent::AnimFrame(
@@ -700,7 +695,7 @@ where
         pod.new_widget.erased(),
         move |s| sink.borrow_mut().push(s),
         RenderRootOptions {
-            default_properties: app.palette.widget_properties(),
+            default_properties: app.active_palette().widget_properties(),
             use_system_fonts: false,
             size_policy: WindowSizePolicy::User,
             size: PhysicalSize::new(width, height),
@@ -717,7 +712,7 @@ where
         ime_active: false,
         ime_position: [0., 0.],
         clipboard: None,
-        painted_theme: app.theme_id,
+        painted_palette: app.active_palette().clone(),
         bookkeeping,
         ufo_root: None,
         pending_save: None,

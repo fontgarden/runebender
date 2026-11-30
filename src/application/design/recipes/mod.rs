@@ -113,7 +113,7 @@ where
         ))
         // The center column paints the window ground, so its footer needs its own face.
         .background_color(pal.panel),
-        pal.outline,
+        pal.divider,
     )
 }
 
@@ -130,12 +130,7 @@ where
         Region::List,
         (
             sized_box(body).padding(crate::application::design::PANEL_SECTION_INSET),
-            sized_box(label(""))
-                .dims(Dimensions::new(
-                    Dim::Stretch,
-                    Dim::Fixed(Stroke::Hairline.length()),
-                ))
-                .background_color(pal.outline),
+            section_rule(pal),
         ),
     )
     .gap(Space::None)
@@ -490,14 +485,25 @@ where
     .dims(Dimensions::new(Dim::Stretch, Dim::Auto))
 }
 
-/// A one-stroke rule across its container in the outline color.
+/// A divider at the theme's normal stroke width for rails and list sections.
 pub(crate) fn hairline(pal: &Palette) -> impl WidgetView<Workspace, Widget: Sized> + use<> {
+    divider(pal, Length::px(pal.stroke))
+}
+
+/// A fixed hairline spanning the content width of a panel, group, or proof section.
+pub(crate) fn section_rule<State: 'static>(
+    pal: &Palette,
+) -> impl WidgetView<State, Widget: Sized> + use<State> {
+    divider(pal, Stroke::Hairline.length())
+}
+
+fn divider<State: 'static>(
+    pal: &Palette,
+    thickness: Length,
+) -> impl WidgetView<State, Widget: Sized> + use<State> {
     sized_box(label(""))
-        .dims(Dimensions::new(
-            Dim::Stretch,
-            Dim::Fixed(Length::px(pal.stroke)),
-        ))
-        .background_color(pal.outline)
+        .dims(Dimensions::new(Dim::Stretch, Dim::Fixed(thickness)))
+        .background_color(pal.divider)
 }
 
 /// A glyph's mark as a small tile, painted the way the grid paints it:

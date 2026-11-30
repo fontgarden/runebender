@@ -5,11 +5,12 @@
 //! The whole page uses a local appearance derived from the active editor palette.
 //! Controls keep the shared geometry and interaction states in either appearance.
 
+pub(crate) use super::section_rule as rule;
 use super::{Marker, button, marker};
 use crate::application::design::areas::proof as design;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, Region, Space, Stroke, TextSize, column, row,
+    ControlKind, ControlSize, ControlStyle, Region, Space, TextSize, column, row,
 };
 use crate::application::view::label;
 use crate::application::workspace::Workspace;
@@ -91,16 +92,6 @@ pub(crate) fn header_band<V: WidgetView<Workspace>>(
 /// A specimen heading with the same rule-to-content distance as the controls above it.
 pub(crate) fn caption(pal: &Palette, text: String) -> impl WidgetView<Workspace> + use<> {
     column(Region::List, (rule(pal), band(super::prose(pal, text)))).gap(Space::None)
-}
-
-/// A rule aligned with the page's common content margins.
-pub(crate) fn rule(pal: &Palette) -> impl WidgetView<Workspace> + use<> {
-    sized_box(label(""))
-        .dims(Dimensions::new(
-            Dim::Stretch,
-            Dim::Fixed(Stroke::Hairline.length()),
-        ))
-        .background_color(pal.outline)
 }
 
 /// A proof mode or revision using the same outlined toggle as other editor sections.
