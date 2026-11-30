@@ -15,7 +15,7 @@
 //! 1. A section is one question. Its title is a short noun phrase in
 //!    title case. It holds groups, and each group answers one part of
 //!    the question.
-//! 2. A group is a caption and its rows. Rows sit [`Space::Sm`] apart.
+//! 2. A group is a caption and its rows, spaced by [`crate::application::design::PANEL_GROUP_ROW_GAP`].
 //!    Groups are separated by a hairline that stops at the section
 //!    margin, with [`Space::Lg`] above and below. Sections are
 //!    separated by the full-width rule that `panel_group` owns. Three
@@ -44,6 +44,7 @@ use xilem::view::{FlexSpacer, canvas, sized_box};
 use xilem::{AnyWidgetView, WidgetView};
 
 use super::{Marker, button, kv, marker, prose, prose_muted};
+use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, DOCK_WIDTH, Region, Space, Stroke, TextSize, column,
@@ -61,6 +62,15 @@ pub(crate) type Pick = Arc<dyn Fn(&mut Workspace, usize) + Send + Sync>;
 pub(crate) type Slide = Arc<dyn Fn(&mut Workspace, f64) + Send + Sync>;
 /// A handler that receives a field's text.
 pub(crate) type Typed = Arc<dyn Fn(&mut Workspace, String) + Send + Sync>;
+
+/// One icon command in reading order. Its caller supplies the existing command's intent and state.
+pub(crate) struct IconCommand {
+    pub(crate) icon: &'static str,
+    pub(crate) label: &'static str,
+    pub(crate) shortcut: Option<String>,
+    pub(crate) enabled: bool,
+    pub(crate) on_click: Click,
+}
 
 /// Wrap a closure as a [`Click`].
 pub(crate) fn click(f: impl Fn(&mut Workspace) + Send + Sync + 'static) -> Click {
@@ -128,6 +138,8 @@ pub(crate) enum Row {
     Status { text: String, fraction: Option<f64> },
     /// Square previews with a caption each.
     Tiles(Vec<Tile>),
+    /// Related icon commands in equal-width slots, each with a discoverable name and shortcut.
+    CommandGrid(Vec<IconCommand>),
     /// Shaped font proof lines, sized by their existing spacing or waterfall layout.
     /// This keeps each sidebar proof inside the standard folding section vocabulary.
     Specimen {
@@ -240,7 +252,7 @@ fn group_view(app: &Workspace, group: Group) -> impl WidgetView<Workspace> + use
     for row in group.rows {
         children.push(row_view(app, row));
     }
-    column(Region::List, children).gap(crate::application::design::PANEL_SECTION_INSET)
+    column(Region::List, children).gap(crate::application::design::PANEL_GROUP_ROW_GAP)
 }
 
 /// The name of a group: caption size, muted, title case as written.
@@ -301,6 +313,7 @@ fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
         Row::Quiet { text, on_click } => quiet(pal, text, on_click).boxed(),
         Row::Status { text, fraction } => status(pal, text, fraction).boxed(),
         Row::Tiles(tiles) => tiles_view(pal, tiles).boxed(),
+        Row::CommandGrid(commands) => command_grid(app, commands).boxed(),
         Row::KeyValue(pairs) => column(
             Region::List,
             pairs
@@ -326,6 +339,34 @@ fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
             on_change,
         } => slider(pal, caption, min, max, value, on_change).boxed(),
     }
+}
+
+fn command_grid(app: &Workspace, commands: Vec<IconCommand>) -> impl WidgetView<Workspace> + use<> {
+    use crate::application::design::COMMAND_GRID_ICON_SIZE;
+    use xilem::view::{GridTrackSize, grid, repeat_tracks};
+
+    const COLUMNS: usize = 5;
+    let pal = &app.palette;
+    let n_rows = commands.len().div_ceil(COLUMNS);
+    let controls: Vec<_> = commands
+        .into_iter()
+        .map(|command| {
+            let style = ControlStyle::new(pal, ControlKind::Bare).disabled(pal, !command.enabled);
+            icon_button(style, command.icon, command.label, move |app| {
+                (command.on_click)(app);
+            })
+            .icon_size(COMMAND_GRID_ICON_SIZE)
+            .tile_size(ControlSize::Control.px())
+            .command_hint(pal, command.shortcut, &app.command_hint_owner)
+        })
+        .collect();
+    grid(controls)
+        .columns(repeat_tracks(COLUMNS, GridTrackSize::FRACTION))
+        .rows(repeat_tracks(
+            n_rows,
+            GridTrackSize::Fixed(ControlSize::Control.length()),
+        ))
+        .gap(Space::Sm)
 }
 
 /// The ink and face of a button by its weight in the section.

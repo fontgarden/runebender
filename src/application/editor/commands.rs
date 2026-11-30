@@ -1078,9 +1078,7 @@ impl Workspace {
             A::FlipHorizontal => self.apply_op(|s| s.flip_horizontal()),
             A::FlipVertical => self.apply_op(|s| s.flip_vertical()),
             A::Rotate90 => self.apply_op(|s| s.rotate_90()),
-            A::RotateRight => {
-                self.apply_op(|s| s.transform(kurbo::Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])));
-            }
+            A::RotateRight => self.apply_op(|s| s.rotate_90_clockwise()),
             A::Rotate180 => self.apply_op(|s| s.transform(kurbo::Affine::scale(-1.0))),
             A::RemoveOverlap => self.apply_op(|s| s.remove_overlap()),
             A::BooleanUnion => self.apply_op(|s| s.boolean(session::BoolOp::Union)),

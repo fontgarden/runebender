@@ -574,6 +574,7 @@ mod tests {
                     (246, 620),
                     1.0,
                     &format!("{dir}/metaball-sliders-{theme}.png"),
+                    false,
                 );
             }
         }

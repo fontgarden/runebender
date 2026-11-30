@@ -21,24 +21,51 @@
 //! runner uses. It is a little more code, and it renders what the
 //! application renders.
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use std::{cell::RefCell, rc::Rc};
 
+use crate::application::design::controls::icon_button::IconWidget;
 use crate::application::view::default_property_set;
 use masonry::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
 };
-use masonry::core::WindowEvent;
+use masonry::core::{Widget, WidgetRef, WindowEvent};
 use masonry::dpi::PhysicalSize;
 use masonry::imaging::Painter;
 use masonry::imaging::record::{Scene, replay_transformed};
 use masonry::imaging::render::ImageRenderer as _;
 use masonry::kurbo::{Affine, Rect};
+use serde_json::{Value, json};
 use xilem::core::{ProxyError, RawProxy, SendMessage, ViewId};
 use xilem::{ViewCtx, WidgetView};
 
 use xilem::Color;
+
+/// Collect command hit targets from the same laid-out widgets that paint the capture.
+fn collect_command_layout(
+    widget: WidgetRef<'_, dyn Widget>,
+    commands: &mut BTreeMap<String, Vec<Value>>,
+) {
+    let ctx = widget.ctx();
+    if ctx.is_stashed() {
+        return;
+    }
+    if let Some(icon) = widget.downcast::<IconWidget>()
+        && let Some(title) = icon.command_title()
+    {
+        let rect = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+        commands.entry(title.to_owned()).or_default().push(json!({
+            "x": rect.x0, "y": rect.y0, "width": rect.width(), "height": rect.height(),
+            "disabled": ctx.is_disabled(),
+        }));
+    }
+    for child in widget.children() {
+        collect_command_layout(child, commands);
+    }
+}
 
 /// A proxy that drops messages: nothing can arrive in one frame.
 #[derive(Debug)]
@@ -217,12 +244,12 @@ where
 
     #[cfg(test)]
     /// The first widget of type `W` in the base layer, depth first.
-    pub(crate) fn find_widget<W: masonry::core::Widget + masonry::core::FromDynWidget + ?Sized>(
+    pub(crate) fn find_widget<W: Widget + masonry::core::FromDynWidget + ?Sized>(
         &self,
-    ) -> Option<masonry::core::WidgetRef<'_, W>> {
-        fn walk<'w, W: masonry::core::Widget + masonry::core::FromDynWidget + ?Sized>(
-            widget: masonry::core::WidgetRef<'w, dyn masonry::core::Widget>,
-        ) -> Option<masonry::core::WidgetRef<'w, W>> {
+    ) -> Option<WidgetRef<'_, W>> {
+        fn walk<'w, W: Widget + masonry::core::FromDynWidget + ?Sized>(
+            widget: WidgetRef<'w, dyn Widget>,
+        ) -> Option<WidgetRef<'w, W>> {
             if let Some(found) = widget.downcast::<W>() {
                 return Some(found);
             }
@@ -284,6 +311,7 @@ pub(crate) fn render_to<State, V, F>(
     size: (u32, u32),
     scale: f64,
     path: &str,
+    command_layout: bool,
 ) -> State
 where
     State: 'static,
@@ -301,5 +329,18 @@ where
     // screenshot solely because this renderer exits after its first paint.
     headless.anim_frame(Duration::from_millis(500));
     headless.write_png(background, path);
+    if command_layout {
+        let mut commands = BTreeMap::new();
+        collect_command_layout(headless.root.get_layer_root(0), &mut commands);
+        let layout = json!({
+            "viewport": { "width": size.0, "height": size.1, "scale": scale },
+            "commands": commands,
+        });
+        let output = Path::new(path).with_extension("json");
+        let json = serde_json::to_string_pretty(&layout).expect("command layout is JSON data");
+        std::fs::write(&output, json)
+            .unwrap_or_else(|e| panic!("screenshot: could not write {}: {e}", output.display()));
+        eprintln!("wrote {}", output.display());
+    }
     headless.app
 }

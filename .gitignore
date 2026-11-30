@@ -1,4 +1,5 @@
 /target
+/output/panel-previews/
 # Steam Deck container builds (steamdeck/build.sh).
 /target-*/
 /steamdeck/bin/

@@ -328,8 +328,8 @@ impl ControlStyle {
         };
         let (rest, hover, pressed) = if disabled {
             let quiet = |face: Face| Face {
-                ink: face.ink.with_alpha(Alpha::Disabled.value()),
-                outline: face.outline.with_alpha(Alpha::Disabled.value()),
+                ink: face.ink.multiply_alpha(Alpha::Disabled.value()),
+                outline: face.outline.multiply_alpha(Alpha::Disabled.value()),
                 ..face
             };
             // A disabled control does not answer the pointer.
@@ -513,6 +513,12 @@ mod tests {
                     assert_eq!(pressed.fill, Color::TRANSPARENT, "{id} {kind:?} press fill");
                     assert_ne!(hover.ink, rest.ink, "{id} {kind:?} hover ink");
                     assert_ne!(pressed.ink, hover.ink, "{id} {kind:?} press ink");
+                    let disabled = style.disabled(&pal, true).face(false, false);
+                    assert_eq!(
+                        disabled.outline, rest.outline,
+                        "{id} {kind:?} disabled outline"
+                    );
+                    assert!(disabled.ink.components[3] < rest.ink.components[3]);
                 }
             }
         }

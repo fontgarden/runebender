@@ -4,6 +4,7 @@
 //! Files: opening a project, reloading it when the sources change, saving, and a new font.
 
 use crate::application::design;
+use crate::application::design::controls::icon_button::CommandHintOwner;
 use crate::application::design::theme::Palette;
 use crate::application::editor::session::Session;
 use crate::application::editor::tools::{
@@ -328,6 +329,7 @@ impl Workspace {
             // A designer's sketch supplies the form; letter identity must not replace it.
             sketch_identity: 0.0,
             editor_focus: Arc::new(std::sync::Mutex::new(None)),
+            command_hint_owner: CommandHintOwner::default(),
             modified,
             untitled: false,
             source_roots,

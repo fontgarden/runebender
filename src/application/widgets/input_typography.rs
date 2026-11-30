@@ -441,6 +441,7 @@ mod tests {
                 (170, 28),
                 1.0,
                 &path_string,
+                false,
             );
             let image = std::fs::read(&path).expect("Arabic input screenshot should exist");
             std::fs::remove_file(path).expect("Arabic input screenshot should be removable");

@@ -9,7 +9,7 @@ const roles = {
   MenuBar: 'menubar', Menu: 'menu', MenuItem: 'menuitem', MenuItemCheckBox: 'menuitemcheckbox',
   MenuItemRadio: 'menuitemradio', List: 'list', ListBox: 'listbox', ListItem: 'listitem',
   ListBoxOption: 'option', TabList: 'tablist', Tab: 'tab', TabPanel: 'tabpanel', Link: 'link',
-  Toolbar: 'toolbar', Grid: 'grid', Row: 'row', Cell: 'gridcell', Tree: 'tree', TreeItem: 'treeitem',
+  Toolbar: 'toolbar', Tooltip: 'tooltip', Grid: 'grid', Row: 'row', Cell: 'gridcell', Tree: 'tree', TreeItem: 'treeitem',
   ProgressIndicator: 'progressbar', Heading: 'heading', Image: 'img', Dialog: 'dialog',
   Canvas: 'application', Group: 'group', Status: 'status', Alert: 'alert',
 };
@@ -69,6 +69,7 @@ export function accessibilityBridge(container, input, canvas, action) {
       attr(el, 'role', role);
       attr(el, 'aria-label', node.label || node.placeholder || (node.role === 'Canvas' ? node.description : null));
       attr(el, 'aria-description', node.description);
+      attr(el, 'aria-keyshortcuts', node.keyShortcuts);
       attr(el, 'aria-disabled', node.disabled || null);
       attr(el, 'aria-readonly', node.readOnly || null);
       const checked = { True: 'true', False: 'false', Mixed: 'mixed' }[node.checked];

@@ -253,7 +253,7 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
             (editing && !app.font.project.is_neural())
                 .then(|| recipes::panel_group(pal, super::live_proof::section(app))),
         )),
-        editing.then(|| recipes::panel_group(pal, transformations_section(app))),
+        editing.then(|| transformations_section(app)),
         editing.then(|| recipes::panel_group(pal, path_operations_section(app))),
         recipes::panel_group(pal, glyph_section),
         editing.then(|| recipes::panel_group(pal, background_section(app))),

@@ -26,7 +26,7 @@ const BUDGET: &[(&str, usize)] = &[
     ("neural.rs", 6),
     ("preview.rs", 4),
     ("scripts.rs", 18),
-    ("sections.rs", 49),
+    ("sections.rs", 39),
     ("sketch.rs", 13),
     ("tabs.rs", 49),
 ];

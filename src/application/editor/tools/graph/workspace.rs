@@ -1416,6 +1416,7 @@ mod tests {
                     .join(format!("graph-{theme}.png"))
                     .to_str()
                     .unwrap(),
+                false,
             );
         }
         app.mode = mode;

@@ -624,7 +624,9 @@ for (const target of [canvas, textInput, semantics]) for (const name of ['keydow
   if (target === semantics && e.target === textInput) return;
   if (e.key === 'Tab' && (target !== textInput || accessibility.mirroredValue !== null)) return;
   if (target === semantics) {
-    if (e.target.dataset.click && (e.key === 'Enter' || e.key === ' ')) {
+    const plainActivation = (e.key === 'Enter' || e.key === ' ') && !mods(e);
+    // A key pressed on the canvas must also reach the canvas on release after focus moves.
+    if (e.target.dataset.click && plainActivation && !heldKeys.has(e.code)) {
       e.preventDefault();
       if (name === 'keydown' && !e.repeat) e.target.click();
       return;

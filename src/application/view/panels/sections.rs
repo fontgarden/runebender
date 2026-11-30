@@ -503,61 +503,30 @@ fn shaping_font_options(
     recipes::Group::new("", rows)
 }
 
+/// The editor commands in keyboard and reading order, with their inspector icons.
 pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::editor::session::BoolOp;
-    use icon_button::icon_button;
-    let pal = &app.palette;
-    let style = ControlStyle::new(pal, ControlKind::Bare);
-    let op = move |icon: &'static str, f: fn(&mut Session) -> bool| {
-        icon_button(style, icon, icon, move |app: &mut Workspace| {
-            app.apply_op(f);
-        })
-        .icon_size(design::TRANSFORM_ICON_SIZE)
-        .tile_size(design::TRANSFORM_TILE_SIZE)
-    };
-    recipes::section(
+    use crate::application::app_action::AppAction as A;
+
+    let commands = super::menu_command_grid(
+        app,
+        [
+            (A::FlipHorizontal, "flip-h"),
+            (A::FlipVertical, "flip-v"),
+            (A::Rotate90, "rot-ccw"),
+            (A::RotateRight, "rot-cw"),
+            (A::Duplicate, "duplicate"),
+            (A::DuplicateRepeat, "duplicate-repeat"),
+            (A::RemoveOverlap, "union"),
+            (A::BooleanSubtract, "subtract"),
+            (A::BooleanIntersect, "intersect"),
+            (A::BooleanExclude, "exclude"),
+        ],
+    );
+    recipes::section_of(
         app,
         "Transformations",
         "Transformations",
-        xcolumn(
-            Region::Section,
-            (
-                xrow(
-                    Region::List,
-                    (
-                        op("flip-h", |s| s.flip_horizontal()),
-                        FlexSpacer::Flex(1.0),
-                        op("flip-v", |s| s.flip_vertical()),
-                        FlexSpacer::Flex(1.0),
-                        op("rot-ccw", |s| s.rotate_90()),
-                        FlexSpacer::Flex(1.0),
-                        op("rot-cw", |s| s.rotate_90_clockwise()),
-                        FlexSpacer::Flex(1.0),
-                        op("duplicate", |s| s.duplicate()),
-                        FlexSpacer::Flex(1.0),
-                        // Trial sixth column: repeats the last action to test the fit.
-                        op("duplicate", |s| s.duplicate()),
-                    ),
-                ),
-                xrow(
-                    Region::List,
-                    (
-                        op("duplicate-repeat", |s| s.duplicate_repeat()),
-                        FlexSpacer::Flex(1.0),
-                        op("union", |s| s.remove_overlap()),
-                        FlexSpacer::Flex(1.0),
-                        op("subtract", |s| s.boolean(BoolOp::Subtract)),
-                        FlexSpacer::Flex(1.0),
-                        op("intersect", |s| s.boolean(BoolOp::Intersect)),
-                        FlexSpacer::Flex(1.0),
-                        op("exclude", |s| s.boolean(BoolOp::Exclude)),
-                        FlexSpacer::Flex(1.0),
-                        op("exclude", |s| s.boolean(BoolOp::Exclude)),
-                    ),
-                ),
-            ),
-        )
-        .gap(Space::Md),
+        vec![recipes::Group::new("", vec![commands])],
     )
 }
 

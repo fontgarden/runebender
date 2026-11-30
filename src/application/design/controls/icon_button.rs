@@ -12,9 +12,9 @@ use std::sync::{Arc, Mutex};
 use masonry::accesskit::{Action, Node, Role, Toggled};
 use masonry::core::keyboard::{Key, NamedKey};
 use masonry::core::{
-    AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx, PointerButton,
-    PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Update,
-    UpdateCtx, Widget, WidgetId,
+    AccessCtx, AccessEvent, ChildrenIds, ComposeCtx, EventCtx, LayoutCtx, MeasureCtx, PaintCtx,
+    PointerButton, PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx,
+    TextEvent, Update, UpdateCtx, Widget, WidgetId,
 };
 use masonry::imaging::Painter;
 use masonry::kurbo::{Axis, Insets, Rect, Size, Stroke};
@@ -25,6 +25,11 @@ use xilem::{Pod, ViewCtx};
 
 use crate::application::design::{ControlStyle, RAIL_TAB_ICON};
 use crate::application::widgets::icon_paint;
+
+#[path = "command_hint.rs"]
+mod command_hint;
+pub(crate) use command_hint::CommandHintOwner;
+use command_hint::{CommandHint, HintLayer};
 
 const TILE: f64 = 24.0;
 
@@ -39,9 +44,31 @@ pub(crate) struct IconWidget {
     tab: bool,
     icon_size: Option<f64>,
     tile_size: f64,
+    hint: Option<CommandHint>,
+    hover_wait_ns: Option<u64>,
+    hint_bounds: Option<Rect>,
+    /// A command can activate only on release of the key pressed while it had focus.
+    activation_key: Option<Key>,
     focus_target: Option<Arc<Mutex<Option<WidgetId>>>>,
     hovered: bool,
     pressed: bool,
+}
+
+impl IconWidget {
+    /// The accessible title of an icon that presents a named editor command.
+    pub(crate) fn command_title(&self) -> Option<&str> {
+        self.hint.as_ref().map(|_| self.label.as_ref())
+    }
+
+    fn dismiss_hint(&mut self, ctx: &mut EventCtx<'_>) -> bool {
+        self.hover_wait_ns = None;
+        self.hint_bounds = None;
+        if let Some(id) = ctx.get_attached_layer::<HintLayer>() {
+            ctx.remove_layer(id);
+            return true;
+        }
+        false
+    }
 }
 
 impl Widget for IconWidget {
@@ -62,6 +89,17 @@ impl Widget for IconWidget {
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, _size: Size) {
         ctx.set_paint_insets(Insets::ZERO);
+    }
+
+    fn compose(&mut self, ctx: &mut ComposeCtx<'_>) {
+        if let Some(bounds) = self.hint_bounds
+            && ctx.window_transform().transform_rect_bbox(ctx.border_box()) != bounds
+        {
+            self.hint_bounds = None;
+            if let Some(id) = ctx.get_attached_layer::<HintLayer>() {
+                ctx.remove_layer(id);
+            }
+        }
     }
 
     fn paint(
@@ -155,12 +193,37 @@ impl Widget for IconWidget {
         _props: &mut PropertiesMut<'_>,
         event: &TextEvent,
     ) {
-        if let TextEvent::Keyboard(event) = event
-            && event.state.is_up()
-            && (matches!(&event.key, Key::Character(c) if c == " ")
-                || event.key == Key::Named(NamedKey::Enter))
+        let TextEvent::Keyboard(event) = event else {
+            if matches!(event, TextEvent::WindowFocusChange(false)) {
+                self.activation_key = None;
+            }
+            return;
+        };
+        if event.modifiers.shift()
+            || event.modifiers.ctrl()
+            || event.modifiers.alt()
+            || event.modifiers.meta()
         {
-            ctx.submit_action::<IconClicked>(IconClicked);
+            self.activation_key = None;
+            return;
+        }
+        if event.key == Key::Named(NamedKey::Escape) && event.state.is_down() {
+            if self.dismiss_hint(ctx) {
+                ctx.set_handled();
+            }
+        } else if matches!(&event.key, Key::Character(c) if c == " ")
+            || event.key == Key::Named(NamedKey::Enter)
+        {
+            if event.state.is_down() && !event.repeat {
+                self.activation_key = Some(event.key.clone());
+                self.dismiss_hint(ctx);
+            } else if self.activation_key.as_ref() != Some(&event.key) {
+                // The press belonged to the canvas or another control.
+                return;
+            } else if event.state.is_up() {
+                self.activation_key = None;
+                ctx.submit_action::<IconClicked>(IconClicked);
+            }
             ctx.set_handled();
         }
     }
@@ -172,7 +235,9 @@ impl Widget for IconWidget {
         event: &AccessEvent,
     ) {
         if event.action == Action::Click {
+            self.dismiss_hint(ctx);
             ctx.submit_action::<IconClicked>(IconClicked);
+            ctx.set_handled();
         }
     }
 
@@ -183,8 +248,58 @@ impl Widget for IconWidget {
                 self.pressed = ctx.is_active();
                 ctx.request_render();
             }
-            Update::FocusChanged(_) => ctx.request_render(),
+            Update::FocusChanged(focused) => {
+                if !focused {
+                    self.activation_key = None;
+                }
+                ctx.request_render();
+            }
             _ => {}
+        }
+        if let Some(hint) = &self.hint {
+            match event {
+                Update::RequestPanToChild(_) if self.hint_bounds.is_some() => {
+                    // The portal applies its scroll before compose compares the anchor bounds.
+                    // Direct viewport resets in ancestors do not deliver this update.
+                    ctx.request_compose();
+                }
+                Update::HoveredChanged(true) if !ctx.is_active() => {
+                    self.hover_wait_ns = Some(0);
+                    ctx.request_anim_frame();
+                }
+                Update::FocusChanged(true) if !ctx.is_hovered() => {
+                    self.hint_bounds = Some(hint.show(ctx));
+                }
+                Update::HoveredChanged(false)
+                | Update::FocusChanged(false)
+                | Update::ActiveChanged(true) => {
+                    self.hover_wait_ns = None;
+                    self.hint_bounds = None;
+                    if let Some(id) = ctx.get_attached_layer::<HintLayer>() {
+                        ctx.remove_layer(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn on_anim_frame(
+        &mut self,
+        ctx: &mut UpdateCtx<'_>,
+        _props: &mut PropertiesMut<'_>,
+        elapsed_ns: u64,
+    ) {
+        if let Some(wait) = &mut self.hover_wait_ns {
+            *wait = wait.saturating_add(elapsed_ns);
+            if *wait >= 450_000_000 {
+                self.hover_wait_ns = None;
+                if let Some(hint) = &self.hint {
+                    self.hint_bounds = Some(hint.show(ctx));
+                }
+            } else {
+                ctx.request_anim_frame();
+            }
         }
     }
 
@@ -198,12 +313,17 @@ impl Widget for IconWidget {
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
+        ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
         node: &mut Node,
     ) {
         node.set_label(self.label.as_ref());
-        node.add_action(Action::Click);
+        if !ctx.is_disabled() {
+            node.add_action(Action::Click);
+        }
+        if let Some(shortcut) = self.hint.as_ref().and_then(|hint| hint.shortcut.as_ref()) {
+            node.set_keyboard_shortcut(shortcut.as_str());
+        }
         if self.tab {
             node.set_selected(self.style.is_selected());
         } else if self.style.is_selectable() {
@@ -227,6 +347,7 @@ pub(crate) struct IconView<State> {
     tab: bool,
     icon_size: Option<f64>,
     tile_size: f64,
+    hint: Option<CommandHint>,
     focus_target: Option<Arc<Mutex<Option<WidgetId>>>>,
     // Boxed so every icon button is one view type, whatever its callback.
     on_click: Box<dyn Fn(&mut State) + Send + Sync + 'static>,
@@ -246,12 +367,24 @@ pub(crate) fn icon_button<State: 'static, F: Fn(&mut State) + Send + Sync + 'sta
         tab: false,
         icon_size: None,
         tile_size: TILE,
+        hint: None,
         focus_target: None,
         on_click: Box::new(on_click),
     }
 }
 
 impl<State> IconView<State> {
+    /// Show the human command title and its optional accelerator on hover or keyboard focus.
+    pub(crate) fn command_hint(
+        mut self,
+        pal: &crate::application::design::theme::Palette,
+        shortcut: Option<String>,
+        active: &CommandHintOwner,
+    ) -> Self {
+        self.hint = Some(CommandHint::new(pal, &self.label, shortcut, active));
+        self
+    }
+
     /// Set the icon's maximum ink extent in logical pixels, clamped to its tile.
     /// Rail tabs default to the rail's own icon-size token.
     pub(crate) fn icon_size(mut self, size: f64) -> Self {
@@ -291,11 +424,17 @@ impl<State: 'static> View<State, (), ViewCtx> for IconView<State> {
             tab: self.tab,
             icon_size: self.icon_size,
             tile_size: self.tile_size,
+            hint: self.hint.clone(),
+            hover_wait_ns: None,
+            hint_bounds: None,
+            activation_key: None,
             focus_target: self.focus_target.clone(),
             hovered: false,
             pressed: false,
         };
-        (ctx.with_action_widget(|ctx| ctx.create_pod(w)), ())
+        let mut pod = ctx.with_action_widget(|ctx| ctx.create_pod(w));
+        pod.new_widget.options.disabled = self.style.is_disabled();
+        (pod, ())
     }
 
     fn rebuild(
@@ -314,14 +453,16 @@ impl<State: 'static> View<State, (), ViewCtx> for IconView<State> {
         {
             el.widget.icon = self.icon;
             el.widget.style = self.style;
+            el.ctx.set_disabled(self.style.is_disabled());
             el.widget.tab = self.tab;
             el.widget.icon_size = self.icon_size;
             el.widget.tile_size = self.tile_size;
             el.ctx.request_layout();
             el.ctx.request_render();
         }
-        if self.label != prev.label {
+        if self.label != prev.label || self.hint != prev.hint {
             el.widget.label.clone_from(&self.label);
+            el.widget.hint.clone_from(&self.hint);
             el.ctx.request_accessibility_update();
         }
         el.widget.focus_target = self.focus_target.clone();
@@ -364,6 +505,10 @@ mod tests {
             tab: false,
             icon_size: None,
             tile_size: TILE,
+            hint: None,
+            hover_wait_ns: None,
+            hint_bounds: None,
+            activation_key: None,
             focus_target,
             hovered: false,
             pressed: false,

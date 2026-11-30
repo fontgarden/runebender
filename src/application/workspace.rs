@@ -3,7 +3,7 @@
 
 //! The editor's state: the `Workspace` struct and the types it is made of.
 
-use crate::application::design::theme::Palette;
+use crate::application::design::{controls::icon_button::CommandHintOwner, theme::Palette};
 use crate::application::editor::session::Session;
 use crate::application::editor::tools::{chat, graph, local_ai, scripts, sketch, voice};
 use crate::application::font_model::FontModel;
@@ -301,6 +301,8 @@ pub(crate) struct Workspace {
     /// The live edit canvas. Toolbar controls use this to transfer native
     /// keyboard/IME focus without making the view-owned text buffer `Send`.
     pub(crate) editor_focus: Arc<std::sync::Mutex<Option<masonry::core::WidgetId>>>,
+    /// Coordinates hover and keyboard hints across this workspace's command controls.
+    pub(crate) command_hint_owner: CommandHintOwner,
     pub(crate) modified: bool,
     /// This template has no user-chosen destination; first Save must use Save As.
     pub(crate) untitled: bool,

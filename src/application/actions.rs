@@ -23,7 +23,7 @@
 //! system. They do not initialize `muda` or its global event channel.
 
 use crate::application::app_action::AppAction;
-use crate::application::workspace::{AppState, Mode, Sel, Sort, Tool};
+use crate::application::workspace::{AppState, Mode, Sel, Sort, Tool, Workspace};
 use masonry::core::keyboard::{Key, Modifiers, NamedKey};
 
 /// One row of the application's action table.
@@ -67,6 +67,29 @@ const fn item(
 }
 
 impl Entry {
+    /// The accelerator in AccessKit and ARIA key-shortcut notation.
+    /// The browser accepts both command modifiers regardless of the host OS.
+    pub(crate) fn keyboard_shortcut(&self) -> Option<String> {
+        self.accelerator.map(|key| {
+            if cfg!(target_arch = "wasm32") && key.contains("CmdOrCtrl") {
+                format!(
+                    "{} {}",
+                    key.replace("CmdOrCtrl", "Control"),
+                    key.replace("CmdOrCtrl", "Meta")
+                )
+            } else {
+                key.replace(
+                    "CmdOrCtrl",
+                    if cfg!(target_os = "macos") {
+                        "Meta"
+                    } else {
+                        "Control"
+                    },
+                )
+            }
+        })
+    }
+
     /// Whether a visual group begins before this row.
     pub(crate) fn separator_before(&self) -> bool {
         use AppAction as A;
@@ -132,6 +155,12 @@ impl Entry {
                 A::Quit | A::NewFont | A::OpenFont | A::Theme(_) | A::ToggleTranslucency
             );
         };
+        self.enabled_in_workspace(app)
+    }
+
+    /// The same availability check for menu entries and controls inside an open document.
+    pub(crate) fn enabled_in_workspace(&self, app: &Workspace) -> bool {
+        use AppAction as A;
         let editor = matches!(app.mode, Mode::Editor(_));
         if editor && app.interpolation_is_active() {
             if !crate::application::editor::tools::interpolation::command_allowed(self.action) {
@@ -189,14 +218,25 @@ impl Entry {
             | A::Rotate90
             | A::RotateRight
             | A::Rotate180
-            | A::RemoveOverlap
-            | A::BooleanUnion
-            | A::BooleanSubtract
-            | A::BooleanIntersect
-            | A::BooleanExclude
-            | A::Decompose
-            | A::Duplicate
-            | A::DuplicateRepeat
+            | A::RemoveOverlap => {
+                editor
+                    && app.session.current_layer().is_some_and(|layer| {
+                        layer
+                            .contours()
+                            .any(|contour| contour.points().next().is_some())
+                    })
+            }
+            A::BooleanUnion | A::BooleanSubtract | A::BooleanIntersect | A::BooleanExclude => {
+                editor
+                    && app
+                        .session
+                        .current_layer()
+                        .is_some_and(|layer| layer.contours().nth(1).is_some())
+            }
+            A::Duplicate | A::DuplicateRepeat => {
+                editor && (app.selected_points() > 0 || app.session.selected_component.is_some())
+            }
+            A::Decompose
             | A::ReverseContours
             | A::TidyPaths
             | A::AddExtremes
@@ -523,10 +563,12 @@ pub(crate) fn action_enabled(action: AppAction, app: &AppState) -> bool {
     if action == AppAction::EndSpacePan {
         return app.workspace.is_some();
     }
-    actions()
-        .iter()
-        .find(|entry| entry.action == action)
-        .is_some_and(|entry| entry.enabled(app))
+    entry_for_action(action).is_some_and(|entry| entry.enabled(app))
+}
+
+/// The primary menu entry, including its shortcut when an action also occurs in another menu.
+pub(crate) fn entry_for_action(action: AppAction) -> Option<&'static Entry> {
+    actions().iter().find(|entry| entry.action == action)
 }
 
 #[cfg(test)]

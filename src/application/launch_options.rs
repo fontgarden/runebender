@@ -51,6 +51,11 @@ pub(crate) const VARIABLES: &[Variable] = &[
         "Render one frame to this PNG file and exit without a window.",
     ),
     variable(
+        "RUNEBENDER_COMMAND_LAYOUT",
+        "1",
+        "In a capture, write the named icon commands and their measured bounds to a sibling JSON file.",
+    ),
+    variable(
         "RUNEBENDER_SIZE",
         "1100x720",
         "Logical size of the capture; the default is 1100 by 720.",
@@ -316,6 +321,8 @@ pub(crate) const VARIABLES: &[Variable] = &[
 pub(crate) struct CaptureOptions {
     /// The PNG file to write.
     pub(crate) path: String,
+    /// Write the rendered command geometry beside the PNG.
+    pub(crate) command_layout: bool,
     /// The logical size of the frame.
     pub(crate) size: (u32, u32),
     /// The device-pixel scale at that logical size.
@@ -551,6 +558,7 @@ impl LaunchOptions {
             .text("RUNEBENDER_SCREENSHOT")
             .map(|path| CaptureOptions {
                 path,
+                command_layout: variables.text("RUNEBENDER_COMMAND_LAYOUT").as_deref() == Some("1"),
                 size: variables
                     .text("RUNEBENDER_SIZE")
                     .and_then(|spec| {
@@ -1192,6 +1200,7 @@ mod tests {
             capture,
             Some(CaptureOptions {
                 path: "/tmp/frame.png".into(),
+                command_layout: false,
                 size: (1100, 720),
                 scale: 1.0,
             })
@@ -1200,11 +1209,13 @@ mod tests {
             ("RUNEBENDER_SCREENSHOT", "/tmp/frame.png"),
             ("RUNEBENDER_SIZE", " 1500 x 2200 "),
             ("RUNEBENDER_SCALE", "2"),
+            ("RUNEBENDER_COMMAND_LAYOUT", "1"),
         ])
         .capture
         .expect("the capture path is set");
         assert_eq!(capture.size, (1500, 2200));
         assert_eq!(capture.scale, 2.0);
+        assert!(capture.command_layout);
         // A size or scale that does not parse falls back to the default.
         let capture = options(&[
             ("RUNEBENDER_SCREENSHOT", "/tmp/frame.png"),

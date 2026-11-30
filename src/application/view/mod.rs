@@ -5,6 +5,7 @@
 //! render tree, the design system, the recipes, and the theme.
 
 use crate::application::design::TextSize;
+pub(crate) use crate::application::design::UI_FONT_FAMILY;
 
 pub(crate) mod canvas;
 pub(crate) mod chrome;
@@ -13,8 +14,6 @@ pub(crate) mod render;
 
 /// The interface font that ships with the editor.
 pub(crate) const UI_FONT: &[u8] = include_bytes!("../../../assets/fonts/VirtuaGrotesk-Regular.ttf");
-/// The interface font's family name.
-pub(crate) const UI_FONT_FAMILY: &str = "Virtua Grotesk";
 
 /// Stock widget properties in the initial theme, for hosts and tests
 /// that start before a window can follow the active theme.

@@ -40,6 +40,21 @@ async function exercise(engine) {
       const { glyph, mode } = window.runebender.state();
       return glyph === 'B' && mode === 'editor';
     });
+    const transforms = controls.getByRole('button', { name: 'Transformations', exact: true });
+    await transforms.focus();
+    await page.keyboard.press('Enter');
+    const duplicate = controls.getByRole('button', { name: 'Duplicate Selection', exact: true });
+    await duplicate.waitFor({ state: 'attached' });
+    assert.equal(await duplicate.isDisabled(), true, 'duplicate requires selected geometry');
+    const flip = controls.getByRole('button', { name: 'Flip Horizontal', exact: true });
+    assert.deepEqual((await flip.getAttribute('aria-keyshortcuts')).split(' ').sort(),
+      ['Control+Shift+H', 'Meta+Shift+H']);
+    await flip.focus();
+    const hint = controls.getByRole('tooltip', { name: /Flip Horizontal/ });
+    await hint.waitFor({ state: 'attached' });
+    await page.keyboard.press('Escape');
+    await hint.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.runebender.state().mode), 'editor');
     await page.keyboard.press('Escape');
     await grid.waitFor({ state: 'attached' });
 

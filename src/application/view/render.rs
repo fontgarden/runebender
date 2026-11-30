@@ -2407,6 +2407,10 @@ pub(crate) mod panel_resize_tests_support {
 }
 
 #[cfg(test)]
+#[path = "transformations_tests.rs"]
+mod transformations_tests;
+
+#[cfg(test)]
 mod idle_tests {
     //! Count-based checks of wasted work: what a rebuild invalidates when nothing changed.
 

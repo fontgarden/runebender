@@ -23,7 +23,10 @@ That test counts the older exceptions, and each count can only go down.
 ## Four rules
 
 1. A section is one question. Its title is a short noun phrase in title case. It holds groups, and each group answers one part of the question.
-2. A group is a caption and its rows. Rows sit 4 pixels apart. Groups are separated by a hairline that stops at the section margin, with 12 pixels above and below. Sections are separated by the full-width rule. Three spacings, two dividers, no others.
+2. A group contains a caption and its rows.
+   The renderer places `PANEL_GROUP_ROW_GAP` (8 logical pixels) between them.
+   A hairline separates groups, with 12 pixels above and below, and stops at the section margin.
+   Sections share a full-width divider.
 3. Prose is state, not instruction. A section never explains itself at the top. `Row::Meta` is one muted line under the thing it describes. Instructions live where the action is.
 4. One `Row::Primary` per section. Everything else is `Row::Secondary` or `Row::Quiet`. Facts go behind `Row::Details`.
 
@@ -36,7 +39,7 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `Meta` | One muted line | What the row above is: "14 words, 2 spare" |
 | `Prose` | One line in body ink | A note or a result |
 | `Field` | Caption over an input | A value you type |
-| `Picker` | The current choice with a chevron | One of several models or files; never a stack of toggles |
+| `Picker` | A visible list with the current choice highlighted | A short list of models or files that should stay visible |
 | `Chips` | Small outlined pills over as many lines as needed | A set of words or tags |
 | `Dropdown` | A caption and the chosen name in one row; the list opens under it and closes on a pick | One of many, where the list is too long to keep on screen |
 | `Choice` | Segmented control | Two or three exclusive options |
@@ -45,6 +48,7 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `Quiet` | Muted text button | Rare or reversible: Stop, Cancel, Undo |
 | `Status` | One sentence and a thin bar | Something in progress |
 | `Tiles` | Squares with a caption each | Samples, layers, masters |
+| `CommandGrid` | Five equal-width slots per row, with a named icon for each command | A compact set of related editor commands, such as Transformations |
 | `Specimen` | Shaped font proof lines | Sidebar spacing, waterfall, and script previews |
 | `KeyValue` | Name left, value right | Facts: steps, loss, folder |
 | `Details` | Disclosure, closed by default | Rows nobody needs every day |
@@ -81,11 +85,20 @@ fn width_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 The reference section is `src/application/view/panels/ai_shapes.rs`; the Local AI rail in `panels/local_ai.rs` is the second.
 Views read workspace state and forward edits to existing workspace intents; font mutations and undo stay in the commands and font engine.
 
+For a section of icon commands, use [Transformations](../src/application/view/panels/sections.rs) as the working example.
+Pass the action IDs and icon names to [`menu_command_grid`](../src/application/view/panels/mod.rs) in reading order.
+The helper resolves each action's label, keyboard shortcut and availability from the [menu action table](../src/application/actions.rs).
+The grid owns the slot sizes, gaps and pointer targets and leaves unused slots empty.
+Keep a command in place when it becomes unavailable so the other targets stay under the pointer.
+Review the section beside its neighbors at the minimum and a wider dock width, and check the same edit with the keyboard and Undo.
+
 ## Older sections
 
 Sections written before the vocabulary use `recipes::panel_section`, `recipes::section`, `recipes::panel_group`, `recipes::field`, and `design::column` and `design::row` with a `Region` directly.
 Each has a count of raw view calls in `tests/panel_vocabulary.rs`, and the count may only go down.
-Until then: `panel_group` owns an 8-pixel inset and the full-width divider; `section` owns the header and a 4-pixel gap; section bodies add no outer padding.
+`panel_group` owns the section inset and full-width divider.
+`section` owns the header and uses `PANEL_SECTION_BODY_GAP` before the body.
+The body takes its outer padding from its parent.
 Read colors from `design::theme::Palette` and measurements from `design` instead of assigning local colors, radii, or pixel values.
 Let the dock own its width; section contents fit the available width.
 
@@ -222,6 +235,13 @@ See [`AGENTS.md`](../AGENTS.md) for the full validation guidance and the [design
 
 ## Headless screenshots
 
+Run `make preview-transformations` to see the expanded Transformations section in the full Gray editor at 1280 × 860.
+It opens the core fixture’s `zero` glyph and writes `transformations-empty.png` and `transformations-selected.png` to `output/panel-previews/`, showing the same two contours before and after selecting their points.
+Each PNG has a matching `.json` file with the viewport’s logical width, height and scale and a `commands` object keyed by accessible command title.
+Each title lists its widget instances, with `x`, `y`, `width`, `height` in logical pixels from the window’s top-left corner and a `disabled` flag.
+Set `PREVIEW_DIR` on the make command line to save the images elsewhere.
+Run `cargo test --locked --bin runebender transformations_ -- --test-threads=1` to check the shared command names, target sizes and alignment at 246 and 384 pixels, plus keyboard activation and Undo.
+
 Set `RUNEBENDER_SCREENSHOT` to a PNG path to render one frame of the editor and exit without a window:
 
 ```sh
@@ -240,6 +260,7 @@ Most of them exist for captures, but each one also applies to a window unless it
 | Variable | Effect |
 | --- | --- |
 | `RUNEBENDER_SCREENSHOT=<path>` | Render one frame to this PNG file and exit without a window. |
+| `RUNEBENDER_COMMAND_LAYOUT=1` | In a capture, write the named icon commands and their measured bounds to a sibling JSON file. |
 | `RUNEBENDER_SIZE=1100x720` | Logical size of the capture; the default is 1100 by 720. |
 | `RUNEBENDER_SCALE=2` | Device-pixel scale of the capture at the same logical layout. |
 | `RUNEBENDER_GLYPH=<name>` | Open this glyph in the editor. |

@@ -140,6 +140,7 @@ fn collect(node: &Node<'_>, parent: Option<&str>, scale: f64, output: &mut Vec<V
         output.push(json!({
             "id": id, "parent": parent, "role": format!("{:?}", node.role()),
             "label": node.label(), "description": node.description(), "value": value,
+            "keyShortcuts": data.keyboard_shortcut(),
             "placeholder": data.placeholder(), "bounds": bounds, "focusable": focusable,
             "clickable": clickable, "text": text, "selection": selection,
             "disabled": node.is_disabled(), "readOnly": text && node.is_read_only(),
