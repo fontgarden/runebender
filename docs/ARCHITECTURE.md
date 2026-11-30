@@ -132,7 +132,7 @@ Application: 24 pairs, 141 references.
 | `workspace` | `editor` | 13 |
 | `widgets` | `view` | 12 |
 | `design::recipes` | `view` | 10 |
-| `platform` | `view` | 9 |
+| `platform` | `view` | 8 |
 | `workspace` | `platform` | 8 |
 | `widgets` | `actions` | 7 |
 | `actions` | `platform` | 4 |
