@@ -98,7 +98,12 @@ async function existingFile(directory, path) {
   }
 }
 function sameBytes(a, b) {
-  return a === b || (a !== undefined && b !== undefined && a.length === b.length && a.every((value, i) => value === b[i]));
+  if (a === b) return true;
+  if (a === undefined || b === undefined || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 // Omission means deletion only for files the editor manages in this package.
 function desiredFiles(files, prune, baseline) {

@@ -337,8 +337,12 @@ pub fn decode_ufo_files<'a>(
     files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
 ) -> Result<DecodedUfo, String> {
     let files = validate_file_inventory(files)?;
+    decode_indexed_ufo(&files)
+}
+
+fn decode_indexed_ufo(files: &HashMap<&str, &[u8]>) -> Result<DecodedUfo, String> {
     let mut font = Font::new();
-    read_root_files(&files, &mut font)?;
+    read_root_files(files, &mut font)?;
     let mut consumed: HashSet<&str> = files
         .keys()
         .copied()
@@ -346,7 +350,7 @@ pub fn decode_ufo_files<'a>(
         .collect();
     let mut layer_directories = HashMap::new();
     let mut glif_paths = HashMap::new();
-    for (name, directory) in declared_layers(&files)? {
+    for (name, directory) in declared_layers(files)? {
         if directory == "glyphs" && name != "public.default" {
             font.layers
                 .rename_layer("public.default", &name, false)
@@ -362,7 +366,7 @@ pub fn decode_ufo_files<'a>(
         if layer.path() != Path::new(&directory) {
             layer_directories.insert(name.clone(), directory.clone());
         }
-        load_layer_glyphs(&files, &directory, layer, &mut consumed, &mut glif_paths)?;
+        load_layer_glyphs(files, &directory, layer, &mut consumed, &mut glif_paths)?;
     }
     let mut preserved = Vec::new();
     let mut remaining: Vec<_> = files
@@ -616,17 +620,15 @@ pub fn open_memory_project(
                       prefix: &str,
                       bookkeeping: &mut MemoryBookkeeping|
      -> Result<SourceInput, String> {
-        let selected: Vec<(&str, &[u8])> = files
-            .iter()
-            .filter_map(|(path, bytes)| {
-                path.strip_prefix(prefix)
-                    .map(|relative| (relative, bytes.as_slice()))
-            })
-            .collect();
+        let selected = validate_file_inventory(files.iter().filter_map(|(path, bytes)| {
+            path.strip_prefix(prefix)
+                .map(|relative| (relative, bytes.as_slice()))
+        }))
+        .map_err(|error| format!("{}: {error}", source_path.display()))?;
         if selected.is_empty() {
             return Err(format!("{}: no files", source_path.display()));
         }
-        let decoded = decode_ufo_files(selected.iter().copied())
+        let decoded = decode_indexed_ufo(&selected)
             .map_err(|error| format!("{}: {error}", source_path.display()))?;
         let mut originals = HashMap::new();
         for ((layer_name, glyph_name), file) in &decoded.glif_paths {
@@ -642,10 +644,9 @@ pub fn open_memory_project(
                 .unwrap_or_else(|| layer.path().to_string_lossy().into_owned());
             let path = format!("{directory}/{file}");
             let bytes = selected
-                .iter()
-                .find(|(name, _)| *name == path)
-                .map(|(_, bytes)| bytes.to_vec())
-                .ok_or("missing original GLIF bytes")?;
+                .get(path.as_str())
+                .ok_or("missing original GLIF bytes")?
+                .to_vec();
             let glyph = layer.get_glyph(glyph_name).ok_or("missing decoded glyph")?;
             if let Some(original) = super::OriginalGlif::capture(bytes, glyph)? {
                 originals.insert(path, original);
@@ -1059,14 +1060,31 @@ mod tests {
 
     #[test]
     fn rejects_unsafe_and_duplicate_memory_paths() {
-        let duplicate = decode_ufo_files([
-            ("glyphs/contents.plist", CONTENTS),
-            ("glyphs/contents.plist", CONTENTS),
-        ])
-        .unwrap_err();
-        assert!(duplicate.contains("duplicate UFO path"));
-        let unsafe_path = decode_ufo_files([("../fontinfo.plist", FONTINFO)]).unwrap_err();
-        assert!(unsafe_path.contains("unsafe UFO path"));
+        for (files, error) in [
+            (
+                vec![
+                    ("glyphs/contents.plist", CONTENTS),
+                    ("glyphs/contents.plist", CONTENTS),
+                ],
+                "duplicate UFO path",
+            ),
+            (vec![("../fontinfo.plist", FONTINFO)], "unsafe UFO path"),
+        ] {
+            assert!(
+                decode_ufo_files(files.iter().copied())
+                    .unwrap_err()
+                    .contains(error)
+            );
+            let folder: Vec<_> = files
+                .iter()
+                .map(|(path, bytes)| (format!("Face.ufo/{path}"), bytes.to_vec()))
+                .collect();
+            assert!(
+                open_memory_project(None, &folder)
+                    .unwrap_err()
+                    .contains(error)
+            );
+        }
     }
 
     #[test]

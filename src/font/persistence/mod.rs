@@ -359,10 +359,10 @@ impl ExportPlan {
                 .sources
                 .into_iter()
                 .zip(stages)
-                .map(|(source, stage)| {
+                .map(|(mut source, stage)| {
                     // A norad font is moved to its worker; it cannot be shared between threads.
                     scope.spawn(move || {
-                        let result = stage_ufo(&source, &stage);
+                        let result = stage_ufo(&mut source, &stage);
                         let artifact = StagedArtifact {
                             destination: source.destination,
                             stage,
@@ -561,7 +561,7 @@ fn stage_generated_files(root: &Path, result: ConversionResult) -> Result<PathBu
     }
 }
 
-fn stage_ufo(source: &SourceExport, stage: &Path) -> Result<(), String> {
+fn stage_ufo(source: &mut SourceExport, stage: &Path) -> Result<(), String> {
     if let Some(parent) = stage.parent().filter(|path| !path.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
     }
@@ -572,13 +572,13 @@ fn stage_ufo(source: &SourceExport, stage: &Path) -> Result<(), String> {
     plist::to_file_xml(stage.join("metainfo.plist"), &source.font.meta)
         .map_err(|error| format!("{}: {error}", source.destination.display()))?;
 
-    let mut expected = source.font.clone();
-    if expected.features.as_bytes().contains(&b'\r') {
-        expected.features = expected.features.replace("\r\n", "\n");
+    // Norad writes LF for CRLF. This worker owns the export copy used for verification.
+    if source.font.features.contains("\r\n") {
+        source.font.features = source.font.features.replace("\r\n", "\n");
     }
     let actual = norad::Font::load(stage)
         .map_err(|error| format!("staged {}: {error}", source.destination.display()))?;
-    if actual != expected {
+    if actual != source.font {
         return Err(format!(
             "staged {} changed supported UFO data",
             source.destination.display()
@@ -1048,6 +1048,7 @@ mod tests {
         let scratch = Scratch::new("preservation");
         let path = scratch.0.join("Preserved.ufo");
         write_ufo(&path, "Regular", true);
+        fs::write(path.join("features.fea"), b"# first\r\n# second\r\n").unwrap();
 
         let mut project = Project::load(&path).unwrap();
         let source = project.document_source(SourceId(0)).unwrap();
@@ -1062,6 +1063,7 @@ mod tests {
         project.save().unwrap();
 
         let reloaded = norad::Font::load(&path).unwrap();
+        assert_eq!(reloaded.features, "# first\n# second\n");
         assert_eq!(
             reloaded.meta.creator.as_deref(),
             Some("com.example.original")
