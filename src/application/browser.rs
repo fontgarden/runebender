@@ -904,7 +904,7 @@ impl BrowserEditor {
     }
     /// Capture changed GLIFs since this document's checkpoint, or request a full replacement.
     pub fn recovery_delta(&self, since: f64) -> Result<Option<Vec<u8>>, String> {
-        if !(0.0..(1u64 << 53) as f64).contains(&since) || since.fract() != 0.0 {
+        if !(0.0..(1_u64 << 53) as f64).contains(&since) || since.fract() != 0.0 {
             return Ok(None);
         }
         #[expect(
