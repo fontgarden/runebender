@@ -246,6 +246,8 @@ Set `RUNEBENDER_BENCH_FONT` to a designspace or UFO to probe another font, and `
 `RUNEBENDER_BENCH_KEEP=<folder>` makes the `large_font` benchmark leave its fixtures in that folder for this purpose.
 `RUNEBENDER_BENCH_REPEAT=<count>` repeats the edit and its rebuild, so a sampling profiler attached to the test process sees that work.
 With `RUNEBENDER_BENCH_OVERVIEW=1`, the same variable repeats a switch of master.
+For a variable font the overview probe also sweeps its first axis and times the setter used by the slider.
+It prints whether the compiled preview was available, excludes the first three steps, and times 15 intermediate values before widget rebuild and paint.
 `RUNEBENDER_BENCH_TEXT=<text>` times the text line that the canvas reads on each paint: the placed sorts, the caret, the active origin and the kerning hit test.
 The probe also prints the time of one pointer move with every point of the glyph selected, and the time of one copy of the session.
 
@@ -346,3 +348,55 @@ The native drag probe after these changes recorded medians of 0.0458 ms for move
 The normal small-glyph drag was already fast; the large gains above address repeated grid layout and long initial text, not GPU rendering.
 For a 60 Hz responsiveness target, measure complete frames during representative scrolling, dragging, zooming and long-text editing at Retina resolution.
 Aim for p95 at or below 16.7 ms, inspect p99 stalls separately, and retain zero unnecessary idle repaints.
+
+## Large selections and file operations
+
+Measured on 2026-12-01 with Rust 1.96.1 on an Apple M4 Pro with 48 GiB of memory.
+The baseline was `e8a80b34`.
+Each before-and-after comparison used the same build settings and inputs.
+
+| Median duration | Before | After |
+| --- | ---: | ---: |
+| Start dragging all 264 points of Virtua Grotesk Regular’s `E009` | 0.089 ms | 0.018 ms |
+| Start dragging all 2,048 points of one synthetic contour | 4.694 ms | 0.137 ms |
+| Move those 2,048 selected points one step | 1.572 ms | 0.516 ms |
+| Copy the contour with all 2,048 points selected | 4.145 ms | 0.197 ms |
+| Open the bundled two-master Virtua Grotesk from memory, 863 glyphs | 36.29 ms | 35.37 ms |
+| Open a synthetic single-master UFO from memory, 8,192 glyphs | 129.39 ms | 83.44 ms |
+| Compare unchanged source bytes for the 1,726 bundled GLIFs in Chrome | 7.68 ms | 0.93 ms |
+| Calculate thumbnail aspect ratios across 919 Virtua Regular glyphs | 0.143 ms | 0.00053 ms |
+
+The selection probe called `point_drag_origins`, `translate_points`, and `copy_contours` through the font engine, taking 15 samples after three warmups.
+These times exclude widget rebuild, rasterization and presentation.
+Single-point movement on the 2,048-point contour stayed at about 0.134 ms.
+Most of the improvement comes from looking up each selected point during one traversal and keeping a membership flag per contour point when gathering affected handles.
+
+The in-memory importer now reuses the validated package path index when it retains original GLIF bytes.
+The import probe ran the same Rust entry point used by the browser, natively, on files already in memory.
+It took seven samples after two warmups and verified every original GLIF byte through Save As outside the timer.
+
+The folder-save comparison ran in Chrome 158 on two distinct typed arrays per file, alternating the old and new loops across 15 measured samples.
+It covers 1.61 MB of unchanged glyph files and excludes encoding and filesystem access.
+The grid probe used the old and new aspect-ratio functions on the same component-expanded paths and checked exact equality for every glyph.
+Reusing the font model’s existing ink bounds saves about 0.14 ms when creating all 919 cells.
+
+Native UFO save now verifies each staged master against the export worker’s owned font, eliminating one whole-master clone.
+Cloning and dropping the bundled Regular master alone took about 0.4 ms.
+The two nine-sample sets for a complete save overlapped substantially, so the measurement establishes a reduction in copying without a reliable wall-clock saving.
+
+In the optimized native headless editor, dragging one point of the bundled 51-point `a` took a median 0.046 ms for input and 0.136 ms to build the paint scene over 240 moves.
+The overview rebuilt in 0.51 ms.
+With a compiled preview available, changing the Weight slider took a median 0.85 ms in the setter across 15 intermediate values.
+The setter visits the whole font, but on this 863-glyph designspace the measurement gives ordinary axis dragging a lower priority than the browser checkpoint.
+
+### Browser recovery and rendering
+
+In a fresh WebGPU build, nudging the bundled Virtua’s `exclam` triggered a recovery checkpoint containing 1,746 files and about 1.97 MB.
+Synchronous capture on the browser UI thread took 31.2 ms at the median across five checkpoints after one warmup, ranging from 16.7 to 34.5 ms.
+This measures `BrowserEditor::recovery_bundle` through the JavaScript byte-array return, before the IndexedDB write.
+It is the highest-priority browser pause found in this review.
+An incremental checkpoint could reuse the unchanged master and sidecars while preserving the current atomic recovery behavior.
+
+The browser quality check passed on WebGPU at 1× and 2× display densities and confirmed idle repaints stopped.
+Its 95th-percentile `renderMs` was 6.9 ms at 1× and 8.5 ms at 2×.
+This clock covers the browser rendering call and excludes recovery work and time to presentation.

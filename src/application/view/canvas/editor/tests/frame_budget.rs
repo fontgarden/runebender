@@ -264,6 +264,22 @@ fn frame_budget_report() {
         stats("overview hover paint pass", &mut paints);
         stats("overview click paint pass", &mut clicks);
         println!("overview rebuild             {:.2} ms", ms(rebuild));
+        if let Some(axis) = headless.app.font.axes.first() {
+            let (min, max) = (axis.min, axis.max);
+            // Prepare the first preview before timing the same setter the slider calls.
+            let compiled = matches!(headless.app.font.preview_font(), Ok(Some(_)));
+            let mut setter = Vec::new();
+            for step in 1..=18 {
+                let value = min + (max - min) * f64::from(step) / 19.0;
+                let start = Instant::now();
+                headless.app.set_axis(0, value);
+                if step > 3 {
+                    setter.push(start.elapsed());
+                }
+            }
+            println!("axis sweep, compiled preview available: {compiled}");
+            stats("axis slider setter", &mut setter);
+        }
         return;
     }
     app.open_glyph(index);
