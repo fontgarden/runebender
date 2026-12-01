@@ -8,6 +8,60 @@
 use super::*;
 
 #[test]
+fn copy_and_drag_use_point_identity_across_contours() {
+    let mut glyph = norad::Glyph::new("A");
+    for x in [0.0, 50.0] {
+        let points = [0.0, 10.0, 20.0]
+            .into_iter()
+            .map(|y| norad::ContourPoint::new(x, y, norad::PointType::Line, false, None, None))
+            .collect();
+        glyph.contours.push(norad::Contour::new(points, None));
+    }
+    let layer_id = LayerId {
+        source: super::super::variable::SourceId(0),
+        name: "public.default".into(),
+    };
+    let (layer, preserved) = layer_from_ufo(&glyph, &layer_id, true);
+    let view = LayerView::new(&layer, &preserved);
+    let points: Vec<_> = view
+        .contours()
+        .map(|contour| contour.points().next_back().unwrap())
+        .collect();
+    let first = points[0];
+    let second = points[1];
+    let selected = [second.id(), first.id(), second.id()];
+    let copied_ids = |selection: &[PointId]| {
+        view.copy_contours(selection)
+            .unwrap()
+            .into_iter()
+            .map(|contour| contour.preserved.id)
+            .collect::<Vec<_>>()
+    };
+    let all = copied_ids(&[]);
+    assert_eq!(all.len(), 2);
+    assert_eq!(copied_ids(&selected), all);
+    assert_eq!(copied_ids(&[second.id()]), all[1..]);
+    assert!(view.point_drag_origins(&[], false).unwrap().is_empty());
+    assert_eq!(
+        view.point_drag_origins(&selected, false).unwrap(),
+        [
+            (first.id(), first.position()),
+            (second.id(), second.position())
+        ]
+    );
+    let missing = PointId::next();
+    let invalid = [second.id(), missing, first.id(), PointId::next()];
+    assert_eq!(
+        view.copy_contours(&invalid).unwrap_err(),
+        DocumentEditError::MissingPoint(missing)
+    );
+    assert_eq!(
+        view.point_drag_origins(&invalid, false),
+        Err(DocumentEditError::MissingPoint(missing))
+    );
+}
+
+#[test]
 fn layer_snapshot_rebind_requires_the_exact_old_address_and_layer() {
     let mut glyph = norad::Glyph::new("A");
     glyph.width = 500.125;

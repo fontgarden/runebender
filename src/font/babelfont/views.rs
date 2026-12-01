@@ -230,23 +230,24 @@ impl<'a> LayerView<'a> {
         self,
         selected: &[PointId],
     ) -> Result<Vec<CopiedContour>, DocumentEditError> {
-        for id in selected {
-            if !self.layer.paths().flat_map(|path| &path.nodes).any(|node| {
-                read_id(&node.format_specific).is_some_and(|candidate| candidate == id.0)
-            }) {
-                return Err(DocumentEditError::MissingPoint(*id));
-            }
+        if selected.is_empty() {
+            return Ok(self.contours().map(ContourView::copied).collect());
         }
-        let selected: HashSet<_> = selected.iter().map(|id| id.0).collect();
-        let copy_all = selected.is_empty();
-        Ok(self
+        let mut missing: HashSet<_> = selected.iter().copied().collect();
+        let copied = self
             .layer
             .paths()
             .filter(|path| {
-                copy_all
-                    || path.nodes.iter().any(|node| {
-                        read_id(&node.format_specific).is_some_and(|id| selected.contains(&id))
-                    })
+                let before = missing.len();
+                for node in &path.nodes {
+                    if missing.is_empty() {
+                        break;
+                    }
+                    if let Some(id) = read_id(&node.format_specific) {
+                        missing.remove(&PointId(id));
+                    }
+                }
+                missing.len() < before
             })
             .map(|path| {
                 let contour_id =
@@ -262,7 +263,9 @@ impl<'a> LayerView<'a> {
                     preserved: preserved.clone(),
                 }
             })
-            .collect())
+            .collect();
+        check_missing_points(selected, &missing)?;
+        Ok(copied)
     }
 
     /// Capture every canonical point position needed for a persistent drag.
@@ -274,16 +277,12 @@ impl<'a> LayerView<'a> {
         selected: &[PointId],
         independent: bool,
     ) -> Result<Vec<(PointId, kurbo::Point)>, DocumentEditError> {
-        for id in selected {
-            if !self.layer.paths().flat_map(|path| &path.nodes).any(|node| {
-                read_id(&node.format_specific).is_some_and(|candidate| candidate == id.0)
-            }) {
-                return Err(DocumentEditError::MissingPoint(*id));
-            }
-        }
-        let selected: HashSet<_> = selected.iter().copied().collect();
+        let mut missing: HashSet<_> = selected.iter().copied().collect();
         let mut origins = Vec::new();
         for path in self.layer.paths() {
+            if missing.is_empty() {
+                break;
+            }
             let ids: Vec<_> = path
                 .nodes
                 .iter()
@@ -294,7 +293,7 @@ impl<'a> LayerView<'a> {
             let selected_indices: HashSet<_> = ids
                 .iter()
                 .enumerate()
-                .filter_map(|(index, id)| selected.contains(id).then_some(index))
+                .filter_map(|(index, id)| missing.remove(id).then_some(index))
                 .collect();
             if selected_indices.is_empty() {
                 continue;
@@ -317,8 +316,24 @@ impl<'a> LayerView<'a> {
                 origins.push((ids[index], states[index].position));
             }
         }
+        check_missing_points(selected, &missing)?;
         Ok(origins)
     }
+}
+
+/// Report the first requested point absent from the canonical layer, in caller order.
+fn check_missing_points(
+    selected: &[PointId],
+    missing: &HashSet<PointId>,
+) -> Result<(), DocumentEditError> {
+    if !missing.is_empty() {
+        let first = selected
+            .iter()
+            .find(|id| missing.contains(id))
+            .expect("unmatched points came from the selection");
+        return Err(DocumentEditError::MissingPoint(*first));
+    }
+    Ok(())
 }
 
 /// Read-only access to one canonical contour.

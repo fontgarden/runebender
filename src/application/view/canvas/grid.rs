@@ -163,11 +163,7 @@ fn pack_spans_evenly(spans: &[(usize, usize)], cols: usize) -> Vec<Vec<(usize, u
 }
 
 /// Width over height of an outline's ink; 1 for an empty or flat outline.
-fn ink_aspect(outline: &kurbo::BezPath) -> f64 {
-    if outline.elements().is_empty() {
-        return 1.0;
-    }
-    let bounds = outline.bounding_box();
+fn ink_aspect(bounds: Rect) -> f64 {
     if bounds.height() < 1.0 || bounds.width() < 1.0 {
         1.0
     } else {
@@ -306,7 +302,7 @@ pub(crate) fn cell_of(font: &FontModel, index: usize, palette: &Palette) -> Cell
         advance: g.advance,
         mark: g.mark.as_deref().and_then(|m| palette.mark(m)),
         caption_widths: caption_widths(&g.name, g.codepoint, g.advance),
-        aspect: ink_aspect(&g.outline),
+        aspect: ink_aspect(g.ink),
     }
 }
 
