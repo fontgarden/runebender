@@ -149,7 +149,11 @@ fn collect(node: &Node<'_>, parent: Option<&str>, scale: f64, output: &mut Vec<V
             "max": node.max_numeric_value()
         }));
     }
-    if text {
+    // The descendants of a browser button are presentational. A button with an explicit
+    // name and description already exposes its complete content through those properties.
+    if text
+        || (node.role() == Role::Button && data.label().is_some() && data.description().is_some())
+    {
         return;
     }
     for child in node.children() {

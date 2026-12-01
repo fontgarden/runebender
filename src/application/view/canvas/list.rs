@@ -5,12 +5,12 @@
 //! the bottom bar's List box: a mark cell, the name, Unicode, width,
 //! LSB, RSB, the two kerning groups, and the category.
 
-use crate::application::design::recipes::button;
+use super::list_viewport::rows;
+use crate::application::design::controls::control::control;
 use crate::application::design::{
     ControlKind, ControlStyle, Region, Space, TextSize, column as xcolumn, row as xrow,
 };
 use crate::application::view::label;
-use crate::application::widgets::scroll_viewport::portal;
 use crate::application::workspace::Workspace;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
@@ -59,71 +59,75 @@ pub(crate) fn glyph_list(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         ),
     );
     let cells = app.filtered_cells();
-    let rows: Vec<_> = cells
-        .iter()
-        .map(|cell| {
-            let index = cell.index;
-            let entry = &app.font.glyphs[index];
-            let selected = app.selected == Some(index) || app.multi_selected.contains(&index);
-            let style = ControlStyle::new(pal, ControlKind::Row).selected(pal, selected);
-            let fg = style.ink();
-            let muted = style.secondary_ink(pal);
-            let (lsb, rsb) = if entry.ink.is_zero_area() {
-                (String::new(), String::new())
-            } else {
-                (
-                    format!("{:.0}", entry.ink.x0),
-                    format!("{:.0}", entry.advance - entry.ink.x1),
-                )
-            };
-            let strip = |g: String| g.replace("public.kern1.", "").replace("public.kern2.", "");
-            let value = |text: String, w: f64| {
-                col(w, label(text).text_size(TextSize::Body.px()).color(muted))
-            };
-            let mark = crate::application::design::recipes::mark_dot(pal, cell.mark);
-            sized_box(
-                button(
-                    style,
-                    xrow(
-                        Region::Inline,
-                        (
-                            col(14.0, mark),
-                            label(entry.name.clone())
-                                .text_size(TextSize::Body.px())
-                                .color(fg)
-                                .flex(1.0),
-                            value(
-                                entry
-                                    .codepoint
-                                    .map(|c| format!("U+{:04X}", c as u32))
-                                    .unwrap_or_default(),
-                                W_UNI,
-                            ),
-                            value(format!("{:.0}", entry.advance), W_NUM),
-                            value(lsb, W_NUM),
-                            value(rsb, W_NUM),
-                            value(strip(app.font.kern_group(&entry.name, true)), W_GROUP),
-                            value(strip(app.font.kern_group(&entry.name, false)), W_GROUP),
-                            value(entry.category.display_name().to_string(), W_CAT),
-                        ),
-                    ),
-                    move |app: &mut Workspace| {
-                        app.note.clear();
-                        app.grid_select(index, false, false);
-                    },
-                )
-                .padding(Space::None),
+    let count = cells.len();
+    let rows = rows(count, 24.0, Space::Xs.px(), move |app, row| {
+        let pal = &app.palette;
+        let cell = &cells[row];
+        let index = cell.index;
+        let entry = &app.font.glyphs[index];
+        let selected = app.selected == Some(index) || app.multi_selected.contains(&index);
+        let style = ControlStyle::new(pal, ControlKind::Row).selected(pal, selected);
+        let fg = style.ink();
+        let muted = style.secondary_ink(pal);
+        let (lsb, rsb) = if entry.ink.is_zero_area() {
+            (String::new(), String::new())
+        } else {
+            (
+                format!("{:.0}", entry.ink.x0),
+                format!("{:.0}", entry.advance - entry.ink.x1),
             )
-            .dims(Dimensions::new(Dim::Stretch, Dim::Fixed(Length::px(24.0))))
-        })
-        .collect();
-    xcolumn(
-        Region::List,
-        (
-            header,
-            portal(xcolumn(Region::List, rows))
-                .constrain_horizontal(true)
-                .flex(1.0),
-        ),
-    )
+        };
+        let strip = |g: String| g.replace("public.kern1.", "").replace("public.kern2.", "");
+        let value =
+            |text: String, w: f64| col(w, label(text).text_size(TextSize::Body.px()).color(muted));
+        let mark = crate::application::design::recipes::mark_dot(pal, cell.mark);
+        let unicode = entry
+            .codepoint
+            .map(|c| format!("U+{:04X}", c as u32))
+            .unwrap_or_default();
+        let width = format!("{:.0}", entry.advance);
+        let left = strip(app.font.kern_group(&entry.name, true));
+        let right = strip(app.font.kern_group(&entry.name, false));
+        let category = entry.category.display_name();
+        let mut description = format!("Glyph {} of {count}. Width {width}. {category}.", row + 1);
+        for (label, value) in [
+            ("Unicode", &unicode),
+            ("LSB", &lsb),
+            ("RSB", &rsb),
+            ("Group L", &left),
+            ("Group R", &right),
+        ] {
+            if !value.is_empty() {
+                use std::fmt::Write as _;
+                write!(description, " {label} {value}.").expect("writing into a String");
+            }
+        }
+        control(
+            style,
+            xrow(
+                Region::Inline,
+                (
+                    col(14.0, mark),
+                    label(entry.name.clone())
+                        .text_size(TextSize::Body.px())
+                        .color(fg)
+                        .flex(1.0),
+                    value(unicode, W_UNI),
+                    value(width, W_NUM),
+                    value(lsb, W_NUM),
+                    value(rsb, W_NUM),
+                    value(left, W_GROUP),
+                    value(right, W_GROUP),
+                    value(category.to_string(), W_CAT),
+                ),
+            ),
+            move |app: &mut Workspace| {
+                app.note.clear();
+                app.grid_select(index, false, false);
+            },
+        )
+        .accessibility_summary(entry.name.clone(), description)
+        .padding(Space::None)
+    });
+    xcolumn(Region::List, (header, rows.flex(1.0)))
 }

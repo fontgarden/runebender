@@ -3,7 +3,7 @@
 
 // Profile overview Grid and List on the same large UFO, using the browser's normal UI handlers.
 // Usage: RUNEBENDER_DEMO_URL=http://127.0.0.1:4326/ node web/list-bench.cjs [512,2048] [12]
-// Set RUNEBENDER_LIST_UFO to import a real UFO in place of generating the synthetic sizes.
+// Set RUNEBENDER_LIST_UFO to import a real UFO, and RUNEBENDER_LIST_RENDERER for webgl2 or cpu.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
@@ -143,11 +143,94 @@ async function importUfo(page, directory) {
     window.listProbe.nextFrame(() => window.listProbe.nextFrame(resolve))));
 }
 
+// Run outside the timing window. Drive the same focus, keyboard and accessibility
+// actions available to a browser user, including crossing the initially mounted rows.
+async function checkNavigation(page, count) {
+  const list = page.getByRole('group', { name: 'Glyph list' });
+  const row = n => list.locator(`[role="button"][aria-description^="Glyph ${n} of ${count}."]`);
+  const ordinals = () => list.getByRole('button').evaluateAll(buttons =>
+    buttons.map(el => Number(/^Glyph (\d+) of /.exec(el.getAttribute('aria-description'))[1])));
+  async function pressOnList(key) {
+    await list.focus();
+    await page.keyboard.press(key);
+  }
+  async function selected(n, key) {
+    await row(n).focus();
+    await page.keyboard.press(key);
+    await page.waitForFunction(n =>
+      document.querySelector(`[aria-description^="Glyph ${n} of "][aria-pressed="true"]`), n);
+    return row(n).getAttribute('aria-label');
+  }
+  await pressOnList('Home');
+  await row(1).waitFor({ state: 'attached' });
+  const initial = await ordinals();
+  assert.ok(initial.length < count, 'the first window is bounded');
+  const first = await selected(1, 'Space');
+  await row(initial.at(-1) - 2).focus();
+  for (let n = initial.at(-1) - 1; n <= initial.at(-1) + 1; n++) {
+    await page.keyboard.press('Tab');
+    await page.waitForFunction(n => document.activeElement.getAttribute('aria-description')
+      ?.startsWith(`Glyph ${n} of `), n);
+  }
+  await page.keyboard.press('Shift+Tab');
+  assert.ok(await row(initial.at(-1)).evaluate(el => el === document.activeElement));
+  await pressOnList('Home');
+  await row(1).waitFor({ state: 'attached' });
+  const seen = new Set();
+  for (;;) {
+    const mounted = await ordinals();
+    for (const n of mounted) seen.add(n);
+    const lastMounted = mounted.at(-1);
+    if (lastMounted === count) break;
+    await page.keyboard.press('PageDown');
+    await page.waitForFunction(n => {
+      const last = document.querySelectorAll('[aria-description^="Glyph "][role="button"]');
+      return Number(/^Glyph (\d+) of /.exec(last[last.length - 1]?.getAttribute('aria-description'))?.[1]) > n;
+    }, lastMounted);
+  }
+  assert.equal(seen.size, count, 'every glyph was reachable by keyboard paging');
+  await pressOnList('End');
+  await row(count).waitFor({ state: 'attached' });
+  const last = await selected(count, 'Enter');
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { nodes } = await session.send('Accessibility.getFullAXTree');
+    assert.ok(nodes.some(node => !node.ignored && node.role?.value === 'button' &&
+      node.name?.value === last && node.description?.value?.startsWith(`Glyph ${count} of ${count}.`)),
+    'the platform accessibility tree exposes the last glyph with its ordinal and metrics');
+  } finally {
+    await session.detach();
+  }
+  await pressOnList('PageUp');
+  await row(count).waitFor({ state: 'detached' });
+  assert.ok((await ordinals())[0] > 1, 'refocusing to page up preserves the current scroll position');
+  await pressOnList('Home');
+  await row(1).waitFor({ state: 'attached' });
+  assert.equal(await row(1).getAttribute('aria-pressed'), 'false');
+  await row(1).focus();
+  await page.keyboard.press('End');
+  await row(count).waitFor({ state: 'attached' });
+  assert.equal(await row(count).getAttribute('aria-pressed'), 'true', 'selection survives unmounting');
+  const search = page.getByRole('textbox', { name: 'Search glyphs', exact: true });
+  await search.focus();
+  await page.waitForFunction(() => document.activeElement instanceof HTMLTextAreaElement &&
+    document.activeElement.getAttribute('aria-label') === 'Search glyphs');
+  await page.keyboard.insertText(last);
+  await list.locator('[role="button"][aria-description^="Glyph 1 of "]').waitFor({ state: 'attached' });
+  assert.ok(await list.getByRole('button', { name: last, exact: true }).count(),
+    'filtering while scrolled deep restores the matching glyph to the viewport');
+  await page.keyboard.insertText('ZZZnomatchingglyph');
+  await list.getByRole('button').first().waitFor({ state: 'detached' });
+  return { first, last, initialRows: initial.length, reachableGlyphs: seen.size };
+}
+
 async function run(browser, { count, directory }, steps) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
     const url = new URL(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
-    url.searchParams.set('renderer', 'webgpu');
+    const backend = process.env.RUNEBENDER_LIST_RENDERER || 'webgpu';
+    assert.ok(['webgpu', 'webgl2', 'cpu'].includes(backend));
+    url.searchParams.set('renderer', backend);
     await page.addInitScript(observeDraw);
     if (directory) {
       await page.addInitScript(() => { window.showDirectoryPicker = undefined; });
@@ -155,7 +238,7 @@ async function run(browser, { count, directory }, steps) {
     }
     await page.route('**/app.js', instrumentFeedback);
     await page.goto(url.href);
-    await page.waitForFunction(() => window.runebender?.metrics().backend === 'webgpu');
+    await page.waitForFunction(expected => window.runebender?.metrics().backend === expected, backend);
     const previous = await page.evaluate(() => window.runebender.metrics().frames);
     if (directory) await importUfo(page, directory);
     else assert.equal(await page.evaluate(openFixture, count), '');
@@ -178,9 +261,10 @@ async function run(browser, { count, directory }, steps) {
     assert.ok(await page.getByText('Group L', { exact: true }).count(), 'List headers mounted');
     const listNodes = await nodes();
     const listScroll = await scroll();
+    const navigation = await checkNavigation(page, glyphs);
     return { source: directory ? path.basename(directory) : 'ListBench.ufo', sourceGlyphs: count,
-      glyphs, samples: steps, version: browser.version(), backend: 'webgpu', dpr: 1,
-      gridNodes, listNodes, listOpen, gridScroll, listScroll };
+      glyphs, samples: steps, version: browser.version(), backend, dpr: 1,
+      gridNodes, listNodes, listOpen, gridScroll, listScroll, navigation };
   } finally {
     await page.close();
   }

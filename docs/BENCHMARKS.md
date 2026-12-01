@@ -478,7 +478,30 @@ On Source Sans, one List scroll returned 9.0 million characters of feedback.
 The Rust feedback calls took a median 188.5 ms, rendering took 156.1 ms, JavaScript parsing took 6.6 ms and updating the accessibility DOM took 25.9 ms.
 Reproduce that case with `RUNEBENDER_LIST_UFO=/path/to/font.ufo node web/list-bench.cjs`.
 
-The [List](../src/application/view/canvas/list.rs) builds widgets for every filtered row, and the [browser accessibility adapter](../src/application/browser/access.rs) traverses the whole tree when it changes.
+The baseline List built widgets for every filtered row, and the browser accessibility adapter traversed the whole tree on each scroll.
 Grid held at 130 accessibility DOM elements for both synthetic sizes and 179 for Source Sans.
-The first optimization to test is creating rows for the viewport and a small buffer on each side, with offscreen keyboard navigation, selection and accessible scrolling preserved.
-If feedback still dominates after that change, measure sending only the changed accessibility nodes.
+
+### Virtualized glyph List
+
+The [List viewport](../src/application/view/canvas/list_viewport.rs) mounts the visible rows and up to two neighbors on either side.
+Each glyph button exposes its name, position in the filtered font, and column values as a single browser accessibility control.
+The scrollbar covers the full filtered font, and rows that stay mounted retain their focus identities.
+
+The repeat used the same Source Sans UFO, M4 Pro, viewport, density and input sequence as the baseline.
+Chrome updated from 158.0.8127.37 to 158.0.8127.91 between the baseline and the final measurements.
+
+| Renderer and run | First List open, input to draw callback return | Scroll callback median | Scroll callback p95 | Input to draw callback return p95 |
+| --- | ---: | ---: | ---: | ---: |
+| WebGPU baseline, 12 scrolls | 1,511.8 ms | 377.5 ms | 384.7 ms | 403.8 ms |
+| WebGPU virtualized, 12 scrolls | 28.1 ms | 8.9 ms | 9.7 ms | 26.3 ms |
+| WebGPU virtualized, 60 scrolls | 27.2 ms | 9.5 ms | 9.9 ms | 27.3 ms |
+| WebGL2 virtualized, 12 scrolls | 26.9 ms | 8.9 ms | 9.1 ms | 26.1 ms |
+| Canvas2D virtualized, 12 scrolls | 28.0 ms | 9.4 ms | 10.1 ms | 27.3 ms |
+
+All three renderers met the 16.7 ms scroll callback target on this machine.
+The separate input-to-return clock includes waiting for the next animation callback, and display presentation is outside both measurements.
+The initial window mounted 29 glyph buttons, and the accessibility DOM for the whole editor fell from 25,096 elements to 205.
+
+After timing, the benchmark pages through the font by keyboard and verifies that all 2,492 positions appear.
+It exercises Tab and Shift+Tab across a mount boundary, selects the first and last glyphs with Space and Enter, and reads the final glyph from Chromium’s platform accessibility tree.
+It also checks that selection survives scrolling away and back, and that filtering from the bottom handles a match and an empty result.

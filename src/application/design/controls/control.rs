@@ -40,6 +40,7 @@ pub(crate) struct ControlPress;
 pub(crate) struct ControlWidget {
     child: WidgetPod<dyn Widget>,
     style: ControlStyle,
+    summary: Option<(String, String)>,
     hovered: bool,
     pressed: bool,
 }
@@ -49,6 +50,7 @@ impl ControlWidget {
         Self {
             child: child.erased().to_pod(),
             style,
+            summary: None,
             hovered: false,
             pressed: false,
         }
@@ -242,6 +244,10 @@ impl Widget for ControlWidget {
         node: &mut Node,
     ) {
         node.add_action(Action::Click);
+        if let Some((name, description)) = &self.summary {
+            node.set_label(name.as_str());
+            node.set_description(description.as_str());
+        }
         if self.style.is_selectable() {
             node.set_toggled(if self.style.is_selected() {
                 masonry::accesskit::Toggled::True
@@ -285,6 +291,7 @@ where
     // A view type per content and closure made a copy of this view's code for each button.
     ControlView {
         style,
+        summary: None,
         content: content.boxed(),
         on_click: Box::new(on_click),
         phantom: PhantomData,
@@ -295,9 +302,18 @@ where
 #[must_use = "View values do nothing unless provided to Xilem."]
 pub(crate) struct ControlView<State> {
     style: ControlStyle,
+    summary: Option<(String, String)>,
     content: Box<AnyWidgetView<State>>,
     on_click: Box<dyn Fn(&mut State) + Send + Sync + 'static>,
     phantom: PhantomData<fn(State)>,
+}
+
+impl<State> ControlView<State> {
+    /// Describe the complete control when its visual content spans multiple labels.
+    pub(crate) fn accessibility_summary(mut self, name: String, description: String) -> Self {
+        self.summary = Some((name, description));
+        self
+    }
 }
 
 impl<State> ViewMarker for ControlView<State> {}
@@ -313,7 +329,9 @@ where
             View::<State, (), _>::build(&self.content, ctx, state)
         });
         let pod = ctx.with_action_widget(|ctx| {
-            let mut pod = ctx.create_pod(ControlWidget::new(self.style, child.new_widget));
+            let mut widget = ControlWidget::new(self.style, child.new_widget);
+            widget.summary.clone_from(&self.summary);
+            let mut pod = ctx.create_pod(widget);
             pod.new_widget.options.disabled = self.style.is_disabled();
             pod
         });
@@ -329,6 +347,10 @@ where
         state: &mut State,
     ) {
         ControlWidget::set_style(&mut element, self.style);
+        if self.summary != prev.summary {
+            element.widget.summary.clone_from(&self.summary);
+            element.ctx.request_accessibility_update();
+        }
         ctx.with_id(CONTENT, |ctx| {
             View::<State, (), _>::rebuild(
                 &self.content,
