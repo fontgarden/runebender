@@ -487,9 +487,7 @@ function draw(now) {
           return;
         }
       } else {
-        const bytes = editor.frame(elapsed);
-        const pixels = new Uint8ClampedArray(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        context.putImageData(new ImageData(pixels, canvas.width, canvas.height), 0, 0);
+        editor.paint_cpu(context, elapsed);
       }
       repaint = false;
       lastFrame = now;

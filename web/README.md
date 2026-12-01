@@ -95,6 +95,8 @@ Use `?renderer=cpu` for the CPU reference or `./web/build.sh --cpu` for a smalle
 Inspect `window.runebender.metrics().backend` for the active presenter.
 
 Both GPU paths render the recorded Masonry scene directly into an RGBA8 canvas surface.
+Each presenter reuses Vello’s native scene at a fixed surface size so glyph caches and tile storage survive the next repaint.
+The Canvas2D fallback reuses its RGBA image and passes a borrowed Wasm byte view to `ImageData` for synchronous presentation.
 The browser host keeps keyboard and pointer input on the original canvas and replaces only the visual surface when a device or context is lost.
 The open project, selection, and undo history belong to the same Rust editor throughout.
 
@@ -104,6 +106,14 @@ The test compares the glyph grid, a cubic outline, and its control points agains
 It drags a point, destroys the WebGPU device, checks the edited outline on WebGL2, undoes and redoes the move, and saves through the portable source workflow.
 It reopens the extracted ZIP in a fresh browser session and compares every source file with the original.
 It also forces WebGL context loss during the session and tests automatic startup with unavailable adapters.
+
+Run `node web/renderer-bench.cjs` against the same server to compare the three presenters at 1× and 2× density.
+Each workload scrolls the bundled Virtua grid or drags a point of `exclam` through the browser input handlers for 72 animation callbacks.
+Each JSON row reports the median, p95, and maximum render-call duration, input dispatch to draw-callback return, and interval between painted animation callbacks after eight warmup repaints.
+The latter two metrics include browser scheduling, and none measures the time at which the display presents a pixel.
+The first positional argument selects backends and the second selects densities.
+For example, `RUNEBENDER_ENGINE=firefox node web/renderer-bench.cjs webgl2,cpu 2` exercises both Firefox fallback paths at Retina resolution.
+Use `RUNEBENDER_DEMO_URL` to select the build and `RUNEBENDER_CHROME` for an installed Chrome.
 
 ## Installable web app
 

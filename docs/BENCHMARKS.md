@@ -400,3 +400,35 @@ An incremental checkpoint could reuse the unchanged master and sidecars while pr
 The browser quality check passed on WebGPU at 1× and 2× display densities and confirmed idle repaints stopped.
 Its 95th-percentile `renderMs` was 6.9 ms at 1× and 8.5 ms at 2×.
 This clock covers the browser rendering call and excludes recovery work and time to presentation.
+
+### WebGPU, WebGL2 and Canvas2D
+
+The GPU presenters now retain Vello Hybrid’s glyph caches and tile storage between repaints at the same canvas size.
+The Canvas2D fallback reuses an RGBA buffer and passes a borrowed view of Wasm memory to `ImageData`.
+At 1280 × 800 CSS pixels and 2× density, this eliminates a 15.625 MiB copy from Wasm to JavaScript on each software repaint.
+
+The table shows the 95th-percentile duration of the browser render call, in milliseconds, from two runs per build in headless Chrome 158 on the M4 Pro at 2× density.
+The [renderer benchmark](../web/renderer-bench.cjs) scrolls the bundled Virtua glyph grid and drags a visible outline point in `exclam` for 72 animation callbacks per workload, discarding eight warmup repaints.
+The comparison uses the same input and package with and without the presenter changes.
+
+| Backend | Grid scroll before | Grid scroll after | Point drag before | Point drag after |
+| --- | ---: | ---: | ---: | ---: |
+| WebGPU | 7.0–7.1 | 6.4–6.6 | 6.3–6.6 | 5.8–6.0 |
+| WebGL2 | 6.8–7.0 | 5.9–6.2 | 6.0–6.5 | 5.9 |
+| Canvas2D | 12.1–12.5 | 10.6–10.7 | 11.4–11.5 | 9.6–9.9 |
+
+Chrome’s p95 interval between painted animation callbacks was 16.7–16.8 ms at 2× in both builds.
+The render savings leave more time in each frame for other work.
+Some GPU timings at 1× overlapped or reversed between runs.
+
+In one paired run in headless Firefox 157 at 2×, WebGL2 p95 held at 8 ms for the grid and 7 ms for the drag.
+Canvas2D p95 went from 15 to 14 ms for the grid and 18 to 13 ms for the drag.
+Firefox reported render durations to whole milliseconds.
+In one paired run in Playwright WebKit 27.2 at 2×, WebGPU drag p95 went from 7 to 6 ms and WebGPU grid p95 held at 7 ms.
+Canvas2D held at 12 ms for the grid and 11 ms for the drag in WebKit.
+The [GPUI shader change](https://github.com/zed-industries/zed/pull/64337) removed repeated texture fetches from GPUI’s own WebGL2 rectangle shader.
+Runebender uses Vello Hybrid’s shaders, and the Firefox results here provide no basis for predicting the mobile gain seen in GPUI.
+
+The measurements end when the drawing callback or render call returns, before the display presents the frame.
+Repeat both workloads on physical Android and iOS hardware before drawing conclusions about touch scrolling or changing shader or surface formats.
+Another candidate for a large-font trace is the [glyph List view](../src/application/view/canvas/list.rs), which currently builds a row and resolves kerning groups for every filtered glyph, including rows below the viewport.

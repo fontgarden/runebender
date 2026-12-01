@@ -19,9 +19,9 @@ use masonry::core::{Ime, ScrollDelta};
 use masonry::core::{TextEvent, WindowEvent};
 use masonry::dpi::{PhysicalPosition, PhysicalSize};
 use masonry::imaging::{
-    Painter,
+    Painter, RgbaImage,
     record::{Scene, replay_transformed},
-    render::ImageRenderer,
+    render::{ImageBufferTarget, ImageRenderer},
 };
 use masonry::ui_events::{
     keyboard::{Code, Key, KeyState, KeyboardEvent, Modifiers, NamedKey},
@@ -739,6 +739,7 @@ where
 )]
 pub struct BrowserEditor {
     software: imaging_vello_cpu::VelloCpuRenderer,
+    software_pixels: Option<RgbaImage>,
     host: Box<dyn BrowserApp>,
 }
 #[wasm_bindgen]
@@ -748,6 +749,7 @@ impl BrowserEditor {
         console_error_panic_hook::set_once();
         Self {
             software: imaging_vello_cpu::VelloCpuRenderer::new(1, 1),
+            software_pixels: None,
             host: create(
                 demo_state(),
                 |app| sized_box(root_logic(app)),
@@ -807,7 +809,31 @@ impl BrowserEditor {
         self.host.key(down, key, code, mods, repeat);
     }
     pub fn resize(&mut self, width: u32, height: u32, scale: f64) {
+        if (width, height) != self.host.dimensions() {
+            self.software_pixels = None;
+        }
         self.host.resize(width, height, scale);
+    }
+    /// Paint a CPU frame into the canvas while its pixels are borrowed from Wasm memory.
+    pub fn paint_cpu(
+        &mut self,
+        context: &web_sys::CanvasRenderingContext2d,
+        elapsed_ms: f64,
+    ) -> Result<(), JsValue> {
+        let (width, height) = self.host.dimensions();
+        let mut scene = self.host.scene(elapsed_ms);
+        let pixels = self
+            .software_pixels
+            .get_or_insert_with(|| RgbaImage::new(width, height));
+        self.software
+            .render_source_into(&mut scene, ImageBufferTarget::from_rgba_image(pixels))
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        let image = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+            wasm_bindgen::Clamped(&pixels.data),
+            width,
+            height,
+        )?;
+        context.put_image_data(&image, 0., 0.)
     }
     pub fn frame(&mut self, elapsed_ms: f64) -> Vec<u8> {
         let (width, height) = self.host.dimensions();

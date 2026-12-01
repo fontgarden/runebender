@@ -4,7 +4,8 @@
 //! Experimental direct presentation of the editor's retained scene on a browser GPU surface.
 
 use super::BrowserEditor;
-use imaging_vello_hybrid::VelloHybridRenderer;
+use imaging_vello_hybrid::{VelloHybridRenderer, VelloHybridSceneSink};
+use masonry::imaging::record::replay;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -27,6 +28,7 @@ pub struct GpuPresenter {
     config: wgpu::SurfaceConfiguration,
     device: wgpu::Device,
     renderer: VelloHybridRenderer,
+    scene: vello_hybrid::Scene,
 }
 
 #[wasm_bindgen]
@@ -84,6 +86,7 @@ impl GpuPresenter {
             config,
             device,
             renderer,
+            scene: vello_hybrid::Scene::new(1, 1),
         })
     }
 
@@ -97,20 +100,28 @@ impl GpuPresenter {
             ));
         }
         if (width, height) != (self.config.width, self.config.height) {
+            self.scene = vello_hybrid::Scene::new(width.try_into()?, height.try_into()?);
             self.config.width = width;
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
         }
         let target = self.surface.get_current_texture()?;
         let scene = editor.host.scene(elapsed_ms);
-        let encoded = self
-            .renderer
-            .encode_scene(&scene, width.try_into()?, height.try_into()?)?;
+        scene
+            .validate()
+            .map_err(imaging_vello_hybrid::Error::InvalidScene)?;
+        // Reset the drawing commands while retaining Vello's glyph caches and tile storage.
+        self.scene.reset();
+        {
+            let mut sink = VelloHybridSceneSink::with_renderer(&mut self.scene, &mut self.renderer);
+            replay(&scene, &mut sink);
+            sink.finish()?;
+        }
         let view = target
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.renderer
-            .render_to_texture_view(&encoded, &view, width, height)?;
+            .render_to_texture_view(&self.scene, &view, width, height)?;
         target.present();
         Ok(())
     }

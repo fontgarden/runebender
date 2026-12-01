@@ -106,6 +106,10 @@ The Imaging adapter targets `Rgba8Unorm`.
 Chrome on the tested Mac accepted that format and reported an extra copy because the preferred WebGPU canvas format is BGRA8.
 Measure its cost alongside a preferred-format GPU blit before changing the presentation path. [Imaging adapter](https://github.com/forest-rs/imaging/blob/eea0e47503fdab1c4159a939797ba74acab19876/imaging_vello_hybrid/src/lib.rs)
 
+The December 1 paired tests on the bundled Virtua designspace measured the effect of retaining Vello’s scene between GPU repaints and removing a full-frame copy on Canvas2D.
+The largest repeatable improvement on the Mac was in Retina software rendering.
+The [per-backend measurements](BENCHMARKS.md#webgpu-webgl2-and-canvas2d) include desktop Chrome, Firefox and Playwright WebKit and distinguish render time from the interval between painted animation callbacks.
+
 ### 3. Carry real browser input through to Masonry
 
 The host forwards pointer identities, device kinds, pressure, coalesced samples, and cancellation through Linebender's [UI Events web adapter](https://docs.rs/ui-events-web/latest/ui_events_web/index.html).
