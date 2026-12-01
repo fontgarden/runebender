@@ -55,7 +55,10 @@ Both Save and Save As preserve the original bytes of unchanged UFO metadata, inc
 ## Recover a font session
 
 Runebender checkpoints edited font sources and the active master's unapplied feature text in IndexedDB after a short editing pause.
-The checkpoint transaction replaces the previous copy only after its data and label both commit.
+The first checkpoint stores a complete source package.
+Subsequent outline edits replace only the affected GLIFs, and switching masters or editing unapplied feature text can update the checkpoint without rewriting the font.
+Structural edits and changes that have aged out of the edit history establish a new complete package.
+The base, changed files, and draft metadata are updated in one transaction so a failed write leaves the previous checkpoint available.
 When a tab with a checkpoint closes, reopening Runebender in the same browser profile and origin offers **Recover**, **Later**, and **Discard selected checkpoint**.
 Discard requires Web Locks to confirm that the checkpoint's tab has closed.
 Without that confirmation, Recover keeps the original checkpoint and opens a copy.
@@ -221,8 +224,10 @@ Executing its proof and export workflow requires the desktop application.
 
 Run `node web/portable-source.cjs` to edit and reopen a downloaded two-master family in Firefox, WebKit, and Chromium.
 The check compares the entire file inventory and every untouched file byte-for-byte and exercises the permission fallback in Chromium.
-Run `node web/recovery.cjs` to close an edited tab, recover its committed checkpoint in a new tab, and download the recovered sources.
-It also interrupts a checkpoint transaction and restores an unapplied feature draft on a nondefault master.
+Run `node web/recovery.cjs` to close an edited tab, recover its committed checkpoint in a new tab, and compare the downloaded sources with the originals.
+It exercises edits in both masters, undo, interrupted writes and retries, older full-package checkpoints, and unapplied feature text.
+Run `node web/recovery-bench.cjs` to compare full and incremental checkpoints after the same six point edits in the bundled Virtua designspace.
+The benchmark reports synchronous capture and elapsed time through the IndexedDB commit, with the first full checkpoint shown separately.
 
 For menu appearance checks, run `node web/menu-appearance.cjs` with the same
 Playwright/Chrome variables and `RUNEBENDER_PROOFS` set to a capture directory.

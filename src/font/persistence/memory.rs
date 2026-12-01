@@ -11,12 +11,14 @@
 //! that read and write a folder themselves, such as the browser with the File System Access API;
 //! [`open_memory_project`] and [`memory_save_files`] do the same for a whole project.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 use norad::designspace::DesignSpaceDocument;
 use norad::{Font, Glyph};
 use serde::Deserialize;
+
+use crate::font::variable::{GlyphLayerAddress, LayerId};
 
 /// Parse a designspace document from XML text.
 pub fn designspace_from_str(xml: &str) -> Result<DesignSpaceDocument, String> {
@@ -184,6 +186,15 @@ impl MemoryBookkeeping {
     pub fn project_files(&self) -> &[(String, Vec<u8>)] {
         &self.project_files
     }
+
+    fn preserve_glif(&self, source: &Path, file: &str, bytes: Vec<u8>) -> Vec<u8> {
+        self.original_glifs
+            .get(source)
+            .and_then(|files| files.get(file))
+            .and_then(|original| original.unchanged_bytes(&bytes))
+            .map(<[u8]>::to_vec)
+            .unwrap_or(bytes)
+    }
 }
 
 /// A project opened from in-memory files plus the host's save bookkeeping.
@@ -202,6 +213,87 @@ pub struct MemorySave {
     pub files: Vec<(String, Vec<u8>)>,
     /// Glyph directories whose previously owned GLIFs can be removed when absent from `files`.
     pub glif_directories: Vec<String>,
+}
+
+/// Recovery paths assigned by the complete writer to glyphs created since opening this project.
+#[derive(Debug, Default)]
+pub struct MemoryRecovery {
+    generated: HashMap<GlyphLayerAddress, String>,
+}
+
+impl MemoryRecovery {
+    /// Capture a self-contained replacement and remember the filenames it assigned to new glyphs.
+    pub fn full(
+        &mut self,
+        project: &crate::font::project::Project,
+        bookkeeping: &MemoryBookkeeping,
+    ) -> Result<MemorySave, String> {
+        let mut generated = HashMap::new();
+        let save = encode_memory_project(project, bookkeeping, true, Some(&mut generated))?;
+        self.generated = generated;
+        Ok(save)
+    }
+
+    /// Write only the GLIFs changed since a checkpoint of this same open project.
+    ///
+    /// Merge the returned files into that checkpoint, leaving every other file in place.
+    /// An empty patch covers feature-buffer or active-master changes kept by the browser host.
+    /// A journal gap or change outside existing layers requires a complete replacement.
+    pub fn delta(
+        &self,
+        project: &crate::font::project::Project,
+        bookkeeping: &MemoryBookkeeping,
+        since: u64,
+    ) -> Result<Option<MemorySave>, String> {
+        let Some(changes) = project.layer_changes_since(since) else {
+            return Ok(None);
+        };
+        let addresses: BTreeSet<_> = changes
+            .into_iter()
+            .map(|change| GlyphLayerAddress {
+                glyph: change.glyph,
+                layer: change.layer,
+            })
+            .collect();
+        let mut save = MemorySave::default();
+        for address in addresses {
+            let layer = &address.layer;
+            let Some(source) = project.document_source_path(layer.source) else {
+                return Ok(None);
+            };
+            let file = bookkeeping
+                .glif_paths
+                .get(source)
+                .and_then(|paths| paths.get(&(layer.name.clone(), address.glyph.clone())))
+                .or_else(|| self.generated.get(&address));
+            let Some(file) = file else {
+                return Ok(None);
+            };
+            let directory = bookkeeping
+                .layer_directories
+                .get(source)
+                .and_then(|directories| directories.get(&layer.name))
+                .map(Path::new)
+                .or_else(|| {
+                    project
+                        .codec_data()
+                        .source_formats
+                        .get(&layer.source)?
+                        .layer_directory(&layer.name)
+                });
+            let Some(directory) = directory else {
+                return Ok(None);
+            };
+            let Some(glyph) = project.encode_ufo_layer(&address.glyph, layer) else {
+                return Ok(None);
+            };
+            let relative = format!("{}/{file}", directory.display());
+            let bytes = bookkeeping.preserve_glif(source, &relative, glif_bytes(&glyph)?);
+            save.files
+                .push((format!("{}/{relative}", source.display()), bytes));
+        }
+        Ok(Some(save))
+    }
 }
 
 #[derive(Deserialize)]
@@ -466,7 +558,7 @@ pub fn ufo_files_from_font(
     layer_directories: &HashMap<String, String>,
     glif_paths: &HashMap<(String, String), String>,
 ) -> Result<EncodedUfo, String> {
-    encode_ufo(font, layer_directories, glif_paths, true)
+    encode_ufo(font, layer_directories, glif_paths, true, |_, _, _| {})
 }
 
 fn encode_ufo(
@@ -474,6 +566,7 @@ fn encode_ufo(
     layer_directories: &HashMap<String, String>,
     glif_paths: &HashMap<(String, String), String>,
     include_payloads: bool,
+    mut generated_file: impl FnMut(&str, &str, &str),
 ) -> Result<EncodedUfo, String> {
     let mut encoded = EncodedUfo::default();
     encoded.files.push((
@@ -539,6 +632,7 @@ fn encode_ufo(
                         candidate = format!("{stem}{counter:03}.glif");
                         counter += 1;
                     }
+                    generated_file(&name, glyph_name, &candidate);
                     candidate
                 }
             };
@@ -770,7 +864,7 @@ fn retain_opening_metadata(
                 path.display()
             ));
         };
-        let metadata = encode_ufo(&font, directories, glif_paths, false)?;
+        let metadata = encode_ufo(&font, directories, glif_paths, false, |_, _, _| {})?;
         let prefix = if opened_ufo_root {
             String::new()
         } else {
@@ -889,7 +983,7 @@ pub fn memory_save_files(
     project: &crate::font::project::Project,
     bookkeeping: &MemoryBookkeeping,
 ) -> Result<MemorySave, String> {
-    encode_memory_project(project, bookkeeping, false)
+    encode_memory_project(project, bookkeeping, false, None)
 }
 
 /// Encode every source, the current Designspace descriptor, and sidecar files for a new destination.
@@ -899,13 +993,14 @@ pub fn memory_save_as_files(
     project: &crate::font::project::Project,
     bookkeeping: &MemoryBookkeeping,
 ) -> Result<MemorySave, String> {
-    encode_memory_project(project, bookkeeping, true)
+    encode_memory_project(project, bookkeeping, true, None)
 }
 
 fn encode_memory_project(
     project: &crate::font::project::Project,
     bookkeeping: &MemoryBookkeeping,
     into_new_folder: bool,
+    mut generated: Option<&mut HashMap<GlyphLayerAddress, String>>,
 ) -> Result<MemorySave, String> {
     let mut save = MemorySave::default();
     let empty_directories = HashMap::new();
@@ -924,23 +1019,34 @@ fn encode_memory_project(
             .glif_paths
             .get(&path)
             .unwrap_or(&empty_glif_paths);
-        let mut encoded = ufo_files_from_font(&font, layer_directories, glif_paths)
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let mut encoded = encode_ufo(
+            &font,
+            layer_directories,
+            glif_paths,
+            true,
+            |name, glyph, file| {
+                if let Some(paths) = generated.as_mut() {
+                    let layer = LayerId {
+                        source: id,
+                        name: name.to_owned(),
+                    };
+                    paths.insert(
+                        GlyphLayerAddress {
+                            glyph: glyph.to_owned(),
+                            layer,
+                        },
+                        file.to_owned(),
+                    );
+                }
+            },
+        )
+        .map_err(|error| format!("{}: {error}", path.display()))?;
         if let Some(original) = bookkeeping.original_metadata.get(&path) {
             restore_unchanged_metadata(&mut encoded, original);
         }
         let prefix = path.to_string_lossy();
         for (file, bytes) in encoded.files {
-            let retained = bookkeeping
-                .original_glifs
-                .get(&path)
-                .and_then(|files| files.get(&file))
-                .and_then(|original| original.unchanged_bytes(&bytes));
-            let bytes = if let Some(original) = retained {
-                original.to_vec()
-            } else {
-                bytes
-            };
+            let bytes = bookkeeping.preserve_glif(&path, &file, bytes);
             save.files.push((format!("{prefix}/{file}"), bytes));
         }
         for directory in encoded.layer_directories {
@@ -979,6 +1085,7 @@ fn encode_memory_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::font::project::Project;
 
     const METAINFO: &[u8] = br#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -1171,6 +1278,156 @@ mod tests {
             ("data/com.example/payload.bin", b"payload"),
             ("notes.txt", b"kept as is"),
         ]
+    }
+
+    fn recovery_fixture() -> MemoryProject {
+        let files = complete_files()
+            .into_iter()
+            .map(|(path, bytes)| (format!("Face.ufo/{path}"), bytes.to_vec()))
+            .chain([("proof.txt".into(), b"outside the UFO".to_vec())])
+            .collect::<Vec<_>>();
+        open_memory_project(None, &files).unwrap()
+    }
+
+    fn set_width(project: &mut Project, name: &str, layer: &LayerId, width: f64) {
+        project
+            .edit_document_layer(name, layer, |draft| draft.set_width(width).map(|_| ()))
+            .unwrap();
+    }
+
+    fn full_files(opened: &MemoryProject) -> BTreeMap<String, Vec<u8>> {
+        memory_save_as_files(&opened.project, &opened.bookkeeping)
+            .unwrap()
+            .files
+            .into_iter()
+            .collect()
+    }
+
+    #[test]
+    fn recovery_patches_match_complete_edits_and_exact_reversions() {
+        let mut opened = recovery_fixture();
+        let recovery = MemoryRecovery::default();
+        let mut restored = full_files(&opened);
+        // A restored independent copy is dirty before any edit to its new local revision.
+        opened.project.mark_sources_unsaved();
+        let first = opened.project.document_revision();
+        let layer = opened
+            .project
+            .document_sources()
+            .next()
+            .unwrap()
+            .default_layer();
+        let background = LayerId {
+            source: layer.source,
+            name: "public.background".into(),
+        };
+        set_width(&mut opened.project, "A", &layer, 650.0);
+        set_width(&mut opened.project, "A", &background, 660.0);
+        set_width(&mut opened.project, "A", &layer, 675.0);
+        let patch = recovery
+            .delta(&opened.project, &opened.bookkeeping, first)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            patch.files.len(),
+            2,
+            "repeated edits to a path are coalesced"
+        );
+        assert!(
+            patch.glif_directories.is_empty(),
+            "patches cannot prune neighboring files"
+        );
+        restored.extend(patch.files);
+        assert_eq!(restored, full_files(&opened));
+        assert_ne!(restored["Face.ufo/glyphs.background/A_.glif"], GLIF);
+        assert_ne!(restored["Face.ufo/glyphs/A_.glif"], IMAGE_GLIF);
+        let next = opened.project.document_revision();
+        let empty = recovery
+            .delta(&opened.project, &opened.bookkeeping, next)
+            .unwrap()
+            .unwrap();
+        assert!(
+            empty.files.is_empty(),
+            "a selection-only checkpoint needs no files"
+        );
+        set_width(&mut opened.project, "A", &layer, 600.0);
+        set_width(&mut opened.project, "A", &background, 600.0);
+        let patch = recovery
+            .delta(&opened.project, &opened.bookkeeping, next)
+            .unwrap()
+            .unwrap();
+        restored.extend(patch.files);
+        assert_eq!(restored, full_files(&opened));
+        assert_eq!(restored["Face.ufo/glyphs.background/A_.glif"], GLIF);
+        assert_eq!(restored["Face.ufo/glyphs/A_.glif"], IMAGE_GLIF);
+    }
+
+    #[test]
+    fn recovery_replaces_structural_edits_and_resumes_patching_new_glyphs() {
+        let mut opened = recovery_fixture();
+        let mut recovery = MemoryRecovery::default();
+        let first = opened.project.document_revision();
+        let layer = opened
+            .project
+            .document_sources()
+            .next()
+            .unwrap()
+            .default_layer();
+        // The nominal "a_.glif" collides case-insensitively with the original "A_.glif".
+        opened.project.add_document_glyph("a_", 600., None).unwrap();
+        assert!(
+            recovery
+                .delta(&opened.project, &opened.bookkeeping, first)
+                .unwrap()
+                .is_none(),
+            "creating a glyph changes the contents manifest"
+        );
+        let mut restored: BTreeMap<_, _> = recovery
+            .full(&opened.project, &opened.bookkeeping)
+            .unwrap()
+            .files
+            .into_iter()
+            .collect();
+        let since = opened.project.document_revision();
+        set_width(&mut opened.project, "a_", &layer, 919.);
+        let patch = recovery
+            .delta(&opened.project, &opened.bookkeeping, since)
+            .unwrap()
+            .unwrap();
+        assert_eq!(patch.files.len(), 1);
+        assert_ne!(patch.files[0].0.to_lowercase(), "face.ufo/glyphs/a_.glif");
+        assert!(
+            restored.contains_key(&patch.files[0].0),
+            "replace the generated filename"
+        );
+        restored.extend(patch.files);
+        assert_eq!(restored, full_files(&opened));
+        let since = opened.project.document_revision();
+        assert!(opened.project.set_feature_text(String::new()));
+        assert!(
+            recovery
+                .delta(&opened.project, &opened.bookkeeping, since)
+                .unwrap()
+                .is_none(),
+            "a cleared feature file must disappear from the replacement"
+        );
+        let full = recovery.full(&opened.project, &opened.bookkeeping).unwrap();
+        assert!(
+            full.files
+                .iter()
+                .all(|(path, _)| !path.ends_with("features.fea"))
+        );
+        let since = opened.project.document_revision();
+        for step in 0..80 {
+            set_width(&mut opened.project, "A", &layer, 700. + f64::from(step));
+        }
+        assert!(
+            recovery
+                .delta(&opened.project, &opened.bookkeeping, since)
+                .unwrap()
+                .is_none(),
+            "the journal no longer covers the checkpoint"
+        );
     }
 
     #[test]

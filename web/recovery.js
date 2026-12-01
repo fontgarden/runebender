@@ -21,6 +21,16 @@ function read(request) {
   });
 }
 
+// Scalar keys contain complete packages, [id] contains draft text, and [id, path] contains
+// the latest replacement for that file. Array keys sort after strings in IndexedDB.
+const draftParts = id => IDBKeyRange.bound([id], [id, []]);
+const draftFiles = id => IDBKeyRange.bound([id, ''], [id, []]);
+function deleteDraft(labels, sources, id) {
+  labels.delete(id);
+  sources.delete(id);
+  sources.delete(draftParts(id));
+}
+
 // IDB commits both stores together. An interrupted or quota-denied write leaves the last
 // complete checkpoint readable, including when a closed tab's draft moves to a new session.
 function write(db, edit) {
@@ -40,7 +50,7 @@ function write(db, edit) {
 export function fontRecovery({ capture, restore, warn }) {
   const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
   const lock = key => 'runebender-draft-' + key;
-  let database, observed, timer, deadline, retry = false, hasRecord = false, generation = 0;
+  let database, observed, committed, timer, deadline, retry = false, hasRecord = false, generation = 0;
   let lockProtected = false;
   const open = () => database ??= openDrafts().catch(error => { database = undefined; throw error; });
   const report = error => warn(String(error?.message || error));
@@ -53,14 +63,12 @@ export function fontRecovery({ capture, restore, warn }) {
   function clear() {
     cancel();
     observed = undefined;
+    committed = undefined;
     retry = false;
     generation++;
     if (hasRecord) {
       hasRecord = false;
-      open().then(db => write(db, (labels, sources) => {
-        labels.delete(id);
-        sources.delete(id);
-      })).catch(report);
+      open().then(db => write(db, (labels, sources) => deleteDraft(labels, sources, id))).catch(report);
     }
   }
   function flush() {
@@ -68,22 +76,32 @@ export function fontRecovery({ capture, restore, warn }) {
     cancel();
     retry = false;
     const current = generation, snapshot = observed;
-    const { revision, featureDraft, master } = snapshot;
+    const { featureDraft, master } = snapshot;
     function failed(error) {
       if (current !== generation || observed !== snapshot) return;
       retry = true;
       report(error);
     }
     try {
-      const { name, bytes } = capture();
+      const { name, revision, base, files } = capture(committed);
       const label = { id, name, revision, master, savedAt: Date.now(), lockProtected };
       hasRecord = true;
-      open().then(db => {
+      open().then(async db => {
         if (current !== generation) return;
-        return write(db, (labels, sources) => {
+        await write(db, (labels, sources) => {
           labels.put(label, id);
-          sources.put({ bytes, featureDraft }, id);
+          if (base) {
+            sources.delete(draftParts(id));
+            sources.put({ base }, id);
+          } else {
+            for (const [path, bytes] of files) {
+              // A structured clone of a view also copies its underlying allocation.
+              sources.put([path, bytes.slice()], [id, path]);
+            }
+          }
+          sources.put({ featureDraft }, [id]);
         });
+        if (current === generation) committed = { name, revision };
       }).catch(failed);
     } catch (error) { failed(error); }
   }
@@ -140,25 +158,33 @@ export function fontRecovery({ capture, restore, warn }) {
     async function use() {
       if (action === 'discard') {
         if (!canRemove()) return false;
-        await write(db, (labels, sources) => { labels.delete(old); sources.delete(old); });
+        await write(db, (labels, sources) => deleteDraft(labels, sources, old));
         return false;
       }
       const tx = db.transaction(['labels', 'sources']);
-      const [label, source] = await Promise.all([
-        read(tx.objectStore('labels').get(old)), read(tx.objectStore('sources').get(old)),
+      const store = tx.objectStore('sources');
+      const [label, source, draft, files] = await Promise.all([
+        read(tx.objectStore('labels').get(old)), read(store.get(old)),
+        read(store.get([old])), read(store.getAll(draftFiles(old))),
       ]);
       if (!label || !source) throw new Error('This checkpoint was already handled in another tab');
-      restore(label, source);
+      // Older versions kept one complete bundle and the feature draft at the scalar key.
+      const base = source.base ?? source.bytes;
+      const featureDraft = draft ? draft.featureDraft : source.featureDraft;
+      const revision = restore(label, base, files, featureDraft);
       hasRecord = true;
       await write(db, (labels, sources) => {
-        labels.put({ ...label, id, lockProtected }, id);
-        sources.put(source, id);
+        labels.put({ ...label, id, revision, lockProtected }, id);
+        sources.put({ base }, id);
+        sources.put({ featureDraft }, [id]);
+        for (const file of files) sources.put(file, [id, file[0]]);
         // Without Web Locks the other tab may still own this record. Restore a copy.
         if (canRemove()) {
-          labels.delete(old);
-          sources.delete(old);
+          deleteDraft(labels, sources, old);
         }
       });
+      committed = { name: label.name, revision };
+      observed = { revision, featureDraft, master: label.master };
       return true;
     }
     if (!locks) return use();

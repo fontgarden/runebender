@@ -28,7 +28,8 @@ use masonry::ui_events::{
     pointer::*,
 };
 use runebender::font::persistence::memory::{
-    MemoryBookkeeping, MemorySave, memory_save_as_files, memory_save_files, open_memory_project,
+    MemoryBookkeeping, MemoryRecovery, MemorySave, memory_save_as_files, memory_save_files,
+    open_memory_project,
 };
 use runebender::font::project::Project;
 use std::{
@@ -136,6 +137,8 @@ trait BrowserApp {
     fn save_bundle(&mut self, into_new_folder: bool) -> Vec<u8>;
     fn source_zip(&mut self) -> Vec<u8>;
     fn recovery_bundle(&mut self) -> Result<Vec<u8>, String>;
+    fn recovery_revision(&self) -> Option<u64>;
+    fn recovery_delta(&self, since: u64) -> Result<Option<Vec<u8>>, String>;
     fn restore_draft(&mut self, master: usize, features: Option<String>);
     fn host_result(&mut self, kind: &str, ok: bool, message: &str);
 }
@@ -223,6 +226,7 @@ struct Host<V: WidgetView<AppState, Widget: Sized>, F> {
     painted_palette: Arc<Palette>,
     /// Original source files and paths for editable copies and subsequent saves.
     bookkeeping: MemoryBookkeeping,
+    recovery: MemoryRecovery,
     /// The folder's own name when the user opened a UFO directory itself.
     ufo_root: Option<String>,
     pending_save: Option<PendingSave>,
@@ -505,6 +509,7 @@ where
         match self.install_project(opened.project, &label, opened.bookkeeping.project_files()) {
             Ok(()) => {
                 self.bookkeeping = opened.bookkeeping;
+                self.recovery = MemoryRecovery::default();
                 self.ufo_root = ufo_name;
                 self.pending_save = None;
                 String::new()
@@ -624,8 +629,24 @@ where
         self.set_note(note);
     }
     fn recovery_bundle(&mut self) -> Result<Vec<u8>, String> {
-        let save = self.encode_save(true)?;
+        let workspace = self.app.workspace.as_ref().ok_or("no open font")?;
+        let save = self
+            .recovery
+            .full(&workspace.font.project, &self.bookkeeping)?;
         Ok(build_bundle(&save.files, &save.glif_directories))
+    }
+    fn recovery_revision(&self) -> Option<u64> {
+        self.app
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.font.project.document_revision())
+    }
+    fn recovery_delta(&self, since: u64) -> Result<Option<Vec<u8>>, String> {
+        let workspace = self.app.workspace.as_ref().ok_or("no open font")?;
+        Ok(self
+            .recovery
+            .delta(&workspace.font.project, &self.bookkeeping, since)?
+            .map(|patch| build_bundle(&patch.files, &[])))
     }
     fn restore_draft(&mut self, master: usize, features: Option<String>) {
         if let Some(workspace) = self.app.workspace.as_mut() {
@@ -714,6 +735,7 @@ where
         clipboard: None,
         painted_palette: app.active_palette().clone(),
         bookkeeping,
+        recovery: MemoryRecovery::default(),
         ufo_root: None,
         pending_save: None,
         app,
@@ -874,6 +896,22 @@ impl BrowserEditor {
     /// Capture editable sources without acknowledging an explicit save or changing its destination.
     pub fn recovery_bundle(&mut self) -> Result<Vec<u8>, String> {
         self.host.recovery_bundle()
+    }
+    /// Current document revision as an exact JavaScript integer, including for a clean document.
+    pub fn recovery_revision(&self) -> Option<f64> {
+        let revision = self.host.recovery_revision()?;
+        (revision < 1 << 53).then_some(revision as f64)
+    }
+    /// Capture changed GLIFs since this document's checkpoint, or request a full replacement.
+    pub fn recovery_delta(&self, since: f64) -> Result<Option<Vec<u8>>, String> {
+        if !(0.0..(1u64 << 53) as f64).contains(&since) || since.fract() != 0.0 {
+            return Ok(None);
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "verified exact JavaScript integer"
+        )]
+        self.host.recovery_delta(since as u64)
     }
     /// Restore the feature buffer and mark a reopened checkpoint as awaiting an explicit save.
     pub fn restore_draft(&mut self, master: usize, features: Option<String>) {

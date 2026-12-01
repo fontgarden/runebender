@@ -3,11 +3,13 @@
 
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
 
 const fixture = path.join(__dirname, '../assets/font-sources/variable-fonts/HOIShapes');
 const url = process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/';
+const boxPath = master => `HOIShapes-${master}.ufo/glyphs/box.glif`;
 
 async function openBox(page) {
   await page.mouse.dblclick(425, 150, { delay: 100 });
@@ -18,7 +20,7 @@ async function openBox(page) {
   return page.evaluate(() => window.runebender.state().points);
 }
 
-// Observe a committed checkpoint through a separate transaction, before closing the editing tab.
+// Observe a committed checkpoint through a separate transaction, or check that all records were cleared.
 async function checkpointAfter(revision) {
   const database = await new Promise((resolve, reject) => {
     const request = indexedDB.open('runebender-recovery');
@@ -27,17 +29,117 @@ async function checkpointAfter(revision) {
   });
   try {
     const transaction = database.transaction(['labels', 'sources']);
-    const stored = store => new Promise((resolve, reject) => {
-      const request = transaction.objectStore(store).openCursor();
+    const read = request => new Promise((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
-    const [label, source] = await Promise.all([stored('labels'), stored('sources')]);
-    if (label?.value.name !== 'HOIShapes' || label.value.revision <= revision || source?.key !== label.key) return null;
-    const digest = await crypto.subtle.digest('SHA-256', source.value.bytes);
-    return { revision: label.value.revision, digest: Array.from(new Uint8Array(digest)), featureDraft: source.value.featureDraft };
+    const sources = transaction.objectStore('sources');
+    const [labels, keys, records] = await Promise.all([
+      read(transaction.objectStore('labels').getAll()), read(sources.getAllKeys()), read(sources.getAll()),
+    ]);
+    if (revision === 'empty') return labels.length === 0 && keys.length === 0;
+    const label = labels.find(label => label.name === 'HOIShapes' && label.revision > revision);
+    if (!label) return null;
+    const source = records[keys.indexOf(label.id)];
+    if (!source?.base) return null;
+    const digest = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
+    let featureDraft;
+    const edits = {};
+    for (const [i, key] of keys.entries()) {
+      if (!Array.isArray(key) || key[0] !== label.id) continue;
+      if (key.length === 1) featureDraft = records[i].featureDraft;
+      else {
+        const [entry, bytes] = records[i];
+        if (entry !== key[1]) throw new Error('Recovery overlay has inconsistent file names');
+        edits[entry] = await digest(bytes);
+      }
+    }
+    return { revision: label.revision, master: label.master, base: await digest(source.base), edits, featureDraft };
   } finally {
     database.close();
+  }
+}
+
+// Inspect the independently downloaded source archive, including metadata and binary sidecars.
+function checkRecoveredFiles(zip, outlines) {
+  const points = JSON.parse(execFileSync('python3', ['-c', `
+import json, pathlib, sys, zipfile, xml.etree.ElementTree as et
+root = pathlib.Path(sys.argv[1])
+edited = json.loads(sys.argv[3])
+with zipfile.ZipFile(sys.argv[2]) as archive:
+    actual = {i.filename for i in archive.infolist() if not i.is_dir()}
+    originals = {p.relative_to(root).as_posix() for p in root.rglob('*') if p.is_file() and p.name != '.DS_Store'}
+    assert actual == originals, (actual - originals, originals - actual)
+    changed = {p for p in actual if archive.read(p) != (root / p).read_bytes()}
+    assert changed == set(edited), changed
+    print(json.dumps({p: [[float(n.attrib['x']), float(n.attrib['y'])] for n in et.fromstring(archive.read(p)).iter('point')] for p in edited}))
+`, fixture, zip, JSON.stringify(Object.keys(outlines))], { encoding: 'utf8' }));
+  assert.deepEqual(points, outlines, 'the saved archive contains the recovered points for both masters');
+}
+
+// Create a real version-one database with the complete serialized font stored under the draft ID.
+async function verifyLegacyRestore(browser) {
+  const paths = fs.readdirSync(fixture, { recursive: true })
+    .filter(file => fs.statSync(path.join(fixture, file)).isFile() && path.basename(file) !== '.DS_Store');
+  const buffers = [];
+  let offset = 0;
+  const files = paths.map(file => {
+    const bytes = fs.readFileSync(path.join(fixture, file));
+    const entry = [file.split(path.sep).join('/'), offset, bytes.length];
+    offset += bytes.length;
+    buffers.push(bytes);
+    return entry;
+  });
+  const manifest = Buffer.from(JSON.stringify({ files, prune: [] }));
+  const length = Buffer.alloc(4);
+  length.writeUInt32LE(manifest.length);
+  const bytes = Buffer.concat([length, manifest, ...buffers]).toString('base64');
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
+  try {
+    const page = await context.newPage();
+    const bootstrap = new URL('recovery-test-bootstrap', url).href;
+    await page.route(bootstrap, route => route.fulfill({ contentType: 'text/html', body: '' }));
+    await page.goto(bootstrap);
+    await page.evaluate(async encoded => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('runebender-recovery', 1);
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore('labels');
+          request.result.createObjectStore('sources');
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const tx = db.transaction(['labels', 'sources'], 'readwrite');
+      const id = 'legacy-draft';
+      tx.objectStore('labels').put({ id, name: 'HOIShapes', revision: 41, master: 2, savedAt: Date.now(), lockProtected: true }, id);
+      tx.objectStore('sources').put({ bytes: Uint8Array.from(atob(encoded), c => c.charCodeAt(0)), featureDraft: null }, id);
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+      db.close();
+    }, bytes);
+    await page.goto(url);
+    await page.getByRole('button', { name: 'Recover', exact: true }).click();
+    await page.waitForFunction(() => window.runebender);
+    assert.equal(await page.evaluate(() => window.runebender.state().modified), true);
+    assert.deepEqual((await openBox(page))[0], [690, 280], 'legacy checkpoints retain the selected drawing master');
+    const migrated = await waitForCheckpoint(page, -1);
+    await page.mouse.click(650, 350);
+    await page.keyboard.press('Control+a');
+    await page.keyboard.press('ArrowRight');
+    const next = await waitForCheckpoint(page, migrated.revision);
+    assert.deepEqual(next.base, migrated.base, 'later edits reuse the restored legacy baseline');
+    assert.deepEqual(Object.keys(next.edits), [boxPath('Bold')]);
+    await page.evaluate(() => {
+      if (!window.runebender.saveFiles()) throw new Error('could not prepare the source save');
+      window.runebender.saved();
+    });
+    await page.waitForFunction(() => !window.runebender.state().modified);
+    await page.waitForFunction(checkpointAfter, 'empty');
+  } finally {
+    await context.close();
   }
 }
 
@@ -48,7 +150,9 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     if (checkpoint && (featureDraft === undefined || checkpoint.featureDraft === featureDraft)) return checkpoint;
     await page.waitForTimeout(150);
   }
-  throw new Error(`No complete font checkpoint after revision ${revision}`);
+  const last = await page.evaluate(checkpointAfter, -1);
+  const note = await page.evaluate(() => window.runebender.state().note);
+  throw new Error(`No complete checkpoint after revision ${revision}. Last revision ${last?.revision}, draft ${JSON.stringify(last?.featureDraft)}, editor note ${note}`);
 }
 
 (async () => {
@@ -77,12 +181,13 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     const firstEdit = await original.evaluate(() => window.runebender.state().points);
     assert.notDeepEqual(firstEdit, before);
     const first = await waitForCheckpoint(original, -1);
+    assert.deepEqual(first.edits, {}, 'the first checkpoint is self-contained');
 
-    // Fail the source write after staging its new label, inside the real IndexedDB transaction.
+    // Fail the metadata write after staging both the new label and GLIF in the real transaction.
     await original.evaluate(() => {
       const put = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (...args) {
-        if (this.name === 'sources') {
+        if (this.name === 'sources' && Array.isArray(args[1]) && args[1].length === 1) {
           IDBObjectStore.prototype.put = put;
           throw new DOMException('Test quota exhausted', 'QuotaExceededError');
         }
@@ -100,7 +205,30 @@ async function waitForCheckpoint(page, revision, featureDraft) {
       try { document.dispatchEvent(new Event('visibilitychange')); } finally { delete document.hidden; }
     });
     const retry = await waitForCheckpoint(original, first.revision);
-    assert.notDeepEqual(retry.digest, first.digest, 'the retry stored the newer font');
+    assert.deepEqual(retry.base, first.base, 'an ordinary point edit retains the same complete baseline');
+    assert.deepEqual(Object.keys(retry.edits), [boxPath('Regular')], 'only the edited GLIF is in the overlay');
+
+    // Undo the last nudge after its GLIF was committed, then edit the same glyph in a second master.
+    await original.keyboard.press('Control+z');
+    const regular = await original.evaluate(() => window.runebender.state().points);
+    assert.notDeepEqual(regular, edited);
+    const undone = await waitForCheckpoint(original, retry.revision);
+    assert.deepEqual(undone.base, first.base);
+    assert.notDeepEqual(undone.edits[boxPath('Regular')], retry.edits[boxPath('Regular')]);
+    await original.keyboard.press('Escape');
+    await original.waitForFunction(() => window.runebender.state().mode === 'overview');
+    await original.mouse.click(392, 16); // View → Next Master
+    await original.mouse.click(429, 146);
+    assert.deepEqual((await openBox(original))[0], [690, 280]);
+    await original.mouse.click(650, 350);
+    await original.keyboard.press('Control+a');
+    await original.keyboard.press('ArrowUp');
+    const bold = await original.evaluate(() => window.runebender.state().points);
+    assert.notDeepEqual(bold[0], [690, 280]);
+    const both = await waitForCheckpoint(original, undone.revision);
+    assert.deepEqual(both.base, first.base);
+    assert.deepEqual(Object.keys(both.edits).sort(), [boxPath('Bold'), boxPath('Regular')]);
+    assert.deepEqual(both.edits[boxPath('Regular')], undone.edits[boxPath('Regular')]);
 
     // Supply a real directory handle through the drop event's DataTransferItem boundary.
     await original.evaluate(async () => {
@@ -112,7 +240,7 @@ async function waitForCheckpoint(page, revision, featureDraft) {
       document.querySelector('canvas').dispatchEvent(event);
     });
     await original.waitForFunction(() => window.runebender.state().note.includes('Save the current font'));
-    assert.deepEqual(await original.evaluate(() => window.runebender.state().points), edited);
+    assert.deepEqual(await original.evaluate(() => window.runebender.state().points), bold);
 
     const second = await context.newPage();
     await second.goto(url);
@@ -127,7 +255,7 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     assert.equal(await locklessDialog.getByRole('button', { name: 'Discard selected checkpoint' }).isDisabled(), true);
     await lockless.evaluate(() => document.querySelector('#recovery').close('discard'));
     await lockless.waitForFunction(() => window.runebender);
-    assert.deepEqual(await original.evaluate(checkpointAfter, -1), retry, 'a tab without locks cannot discard another tab’s checkpoint');
+    assert.deepEqual(await original.evaluate(checkpointAfter, -1), both, 'a tab without locks cannot discard another tab’s checkpoint');
     await lockless.close();
     await original.close();
 
@@ -141,19 +269,18 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     const recovered = await reopened.evaluate(() => window.runebender.state());
     assert.equal(recovered.source, 'HOIShapes.designspace');
     assert.equal(recovered.modified, true, 'recovery keeps unsaved edits marked dirty');
-    assert.deepEqual(await openBox(reopened), edited, 'the closed tab’s unsaved outline was restored');
+    assert.deepEqual(await openBox(reopened), bold, 'the closed tab’s active master and unsaved outline were restored');
     const [download] = await Promise.all([
       reopened.waitForEvent('download'),
       reopened.keyboard.press('Control+s'),
     ]);
     assert.equal(download.suggestedFilename(), 'HOIShapes.zip');
     assert.equal(await download.failure(), null);
+    checkRecoveredFiles(await download.path(), { [boxPath('Regular')]: regular, [boxPath('Bold')]: bold });
 
-    // Switch from Regular to Bold in View → Next Master, then type without applying.
+    // Add an unapplied feature draft to the recovered project while the Bold master is active.
     await reopened.keyboard.press('Escape');
     await reopened.waitForFunction(() => window.runebender.state().mode === 'overview');
-    await reopened.mouse.click(392, 16);
-    await reopened.mouse.click(429, 146);
     await reopened.mouse.click(1068, 451); // Features disclosure
     await reopened.mouse.click(1044, 480); // empty features.fea field
     await reopened.waitForFunction(() => document.activeElement.id === 'text-input');
@@ -169,17 +296,29 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     await features.locator('#app').focus();
     await features.keyboard.press('Control+s');
     await features.waitForFunction(() => window.runebender.state().note.includes('Apply or Revert feature edits'));
+    const withDraft = await waitForCheckpoint(features, -1, draft);
     await features.mouse.click(1068, 451);
     await features.mouse.click(1244, 739); // Apply shared features
-    const [applied] = await Promise.all([features.waitForEvent('download'), features.keyboard.press('Control+s')]);
+    const appliedCheckpoint = await waitForCheckpoint(features, withDraft.revision, null);
+    assert.notDeepEqual(appliedCheckpoint.base, withDraft.base, 'applying features refreshes the complete baseline');
+    assert.deepEqual(appliedCheckpoint.edits, {}, 'a full replacement clears overlays from the old baseline');
+    await features.close();
+    const afterApply = await context.newPage();
+    await afterApply.goto(url);
+    await afterApply.getByRole('button', { name: 'Recover', exact: true }).click();
+    await afterApply.waitForFunction(() => window.runebender);
+    await afterApply.locator('#app').focus();
+    const [applied] = await Promise.all([afterApply.waitForEvent('download'), afterApply.keyboard.press('Control+s')]);
     const featureFiles = JSON.parse(execFileSync('python3', ['-c',
       'import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print(json.dumps({p:z.read(p).decode() for p in z.namelist() if p.endswith("/features.fea")}))',
       await applied.path()], { encoding: 'utf8' }));
     assert.deepEqual(featureFiles, { 'HOIShapes-Regular.ufo/features.fea': draft },
       'Apply writes the recovered shared text to the default source');
-    assert.deepEqual((await openBox(features))[0], [690, 280], 'the active drawing master is still Bold after recovery');
+    assert.deepEqual(await openBox(afterApply), bold, 'the active drawing master is still Bold after recovery');
     assert.deepEqual(errors, []);
-    console.log('Recovery passed: active tabs excluded, closed tab restored its outline, master, and unapplied feature text.');
+    await context.close();
+    await verifyLegacyRestore(browser);
+    console.log('Recovery passed for repeated edits, undo, edits in two masters, feature drafts, transaction retry, unchanged source bytes, and legacy checkpoints.');
   } finally {
     await browser.close();
   }

@@ -87,6 +87,10 @@ impl SourceFormatData {
         self.layers.get(name).is_some()
     }
 
+    pub(in crate::font) fn layer_directory(&self, name: &str) -> Option<&Path> {
+        Some(self.layers.get(name)?.path())
+    }
+
     pub(in crate::font) fn layer_names(&self) -> impl Iterator<Item = &str> {
         self.layers.names().map(norad::Name::as_str)
     }

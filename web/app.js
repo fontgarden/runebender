@@ -29,16 +29,22 @@ function fail(error) {
 const folder = { handle: null, name: null, portable: false, busy: false, generation: 0, queuedSave: null, baseline: new Map(), pendingCopy: null };
 const hasFolders = typeof window.showDirectoryPicker === 'function';
 const recovery = fontRecovery({
-  capture() {
-    const name = folder.name || JSON.parse(editor.state()).source.split('/').pop();
-    return { name, bytes: editor.recovery_bundle() };
+  capture(previous) {
+    const name = folder.name || previous?.name || JSON.parse(editor.state()).source.split('/').pop();
+    const revision = editor.recovery_revision();
+    const delta = previous?.revision === undefined ? undefined : editor.recovery_delta(previous.revision);
+    if (delta === undefined) return { name, revision, base: editor.recovery_bundle() };
+    return { name, revision, files: unbundle(delta).files };
   },
-  restore(label, source) {
-    const error = editor.open_bundle(null, bundle(unbundle(source.bytes).files));
+  restore(label, base, replacements, featureDraft) {
+    const files = new Map(unbundle(base).files);
+    for (const [path, bytes] of replacements) files.set(path, bytes);
+    const error = editor.open_bundle(null, bundle(Array.from(files)));
     if (error) throw new Error(error);
-    editor.restore_draft(label.master, source.featureDraft);
+    editor.restore_draft(label.master, featureDraft);
     // A checkpoint always opens as an independent copy, even if the original folder changed.
     Object.assign(folder, { name: label.name, handle: null, portable: true, archiveDownload: false });
+    return editor.recovery_revision();
   },
   warn(message) { editor.host_result('recovery', false, message); schedule(); },
 });
