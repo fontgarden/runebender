@@ -394,8 +394,25 @@ The setter visits the whole font, but on this 863-glyph designspace the measurem
 In a fresh WebGPU build, nudging the bundled Virtua’s `exclam` triggered a recovery checkpoint containing 1,746 files and about 1.97 MB.
 Synchronous capture on the browser UI thread took 31.2 ms at the median across five checkpoints after one warmup, ranging from 16.7 to 34.5 ms.
 This measures `BrowserEditor::recovery_bundle` through the JavaScript byte-array return, before the IndexedDB write.
-It is the highest-priority browser pause found in this review.
-An incremental checkpoint could reuse the unchanged master and sidecars while preserving the current atomic recovery behavior.
+This full-package capture established the baseline for incremental recovery.
+
+The [recovery benchmark](../web/recovery-bench.cjs) repeats the same six right-arrow nudges on the bundled two-master, 863-glyph Virtua designspace, with all 18 points of `exclam` selected.
+It measures the actual recovery calls in Chrome 158 on the M4 Pro, waits for each IndexedDB transaction to commit, and compares forced full capture with the normal incremental mode in separate browser sessions.
+The first checkpoint establishes a complete base in both sessions and is outside the five-sample medians.
+The ranges below show the medians from two independent paired runs.
+
+| Recovery on a subsequent nudge | Historical full baseline | Full capture in paired runs | Incremental capture |
+| --- | ---: | ---: | ---: |
+| Median synchronous capture | 31.2 ms | 21.7–27.2 ms | 0.2–0.3 ms |
+| Median elapsed time from capture start through IndexedDB commit | — | 24.8–30.8 ms | 0.9–1.5 ms |
+| Files in the captured bundle | 1,746 | 1,746 | 1 |
+| Bundle size | 1.97 MB | 1.97 MB | 1,091–1,092 bytes |
+
+The first full captures took 16.1 and 25.5 ms in the incremental sessions.
+Subsequent captures write the current bytes of each changed GLIF over the stored base, so repeated changes to one glyph occupy one replacement record.
+Master selection and unapplied feature text can change without rewriting GLIFs.
+When a structural edit or a gap in the 64-revision layer journal prevents a safe delta, the transaction replaces the base and clears its old file records.
+The [browser recovery test](../web/recovery.cjs) verifies closed-tab restoration across two masters, undo, previous-format drafts, and an interrupted IndexedDB write followed by a retry.
 
 The browser quality check passed on WebGPU at 1× and 2× display densities and confirmed idle repaints stopped.
 Its 95th-percentile `renderMs` was 6.9 ms at 1× and 8.5 ms at 2×.
@@ -431,4 +448,37 @@ Runebender uses Vello Hybrid’s shaders, and the Firefox results here provide n
 
 The measurements end when the drawing callback or render call returns, before the display presents the frame.
 Repeat both workloads on physical Android and iOS hardware before drawing conclusions about touch scrolling or changing shader or surface formats.
-Another candidate for a large-font trace is the [glyph List view](../src/application/view/canvas/list.rs), which currently builds a row and resolves kerning groups for every filtered glyph, including rows below the viewport.
+The [large-font List profile](#large-font-glyph-list) below measures the cost of building rows and updating accessibility for glyphs below the viewport.
+
+## Large-font glyph List
+
+On December 1, 2026, the [List benchmark](../web/list-bench.cjs) compared Grid and List on the same M4 Pro in Chrome 158 with WebGPU, a 1280 × 800 viewport and 1× display density.
+The two single-master synthetic UFOs use four-point outlines, one Unicode and two kerning group memberships per glyph.
+The real-font case imported [Source Sans 3 Regular](https://github.com/adobe-fonts/source-sans/tree/272b22b02e097e8eff1372111f88b5ab6063499f/Upright/Instances/Regular/font.ufo) through the browser’s source folder picker.
+The editor loaded all 2,492 default-layer glyphs, and the UFO also contains a processed layer and 472 kerning groups.
+Each case measures the first switch from Grid to List, then twelve wheel inputs after two warmups, with a screenshot comparison to confirm that the content moved.
+Font import is outside the timer.
+
+| Font and glyph count | First List open, input to draw callback return | List scroll callback median | List scroll callback p95 | Grid scroll callback median | List accessibility DOM elements |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Synthetic, 512 | 185.5 ms | 78.7 ms | 83.7 ms | 4.1 ms | 5,260 |
+| Synthetic, 2,048 | 1,037 ms | 303.9 ms | 309.3 ms | 4.3 ms | 20,620 |
+| Source Sans 3 Regular, 2,492 | 1,511.8 ms | 377.5 ms | 384.7 ms | 5.4 ms | 25,096 |
+
+Across three runs, opening the 2,048-glyph List took 0.95–1.04 seconds.
+On a steady scroll in the instrumented run, the Rust feedback calls that traverse the accessibility tree, serialize JSON and return it to JavaScript took a median 152.6 ms.
+They returned 7.36 million characters of JSON per scroll.
+The render call, which includes Masonry’s redraw and AccessKit update plus Vello submission, took 123.6 ms.
+JavaScript parsing took 5.1 ms and updating the accessibility DOM took 21.3 ms.
+These phases are included in the 303.9 ms callback.
+The separate wheel handler took 14.6 ms, and time from input dispatch to callback return was 319.9 ms.
+Display presentation is outside these clocks.
+
+On Source Sans, one List scroll returned 9.0 million characters of feedback.
+The Rust feedback calls took a median 188.5 ms, rendering took 156.1 ms, JavaScript parsing took 6.6 ms and updating the accessibility DOM took 25.9 ms.
+Reproduce that case with `RUNEBENDER_LIST_UFO=/path/to/font.ufo node web/list-bench.cjs`.
+
+The [List](../src/application/view/canvas/list.rs) builds widgets for every filtered row, and the [browser accessibility adapter](../src/application/browser/access.rs) traverses the whole tree when it changes.
+Grid held at 130 accessibility DOM elements for both synthetic sizes and 179 for Source Sans.
+The first optimization to test is creating rows for the viewport and a small buffer on each side, with offscreen keyboard navigation, selection and accessible scrolling preserved.
+If feedback still dominates after that change, measure sending only the changed accessibility nodes.
