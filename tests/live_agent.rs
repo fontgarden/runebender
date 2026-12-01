@@ -291,6 +291,7 @@ fn live_mcp_serves_workflows_as_prompts_before_any_connection() {
     for expected in [
         "runebender",
         "review-glyph",
+        "triage-font",
         "compatibility-check",
         "spacing-pass",
         "kerning-pass",
@@ -307,13 +308,8 @@ fn live_mcp_serves_workflows_as_prompts_before_any_connection() {
     let missing = read();
     assert_eq!(missing["error"]["code"], -32602);
     let tools = read();
-    let tool_names: Vec<_> = tools["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap().to_owned())
-        .collect();
-    // Every tool a workflow names is one the live host publishes.
+    let tools = tools["result"]["tools"].as_array().unwrap();
+    // Workflows name both tools and arguments from their published input schemas.
     for prompt in runebender::automation::prompts::prompts() {
         for word in prompt
             .body()
@@ -322,29 +318,28 @@ fn live_mcp_serves_workflows_as_prompts_before_any_connection() {
         {
             if matches!(
                 word,
-                // Proposal operations and argument names, not tools.
+                // Proposal operations and other workflow vocabulary.
                 "set_width"
                     | "set_point"
                     | "set_outline"
                     | "transform_points"
                     | "adjust_width"
                     | "document_epoch"
-                    | "lsb"
-                    | "rsb"
                     | "runebender_"
             ) || word.ends_with("_date")
-                || !word.contains('_')
             {
                 continue;
             }
             assert!(
-                tool_names.iter().any(|t| t == word),
-                "prompt {} names unknown tool {word}",
+                tools.iter().any(|tool| {
+                    tool["name"] == word || tool["inputSchema"]["properties"].get(word).is_some()
+                }),
+                "prompt {} names unknown tool or argument {word}",
                 prompt.name
             );
         }
     }
-    assert!(tool_names.iter().any(|t| t == "analyze_glyph"));
+    assert!(tools.iter().any(|tool| tool["name"] == "analyze_glyph"));
     assert!(mcp.wait().unwrap().success());
 }
 
