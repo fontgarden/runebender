@@ -67,16 +67,15 @@ Run these commands from a checkout of this repository with the pinned Rust toolc
 Run `make install` to install `runebender` into Cargo's bin directory, usually `~/.cargo/bin`.
 With that directory on your `PATH`, run `runebender` from any directory.
 The web editor has a separate build under `web/`.
-For UI development, run:
+To build and launch the native editor, use either command:
 
 ```sh
-cargo run --locked -- path/to/Font.designspace
+make run FONT=path/to/Font.designspace
+make run-release FONT=path/to/Font.designspace
 ```
 
-Cargo builds when needed, then launches the editor with the supplied font.
-
-With a nightly toolchain installed, `make run FONT=path/to/Font.designspace` does the same with the compiler's parallel frontend.
-Use `cargo build --release --locked` for final release builds and performance comparisons.
+Cargo rebuilds as needed and opens the supplied font.
+Use `make run` for development and `make run-release` to try the editor with the project's release optimizations.
 
 ## macOS application packages
 

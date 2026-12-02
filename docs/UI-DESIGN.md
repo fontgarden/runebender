@@ -157,7 +157,7 @@ Optional `text.inactiveTabInk` supplies solid inactive icon ink; older themes re
 Use `surfaces.divider` for the rules that separate panel sections and groups, `surfaces.outline` for the perimeter of a floating panel or glyph tile, and `surfaces.fieldOutline` for the edge of an input.
 These keys already belong to `formatVersion = 1`, so an existing theme can assign a quieter color to its dividers without changing its outlines.
 To test a custom theme from this checkout, validate the file with `cargo run --locked -- theme validate my-theme.theme.toml`.
-Capture it with `RUNEBENDER_THEME_PATH="$PWD/my-theme.theme.toml" make preview-coordinates RUNEBENDER_THEME=my-theme PREVIEW_DIR=output/panel-previews/my-theme`, substituting the file's `id` for `my-theme`.
+To capture it, add `RUNEBENDER_THEME_PATH="$PWD/my-theme.theme.toml"` and `RUNEBENDER_THEME=my-theme` to the [screenshot command](#headless-screenshots), substituting the file's `id` for `my-theme`.
 Panel outlines sit outside the content clip, with matching concentric radii and paint bounds that include the full stroke.
 Selected glyph and sidebar labels use the theme's yellow mark; other selected controls use `controlSelectedInk`.
 Both inks must remain readable against `controlSelected`, including in Dark.
@@ -288,27 +288,26 @@ Open [the local editor](http://127.0.0.1:4326/) and use its bundled Virtua Grote
 
 ## Headless screenshots
 
-Run `make preview-transformations` to see the expanded Transformations section in the full Gray editor at 1280 × 860.
-It opens the core fixture’s `zero` glyph and writes `transformations-empty.png` and `transformations-selected.png` to `output/panel-previews/`, showing the same two contours before and after selecting their points.
-Each PNG has a matching `.json` file with the resolved `theme` ID, the viewport’s logical width, height and scale, and a `commands` object keyed by accessible command title.
+Set `RUNEBENDER_SCREENSHOT` to a PNG path to render one frame of the editor and exit without a window.
+For example, use the core fixture's `zero` glyph to check the Coordinates panel with its points selected.
+
+```sh
+RUNEBENDER_SCREENSHOT=/tmp/coordinates.png RUNEBENDER_PANEL_LAYOUT=1 \
+  RUNEBENDER_GLYPH=zero RUNEBENDER_EXPAND=Coordinates RUNEBENDER_SELECTALL=1 \
+  cargo run --locked -- tests/fixtures/core/Core.designspace
+```
+
+Omit `RUNEBENDER_SELECTALL` for the empty selection state, and use `RUNEBENDER_EXPAND=Transformations` to expand the icon commands.
+With `RUNEBENDER_PANEL_LAYOUT=1`, the sibling JSON file includes the resolved `theme` ID, the viewport’s logical width, height and scale, and a `commands` object keyed by accessible command title.
 Check that ID when reviewing a custom theme because the editor falls back to Gray if it cannot load the requested theme.
 Each title lists its widget instances, with `x`, `y`, `width`, `height` in logical pixels from the window’s top-left corner and a `disabled` flag.
-Run `make preview-coordinates` to capture the same fixture with its reference picker and all four numeric inputs.
 The JSON also lists named editable text regions under `fields` and controls with a toggle state under `choices`.
 Text bounds describe the editable region inside the painted field border.
 Named field groups, including all four Coordinates fields, also expose the outer `controlBounds` for checking panel margins and target sizes.
 Choices report `toggled` as a boolean or `"mixed"` for a three-state control.
 The snapshots omit typed text.
-To compare the same Coordinates states in Light, run `make preview-coordinates RUNEBENDER_THEME=light PREVIEW_DIR=output/panel-previews/light`.
 Run `cargo test --locked --bin runebender coordinates_ -- --test-threads=1` for the picker, field layout and selection edits.
-Set `PREVIEW_DIR` on the make command line to save the images elsewhere.
 Run `cargo test --locked --bin runebender transformations_ -- --test-threads=1` to check the shared command names, target sizes and alignment at 246 and 384 pixels, plus keyboard activation and Undo.
-
-Set `RUNEBENDER_SCREENSHOT` to a PNG path to render one frame of the editor and exit without a window:
-
-```sh
-RUNEBENDER_SCREENSHOT=/tmp/shot.png cargo run --release -- path/to/Font.designspace
-```
 
 The capture uses the same text and font settings as the window.
 The next two sections list every `RUNEBENDER_*` variable that the code reads.
