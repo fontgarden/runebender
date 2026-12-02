@@ -1,13 +1,19 @@
-# Run the editor from this checkout.
-#
-#   make desktop
-#   make antigravity
-#   make run FONT=path/to/Font.designspace
-#   make run-release FONT=path/to/Font.designspace
-#   make preview-transformations
-#   make preview-coordinates
+# Build, run, and preview the editor from this checkout.
+
+.DEFAULT_GOAL := help
 
 FONT ?=
+
+.PHONY: help
+help:
+	@printf '%-46s %s\n' \
+		'make help' 'List available commands' \
+		'make desktop' 'Build the native editor' \
+		'make run FONT=path/to/Font.designspace' 'Run the editor with the nightly toolchain' \
+		'make run-release FONT=path/to/Font.designspace' 'Run an optimized local build' \
+		'make antigravity' 'Build the editor and package the Antigravity integration' \
+		'make preview-transformations' 'Capture the Transformations inspector' \
+		'make preview-coordinates' 'Capture the Coordinates inspector'
 
 # Development build with the parallel front end of the nightly compiler.
 # It compiles fast, and the editor runs slowly.
