@@ -38,7 +38,6 @@ Commands in these guides run from the repository root unless stated otherwise.
 - [Local model packages](LOCAL-MODELS.md): package layout, runtime requirements, and installation.
 - [External workflow worker contract](WORKER-CONTRACT.md): discovery, Rows transport, cache and trust policy, and candidate review.
 - [Virtua Regular testing](VIRTUA-REGULAR-TESTING.md): scratch-font setup and manual review.
-- [Steam Deck plan](STEAM-DECK.md): feasibility, SSH setup, local models, and controller mapping for a handheld.
 
 ## Planning and review records
 

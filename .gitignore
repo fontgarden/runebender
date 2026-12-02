@@ -11,14 +11,11 @@
 # Checked-in app artwork, documentation images, and test fixtures.
 !/assets/icons/runebender.png
 !/docs/examples/**/*.png
-!/steamdeck/art/*.png
 !/tests/fixtures/**
 !/web/icons/*.png
 
 # Build artifacts and local review output.
 /target/
-/target-*/
-/steamdeck/bin/
 /web/node_modules/
 /output/
 
