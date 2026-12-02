@@ -71,7 +71,7 @@ cargo test --workspace --features integration-fonts --locked -- --test-threads=1
 cargo doc --workspace --no-deps --locked
 ```
 
-CI checks TOML formatting with `taplo fmt --config .github/taplo.toml --check` and spelling with `typos`.
+CI checks TOML formatting with `taplo fmt --config .github/taplo.toml --check` and spelling with `typos --config .github/typos.toml`.
 Tool versions and platform-specific commands are in the [CI workflow](../.github/workflows/ci.yml).
 For dependency changes, run the root and browser advisory checks described there and review both lockfiles when both workspaces are affected.
 On laptops and hosts with less than 24 GiB of RAM, set `CARGO_BUILD_JOBS=2` and run Cargo and browser checks one at a time across all agents.

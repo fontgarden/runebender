@@ -45,7 +45,7 @@ jobs:
       - name: TOML formatting
         run: taplo fmt --config .github/taplo.toml --check
       - name: Spelling in source and documentation
-        run: typos
+        run: typos --config .github/typos.toml
       - name: Release publication gates
         run: |
           python3 scripts/test_release.py
