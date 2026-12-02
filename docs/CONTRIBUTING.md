@@ -80,6 +80,18 @@ Use [headless screenshots](UI-DESIGN.md#headless-screenshots) for visual work, b
 See [engine benchmarks](BENCHMARKS.md) for repeatable performance measurements rather than timing a debug build.
 Report the commands actually run, their results, and any missing prerequisites; never silently skip a meaningful assertion to make a check pass.
 
+## Dependency updates
+
+Use Cargo 1.100 or newer to apply a seven-day cooldown when refreshing dependencies.
+Run this from the workspace whose lockfile you want to update:
+
+```sh
+CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE='7 days' cargo +1.100.0 update
+```
+
+The cooldown filters recently published registry versions during resolution, with an exception for versions already in the lockfile.
+Run the locked checks with the toolchain pinned by `rust-toolchain.toml` after updating.
+
 ## Windows native crash evidence
 
 The Windows workflow keeps CLI, CPU rendering, and actual native-window startup as separate gates.
