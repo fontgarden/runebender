@@ -1,6 +1,6 @@
 # Font engine benchmarks
 
-Run the dependency-free benchmark harness from the repository root:
+Run the font-engine benchmark from the repository root.
 
 ```sh
 cargo bench --locked --no-default-features --bench font_engine
@@ -10,6 +10,9 @@ The `font_engine` Cargo bench target uses `harness = false`, `std::time::Instant
 The command uses Cargo's optimized bench profile and omits the application feature.
 No external fonts, neighboring checkouts, network access at runtime, or environment variables are required.
 Do not run other builds or benchmarks concurrently with it.
+
+For change-specific measurements, see [layout tables](#layout-tables), [editor responsiveness](#editor-responsiveness), [file operations](#large-selections-and-file-operations), and [glyph lists](#large-font-glyph-list).
+The recorded timings describe the hardware, workloads, and revisions named with each run.
 
 ## Fixed workloads
 

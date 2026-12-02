@@ -1,7 +1,7 @@
 # Engineering review, November 25, 2026
 
-The largest remaining risk for a working type designer is an interrupted native save of a multi-master family.
-A second priority is moving and selecting text across a change of writing direction.
+At the time of this review, the largest remaining risk for a working type designer was an interrupted native save of a multi-master family.
+A second priority was moving and selecting text across a change of writing direction.
 Both have specific acceptance tests below.
 
 ## Reading the changes offline

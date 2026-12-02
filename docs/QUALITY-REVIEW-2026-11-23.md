@@ -1,7 +1,7 @@
 # Quality review, 2026-11-23
 
 This file is a temporary checklist from a full review of the repository at commit `0b11f6d`.
-Work through one item at a time, and tick the item when its test passes.
+The [November 25 follow-up](QUALITY-PASS-2026-11-25.md) records later fixes and verification.
 Delete this file when the list is empty, or move the open items into [the cleanup plan](CLEANUP-PLAN.md).
 
 ## Method

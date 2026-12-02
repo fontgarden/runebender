@@ -8,13 +8,10 @@ Cloud generation and autonomous optical refinement remain pending.
 
 ## Open Virtua Grotesk
 
-Open the native Runebender editor on `~/GH/repos/virtua-grotesk/sources/VirtuaGrotesk.designspace`.
+Open `sources/VirtuaGrotesk.designspace` from a disposable copy of Virtua Grotesk in the native editor.
 Choose the Regular source and the target glyph in the app.
 For the first Arabic test, use the text `مكتبة` and select its medial kaf occurrence in Text before switching to Brush.
-The copied model is in `~/runebender/models/virtua-12m-v1` and appears in the Brush panel as **Virtua 12M v1**.
-The font source in this path is your working project; do not save an experimental candidate unless you decide to keep it.
-
-The coordinator's earlier scratch trial and retained model evidence remain in `/private/tmp/runebender-kaf-trial-sjiv0m10/` for diagnosis, but that folder is not needed to use the editor.
+With the default library, install the model in `~/runebender/models/virtua-12m-v1` and look for **Virtua 12M v1**.
 
 ## Try one glyph
 

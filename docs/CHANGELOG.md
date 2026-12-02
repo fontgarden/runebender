@@ -42,6 +42,10 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 
 ### Changed
 
+- Source builds require Rust 1.100.1, and Cargo applies a seven-day cooldown when selecting new registry dependency versions.
+- Register a checkout’s live MCP server with `runebender mcp --install` or `runebender mcp --install codex` after installing the CLI.
+- Large glyph lists render the visible rows, and the browser redraws on animation frames when a widget requests a redraw.
+
 - An ordinary browser Save preserves untouched empty UFO tables and checks for conflicting edits before replacing a file.
 - Saving back to Glyphs preserves unrelated drawing metadata and extra package files, and reports when another editor has changed the original.
 - Changing a Fontra advance or moving a named anchor preserves the original contour data and unrelated native fields in the glyph.

@@ -1,7 +1,7 @@
 # Cleanup plan
 
 This is a checklist of cleanup work from a full code review made on 2026-11-17 at commit `9f6cae1`.
-Each item is written so that an engineer or a coding agent can do it without reading the review.
+Paths and unchecked items describe the reviewed revision and subsequent updates recorded here.
 Work through one item at a time, and tick it when its verification passes.
 
 ## How the review was made

@@ -1,16 +1,10 @@
 # Architecture
 
-This document is the module map of the root `runebender` package.
-It states the layers, the rules between them, and the file where each type of change starts.
-`tests/architecture_map.rs` checks the document against the source tree.
-If a path in backticks does not exist, the test fails.
-If a directory under `src` has no row in this document, the test also fails.
-When an item name in backticks comes before "in" and a source path, the test also checks that the path declares the item.
-If you add, move or remove a file that this document names, update the document in the same commit.
+Use [Where to start a change](#where-to-start-a-change) to find the relevant module.
+The [architecture guide](https://runebender.org/docs/architecture.html) explains the design decisions.
 
-The [architecture guide](https://runebender.org/docs/architecture.html) on the website gives a longer explanation.
-When the two disagree, follow this document.
-A test checks this document against the code, and no test checks the website.
+Update this map in the same commit when a named source path changes.
+`tests/architecture_map.rs` checks paths, source directory coverage, and declarations named at specific locations.
 
 ## Layers
 

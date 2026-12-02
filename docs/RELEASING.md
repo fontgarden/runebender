@@ -104,62 +104,19 @@ Entering passwords and completing credential setup belongs in Apple or Terminal,
 
 ## Release strategy
 
-The first public alpha targets macOS on Apple Silicon, with Linux source-install instructions through Cargo.
-Ship an Intel DMG only after testing it on an Intel Mac; being able to cross-compile it is insufficient.
-Treat Linux as an experimental source installation until a Linux desktop has passed the editing and installation checks.
-Windows remains a visible CI diagnostic, without an installer or a supported desktop release.
-Homebrew and crates.io publication are later milestones; this alpha includes the native Sparkle updater.
-
-| Component | Initial approach | Status |
-| --- | --- | --- |
-| Local macOS packages | `./scripts/build_dmg.sh`, using the temporary icon | Implemented; local test signing |
-| Public macOS packages | Developer ID Application, notarization, stapling | Alpha.1 signed, notarized and stapled |
-| Release validation | Existing Linux/macOS CI plus installation tests | Exact-source CI passed; remaining manual checks listed above |
-| Release orchestration | `scripts/release.py prepare`, `draft`, and `publish` | Alpha.1 publication and public checksum verification completed |
-| Hosting | Versioned GitHub prerelease assets | Alpha.1 prerelease published |
-| Website | `/download.html` reads verified release metadata | Download button, manifest and signed alpha feed deployed |
-| Linux installation | Cargo from the exact release tag, with `--locked` | Must be tested outside the checkout |
-| Changelog | Curated [CHANGELOG.md](CHANGELOG.md) | Alpha.1 recorded; Unreleased reserved for subsequent changes |
-| Updates | Sparkle checks at launch and through the menu, with user-confirmed installation | Native integration implemented; two-version signed validation pending |
-
-Keep signing on the maintainer's Mac for the first release.
-Use GitHub Actions for validation without uploading the Developer ID private key to CI at this stage.
-This avoids making certificate export and CI secret management a prerequisite for v0.1.
-Later, a manually dispatched workflow can use a protected release environment and reviewed permissions.
-Pull requests must never receive release credentials.
+- Publish an Apple Silicon DMG after the signed artifact passes installation tests.
+- Test Intel on Intel hardware and Linux on a desktop before advertising either as supported.
+- Keep Windows diagnostics visible and limit distribution claims to tested platforms.
+- Sign on the maintainer’s Mac and keep release credentials out of pull requests.
+- Track the remaining checks in the [next-alpha checklist](#next-alpha-010-alpha2).
 
 ### Where a release comes from
 
-Work normally in the canonical checkout, currently `~/GH/repos/runebender`, using branches and reviewed commits.
-Prepare the Cargo version, changelog, icon, lockfile, packaging changes, and installation documentation in committed source before choosing the release commit.
-Record its full commit SHA; later changes on `main` belong to a subsequent release.
-The release source must be reachable from the canonical repository's `main` branch, and the required checks must pass for that exact SHA.
-
-Build public artifacts in a separate, clean checkout or detached worktree at that SHA, with a separate Cargo target directory.
-Do not build public releases from an editor's dirty development tree, or reset or stash unrelated work to make it clean.
-Do not follow a moving branch during packaging or substitute the latest successful CI run from another commit.
-Record the toolchain, dependency lockfile hash, test-fixture revision, source SHA, architecture, minimum macOS version, icon hash, signing identity, artifact hashes, and validation results.
-The result should be traceable and repeatable; signing timestamps mean that repeated builds need not have identical bytes.
-
-The package script permits dirty source for local experiments and records that fact in `build-info.json`.
-Public builds require a clean checkout and reject changes to its source or commit during compilation.
-The receipt establishes artifact provenance; it does not replace installation testing or release review.
-
-### The release sequence
-
-1. **Prepare:** merge the version, curated notes, icon, and release configuration; select the full commit SHA.
-2. **Validate:** run the required checks on that SHA, including the browser checks when shared sources affect it, and retain the results.
-3. **Build:** create the app and DMG on macOS; sign, notarize, staple, and verify the public artifacts.
-4. **Test:** exercise the packaged app using [the macOS installation checklist](TESTING-MACOS.md), and test the Linux source-install command in a clean environment.
-5. **Stage:** create a draft GitHub Release whose version tag resolves to the chosen SHA; upload the already tested artifacts, notes, checksums, and release manifest.
-6. **Review and publish:** inspect the draft, tag target, support claims, and checksums, then explicitly publish it.
-7. **Verify and announce:** download the public assets, verify their checksums, finish the browser-download Gatekeeper test, and update the website's stable downloads only after those checks pass.
-
-Staging and publishing must reuse the tested files rather than rebuilding them.
-Draft assets do not constitute a public download route; arrange the installation test locally before publication and repeat the download test against the public URL afterward.
-Never move a public version tag or silently replace an artifact with different bytes under the same version.
-If a published release is defective, remove it from the advertised stable downloads, document the problem, and ship a new patch version.
-Keep prior release files available for rollback where safe; warn when a source-format change makes downgrading unsafe.
+- Commit the version, icon, lockfile, packaging configuration, and notes before selecting a full SHA reachable from `main`.
+- Run required CI on that SHA and build in a separate clean checkout with its default target directory.
+- Retain the build receipt, fixture revision, artifact hashes, and [installation test results](TESTING-MACOS.md).
+- Reuse the tested files for staging and publication.
+- Keep published tags and artifacts immutable and issue a new version for corrections.
 
 ### Release configuration and dependencies
 
@@ -183,42 +140,23 @@ The DMG script enables it by default, installs Sparkle under `Contents/Framework
 
 ### Hosting and website downloads
 
-Host DMGs and their checksums on [GitHub Releases](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases) in `fontgarden/runebender`.
-This keeps binaries with the version tag, source history, release notes, and previous versions.
-The website can stay static; no separate file server, object-storage account, or application backend is needed for v0.1.
-Do not commit DMGs to either Git repository or use expiring Actions artifacts as public download links.
-
-Keep architecture-specific, versioned filenames.
-The current public packager's convention is `Runebender-0.1.0-alpha.1-macos-apple-silicon-notarized.dmg`, with `intel` for the Intel build.
-Use the actual tested asset name in the website metadata, not a guessed name or a link to a moving branch.
-For example, the intended versioned URL is `https://github.com/fontgarden/runebender/releases/download/v0.1.0-alpha.1/Runebender-0.1.0-alpha.1-macos-apple-silicon-notarized.dmg`.
-This example is not an available download until that release is published.
-
-Generate a public `release.json` manifest alongside `SHA256SUMS`.
-Its initial schema should include `schema_version`, `version`, `tag`, `source_commit`, `channel`, `notes_url`, and an `artifacts` array with each file's platform, architecture, URL, byte size, SHA-256, and minimum OS version.
-Include only successfully validated public artifacts; local build receipts and credentials are not this manifest.
-Checksums help verify downloaded bytes; they do not replace Developer ID signing or an updater's signature checks.
-
-The website source lives in the separate `runebender-dot-org` repository and deploys as an Astro site on GitHub Pages.
-Add a stable download page with Apple Silicon and, only if supported, Intel choices, installation instructions, release notes, checksums, and the Linux source-install instructions.
-Copy the published manifest into a checked-in site data file and review the resulting website change.
-Avoid fetching the GitHub API from every visitor's browser or putting an API token into the site.
-Verify all asset URLs and hashes before deploying, build the site, and check its public download links afterward.
-Update the homepage, `src/content/docs/install.mdx`, and relevant source links together; they currently advertise the old unpinned Git installation.
-The browser editor is a separate artifact and must not be presented as the same build unless it was independently built and validated for that release.
+- Host versioned artifacts and checksums on [GitHub Releases](https://github.com/fontgarden/runebender/releases).
+- Review the `release.json` and `SHA256SUMS` produced by `scripts/release.py prepare` for the tested artifact.
+- After publication, review the download metadata and signed appcast in the website checkout.
+- Build and deploy the website through its normal process and verify the public download against the tested checksum.
+- Report browser build and validation results separately when distributing the web editor.
 
 ### Linux and crates.io
 
-For the first release, test a pinned Git installation before advertising it:
+To test the published alpha.1 from source, use the compiler pinned at that tag.
 
 ```sh
-# Release example: requires the published v0.1.0-alpha.1 tag.
 rustup toolchain install 1.96
 cargo +1.96 install --locked --git https://github.com/fontgarden/runebender \
   --tag v0.1.0-alpha.1 --bin runebender runebender
 ```
 
-Before the tag exists, use `--rev FULL_RELEASE_SHA` in a clean installation test.
+For an untagged candidate, use `--rev FULL_RELEASE_SHA` in a clean installation test.
 Use the Rust version pinned at the tag or revision you are installing.
 Cargo can install from Git even while the package has `publish = false`.
 Publish distro-specific system-library prerequisites rather than implying that Cargo supplies graphics, window-system, or dialog dependencies.
@@ -241,13 +179,7 @@ Review packaged files and licenses, retain the lockfile, and pass `cargo publish
 After publication, verify the documented registry install independently.
 Retain Eli's individual crates.io ownership and add an appropriate Font Garden GitHub team owner if desired; moving a GitHub repository does not establish crates.io ownership.
 
-### Changelog and updates
-
-Maintain [CHANGELOG.md](CHANGELOG.md) with an `Unreleased` section and concise user-facing Added, Changed, Fixed, and Known limitations entries as applicable.
-At release preparation, move the reviewed entries into a dated version section and start a fresh `Unreleased` section.
-Use that version section for the GitHub Release body and website notes, including installation requirements, tested platforms, source-format caveats, and separately installed AI tools.
-Generated commit lists may supplement these notes but should not be the main changelog.
-Do not invent historical release dates or imply that the Cargo version means a public release already exists.
+### Native updates
 
 The updater checks for newer alpha builds after the native event loop starts, and Sparkle handles the download, archive signature verification, installation UI, and relaunch.
 The Runebender menu contains “Check for Updates…” and About displays the full alpha version.
@@ -258,7 +190,6 @@ The ordinary Quit flow retains its own unsaved-document protection.
 
 The alpha appcast is `https://runebender.org/updates/alpha/appcast.xml`.
 The feed contains only archive signatures for validated public downloads, never private signing material.
-It can be empty before the first release, so a development candidate sees no newer public build rather than a missing feed.
 The feed uses a dedicated alpha URL without an extra Sparkle channel filter.
 Keep preferences outside the signed application and test both clean and dirty-document update scenarios, cancellation, offline checks, and rejected signatures between two real app builds.
 The implementation has not completed those signed runtime tests merely by compiling successfully.
@@ -270,20 +201,6 @@ The intended command would be `brew install --cask fontgarden/tap/runebender` af
 Pin its version, architecture-specific URL, minimum macOS requirement, and SHA-256 according to the [Cask Cookbook](https://docs.brew.sh/Cask-Cookbook).
 Test installation, upgrade, and uninstall before advertising it; updates for those installations should go through Homebrew.
 Submission to Homebrew's main cask repository can come later.
-
-### Completed release infrastructure
-
-- [x] Freeze a clean source commit and pass required Linux/macOS CI.
-- [x] Sign, notarize, staple and assess the final app and DMG.
-- [x] Confirm installed Finder launch on the tested Apple Silicon Mac.
-- [x] Publish the versioned prerelease and verify its public artifact checksum.
-- [x] Deploy and verify the website download links and signed alpha appcast.
-- [x] Record actual testing limits and maintain the next-alpha checklist above.
-
-CI installs a pinned Designbot renderer and uses the recorded Virtua fixture revision.
-The alpha.1 repairs resolved a fixture-specific glyph filename, a reversed dependency in a template test, incomplete Sparkle extraction caches, and a skipped macOS updater lint check.
-Every subsequent candidate still needs passing checks on its own SHA.
-Windows diagnostics remain separate from the supported-platform release gates.
 
 ## Local macOS package
 
@@ -318,18 +235,15 @@ python3 scripts/package_macos.py --unsigned --target x86_64-apple-darwin
 ```
 
 The supported target names are `aarch64-apple-darwin` and `x86_64-apple-darwin`.
-Builds are separate Apple Silicon and Intel downloads; there is no universal binary yet.
+Each target produces a separate DMG.
+Only the Apple Silicon DMG shipped with alpha.1.
 Cross-compilation and a minimum OS declaration do not replace testing on that hardware and OS.
 Packaging rejects dynamic dependencies outside Apple's system library directories instead of producing an app that depends on a developer's Homebrew installation.
 
 ## Apple enrollment and signing setup
 
 Public direct downloads use a **Developer ID Application** certificate and Apple's notarization service.
-These require [Apple Developer Program membership](https://developer.apple.com/programs/enroll/), currently US$99 per membership year with regional pricing.
-An individual account requires an Apple Account with two-factor authentication and identity verification.
-Organization enrollment additionally requires a legal entity, authority to enroll it, and normally a D-U-N-S number.
-Enrollment and certificate issuance must be completed before the signed release command can succeed.
-Runebender can be distributed directly; a Mac App Store listing is not required.
+Set up signing on the release Mac using the maintainer’s [Apple Developer account](https://developer.apple.com/programs/enroll/).
 
 Follow Apple's [Developer ID guide](https://developer.apple.com/developer-id/) to create a Developer ID Application certificate and install it with its private key in the signing Mac's Keychain.
 List available signing identities:
@@ -373,7 +287,6 @@ Finder document associations are not advertised until native open-document event
 
 Apple's [packaging guidance](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution) recommends notarizing the outermost distribution container.
 The current script also notarizes the standalone app first, so both its staged app and its DMG have stapled tickets; that adds an extra submission.
-Review whether to consolidate this after the first signed-path validation, while retaining the offline installed-app test.
 The package script uses `syspolicy_check distribution` where available, falling back to `spctl` on older macOS hosts, following [Apple DTS testing guidance](https://developer.apple.com/forums/thread/130560).
 
 ## v0.1 release gates

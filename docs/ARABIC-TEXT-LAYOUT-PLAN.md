@@ -1,7 +1,6 @@
 # Arabic text layout: research and plan
 
-Date: 2026-11-23.
-Status: plan, awaiting owner sign-off.
+The November 23 proposal is followed by [November 25 implementation results and outstanding work](#11-status-on-2026-11-25).
 This document records why the text layout of the editor is being rebuilt, what Fontra, Counterpunch and Glyphs do, what was measured, the design, and the work checklist.
 
 ## 1. Goal

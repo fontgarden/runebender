@@ -1,13 +1,8 @@
 # Virtua Regular AI workflow checklist
 
-Status: promoted baseline on main; local Virtua Brush hookup and model library in progress.
-Working checkout: /Users/eli/GH/repos/runebender-xilem, main.
-Automation: paused; current work is an explicitly requested interactive implementation.
-The historical campaign log below retains earlier gates and evidence.
+This campaign log records the completed local model hookup and the remaining drawing-quality review.
+For a new trial, follow the [Virtua brush guide](VIRTUA-REGULAR-TESTING.md).
 
-Current priority (Eli): copy Web's clean1 checkpoint into Runebender's model library, expose discovery and selection, connect Draft with Virtua, validate real inference, and deliver a runnable native testing build.
-Do not expand MCP, train or download replacement models during this patch.
-Record model failures alongside input, checkpoint, settings and remaining correction work; plan future training only from repeatable evidence.
 - [x] L1. Copied checkpoint with exact hashes, separate from FontGarden's working checkpoint.
 - [x] L2. Visible model selection/readiness, Refresh and Open Models Folder.
 - [x] L3. Brush Draft with Virtua, identity/codepoint controls, backend-preserving Retry and existing guarded comparison.

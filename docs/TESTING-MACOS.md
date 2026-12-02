@@ -19,7 +19,6 @@ Local candidates deliberately allow uncommitted experiments.
 They use ad-hoc signing and are not the public, notarized download.
 
 Run `./scripts/build_dmg.sh --help` for options such as `--icon`, `--target`, and `--output`.
-The current icon is temporary artwork supplied by Eli for packaging tests.
 Replace the square source PNG with a 1024-pixel or larger PNG when the artwork changes; the next build regenerates the ICNS at all standard sizes.
 
 ## Install and use the app

@@ -258,15 +258,12 @@ Open a base glyph in its own tab from the context menu when it needs its own tex
 
 ## Check a new section
 
-Check the expanded and collapsed section, including its last control and the next divider, in a headless screenshot using the default Gray theme.
-Look at the full window first and check whether the selected contour is easier to follow than the rail or the panel separators.
-Then inspect the section at its rendered size and check that each label reads with its value and each focus ring sits on its visible control.
-Record a specific visual finding or a before-and-after pair alongside the geometry check.
-Check its narrowest supported dock width and any other mode that reuses the same contents.
-Run focused tests for changed interaction or layout behavior and the repository formatting checks.
-Reuse shared recipe tests for common spacing instead of adding identical tests to every section.
-Headless screenshots do not verify native pointer, input method, accessibility, or GPU behavior; validate those separately when the change requires it.
-See [`AGENTS.md`](../AGENTS.md) for the full validation guidance and the [design principles](https://runebender.org/docs/design-principles.html) for the broader visual rules.
+- Capture the expanded and collapsed section in Gray after idle controls hide.
+- Inspect the section beside its neighbors at the narrowest supported dock width, with and without a selection.
+- Check hierarchy in the full window, then inspect label placement, focus rings, and the final divider at rendered size.
+- Record a specific visual finding or a before-and-after pair alongside the geometry check.
+- Run focused interaction and layout tests and reuse existing recipe tests for shared spacing.
+- Verify native pointer, IME, accessibility, or GPU behavior separately when the change depends on it.
 
 To try the current checkout in a browser, build from the repository root and serve its `web/` directory.
 The [browser build guide](../web/README.md#build) lists the prerequisites.
@@ -282,7 +279,7 @@ Open [the local editor](http://127.0.0.1:4326/) and use its bundled Virtua Grote
    With no points selected, the four fields are disabled and the nine reference points still work.
 2. Choose the top-left reference point, then **Edit → Select All**.
    Select the X value, paste a value 10 units higher, and check that the outline moves right while its width stays fixed.
-3. Choose **View → Theme → Light** with the section still open.
+3. For a theme change, choose **View → Theme → Light** with the section still open.
    The fields and canvas should change color together and keep the same alignment, X value and reference point.
 4. Choose **Edit → Undo** and confirm that the outline and X return to their starting positions.
 

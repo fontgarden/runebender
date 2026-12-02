@@ -26,9 +26,9 @@ Each item below has its own working file:
 | 9 | [vello-buffer-sizes.md](vello-buffer-sizes.md) | No new pull request, because vello#1861 already proposes the option; try the hybrid backend first. |
 | 10 | [spline-update-kurbo.md](spline-update-kurbo.md) | Problem confirmed on main at `83f46cbf`; discuss first, because spline#28 also changes the `kurbo` version. |
 
-## Changes the fork carries today
+## Changes in the reviewed fork
 
-The fork is `eliheuer/xilem`, pinned at `0b0b5e75`.
+The review used `eliheuer/xilem` at `0b0b5e75`.
 It is three commits and 78 lines ahead of its upstream base, `271a27a6`.
 All three commits apply to `dc496876` without conflict (`git merge-tree`, 2026-11-17).
 
@@ -189,7 +189,7 @@ Each of these workarounds is a file in `src/application/widgets/`.
 9. Item 9: measure the hybrid backend first; take part in vello#1861 instead of a new pull request.
 10. Item 3 needs no pull request; drop the fork commit after a `wgpu` release with #9922.
 
-Olivier FAURE has set a deadline of 2026-11-27 for a major Masonry release and limited the work before it to three areas (layers, display scaling, resources); see [README.md](README.md#what-every-xilem-pull-request-needs).
+The November prioritization reflected Masonry’s planned November 27 release and its focus on layers, display scaling, and resources.
 
 ## Record
 

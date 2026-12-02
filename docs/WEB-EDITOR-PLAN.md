@@ -1,6 +1,7 @@
 # One Runebender editor on desktop and web
 
-**Decision adopted November 26, 2026**
+The shared-editor design was adopted November 26, 2026.
+For subsequent measurements of recovery, rendering, and glyph-list scrolling, see the [performance results](BENCHMARKS.md#large-selections-and-file-operations).
 
 Develop the browser version in this repository by compiling the desktop Xilem/Masonry editor to WebAssembly and giving it a browser host.
 Build each drawing tool, inspector, shortcut, and undoable command once.

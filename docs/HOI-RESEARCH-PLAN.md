@@ -1,7 +1,7 @@
 # Higher-order interpolation: research and planning
 
 Last updated: 2026-10-29.
-Status: Phases 1–3 completion gates met with HOI Shapes; the previously recorded general browser splitter-cursor failure remains open.
+The October trial met the phase 1–3 gates with HOI Shapes and recorded a browser splitter-cursor failure.
 This implementation made no writes to Virtua Grotesk.
 Current stage: Phase 3 direct trajectory editing is implemented and ready for hands-on testing with HOI Shapes.
 
@@ -32,7 +32,7 @@ The Phase 1 storage choice is documented below under the accepted question 4 com
 
 Eli authorized Phase 1 on 2026-10-29, using HOI Shapes and leaving Virtua Grotesk unchanged.
 Implementation started from checkout `7112a5a`, with the research document and synthetic fixture already present as uncommitted work.
-The pinned `1.96` toolchain resolves to Rust 1.96.1 on this host.
+The October trial used Rust 1.96.1.
 No dependency changes are planned.
 
 Engineering decision: use the experimental version-1 Designspace-lib key `com.runebender.hoiTrajectories` for scoped authoring records.

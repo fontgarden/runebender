@@ -1,5 +1,8 @@
 # Headless font jobs in Runebender
 
+For a runnable command and a checked-in fixture, start with [project proofs](PROJECT-PROOFS.md).
+The November 30 trials and proposed CLI extensions below record the design work.
+
 A book designer could ask a layout assistant, “Build this variable font and show me whether the title still fits at the heavier weight.”
 The assistant already has the title, the source and the requested weight.
 Runebender could return a usable font, the shaped title with its advance, and a proof the designer can open if the fit changed.
@@ -57,7 +60,7 @@ Judging whether new spacing reads well across unfamiliar words is a different ex
 
 An agent with a checkout can discover a subcommand through `--help`, pass a file or JSON on stdin, filter a report locally, and save the successful invocation in the project’s build.
 It can also talk directly to an explicitly selected live Unix editor with `runebender agent call NAME --session SOCKET --args-file -`.
-A chat client without a shell can use MCP to discover operations and receive structured results and proof images or retrievable resources.
+A chat client without a shell can use MCP to discover operations and receive structured results and proof images.
 Both adapters should call the same typed Rust operation in process, with the same targeting, edit validation and result semantics. [CLI dispatch](../src/application/cli/agent_commands.rs) · [MCP tools and resources](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
 
 For a shell-only edit trial, the agent copied the Arabic fixture, read the revision of `beh-ar.init`, and piped a typed `set_anchor` edit to `propose_edits` to raise its top anchor by 24 font units.

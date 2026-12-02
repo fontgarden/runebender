@@ -109,24 +109,8 @@ Normal push and pull-request runs do not collect dumps.
 
 ## Architecture and source ownership
 
-Read the [canonical architecture guide](https://runebender.org/docs/architecture.html) and the relevant module header before moving code or adding a subsystem.
-These are responsibility boundaries, not a list of exclusive human maintainers:
-
-| Area | Owns |
-| --- | --- |
-| `src/font` | Canonical document and source identities, layer mutations, interpolation, history, proposals, and persistence. |
-| `src/outline`, `src/text`, `src/analysis` | Geometry, shaping and text behavior, and read-only measurements respectively. |
-| `src/formats` | Import/export adapters and format-specific metadata interpretation. |
-| `src/automation`, `src/workflows` | Guarded automation contracts and saved/live workflow execution. |
-| `src/ui` | Toolkit-independent view state and layout data. |
-| `src/application` | Commands, Xilem/Masonry views, platform services, and native/browser hosts. |
-| `web` | Browser packaging and compatibility adapter, not a second editor implementation. |
-
-`font::project::Project` owns the in-memory document.
-Use its layer/source operations for edits and its save path for open documents; keep file dialogs, widget state, and platform processes outside the font engine.
-Keep Norad, Babelfont, and fontdrasil conversions at their existing adapter boundaries rather than spreading alternate document models through callers.
-Views read workspace state, commands express intent, and the engine owns reusable font behavior.
-Interface changes follow the [design principles](https://runebender.org/docs/design-principles.html) and [panel language](UI-DESIGN.md), including existing design tokens and controls.
+Use the [module map](ARCHITECTURE.md) to find the owner of a change and read the relevant module header before editing.
+For interface changes, follow the [design principles](https://runebender.org/docs/design-principles.html) and [panel language](UI-DESIGN.md).
 
 ## Review and policy
 

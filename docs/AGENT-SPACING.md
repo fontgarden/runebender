@@ -1,8 +1,6 @@
 # Reviewing spacing and kerning with agents
 
-Build the word review queue on top of a shared font-engine operation that the CLI, MCP and editor can all call.
-The first version should help a designer find and fix a repeatedly bad sidebearing in an unkerned font.
-Once that works, it can help find the smaller set of pairs that still need kerning.
+Use a [spacing scan](#run-a-spacing-scan) to find glyphs worth inspecting, then [compare a proposed edit](#review-a-proposed-change-in-the-editor) in words before applying it.
 
 ## Example proof sheet
 
