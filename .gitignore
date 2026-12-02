@@ -1,21 +1,4 @@
-/target
-/output/panel-previews/
-/output/antigravity/
-# Steam Deck container builds (steamdeck/build.sh).
-/target-*/
-/steamdeck/bin/
-# Pinned Playwright for the browser checks (web/package-lock.json).
-/web/node_modules/
-.DS_Store
-
-# Local worktrees
-.worktrees/
-
-# Local Codex project settings.
-/.codex/
-
-# Images: screenshots and tracing images placed in font sources stay local.
-# Test fixtures may keep reference images; add any other image with `git add -f`.
+# Screenshots and tracing images stay local by default.
 *.png
 *.jpg
 *.jpeg
@@ -24,18 +7,27 @@
 *.heic
 *.tif
 *.tiff
-!/tests/fixtures/**
 
-# Trained neural font versions beside a .nufo source
+# Checked-in app artwork, documentation images, and test fixtures.
+!/assets/icons/runebender.png
+!/docs/examples/**/*.png
+!/steamdeck/art/*.png
+!/tests/fixtures/**
+!/web/icons/*.png
+
+# Build artifacts and local review output.
+/target/
+/target-*/
+/steamdeck/bin/
+/web/node_modules/
+/output/
+
+# Trained model directories beside font sources.
 *.models/
 
-# Source artwork used to build the macOS application icon.
-!/assets/icons/runebender.png
-
-# Icons of the installable browser app and the Steam Deck shortcut art.
-!/web/icons/*.png
-!/steamdeck/art/*.png
-
-# Python packaging helper caches.
+# Local tooling and filesystem metadata.
+/.codex/
+.worktrees/
+.DS_Store
 __pycache__/
-*.py[cod]
+*.pyc
