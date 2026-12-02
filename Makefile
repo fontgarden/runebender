@@ -3,8 +3,11 @@
 .DEFAULT_GOAL := help
 
 FONT ?=
+panel_previews := preview-transformations preview-coordinates
 
-.PHONY: help
+# These targets run commands even when a file has the same name.
+.PHONY: help install run run-release antigravity $(panel_previews)
+
 help:
 	@printf '%-46s %s\n' \
 		'make help' 'List available commands' \
@@ -17,24 +20,20 @@ help:
 
 # Development build with the parallel front end of the nightly compiler.
 # It compiles fast, and the editor runs slowly.
-.PHONY: run
 run:
 	RUSTFLAGS=-Zthreads=8 cargo +nightly run -- $(FONT)
 
 # Optimized build for this machine: the `performance` profile in Cargo.toml and the
 # instruction set of the local processor.
 # The first build takes several minutes, and the binary may not run on another processor.
-.PHONY: run-release
 run-release:
 	RUSTFLAGS="-C target-cpu=native" cargo run --profile performance --locked -- $(FONT)
 
-.PHONY: install
 install: export CARGO_BUILD_JOBS ?= 2
 install:
 	cargo install --path . --locked --bin runebender
 
 # Build a matched native editor/MCP server and assemble the Google client skills.
-.PHONY: antigravity
 antigravity: export CARGO_BUILD_JOBS ?= 2
 antigravity:
 	cargo build --locked --bin runebender
@@ -45,8 +44,6 @@ antigravity:
 
 # Capture the same editor with an empty point selection and with both contours selected.
 PREVIEW_DIR ?= output/panel-previews
-panel_previews := preview-transformations preview-coordinates
-.PHONY: $(panel_previews)
 $(panel_previews): export CARGO_BUILD_JOBS ?= 2
 $(panel_previews): export RUNEBENDER_THEME = gray
 $(panel_previews): export RUNEBENDER_SIZE = 1280x860
