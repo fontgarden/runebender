@@ -13,32 +13,6 @@ publish = false
 [workspace]
 members = ["crates/nufo"]
 
-[features]
-default = ["application"]
-macos-updater = ["application", "dep:sparkle-updater"]
-# Optional real-font integration tests; ordinary tests use repository-owned fixtures.
-integration-fonts = []
-application = [
-    "dep:accesskit_consumer",
-    "dep:base64",
-    "dep:neuraltype-core",
-    "dep:clap",
-    "dep:copypasta",
-    "dep:cpal",
-    "dep:imaging_vello_cpu",
-    "dep:masonry",
-    "dep:masonry_winit",
-    "dep:muda",
-    "dep:notify",
-    "dep:objc2",
-    "dep:objc2-app-kit",
-    "dep:regex",
-    "dep:rfd",
-    "dep:tokio",
-    "dep:winit",
-    "dep:xilem",
-]
-
 [dependencies]
 # Font sources and interchange
 babelfont = { git = "https://github.com/simoncozens/babelfont-rs", rev = "29bdedbbfa7d3150b651dbd7c94fce6b79677ca4", default-features = false, features = ["types", "glyphs", "fontir"] }
@@ -262,3 +236,30 @@ negative_feature_names = "warn"
 redundant_feature_names = "warn"
 wildcard_dependencies = "warn"
 # END LINEBENDER LINT SET
+
+[features]
+default = ["application"]
+macos-updater = ["application", "dep:sparkle-updater"]
+# Enable tests that use a separate Virtua Grotesk checkout.
+# By default, tests use the fonts in tests/fixtures/
+integration-fonts = []
+application = [
+    "dep:accesskit_consumer",
+    "dep:base64",
+    "dep:neuraltype-core",
+    "dep:clap",
+    "dep:copypasta",
+    "dep:cpal",
+    "dep:imaging_vello_cpu",
+    "dep:masonry",
+    "dep:masonry_winit",
+    "dep:muda",
+    "dep:notify",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:regex",
+    "dep:rfd",
+    "dep:tokio",
+    "dep:winit",
+    "dep:xilem",
+]
