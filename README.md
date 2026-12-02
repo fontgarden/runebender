@@ -91,6 +91,20 @@ Follow [Testing a Runebender DMG](docs/TESTING-MACOS.md) to install and exercise
 See [Releasing Runebender](docs/RELEASING.md) for the release plan, signing, notarization, Cargo distribution, and website downloads, and the [Changelog](docs/CHANGELOG.md) for changes by version.
 Published downloads and version-specific notes are on [GitHub Releases](https://github.com/fontgarden/runebender/releases).
 
+## MCP
+
+Install the current `runebender` command and open a font in the native editor to give an MCP client access to the live document.
+To register Runebender with Codex, run:
+
+```sh
+runebender mcp --install codex
+```
+
+Use `runebender mcp --install` to register the server with all supported clients, or name the clients you use.
+Add `--dry-run` to preview the settings changes.
+Your client handles model selection and authentication.
+See the [MCP guide](https://runebender.org/docs/mcp.html) for supported clients, manual setup, and how to select the open font.
+
 ## Local AI
 
 Runebender can use a language model running on your own computer.
@@ -101,9 +115,7 @@ A model's assessment is feedback, not design approval.
 - [Local AI reference](docs/LOCAL-AI.md): features, tools, runtime requirements, and limitations.
 - [Model packages and shared servers](docs/LOCAL-MODELS.md): model folders, per-model settings, vision, voice, and server sharing.
 - [Proof reference fonts](docs/PROOF-REFERENCES.md): project-local reference fonts for review.
-- [MCP setup](https://runebender.org/docs/mcp.html): connect an agent to the live editor.
-  MCP supplies editor tools, not a model; the agent's own setup decides whether its model is local or remote.
-- [Use Gemini in Google Antigravity](docs/ANTIGRAVITY.md) to measure a glyph and review a spacing proposal in RuneBender.
+- [Use Gemini in Google Antigravity](docs/ANTIGRAVITY.md) to measure a glyph and review a spacing proposal in Runebender.
 - [Review spacing changes with an agent](docs/AGENT-SPACING.md#review-a-proposed-change-in-the-editor).
   Ask an agent to propose a sidebearing change and show it in a few real words in the native editor’s Agent Proof view.
   Compare **Working** and **Proposal**, then accept or reject the change in the editor or your connected MCP client.
