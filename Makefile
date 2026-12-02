@@ -18,6 +18,10 @@ help:
 		'make preview-transformations' 'Capture the Transformations inspector' \
 		'make preview-coordinates' 'Capture the Coordinates inspector'
 
+install: export CARGO_BUILD_JOBS ?= 2
+install:
+	cargo install --path . --locked --bin runebender
+
 # Development build with the parallel front end of the nightly compiler.
 # It compiles fast, and the editor runs slowly.
 run:
@@ -28,10 +32,6 @@ run:
 # The first build takes several minutes, and the binary may not run on another processor.
 run-release:
 	RUSTFLAGS="-C target-cpu=native" cargo run --profile performance --locked -- $(FONT)
-
-install: export CARGO_BUILD_JOBS ?= 2
-install:
-	cargo install --path . --locked --bin runebender
 
 # Build a matched native editor/MCP server and assemble the Google client skills.
 antigravity: export CARGO_BUILD_JOBS ?= 2
