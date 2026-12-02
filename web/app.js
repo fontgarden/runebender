@@ -13,7 +13,7 @@ const accessibility = wasm.accessibilityBridge(semantics, textInput, canvas, (id
 });
 let composing = false;
 const loading = document.querySelector('#loading');
-let editor, pending = false, stopped = false, scale = 1, lastFrame = 0, move;
+let editor, pending = false, stopped = false, scale = 1, lastTick = 0, move;
 let lastDown = { time: 0, x: 0, y: 0, count: 0 };
 const heldKeys = new Map();
 const measurements = { frames: 0, renderMs: [], width: 0, height: 0, scale: 1 };
@@ -482,21 +482,24 @@ function draw(now) {
   try {
     flushMove();
     const state = feedback();
-    if (repaint || state.dirty || state.animate) {
-      const start = performance.now();
-      const elapsed = lastFrame ? now - lastFrame : 16;
+    const elapsed = lastTick ? now - lastTick : 16;
+    lastTick = now;
+    // A focused field requests ticks between caret blinks. Masonry requests a redraw
+    // only when its appearance or accessibility tree changes.
+    const start = performance.now();
+    const animationDirty = state.animate && editor.advance_animation(elapsed);
+    if (repaint || state.dirty || animationDirty) {
       if (presenter) {
-        try { presenter.paint(editor, elapsed); }
+        try { presenter.paint(editor, 0); }
         catch (error) {
           if (measurements.frames === 0 && requested === backend) throw error;
           recoverPresenter(error);
           return;
         }
       } else {
-        editor.paint_cpu(context, elapsed);
+        editor.paint_cpu(context, 0);
       }
       repaint = false;
-      lastFrame = now;
       measurements.frames++;
       measurements.renderMs.push(performance.now() - start);
       if (measurements.renderMs.length > 120) measurements.renderMs.shift();
@@ -774,7 +777,7 @@ window.addEventListener('blur', blur);
 window.addEventListener('resize', resize);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) recovery.flush();
-  else { lastFrame = 0; resize(); schedule(); }
+  else { lastTick = 0; resize(); schedule(); }
 });
 new ResizeObserver(resize).observe(canvas);
 function watchResolution() {

@@ -446,6 +446,12 @@ Canvas2D held at 12 ms for the grid and 11 ms for the drag in WebKit.
 The [GPUI shader change](https://github.com/zed-industries/zed/pull/64337) removed repeated texture fetches from GPUI’s own WebGL2 rectangle shader.
 Runebender uses Vello Hybrid’s shaders, and the Firefox results here provide no basis for predicting the mobile gain seen in GPUI.
 
+A separate 2× WebGL2 check used Chromium’s SwiftShader software renderer and pasted a search term into the focused glyph filter.
+The browser previously painted 20 times over the next 20 animation callbacks.
+Advancing widget timers separately from rendering reduced that to three paints over 20 callbacks, with the caret still blinking.
+In that paired run, capturing the resulting compositor screenshot took 3.24 seconds before and 0.51 seconds after.
+The browser quality check exercises the focused field at all three test densities.
+
 The measurements end when the drawing callback or render call returns, before the display presents the frame.
 Repeat both workloads on physical Android and iOS hardware before drawing conclusions about touch scrolling or changing shader or surface formats.
 The [large-font List profile](#large-font-glyph-list) below measures the cost of building rows and updating accessibility for glyphs below the viewport.

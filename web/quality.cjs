@@ -261,7 +261,22 @@ if (output) fs.mkdirSync(output, { recursive: true });
             input.dispatchEvent(new CompositionEvent('compositionend', { data: text, bubbles: true }));
           }
         }, { kind, text });
-        await settle(); await shot(`${kind}-search`); await page.mouse.dblclick(306, 160, { delay: 100 }); await settle();
+        await settle();
+        if (kind === 'paste') {
+          const { callbacks, paints } = await frame.evaluate(async () => {
+            const start = performance.now(), before = window.runebender.metrics().frames;
+            let callbacks = 0;
+            do {
+              await new Promise(requestAnimationFrame);
+              callbacks++;
+            } while (callbacks < 16 || performance.now() - start < 1100);
+            return { callbacks, paints: window.runebender.metrics().frames - before };
+          });
+          assert.ok(paints > 0 && paints < callbacks,
+            `caret blinks should redraw only changed frames (${paints} paints over ${callbacks} callbacks)`);
+        }
+        await shot(`${kind}-search`);
+        await page.mouse.dblclick(306, 160, { delay: 100 }); await settle();
         assert.equal((await state()).glyph, text, `${kind} updates the real search field`);
         await page.mouse.click(900, 500); await page.keyboard.press('Escape'); await settle();
         assert.equal((await state()).mode, 'overview', 'Escape from the canvas opens Font overview');

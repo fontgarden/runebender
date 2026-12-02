@@ -105,6 +105,7 @@ trait BrowserApp {
     fn pointer(&mut self, event: PointerEvent);
     fn key(&mut self, down: bool, key: &str, code: &str, modifiers: u8, repeat: bool);
     fn resize(&mut self, width: u32, height: u32, scale: f64);
+    fn advance_animation(&mut self, elapsed_ms: f64) -> bool;
     fn scene(&mut self, elapsed_ms: f64) -> Scene;
     fn dimensions(&self) -> (u32, u32);
     fn state(&self) -> String;
@@ -408,6 +409,16 @@ where
         (self.width, self.height)
     }
 
+    fn advance_animation(&mut self, elapsed_ms: f64) -> bool {
+        if elapsed_ms > 0.0 && self.root.needs_anim() {
+            self.root.handle_window_event(WindowEvent::AnimFrame(
+                std::time::Duration::from_secs_f64(elapsed_ms.clamp(0., 100.) / 1000.),
+            ));
+        }
+        self.drain();
+        self.dirty
+    }
+
     fn scene(&mut self, elapsed_ms: f64) -> Scene {
         let palette = self.app.active_palette();
         if !Arc::ptr_eq(&self.painted_palette, palette) {
@@ -418,12 +429,7 @@ where
                 .handle_window_event(WindowEvent::Rescale(self.scale));
             self.painted_palette = palette.clone();
         }
-        if self.root.needs_anim() {
-            self.root.handle_window_event(WindowEvent::AnimFrame(
-                std::time::Duration::from_secs_f64(elapsed_ms.clamp(0., 100.) / 1000.),
-            ));
-        }
-        self.drain();
+        self.advance_animation(elapsed_ms);
         self.dirty = false;
         let (layers, update) = self.root.redraw();
         if let Some(update) = update {
@@ -815,6 +821,11 @@ impl BrowserEditor {
         }
         self.host.resize(width, height, scale);
     }
+    /// Advance widget timers and report whether painting or accessibility needs a new frame.
+    pub fn advance_animation(&mut self, elapsed_ms: f64) -> bool {
+        self.host.advance_animation(elapsed_ms)
+    }
+
     /// Paint a CPU frame into the canvas while its pixels are borrowed from Wasm memory.
     pub fn paint_cpu(
         &mut self,
