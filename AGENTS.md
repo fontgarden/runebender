@@ -10,11 +10,11 @@ This file is the entry point for any coding agent working in the repository.
 The root `.mcp.json` declares `runebender mcp --live`, the editor's local MCP command.
 Clients that read `.mcp.json` can use it directly.
 `runebender mcp --install` registers the built binary by absolute path in Claude Code, Codex, Claude Desktop, Cursor and Google Antigravity.
+For Codex, run `runebender mcp --install codex` to register the server in the user's `~/.codex/config.toml`.
 Design context for agents lives in `assets/context/*.context.md` (defaults), `~/.config/runebender/context/` (personal) and `*.context.md` beside a font (font layer).
 The `design_context` tool serves these files, and the chat prompt embeds them.
 Keep the default files generic; the rules of a font go in its own file.
 The live host also serves the workflows in `skills/` as MCP prompts; link a `skills/runebender-*` directory into a client's skills folder to use one as a skill.
-The tiny `.codex/config.toml` repeats that command so Codex can discover it automatically in a trusted checkout.
 See [MCP and the live editor](https://runebender.org/docs/mcp.html) for setup and document-selection guidance.
 No agent-specific directory is required to understand or work on this repository.
 [docs/LOCAL-AI.md](docs/LOCAL-AI.md) is the reference for every local AI feature and agent tool; `tests/local_ai_reference.rs` checks it against the registries. A change that adds, removes or renames a local AI feature, tool, prompt, model location, environment variable or runtime updates that file in the same commit.
