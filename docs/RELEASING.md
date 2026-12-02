@@ -219,7 +219,7 @@ cargo +1.96 install --locked --git https://github.com/fontgarden/runebender \
 ```
 
 Before the tag exists, use `--rev FULL_RELEASE_SHA` in a clean installation test.
-The explicit toolchain reflects the current pinned Rust version; update the instructions when that requirement changes.
+Use the Rust version pinned at the tag or revision you are installing.
 Cargo can install from Git even while the package has `publish = false`.
 Publish distro-specific system-library prerequisites rather than implying that Cargo supplies graphics, window-system, or dialog dependencies.
 Use `.github/workflows/ci.yml` as the current Ubuntu dependency inventory, add compiler/linker and `pkg-config` prerequisites, and verify the resulting instructions on a clean Linux environment.

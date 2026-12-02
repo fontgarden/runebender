@@ -1,4 +1,4 @@
 # Keep local builds on the workspace's stated minimum Rust version.
 # CI uses the same value explicitly.
 [toolchain]
-channel = "1.96"
+channel = "1.100.1"

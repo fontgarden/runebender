@@ -7,3 +7,6 @@ publish = false
 [dependencies]
 xilem_masonry = { path = "../target/xilem_masonry" }
 masonry = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf", default-features = false }
+
+# This compatibility package is excluded from the browser workspace.
+[lints]

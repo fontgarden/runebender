@@ -129,6 +129,9 @@ smallvec = "{plain('smallvec')}"
 tracing = "{plain('tracing')}"
 tokio = {{ version = "1.50", features = ["rt", "time", "sync"] }}
 usvg = "{plain('usvg')}"
+
+# The generated upstream adapter is excluded from the browser workspace.
+[lints]
 ''')
     prepare_demo(root)
     print(

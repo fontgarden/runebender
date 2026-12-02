@@ -82,15 +82,9 @@ Report the commands actually run, their results, and any missing prerequisites; 
 
 ## Dependency updates
 
-Use Cargo 1.100 or newer to apply a seven-day cooldown when refreshing dependencies.
-Run this from the workspace whose lockfile you want to update:
-
-```sh
-CARGO_REGISTRY_GLOBAL_MIN_PUBLISH_AGE='7 days' cargo +1.100.0 update
-```
-
-The cooldown filters recently published registry versions during resolution, with an exception for versions already in the lockfile.
-Run the locked checks with the toolchain pinned by `rust-toolchain.toml` after updating.
+Run `cargo update` from the workspace whose lockfile you want to refresh.
+The pinned Cargo uses [the repository configuration](../.cargo/config.toml) to filter registry versions published within the last seven days, with an exception for versions already in the lockfile.
+Run the locked checks after updating.
 
 ## Windows native crash evidence
 

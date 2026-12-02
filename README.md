@@ -12,7 +12,7 @@ The first alpha is a Developer ID signed, Apple-notarized application for Apple 
 See [installation instructions and requirements](https://runebender.org/download.html), [release notes](https://github.com/fontgarden/runebender/releases/tag/v0.1.0-alpha.1), and the [changelog](docs/CHANGELOG.md).
 Work on copies of important fonts; the release notes record the remaining testing limits.
 
-For a source installation of the current default branch, with Rust 1.96 or newer and the [platform prerequisites](https://runebender.org/docs/install.html):
+For a source installation of the current default branch, with Rust 1.100.1 or newer and the [platform prerequisites](https://runebender.org/docs/install.html):
 
 ```sh
 cargo install --git https://github.com/fontgarden/runebender
@@ -114,7 +114,7 @@ See the [worker contract](docs/WORKER-CONTRACT.md) for task discovery, Rows argu
 
 ## Minimum supported Rust version (MSRV)
 
-This version of Runebender compiles with Rust 1.96 and later.
+This version of Runebender compiles with Rust 1.100.1 and later.
 `rust-toolchain.toml` pins that version for local builds and CI.
 
 ## Community and contribution

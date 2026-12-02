@@ -22,7 +22,7 @@ env:
   CARGO_BUILD_JOBS: 2
   CARGO_TERM_COLOR: always
   # Keep this aligned with rust-toolchain.toml and package.rust-version.
-  RUST_MIN_VER: "1.96"
+  RUST_MIN_VER: "1.100.1"
 
 jobs:
   quality:

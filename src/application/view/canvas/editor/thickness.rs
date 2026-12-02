@@ -391,7 +391,8 @@ mod tests {
         let refined = receive();
         assert_eq!(refined.quality, Quality::Refined);
         let (image, _) = refined.brush.as_ref().unwrap();
-        assert!(image.data.data().chunks_exact(4).all(|p| p[3] == 255));
+        let (pixels, _) = image.data.data().as_chunks::<4>();
+        assert!(pixels.iter().all(|pixel| pixel[3] == 255));
         cache.accept(refined);
         for _ in 0..5 {
             assert!(paint(&mut cache, 108, false).is_some());

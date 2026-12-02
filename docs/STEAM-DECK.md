@@ -105,7 +105,7 @@ SteamOS ships Distrobox and Podman, so put the toolchain in an Ubuntu container 
 3. Inside the container, install the packages that `.github/workflows/ci.yml` installs, plus `build-essential pkg-config curl git`.
    This list mirrors `.github/workflows/ci.yml`. Prune what the Deck build does not ask for.
 4. Install rustup into `~/.cargo`.
-   `rust-toolchain.toml` pins Rust 1.96, and rustup installs it on the first build.
+   Rustup installs the version pinned in `rust-toolchain.toml` on the first build.
 5. Make sure that `vulkaninfo --summary` inside the container names the Van Gogh GPU.
    Distrobox shares `/dev/dri` and the Wayland socket by default (unverified on SteamOS).
 

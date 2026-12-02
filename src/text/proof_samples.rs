@@ -451,7 +451,10 @@ mod tests {
             file.samples[0].covers,
             ['\u{0628}'..='\u{0628}', '\u{06D6}'..='\u{06DC}']
         );
-        assert_eq!(file.samples[0].carriers, [' '..=' ']);
+        assert_eq!(
+            file.samples[0].carriers.as_slice(),
+            std::slice::from_ref(&(' '..=' '))
+        );
         for bad in ["0628", "U+XYZ", "U+06DC..U+06D6", "U+D800"] {
             let error = parse(&format!(
                 "[sample.a]\nlabel = \"A\"\ntext = \"a\"\ncovers = [\"{bad}\"]\n"

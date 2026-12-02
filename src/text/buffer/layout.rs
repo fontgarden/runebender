@@ -14,11 +14,11 @@ impl TextBuffer {
             return self.direction;
         }
         let (start, end) = self.line_range_for_number(line);
-        for index in start..end.min(self.sorts.len()) {
+        for sort in self.sorts.iter().take(end).skip(start) {
             if let TextSortKind::Glyph {
                 codepoint: Some(char),
                 ..
-            } = &self.sorts[index].kind
+            } = &sort.kind
                 && let Some(direction) = strong_direction(*char)
             {
                 return direction;

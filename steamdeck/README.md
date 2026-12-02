@@ -34,7 +34,7 @@ distrobox create --yes --name rb --image docker.io/library/ubuntu:24.04
 cd ~/Games/runebender && steamdeck/build.sh
 ```
 
-The first build installs packages, the Rust 1.96 toolchain, and every crate.
+The first build installs system packages, the pinned Rust toolchain, and the Rust dependencies.
 It takes a long time on the Deck.
 Later builds reuse the container and the `target-rb/` folder.
 

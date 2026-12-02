@@ -171,7 +171,8 @@ fn coordinates_fields_and_reference_targets_hold_their_layout_across_selection()
                 assert_eq!(tile.width(), COORD_PICKER_EDGE / 3.0);
                 assert_eq!(tile.height(), COORD_PICKER_EDGE / 3.0);
             }
-            for (row, buttons) in rectangles.chunks_exact(3).enumerate() {
+            let (rows, _) = rectangles.as_chunks::<3>();
+            for (row, buttons) in rows.iter().enumerate() {
                 for pair in buttons.windows(2) {
                     assert_eq!(pair[0].y0, pair[1].y0);
                     assert_eq!(pair[0].x1, pair[1].x0, "horizontal targets meet");

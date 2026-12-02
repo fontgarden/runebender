@@ -343,10 +343,7 @@ impl EditorWidget {
             self.paint_metrics(painter);
             return false;
         }
-        if text.active_origin().is_none() {
-            return false;
-        }
-        true
+        text.active_origin().is_some()
     }
 
     /// Paint the layer picture, the reference glyph, the background layer and the proposals under the glyph.
