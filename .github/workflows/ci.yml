@@ -43,7 +43,7 @@ jobs:
         with:
           tool: taplo@0.10.0,typos-cli@1.52.1
       - name: TOML formatting
-        run: taplo fmt --check
+        run: taplo fmt --config .github/taplo.toml --check
       - name: Spelling in source and documentation
         run: typos
       - name: Release publication gates
