@@ -195,34 +195,39 @@ impl<'a> LayerView<'a> {
 
     /// Canonical contours and components in their stored paint order.
     pub fn shapes(self) -> impl DoubleEndedIterator<Item = LayerShapeView<'a>> + 'a {
-        self.layer.shapes.iter().map(move |shape| match shape {
-            Shape::Path(path) => {
-                let id =
-                    ContourId(read_id(&path.format_specific).expect("canonical contour identity"));
-                let preserved = self
-                    .preserved
-                    .contours
-                    .iter()
-                    .find(|candidate| candidate.id == id)
-                    .expect("contour preservation identity");
-                LayerShapeView::Contour(ContourView { path, preserved })
-            }
-            Shape::Component(component) => {
-                let id = ComponentId(
-                    read_id(&component.format_specific).expect("canonical component identity"),
-                );
-                let preserved = self
-                    .preserved
-                    .components
-                    .iter()
-                    .find(|candidate| candidate.id == id)
-                    .expect("component preservation identity");
-                LayerShapeView::Component(ComponentView {
-                    component,
-                    preserved,
-                })
-            }
-        })
+        self.layer
+            .shapes
+            .iter()
+            .filter_map(move |shape| match shape {
+                Shape::FormatSpecific(_) => None,
+                Shape::Path(path) => {
+                    let id = ContourId(
+                        read_id(&path.format_specific).expect("canonical contour identity"),
+                    );
+                    let preserved = self
+                        .preserved
+                        .contours
+                        .iter()
+                        .find(|candidate| candidate.id == id)
+                        .expect("contour preservation identity");
+                    Some(LayerShapeView::Contour(ContourView { path, preserved }))
+                }
+                Shape::Component(component) => {
+                    let id = ComponentId(
+                        read_id(&component.format_specific).expect("canonical component identity"),
+                    );
+                    let preserved = self
+                        .preserved
+                        .components
+                        .iter()
+                        .find(|candidate| candidate.id == id)
+                        .expect("component preservation identity");
+                    Some(LayerShapeView::Component(ComponentView {
+                        component,
+                        preserved,
+                    }))
+                }
+            })
     }
 
     /// Copy every contour containing a selected point, or every contour for an empty selection.
@@ -439,6 +444,9 @@ impl<'a> PointView<'a> {
             NodeType::OffCurve => LayerPointType::OffCurve,
             NodeType::Curve => LayerPointType::Curve,
             NodeType::QCurve => LayerPointType::QCurve,
+            NodeType::Quartic | NodeType::Hobby | NodeType::Spiro | NodeType::RaphNewSpiral => {
+                unreachable!("canonical layers contain only UFO point types")
+            }
         }
     }
 

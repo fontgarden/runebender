@@ -15,7 +15,7 @@ members = ["crates/nufo"]
 
 [dependencies]
 # Font sources and interchange
-babelfont = { git = "https://github.com/simoncozens/babelfont-rs", rev = "29bdedbbfa7d3150b651dbd7c94fce6b79677ca4", default-features = false, features = ["types", "glyphs", "fontir"] }
+babelfont = { version = "=0.2.5", default-features = false, features = ["types", "glyphs", "fontir"] }
 csv = "1.4"
 glyphslib = "0.2.7"
 norad = "0.18"

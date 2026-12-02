@@ -168,7 +168,7 @@ Decide how the sample asset is installed or embedded, or clearly limit that opti
 Test the advertised editing workflow on a Linux desktop; headless CI does not establish native dialog, input, or GPU behavior.
 
 `cargo install runebender --locked` from crates.io is a separate milestone.
-The current manifests explicitly disable publishing, use the path-only `nufo` package, and depend on Git versions of Xilem/Masonry, Babelfont, NeuralType, img2bez, and spline.
+The current manifests explicitly disable publishing, use the path-only `nufo` package, and depend on Git versions of Xilem/Masonry, NeuralType, img2bez, and spline.
 [Cargo's registry dependency rules](https://doc.rust-lang.org/cargo/reference/specifying-dependencies.html#multiple-locations) require publishable registry dependencies rather than Git/path-only normal dependencies.
 Adding an unrelated registry version as a fallback does not establish that it preserves the fork's behavior, including the current Metal workaround.
 

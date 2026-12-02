@@ -17,13 +17,12 @@ pub(in crate::font) fn layer_from_ufo(
     let mut layer = Layer {
         id: Some(layer_key(id)),
         name: Some(id.name.clone()),
-        width: glyph.width as f32,
         master: if default {
             babelfont::LayerType::DefaultForMaster(id.source.0.to_string())
         } else {
             babelfont::LayerType::AssociatedWithMaster(id.source.0.to_string())
         },
-        ..Layer::default()
+        ..Layer::new(glyph.width as f32)
     };
     let mut contours = Vec::with_capacity(glyph.contours.len());
     for contour in &glyph.contours {
@@ -183,10 +182,7 @@ pub(in crate::font) fn copy_layer(
     for (path, preserved) in layer
         .shapes
         .iter_mut()
-        .filter_map(|shape| match shape {
-            Shape::Path(path) => Some(path),
-            Shape::Component(_) => None,
-        })
+        .filter_map(Shape::as_path_mut)
         .zip(&mut preserved.contours)
     {
         preserved.id = ContourId::next();
@@ -199,10 +195,7 @@ pub(in crate::font) fn copy_layer(
     for (component, preserved) in layer
         .shapes
         .iter_mut()
-        .filter_map(|shape| match shape {
-            Shape::Component(component) => Some(component),
-            Shape::Path(_) => None,
-        })
+        .filter_map(Shape::as_component_mut)
         .zip(&mut preserved.components)
     {
         preserved.id = ComponentId::next();
@@ -279,6 +272,12 @@ fn project_contours(layer: &Layer, preserved: &LayerPreservation) -> Vec<norad::
                         NodeType::OffCurve => norad::PointType::OffCurve,
                         NodeType::Curve => norad::PointType::Curve,
                         NodeType::QCurve => norad::PointType::QCurve,
+                        NodeType::Quartic
+                        | NodeType::Hobby
+                        | NodeType::Spiro
+                        | NodeType::RaphNewSpiral => {
+                            unreachable!("canonical layers contain only UFO point types")
+                        }
                     };
                     let mut point = norad::ContourPoint::new(
                         node.x,

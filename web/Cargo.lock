@@ -155,8 +155,9 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "babelfont"
-version = "0.2.1"
-source = "git+https://github.com/simoncozens/babelfont-rs?rev=29bdedbbfa7d3150b651dbd7c94fce6b79677ca4#29bdedbbfa7d3150b651dbd7c94fce6b79677ca4"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13648c20cadea5415750ae9c16424aa50b6d8511ee8db3ff9ce932d9f46fe598"
 dependencies = [
  "chrono",
  "csv",
@@ -165,7 +166,7 @@ dependencies = [
  "fontc",
  "fontdrasil",
  "fontir",
- "glyphslib",
+ "glyphslib 0.4.1",
  "indexmap 2.14.0",
  "itertools 0.14.0",
  "kurbo 0.13.1",
@@ -774,14 +775,15 @@ dependencies = [
 
 [[package]]
 name = "fea-rs-ast"
-version = "0.2.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9381e48cfcc6efc4e3a23bf2899b748a85d66c83919af98a3e92df1abde6822"
+checksum = "9679b27e99fe57c81c5778faa465a98ca163215665516d8d2a3fb8255ef71a08"
 dependencies = [
  "fea-rs",
  "indexmap 2.14.0",
  "itertools 0.14.0",
  "log",
+ "ordered-float",
  "read-fonts 0.36.0",
  "smol_str",
  "thiserror",
@@ -1188,6 +1190,21 @@ name = "glyphslib"
 version = "0.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fe5fb3dc0f3b04e9eda10beb118910c510a02e2f6f7e99d2981e629c56bd5da2"
+dependencies = [
+ "itertools 0.14.0",
+ "openstep-plist",
+ "paste",
+ "serde",
+ "serde_path_to_error",
+ "serde_with",
+ "thiserror",
+]
+
+[[package]]
+name = "glyphslib"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ab3cfbe26803ecf73f3489e63235d71cdfa9c8e73430352f6c388e245656bc09"
 dependencies = [
  "itertools 0.14.0",
  "openstep-plist",
@@ -2743,7 +2760,7 @@ dependencies = [
  "fontc",
  "fontdrasil",
  "fontir",
- "glyphslib",
+ "glyphslib 0.2.7",
  "harfrust",
  "icu_properties",
  "image",
@@ -3212,8 +3229,9 @@ dependencies = [
 
 [[package]]
 name = "sr-aef"
-version = "0.1.0"
-source = "git+https://github.com/simoncozens/babelfont-rs?rev=29bdedbbfa7d3150b651dbd7c94fce6b79677ca4#29bdedbbfa7d3150b651dbd7c94fce6b79677ca4"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6af013d5b72a6a2e9e4a091bfa9c6b89fea679dccd235d81b4156ac814ae8590"
 dependencies = [
  "fea-rs-ast",
  "fontdrasil",

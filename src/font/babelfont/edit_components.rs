@@ -31,7 +31,7 @@ impl LayerEditDraft {
                 {
                     Some(component)
                 }
-                Shape::Path(_) | Shape::Component(_) => None,
+                Shape::Path(_) | Shape::Component(_) | Shape::FormatSpecific(_) => None,
             })
             .ok_or(DocumentEditError::MissingComponent(id))?;
         if component.reference.as_str() == reference {
@@ -78,7 +78,7 @@ impl LayerEditDraft {
                 {
                     Some(component)
                 }
-                Shape::Path(_) | Shape::Component(_) => None,
+                Shape::Path(_) | Shape::Component(_) | Shape::FormatSpecific(_) => None,
             })
             .expect("preserved component has canonical geometry");
         preserved.transform = exact;
@@ -197,7 +197,7 @@ impl LayerEditDraft {
             .iter()
             .position(|shape| match shape {
                 Shape::Component(component) => read_id(&component.format_specific) == Some(id.0),
-                Shape::Path(_) => false,
+                Shape::Path(_) | Shape::FormatSpecific(_) => false,
             })
             .ok_or(DocumentEditError::MissingComponent(id))?;
         let preserved_index = self
@@ -600,10 +600,7 @@ impl LayerEditDraft {
         self.layer
             .shapes
             .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
+            .filter_map(Shape::as_path_mut)
             .flat_map(|path| &mut path.nodes)
             .find(|node| read_id(&node.format_specific) == Some(id.0))
     }
@@ -634,7 +631,7 @@ impl LayerEditDraft {
     pub(super) fn contour_shape_index(&self, id: ContourId) -> Option<usize> {
         self.layer.shapes.iter().position(|shape| match shape {
             Shape::Path(path) => read_id(&path.format_specific) == Some(id.0),
-            Shape::Component(_) => false,
+            Shape::Component(_) | Shape::FormatSpecific(_) => false,
         })
     }
 }
