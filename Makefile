@@ -8,7 +8,7 @@ FONT ?=
 help:
 	@printf '%-46s %s\n' \
 		'make help' 'List available commands' \
-		'make desktop' 'Build the native editor' \
+		'make install' 'Install the runebender command with Cargo' \
 		'make run FONT=path/to/Font.designspace' 'Run the editor with the nightly toolchain' \
 		'make run-release FONT=path/to/Font.designspace' 'Run an optimized local build' \
 		'make antigravity' 'Build the editor and package the Antigravity integration' \
@@ -28,15 +28,16 @@ run:
 run-release:
 	RUSTFLAGS="-C target-cpu=native" cargo run --profile performance --locked -- $(FONT)
 
-# Build the desktop executable with the pinned toolchain, without launching it.
-.PHONY: desktop
-desktop:
-	cargo build --locked --bin runebender
+.PHONY: install
+install: export CARGO_BUILD_JOBS ?= 2
+install:
+	cargo install --path . --locked --bin runebender
 
 # Build a matched native editor/MCP server and assemble the Google client skills.
 .PHONY: antigravity
 antigravity: export CARGO_BUILD_JOBS ?= 2
-antigravity: desktop
+antigravity:
+	cargo build --locked --bin runebender
 	mkdir -p output/antigravity/plugin
 	install -m 755 target/debug/runebender output/antigravity/runebender
 	install -m 644 integrations/antigravity/plugin.json output/antigravity/plugin/plugin.json

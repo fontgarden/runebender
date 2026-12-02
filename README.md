@@ -63,8 +63,9 @@ Coding agents must also follow [AGENTS.md](AGENTS.md).
 
 ## Local native builds
 
-Run these commands from a checkout of this repository; Cargo uses the pinned Rust toolchain.
-Run `make desktop` to build only the desktop application at `target/debug/runebender`.
+Run these commands from a checkout of this repository with the pinned Rust toolchain.
+Run `make install` to install `runebender` into Cargo's bin directory, usually `~/.cargo/bin`.
+With that directory on your `PATH`, run `runebender` from any directory.
 The web editor has a separate build under `web/`.
 For UI development, run:
 
