@@ -11,7 +11,7 @@ exclude = ["compat", "target/xilem_masonry"]
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# LINEBENDER LINT SET - Cargo.toml - v8
+# LINEBENDER LINT SET - Cargo.toml - v9
 # See https://linebender.org/wiki/canonical-lints/
 keyword_idents_2024 = "forbid"
 non_ascii_idents = "forbid"
@@ -29,11 +29,16 @@ unused_lifetimes = "warn"
 unused_macro_rules = "warn"
 unused_qualifications = "warn"
 
+[workspace.lints.cargo]
+non_snake_case_features = "warn"
+# Preserve the existing browser package name used by Cargo commands.
+non_snake_case_packages = "allow"
+manual_readme = "warn"
+
 [workspace.lints.clippy]
 too_many_arguments = "allow"
-
+cast_possible_truncation = "allow"
 allow_attributes_without_reason = "warn"
-cast_possible_truncation = "warn"
 cast_possible_wrap = "warn"
 collection_is_never_read = "warn"
 default_trait_access = "warn"

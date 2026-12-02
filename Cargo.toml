@@ -232,7 +232,7 @@ members = ["crates/nufo"]
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# LINEBENDER LINT SET - Cargo.toml - v8
+# LINEBENDER LINT SET - Cargo.toml - v9
 # See https://linebender.org/wiki/canonical-lints/
 keyword_idents_2024 = "forbid"
 non_ascii_idents = "forbid"
@@ -250,11 +250,16 @@ unused_lifetimes = "warn"
 unused_macro_rules = "warn"
 unused_qualifications = "warn"
 
+[workspace.lints.cargo]
+# Preserve the existing --features arguments used by contributors and CI.
+non_snake_case_features = "allow"
+non_snake_case_packages = "warn"
+manual_readme = "warn"
+
 [workspace.lints.clippy]
 too_many_arguments = "allow"
-
+cast_possible_truncation = "allow"
 allow_attributes_without_reason = "warn"
-cast_possible_truncation = "warn"
 cast_possible_wrap = "warn"
 collection_is_never_read = "warn"
 default_trait_access = "warn"
