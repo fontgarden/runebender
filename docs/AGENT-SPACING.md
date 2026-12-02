@@ -69,10 +69,10 @@ This trial checks detection of one known error and agreement between the two int
 
 ## Review a proposed change in the editor
 
-Connect your MCP client to `runebender mcp --live` and choose the native editor session for the font copy with `editor_sessions` and `editor_connect`.
 Use the same build for the native editor and the MCP server.
-The built binary's `mcp --install codex claude-code` command registers it in those clients by absolute path.
-OMP can read the repository's `.mcp.json` when this build is on PATH, or use an explicit binary path in its project config. [OMP MCP configuration](https://github.com/can1357/oh-my-pi/blob/main/docs/mcp-config.md)
+Run `runebender mcp --install codex` to register the installed binary by absolute path in Codex, or name another supported client.
+In Oh My Pi, register `runebender mcp --live` as a stdio server using the absolute path to the same binary. [OMP MCP configuration](https://github.com/can1357/oh-my-pi/blob/main/docs/mcp-config.md)
+Choose the native editor session for the font copy with `editor_sessions` and `editor_connect`.
 If several editors are open, check the project path and source before proposing.
 All tools below are also available as `runebender agent call TOOL --session SOCKET --args JSON`.
 

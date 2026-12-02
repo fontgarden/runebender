@@ -75,8 +75,8 @@ Designbot must be installed for image transport.
 Local Chat uses this same capture and sends the image to its configured vision model.
 Graph's existing retained compiled proof images are separate from this active-glyph comparison.
 
-Pi reads `.pi/mcp.json` rather than the root `.mcp.json`.
-With a current Runebender executable on PATH, register it from the font project's directory:
+For supported clients such as Codex, register the installed executable with `runebender mcp --install codex`.
+For Pi, use its project-level registration and run the following from the font project's directory with a current Runebender executable on PATH:
 
 ```sh
 pi mcp add runebender -l --exposure direct -- runebender mcp --live
