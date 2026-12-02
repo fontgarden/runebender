@@ -31,6 +31,7 @@ Commands in these guides run from the repository root unless stated otherwise.
 
 ## Interface and local models
 
+- [Quadratic outlines](QUADRATIC-OUTLINES.md) covers drawing contours, editing segments, and converting layers.
 - [Interface design and headless screenshots](UI-DESIGN.md): shared panel conventions and visual validation.
 - [Local AI reference](LOCAL-AI.md): every local AI feature, agent tool, runtime and model location, checked by `tests/local_ai_reference.rs`.
 - [Google Antigravity setup](ANTIGRAVITY.md) includes the App and CLI connection steps and a spacing proposal with known measurements.

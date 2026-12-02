@@ -1,7 +1,7 @@
 # Runebender
 
 Runebender is an experimental font editor built in Rust with the [Linebender toolkit](https://linebender.org/).
-It opens and saves UFO and Designspace sources and supports cubic and quadratic outlines.
+It opens and saves UFO and Designspace sources and supports cubic and [quadratic outlines](docs/QUADRATIC-OUTLINES.md).
 
 ![Glyph outline editing in Runebender](https://runebender.org/images/runebender-xilem-outline.png)
 
