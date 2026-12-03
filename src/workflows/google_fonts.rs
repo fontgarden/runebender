@@ -105,15 +105,13 @@ pub fn export_family(
     let build_variable = config.build_variable.unwrap_or(true);
     let build_static = config.build_static.unwrap_or(true);
     let build_ttf = build_static && config.build_ttf.unwrap_or(true);
+    let build_webfont = config.build_webfont.unwrap_or(build_static);
     let unsupported = [
         (
             build_static && config.build_otf.unwrap_or(true),
             "static OpenType (OTF/CFF)",
         ),
-        (
-            config.build_webfont.unwrap_or(build_static),
-            "WOFF2 webfonts",
-        ),
+        (build_webfont && !cfg!(feature = "woff2"), "WOFF2 webfonts"),
         (
             build_ttf && config.autohint_ttf.unwrap_or(true),
             "TrueType autohinting",
@@ -212,6 +210,36 @@ pub fn export_family(
             FileMode::Normal,
         )
         .map_err(|error| Failed(format!("{}: {error:?}", path.display())))?;
+        #[cfg(feature = "woff2")]
+        if build_webfont {
+            let web = Path::new("webfonts").join(
+                path.with_extension("woff2")
+                    .file_name()
+                    .expect("the TTF artifact has a filename"),
+            );
+            if !names.insert(web.to_string_lossy().to_ascii_lowercase()) {
+                return Err(Invalid(format!(
+                    "duplicate family export path {}",
+                    web.display()
+                )));
+            }
+            let directory = payload.join("webfonts");
+            fs::create_dir_all(&directory).map_err(|error| Failed(error.to_string()))?;
+            let bytes = compiled
+                .woff2_bytes()
+                .map_err(|error| Failed(error.to_string()))?;
+            guarded_file::write_guarded(
+                &directory,
+                &payload.join(&web),
+                &bytes,
+                None,
+                usize::MAX,
+                ".runebender-export",
+                FileMode::Normal,
+            )
+            .map_err(|error| Failed(format!("{}: {error:?}", web.display())))?;
+            files.push(output.join(web));
+        }
         files.push(output.join(path));
     }
     if files.is_empty() {

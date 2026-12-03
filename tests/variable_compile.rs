@@ -135,6 +135,21 @@ fn project_with_sources(
     .unwrap()
 }
 
+#[cfg(feature = "woff2")]
+#[test]
+fn woff2_round_trips_the_compiled_font() {
+    let original = project().compile().unwrap();
+    let woff2 = original.woff2_bytes().unwrap();
+    assert!(woff2.starts_with(b"wOF2"));
+    let decoded = wuff::decompress_woff2(&woff2).unwrap();
+    let font = runebender::font::compiler::CompiledFont::from_bytes(decoded).unwrap();
+    assert_eq!(font.glyph_order, original.glyph_order);
+    assert_eq!(
+        font.outline("A", &[]).unwrap(),
+        original.outline("A", &[]).unwrap()
+    );
+}
+
 fn project() -> Project {
     project_from_designspace(designspace())
 }

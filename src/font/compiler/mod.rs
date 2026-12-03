@@ -450,6 +450,14 @@ impl CompiledFont {
             .collect()
     }
 
+    /// Wrap this OpenType font in WOFF2 using single-threaded Brotli compression.
+    #[cfg(feature = "woff2")]
+    pub fn woff2_bytes(&self) -> Result<Vec<u8>, CompileError> {
+        // Null table transforms retain the compiler's glyf/loca representation.
+        ttf2woff2::encode_no_transform(&self.bytes, ttf2woff2::BrotliQuality::default())
+            .map_err(|error| CompileError::Backend(format!("WOFF2 encoding: {error}")))
+    }
+
     /// Compile an editor snapshot with its original source glyph names.
     /// `head.modified` uses the captured creation time, not the export wall clock.
     pub fn build(font: babelfont::Font) -> Result<Self, CompileError> {

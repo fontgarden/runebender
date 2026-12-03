@@ -54,6 +54,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 serde_yaml_ng = "=0.10.0"
 sha2 = "0.10"
+ttf2woff2 = { version = "=0.14.1", default-features = false, optional = true }
 toml = "0.8"
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 web-time = "1.1"
@@ -104,6 +105,7 @@ objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, 
 process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "job-object"] }
 
 [dev-dependencies]
+wuff = { version = "=0.2.10", default-features = false, features = ["brotli"] }
 masonry_testing = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf" }
 proptest = { version = "1", default-features = false, features = ["std"] }
 syn = { version = "2.0.119", features = ["full", "visit"] }
@@ -254,11 +256,13 @@ wildcard_dependencies = "warn"
 
 [features]
 default = ["application"]
+woff2 = ["dep:ttf2woff2"]
 macos-updater = ["application", "dep:sparkle-updater", "dep:objc2-foundation"]
 # Enable tests that use a separate Virtua Grotesk checkout.
 # By default, tests use the fonts in tests/fixtures/
 integration-fonts = []
 application = [
+    "woff2",
     "dep:accesskit_consumer",
     "dep:base64",
     "dep:neuraltype-core",

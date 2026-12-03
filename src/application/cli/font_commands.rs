@@ -85,7 +85,7 @@ pub(super) fn spacing_scan(args: &SpacingScanArgs) -> CommandResult {
 pub(in crate::application::cli) struct CompileArgs {
     /// Editable source to read without modifying it.
     source: PathBuf,
-    /// New TTF file to write.
+    /// New TTF or WOFF2 file to write.
     #[arg(long)]
     out: PathBuf,
     /// Export a static instance at normalized axis coordinates such as Weight=0.5.
@@ -107,13 +107,11 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
     use runebender::font::compiler::{CompiledFont, ExportCompileOptions};
     use runebender::font::var_model::Location;
     use runebender::workflows::guarded_file::{self, GuardedFileError};
-    if !args
-        .out
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("ttf"))
-    {
+    let extension = args.out.extension().and_then(std::ffi::OsStr::to_str);
+    let woff2 = extension.is_some_and(|extension| extension.eq_ignore_ascii_case("woff2"));
+    if !woff2 && !extension.is_some_and(|extension| extension.eq_ignore_ascii_case("ttf")) {
         return Err(CliError::usage(
-            "the pinned fontc backend supports TrueType (.ttf) output",
+            "the pinned fontc backend supports TrueType output as .ttf or .woff2",
         ));
     }
     let project = Project::load(&args.source).map_err(CliError::usage)?;
@@ -141,6 +139,13 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
         },
     )
     .map_err(|error| CliError::failed_typed(&error))?;
+    let output_bytes = if woff2 {
+        compiled
+            .woff2_bytes()
+            .map_err(|error| CliError::failed_typed(&error))?
+    } else {
+        compiled.bytes
+    };
     let parent = args
         .out
         .parent()
@@ -149,7 +154,7 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
     guarded_file::write_guarded(
         parent,
         &args.out,
-        &compiled.bytes,
+        &output_bytes,
         None,
         usize::MAX,
         ".runebender-export",
@@ -161,7 +166,7 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
         }
         _ => CliError::failed(format!("{}: {error:?}", args.out.display())),
     })?;
-    let bytes = compiled.bytes.len();
+    let bytes = output_bytes.len();
     Ok(CommandOutput::new(
         json!({"ok":true,"output":args.out,"bytes":bytes}),
         format!("Compiled {} ({bytes} bytes)\n", args.out.display()),
