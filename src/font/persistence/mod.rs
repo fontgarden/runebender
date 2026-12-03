@@ -176,9 +176,8 @@ pub(crate) enum ImportPlan {
         source: Box<ImportedUfo>,
     },
     Designspace {
-        path: PathBuf,
         document: Box<norad::designspace::DesignSpaceDocument>,
-        sources: BTreeMap<String, ImportedUfo>,
+        sources: BTreeMap<String, (PathBuf, ImportedUfo)>,
     },
 }
 
@@ -189,24 +188,42 @@ impl ImportPlan {
             .is_some_and(|extension| extension == "designspace")
         {
             let document = crate::formats::designspace::load(path)?;
-            let directory = path.parent().unwrap_or(Path::new("."));
+            let directory = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let root = fs::canonicalize(directory)
+                .map_err(|error| format!("{}: {error}", directory.display()))?;
+            let mut masters = BTreeMap::new();
+            for source in &document.sources {
+                let filename = Path::new(&source.filename);
+                validate_relative_path(filename, "Designspace source")
+                    .map_err(|error| format!("{}: {error}", path.display()))?;
+                let resolved = fs::canonicalize(root.join(filename)).map_err(|error| {
+                    format!("{}: source {}: {error}", path.display(), filename.display())
+                })?;
+                if resolved == root || !resolved.starts_with(&root) {
+                    return Err(format!(
+                        "{}: Designspace source {} resolves outside the project directory",
+                        path.display(),
+                        filename.display()
+                    ));
+                }
+                if source.layer.is_none() {
+                    masters.insert(source.filename.clone(), resolved);
+                }
+            }
             // Each master is its own UFO on disk, so the masters are read in parallel.
-            let filenames: std::collections::BTreeSet<&String> = document
-                .sources
-                .iter()
-                .filter(|source| source.layer.is_none())
-                .map(|source| &source.filename)
-                .collect();
-            let loaded: Vec<(String, Result<ImportedUfo, String>)> = std::thread::scope(|scope| {
-                let workers: Vec<_> = filenames
-                    .iter()
-                    .map(|filename| {
-                        let source_path = directory.join(filename);
+            let loaded: Vec<_> = std::thread::scope(|scope| {
+                let workers: Vec<_> = masters
+                    .into_iter()
+                    .map(|(filename, source_path)| {
                         let worker = scope.spawn(move || {
-                            load_ufo(&source_path)
-                                .map_err(|error| format!("{}: {error}", source_path.display()))
+                            let imported = load_ufo(&source_path)
+                                .map_err(|error| format!("{}: {error}", source_path.display()))?;
+                            Ok((source_path, imported))
                         });
-                        ((*filename).clone(), worker)
+                        (filename, worker)
                     })
                     .collect();
                 workers
@@ -224,7 +241,6 @@ impl ImportPlan {
                 sources.insert(filename, imported?);
             }
             Ok(Self::Designspace {
-                path: path.to_path_buf(),
                 document: Box::new(document),
                 sources,
             })
@@ -970,6 +986,97 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn designspace_open_rejects_absolute_and_parent_paths() {
+        let scratch = Scratch::new("designspace-paths");
+        let directory = scratch.0.join("project");
+        fs::create_dir(&directory).unwrap();
+        let outside = scratch.0.join("Outside.ufo");
+        write_ufo(&outside, "Regular", false);
+        let path = directory.join("Family.designspace");
+
+        for filename in [outside.to_str().unwrap(), "../Outside.ufo"] {
+            write_single_source_designspace(&path, filename);
+            let error = ImportPlan::read(&path).unwrap_err();
+            assert!(error.contains("unsafe Designspace source path"), "{error}");
+            assert!(error.contains(filename), "{error}");
+        }
+    }
+
+    #[test]
+    fn designspace_open_validates_layer_source_paths() {
+        let scratch = Scratch::new("designspace-layer-path");
+        let path = scratch.0.join("Family.designspace");
+        fs::write(
+            &path,
+            r#"<designspace format="5.0">
+  <sources><source filename="../Outside.ufo" layer="Sketch"><location/></source></sources>
+</designspace>"#,
+        )
+        .unwrap();
+        let error = ImportPlan::read(&path).unwrap_err();
+        assert!(error.contains("unsafe Designspace source path"), "{error}");
+        assert!(error.contains("../Outside.ufo"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn designspace_open_rejects_symlinks_to_external_sources() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = Scratch::new("designspace-external-links");
+        let directory = scratch.0.join("project");
+        fs::create_dir(&directory).unwrap();
+        let outside = scratch.0.join("project-neighbor");
+        fs::create_dir(&outside).unwrap();
+        let outside_ufo = outside.join("Outside.ufo");
+        write_ufo(&outside_ufo, "Regular", false);
+        symlink(&outside, directory.join("linked-dir")).unwrap();
+        symlink(&outside_ufo, directory.join("Linked.ufo")).unwrap();
+        let path = directory.join("Family.designspace");
+
+        for filename in ["Linked.ufo", "linked-dir/Outside.ufo"] {
+            write_single_source_designspace(&path, filename);
+            let error = ImportPlan::read(&path).unwrap_err();
+            assert!(
+                error.contains("resolves outside the project directory"),
+                "{error}"
+            );
+            assert!(error.contains(filename), "{error}");
+        }
+    }
+
+    #[test]
+    fn designspace_open_loads_a_nested_master() {
+        let scratch = Scratch::new("designspace-nested-master");
+        fs::create_dir(scratch.0.join("masters")).unwrap();
+        let ufo = scratch.0.join("masters/Regular.ufo");
+        write_ufo(&ufo, "Regular", false);
+        let designspace = scratch.0.join("Family.designspace");
+        write_single_source_designspace(&designspace, "masters/Regular.ufo");
+
+        let project = Project::load(&designspace).unwrap();
+        let source = project.document_source_path(SourceId(0)).unwrap();
+        assert_eq!(source, fs::canonicalize(&ufo).unwrap());
+        assert_eq!(
+            project.document_designspace().unwrap().sources()[0].filename,
+            "masters/Regular.ufo"
+        );
+    }
+
+    fn write_single_source_designspace(path: &Path, filename: &str) {
+        let filename = quick_xml::escape::escape(filename);
+        fs::write(
+            path,
+            format!(
+                r#"<designspace format="5.0">
+  <sources><source filename="{filename}" stylename="Regular"><location/></source></sources>
+</designspace>"#
+            ),
+        )
+        .unwrap();
     }
 
     #[test]

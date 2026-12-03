@@ -613,18 +613,14 @@ impl Project {
         }
         match super::persistence::ImportPlan::read(path)? {
             super::persistence::ImportPlan::Designspace {
-                path,
                 document,
                 mut sources,
-            } => {
-                let directory = path.parent().unwrap_or(Path::new(".")).to_path_buf();
-                Self::from_designspace(*document, move |filename| {
-                    sources
-                        .remove(filename)
-                        .map(|source| source.into_source_input(directory.join(filename)))
-                        .ok_or_else(|| format!("missing validated source {filename}"))
-                })
-            }
+            } => Self::from_designspace(*document, move |filename| {
+                sources
+                    .remove(filename)
+                    .map(|(path, source)| source.into_source_input(path))
+                    .ok_or_else(|| format!("missing validated source {filename}"))
+            }),
             super::persistence::ImportPlan::Ufo { path, source } => {
                 Self::from_source((*source).into_source_input(path))
                     .map_err(|error| error.to_string())
