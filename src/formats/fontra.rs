@@ -404,6 +404,12 @@ fn read_glyph_files(
         if path.extension().is_none_or(|extension| extension != "json") {
             continue;
         }
+        if !std::fs::symlink_metadata(&path)
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
+            return Err(format!("expected a regular glyph file: {}", path.display()));
+        }
         let glyph = read_json(&path)?;
         let name = glyph["name"].as_str().map_or_else(
             || file_name_to_string(&path.file_stem().unwrap_or_default().to_string_lossy()),
@@ -1063,6 +1069,22 @@ fn compact(name: &str) -> String {
 /// Convert a `.fontra` folder to UFO sources and, when it has axes or several sources, a
 /// designspace. Unread data is listed in the result's warnings.
 pub fn to_ufo_files(folder: &Path) -> Result<ConversionResult, String> {
+    if !std::fs::symlink_metadata(folder)
+        .map_err(|e| e.to_string())?
+        .is_dir()
+    {
+        return Err("expected a real Fontra directory".into());
+    }
+    for name in [FONT_DATA, GLYPH_INFO, FEATURES, KERNING, GLYPHS] {
+        let path = folder.join(name);
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if (name == GLYPHS && meta.is_dir()) || (name != GLYPHS && meta.is_file()) => {
+                ()
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return Err(format!("invalid Fontra input: {}", path.display())),
+        }
+    }
     let font = FontData::read(folder)?;
     let mut warnings = font.warnings.clone();
     let info = GlyphInfo::read(folder)?;
@@ -1103,7 +1125,9 @@ pub fn to_ufo_files(folder: &Path) -> Result<ConversionResult, String> {
         warnings.push(format!("the {kind} kerning table is not read"));
     }
 
-    let scratch = scratch_directory()?;
+    let temporary = crate::helper_process::TemporaryDirectory::new("runebender-fontra")
+        .map_err(|e| e.to_string())?;
+    let scratch = temporary.path();
     let result = (|| {
         let mut document = norad::designspace::DesignSpaceDocument {
             format: 5.0,
@@ -1265,8 +1289,7 @@ pub fn to_ufo_files(folder: &Path) -> Result<ConversionResult, String> {
         }
         Ok::<_, String>(())
     })();
-    let files = result.and_then(|()| collect_text_files(&scratch));
-    let _ = std::fs::remove_dir_all(&scratch);
+    let files = result.and_then(|()| collect_text_files(scratch));
     Ok(ConversionResult {
         family_name: family,
         files: files?,
@@ -1312,19 +1335,6 @@ fn fill_font_info(
     Ok(())
 }
 
-fn scratch_directory() -> Result<std::path::PathBuf, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let path = std::env::temp_dir().join(format!(
-        "runebender-fontra-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&path);
-    std::fs::create_dir_all(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-    Ok(path)
-}
-
 fn collect_text_files(root: &Path) -> Result<Vec<ConvertedFile>, String> {
     let mut files = Vec::new();
     let mut pending = vec![root.to_path_buf()];
@@ -1359,17 +1369,31 @@ fn collect_text_files(root: &Path) -> Result<Vec<ConvertedFile>, String> {
 }
 
 fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|error| format!("{}: {error}", to.display()))?;
+    if !std::fs::symlink_metadata(from)
+        .map_err(|e| e.to_string())?
+        .is_dir()
+    {
+        return Err(format!(
+            "expected a real Fontra directory at {}",
+            from.display()
+        ));
+    }
+    std::fs::create_dir(to).map_err(|error| format!("{}: {error}", to.display()))?;
     for entry in std::fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))? {
-        let path = entry
-            .map_err(|error| format!("{}: {error}", from.display()))?
-            .path();
-        let target = to.join(path.file_name().unwrap_or_default());
-        if path.is_dir() {
+        let entry = entry.map_err(|error| format!("{}: {error}", from.display()))?;
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        if kind.is_dir() {
             copy_folder(&path, &target)?;
-        } else {
+        } else if kind.is_file() {
             std::fs::copy(&path, &target)
                 .map_err(|error| format!("{}: {error}", path.display()))?;
+        } else {
+            return Err(format!(
+                "unsupported symlink or special file: {}",
+                path.display()
+            ));
         }
     }
     Ok(())
@@ -1927,6 +1951,20 @@ mod tests {
             *output
         );
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fontra_rejects_linked_inputs_and_preserved_files() {
+        let temp = crate::helper_process::TemporaryDirectory::new("rb-fontra-symlink").unwrap();
+        let source = temp.path().join("Example.fontra");
+        std::fs::create_dir(&source).unwrap();
+        let target = temp.path().join("original");
+        std::fs::write(&target, "fixture").unwrap();
+        std::os::unix::fs::symlink(&target, source.join(FEATURES)).unwrap();
+        assert!(to_ufo_files(&source).is_err());
+        assert!(copy_folder(&source, &temp.path().join("saved")).is_err());
+        assert_eq!(std::fs::read_to_string(target).unwrap(), "fixture");
     }
 
     #[test]

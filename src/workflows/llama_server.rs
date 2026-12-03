@@ -24,13 +24,21 @@
 //! API, so swapping the child is the whole change.
 
 use std::fmt;
+#[cfg(test)]
 use std::io::{Read as _, Write as _};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+#[cfg(test)]
+use std::net::TcpStream;
+use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::process::Command;
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use super::local_chat::LocalChatEndpoint;
+use super::model_server::{self, ServerProcess};
+use super::process::ProcessCancellation;
 
 /// How a server is started for one model.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,17 +167,16 @@ impl LlamaSettings {
 
 /// A running server and the endpoint that reaches it.
 pub struct LlamaServer {
-    child: Child,
+    process: ServerProcess,
     endpoint: LocalChatEndpoint,
     model: PathBuf,
     settings: LlamaSettings,
-    log: PathBuf,
 }
 
 impl fmt::Debug for LlamaServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LlamaServer")
-            .field("pid", &self.child.id())
+            .field("pid", &self.process.child.id())
             .field("endpoint", &self.endpoint.url())
             .field("model", &self.model)
             .finish_non_exhaustive()
@@ -261,37 +268,6 @@ fn free_port() -> Result<u16, String> {
         .port())
 }
 
-/// One `GET /health`; true on a 200.
-fn healthy(address: SocketAddr) -> bool {
-    let Ok(mut stream) = TcpStream::connect_timeout(&address, Duration::from_millis(500)) else {
-        return false;
-    };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    if stream
-        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-        .is_err()
-    {
-        return false;
-    }
-    let mut head = [0_u8; 64];
-    let mut read = 0;
-    while read < head.len() {
-        match stream.read(&mut head[read..]) {
-            Ok(0) => break,
-            Ok(n) => {
-                read += n;
-                if head[..read].contains(&b'\n') {
-                    break;
-                }
-            }
-            Err(_) => return false,
-        }
-    }
-    let line = String::from_utf8_lossy(&head[..read]);
-    line.starts_with("HTTP/1.1 200") || line.starts_with("HTTP/1.0 200")
-}
-
 impl LlamaServer {
     /// Start a server for `model` on a free loopback port and wait until it
     /// answers `/health`. The alias is the model name the endpoint sends.
@@ -301,8 +277,24 @@ impl LlamaServer {
         alias: &str,
         settings: LlamaSettings,
     ) -> Result<Self, String> {
-        let port = free_port()?;
-        Self::start_on(binary, model, alias, settings, port)
+        Self::start_cancellable(
+            binary,
+            model,
+            alias,
+            settings,
+            &ProcessCancellation::default(),
+        )
+    }
+
+    /// Start a child and stop loading the model if the requesting chat turn is cancelled.
+    pub fn start_cancellable(
+        binary: &Path,
+        model: &Path,
+        alias: &str,
+        settings: LlamaSettings,
+        cancel: &ProcessCancellation,
+    ) -> Result<Self, String> {
+        Self::start_on_cancellable(binary, model, alias, settings, free_port()?, cancel)
     }
 
     /// [`Self::start`] on a chosen port. Tests use this with a stand-in.
@@ -313,21 +305,33 @@ impl LlamaServer {
         settings: LlamaSettings,
         port: u16,
     ) -> Result<Self, String> {
+        Self::start_on_cancellable(
+            binary,
+            model,
+            alias,
+            settings,
+            port,
+            &ProcessCancellation::default(),
+        )
+    }
+
+    fn start_on_cancellable(
+        binary: &Path,
+        model: &Path,
+        alias: &str,
+        settings: LlamaSettings,
+        port: u16,
+        cancel: &ProcessCancellation,
+    ) -> Result<Self, String> {
         if !model.is_file() {
             return Err(format!("model file not found: {}", model.display()));
         }
         let endpoint = LocalChatEndpoint::parse(&format!("http://127.0.0.1:{port}/v1"), alias)
             .map_err(|error| error.to_string())?;
-        let log = std::env::temp_dir().join(format!(
-            "runebender-llama-{}-{port}.log",
-            std::process::id()
-        ));
-        let log_file = std::fs::File::create(&log)
-            .map_err(|error| format!("server log {}: {error}", log.display()))?;
-        let log_err = log_file
-            .try_clone()
-            .map_err(|error| format!("server log {}: {error}", log.display()))?;
-        let mut command = Command::new(binary);
+        let key = model_server::random_token()?;
+        let mut command = crate::helper_process::command(binary, &[]);
+        command.args(["--api-key", &key]);
+        let endpoint = endpoint.with_api_key(key);
         command
             .arg("-m")
             .arg(model)
@@ -341,50 +345,24 @@ impl LlamaServer {
         if let Some(projector) = projector_in(model) {
             command.arg("--mmproj").arg(projector);
         }
-        command
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log_file))
-            .stderr(Stdio::from(log_err));
-        let mut child = command
-            .spawn()
-            .map_err(|error| format!("start {}: {error}", binary.display()))?;
         let address = SocketAddr::from(([127, 0, 0, 1], port));
-        let deadline = Instant::now() + settings.ready_timeout;
-        loop {
-            if healthy(address) {
-                break;
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    return Err(format!(
-                        "llama-server exited before it was ready ({status}); see {}",
-                        log.display()
-                    ));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("llama-server status: {error}"));
-                }
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "llama-server did not become ready within {} s; see {}",
-                    settings.ready_timeout.as_secs(),
-                    log.display()
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        let process = ServerProcess::start(
+            &mut command,
+            "llama-server",
+            settings.ready_timeout,
+            cancel,
+            || {
+                model_server::status(
+                    address,
+                    b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                ) == Some(200)
+            },
+        )?;
         Ok(Self {
-            child,
+            process,
             endpoint,
             model: model.to_path_buf(),
             settings,
-            log,
         })
     }
 
@@ -405,7 +383,7 @@ impl LlamaServer {
 
     /// Where the server's own output goes.
     pub fn log(&self) -> &Path {
-        &self.log
+        &self.process.log
     }
 
     /// Whether this server would serve `model` with `settings` as is.
@@ -415,15 +393,7 @@ impl LlamaServer {
 
     /// False once the child has exited, for whatever reason.
     pub fn is_running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
-    }
-}
-
-impl Drop for LlamaServer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.log);
+        matches!(self.process.child.try_wait(), Ok(None))
     }
 }
 
@@ -561,6 +531,29 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--port", &port.to_string()])
         );
+        let key = recorded
+            .windows(2)
+            .find(|pair| pair[0] == "--api-key")
+            .expect("private API key")[1];
+        assert_eq!(key.len(), 64);
+        assert!(!format!("{:?}", server.endpoint()).contains(key));
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            server.log().metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            server
+                .log()
+                .parent()
+                .unwrap()
+                .metadata()
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
         assert!(recorded.windows(2).any(|w| w == ["-c", "4096"]));
         assert!(recorded.windows(2).any(|w| w == ["--reasoning", "off"]));
         assert!(recorded.contains(&"--jinja") && recorded.contains(&"--no-webui"));
@@ -641,6 +634,57 @@ mod tests {
         std::fs::write(dir.0.join(SETTINGS_FILE), "[1,2]").unwrap();
         let error = LlamaSettings::for_folder(&dir.0).unwrap_err();
         assert!(error.contains("expected a JSON object"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancelling_model_readiness_reaps_both_kinds_of_child() {
+        use crate::workflows::whisper_server::WhisperServer;
+        for name in ["llama", "whisper"] {
+            let dir = scratch(&format!("cancel-{name}"));
+            let model = fake_model(&dir.0);
+            let pidfile = dir.0.join("pid");
+            let binary = script(
+                &dir.0,
+                &format!("echo $$ > '{}'\nexec sleep 30", pidfile.display()),
+            );
+            let cancel = ProcessCancellation::default();
+            let request = cancel.clone();
+            let worker = std::thread::spawn(move || match name {
+                "llama" => LlamaServer::start_cancellable(
+                    &binary,
+                    &model,
+                    "m",
+                    LlamaSettings::default(),
+                    &request,
+                )
+                .unwrap_err(),
+                _ => WhisperServer::start_cancellable(&binary, &model, &request).unwrap_err(),
+            });
+            let started = Instant::now();
+            let pid = loop {
+                if let Ok(pid) = std::fs::read_to_string(&pidfile)
+                    && !pid.trim().is_empty()
+                {
+                    break pid;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(5),
+                    "stand-in did not start"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            cancel.cancel();
+            assert!(worker.join().unwrap().contains("cancelled"));
+            assert!(
+                !Command::new("kill")
+                    .args(["-0", pid.trim()])
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
     }
 
     #[cfg(unix)]

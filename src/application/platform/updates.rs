@@ -30,6 +30,13 @@ mod native {
         if STARTED.replace(true) {
             return;
         }
+        let defaults = objc2_foundation::NSUserDefaults::standardUserDefaults();
+        if super::updates_disabled(
+            std::env::var_os("RUNEBENDER_DISABLE_UPDATES").as_deref(),
+            defaults.boolForKey(objc2_foundation::ns_string!("RunebenderDisableUpdates")),
+        ) {
+            return;
+        }
         let config = UpdaterConfig {
             relaunch_handler: Some(Rc::new(|_, continuation| {
                 // Do not open a modal prompt inside Sparkle's delegate callback.
@@ -116,3 +123,21 @@ pub(crate) fn poll(_app: &mut crate::application::workspace::AppState) {}
 
 #[cfg(not(feature = "macos-updater"))]
 pub(crate) fn check(_app: &mut crate::application::workspace::AppState) {}
+
+#[cfg(any(feature = "macos-updater", test))]
+fn updates_disabled(environment: Option<&std::ffi::OsStr>, preference: bool) -> bool {
+    preference || environment == Some(std::ffi::OsStr::new("1"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::updates_disabled;
+
+    #[test]
+    fn either_administrator_setting_disables_update_initialization() {
+        assert!(updates_disabled(Some("1".as_ref()), false));
+        assert!(updates_disabled(None, true));
+        assert!(!updates_disabled(Some("0".as_ref()), false));
+        assert!(!updates_disabled(None, false));
+    }
+}

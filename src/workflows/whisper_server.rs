@@ -20,14 +20,22 @@ use std::fmt;
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::process::Command;
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
+
+use super::model_server::{self, ServerProcess};
+use super::process::ProcessCancellation;
 
 /// The sample rate whisper models are trained on and the server expects.
 pub const SAMPLE_RATE: u32 = 16_000;
 
 /// How long to wait for the server to answer requests after it starts.
 const READY_TIMEOUT: Duration = Duration::from_secs(60);
+
+const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 
 /// How long one transcription may take, end to end.
 const TRANSCRIBE_TIMEOUT: Duration = Duration::from_secs(120);
@@ -163,16 +171,15 @@ pub fn wav(samples: &[f32]) -> Vec<u8> {
 
 /// A running server and where it listens.
 pub struct WhisperServer {
-    child: Child,
+    process: ServerProcess,
     address: SocketAddr,
     model: PathBuf,
-    log: PathBuf,
 }
 
 impl fmt::Debug for WhisperServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WhisperServer")
-            .field("pid", &self.child.id())
+            .field("pid", &self.process.child.id())
             .field("address", &self.address)
             .field("model", &self.model)
             .finish_non_exhaustive()
@@ -199,8 +206,12 @@ fn exchange(address: SocketAddr, request: &[u8], timeout: Duration) -> Result<Ve
         .map_err(|error| format!("whisper-server: {error}"))?;
     let mut response = Vec::new();
     stream
+        .take(MAX_RESPONSE_BYTES as u64 + 1)
         .read_to_end(&mut response)
         .map_err(|error| format!("whisper-server: {error}"))?;
+    if response.len() > MAX_RESPONSE_BYTES {
+        return Err("whisper-server response exceeds the byte limit".into());
+    }
     Ok(response)
 }
 
@@ -219,85 +230,60 @@ fn split_response(response: &[u8]) -> Result<(u16, &[u8]), String> {
     Ok((status, &response[end + 4..]))
 }
 
-fn ready(address: SocketAddr) -> bool {
-    exchange(
-        address,
-        b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-        Duration::from_secs(2),
-    )
-    .ok()
-    .and_then(|response| split_response(&response).ok().map(|(status, _)| status))
-    .is_some_and(|status| status < 500)
-}
-
 impl WhisperServer {
     /// Start a server for `model` on a free loopback port and wait until it
     /// answers.
     pub fn start(binary: &Path, model: &Path) -> Result<Self, String> {
-        let port = free_port()?;
-        Self::start_on(binary, model, port)
+        Self::start_cancellable(binary, model, &ProcessCancellation::default())
+    }
+
+    /// Start a child and stop loading the speech model if its recording job is cancelled.
+    pub fn start_cancellable(
+        binary: &Path,
+        model: &Path,
+        cancel: &ProcessCancellation,
+    ) -> Result<Self, String> {
+        Self::start_on_cancellable(binary, model, free_port()?, cancel)
     }
 
     /// [`Self::start`] on a chosen port. Tests use this with a stand-in.
     pub fn start_on(binary: &Path, model: &Path, port: u16) -> Result<Self, String> {
+        Self::start_on_cancellable(binary, model, port, &ProcessCancellation::default())
+    }
+
+    fn start_on_cancellable(
+        binary: &Path,
+        model: &Path,
+        port: u16,
+        cancel: &ProcessCancellation,
+    ) -> Result<Self, String> {
         if !model.is_file() {
             return Err(format!("speech model not found: {}", model.display()));
         }
-        let log = std::env::temp_dir().join(format!(
-            "runebender-whisper-{}-{port}.log",
-            std::process::id()
-        ));
-        let log_file = std::fs::File::create(&log)
-            .map_err(|error| format!("server log {}: {error}", log.display()))?;
-        let log_err = log_file
-            .try_clone()
-            .map_err(|error| format!("server log {}: {error}", log.display()))?;
-        let mut child = Command::new(binary)
+        let mut command = crate::helper_process::command(binary, &[]);
+        command
             .arg("-m")
             .arg(model)
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
-            .args(["--language", "en", "--no-timestamps"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log_file))
-            .stderr(Stdio::from(log_err))
-            .spawn()
-            .map_err(|error| format!("start {}: {error}", binary.display()))?;
+            .args(["--language", "en", "--no-timestamps"]);
         let address = SocketAddr::from(([127, 0, 0, 1], port));
-        let deadline = Instant::now() + READY_TIMEOUT;
-        loop {
-            if ready(address) {
-                break;
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    return Err(format!(
-                        "whisper-server exited before it was ready ({status}); see {}",
-                        log.display()
-                    ));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("whisper-server status: {error}"));
-                }
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "whisper-server did not become ready within {} s; see {}",
-                    READY_TIMEOUT.as_secs(),
-                    log.display()
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
+        let process = ServerProcess::start(
+            &mut command,
+            "whisper-server",
+            READY_TIMEOUT,
+            cancel,
+            || {
+                model_server::status(
+                    address,
+                    b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                )
+                .is_some_and(|status| (200..500).contains(&status))
+            },
+        )?;
         Ok(Self {
-            child,
+            process,
             address,
             model: model.to_path_buf(),
-            log,
         })
     }
 
@@ -308,13 +294,13 @@ impl WhisperServer {
 
     /// False once the child has exited, for whatever reason.
     pub fn is_running(&mut self) -> bool {
-        matches!(self.child.try_wait(), Ok(None))
+        matches!(self.process.child.try_wait(), Ok(None))
     }
 
     /// The words in `samples`, mono at [`SAMPLE_RATE`]. `prompt` is text
     /// in the expected vocabulary, which steers spelling toward it.
     pub fn transcribe(&self, samples: &[f32], prompt: &str) -> Result<String, String> {
-        let boundary = "runebender-voice-7f3a9c";
+        let boundary = model_server::random_token()?;
         let mut body = Vec::new();
         let mut field = |name: &str, value: &str| {
             body.extend_from_slice(
@@ -361,14 +347,6 @@ impl WhisperServer {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "))
-    }
-}
-
-impl Drop for WhisperServer {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = std::fs::remove_file(&self.log);
     }
 }
 
@@ -429,6 +407,23 @@ mod tests {
     }
 
     #[test]
+    fn oversized_http_response_is_rejected() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1];
+            stream.read_exact(&mut request).unwrap();
+            stream
+                .write_all(&vec![b'x'; MAX_RESPONSE_BYTES + 1])
+                .unwrap();
+        });
+        let error = exchange(address, b"?", Duration::from_secs(2)).unwrap_err();
+        assert!(error.contains("byte limit"), "{error}");
+        server.join().unwrap();
+    }
+
+    #[test]
     fn a_transcription_is_read_from_the_json_text_field() {
         use std::sync::mpsc;
         let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -462,10 +457,16 @@ mod tests {
                 .unwrap();
         });
         let server = WhisperServer {
-            child: Command::new("sleep").arg("30").spawn().unwrap(),
+            process: ServerProcess::start(
+                Command::new("sleep").arg("30"),
+                "whisper-test",
+                Duration::from_secs(1),
+                &ProcessCancellation::default(),
+                || true,
+            )
+            .unwrap(),
             address,
             model: PathBuf::new(),
-            log: std::env::temp_dir().join("runebender-whisper-test-none.log"),
         };
         let text = server
             .transcribe(&[0.0; 160], "glyph, sidebearing")

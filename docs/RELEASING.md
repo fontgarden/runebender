@@ -136,7 +136,8 @@ Dependency review and the advisory check are not claims of a complete third-part
 
 Normal `cargo run` and Linux builds omit the native updater.
 The DMG script enables it by default, installs Sparkle under `Contents/Frameworks`, and links only through the app-relative framework path.
-`--without-updates` is a local-only packaging option; public packages must include update support.
+Use `--without-updates` for a signed managed distribution that omits Sparkle.
+For a bundle that includes Sparkle, set `RUNEBENDER_DISABLE_UPDATES=1` or the Boolean preference `RunebenderDisableUpdates` in the `org.runebender.Runebender` domain to disable updater initialization at launch.
 
 ### Hosting and website downloads
 

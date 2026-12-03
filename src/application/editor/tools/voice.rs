@@ -366,7 +366,11 @@ impl Workspace {
                     .is_some_and(|current| current.model() == model && current.is_running());
                 if !reuse {
                     *slot = None;
-                    *slot = Some(WhisperServer::start(&binary, &model)?);
+                    *slot = Some(WhisperServer::start_cancellable(
+                        &binary,
+                        &model,
+                        &job.cancellation,
+                    )?);
                 }
                 slot.as_ref()
                     .expect("server just checked or started")

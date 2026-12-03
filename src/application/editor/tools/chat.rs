@@ -197,6 +197,7 @@ fn ensure_llama_server(
     binary: &Path,
     gguf: &Path,
     folder: &Path,
+    cancellation: &ProcessCancellation,
 ) -> Result<LocalChatEndpoint, String> {
     let settings = LlamaSettings::for_folder(folder)?;
     let mut slot = server.lock().unwrap_or_else(|error| error.into_inner());
@@ -209,7 +210,13 @@ fn ensure_llama_server(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("local");
-        *slot = Some(LlamaServer::start(binary, gguf, alias, settings)?);
+        *slot = Some(LlamaServer::start_cancellable(
+            binary,
+            gguf,
+            alias,
+            settings,
+            cancellation,
+        )?);
     }
     Ok(slot
         .as_ref()
@@ -443,9 +450,13 @@ impl Workspace {
         std::thread::spawn(move || {
             let endpoint = match (endpoint, llama) {
                 (Some(endpoint), _) => Some(Ok(endpoint)),
-                (None, Some((binary, gguf, folder))) => {
-                    Some(ensure_llama_server(&server, &binary, &gguf, &folder))
-                }
+                (None, Some((binary, gguf, folder))) => Some(ensure_llama_server(
+                    &server,
+                    &binary,
+                    &gguf,
+                    &folder,
+                    &job.cancellation,
+                )),
                 (None, None) => None,
             };
             let result = if let Some(endpoint) = endpoint {

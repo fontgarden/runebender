@@ -20,6 +20,12 @@ preview and `cpal` for the microphone.
 | FontGarden `glyphlab.sketch2glyph` (Python) | Brush, Draft with Virtua | `runtime.json` or `RUNEBENDER_SKETCH_REPOSITORY` |
 | post-opentype `train-nufo.sh` and `neuraltype-core` | Neural training, Model preview | `[neural]` in `~/.config/runebender/config.toml` |
 
+Editor-managed chat and voice servers inherit only `PATH`, `HOME`, and `TMPDIR` when set.
+Each startup creates a private temporary directory and an exclusive log file, with Unix permissions `0700` and `0600`.
+Cancelling a job during model loading stops and reaps its child.
+Failed startup messages name the retained log for diagnosis.
+Successful sessions remove their logs when the server closes.
+
 The MCP server (`runebender mcp`) runs no model. The connected client supplies it.
 
 All features follow the same rules. A model result is a proposal. Only the
@@ -44,6 +50,8 @@ Rail tab Chat. Source: `src/application/view/panels/chat.rs`,
   4. `font-ml chat`.
 - The child server listens on loopback only, with context 32768, thinking off
   and `-ngl 99`. It stops when the model changes, the panel closes or the editor quits.
+- Each supervised chat server receives a fresh system-generated API key at launch.
+  The editor sends that key in its HTTP bearer authorization header.
 - A `model.json` beside the GGUF sets `context`, `thinking`, `temperature`, `top_p`,
   `top_k`, `min_p`, `presence_penalty` and `template_kwargs`.
 - Tools the model can call: `design_context`, `project_info`, `font_info`,
@@ -75,6 +83,7 @@ Microphone button in Chat. Source: `src/application/editor/tools/voice.rs`,
 
 - Records up to 90 s and sends 16 kHz mono WAV to `POST /inference`, with a
   vocabulary prompt and the family name.
+- Each transcription uses a fresh multipart boundary and accepts a response up to 1 MiB including headers.
 - The microphone icon becomes sound bars while it listens; pressing them stops it.
 - Puts the text in the field, after any text already there. The designer checks it and sends it.
 - A bracketed transcription such as `(audience mumbling)` counts as nothing heard.
@@ -233,8 +242,10 @@ Source: `crates/nufo`, `src/application/editor/tools/label.rs`,
 - The Label tool shows the Samples section in the inspector.
 - The Neural section has Train, Train this sample, Cancel, Reset preview, and the
   trained versions with score and epochs.
-- Training runs `train-nufo.sh` from post-opentype. When `train_host` answers over
-  ssh it trains there, otherwise on this machine. Versions go to `<Name>.models/<NNN>/`.
+- Training requires a configured post-opentype checkout and runs locally by default.
+  The editor starts its `train-nufo.sh` with an explicit environment allowlist.
+  When a configured `train_host` answers over SSH, training runs there.
+  Versions go to `<Name>.models/<NNN>/`.
 - `[neural]` keys: `post_opentype`, `train_host`, `epochs` (800), `sample_epochs` (200).
 - The preview strip has Pieces, which assembles labeled pieces with no model, and
   Model, which draws with a trained version through `neuraltype-core`.

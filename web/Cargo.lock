@@ -2771,6 +2771,7 @@ dependencies = [
  "fontc",
  "fontdrasil",
  "fontir",
+ "getrandom 0.4.3",
  "glyphslib 0.2.7",
  "harfrust",
  "icu_properties",

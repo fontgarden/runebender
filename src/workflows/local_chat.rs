@@ -3,7 +3,7 @@
 
 //! Bounded inference requests to an already running local chat server.
 //!
-//! The endpoint owns only its address and model name. The external `font-ml serve`
+//! A supervised child also requires its per-launch bearer token. The external `font-ml serve`
 //! process keeps the model resident across requests; this module neither starts it
 //! nor stores model runtime state in a font document. Cancellation stops waiting
 //! for a response but cannot stop inference already running in that server.
@@ -25,11 +25,21 @@ use std::net::TcpStream;
 use std::time::Instant;
 
 /// A loopback HTTP endpoint for a model held by an external server.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LocalChatEndpoint {
     address: SocketAddr,
     base_url: String,
     model: String,
+    api_key: Option<String>,
+}
+
+impl fmt::Debug for LocalChatEndpoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LocalChatEndpoint")
+            .field("base_url", &self.base_url)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
 }
 
 impl LocalChatEndpoint {
@@ -100,7 +110,13 @@ impl LocalChatEndpoint {
             address,
             base_url,
             model: model.into(),
+            api_key: None,
         })
+    }
+
+    pub(super) fn with_api_key(mut self, key: String) -> Self {
+        self.api_key = Some(key);
+        self
     }
 
     /// The model name configured by the host.
@@ -174,8 +190,13 @@ impl LocalChatEndpoint {
             IpAddr::V4(ip) => format!("{ip}:{}", self.address.port()),
             IpAddr::V6(ip) => format!("[{ip}]:{}", self.address.port()),
         };
+        let authorization = self
+            .api_key
+            .as_ref()
+            .map(|key| format!("Authorization: Bearer {key}\r\n"))
+            .unwrap_or_default();
         let head = format!(
-            "POST {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "POST {path} HTTP/1.1\r\nHost: {host}\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             body.len()
         );
         write_bounded(&mut stream, head.as_bytes(), deadline, cancellation)?;
@@ -757,6 +778,53 @@ mod tests {
             requests
         });
         (address, task)
+    }
+
+    #[test]
+    fn supervised_chat_sends_its_bearer_key() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            use std::io::{BufRead as _, BufReader};
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut stream);
+            let mut headers = String::new();
+            loop {
+                let mut line = String::new();
+                assert!(reader.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                headers.push_str(&line);
+            }
+            let length: usize = headers
+                .lines()
+                .find_map(|line| line.strip_prefix("Content-Length: "))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            assert!(
+                headers
+                    .lines()
+                    .any(|line| line == "Authorization: Bearer fixture-key")
+            );
+            stream
+                .write_all(&response("200 OK", br#"{"choices":[]}"#))
+                .unwrap();
+        });
+        let endpoint = LocalChatEndpoint::parse(&format!("http://{address}"), "model")
+            .unwrap()
+            .with_api_key("fixture-key".into());
+        endpoint
+            .complete(
+                &serde_json::json!({}),
+                LocalChatLimits::default(),
+                &ProcessCancellation::default(),
+            )
+            .unwrap();
+        server.join().unwrap();
     }
 
     #[test]

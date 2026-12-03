@@ -65,11 +65,18 @@ impl TemporaryDirectory {
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }
+
+    /// Keep the directory and return its path for later inspection.
+    pub(crate) fn keep(mut self) -> PathBuf {
+        std::mem::take(&mut self.path)
+    }
 }
 
 impl Drop for TemporaryDirectory {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
+        if !self.path.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.path);
+        }
     }
 }
 

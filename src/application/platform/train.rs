@@ -154,14 +154,37 @@ fn version_at(path: PathBuf, name: String) -> ModelVersion {
     }
 }
 
+fn training_command(program: &str, remote: bool) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    command.env_clear();
+    for key in ["PATH", "HOME", "TMPDIR", "CARGO_HOME", "RUSTUP_HOME"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    if remote && let Some(agent) = std::env::var_os("SSH_AUTH_SOCK") {
+        command.env("SSH_AUTH_SOCK", agent);
+    }
+    command
+}
+
+fn valid_host(host: &str) -> bool {
+    !host.is_empty()
+        && !host.starts_with('-')
+        && host
+            .bytes()
+            .all(|ch| ch.is_ascii_alphanumeric() || b"._:@-".contains(&ch))
+}
+
 /// The host answers ssh within a few seconds.
 fn host_answers(host: &str) -> bool {
-    std::process::Command::new("ssh")
+    training_command("ssh", true)
         .args([
             "-o",
             "ConnectTimeout=5",
             "-o",
             "BatchMode=yes",
+            "--",
             host,
             "true",
         ])
@@ -218,7 +241,12 @@ impl Workspace {
             .to_string_lossy()
             .into_owned();
         let settings = crate::application::platform::config::neural();
-        let script = settings.post_opentype.join("scripts/train-nufo.sh");
+        let Some(checkout) = &settings.post_opentype else {
+            self.note =
+                "Set [neural] post_opentype to the training checkout in the config file".into();
+            return;
+        };
+        let script = checkout.join("scripts/train-nufo.sh");
         if !script.exists() {
             self.note = format!(
                 "No training script at {}; set [neural] post_opentype in the config file",
@@ -348,6 +376,17 @@ fn run(
     name: &str,
     out_dir: &Path,
 ) -> Result<String, String> {
+    if settings
+        .train_host
+        .as_deref()
+        .is_some_and(|host| !valid_host(host))
+    {
+        return Err("invalid SSH training host in [neural] train_host".into());
+    }
+    let checkout = settings
+        .post_opentype
+        .as_deref()
+        .ok_or("no training checkout configured")?;
     let host = settings
         .train_host
         .as_deref()
@@ -355,13 +394,13 @@ fn run(
         .map(str::to_string);
     *job.place.lock().unwrap_or_else(|e| e.into_inner()) =
         host.clone().unwrap_or_else(|| "this machine".into());
-    let mut command = std::process::Command::new("sh");
+    let mut command = training_command("sh", host.is_some());
     command
         .arg(script)
         .arg(source)
         .arg(name)
         .arg(epochs.to_string())
-        .current_dir(&settings.post_opentype)
+        .current_dir(checkout)
         .env("OUT_DIR", out_dir)
         .env("NTF_ONLY", only.unwrap_or_default());
     match &host {
@@ -444,6 +483,14 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test]
+    fn ssh_training_host_must_be_one_destination_argument() {
+        for bad in ["", "-oBadOption", "user name", "host; other"] {
+            assert!(!valid_host(bad), "{bad}");
+        }
+        assert!(valid_host("user@build-01.example.org"));
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_fake_script_streams_its_lines_and_finishes() {
@@ -463,7 +510,7 @@ mod tests {
             place: Arc::new(Mutex::new(String::new())),
         };
         let settings = crate::application::platform::config::Neural {
-            post_opentype: dir.clone(),
+            post_opentype: Some(dir.clone()),
             train_host: None,
             epochs: 7,
             sample_epochs: 3,

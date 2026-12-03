@@ -195,7 +195,7 @@ pub fn run(
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
-    use std::fs::{self, File, OpenOptions};
+    use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
     use std::path::Path;
     use std::process::{Child, Stdio};

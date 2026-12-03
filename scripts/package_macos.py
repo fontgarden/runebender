@@ -89,8 +89,6 @@ def package(args):
         raise RuntimeError(f"Icon does not exist: {args.icon}")
     if args.icon and args.icon.suffix.lower() not in (".icns", ".png"):
         raise RuntimeError("--icon must be a macOS .icns file or a square PNG")
-    if args.identity and args.without_updates:
-        raise RuntimeError("Public packages must include the updater; --without-updates is for local tests")
     config = sparkle.configuration()
     vendor = None if args.without_updates else sparkle.framework()
 
@@ -109,6 +107,8 @@ def package(args):
         raise RuntimeError("This architecture has not been enabled for public release in release.toml")
     arch, label = TARGETS[target]
     mode = "notarized" if args.identity else "local"
+    if args.without_updates and args.identity:
+        mode += "-managed"
     name = f"Runebender-{version}-macos-{label}-{mode}"
     target_dir = Path(metadata["target_directory"])
     started = datetime.now(timezone.utc)
@@ -321,7 +321,7 @@ def main():
     parser.add_argument("--output", type=Path, help="new output directory; never overwrites a build")
     parser.add_argument(
         "--without-updates", action="store_true",
-        help="local-only developer build without Sparkle; public packages always include updates",
+        help="omit Sparkle for managed distributions or local builds",
     )
     args = parser.parse_args()
     try:

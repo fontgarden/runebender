@@ -16,8 +16,8 @@
 //! command_nudge = 64 # Command, Shift and an arrow key; default eight Shift nudges
 //!
 //! [neural]
-//! post_opentype = "/Users/me/GH/repos/post-opentype"  # default ~/GH/repos/post-opentype
-//! train_host = "kiln"   # ssh host that trains; "" for this machine; default kiln
+//! post_opentype = "/path/to/post-opentype"  # training requires a configured checkout
+//! train_host = "trainer"   # optional SSH host; defaults to local training
 //! epochs = 800
 //! sample_epochs = 200   # a run on one sample alone
 //!
@@ -78,7 +78,7 @@ pub(crate) struct NeuralConfig {
 /// Where training happens and for how long, with the defaults filled in.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Neural {
-    pub post_opentype: PathBuf,
+    pub post_opentype: Option<PathBuf>,
     pub train_host: Option<String>,
     pub epochs: u32,
     pub sample_epochs: u32,
@@ -165,23 +165,15 @@ impl Config {
             .unwrap_or(runebender::outline::point_ops::DEFAULT_GRID_SPACING)
     }
 
-    /// The training settings this config gives, with the defaults filled in: the checkout at
-    /// `~/GH/repos/post-opentype`, kiln, 800 epochs, 200 for one sample.
+    /// Training uses the local machine unless the user configures an SSH host.
     fn neural(&self) -> Neural {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
         Neural {
-            post_opentype: self
+            post_opentype: self.neural.post_opentype.clone(),
+            train_host: self
                 .neural
-                .post_opentype
+                .train_host
                 .clone()
-                .unwrap_or_else(|| home.join("GH/repos/post-opentype")),
-            train_host: match self.neural.train_host.as_deref() {
-                None => Some("kiln".into()),
-                Some("") => None,
-                Some(host) => Some(host.into()),
-            },
+                .filter(|host| !host.is_empty()),
             epochs: self.neural.epochs.filter(|e| *e > 0).unwrap_or(800),
             sample_epochs: self.neural.sample_epochs.filter(|e| *e > 0).unwrap_or(200),
         }
@@ -267,6 +259,13 @@ mod tests {
         assert!(message.contains("config.toml line 2"), "{message}");
         assert!(message.contains("gird"), "{message}");
         assert_eq!(from_text("", path).1, None);
+    }
+
+    #[test]
+    fn training_has_no_implicit_checkout_or_ssh_host() {
+        let settings = Config::default().neural();
+        assert!(settings.train_host.is_none());
+        assert!(settings.post_opentype.is_none());
     }
 
     #[test]

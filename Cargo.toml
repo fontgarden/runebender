@@ -76,6 +76,10 @@ regex = { version = "1", optional = true }
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"], optional = true }
 tokio = { version = "1", features = ["rt", "sync", "time"], optional = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# System randomness for supervised model-server credentials and request boundaries.
+getrandom = "=0.4.3"
+
 [target.'cfg(unix)'.dependencies]
 # Directory-relative file operations and effective user identity.
 rustix = { version = "1.1.6", features = ["fs", "process"] }
@@ -85,6 +89,7 @@ nix = { version = "0.31.3", default-features = false, features = ["socket", "use
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Reviewed safe main-thread API; native framework is separately pinned in release.toml.
+objc2-foundation = { version = "=0.3.2", optional = true, default-features = false, features = ["std", "NSString", "NSUserDefaults"] }
 sparkle-updater = { version = "=0.1.0", optional = true }
 muda = { version = "0.19", optional = true }
 objc2 = { version = "0.6.4", optional = true }
@@ -238,7 +243,7 @@ wildcard_dependencies = "warn"
 
 [features]
 default = ["application"]
-macos-updater = ["application", "dep:sparkle-updater"]
+macos-updater = ["application", "dep:sparkle-updater", "dep:objc2-foundation"]
 # Enable tests that use a separate Virtua Grotesk checkout.
 # By default, tests use the fonts in tests/fixtures/
 integration-fonts = []
