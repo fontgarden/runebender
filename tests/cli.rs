@@ -228,6 +228,111 @@ fn compiles_a_named_static_instance_as_woff2() {
 }
 
 #[test]
+fn static_exports_apply_designspace_cross_axis_mappings_without_opening_the_project() {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
+    let (scratch, sources) = scratch_copy(&source);
+    let designspace = sources.join("Core.designspace");
+    let original = std::fs::read_to_string(&designspace).unwrap();
+    let with_width = original
+        .replace(
+            "</axes>",
+            r#"<axis name="Width" tag="wdth" minimum="100" default="100" maximum="200"/></axes>"#,
+        )
+        .replace(
+            "<sources>",
+            r#"<rules><rule name="lighter weight">
+            <conditionset><condition name="Weight" maximum="575"/></conditionset>
+            <sub name="A" with="V"/>
+        </rule></rules><sources>"#,
+        );
+    let mapped = with_width
+        .replace(
+            "</axes>",
+            r#"<mappings><mapping>
+                <input><dimension name="Weight" xvalue="700"/><dimension name="Width" xvalue="200"/></input>
+                <output><dimension name="Weight" xvalue="550"/></output>
+            </mapping></mappings></axes>"#,
+        )
+        .replace(
+            r#"<instance name="Bold" stylename="Bold"><location><dimension name="Weight" xvalue="700"/></location>"#,
+            r#"<instance name="Bold" stylename="Bold"><location><dimension name="Weight" xvalue="700"/><dimension name="Width" xvalue="200"/></location>"#,
+        );
+    std::fs::write(&designspace, &mapped).unwrap();
+    let flat = sources.join("Flat.designspace");
+    std::fs::write(&flat, with_width).unwrap();
+    let named = scratch.path().join("Named.ttf");
+    let explicit = scratch.path().join("Explicit.ttf");
+    let baseline = scratch.path().join("Expected.ttf");
+    for (source, path, location) in [
+        (&designspace, &named, "Bold"),
+        (&designspace, &explicit, "Weight=1,Width=1"),
+        (&flat, &baseline, "Weight=0.5,Width=1"),
+    ] {
+        let (code, result) = run(&[
+            "compile",
+            source.to_str().unwrap(),
+            "--out",
+            path.to_str().unwrap(),
+            "--instance",
+            location,
+        ]);
+        assert_eq!(code, 0, "{result}");
+    }
+    let bytes = [&named, &explicit, &baseline].map(|path| std::fs::read(path).unwrap());
+    let fonts = bytes
+        .each_ref()
+        .map(|bytes| skrifa::FontRef::new(bytes).unwrap());
+    assert_eq!(fonts[0].os2().unwrap().us_weight_class(), 700);
+    assert!(fonts[0].fvar().is_err());
+    let advance = |font: &skrifa::FontRef<'_>| {
+        let id = font.charmap().map('A').unwrap();
+        font.hmtx().unwrap().advance(id).unwrap()
+    };
+    assert_eq!(advance(&fonts[0]), advance(&fonts[2]));
+    assert_eq!(advance(&fonts[1]), advance(&fonts[2]));
+    for bytes in bytes {
+        let shaper = runebender::text::shape::ShapingFont::from_bytes(bytes).unwrap();
+        let glyphs = shaper.shape("A", false).unwrap();
+        assert_eq!(shaper.glyph_name(glyphs[0].glyph_id), Some("V"));
+    }
+
+    let config = sources.join("config.yaml");
+    std::fs::write(
+        &config,
+        "sources: [Core.designspace]\nbuildVariable: false\nbuildOTF: false\nbuildWebfont: false\nautohintTTF: false\n",
+    ).unwrap();
+    let batch = scratch.path().join("StaticFamily");
+    let (code, result) = run(&[
+        "export",
+        "--config",
+        config.to_str().unwrap(),
+        "--out",
+        batch.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(std::fs::read_dir(batch.join("ttf")).unwrap().count(), 4);
+
+    let published = scratch.path().join("Variable.ttf");
+    let (code, result) = run(&[
+        "compile",
+        designspace.to_str().unwrap(),
+        "--out",
+        published.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 2, "{result}");
+    assert!(
+        result
+            .to_string()
+            .contains("cross-axis mappings are not supported"),
+        "{result}"
+    );
+    assert!(!published.exists());
+    assert_eq!(std::fs::read_to_string(designspace).unwrap(), mapped);
+}
+
+#[test]
 fn exports_duplicate_display_names_with_distinct_postscript_names() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
     let (scratch, sources) = scratch_copy(&source);

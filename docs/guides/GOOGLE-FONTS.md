@@ -52,6 +52,15 @@ runebender export --config sources/config.yaml --out fonts-native
 Native family export compiles variable TrueType fonts, single-source static fonts, and static fonts at named Designspace instances.
 Set `buildWebfont: true` to put WOFF2 companions in the `webfonts` directory.
 For variable-only export, set `buildStatic: false`.
+For a Designspace with cross-axis mappings, use a named or coordinate-based static compilation or a static-only native family export.
+Runebender keeps the authored location for style naming and applies the remapped location to the static outlines, metrics and feature rules.
+Opening these Designspaces for editing or compiling them as variable families requires separate support.
 For static TrueType, set `buildOTF: false`, `buildWebfont: false`, and `autohintTTF: false`.
 The output directory must be new, and the command publishes it after every selected font compiles successfully.
 Use the installed builder for CFF, autohinting, custom STAT, and recipe operations.
+
+For variable components, use `runebender compile Family.designspace --out Family.ttf --varc`.
+When component lists differ between sources, the default source supplies the list between authored locations.
+An exception applies at the source's exact normalized coordinates on every axis sampled by that glyph, to OpenType F2Dot14 precision.
+A component present in every source keeps its interpolated placement.
+Changing lists must have unique references within each source and agree on the relative order of shared references.

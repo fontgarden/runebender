@@ -11,7 +11,8 @@ use fontdrasil::coords::{DesignCoord, DesignLocation};
 use super::{CompiledFont, metadata, source};
 use crate::font::hoi::curvature_bound;
 use crate::font::model::designspace::{
-    CanonicalDesignspace, CanonicalInstance, CanonicalLocation, CoordinateValue, InstanceId,
+    CanonicalAxis, CanonicalDesignspace, CanonicalInstance, CanonicalLocation, CoordinateValue,
+    InstanceId,
 };
 use crate::font::model::kerning::group_fallback;
 use crate::font::project::Project;
@@ -45,6 +46,217 @@ pub struct HoiBakeReport {
     pub generated_layers: u32,
     /// Largest analytical positional-error bound before compiler conversion.
     pub source_error_bound: f64,
+}
+
+/// A detached source for static export.
+///
+/// The project used for interpolation stays private so its stripped Designspace cannot be saved.
+#[derive(Debug)]
+pub struct StaticExportSource {
+    project: Project,
+    cross_axis: Option<super::cross_axis::CrossAxisResolver>,
+}
+
+impl StaticExportSource {
+    /// Open a source for read-only static export, including Designspace cross-axis mappings.
+    pub fn load(path: &std::path::Path) -> Result<Self, String> {
+        let (project, locations) = Project::load_for_static_export(path).map_err(String::from)?;
+        if locations.is_empty() {
+            return Ok(Self::from_project(project));
+        }
+        let designspace = project
+            .document_designspace()
+            .ok_or("missing Designspace")?;
+        let axes = designspace
+            .axes()
+            .iter()
+            .map(|axis| {
+                axis.coordinates
+                    .backend()?
+                    .try_into()
+                    .map_err(|error: babelfont::BabelfontError| error.to_string())
+            })
+            .collect::<Result<_, String>>()?;
+        let cross_axis = super::cross_axis::CrossAxisResolver::new(
+            &fontdrasil::types::Axes::new(axes),
+            locations,
+        )?;
+        Ok(Self {
+            project,
+            cross_axis: Some(cross_axis),
+        })
+    }
+
+    pub(crate) fn from_project(project: Project) -> Self {
+        Self {
+            project,
+            cross_axis: None,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn is_variable(&self) -> bool {
+        self.cross_axis.is_some() || self.project.document_sources().count() > 1
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn instances(&self) -> &[CanonicalInstance] {
+        self.project
+            .document_designspace()
+            .map(CanonicalDesignspace::instances)
+            .unwrap_or_default()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn compile_family_source(
+        &self,
+        variable: bool,
+        family: Option<&str>,
+    ) -> Result<CompiledFont, super::CompileError> {
+        if self.cross_axis.is_some() {
+            return Err("this Designspace can export named static instances, but variable compilation does not yet support its cross-axis mappings".to_owned().into());
+        }
+        self.project.compile_family_source(variable, family)
+    }
+
+    /// Capture a named instance using its authored style metadata and mapped geometry.
+    pub fn named_instance_snapshot(
+        &self,
+        name: &str,
+    ) -> Result<babelfont::Font, super::CompileError> {
+        let (designspace, instance) = self.project.resolve_instance_name(name)?;
+        self.snapshot_for_instance(designspace, instance)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn named_instance_snapshot_by_id(
+        &self,
+        id: InstanceId,
+    ) -> Result<babelfont::Font, super::CompileError> {
+        let designspace = self
+            .project
+            .document_designspace()
+            .ok_or("missing Designspace".to_owned())?;
+        let instance = designspace
+            .instances()
+            .iter()
+            .find(|instance| instance.id() == id)
+            .ok_or("unknown named instance".to_owned())?;
+        self.snapshot_for_instance(designspace, instance)
+    }
+
+    fn snapshot_for_instance(
+        &self,
+        designspace: &CanonicalDesignspace,
+        instance: &CanonicalInstance,
+    ) -> Result<babelfont::Font, super::CompileError> {
+        let remapped = self
+            .cross_axis
+            .as_ref()
+            .map(|mapper| {
+                validate_static_location(
+                    &instance.location.to_normalized(designspace.axes())?,
+                    designspace.axes(),
+                )?;
+                let user = designspace
+                    .axes()
+                    .iter()
+                    .map(|axis| {
+                        let tag = axis
+                            .coordinates
+                            .tag
+                            .parse()
+                            .map_err(|_| "invalid axis tag".to_owned())?;
+                        Ok((
+                            tag,
+                            fontdrasil::coords::UserCoord::new(instance_user_value(instance, axis)),
+                        ))
+                    })
+                    .collect::<Result<_, String>>()?;
+                remapped_location(designspace, mapper.remap(&user)?)
+            })
+            .transpose()?;
+        self.project
+            .snapshot_for_instance(designspace, instance, remapped)
+    }
+
+    /// Capture a static instance from a source-normalized location before cross-axis mapping.
+    pub fn static_babelfont_snapshot(
+        &self,
+        location: &Location,
+    ) -> Result<babelfont::Font, String> {
+        let Some(mapping) = &self.cross_axis else {
+            return self.project.static_babelfont_snapshot(location);
+        };
+        let designspace = self
+            .project
+            .document_designspace()
+            .ok_or("missing Designspace")?;
+        validate_static_location(location, designspace.axes())?;
+        let normalized = designspace
+            .axes()
+            .iter()
+            .map(|axis| {
+                let tag = axis
+                    .coordinates
+                    .tag
+                    .parse()
+                    .map_err(|_| "invalid axis tag".to_owned())?;
+                let value = location
+                    .get(&axis.coordinates.name)
+                    .copied()
+                    .unwrap_or_default();
+                Ok((tag, fontdrasil::coords::NormalizedCoord::new(value)))
+            })
+            .collect::<Result<_, String>>()?;
+        let mapped = remapped_location(designspace, mapping.remap_normalized(&normalized)?)?;
+        self.project.static_babelfont_snapshot(&mapped)
+    }
+}
+
+fn remapped_location(
+    designspace: &CanonicalDesignspace,
+    normalized: fontdrasil::coords::NormalizedLocation,
+) -> Result<Location, String> {
+    designspace
+        .axes()
+        .iter()
+        .map(|axis| {
+            let tag = axis
+                .coordinates
+                .tag
+                .parse()
+                .map_err(|_| "invalid axis tag".to_owned())?;
+            let value = normalized.get(tag).unwrap_or_default().to_f64();
+            Ok((axis.coordinates.name.clone(), value))
+        })
+        .collect()
+}
+
+fn validate_static_location(location: &Location, axes: &[CanonicalAxis]) -> Result<(), String> {
+    if location.iter().any(|(name, value)| {
+        !value.is_finite()
+            || !(-1.0..=1.0).contains(value)
+            || !axes.iter().any(|axis| &axis.coordinates.name == name)
+    }) {
+        return Err(
+            "static snapshot needs known axes and finite normalized coordinates in -1..1".into(),
+        );
+    }
+    Ok(())
+}
+
+fn instance_user_value(instance: &CanonicalInstance, axis: &CanonicalAxis) -> f64 {
+    match instance
+        .location
+        .coordinates()
+        .iter()
+        .find(|(id, _)| *id == axis.id())
+    {
+        Some((_, CoordinateValue::User(value))) => *value,
+        Some((_, CoordinateValue::Design(value))) => axis.coordinates.design_to_user(*value),
+        None => axis.coordinates.default,
+    }
 }
 
 impl Project {
@@ -276,16 +488,7 @@ impl Project {
             .document_designspace()
             .map(|ds| ds.axes())
             .unwrap_or_default();
-        if location.iter().any(|(name, value)| {
-            !value.is_finite()
-                || !(-1.0..=1.0).contains(value)
-                || !axes.iter().any(|axis| &axis.coordinates.name == name)
-        }) {
-            return Err(
-                "static snapshot needs known axes and finite normalized coordinates in -1..1"
-                    .into(),
-            );
-        }
+        validate_static_location(location, axes)?;
         let locations = if let Some(ds) = self.document_designspace() {
             ds.sources()
                 .iter()
@@ -336,6 +539,14 @@ impl Project {
         &self,
         name: &str,
     ) -> Result<babelfont::Font, super::CompileError> {
+        let (designspace, instance) = self.resolve_instance_name(name)?;
+        self.snapshot_for_instance(designspace, instance, None)
+    }
+
+    fn resolve_instance_name(
+        &self,
+        name: &str,
+    ) -> Result<(&CanonicalDesignspace, &CanonicalInstance), super::CompileError> {
         let designspace = self.document_designspace().ok_or_else(|| {
             super::CompileError::Input("the project has no named instances".into())
         })?;
@@ -348,7 +559,7 @@ impl Project {
         if matches.next().is_some() {
             return Err(format!("ambiguous named instance {name:?}").into());
         }
-        self.snapshot_for_instance(designspace, instance)
+        Ok((designspace, instance))
     }
 
     /// Capture a named instance by its stable identity, even when display names repeat.
@@ -364,16 +575,19 @@ impl Project {
             .iter()
             .find(|instance| instance.id() == id)
             .ok_or("unknown named instance".to_owned())?;
-        self.snapshot_for_instance(designspace, instance)
+        self.snapshot_for_instance(designspace, instance, None)
     }
 
     fn snapshot_for_instance(
         &self,
         designspace: &CanonicalDesignspace,
         instance: &CanonicalInstance,
+        remapped: Option<Location>,
     ) -> Result<babelfont::Font, super::CompileError> {
-        let location = instance.location.to_normalized(designspace.axes())?;
-        let mut font = self.static_snapshot_at(&location, Some(&instance.location))?;
+        let authored = remapped.is_none().then_some(&instance.location);
+        let location =
+            remapped.map_or_else(|| instance.location.to_normalized(designspace.axes()), Ok)?;
+        let mut font = self.static_snapshot_at(&location, authored)?;
         if let Some(family) = &instance.family_name {
             font.names.family_name = family.as_str().into();
             font.names.typographic_family = family.as_str().into();
@@ -496,20 +710,7 @@ fn instance_styling(
             .axes()
             .iter()
             .find(|axis| axis.coordinates.tag == tag)?;
-        Some(
-            match instance
-                .location
-                .coordinates()
-                .iter()
-                .find(|(id, _)| *id == axis.id())
-            {
-                Some((_, CoordinateValue::User(value))) => *value,
-                Some((_, CoordinateValue::Design(value))) => {
-                    axis.coordinates.design_to_user(*value)
-                }
-                None => axis.coordinates.default,
-            },
-        )
+        Some(instance_user_value(instance, axis))
     };
     let mut words = style.split_whitespace().collect::<Vec<_>>();
     let named_italic = words

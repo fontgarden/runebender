@@ -8,13 +8,14 @@
 
 #[cfg(test)]
 mod arabic_fixture_tests;
+mod cross_axis;
 mod hoi_export;
 mod metadata;
 mod preview_tolerance;
 mod source;
 mod varc;
 mod vertical;
-pub use hoi_export::{HoiBakeOptions, HoiBakeReport};
+pub use hoi_export::{HoiBakeOptions, HoiBakeReport, StaticExportSource};
 pub(crate) use metadata::glyph_category_from_values;
 pub use preview_tolerance::{PreviewChange, PreviewException};
 pub mod proof;
@@ -514,7 +515,8 @@ impl CompiledFont {
             .glyphs
             .iter()
             .any(|glyph| glyph.layers.iter().any(|layer| layer.is_smart_composite()));
-        let variable_components = options.produce_varc_table && smart_components;
+        let variable_components = options.produce_varc_table
+            && (smart_components || font.glyphs.iter().any(varc::has_changing_membership));
         if variable_components {
             varc::validate_internal_axes(&font)?;
             RewriteSmartAxes

@@ -14,10 +14,10 @@ use write_fonts::{
     FontBuilder,
     read::{FontRef, TableProvider as _},
     tables::{
-        layout::CoverageFormat1,
+        layout::{Condition, CoverageFormat1},
         varc::{
-            CoverageTable, DecomposedTransform, VarComponent, VarCompositeGlyph, Varc,
-            VarcVariationIndex,
+            CoverageTable, DecomposedTransform, MultiItemVariationStore, VarComponent,
+            VarCompositeGlyph, Varc, VarcVariationIndex,
         },
         variations::mivs_builder::{MultiItemVariationStoreBuilder, SparseRegion},
     },
@@ -191,10 +191,175 @@ pub(super) fn validate_internal_axes(font: &Font) -> Result<(), String> {
 
 type LayerComponents = (NormalizedLocation, Vec<Component>);
 
+/// Identify ordinary composites that also need VARC to express their source layouts.
+pub(super) fn has_changing_membership(glyph: &babelfont::Glyph) -> bool {
+    let mut layers = glyph.layers.iter().filter(|layer| {
+        !layer.is_background
+            && (layer.location.is_some() || matches!(layer.master, LayerType::DefaultForMaster(_)))
+    });
+    let Some(first) = layers.next() else {
+        return false;
+    };
+    layers.any(|other| {
+        !first
+            .components()
+            .map(|c| &c.reference)
+            .eq(other.components().map(|c| &c.reference))
+    })
+}
+
 struct Composite {
     name: String,
     layers: Vec<LayerComponents>,
     own_paths: bool,
+}
+
+impl Composite {
+    /// Preserve positional correspondence (including repeated references) for fixed layouts.
+    /// For changing layouts, merge the master orders using their pairwise precedence constraints.
+    fn aligned_placements(&self) -> Result<Vec<Vec<Option<&Component>>>, String> {
+        let base = &self.layers[0].1;
+        if self.layers.iter().all(|(_, parts)| {
+            parts
+                .iter()
+                .map(|c| &c.reference)
+                .eq(base.iter().map(|c| &c.reference))
+        }) {
+            return Ok((0..base.len())
+                .map(|i| {
+                    self.layers
+                        .iter()
+                        .map(|(_, parts)| Some(&parts[i]))
+                        .collect()
+                })
+                .collect());
+        }
+
+        let mut placements = BTreeMap::new();
+        let mut successors = BTreeMap::<&str, BTreeSet<&str>>::new();
+        let mut predecessors = BTreeMap::<&str, usize>::new();
+        for (i, (_, parts)) in self.layers.iter().enumerate() {
+            for c in parts {
+                let name = c.reference.as_str();
+                let slot = placements
+                    .entry(name)
+                    .or_insert_with(|| vec![None; self.layers.len()]);
+                if slot[i].replace(c).is_some() {
+                    return Err(format!(
+                        "{}: ambiguous repeated VARC component {name} in changing layouts",
+                        self.name
+                    ));
+                }
+                predecessors.entry(name).or_default();
+            }
+            for pair in parts.windows(2) {
+                let before = pair[0].reference.as_str();
+                let after = pair[1].reference.as_str();
+                if successors.entry(before).or_default().insert(after) {
+                    *predecessors.entry(after).or_default() += 1;
+                }
+            }
+        }
+        let mut ready: BTreeSet<_> = predecessors
+            .iter()
+            .filter_map(|(&name, &count)| (count == 0).then_some(name))
+            .collect();
+        let mut result = Vec::with_capacity(placements.len());
+        while let Some(name) = ready.pop_first() {
+            result.push(placements.remove(name).expect("each reference has a slot"));
+            for &next in successors.get(name).into_iter().flatten() {
+                let count = predecessors
+                    .get_mut(next)
+                    .expect("each successor has a predecessor");
+                *count -= 1;
+                if *count == 0 {
+                    ready.insert(next);
+                }
+            }
+        }
+        if !placements.is_empty() {
+            return Err(format!(
+                "{}: conflicting VARC component order across sources",
+                self.name
+            ));
+        }
+        Ok(result)
+    }
+
+    /// Use the default membership between authored locations.
+    /// An exception matches all axes sampled by this glyph at `F2Dot14` precision.
+    fn membership_condition(
+        &self,
+        placements: &[Option<&Component>],
+        indices: &BTreeMap<Tag, u16>,
+    ) -> Result<Option<Condition>, String> {
+        let default_present = placements[0].is_some();
+        if placements.iter().all(|p| p.is_some() == default_present) {
+            return Ok(None);
+        }
+        let tags: BTreeSet<_> = self
+            .layers
+            .iter()
+            .flat_map(|(at, _)| {
+                at.iter()
+                    .filter_map(|(tag, value)| (value.to_f64() != 0.0).then_some(*tag))
+            })
+            .collect();
+        let axes = tags
+            .into_iter()
+            .map(|tag| {
+                indices.get(&tag).map(|&index| (tag, index)).ok_or_else(|| {
+                    format!("{}: missing compiled VARC condition axis {tag}", self.name)
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut points = BTreeMap::new();
+        for ((at, _), placement) in self.layers.iter().zip(placements) {
+            let point: Vec<_> = axes
+                .iter()
+                .map(|&(tag, _)| at.get(tag).unwrap_or_default().to_f2dot14())
+                .collect();
+            if let Some(previous) = points.insert(point, placement.is_some())
+                && previous != placement.is_some()
+            {
+                return Err(format!(
+                    "{}: conflicting VARC membership at the same normalized location",
+                    self.name
+                ));
+            }
+        }
+        let mut exceptions = Vec::new();
+        for (point, present) in points {
+            if present == default_present {
+                continue;
+            }
+            let mut ranges = axes
+                .iter()
+                .zip(point)
+                .map(|(&(_, index), value)| Condition::format_1_axis_range(index, value, value))
+                .collect::<Vec<_>>();
+            let condition = if ranges.len() == 1 {
+                ranges.pop().expect("one axis")
+            } else {
+                let count = u8::try_from(ranges.len())
+                    .map_err(|_| "VARC membership point exceeds 255 axes")?;
+                Condition::format_3_and(count, ranges)
+            };
+            exceptions.push(condition);
+        }
+        let exceptions = if exceptions.len() == 1 {
+            exceptions.pop().expect("one exception")
+        } else {
+            let count = u8::try_from(exceptions.len())
+                .map_err(|_| "VARC component exceeds 255 membership exceptions")?;
+            Condition::format_4_or(count, exceptions)
+        };
+        Ok(Some(if default_present {
+            Condition::format_5_negate(exceptions)
+        } else {
+            exceptions
+        }))
+    }
 }
 
 pub(super) struct Plan {
@@ -214,7 +379,9 @@ impl Plan {
             .map(|master| (&master.id, &master.location))
             .collect();
         for glyph in &mut font.glyphs.0 {
-            if !glyph.layers.iter().any(|layer| layer.is_smart_composite()) {
+            if !glyph.layers.iter().any(|layer| layer.is_smart_composite())
+                && !has_changing_membership(glyph)
+            {
                 continue;
             }
             let mut layers: Vec<LayerComponents> = Vec::new();
@@ -251,17 +418,6 @@ impl Plan {
                     format!("{}: variable composite has no default layer", glyph.name)
                 })?;
             layers.swap(0, base);
-            if layers.iter().skip(1).any(|(_, components)| {
-                !components
-                    .iter()
-                    .map(|c| &c.reference)
-                    .eq(layers[0].1.iter().map(|c| &c.reference))
-            }) {
-                return Err(format!(
-                    "{}: variable component references differ across sources",
-                    glyph.name
-                ));
-            }
             composites.push(Composite {
                 name: glyph.name.to_string(),
                 layers,
@@ -292,6 +448,7 @@ impl Plan {
         let indices: BTreeMap<_, _> = order.iter().copied().zip(0_u16..).collect();
         let mut glyphs = BTreeMap::new();
         let mut store = MultiItemVariationStoreBuilder::new();
+        let mut conditions = Vec::new();
         for composite in self.composites {
             let composite_id = glyph_order
                 .glyph_id(composite.name.as_str())
@@ -306,7 +463,21 @@ impl Plan {
                 order.clone(),
             );
             let mut result = Vec::new();
-            for (i, base) in composite.layers[0].1.iter().enumerate() {
+            for placements in composite.aligned_placements()? {
+                let base = placements
+                    .iter()
+                    .flatten()
+                    .next()
+                    .expect("each slot has a source");
+                let condition_index = composite
+                    .membership_condition(&placements, &indices)?
+                    .map(|condition| {
+                        let index = u32::try_from(conditions.len())
+                            .map_err(|_| "too many VARC conditions")?;
+                        conditions.push(condition);
+                        Ok::<_, String>(VarcVariationIndex::VariationIndex(index))
+                    })
+                    .transpose()?;
                 let id = glyph_order
                     .glyph_id(base.reference.as_str())
                     .ok_or_else(|| {
@@ -317,8 +488,8 @@ impl Plan {
                     })?;
                 let reset = !self.global_dependents.contains(base.reference.as_str());
                 let mut locations = BTreeSet::new();
-                for (_, parts) in &composite.layers {
-                    locations.extend(parts[i].location.keys());
+                for component in placements.iter().flatten() {
+                    locations.extend(component.location.keys());
                 }
                 let mut axis_data = BTreeMap::new();
                 for name in locations {
@@ -334,8 +505,10 @@ impl Plan {
                 }
                 let mut axis_masters = HashMap::new();
                 let mut transform_masters = HashMap::new();
-                for (at, parts) in &composite.layers {
-                    let c = &parts[i];
+                for ((at, _), placement) in composite.layers.iter().zip(&placements) {
+                    // A missing placement has no authored geometry. Use the first authored
+                    // placement as its neutral transform and explicit component-axis values.
+                    let c = placement.unwrap_or(base);
                     let values = axis_data
                         .values()
                         .map(|(name, axis)| {
@@ -379,7 +552,7 @@ impl Plan {
                 result.push(VarComponent {
                     gid: id.into(),
                     reset_unspecified_axes: reset,
-                    condition_index: None,
+                    condition_index,
                     axis_values: (!axis_values.is_empty()).then_some(axis_values),
                     axis_values_var_index: store_deltas(
                         &model,
@@ -410,12 +583,16 @@ impl Plan {
             glyphs.insert(composite_id, VarCompositeGlyph(result));
         }
         let (coverage, glyphs) = glyphs.into_iter().unzip();
-        let varc = Varc::new_from_composite_glyphs(
+        let mut varc = Varc::new_from_composite_glyphs(
             CoverageTable::Format1(CoverageFormat1::new(coverage)),
             store,
-            vec![],
+            conditions,
             glyphs,
         );
+        // Skrifa looks up the region list for every condition, including static axis ranges.
+        if varc.condition_list.as_ref().is_some() && varc.multi_var_store.as_ref().is_none() {
+            varc.multi_var_store = Some(MultiItemVariationStore::default()).into();
+        }
         let mut builder = FontBuilder::new();
         builder.add_table(&varc).map_err(|e| e.to_string())?;
         builder.copy_missing_tables(font);

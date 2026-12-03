@@ -108,7 +108,9 @@ pub(in crate::application::cli) struct CompileArgs {
 /// A source that does not load and an output that cannot be created are usage errors.
 /// A source that loads and does not compile is a failure.
 pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult {
-    use runebender::font::compiler::{CompileError, CompiledFont, ExportCompileOptions};
+    use runebender::font::compiler::{
+        CompileError, CompiledFont, ExportCompileOptions, StaticExportSource,
+    };
     use runebender::font::var_model::Location;
     use runebender::workflows::guarded_file::{self, GuardedFileError};
     let extension = args.out.extension().and_then(std::ffi::OsStr::to_str);
@@ -118,7 +120,6 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
             "the pinned fontc backend supports TrueType output as .ttf or .woff2",
         ));
     }
-    let project = Project::load(&args.source).map_err(CliError::usage)?;
     let mut location = Location::new();
     let instance = args
         .instance
@@ -133,14 +134,19 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
             return Err(CliError::usage(format!("duplicate instance axis {axis}")));
         }
     }
-    let snapshot = if let Some(name) = instance {
-        project.named_instance_snapshot(name)
-    } else if location.is_empty() {
-        project.babelfont_snapshot()
+    let snapshot = if instance.is_none() && location.is_empty() {
+        Project::load(&args.source)
+            .map_err(CliError::usage)?
+            .babelfont_snapshot()
     } else {
-        project
-            .static_babelfont_snapshot(&location)
-            .map_err(CompileError::from)
+        let source = StaticExportSource::load(&args.source).map_err(CliError::usage)?;
+        if let Some(name) = instance {
+            source.named_instance_snapshot(name)
+        } else {
+            source
+                .static_babelfont_snapshot(&location)
+                .map_err(CompileError::from)
+        }
     }
     .map_err(|error| CliError::failed_typed(&error))?;
     let compiled = CompiledFont::export(

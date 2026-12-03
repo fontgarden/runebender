@@ -135,6 +135,83 @@ fn project_with_sources(
     .unwrap()
 }
 
+fn export_component_layouts(
+    regular: &[&str],
+    bold_layout: &[&str],
+) -> Result<runebender::font::compiler::CompiledFont, runebender::font::compiler::CompileError> {
+    use runebender::font::compiler::{CompiledFont, ExportCompileOptions};
+
+    let project = project_with_sources(designspace(), |font, bold| {
+        let glyph = font.default_layer_mut().get_glyph_mut("AV").unwrap();
+        glyph.contours.clear();
+        for &reference in if bold { bold_layout } else { regular } {
+            glyph.components.push(norad::Component::new(
+                Name::new(reference).unwrap(),
+                norad::AffineTransform {
+                    x_offset: if reference == "V" { 1000.0 } else { 0.0 },
+                    ..Default::default()
+                },
+                None,
+            ));
+        }
+    });
+    CompiledFont::export(
+        project.babelfont_snapshot().unwrap(),
+        ExportCompileOptions {
+            production_names: false,
+            produce_varc_table: true,
+        },
+    )
+}
+
+#[test]
+fn varc_membership_uses_the_default_layout_between_authored_locations() {
+    use kurbo::Shape as _;
+
+    let compiled = export_component_layouts(&["A"], &["V"]).unwrap();
+    let raw = skrifa::FontRef::new(&compiled.bytes).unwrap();
+    let table = raw.varc().unwrap();
+    let parts: Vec<_> = table
+        .glyph(0)
+        .unwrap()
+        .components()
+        .map(Result::unwrap)
+        .map(|c| c.condition_index().unwrap())
+        .collect();
+    assert_eq!(parts.len(), 2);
+    assert_ne!(parts[0], parts[1]);
+    let conditions = table.condition_list().unwrap().unwrap();
+    assert_eq!(conditions.conditions().len(), 2);
+    for (at, left, right) in [
+        (0.0, 50.0, 350.0),
+        (0.5, 50.0, 500.0),
+        (1.0, 1050.0, 1650.0),
+    ] {
+        let outline = compiled.outline("AV", &[at]).unwrap().unwrap();
+        let bounds = outline.bounding_box();
+        assert_eq!((bounds.x0, bounds.x1), (left, right));
+    }
+}
+
+#[test]
+fn varc_rejects_ambiguous_matches_in_changing_component_layouts() {
+    for (regular, bold, error) in [
+        (
+            &["A", "A"][..],
+            &["A"][..],
+            "ambiguous repeated VARC component",
+        ),
+        (
+            &["A", "V"][..],
+            &["V", "A"][..],
+            "conflicting VARC component order",
+        ),
+    ] {
+        let actual = export_component_layouts(regular, bold).unwrap_err();
+        assert!(actual.to_string().contains(error), "{actual}");
+    }
+}
+
 #[cfg(feature = "woff2")]
 #[test]
 fn woff2_round_trips_the_compiled_font() {

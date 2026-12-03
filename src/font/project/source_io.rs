@@ -87,6 +87,106 @@ impl Project {
         Ok(project)
     }
 
+    /// Load checked Designspace sources without installing cross-axis mappings in the editor.
+    ///
+    /// Only the static export wrapper may interpret the returned source geometry and mapping.
+    pub(in crate::font) fn load_for_static_export(
+        path: &Path,
+    ) -> Result<
+        (
+            Self,
+            Vec<(
+                fontdrasil::coords::NormalizedLocation,
+                fontdrasil::coords::NormalizedLocation,
+            )>,
+        ),
+        SourceError,
+    > {
+        use fontdrasil::coords::NormalizedCoord;
+
+        if path
+            .extension()
+            .is_none_or(|extension| extension != "designspace")
+        {
+            return Ok((Self::load(path)?, Vec::new()));
+        }
+        let super::super::persistence::ImportPlan::Designspace {
+            mut document,
+            mut sources,
+        } = super::super::persistence::ImportPlan::read(path)?
+        else {
+            return Err(SourceError::open(
+                path,
+                "expected a checked Designspace import plan".to_owned(),
+            ));
+        };
+        let cross_axis_mappings = document.axis_mappings.take();
+        let fail = |reason| SourceError::open(path, reason);
+        let mut project = Self::from_designspace(*document, move |filename| {
+            sources
+                .remove(filename)
+                .map(|(path, source)| source.into_source_input(path))
+                .ok_or_else(|| format!("missing validated source {filename}"))
+        })
+        .map_err(fail)?;
+        project.compute_compat();
+        project.export_source = Some(path.to_path_buf());
+        let axes = project
+            .document_designspace()
+            .expect("loaded Designspace retains its axes")
+            .axes();
+        let normalize_dimensions = |dimensions: Vec<norad::designspace::Dimension>| {
+            let mut output = fontdrasil::coords::NormalizedLocation::new();
+            for dimension in dimensions {
+                let axis = axes
+                    .iter()
+                    .find(|axis| axis.coordinates.name == dimension.name)
+                    .ok_or_else(|| {
+                        format!("cross-axis mapping uses unknown axis {}", dimension.name)
+                    })?;
+                let tag = axis
+                    .coordinates
+                    .tag
+                    .parse()
+                    .map_err(|_| format!("invalid axis tag {}", axis.coordinates.tag))?;
+                let xvalue = dimension
+                    .xvalue
+                    .filter(|value| {
+                        value.is_finite()
+                            && dimension.uservalue.is_none()
+                            && dimension.yvalue.is_none()
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "cross-axis mapping needs one finite design coordinate for {}",
+                            dimension.name
+                        )
+                    })?;
+                if output.get(tag).is_some() {
+                    return Err(format!(
+                        "cross-axis mapping repeats axis {}",
+                        dimension.name
+                    ));
+                }
+                let value = axis.coordinates.design_to_normalized(f64::from(xvalue));
+                output.insert(tag, NormalizedCoord::new(value));
+            }
+            Ok(output)
+        };
+        let mappings = cross_axis_mappings
+            .into_iter()
+            .flat_map(|group| group.mappings)
+            .map(|mapping| {
+                Ok((
+                    normalize_dimensions(mapping.input)?,
+                    normalize_dimensions(mapping.output)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .map_err(fail)?;
+        Ok((project, mappings))
+    }
+
     /// Copy the current document for background reads or saving, without edit histories.
     pub fn snapshot_for_worker(&self) -> Self {
         Self {

@@ -54,6 +54,9 @@ pub fn parse(xml: &str) -> Result<DesignSpaceDocument, String> {
                         ("axes", "axis") => &[
                             "name", "tag", "default", "minimum", "maximum", "hidden", "values",
                         ],
+                        ("axes", "mappings") | ("mappings", "mapping") => &["description"],
+                        ("mapping", "input" | "output") => &[],
+                        ("input" | "output", "dimension") => &["name", "xvalue"],
                         ("axis", "map") => &["input", "output"],
                         ("axis", "labelname") => &["xml:lang"],
                         ("sources", "source") => {

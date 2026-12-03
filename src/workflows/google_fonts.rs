@@ -332,11 +332,19 @@ pub fn export_family_with_report(
         Ok::<(), FamilyExportError>(())
     };
     for source in &family.sources {
-        use crate::font::compiler::{CompiledFont, ExportCompileOptions};
+        use crate::font::compiler::{CompiledFont, ExportCompileOptions, StaticExportSource};
 
-        let project = load_source(source)
-            .map_err(|error| Failed(format!("{}: {error}", source.display())))?;
-        let variable = project.document_sources().count() > 1;
+        let project = if source
+            .extension()
+            .is_some_and(|extension| extension == "designspace")
+            && !build_variable
+        {
+            StaticExportSource::load(source)
+        } else {
+            load_source(source).map(StaticExportSource::from_project)
+        }
+        .map_err(|error| Failed(format!("{}: {error}", source.display())))?;
+        let variable = project.is_variable();
         let fail = |error| Failed(format!("{}: {error}", source.display()));
         if (variable && build_variable) || (!variable && build_ttf) {
             let compiled = project
@@ -345,16 +353,13 @@ pub fn export_family_with_report(
             publish(&compiled, variable)?;
         }
         if variable && build_ttf {
-            let instances = project
-                .document_designspace()
-                .map(crate::font::model::designspace::CanonicalDesignspace::instances)
-                .filter(|instances| !instances.is_empty())
-                .ok_or_else(|| {
-                    Unsupported(format!(
-                        "{}: a static family export requires named Designspace instances",
-                        source.display()
-                    ))
-                })?;
+            let instances = project.instances();
+            if instances.is_empty() {
+                return Err(Unsupported(format!(
+                    "{}: a static family export requires named Designspace instances",
+                    source.display()
+                )));
+            }
             for instance in instances {
                 let mut snapshot = project
                     .named_instance_snapshot_by_id(instance.id())
