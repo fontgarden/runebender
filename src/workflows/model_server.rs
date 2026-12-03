@@ -16,7 +16,7 @@ use crate::helper_process::TemporaryDirectory;
 pub(super) fn random_token() -> Result<String, String> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let mut bytes = [0u8; 32];
+        let mut bytes = [0_u8; 32];
         getrandom::fill(&mut bytes).map_err(|error| format!("system random generator: {error}"))?;
         Ok(super::digest::hex_digest(bytes))
     }
@@ -31,7 +31,7 @@ pub(super) fn status(address: SocketAddr, request: &[u8]) -> Option<u16> {
     let mut stream = TcpStream::connect_timeout(&address, timeout).ok()?;
     stream.set_write_timeout(Some(timeout)).ok()?;
     stream.write_all(request).ok()?;
-    let mut head = [0u8; 64];
+    let mut head = [0_u8; 64];
     let mut len = 0;
     while len < head.len() {
         let remaining = deadline.checked_duration_since(Instant::now())?;

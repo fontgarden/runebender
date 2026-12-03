@@ -13,7 +13,7 @@ use crate::analysis::google_fonts::{QaReport, QaRunner};
 use crate::formats::gftools_config::FamilyBuild;
 use crate::helper_process::{self, TemporaryDirectory};
 
-use super::process::{self, ProcessLimits, ProcessOutcome};
+use super::process::{self, ProcessCancellation, ProcessLimits, ProcessOutcome};
 
 fn executable(name: &str) -> Result<PathBuf, String> {
     let path = std::env::var_os("PATH").unwrap_or_default();
@@ -52,7 +52,7 @@ pub fn build_family(family: &FamilyBuild) -> Result<String, String> {
             deadline: Duration::from_secs(30 * 60),
             ..ProcessLimits::default()
         },
-        &Default::default(),
+        &ProcessCancellation::default(),
         |_, _| {},
     );
     match output.outcome {
@@ -146,7 +146,7 @@ fn run_fontspector_command(
             deadline: Duration::from_secs(5 * 60),
             ..ProcessLimits::default()
         },
-        &Default::default(),
+        &ProcessCancellation::default(),
         |_, _| {},
     );
     if !matches!(

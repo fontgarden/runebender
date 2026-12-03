@@ -126,7 +126,7 @@ fn peer_is_owner(stream: &UnixStream) -> bool {
 
 fn create_token(directory: &Path) -> io::Result<String> {
     use std::fmt::Write as _;
-    let mut entropy = [0u8; 32];
+    let mut entropy = [0_u8; 32];
     std::fs::File::open("/dev/urandom")?.read_exact(&mut entropy)?;
     let mut token = String::with_capacity(64);
     for byte in entropy {

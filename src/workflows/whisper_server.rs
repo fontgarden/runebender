@@ -410,7 +410,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0u8; 1];
+            let mut request = [0_u8; 1];
             stream.read_exact(&mut request).unwrap();
             stream
                 .write_all(&vec![b'x'; MAX_RESPONSE_BYTES + 1])

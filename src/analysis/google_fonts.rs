@@ -431,6 +431,33 @@ impl OutlinePen for ContourCheck {
     }
 }
 
+fn check_outlines(font: &FontRef<'_>, count: u16, report: &mut QaReport) {
+    let outlines = font.outline_glyphs();
+    let mut invalid = Vec::new();
+    for index in 0..count {
+        if let Some(outline) = outlines.get(GlyphId::new(u32::from(index))) {
+            let mut pen = ContourCheck::default();
+            let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+            if outline.draw(settings, &mut pen).is_err() || pen.invalid || pen.open {
+                invalid.push(index.to_string());
+            }
+        }
+    }
+    if invalid.is_empty() {
+        report.add(
+            "outlines",
+            Severity::Pass,
+            "Contours are readable at the default location",
+        );
+    } else {
+        report.add(
+            "outlines",
+            Severity::Fail,
+            format_examples("unreadable glyph outlines (GID)", &invalid),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -498,32 +525,5 @@ mod tests {
                     .any(|finding| finding.id == id && finding.severity == Severity::Fail)
             );
         }
-    }
-}
-
-fn check_outlines(font: &FontRef<'_>, count: u16, report: &mut QaReport) {
-    let outlines = font.outline_glyphs();
-    let mut invalid = Vec::new();
-    for index in 0..count {
-        if let Some(outline) = outlines.get(GlyphId::new(u32::from(index))) {
-            let mut pen = ContourCheck::default();
-            let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
-            if outline.draw(settings, &mut pen).is_err() || pen.invalid || pen.open {
-                invalid.push(index.to_string());
-            }
-        }
-    }
-    if invalid.is_empty() {
-        report.add(
-            "outlines",
-            Severity::Pass,
-            "Contours are readable at the default location",
-        );
-    } else {
-        report.add(
-            "outlines",
-            Severity::Fail,
-            format_examples("unreadable glyph outlines (GID)", &invalid),
-        );
     }
 }

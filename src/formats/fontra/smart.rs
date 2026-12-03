@@ -78,7 +78,7 @@ pub(super) fn pole(glyph: &Value, source: &Value) -> Option<SmartComponentPole> 
         if at != axis.top_value() {
             return None;
         }
-        values.insert(axis.name().into(), 2i64.into());
+        values.insert(axis.name().into(), 2_i64.into());
     }
     if values.is_empty() {
         return None;

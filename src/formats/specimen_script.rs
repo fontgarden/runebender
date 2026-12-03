@@ -8,7 +8,7 @@
 //! The renderer writes the compiled font to a temporary TTF, prepends `FONT_PATH` and
 //! `FONT_FAMILY`, and runs the installed `designbot` or `drawbot` command with a time limit.
 //! The temporary directory is removed on success or failure.
-//! DesignBot's script has a stable path in the user's private cache so Cargo can reuse its build.
+//! The `DesignBot` script has a stable path in the user's private cache so Cargo can reuse its build.
 //!
 //! Known gaps:
 //! - Scripts run with the designer's own permissions; they are trusted code, like a

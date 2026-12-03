@@ -1058,7 +1058,6 @@ pub fn to_ufo_files(folder: &Path) -> Result<ConversionResult, String> {
         let path = folder.join(name);
         match std::fs::symlink_metadata(&path) {
             Ok(meta) if (name == GLYPHS && meta.is_dir()) || (name != GLYPHS && meta.is_file()) => {
-                ()
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             _ => return Err(format!("invalid Fontra input: {}", path.display())),
