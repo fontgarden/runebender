@@ -3,6 +3,8 @@
 
 //! Regression tests for the canonical project model.
 
+#![cfg(test)]
+
 use super::*;
 use crate::analysis::measure::joining_band;
 use crate::testing::fonts;

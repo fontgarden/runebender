@@ -3,6 +3,8 @@
 
 //! Regression tests for editor document commands.
 
+#![cfg(test)]
+
 use super::*;
 use masonry::kurbo::Point;
 

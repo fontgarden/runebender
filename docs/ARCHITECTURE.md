@@ -176,6 +176,7 @@ Each directory under `src` has one row.
 | `src/application/editor/tools` | One file for each tool or tool-like workflow: text, label, metaballs, trace, sketch, AI shapes, chat, voice, scripts, review, proof images, local AI, interpolation and weight debt. |
 | `src/application/editor/tools/graph` | The node graph in the editor: the open graph, its controls, the live executor, tracing and the workspace state. |
 | `src/application/platform` | One file for each service outside the window. |
+| `src/application/platform/host` | Native workspace command regression tests. |
 | `src/application/view` | `src/application/view/render.rs` builds the frame, and `src/application/view/chrome.rs` builds the bars around the canvas. |
 | `src/application/view/canvas` | The center canvases: the glyph grid, the glyph list, the glyph editor, the graph, the proof and the specimen. |
 | `src/application/view/canvas/editor` | The glyph editor widget: pointer and keyboard input, painting, and the Xilem view. |

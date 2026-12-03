@@ -2000,5 +2000,4 @@ fn character_named(query: &str) -> Option<char> {
     char::from_u32(u32::from_str_radix(hex, 16).ok()?)
 }
 
-#[cfg(test)]
 mod tests;
