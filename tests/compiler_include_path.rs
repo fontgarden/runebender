@@ -69,12 +69,12 @@ fn fixture() -> Fixture {
 }
 
 #[test]
-fn snapshot_keeps_the_resolved_designspace_source_path() {
+fn snapshot_does_not_need_the_resolved_designspace_source_path_after_capture() {
     let fixture = fixture();
-    assert_eq!(
-        fixture.project.babelfont_snapshot().unwrap().source,
-        Some(fixture.root.join("Regular.ufo/features.fea"))
-    );
+    let snapshot = fixture.project.babelfont_snapshot().unwrap();
+    assert!(snapshot.source.is_none());
+    std::fs::remove_file(fixture.root.join("shared.fea")).unwrap();
+    runebender::font::compiler::CompiledFont::build(snapshot).unwrap();
 }
 
 #[test]

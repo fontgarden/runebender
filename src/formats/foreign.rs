@@ -550,7 +550,7 @@ mod tests {
         let path = scratch.path().join("Working.designspace");
         std::fs::write(
             &path,
-            r#"<designspace format="5.0"><sources><source filename="../Outside.ufo"/></sources></designspace>"#,
+            r#"<designspace format="5.0"><sources><source filename="../Outside.ufo"><location/></source></sources></designspace>"#,
         )
         .unwrap();
         let error = read_working_copy(&path).unwrap_err();
