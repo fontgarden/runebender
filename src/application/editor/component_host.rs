@@ -337,7 +337,7 @@ impl Session {
         chain: &[ComponentId],
     ) -> Option<Self> {
         let project = &font.project;
-        let source = project.source_id(project.active)?;
+        let source = project.source_id(project.active_source_index())?;
         let layer = project.document_source(source)?.default_layer();
         let placement = place(project, &layer, root, chain)?;
         let mut session = Self::new_from_model(font, &placement.glyph)?;

@@ -163,7 +163,7 @@ fn full_source_can_replace_intermediate_participation_without_losing_the_layer()
     let added = project
         .add_interpolated_source("Medium", "Medium.ufo", &target)
         .unwrap();
-    assert!(project.brace.is_empty());
+    assert!(project.brace_sources().is_empty());
     assert_eq!(
         project
             .try_encode_interpolated_ufo_at("A", &target)
@@ -181,7 +181,7 @@ fn full_source_can_replace_intermediate_participation_without_losing_the_layer()
     );
     project.save().unwrap();
     let reloaded = Project::load(&scratch.0.join("Font.designspace")).unwrap();
-    assert!(reloaded.brace.is_empty());
+    assert!(reloaded.brace_sources().is_empty());
     assert_eq!(
         reloaded
             .try_encode_interpolated_ufo_at("A", &target)
@@ -189,7 +189,7 @@ fn full_source_can_replace_intermediate_participation_without_losing_the_layer()
         expected
     );
     assert!(project.undo_sources(HistoryDirection::Undo).unwrap());
-    assert_eq!(project.brace.len(), 1);
+    assert_eq!(project.brace_sources().len(), 1);
 }
 
 #[test]

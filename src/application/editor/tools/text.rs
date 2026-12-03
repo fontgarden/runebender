@@ -364,7 +364,7 @@ impl TextInputs {
         let source = font
             .project
             .document_sources()
-            .nth(font.project.active)?
+            .nth(font.project.active_source_index())?
             .id();
         let mut inputs = cached.inputs.clone();
         if changes.iter().any(|change| change.metrics) {
@@ -399,7 +399,7 @@ impl TextInputs {
         let source = font
             .project
             .document_sources()
-            .nth(font.project.active)
+            .nth(font.project.active_source_index())
             .expect("the active source exists")
             .id();
         Self {

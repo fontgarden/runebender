@@ -453,7 +453,7 @@ Treat these observations as source inspection rather than runtime validation.
 | --- | --- |
 | Metadata | A typed HOI model, `src/font/model/hoi.rs`, stored per-point intermediate positions under `com.runebender.hoiIntermediate` (deleted 2026-11-17) |
 | Evaluation | `hoi_quad_at` in `src/formats/metadata/lib_keys.rs` evaluated a quadratic passing through the specified position at the midpoint (deleted 2026-11-17) |
-| Integration | [Project interpolation](../../src/font/project.rs) applied a per-node quadratic override after ordinary interpolation and provides trajectory sampling |
+| Integration | [Project interpolation](../../src/font/project/mod.rs) applied a per-node quadratic override after ordinary interpolation and provides trajectory sampling |
 | Mutation | The canonical draft API in `src/font/babelfont/edit_components.rs` provided `set_hoi_intermediates` (deleted 2026-11-17) |
 | Compilation | [Compiler snapshot](../../src/font/compiler/mod.rs) consumes canonical geometry and registered sources; automatic HOI baking was not established by the inspection |
 
@@ -624,7 +624,7 @@ Independent easing proposed for Runebender must also be checked against the docu
 
 #### Runebender import support does not establish HOI support
 
-The current [foreign-source load path](../../src/font/project.rs) calls Runebender's own Glyphs or Fontra adapter to create a working UFO/designspace representation.
+The current [foreign-source load path](../../src/font/project/mod.rs) calls Runebender's own Glyphs or Fontra adapter to create a working UFO/designspace representation.
 It does not simply ask Babelfont to convert every input format losslessly.
 
 The [Glyphs importer](../../src/formats/glyphs_import.rs) targets Glyphs 2/3 through Rust `glyphslib` 0.2.7.
@@ -963,7 +963,7 @@ New small modules may be added within the owning area when they keep evaluation,
 | Concern | Existing entry points and planned responsibility |
 | --- | --- |
 | Canonical records and axes | [scoped HOI model](../../src/font/model/hoi_trajectories.rs), [designspace model](../../src/font/model/designspace.rs), [variable identities](../../src/font/variable.rs): scoped records, persistent rebinding, source arrangement validation |
-| Evaluation and sampling | [HOI scope and binding](../../src/font/hoi.rs), [Project](../../src/font/project.rs), [interpolation](../../src/font/interpolation.rs), [legacy evaluator](../../src/formats/metadata/lib_keys.rs): one engine evaluation path and bounded bake preparation |
+| Evaluation and sampling | [HOI scope and binding](../../src/font/hoi.rs), [Project](../../src/font/project/mod.rs), [interpolation](../../src/font/interpolation.rs), [legacy evaluator](../../src/formats/metadata/lib_keys.rs): one engine evaluation path and bounded bake preparation |
 | Mutations and history | [canonical draft operations](../../src/font/babelfont/edit_components.rs), [point edits](../../src/font/babelfont/edit_points.rs), [history](../../src/font/history.rs): transactions, topology invalidation, undo/redo |
 | Native and browser persistence | [persistence](../../src/font/persistence/mod.rs), [memory packages](../../src/font/persistence/memory.rs), [UFO projection](../../src/font/babelfont/ufo_projection.rs): versioned codec, exact preservation, no writes to protected GLIFs |
 | Foreign adapters | [Glyphs import](../../src/formats/glyphs_import.rs), [Glyphs export](../../src/formats/glyphs_export.rs), [Fontra](../../src/formats/fontra.rs): capability diagnostics and opaque retention, later semantic conversions |

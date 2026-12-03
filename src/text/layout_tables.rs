@@ -1639,6 +1639,9 @@ impl LayoutTables {
         &mut self,
         inputs: &LayoutBuildView<'_>,
     ) -> Result<(ShapingFont, LayoutTimings), String> {
+        let _layout =
+            tracing::debug_span!("build_layout_tables", glyphs = inputs.base.glyphs.len())
+                .entered();
         let mut timings = LayoutTimings::default();
         if inputs.base.glyphs.is_empty() {
             return Err("no glyphs to shape with".into());

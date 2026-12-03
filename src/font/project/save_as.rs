@@ -49,7 +49,11 @@ impl Project {
     /// publication. Existing or aliased destinations are refused, and a failure leaves both the
     /// live Project paths and original source tree unchanged. A successful copy becomes an
     /// independent UFO/Designspace document; later saves no longer write back to a foreign input.
-    pub fn save_as(&mut self, directory: &Path) -> Result<(), String> {
+    pub fn save_as(&mut self, directory: &Path) -> Result<(), SourceError> {
+        self.save_as_inner(directory).map_err(SourceError::SaveAs)
+    }
+
+    fn save_as_inner(&mut self, directory: &Path) -> Result<(), String> {
         let plan = SaveAsPlan::new(self, directory, None)?;
         let SaveAsPlan {
             export,
@@ -442,7 +446,13 @@ glyphs = ({
         let opened = project.foreign_source.clone();
         project.foreign_source.as_mut().unwrap().path = other.clone();
         edit_width(&mut project, 610.);
-        assert!(project.save().unwrap_err().contains("was opened from"));
+        assert!(
+            project
+                .save()
+                .unwrap_err()
+                .to_string()
+                .contains("was opened from")
+        );
         assert!(project.is_modified());
         assert_eq!(std::fs::read(&other).unwrap(), original_bytes);
         project.foreign_source = opened;
@@ -476,7 +486,13 @@ glyphs = ({
         std::os::unix::fs::symlink(&target, &member).unwrap();
         let mut project = Project::load(&original).unwrap();
         edit_width(&mut project, 610.0);
-        assert!(project.save().unwrap_err().contains("symbolic links"));
+        assert!(
+            project
+                .save()
+                .unwrap_err()
+                .to_string()
+                .contains("symbolic links")
+        );
         assert_eq!(std::fs::read_link(member).unwrap(), target);
         let independent = Scratch::new("linked-member-copy");
         project.save_as(&independent.0).unwrap();
@@ -498,7 +514,10 @@ glyphs = ({
 
             edit_width(&mut second, 650.0);
             let error = second.save().unwrap_err();
-            assert!(error.contains("changed outside Runebender"), "{error}");
+            assert!(
+                error.to_string().contains("changed outside Runebender"),
+                "{error}"
+            );
             assert!(second.is_modified());
             let source = second.document_sources().next().unwrap();
             assert_eq!(saved_width(source.path()), 650.0);
@@ -520,14 +539,26 @@ glyphs = ({
 
             let aside = scratch.0.join("temporarily-moved");
             std::fs::rename(&original, &aside).unwrap();
-            assert!(project.save().unwrap_err().contains("working copy saved"));
+            assert!(
+                project
+                    .save()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("working copy saved")
+            );
             assert_eq!(
                 saved_width(project.document_source_path(source).unwrap()),
                 610.0
             );
             assert_eq!(project.document_source_is_modified(source), Some(false));
             assert!(project.is_modified(), "{extension} still needs write-back");
-            assert!(project.save().unwrap_err().contains("working copy saved"));
+            assert!(
+                project
+                    .save()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("working copy saved")
+            );
 
             std::fs::rename(&aside, &original).unwrap();
             project.save().unwrap();
@@ -623,7 +654,7 @@ glyphs = ({
 
             let error = project.save_as(&copy.0).unwrap_err();
 
-            assert!(error.contains("already exists"), "{error}");
+            assert!(error.to_string().contains("already exists"), "{error}");
             assert_eq!(project.foreign_source, foreign);
             assert_eq!(project.export_source, export_source);
             assert_eq!(project.document_revision(), revision);
@@ -825,7 +856,7 @@ glyphs = ({
         std::fs::write(copy.join("shared/main.fea"), "occupied").unwrap();
 
         let error = project.save_as(&copy).unwrap_err();
-        assert!(error.contains("already exists"), "{error}");
+        assert!(error.to_string().contains("already exists"), "{error}");
         assert!(!copy.join("Source.ufo").exists());
         assert_eq!(
             project.document_source_path(SourceId(0)),
@@ -969,7 +1000,10 @@ glyphs = ({
 
         let error = project.save_as(&copy).unwrap_err();
 
-        assert!(error.contains("feature includes collide"), "{error}");
+        assert!(
+            error.to_string().contains("feature includes collide"),
+            "{error}"
+        );
         assert_eq!(
             project
                 .document_sources()

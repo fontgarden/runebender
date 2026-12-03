@@ -189,7 +189,7 @@ impl Workspace {
             );
         }
         if request.recipe.normalized_location.len() > 64
-            || request.recipe.normalized_location.len() != self.font.project.axes.len()
+            || request.recipe.normalized_location.len() != self.font.project.axes().len()
         {
             return failure(
                 "invalid_arguments",

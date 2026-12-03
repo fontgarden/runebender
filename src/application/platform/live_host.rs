@@ -70,7 +70,7 @@ fn state(app: &Workspace, glyph: &str) -> Result<Value, String> {
         "undo_depth":app.font.project.document_layer_history_depth(&address, HistoryDirection::Undo),
         "redo_depth":app.font.project.document_layer_history_depth(&address, HistoryDirection::Redo),
         "modified":app.modified,
-        "source_exists":app.font.project.export_source.as_ref().is_some_and(|path| path.exists()),
+        "source_exists":app.font.project.export_source().is_some_and(|path| path.exists()),
     }))
 }
 

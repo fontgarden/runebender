@@ -482,7 +482,7 @@ fn text_buffer_applies_variable_kerning_once_and_reuses_compilation_across_locat
         &compiled,
         &project.compiled_preview().unwrap()
     ));
-    project.location.insert("Weight".into(), 1.0);
+    project.set_preview_location([("Weight".into(), 1.0)].into());
     assert!(
         std::sync::Arc::ptr_eq(&compiled, &project.compiled_preview().unwrap()),
         "slider-only location changes must reuse immutable compiled inputs"
@@ -947,7 +947,7 @@ fn shared_feature_edits_and_variable_drafts_do_not_depend_on_selected_master() {
         .document_feature_text(other_source)
         .unwrap()
         .to_owned();
-    project.active = 1;
+    project.select_source(1);
     let draft =
         "conditionset Heavy { wght 650.25 900; } Heavy; variation rvrn Heavy { sub A by V; } rvrn;";
     project.check_features(draft).unwrap();

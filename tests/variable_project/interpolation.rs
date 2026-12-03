@@ -18,7 +18,7 @@ fn interpolation_is_glyph_local_and_independent_of_selected_source() {
         .try_encode_interpolated_ufo_at("B", &location(0.5, 0.5))
         .unwrap();
     assert_eq!(middle.contours[0].points[0].x, 87.5);
-    project.active = 3;
+    project.select_source(3);
     assert_eq!(
         project
             .try_encode_interpolated_ufo_at("B", &location(0.5, 0.5))
@@ -95,6 +95,7 @@ fn sparse_glyphs_and_component_cycles_have_explicit_behavior() {
         project
             .interpolated_outline_at("C", &location(0.5, 0.0))
             .unwrap_err()
+            .to_string()
             .contains("cyclic")
     );
     assert!(
@@ -166,8 +167,7 @@ fn exact_values_and_object_metadata_survive_import_edit_undo_and_save() {
     let original = fonts.get("Regular.ufo").unwrap();
     assert_adversarial_source(&project.encode_ufo_source(SourceId(0)).unwrap(), original);
 
-    project.export_source = Some(scratch.0.join("Font.designspace"));
-    project.ds_dirty = true;
+    assert!(project.set_initial_designspace_path(scratch.0.join("Font.designspace")));
     project.save().unwrap();
     let mut reloaded = Project::load(&scratch.0.join("Font.designspace")).unwrap();
     assert_adversarial_source(&reloaded.encode_ufo_source(SourceId(0)).unwrap(), original);

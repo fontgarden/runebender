@@ -4847,6 +4847,8 @@ dependencies = [
  "tokio",
  "toml",
  "toml_edit 0.20.2",
+ "tracing",
+ "tracing-subscriber",
  "unicode-bidi",
  "unicode-normalization",
  "web-time",

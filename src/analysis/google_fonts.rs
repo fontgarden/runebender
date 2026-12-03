@@ -25,7 +25,7 @@ const EXAMPLE_LIMIT: usize = 12;
 /// Read a source for QA without publishing a converted working copy.
 pub fn load_source(path: &Path) -> Result<Project, String> {
     let Some((_, _, conversion)) = ForeignDocument::open(path)? else {
-        return Project::load(path);
+        return Project::load(path).map_err(Into::into);
     };
     let files = conversion
         .files

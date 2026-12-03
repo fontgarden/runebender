@@ -225,7 +225,9 @@ impl CompileProofInput {
     /// receive the same compatibility adjustments before shaping with their OpenType features.
     pub fn compile_preview(mut self) -> Result<Arc<CompiledFont>, String> {
         super::preview_tolerance::make_tolerant(&mut self.font)?;
-        CompiledFont::build(self.font).map(Arc::new)
+        CompiledFont::build(self.font)
+            .map(Arc::new)
+            .map_err(Into::into)
     }
 
     /// Encode a captured reading specimen for compilation in the browser worker.

@@ -235,16 +235,79 @@ struct LegacyItem {
     version: u32,
 }
 
+/// Validation or I/O failure for a neural font source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NufoError {
+    /// The UFO source could not be read.
+    Source {
+        /// Location of the UFO.
+        path: std::path::PathBuf,
+        /// Error reported by the UFO codec.
+        reason: String,
+    },
+    /// Invalid neural metadata attached to a glyph.
+    Canvas {
+        /// Glyph whose neural metadata was invalid.
+        glyph: String,
+        /// Cause in the metadata schema.
+        source: Box<NufoError>,
+    },
+    /// The stored property list could not decode as a neural item.
+    UnreadableItem,
+    /// The stored item declares a version the codec cannot read.
+    UnsupportedVersion(u32),
+    /// The canvas contains more samples than can be validated safely.
+    TooManySamples,
+    /// One bounded sample failed validation.
+    InvalidSample {
+        /// Index in the canvas's sample list.
+        index: usize,
+        /// The first schema or geometry validation failure.
+        reason: String,
+    },
+}
+
+impl std::fmt::Display for NufoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Source { path, reason } => write!(f, "{}: {reason}", path.display()),
+            Self::Canvas { glyph, source } => write!(f, "{glyph}: {source}"),
+            Self::UnreadableItem => f.write_str("unreadable neural item"),
+            Self::UnsupportedVersion(version) => {
+                write!(f, "unsupported neural item version {version}")
+            }
+            Self::TooManySamples => f.write_str("too many samples in a neural item"),
+            Self::InvalidSample { reason, .. } => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for NufoError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Canvas { source, .. } => Some(source.as_ref()),
+            _ => None,
+        }
+    }
+}
+
+impl From<NufoError> for String {
+    fn from(error: NufoError) -> Self {
+        error.to_string()
+    }
+}
+
 impl NeuralItem {
     /// Decode a stored item, reading a version one item as an empty canvas.
-    pub fn from_value(value: &plist::Value) -> Result<Self, String> {
+    pub fn from_value(value: &plist::Value) -> Result<Self, NufoError> {
         if let Ok(item) = plist::from_value::<Self>(value) {
             item.validate()?;
             return Ok(item);
         }
         match plist::from_value::<LegacyItem>(value) {
             Ok(LegacyItem { version: 1 }) => Ok(Self::default()),
-            _ => Err("unreadable neural item".into()),
+            _ => Err(NufoError::UnreadableItem),
         }
     }
 
@@ -256,14 +319,21 @@ impl NeuralItem {
     /// Validate the schema and every sample.
     ///
     /// At most 4096 samples are accepted; each sample has the limits of its own validation.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), NufoError> {
         if !matches!(self.version, 2 | 3) {
-            return Err(format!("unsupported neural item version {}", self.version));
+            return Err(NufoError::UnsupportedVersion(self.version));
         }
         if self.samples.len() > 4096 {
-            return Err("too many samples in a neural item".into());
+            return Err(NufoError::TooManySamples);
         }
-        self.samples.iter().try_for_each(NeuralSample::validate)
+        self.samples
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, sample)| {
+                sample
+                    .validate()
+                    .map_err(|reason| NufoError::InvalidSample { index, reason })
+            })
     }
 }
 
@@ -292,9 +362,11 @@ impl Source {
     ///
     /// A canvas with an unreadable label is an error, not an empty canvas: training on a
     /// source must not quietly skip work.
-    pub fn load(path: &std::path::Path) -> Result<Self, String> {
-        let font =
-            norad::Font::load(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    pub fn load(path: &std::path::Path) -> Result<Self, NufoError> {
+        let font = norad::Font::load(path).map_err(|error| NufoError::Source {
+            path: path.to_owned(),
+            reason: error.to_string(),
+        })?;
         let units_per_em = font
             .font_info
             .units_per_em
@@ -302,8 +374,12 @@ impl Source {
         let mut canvases = Vec::new();
         for glyph in font.default_layer().iter() {
             let item = match glyph.lib.get(NEURAL_ITEM_KEY) {
-                Some(value) => NeuralItem::from_value(value)
-                    .map_err(|error| format!("{}: {error}", glyph.name()))?,
+                Some(value) => {
+                    NeuralItem::from_value(value).map_err(|error| NufoError::Canvas {
+                        glyph: glyph.name().to_string(),
+                        source: Box::new(error),
+                    })?
+                }
                 None => NeuralItem::default(),
             };
             canvases.push(Canvas {

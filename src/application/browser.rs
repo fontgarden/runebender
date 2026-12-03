@@ -250,7 +250,10 @@ where
             .reading
             .references
             .load_project_files(project_files);
-        workspace.preview.proof_samples.load_project_files(project_files);
+        workspace
+            .preview
+            .proof_samples
+            .load_project_files(project_files);
         workspace.note = format!("Opened {label}");
         self.app.install_workspace(workspace);
         self.rebuild();
@@ -506,8 +509,7 @@ where
         };
         let label = opened
             .project
-            .export_source
-            .as_ref()
+            .export_source()
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "font".into());

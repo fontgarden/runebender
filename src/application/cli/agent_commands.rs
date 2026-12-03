@@ -189,7 +189,7 @@ fn project_info(font: &Path) -> serde_json::Value {
             .map(|(index, source)| json!({"index": index, "name": source.name(), "source": source.path()}))
             .collect::<Vec<_>>()})
         }
-        Err(e) => json!({"ok": false, "error": e}),
+        Err(e) => json!({"ok": false, "error": e.to_string()}),
     }
 }
 
@@ -197,7 +197,7 @@ fn project_info(font: &Path) -> serde_json::Value {
 fn read_glyph(source: &Path, name: &str, layer: Option<&str>) -> serde_json::Value {
     let project = match Project::load(source) {
         Ok(project) => project,
-        Err(error) => return json!({ "ok": false, "error": error }),
+        Err(error) => return json!({ "ok": false, "error": error.to_string() }),
     };
     let Some(source_id) = project.document_sources().next().map(|source| source.id()) else {
         return json!({ "ok": false, "error": "the font has no source" });
@@ -211,7 +211,7 @@ fn read_glyph(source: &Path, name: &str, layer: Option<&str>) -> serde_json::Val
 fn analyze_glyph(font: &Path, source: &Path, name: &str, layer: Option<&str>) -> serde_json::Value {
     let project = match Project::load(font).or_else(|_| Project::load(source)) {
         Ok(project) => project,
-        Err(error) => return json!({ "ok": false, "error": error }),
+        Err(error) => return json!({ "ok": false, "error": error.to_string() }),
     };
     let wanted = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
     let source_id = project

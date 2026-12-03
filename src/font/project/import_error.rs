@@ -3,11 +3,47 @@
 
 //! Validation errors at the transient UFO-to-document boundary.
 
+use std::path::PathBuf;
 use std::{error::Error, fmt};
 
 use crate::font::canonical_metadata::CanonicalMetadataError;
 use crate::font::model::font_info::CanonicalFontInfoError;
 use crate::font::model::glyph_metadata::GlyphMetadataError;
+
+/// Failure to open or publish the source files of a project.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SourceError {
+    /// Reading or converting the selected source failed.
+    Open {
+        /// User-selected source path.
+        path: PathBuf,
+        /// Explanation from the file-format adapter.
+        reason: String,
+    },
+    /// Publication of an open project failed.
+    Save(String),
+    /// Publication to a new directory failed.
+    SaveAs(String),
+}
+
+impl fmt::Display for SourceError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Open { reason, .. } | Self::Save(reason) | Self::SaveAs(reason) => {
+                f.write_str(reason)
+            }
+        }
+    }
+}
+
+impl Error for SourceError {}
+
+impl From<SourceError> for String {
+    fn from(error: SourceError) -> Self {
+        error.to_string()
+    }
+}
 
 /// Why decoded source data could not become a canonical project.
 #[derive(Debug)]

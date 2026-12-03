@@ -892,7 +892,7 @@ mod tests {
         })
         .unwrap();
         project.move_source(SourceId(1), 0).unwrap();
-        project.active = 1;
+        project.select_source(1);
         let mut app = workspace(project);
         let payload = request(&app, "inactive-source", 1, &[("A", 510.0)]);
         app.open_glyph(app.font.index_of("B").unwrap());

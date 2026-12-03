@@ -237,6 +237,8 @@ python3 scripts/package_macos.py --unsigned --target x86_64-apple-darwin
 
 The supported target names are `aarch64-apple-darwin` and `x86_64-apple-darwin`.
 Each target produces a separate DMG.
+Keep the matching `runebender-<target>-symbols.zip` beside its build receipt for crash symbolication.
+The packager records the symbol archive name and SHA-256 in the receipt.
 Only the Apple Silicon DMG shipped with alpha.1.
 Cross-compilation and a minimum OS declaration do not replace testing on that hardware and OS.
 Packaging rejects dynamic dependencies outside Apple's system library directories instead of producing an app that depends on a developer's Homebrew installation.

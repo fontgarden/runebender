@@ -128,7 +128,7 @@ impl PreviewJob {
             .map_err(|_| {
                 "The font compiler stopped unexpectedly; check source compatibility".to_string()
             })
-            .and_then(|result| result)
+            .and_then(|result| result.map_err(Into::into))
             .map(Arc::new);
             *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
         });
@@ -206,17 +206,54 @@ pub struct FeatureDiagnostic {
 }
 
 /// A production compilation failure with its full human-readable report.
-#[derive(Debug, serde::Serialize)]
-pub struct CompileError {
-    /// Full compiler output including feature-source lines.
-    pub message: String,
-    /// Structured diagnostics when the feature compiler reports them.
-    pub diagnostics: Vec<FeatureDiagnostic>,
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum CompileError {
+    /// The project snapshot could not be projected into compiler input.
+    Input(String),
+    /// The OpenType feature compiler rejected the source.
+    Features {
+        /// Full compiler report including feature-source lines.
+        message: String,
+        /// Individual diagnostics in flattened-source order.
+        diagnostics: Vec<FeatureDiagnostic>,
+    },
+    /// The font compiler could not produce a binary.
+    Backend(String),
+}
+
+impl CompileError {
+    /// Full human-readable context for this failure.
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Input(message) | Self::Features { message, .. } | Self::Backend(message) => {
+                message
+            }
+        }
+    }
+
+    /// Structured source diagnostics, when the feature compiler supplied them.
+    pub fn diagnostics(&self) -> &[FeatureDiagnostic] {
+        match self {
+            Self::Features { diagnostics, .. } => diagnostics,
+            _ => &[],
+        }
+    }
+}
+
+impl serde::Serialize for CompileError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct as _;
+        let mut output = serializer.serialize_struct("CompileError", 2)?;
+        output.serialize_field("message", self.message())?;
+        output.serialize_field("diagnostics", self.diagnostics())?;
+        output.end()
+    }
 }
 
 impl std::fmt::Display for CompileError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(self.message())
     }
 }
 
@@ -224,10 +261,13 @@ impl std::error::Error for CompileError {}
 
 impl From<String> for CompileError {
     fn from(message: String) -> Self {
-        Self {
-            message,
-            diagnostics: Vec::new(),
-        }
+        Self::Input(message)
+    }
+}
+
+impl From<CompileError> for String {
+    fn from(error: CompileError) -> Self {
+        error.to_string()
     }
 }
 
@@ -244,12 +284,12 @@ impl From<fontc::Error> for CompileError {
                     message: diagnostic.text().to_owned(),
                 })
                 .collect();
-            Self {
+            Self::Features {
                 message: fea.display_verbose().to_string(),
                 diagnostics,
             }
         } else {
-            error.to_string().into()
+            Self::Backend(error.to_string())
         }
     }
 }
@@ -381,8 +421,8 @@ impl CompiledFont {
 
     /// Compile an editor snapshot with its original source glyph names.
     /// `head.modified` uses the captured creation time, not the export wall clock.
-    pub fn build(font: babelfont::Font) -> Result<Self, String> {
-        Self::build_with_options(font, PreviewCompileOptions.into()).map_err(|error| error.message)
+    pub fn build(font: babelfont::Font) -> Result<Self, CompileError> {
+        Self::build_with_options(font, PreviewCompileOptions.into())
     }
 
     /// Compile an export snapshot with production naming and variable component options.
@@ -414,6 +454,12 @@ impl CompiledFont {
         mut font: babelfont::Font,
         mut options: CompilationOptions,
     ) -> Result<Self, CompileError> {
+        let _compile = tracing::info_span!(
+            "compile_font",
+            glyphs = font.glyphs.len(),
+            masters = font.masters.len()
+        )
+        .entered();
         if font.masters.is_empty() || font.glyphs.iter().next().is_none() {
             return Err("the font needs a source and at least one glyph"
                 .to_string()
@@ -491,13 +537,18 @@ pub(crate) fn compiled_glyph_order(font: &skrifa::FontRef<'_>) -> Result<Vec<Str
     let count = font.maxp().map_err(|error| error.to_string())?.num_glyphs();
     let mut found = vec![None; usize::from(count)];
     for (id, name) in font.glyph_names().iter() {
-        if let Some(slot) = usize::try_from(id.to_u32()).ok().and_then(|index| found.get_mut(index)) {
+        if let Some(slot) = usize::try_from(id.to_u32())
+            .ok()
+            .and_then(|index| found.get_mut(index))
+        {
             *slot = Some(name.to_string());
         }
     }
-    found.into_iter().enumerate().map(|(id, name)| {
-        name.ok_or_else(|| format!("compiled font has no name for glyph {id}"))
-    }).collect()
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(id, name)| name.ok_or_else(|| format!("compiled font has no name for glyph {id}")))
+        .collect()
 }
 
 #[cfg(test)]
@@ -886,7 +937,7 @@ impl Project {
     }
 
     /// Compile the complete unsaved document with the source names used by editor lookups.
-    pub fn compile(&self) -> Result<CompiledFont, String> {
+    pub fn compile(&self) -> Result<CompiledFont, CompileError> {
         CompiledFont::build(self.babelfont_snapshot()?)
     }
 
@@ -929,9 +980,10 @@ impl Project {
         let mut cache = self.compile_cache();
         if cache.key.as_ref() != Some(&key) || cache.result.is_none() {
             let (result, exceptions) = match self.preview_snapshot() {
-                Ok((font, exceptions)) => {
-                    (CompiledFont::build(font).map(Arc::new), exceptions.into())
-                }
+                Ok((font, exceptions)) => (
+                    CompiledFont::build(font).map(Arc::new).map_err(Into::into),
+                    exceptions.into(),
+                ),
                 Err(error) => (Err(error), Arc::from([])),
             };
             cache.result = Some(result);

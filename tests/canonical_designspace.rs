@@ -395,8 +395,8 @@ fn project_owns_the_canonical_designspace_and_snapshots_it() {
     );
     assert_eq!(project.document_snapshot().designspace(), Some(canonical));
 
-    project.location = [("Width".into(), 0.5)].into();
+    project.set_preview_location([("Width".into(), 0.5)].into());
     assert_eq!(project.rule_substitute("A").as_deref(), Some("A.alt"));
     project.refresh_instances_from_doc();
-    assert_eq!(project.instances[0].0.as_ref(), "Semibold Extended");
+    assert_eq!(project.instances()[0].0.as_ref(), "Semibold Extended");
 }

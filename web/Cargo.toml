@@ -99,6 +99,7 @@ sha2 = "0.10"
 # Shared empty-cell reference outlines use the native editor's existing font reader.
 skrifa = "0.46.2"
 toml = "0.8"
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 # The desktop's neural proof strip and its tracer are pure Rust and compile for the browser.
 neuraltype-core = { git = "https://github.com/eliheuer/post-opentype", rev = "572c905cde57fa65a3e0d5754f6c62699109029c" }
 img2bez = { git = "https://github.com/eliheuer/img2bez", rev = "80bdb2e6d0226449a5e9bf05a49b3339276020c8", default-features = false }

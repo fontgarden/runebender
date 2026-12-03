@@ -262,8 +262,7 @@ fn fixture() -> (Scratch, Project) {
         Ok(SourceInput::from_font(font, scratch.0.join(filename)))
     })
     .unwrap();
-    project.export_source = Some(scratch.0.join("Font.designspace"));
-    project.ds_dirty = true;
+    assert!(project.set_initial_designspace_path(scratch.0.join("Font.designspace")));
     (scratch, project)
 }
 

@@ -286,7 +286,7 @@ impl Session {
         metrics: Metrics,
         layer: Option<runebender::font::variable::LayerId>,
     ) -> Option<Self> {
-        let source = project.source_id(project.active)?;
+        let source = project.source_id(project.active_source_index())?;
         let layer_id = match layer {
             Some(layer) => layer,
             None => project.document_source(source)?.default_layer(),
@@ -3430,7 +3430,7 @@ impl Workspace {
         {
             return Some(format!("Cannot interpolate: {detail}"));
         }
-        if !self.font.project.axes.is_empty() {
+        if !self.font.project.axes().is_empty() {
             match self.font.preview_font() {
                 Err(error) => return Some(format!("Variable preview unavailable: {error}")),
                 Ok(None) => return Some("Compiling variable preview…".into()),
@@ -3444,13 +3444,14 @@ impl Workspace {
         if let Some(v) = self.axis_values.get_mut(index) {
             *v = value;
         }
-        self.font.project.location = self
-            .font
-            .axes
-            .iter()
-            .zip(&self.axis_values)
-            .map(|(axis, value)| (axis.name.clone(), axis.user_to_normalized(*value)))
-            .collect();
+        self.font.project.set_preview_location(
+            self.font
+                .axes
+                .iter()
+                .zip(&self.axis_values)
+                .map(|(axis, value)| (axis.name.clone(), axis.user_to_normalized(*value)))
+                .collect(),
+        );
         {
             let mut cells = cells_of(&self.font, &self.palette);
             if !self.on_active_master() {
@@ -3463,7 +3464,9 @@ impl Workspace {
                                 .axes
                                 .iter()
                                 .find(|axis| &axis.tag == tag)
-                                .and_then(|axis| self.font.project.location.get(&axis.name))
+                                .and_then(|axis| {
+                                    self.font.project.preview_location().get(&axis.name)
+                                })
                                 .copied()
                                 .unwrap_or(0.0)
                         })
@@ -3479,11 +3482,10 @@ impl Workspace {
                     }
                 } else {
                     for cell in &mut cells {
-                        if let Ok(path) = self
-                            .font
-                            .project
-                            .interpolated_outline_at(&cell.name, &self.font.project.location)
-                        {
+                        if let Ok(path) = self.font.project.interpolated_outline_at(
+                            &cell.name,
+                            self.font.project.preview_location(),
+                        ) {
                             cell.outline = Arc::new(path);
                         }
                     }

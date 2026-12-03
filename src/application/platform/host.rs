@@ -66,7 +66,7 @@ fn project_roots(project: &runebender::font::project::Project) -> Vec<std::path:
         .document_sources()
         .map(|source| source.path().to_owned())
         .collect();
-    roots.extend(project.export_source.clone());
+    roots.extend(project.export_source().map(ToOwned::to_owned));
     if let Ok(dependencies) = project.feature_dependency_paths() {
         roots.extend(dependencies);
     }
@@ -238,7 +238,7 @@ impl Workspace {
         let modified = font.project.is_modified();
         let features_buf = font.feature_text().to_owned();
         // A Glyphs or Fontra source opens through UFOs; say what the conversion left out.
-        let import_note = match font.project.import_warnings.as_slice() {
+        let import_note = match font.project.import_warnings() {
             [] => String::new(),
             warnings => {
                 for warning in warnings {
@@ -641,7 +641,7 @@ impl Workspace {
                 fingerprint,
                 directory,
                 overwritten: overwrite.is_some(),
-                error: result.err(),
+                error: result.err().map(Into::into),
             })))
         });
         match job {
@@ -1256,7 +1256,7 @@ mod tests {
         app.set_axis(0, 550.0);
         app.font
             .project
-            .add_interpolated_source("Medium", "Medium.ufo", &app.font.project.location.clone())
+            .add_interpolated_source("Medium", "Medium.ufo", &app.font.project.preview_location().clone())
             .unwrap();
         app.font.rebuild_cache();
         app.refresh_source_views();

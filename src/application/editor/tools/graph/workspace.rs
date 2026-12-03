@@ -128,7 +128,7 @@ impl Workspace {
             if selection.text != self.initial_text {
                 return Err("text proof selection changed after it was captured".into());
             }
-            if selection.normalized_location.len() != self.font.project.axes.len() {
+            if selection.normalized_location.len() != self.font.project.axes().len() {
                 return Err("text proof location no longer matches the document axes".into());
             }
             let overrides: BTreeMap<_, _> = selection.features.iter().cloned().collect();
@@ -246,7 +246,7 @@ impl Workspace {
         Ok(self
             .font
             .project
-            .axes
+            .axes()
             .iter()
             .map(|axis| location.get(&axis.name).copied().unwrap_or(0.0))
             .collect())

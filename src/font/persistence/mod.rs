@@ -189,6 +189,11 @@ pub(crate) enum ImportPlan {
 
 impl ImportPlan {
     pub(crate) fn read(path: &Path) -> Result<Self, String> {
+        let _import = tracing::info_span!(
+            "import_font",
+            format = path.extension().and_then(|ext| ext.to_str())
+        )
+        .entered();
         if path
             .extension()
             .is_some_and(|extension| extension == "designspace")
@@ -380,6 +385,12 @@ impl ExportPlan {
     }
 
     pub(crate) fn execute(self) -> Result<(), String> {
+        let _export = tracing::info_span!(
+            "publish_font",
+            sources = self.sources.len(),
+            designspace = self.designspace.is_some()
+        )
+        .entered();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         let recovery = self
             .recovery_path

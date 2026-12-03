@@ -435,6 +435,7 @@ fn mcp_response(
     tool: Option<&Path>,
     connected: &std::sync::Arc<McpSession>,
 ) -> serde_json::Value {
+    let _dispatch = tracing::debug_span!("mcp_dispatch", method, live = live_mode).entered();
     let result = match method {
         "initialize" => {
             let protocol = McpProtocol::negotiate(

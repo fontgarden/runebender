@@ -89,9 +89,9 @@ const ALLOWED_ITEMS: &[(&str, &str)] = &[
     ("font/babelfont/ufo_projection.rs", "fn project_contours"),
     ("font/babelfont/ufo_projection.rs", "fn project_layer"),
     ("font/babelfont/views.rs", "PointView::method name"),
-    ("font/project.rs", "Project::method from_designspace"),
+    ("font/project/mod.rs", "Project::method from_designspace"),
     (
-        "font/project.rs",
+        "font/project/mod.rs",
         "Project::method from_designspace_with_variable",
     ),
 ];

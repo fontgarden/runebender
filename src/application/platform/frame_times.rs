@@ -253,7 +253,7 @@ pub(crate) fn enable(target: &OsStr) {
         match std::fs::File::create(target) {
             Ok(file) => Box::new(file),
             Err(error) => {
-                eprintln!("{ENV}: {}: {error}", target.to_string_lossy());
+                tracing::warn!(setting = ENV, file = %target.to_string_lossy(), %error, "Could not write frame timings");
                 Box::new(std::io::stderr())
             }
         }

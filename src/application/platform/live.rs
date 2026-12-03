@@ -46,7 +46,7 @@ fn installed_in_active_source(
                 .ok()
                 .map(runebender::font::variable::SourceId)
         })?;
-    if project.source_id(project.active) != Some(changed_source) {
+    if project.source_id(project.active_source_index()) != Some(changed_source) {
         return None;
     }
     serde_json::from_value(result["installed"]["installed"].clone()).ok()
@@ -406,7 +406,7 @@ impl Workspace {
         let context = json!({
             "document_epoch": self.live.as_ref().map(|server| server.document_epoch()),
             "document_revision": project.document_revision(),
-            "source_id": project.source_id(project.active).map(|source| source.0),
+            "source_id": project.source_id(project.active_source_index()).map(|source| source.0),
             "mode": match self.mode { Mode::Overview => "overview", Mode::Editor(_) => "editor", Mode::Graph => "graph" },
             "tab_id": self.tabs.get(self.active_tab).map(|tab| tab.text_context_id.to_string()),
             "glyph": glyph.map(|_| &self.session.glyph_name),
@@ -437,7 +437,7 @@ impl Workspace {
                 "caret": null,
                 "selection_range": null,
             },
-            "location": project.axes.iter().zip(&self.axis_values)
+            "location": project.axes().iter().zip(&self.axis_values)
                 .map(|(axis, value)| json!({"tag":axis.tag.as_ref(),"user":value})).collect::<Vec<_>>(),
         });
         let revision = format!("{:x}", Sha256::digest(context.to_string().as_bytes()));
@@ -1199,7 +1199,7 @@ mod tests {
         let mut project = two_source_project();
         let source = project.source_id(0).unwrap();
         assert!(project.move_source(source, 1).unwrap());
-        project.active = 1;
+        project.select_source(1);
         let result = serde_json::json!({
             "ok": true,
             "source": source.0,
@@ -1211,7 +1211,7 @@ mod tests {
             Some(vec!["A".to_owned()]),
             "a reordered active source must still trigger cache refresh and undo bookkeeping"
         );
-        project.active = 0;
+        project.select_source(0);
         assert_eq!(installed_in_active_source(&project, &result), None);
     }
 }

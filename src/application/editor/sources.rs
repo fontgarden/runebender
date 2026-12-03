@@ -14,7 +14,7 @@ impl Workspace {
 
     /// Open an incompatible glyph directly from the Compare section and overlay its masters.
     pub(crate) fn inspect_incompatible_glyph(&mut self, glyph: &str) {
-        if self.font.project.compat.get(glyph) != Some(&false) {
+        if self.font.project.glyph_compatibility(glyph) != Some(false) {
             return;
         }
         self.open_glyph_tab(glyph);

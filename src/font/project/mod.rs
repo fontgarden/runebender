@@ -57,12 +57,9 @@ pub(super) fn resolve_component_outline(
     resolve(glyph, layer_at, &mut HashSet::new())
 }
 
-#[path = "project/glyph_transactions.rs"]
 mod glyph_transactions;
 pub use glyph_transactions::{CanonicalGlyphTransaction, GlyphTransactionError};
-#[path = "project/constructors.rs"]
 mod constructors;
-#[path = "project/edit_transactions.rs"]
 mod edit_transactions;
 pub use edit_transactions::{
     CanonicalDocumentEditTransaction, DocumentEditChangedObject, DocumentEditHistoryReplayOutcome,
@@ -70,15 +67,15 @@ pub use edit_transactions::{
     DocumentEditTransactionOutcome, DocumentLayerEdit, EditHistoryGroupId, EditHistoryGroupState,
 };
 use edit_transactions::{Checkpoint, Scope};
-#[path = "project/import_error.rs"]
 mod import_error;
-#[path = "project/proposal_transactions.rs"]
+mod interpolation_error;
+pub use interpolation_error::InterpolationError;
 mod proposal_transactions;
-#[path = "project/save_as.rs"]
 mod save_as;
-#[path = "sources.rs"]
+mod source_io;
+#[path = "../sources.rs"]
 mod sources;
-pub use import_error::ProjectImportError;
+pub use import_error::{ProjectImportError, SourceError};
 
 /// One designspace axis, in design coordinates.
 #[derive(Debug, Clone)]
@@ -364,40 +361,40 @@ pub struct Project {
     pub(super) variable: VariableData,
     edit_transaction_history: edit_transactions::EditTransactionHistory,
     /// Index into `sources` of the source being edited.
-    pub active: usize,
+    pub(super) active: usize,
     /// Style names for the master switcher, one per master.
     master_names: Vec<Arc<str>>,
     /// The designspace axes, empty for a single UFO.
-    pub axes: Vec<AxisInfo>,
+    pub(super) axes: Vec<AxisInfo>,
     /// Normalized (-1..1) location of each master, by axis name.
     master_locations: Vec<Location>,
     /// Font-wide variation model; glyph interpolation uses its own participating sources.
-    pub model: Option<VariationModel>,
+    pub(super) model: Option<VariationModel>,
     /// Current preview location, normalized, by axis name.
-    pub location: Location,
+    pub(super) location: Location,
     /// Per-glyph master point-compatibility (designspaces only).
-    pub compat: HashMap<String, bool>,
+    pub(super) compat: HashMap<String, bool>,
     /// Original source path used to choose export and new-source destinations.
     /// Compilation reads the live document rather than this file.
     /// `None` until a new project has a home on disk.
-    pub export_source: Option<PathBuf>,
+    pub(super) export_source: Option<PathBuf>,
     /// Named designspace instances: style name and normalized
     /// location, for the Instances rows under the axis sliders.
-    pub instances: Vec<(Arc<str>, Location)>,
+    pub(super) instances: Vec<(Arc<str>, Location)>,
     /// Source or instance edits not yet written to the Designspace file.
-    pub ds_dirty: bool,
+    pub(super) ds_dirty: bool,
     /// Sparse "brace" sources: per-glyph intermediate masters living
     /// in a named layer of a master UFO at their own location. In
     /// the designspace these are sources with a `layer` attribute.
-    pub brace: Vec<BraceSource>,
+    pub(super) brace: Vec<BraceSource>,
     /// Independent, session-only experimental versions of live masters.
-    pub experiments: super::experiments::Experiments,
+    pub(super) experiments: super::experiments::Experiments,
     /// The Glyphs file or Fontra folder this project's UFOs were converted from, which Save
     /// also writes back to.
-    pub foreign_source: Option<ForeignSource>,
+    pub(super) foreign_source: Option<ForeignSource>,
     foreign_document: ForeignDocument,
     /// What the conversion from a foreign source could not read.
-    pub import_warnings: Vec<String>,
+    pub(super) import_warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -557,66 +554,6 @@ impl Project {
             foreign_source: None,
             foreign_document: ForeignDocument::default(),
             import_warnings: Vec::new(),
-        }
-    }
-
-    /// Opens a designspace, UFO, Glyphs source, Babelfont package, or binary font. Sets `export_source` to `path` when the loader left it unset.
-    pub fn load(path: &Path) -> Result<Self, String> {
-        let mut project = Self::load_inner(path)?;
-        if project.export_source.is_none() {
-            project.export_source = Some(path.to_path_buf());
-        }
-        debug_assert!(
-            !project.variable.source_ids.is_empty(),
-            "a loaded project must retain at least one canonical source"
-        );
-        project.compute_compat();
-        Ok(project)
-    }
-
-    /// Loads a project by file type without filling in `export_source` or computing compatibility. Prefer [`Project::load`].
-    fn load_inner(path: &Path) -> Result<Self, String> {
-        if let Some((source, foreign, mut conversion)) = ForeignDocument::open(path)? {
-            let warnings = std::mem::take(&mut conversion.warnings);
-            let open = super::persistence::publish_converted_import(path, conversion)?;
-            let mut project = Self::load_inner(&open)?;
-            project.export_source = Some(open);
-            project.foreign_source = Some(source);
-            project.foreign_document = foreign;
-            project.import_warnings = warnings;
-            return Ok(project);
-        }
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("babelfont"))
-        {
-            return crate::formats::babelfont_import::import_project(path);
-        }
-        if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
-        {
-            let font = import_binary_font(path)?;
-            let ufo_path =
-                super::persistence::unused_import_destination(&path.with_extension("ufo"))?;
-            let mut project = Self::from_imported_ufo_boundary(ufo_path.clone(), &font)?;
-            project.export_source = Some(ufo_path);
-            return Ok(project);
-        }
-        match super::persistence::ImportPlan::read(path)? {
-            super::persistence::ImportPlan::Designspace {
-                document,
-                mut sources,
-            } => Self::from_designspace(*document, move |filename| {
-                sources
-                    .remove(filename)
-                    .map(|(path, source)| source.into_source_input(path))
-                    .ok_or_else(|| format!("missing validated source {filename}"))
-            }),
-            super::persistence::ImportPlan::Ufo { path, source } => {
-                Self::from_source((*source).into_source_input(path))
-                    .map_err(|error| error.to_string())
-            }
         }
     }
 
@@ -993,9 +930,13 @@ impl Project {
         &self,
         glyph_name: &str,
         location: &Location,
-    ) -> Result<BezPath, String> {
+    ) -> Result<BezPath, InterpolationError> {
         resolve_component_outline(glyph_name, &mut |name| {
             self.try_interpolated_layer_at(name, location)
+        })
+        .map_err(|reason| InterpolationError::Outline {
+            glyph: glyph_name.to_owned(),
+            reason,
         })
     }
 
@@ -1005,12 +946,12 @@ impl Project {
         left: &str,
         right: &str,
         location: &Location,
-    ) -> Result<f64, String> {
+    ) -> Result<f64, InterpolationError> {
         let Some(designspace) = self.document_designspace() else {
             let source = self
                 .document_sources()
                 .next()
-                .ok_or("document has no source")?;
+                .ok_or(InterpolationError::MissingSource)?;
             return Ok(self
                 .document_font_metadata(source.id())
                 .expect("source identity retains canonical metadata")
@@ -1024,7 +965,7 @@ impl Project {
                 .any(|axis| &axis.coordinates.name == name)
         }) || location.values().any(|value| !value.is_finite())
         {
-            return Err("invalid kerning interpolation location".into());
+            return Err(InterpolationError::InvalidKerningLocation);
         }
         let values: Vec<_> = designspace
             .sources()
@@ -1039,7 +980,7 @@ impl Project {
             })
             .collect();
         if values.iter().flatten().any(|value| !value.is_finite()) {
-            return Err("non-finite source kerning".into());
+            return Err(InterpolationError::NonFiniteKerning);
         }
         if values.len() == 1 {
             return Ok(values[0][0]);
@@ -1131,15 +1072,15 @@ impl Project {
 
     /// The sources participating in one glyph, independent of active editor selection.
     /// Missing non-default layers are sparse; auxiliary layers are not sources.
-    pub fn glyph_sources(&self, glyph_name: &str) -> Result<Vec<GlyphSource>, String> {
+    pub fn glyph_sources(&self, glyph_name: &str) -> Result<Vec<GlyphSource>, InterpolationError> {
         let glyph = self
             .variable_glyph(glyph_name)
-            .ok_or_else(|| format!("unknown glyph {glyph_name}"))?;
+            .ok_or_else(|| InterpolationError::UnknownGlyph(glyph_name.to_owned()))?;
         let Some(designspace) = self.document_designspace() else {
             let source = self
                 .document_sources()
                 .next()
-                .ok_or("document has no source")?;
+                .ok_or(InterpolationError::MissingSource)?;
             let layer = source.default_layer();
             return Ok(glyph
                 .has_layer(&layer)
@@ -1471,6 +1412,83 @@ impl Project {
             mark_label,
             mark_color,
         })
+    }
+
+    /// Index of the source currently selected for editing.
+    pub fn active_source_index(&self) -> usize {
+        self.active
+    }
+
+    /// Select an existing source and move the preview location to that source.
+    pub fn select_source(&mut self, index: usize) -> bool {
+        if index >= self.sources.len() || index == self.active {
+            return false;
+        }
+        self.active = index;
+        self.snap_location_to_master(index);
+        true
+    }
+
+    /// Designspace axes in source order.
+    pub fn axes(&self) -> &[AxisInfo] {
+        &self.axes
+    }
+
+    /// Font-wide variation model, available for projects with interpolating sources.
+    pub fn variation_model(&self) -> Option<&VariationModel> {
+        self.model.as_ref()
+    }
+
+    /// Normalized preview coordinates keyed by axis name.
+    pub fn preview_location(&self) -> &Location {
+        &self.location
+    }
+
+    /// Set the normalized coordinates used by the interactive preview.
+    pub fn set_preview_location(&mut self, location: Location) -> bool {
+        if self.location == location {
+            return false;
+        }
+        self.location = location;
+        true
+    }
+
+    /// Known outline compatibility for a glyph across its sources.
+    pub fn glyph_compatibility(&self, glyph: &str) -> Option<bool> {
+        self.compat.get(glyph).copied()
+    }
+
+    /// Path identifying this document for persistence and export.
+    pub fn export_source(&self) -> Option<&Path> {
+        self.export_source.as_deref()
+    }
+
+    /// Set the first destination for an in-memory Designspace project.
+    pub fn set_initial_designspace_path(&mut self, path: PathBuf) -> bool {
+        if self.export_source.is_some()
+            || self.document_designspace().is_none()
+            || path.extension().and_then(std::ffi::OsStr::to_str) != Some("designspace")
+        {
+            return false;
+        }
+        self.export_source = Some(path);
+        self.ds_dirty = true;
+        true
+    }
+
+    /// Named instances with their normalized locations.
+    pub fn instances(&self) -> &[(Arc<str>, Location)] {
+        &self.instances
+    }
+
+    /// Sparse intermediate sources that contribute to individual glyphs.
+    pub fn brace_sources(&self) -> &[BraceSource] {
+        &self.brace
+    }
+
+    /// Import warnings produced while reading a foreign file.
+    pub fn import_warnings(&self) -> &[String] {
+        &self.import_warnings
     }
 
     /// Source display names in the same order as [`Self::document_sources`].
@@ -2234,139 +2252,6 @@ impl Project {
 
     pub(crate) fn codec_data(&self) -> &VariableData {
         &self.variable
-    }
-
-    /// Copy the current document for background reads or saving, without edit histories.
-    pub fn snapshot_for_worker(&self) -> Self {
-        Self {
-            sources: self.sources.clone(),
-            variable: self.variable.clone(),
-            edit_transaction_history: Default::default(),
-            active: self.active,
-            master_names: self.master_names.clone(),
-            axes: self.axes.clone(),
-            master_locations: self.master_locations.clone(),
-            model: self.model.clone(),
-            location: self.location.clone(),
-            compat: self.compat.clone(),
-            export_source: self.export_source.clone(),
-            instances: self.instances.clone(),
-            ds_dirty: self.ds_dirty,
-            brace: self.brace.clone(),
-            experiments: Default::default(),
-            foreign_source: self.foreign_source.clone(),
-            foreign_document: self.foreign_document.clone(),
-            import_warnings: self.import_warnings.clone(),
-        }
-    }
-
-    /// Apply persistence bookkeeping from the finished worker without replacing live geometry.
-    ///
-    /// Returns whether the live revision still matches the snapshot that went to disk.
-    /// Ordinary saves can update foreign-file conflict tracking even when edits have advanced.
-    pub fn accept_worker_save(&mut self, revision: u64, saved: Self, retargeted: bool) -> bool {
-        let current = self.document_revision() == revision;
-        if !retargeted
-            && self.export_source == saved.export_source
-            && self.foreign_source == saved.foreign_source
-        {
-            self.foreign_document = saved.foreign_document.clone();
-        }
-        if current {
-            if retargeted {
-                if let Some(designspace) = saved.document_designspace() {
-                    self.variable.install_designspace(designspace.clone());
-                }
-                self.variable.revision = saved.variable.revision;
-                self.export_source = saved.export_source;
-                self.foreign_source = saved.foreign_source;
-                self.foreign_document = saved.foreign_document;
-            }
-            for (live, saved) in self.sources.iter_mut().zip(saved.sources) {
-                live.source_path = saved.source_path;
-                live.dirty = saved.dirty;
-            }
-            self.ds_dirty = saved.ds_dirty;
-        }
-        current
-    }
-
-    /// Save edited sources and Designspace metadata, then publish any pending foreign write-back.
-    pub fn save(&mut self) -> Result<(), String> {
-        let mut exports = Vec::with_capacity(self.sources.len());
-        for index in 0..self.sources.len() {
-            // A source without edits since it was read or saved is already on disk.
-            let source = &self.sources[index];
-            if !source.dirty && source.source_path.exists() {
-                continue;
-            }
-            let font = super::persistence::ufo_codec::encode_source(
-                &self.variable,
-                self.source_id(index).expect("source identity"),
-            )
-            .ok_or("missing source data")?;
-            let source = &self.sources[index];
-            exports.push(super::persistence::SourceExport {
-                destination: source.source_path.clone(),
-                font,
-                preserved: source.preserved_files.clone(),
-            });
-        }
-        let designspace = if self.ds_dirty {
-            Some((
-                self.export_source
-                    .clone()
-                    .ok_or("designspace has no save destination")?,
-                self.document_designspace()
-                    .ok_or("designspace document is unavailable")?
-                    .to_norad()?,
-            ))
-        } else {
-            None
-        };
-        if self.sources.is_empty() {
-            return Err("a filesystem export needs at least one UFO source".into());
-        }
-        let changed = !exports.is_empty() || designspace.is_some();
-        if changed {
-            let plan = super::persistence::ExportPlan::new(exports, designspace)?;
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let plan = match self.export_source.as_deref() {
-                Some(path)
-                    if path
-                        .extension()
-                        .is_some_and(|extension| extension == "designspace") =>
-                {
-                    plan.with_recovery(path)
-                }
-                _ => plan,
-            };
-            plan.execute()?;
-            self.mark_saved();
-        }
-        self.foreign_document.save(
-            self.foreign_source.as_ref(),
-            self.export_source.as_deref(),
-            changed,
-        )
-    }
-
-    /// Mark the sources from a recovery checkpoint as awaiting an explicit save.
-    pub fn mark_sources_unsaved(&mut self) {
-        for source in &mut self.sources {
-            source.dirty = true;
-        }
-    }
-
-    /// Record that a host persisted every source and the designspace itself.
-    ///
-    /// Hosts without a filesystem write the files from
-    /// [`crate::font::persistence::memory::memory_save_files`], then call this.
-    pub fn mark_saved(&mut self) {
-        for source in &mut self.sources {
-            source.dirty = false;
-        }
-        self.ds_dirty = false;
     }
 }
 

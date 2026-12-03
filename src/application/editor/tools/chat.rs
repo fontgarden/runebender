@@ -439,7 +439,7 @@ impl Workspace {
         let active_source = self
             .font
             .project
-            .source_id(self.font.project.active)
+            .source_id(self.font.project.active_source_index())
             .map(|source| source.0 as u64);
         let job = ChatJob {
             document_epoch: epoch.clone(),

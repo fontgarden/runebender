@@ -78,6 +78,19 @@ def notarize(path, profile, output):
         raise RuntimeError(f"Notarization was not accepted; see {output}")
 
 
+def archive_debug_symbols(binary, output, target):
+    """Preserve symbolication data before the distributed executable is stripped."""
+    symbol_bundle = binary.with_name(binary.name + ".dSYM")
+    if not symbol_bundle.is_dir():
+        symbol_bundle = output / "runebender.dSYM"
+        run("xcrun", "dsymutil", binary, "-o", symbol_bundle)
+    symbol_archive = output / f"runebender-{target}-symbols.zip"
+    run("ditto", "-c", "-k", "--keepParent", symbol_bundle, symbol_archive)
+    with symbol_archive.open("rb") as symbols:
+        symbol_sha256 = hashlib.file_digest(symbols, "sha256").hexdigest()
+    return symbol_archive, symbol_sha256
+
+
 def package(args):
     if platform.system() != "Darwin":
         raise RuntimeError("Packaging requires macOS and Apple's command-line tools")
@@ -181,6 +194,8 @@ def package(args):
     resources.mkdir(parents=True)
     executable.parent.mkdir()
     shutil.copy2(binary, executable)
+    symbol_archive, symbol_sha256 = archive_debug_symbols(binary, output, target)
+    run("xcrun", "strip", "-S", "-x", executable)
     executable.chmod(0o755)
     info = {
         "CFBundleDevelopmentRegion": "en",
@@ -297,6 +312,8 @@ def package(args):
         "cargo_lock_sha256": hashlib.sha256((ROOT / "Cargo.lock").read_bytes()).hexdigest(),
         "artifact": dmg.name,
         "artifact_sha256": checksum.split()[0],
+        "debug_symbols": symbol_archive.name,
+        "debug_symbols_sha256": symbol_sha256,
     }
     (output / "build-info.json").write_text(json.dumps(receipt, indent=2) + "\n")
     print(f"\nCreated {dmg}\nApp bundle: {app}\nSHA-256: {checksum.strip()}")

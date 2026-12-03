@@ -90,6 +90,11 @@ Application order: `design`, `app_action`, `launch_options`, `widgets`, `design:
 `local_models`, `pieces`, `font_model`, `workspace` and `actions` are the state layer.
 `cli`, `launch` and `browser` are the entry layer.
 
+## Runtime diagnostics
+
+The native editor and CLI write structured diagnostics to standard error.
+Set `RUST_LOG=runebender=debug` to inspect compilation, source I/O, layout, and MCP dispatch.
+
 ## Back edges
 
 A back edge is a reference from a module to a module after it in its order.
@@ -184,7 +189,7 @@ Each directory under `src` has one row.
 | `src/font/hoi` | Authoring and evaluation of higher-order interpolation. |
 | `src/font/model` | Value types: font info, glyph metadata, designspace data, kerning lookup, entity ids, HOI data and smart components. |
 | `src/font/persistence` | UFO and Designspace import, staged save and native save recovery, the in-memory codec, and source-format preservation. |
-| `src/font/project` | The parts of `Project` that `src/font/project.rs` mounts with `#[path]`: constructors, glyph transactions, edit transactions, proposal transactions, import errors and Save As. |
+| `src/font/project` | The project facade, constructors, glyph and proposal transactions, history, import errors, and the file I/O and Save As modules. |
 | `src/font/proposal` | Detached proposal capture. |
 | `src/font/variable` | Glyph-first storage: constructors, glyph transactions, proposal transactions, background layers and the source builder. |
 | `src/formats` | One file for each file format. |
@@ -207,10 +212,10 @@ The other files in the row are the next ones that the change touches.
 
 | To change | Start in | Then |
 |---|---|---|
-| The document model | `Project` in `src/font/project.rs` | `src/font/variable.rs` for glyph storage, `src/font/babelfont.rs` for layer geometry, `src/font/model` for value types. |
+| The document model | `Project` in `src/font/project/mod.rs` | `src/font/variable.rs` for glyph storage, `src/font/babelfont.rs` for layer geometry, `src/font/model` for value types. |
 | An outline edit | The methods of `LayerEditDraft` in `src/font/babelfont` | `src/outline` for the geometry, and `Session` in `src/application/editor/session.rs`, which holds the layer transaction that editor commands and drags change. |
-| Open and save | `Project::load` and `Project::save` in `src/font/project.rs` | `ImportPlan` and `ExportPlan` in `src/font/persistence/mod.rs` for the staged file work, `src/font/project/save_as.rs`, and `src/application/platform/host.rs` for the open and save commands of the editor. |
-| A file format | The file of the format in `src/formats` | `load_inner` in `src/font/project.rs`, which selects the importer, and `src/formats/foreign.rs` for the write-back to Glyphs and Fontra sources. |
+| Open and save | `Project::load` and `Project::save` in `src/font/project/source_io.rs` | `ImportPlan` and `ExportPlan` in `src/font/persistence/mod.rs` for the staged file work, `src/font/project/save_as.rs`, and `src/application/platform/host.rs` for the open and save commands of the editor. |
+| A file format | The file of the format in `src/formats` | `load_inner` in `src/font/project/source_io.rs`, which selects the importer, and `src/formats/foreign.rs` for the write-back to Glyphs and Fontra sources. |
 | Atomic graph, script and client configuration writes | `src/workflows/guarded_file.rs` | Shared bounded reads, revision checks and synced replacement files. |
 | An installed proof renderer or graph tool | The renderer in `src/formats` or graph runner in `src/workflows/graph_run.rs` | `src/helper_process.rs` for private scratch directories and the child environment allowlist. |
 | Google Fonts preparation | `src/analysis/google_fonts.rs` for offline font checks | `src/formats/gftools_config.rs` for family settings, `src/workflows/google_fonts.rs` for installed tools, and `src/application/platform/qa.rs` for live reports. |

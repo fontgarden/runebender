@@ -6,7 +6,9 @@
 //! projection, but production writes go through Project operations.
 
 use std::collections::HashMap;
-use std::path::{Path as FsPath, PathBuf};
+use std::path::Path as FsPath;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
@@ -480,7 +482,11 @@ impl FontModel {
     }
 
     pub(crate) fn from_project(project: Project) -> Self {
-        let axes = project.axes.iter().map(|axis| axis.user.clone()).collect();
+        let axes = project
+            .axes()
+            .iter()
+            .map(|axis| axis.user.clone())
+            .collect();
         let mut model = Self {
             project,
             family_build: None,
@@ -570,8 +576,7 @@ impl FontModel {
     /// is a multi-master project, otherwise the active UFO.
     pub(crate) fn document_source(&self) -> &FsPath {
         self.project
-            .export_source
-            .as_deref()
+            .export_source()
             .unwrap_or_else(|| self.source())
     }
 
@@ -587,7 +592,7 @@ impl FontModel {
     }
 
     pub(crate) fn active(&self) -> usize {
-        self.project.active
+        self.project.active_source_index()
     }
 
     pub(crate) fn units_per_em(&self) -> f64 {
@@ -621,7 +626,9 @@ impl FontModel {
     /// Switch the active master. Each master keeps its own edits, so
     /// nothing is flushed; the cache is rebuilt for the new one.
     pub(crate) fn set_active(&mut self, index: usize) {
-        if index >= self.project.document_sources().count() || index == self.project.active {
+        if index >= self.project.document_sources().count()
+            || index == self.project.active_source_index()
+        {
             return;
         }
         let revision = self.project.document_revision();
@@ -630,9 +637,9 @@ impl FontModel {
             std::mem::take(&mut self.glyphs),
             self.name_map.clone(),
         );
-        self.parked_entries.insert(self.project.active, leaving);
-        self.project.active = index;
-        self.project.snap_location_to_master(index);
+        self.parked_entries
+            .insert(self.project.active_source_index(), leaving);
+        self.project.select_source(index);
         match self.parked_entries.remove(&index) {
             Some((built_at, glyphs, name_map)) if built_at == revision => {
                 self.glyphs = glyphs;
@@ -728,7 +735,7 @@ impl FontModel {
 
     /// Save every master to its UFO.
     pub(crate) fn save(&mut self) -> Result<(), String> {
-        self.project.save()
+        self.project.save().map_err(Into::into)
     }
 
     /// The given master's axis location in user coordinates, one per axis,
@@ -757,7 +764,7 @@ impl FontModel {
         glyph_name: &str,
         location: &HashMap<String, f64>,
     ) -> Option<BezPath> {
-        if self.project.model.is_none() || self.axes.is_empty() {
+        if self.project.variation_model().is_none() || self.axes.is_empty() {
             return None;
         }
         // The engine already stores master locations normalized. Normalize the
@@ -825,7 +832,9 @@ impl FontModel {
         self.project
             .document_sources()
             .enumerate()
-            .filter(|(index, _)| which.contains(index) && *index != self.project.active)
+            .filter(|(index, _)| {
+                which.contains(index) && *index != self.project.active_source_index()
+            })
             .filter_map(|(_, source)| {
                 self.project
                     .document_source_glyph_entry(source.id(), glyph_name)
@@ -1013,13 +1022,15 @@ impl FontModel {
         let variable = self.master_count() >= 2;
         self.glyphs
             .iter()
-            .filter(move |entry| variable && self.project.compat.get(&entry.name) == Some(&false))
+            .filter(move |entry| {
+                variable && self.project.glyph_compatibility(&entry.name) == Some(false)
+            })
             .map(|entry| entry.name.as_str())
     }
 
     /// Describe the first mismatched pair of default layers, or the engine's sparse-source error.
     pub(crate) fn incompatibility_detail(&self, glyph: &str) -> Option<String> {
-        if self.project.compat.get(glyph) != Some(&false) {
+        if self.project.glyph_compatibility(glyph) != Some(false) {
             return None;
         }
         let mut layers = self.project.document_sources().filter_map(|source| {

@@ -111,9 +111,9 @@ fn standalone_ufo_confines_includes_for_proofs_compilation_watching_and_save_as(
         let mut project = Project::from_source(SourceInput::from_font(font, ufo.clone())).unwrap();
         for error in [
             project.feature_dependency_paths().unwrap_err(),
-            project.compile().unwrap_err(),
+            project.compile().unwrap_err().to_string(),
             runebender::font::compiler::proof::capture(&project).unwrap_err(),
-            project.save_as(&copy).unwrap_err(),
+            project.save_as(&copy).unwrap_err().to_string(),
         ] {
             assert!(error.contains("feature include"), "{error}");
             assert!(!error.contains("private fixture marker"), "{error}");

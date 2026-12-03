@@ -6,11 +6,11 @@ use super::*;
 #[test]
 fn mapped_axes_sources_and_instances_use_the_same_coordinates() {
     let (_scratch, project) = fixture();
-    assert_eq!(project.active, 0);
+    assert_eq!(project.active_source_index(), 0);
     assert_eq!(project.master_locations()[0], location(0.0, 0.0));
     assert_eq!(project.master_locations()[1], location(1.0, 0.0));
-    assert_eq!(project.instances[0].1, location(0.5, 0.0));
-    assert_eq!(project.axes[0].user.normalized_to_user(0.5), 650.0);
+    assert_eq!(project.instances()[0].1, location(0.5, 0.0));
+    assert_eq!(project.axes()[0].user.normalized_to_user(0.5), 650.0);
 }
 
 #[test]

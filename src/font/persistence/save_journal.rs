@@ -630,7 +630,10 @@ mod tests {
         let error = Project::load(&document)
             .err()
             .expect("forged journal must fail");
-        assert!(error.contains("non-symlink project directory"), "{error}");
+        assert!(
+            error.to_string().contains("non-symlink project directory"),
+            "{error}"
+        );
         assert_eq!(
             norad::Font::load(&target)
                 .unwrap()
@@ -659,7 +662,9 @@ mod tests {
             .err()
             .expect("forged journal must fail");
         assert!(
-            error.contains("save journal target is not a Designspace master"),
+            error
+                .to_string()
+                .contains("save journal target is not a Designspace master"),
             "{error}"
         );
         assert_eq!(
