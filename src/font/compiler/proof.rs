@@ -788,8 +788,24 @@ fn shape_runs(
             snapshot.font.axis_tags.len()
         ));
     }
-    let shaper = ShapingFont::from_bytes((*snapshot.font.bytes).clone())
-        .map(|font| font.at_normalized(recipe.normalized_location.clone()))?;
+    let shaper = ShapingFont::from_shared_bytes(Arc::clone(&snapshot.font.bytes))?
+        .at_normalized(recipe.normalized_location.clone());
+    let (glyphs, spans) = shape_spans(snapshot, recipe, &shaper)?;
+    if recipe.direction() == CompiledProofDirection::TopToBottom
+        && let Some(shaper) =
+            shaper.with_compiled_vertical_origins(glyphs.iter().map(|glyph| glyph.glyph_id))?
+    {
+        // Resolve substitutions first so a short specimen only visits the glyphs it uses.
+        return shape_spans(snapshot, recipe, &shaper);
+    }
+    Ok((glyphs, spans))
+}
+
+fn shape_spans(
+    snapshot: &CompiledProofSnapshot,
+    recipe: &CompiledProofRecipe,
+    shaper: &ShapingFont,
+) -> Result<(Vec<CompiledProofGlyph>, Vec<usize>), String> {
     // A page shapes each line on its own; clusters stay offsets into the
     // whole recipe text. `line_ends` holds where each line's glyphs end.
     let mut glyphs = Vec::new();

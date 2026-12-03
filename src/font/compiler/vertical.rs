@@ -250,9 +250,7 @@ pub(super) fn set_layer_metrics(
 mod tests {
     use skrifa::raw::TableProvider as _;
 
-    use crate::font::{
-        compiler::CompiledFont, project::Project, var_model::Location, variable::LayerId,
-    };
+    use crate::font::{compiler::proof, project::Project, var_model::Location, variable::LayerId};
 
     #[test]
     fn authored_metrics_survive_variable_and_static_compilation() {
@@ -273,6 +271,8 @@ mod tests {
             project
                 .edit_document_source_metadata(layer.source, |draft| {
                     let mut info = draft.font_info().clone();
+                    info.open_type_metrics.typo_ascender = Some(800);
+                    info.open_type_metrics.typo_descender = Some(-224);
                     info.open_type_metrics.vhea_ascender = Some(580);
                     info.open_type_metrics.vhea_descender = Some(-440);
                     info.open_type_metrics.vhea_line_gap = Some(80);
@@ -281,9 +281,10 @@ mod tests {
                 })
                 .unwrap();
         }
-        let variable = CompiledFont::build(project.babelfont_snapshot().unwrap()).unwrap();
+        let snapshot = proof::compile(proof::capture(&project).unwrap()).unwrap();
+        let variable = snapshot.compiled_font();
         let baked = project.compile_static(&Location::new()).unwrap();
-        for (compiled, variable_expected) in [(&variable, true), (&baked, false)] {
+        for (compiled, variable_expected) in [(variable.as_ref(), true), (&baked, false)] {
             let binary = skrifa::FontRef::new(&compiled.bytes).unwrap();
             let header = binary.vhea().unwrap();
             assert_eq!(header.ascender().to_i16(), 580);
@@ -297,5 +298,36 @@ mod tests {
             assert_eq!(glyphs[0].y_advance, -900.0);
             assert_eq!(glyphs[0].y_offset, -820.0);
         }
+        let recipe: proof::CompiledProofRecipe = serde_json::from_value(serde_json::json!({
+            "text": "AV",
+            "normalized_location": [0.5],
+            "features": [],
+            "direction": "ttb",
+            "script": "latn",
+        }))
+        .unwrap();
+        let positioned = proof::shape_text(&snapshot, &recipe).unwrap();
+        assert_eq!(positioned[0].y_advance, -1000.0);
+        assert_eq!(positioned[0].y_offset, -870.0);
+        assert_eq!(positioned[1].y_advance, -1024.0);
+        assert_eq!(positioned[1].y_offset, -800.0);
+
+        let binary = skrifa::FontRef::new(&variable.bytes).unwrap();
+        let gvar = binary.gvar().unwrap();
+        let glyf = binary.glyf().unwrap();
+        let loca = binary.loca(None).unwrap();
+        let gid = skrifa::GlyphId::new(u32::from(positioned[0].glyph_id));
+        let origin = gvar
+            .phantom_point_deltas(
+                &glyf,
+                &loca,
+                &[skrifa::raw::types::F2Dot14::from_f32(0.5)],
+                gid,
+            )
+            .unwrap()
+            .unwrap()[2]
+            .y;
+        assert_eq!(origin.to_i32(), 50);
+        assert!(binary.vorg().is_err());
     }
 }

@@ -33,6 +33,7 @@ wdth = "wdth"
 wght = "wght"
 cmap = "cmap"
 glyf = "glyf"
+loca = "loca"
 hmtx = "hmtx"
 # Bengali and Vai shaping script tags.
 beng = "beng"

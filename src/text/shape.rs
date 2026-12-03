@@ -326,6 +326,66 @@ impl ShapingFont {
         self
     }
 
+    /// Give the pinned shaper the already-resolved TrueType origins for one variable proof.
+    /// HarfRust 0.5 cannot resolve glyf extents at non-default coordinates.
+    /// The resulting font is private to shaping and does not replace any exported bytes.
+    pub(crate) fn with_compiled_vertical_origins(
+        &self,
+        glyph_ids: impl Iterator<Item = u16>,
+    ) -> Result<Option<Self>, String> {
+        use skrifa::raw::{TableProvider as _, types::F2Dot14};
+
+        let coords = self
+            .normalized_coords()
+            .map(|coord| F2Dot14::from_bits(coord.to_bits()))
+            .collect::<Vec<_>>();
+        if coords.iter().all(|coord| *coord == F2Dot14::ZERO) {
+            return Ok(None);
+        }
+        let font = skrifa::FontRef::new(&self.bytes).map_err(|error| error.to_string())?;
+        if font.vorg().is_ok() {
+            return Ok(None);
+        }
+        let (Ok(glyf), Ok(loca), Ok(vmtx)) = (font.glyf(), font.loca(None), font.vmtx()) else {
+            return Ok(None);
+        };
+        let gvar = font.gvar().ok();
+        let default_origin = font.hhea().map_or(0, |header| header.ascender().to_i16());
+        let mut glyph_ids = glyph_ids.collect::<Vec<_>>();
+        glyph_ids.sort_unstable();
+        glyph_ids.dedup();
+        let mut origins = Vec::with_capacity(glyph_ids.len());
+        for id in glyph_ids {
+            let glyph_id = skrifa::GlyphId::new(u32::from(id));
+            let bbox_top = loca
+                .get_glyf(glyph_id, &glyf)
+                .map_err(|error| error.to_string())?
+                .map_or(0, |outline| outline.y_max());
+            let bearing = vmtx.side_bearing(glyph_id).unwrap_or_default();
+            let deltas = gvar
+                .as_ref()
+                .map(|gvar| gvar.phantom_point_deltas(&glyf, &loca, &coords, glyph_id))
+                .transpose()
+                .map_err(|error| error.to_string())?
+                .flatten();
+            // The third phantom point is the vertical origin.
+            let delta = deltas.map_or(0, |points| points[2].y.to_i32());
+            let origin = i32::from(bbox_top) + i32::from(bearing) + delta;
+            origins.push((id, signed_font_units(f64::from(origin))));
+        }
+        if origins.is_empty() {
+            return Ok(None);
+        }
+        let mut builder = FontBuilder::new();
+        add_shaping_origins(&mut builder, default_origin, &origins);
+        builder.copy_missing_tables(font);
+        Ok(Some(Self {
+            bytes: Arc::new(builder.build()),
+            shaper_data: Arc::default(),
+            ..self.clone()
+        }))
+    }
+
     /// Names in compiled glyph-id order, including substitutions and `.notdef`.
     pub fn glyph_order(&self) -> &[String] {
         &self.names
@@ -536,17 +596,7 @@ impl ShapingFont {
             })
             .collect::<Vec<_>>();
         if !origins.is_empty() {
-            // write-fonts does not expose a VORG writer.
-            let mut data = Vec::with_capacity(8 + 4 * origins.len());
-            data.extend_from_slice(&[0, 1, 0, 0]);
-            data.extend_from_slice(&(upem_i16 / 5 * 4).to_be_bytes());
-            let count = u16::try_from(origins.len()).expect("origin records are bounded by maxp");
-            data.extend_from_slice(&count.to_be_bytes());
-            for (gid, origin) in origins {
-                data.extend_from_slice(&gid.to_be_bytes());
-                data.extend_from_slice(&origin.to_be_bytes());
-            }
-            builder.add_raw(Tag::new(b"VORG"), data);
+            add_shaping_origins(&mut builder, upem_i16 / 5 * 4, &origins);
         }
 
         let mappings: Vec<(char, GlyphId)> = glyphs
@@ -654,16 +704,7 @@ impl ShapingFont {
     ) -> Result<Vec<ShapedGlyph>, String> {
         let font = FontRef::new(&self.bytes).map_err(|e| format!("shaping font: {e}"))?;
         let data = self.shaper_data.get_or_init(|| ShaperData::new(&font));
-        let instance = harfrust::ShaperInstance::from_coords(
-            &font,
-            self.normalized.iter().map(|v| {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "OpenType variation coordinates have 14 fractional bits"
-                )]
-                harfrust::NormalizedCoord::from_f32(*v as f32)
-            }),
-        );
+        let instance = harfrust::ShaperInstance::from_coords(&font, self.normalized_coords());
         let shaper = data.shaper(&font).instance(Some(&instance)).build();
 
         let ranges = script_runs(text, direction == Direction::RightToLeft, script);
@@ -719,10 +760,34 @@ impl ShapingFont {
         Ok(glyphs)
     }
 
+    fn normalized_coords(&self) -> impl Iterator<Item = harfrust::NormalizedCoord> + '_ {
+        self.normalized.iter().map(|value| {
+            #[expect(
+                clippy::cast_possible_truncation,
+                reason = "OpenType variation coordinates have 14 fractional bits"
+            )]
+            harfrust::NormalizedCoord::from_f32(*value as f32)
+        })
+    }
+
     /// Glyph name for a shaped glyph id.
     pub fn glyph_name(&self, glyph_id: u16) -> Option<&str> {
         self.names.get(glyph_id as usize).map(String::as_str)
     }
+}
+
+fn add_shaping_origins(builder: &mut FontBuilder<'_>, default_origin: i16, origins: &[(u16, i16)]) {
+    // write-fonts does not expose a VORG writer.
+    let mut data = Vec::with_capacity(8 + 4 * origins.len());
+    data.extend_from_slice(&[0, 1, 0, 0]);
+    data.extend_from_slice(&default_origin.to_be_bytes());
+    let count = u16::try_from(origins.len()).expect("origin records are bounded by maxp");
+    data.extend_from_slice(&count.to_be_bytes());
+    for (glyph_id, origin) in origins {
+        data.extend_from_slice(&glyph_id.to_be_bytes());
+        data.extend_from_slice(&origin.to_be_bytes());
+    }
+    builder.add_raw(Tag::new(b"VORG"), data);
 }
 
 fn signed_font_units(value: f64) -> i16 {
