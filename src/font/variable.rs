@@ -18,7 +18,7 @@ pub(super) mod source_builder;
 
 pub use glyph_transactions::GlyphId;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 /// Stable source identity within an open project.
 ///
@@ -70,7 +70,7 @@ impl CanonicalSourceMetadataSnapshot {
             .keys()
             .chain(other.metadata.keys())
             .copied()
-            .collect::<std::collections::BTreeSet<_>>()
+            .collect::<BTreeSet<_>>()
             .into_iter()
             .filter(|source| self.metadata.get(source) != other.metadata.get(source))
             .collect()
@@ -318,7 +318,8 @@ pub(crate) struct VariableData {
     pub(super) glyphs: BTreeMap<String, VariableGlyph>,
     /// Position of each glyph in `font.glyphs`, which is a plain list that finds a name by
     /// scanning. Kept current by [`Self::push_geometry`] and [`Self::reindex_geometry`].
-    geometry_index: std::collections::HashMap<String, usize>,
+    geometry_index: HashMap<String, usize>,
+    component_dependents: HashMap<String, BTreeSet<GlyphLayerAddress>>,
     /// What recent layer commits changed, oldest first, one entry per revision they produced.
     /// A revision produced any other way has no entry; see [`Self::layer_changes_since`].
     layer_changes: std::collections::VecDeque<(u64, Vec<LayerChange>)>,
@@ -486,6 +487,7 @@ impl Clone for VariableData {
             layout_tracked: self.layout_tracked,
             glyphs: self.glyphs.clone(),
             geometry_index: self.geometry_index.clone(),
+            component_dependents: self.component_dependents.clone(),
             layer_changes: self.layer_changes.clone(),
             source_formats: self.source_formats.clone(),
             source_metadata: self.source_metadata.clone(),
@@ -603,6 +605,7 @@ impl VariableData {
         self.font.glyphs = replacement.glyph_geometry;
         self.reindex_geometry();
         self.glyphs = replacement.glyphs;
+        self.rebuild_component_dependents();
         self.source_formats = replacement.source_formats;
         self.source_metadata = replacement.source_metadata;
         self.source_ids = replacement.source_ids;
@@ -832,13 +835,21 @@ impl VariableData {
             return None;
         }
         let (new_layer, new_preserved) = draft.into_parts();
-        *layer = new_layer;
-        **preserved = new_preserved;
-        self.revision = self.revision.wrapping_add(1);
         let address = GlyphLayerAddress {
             glyph: name.to_owned(),
             layer: id.clone(),
         };
+        if delta.mark_inputs {
+            Self::update_component_dependents(
+                &mut self.component_dependents,
+                &address,
+                Some(layer),
+                Some(&new_layer),
+            );
+        }
+        *layer = new_layer;
+        **preserved = new_preserved;
+        self.revision = self.revision.wrapping_add(1);
         self.record_layer_changes([(address, delta)]);
         Some(delta)
     }
@@ -873,11 +884,21 @@ impl VariableData {
                     return None;
                 }
                 let (layer, preserved) = draft.into_parts();
-                *self
-                    .geometry_mut(&address.glyph)
-                    .expect("validated glyph geometry")
+                let position = self
+                    .geometry_position(&address.glyph)
+                    .expect("validated glyph geometry");
+                let previous = self.font.glyphs.0[position]
                     .get_layer_mut(&super::babelfont::layer_key(&address.layer))
-                    .expect("validated glyph layer geometry") = layer;
+                    .expect("validated glyph layer geometry");
+                if delta.mark_inputs {
+                    Self::update_component_dependents(
+                        &mut self.component_dependents,
+                        &address,
+                        Some(previous),
+                        Some(&layer),
+                    );
+                }
+                *previous = layer;
                 **self
                     .glyphs
                     .get_mut(&address.glyph)
@@ -920,6 +941,16 @@ impl VariableData {
             .expect("source layer retains its glyph")
             .layers
             .insert(to.clone(), Box::new(preserved));
+        let address = GlyphLayerAddress {
+            glyph: name.to_owned(),
+            layer: to.clone(),
+        };
+        Self::update_component_dependents(
+            &mut self.component_dependents,
+            &address,
+            None,
+            Some(&layer),
+        );
         self.geometry_mut(name)
             .expect("source layer retains its geometry")
             .layers
@@ -946,6 +977,16 @@ impl VariableData {
         let geometry = position
             .and_then(|index| self.font.glyphs.0.get_mut(index))
             .expect("preserved layer retains its geometry");
+        let address = GlyphLayerAddress {
+            glyph: name.to_owned(),
+            layer: id.clone(),
+        };
+        Self::update_component_dependents(
+            &mut self.component_dependents,
+            &address,
+            geometry.get_layer(&key),
+            None,
+        );
         geometry
             .layers
             .retain(|layer| layer.id.as_deref() != Some(key.as_str()));
@@ -978,32 +1019,56 @@ impl VariableData {
     }
 
     pub(super) fn dependent_component_layers(&self, name: &str) -> Vec<GlyphLayerAddress> {
-        let mut dependents = Vec::new();
-        for geometry in self.font.glyphs.iter() {
-            for layer in &geometry.layers {
-                if !layer
-                    .components()
-                    .any(|component| component.reference.as_str() == name)
-                {
-                    continue;
-                }
-                let Some((glyph_name, glyph)) = self.glyphs.get_key_value(geometry.name.as_str())
-                else {
+        self.component_dependents
+            .get(name)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// Rebuild the reverse index after bulk import or structural history restoration.
+    pub(super) fn rebuild_component_dependents(&mut self) {
+        let mut dependents = HashMap::new();
+        for (name, glyph) in &self.glyphs {
+            let Some(geometry) = self.geometry(name) else {
+                continue;
+            };
+            for id in glyph.layers.keys() {
+                let Some(layer) = geometry.get_layer(&super::babelfont::layer_key(id)) else {
                     continue;
                 };
-                if let Some(id) = glyph.layers.keys().find(|id| {
-                    layer.id.as_deref() == Some(super::babelfont::layer_key(id).as_str())
-                }) {
-                    dependents.push(GlyphLayerAddress {
-                        glyph: glyph_name.clone(),
-                        layer: id.clone(),
-                    });
+                let address = GlyphLayerAddress {
+                    glyph: name.clone(),
+                    layer: id.clone(),
+                };
+                Self::update_component_dependents(&mut dependents, &address, None, Some(layer));
+            }
+        }
+        self.component_dependents = dependents;
+    }
+
+    fn update_component_dependents(
+        dependents: &mut HashMap<String, BTreeSet<GlyphLayerAddress>>,
+        address: &GlyphLayerAddress,
+        previous: Option<&babelfont::Layer>,
+        replacement: Option<&babelfont::Layer>,
+    ) {
+        for component in previous.into_iter().flat_map(|layer| layer.components()) {
+            let name = component.reference.as_str();
+            if let Some(layers) = dependents.get_mut(name) {
+                layers.remove(address);
+                if layers.is_empty() {
+                    dependents.remove(name);
                 }
             }
         }
-        // Geometry order can differ from canonical glyph and layer order.
-        dependents.sort_unstable();
-        dependents
+        for component in replacement.into_iter().flat_map(|layer| layer.components()) {
+            dependents
+                .entry(component.reference.to_string())
+                .or_default()
+                .insert(address.clone());
+        }
     }
 }
 
@@ -1052,6 +1117,22 @@ mod tests {
                 address("C", "public.default"),
             ]
         );
+
+        let edited = address("C", "a.reference");
+        let mut draft = data.layer_edit_draft(&edited.glyph, &edited.layer).unwrap();
+        let component = draft.view().components().next().unwrap().id();
+        assert!(draft.set_component_reference(component, "B").unwrap());
+        assert!(
+            data.commit_layer_edit(&edited.glyph, &edited.layer, draft)
+                .is_some()
+        );
+        assert!(!data.dependent_component_layers("A").contains(&edited));
+        assert_eq!(data.dependent_component_layers("B"), [edited.clone()]);
+        assert!(data.remove_layer(&edited.glyph, &edited.layer));
+        assert!(data.dependent_component_layers("B").is_empty());
+        let default = address("C", "public.default");
+        assert!(data.copy_layer(&edited.glyph, &default.layer, &edited.layer));
+        assert!(data.dependent_component_layers("A").contains(&edited));
     }
 
     #[test]

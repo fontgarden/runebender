@@ -545,7 +545,7 @@ impl<'a> WeightCache<'a> {
 /// The kerning of one master, read with the UFO kerning value lookup.
 #[derive(Debug, Clone)]
 struct MasterKerning {
-    pairs: HashMap<(String, String), f64>,
+    pairs: HashMap<String, HashMap<String, f64>>,
     first: HashMap<String, String>,
     second: HashMap<String, String>,
 }
@@ -567,19 +567,15 @@ impl MasterKerning {
                 side.entry(member.clone()).or_insert_with(|| group.clone());
             }
         }
+        let mut pairs: HashMap<_, HashMap<_, _>> = HashMap::new();
+        for (left, right, value) in metadata.kerning_pairs() {
+            pairs
+                .entry(left.as_raw_name().to_owned())
+                .or_default()
+                .insert(right.as_raw_name().to_owned(), value.round());
+        }
         Some(Self {
-            pairs: metadata
-                .kerning_pairs()
-                .map(|(left, right, value)| {
-                    (
-                        (
-                            left.as_raw_name().to_owned(),
-                            right.as_raw_name().to_owned(),
-                        ),
-                        value.round(),
-                    )
-                })
-                .collect(),
+            pairs,
             first,
             second,
         })
@@ -594,11 +590,7 @@ impl MasterKerning {
             }
             memberships.get(side).map(String::as_str)
         }
-        let get = |left: &str, right: &str| {
-            self.pairs
-                .get(&(left.to_owned(), right.to_owned()))
-                .copied()
-        };
+        let get = |left: &str, right: &str| self.pairs.get(left)?.get(right).copied();
         get(left, right)
             .or_else(|| {
                 crate::font::model::kerning::group_fallback(
@@ -610,6 +602,13 @@ impl MasterKerning {
                 )
             })
             .unwrap_or(0.0)
+    }
+
+    fn pairs(&self) -> impl Iterator<Item = (&str, &str, f64)> {
+        self.pairs.iter().flat_map(|(left, row)| {
+            row.iter()
+                .map(move |(right, value)| (left.as_str(), right.as_str(), *value))
+        })
     }
 }
 
@@ -647,18 +646,17 @@ fn kerning_at(
     {
         let mut pairs: Vec<_> = masters[index]
             .2
-            .pairs
-            .iter()
-            .map(|((left, right), value)| (left.clone(), right.clone(), *value))
+            .pairs()
+            .map(|(left, right, value)| (left.to_owned(), right.to_owned(), value))
             .collect();
         pairs.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         return Ok(pairs);
     }
     let locations: Vec<Location> = masters.iter().map(|(_, at, _)| at.clone()).collect();
     let weights = VariationModel::new(&locations)?.weights(location)?;
-    let names: BTreeSet<&(String, String)> = masters
+    let names: BTreeSet<_> = masters
         .iter()
-        .flat_map(|(_, _, table)| table.pairs.keys())
+        .flat_map(|(_, _, table)| table.pairs().map(|(left, right, _)| (left, right)))
         .collect();
     Ok(names
         .into_iter()
@@ -668,7 +666,7 @@ fn kerning_at(
                 .zip(&weights)
                 .map(|((_, _, table), weight)| weight * table.value(left, right))
                 .sum();
-            (left.clone(), right.clone(), value.round())
+            (left.to_owned(), right.to_owned(), value.round())
         })
         .collect())
 }
@@ -1166,7 +1164,94 @@ impl FeatureProvider for GeneratedFeatures<'_> {
     }
 }
 
-fn hash_glyph_identity(glyph: &LayoutGlyph, hasher: &mut impl Hasher) {
+struct LayoutGlyphView<'a> {
+    name: &'a str,
+    codepoints: &'a [u32],
+    advance: f64,
+    anchors: &'a [(String, f64, f64)],
+    category: Option<LayoutCategory>,
+}
+
+struct GlyphOverrideView<'a> {
+    advance: f64,
+    anchors: Option<&'a [(String, f64, f64)]>,
+}
+
+struct LayoutBuildView<'a> {
+    base: &'a LayoutInputs,
+    features: &'a str,
+    glyph_overrides: HashMap<&'a str, GlyphOverrideView<'a>>,
+    kerning: Option<Vec<(&'a str, &'a str, f64)>>,
+}
+
+impl<'a> LayoutBuildView<'a> {
+    fn new(base: &'a LayoutInputs, overrides: &'a LayoutOverrides) -> Self {
+        let mut glyph_overrides = HashMap::new();
+        for edit in &overrides.glyphs {
+            let current = glyph_overrides
+                .entry(edit.name.as_str())
+                .or_insert(GlyphOverrideView {
+                    advance: edit.advance,
+                    anchors: None,
+                });
+            current.advance = edit.advance;
+            current.anchors = edit.anchors.as_deref().or(current.anchors);
+        }
+        let kerning = (!overrides.kerning.is_empty()).then(|| {
+            let mut pairs: Vec<_> = base.kerning.iter().map(borrow_pair).collect();
+            let mut positions = HashMap::new();
+            for (index, &(left, right, _)) in pairs.iter().enumerate() {
+                positions.entry((left, right)).or_insert(index);
+            }
+            for (left, right, value) in overrides.kerning.iter().map(borrow_pair) {
+                let index = *positions.entry((left, right)).or_insert(pairs.len());
+                let pair = (left, right, value.round());
+                if let Some(existing) = pairs.get_mut(index) {
+                    *existing = pair;
+                } else {
+                    pairs.push(pair);
+                }
+            }
+            pairs
+        });
+        Self {
+            base,
+            features: &base.features,
+            glyph_overrides,
+            kerning,
+        }
+    }
+
+    fn glyphs(&self) -> impl Iterator<Item = LayoutGlyphView<'_>> {
+        self.base.glyphs.iter().map(|glyph| {
+            let edit = self.glyph_overrides.get(glyph.name.as_str());
+            LayoutGlyphView {
+                name: &glyph.name,
+                codepoints: &glyph.codepoints,
+                category: glyph.category,
+                advance: edit.map_or(glyph.advance, |edit| edit.advance),
+                anchors: edit.and_then(|edit| edit.anchors).unwrap_or(&glyph.anchors),
+            }
+        })
+    }
+
+    fn kerning(&self) -> impl Iterator<Item = (&str, &str, f64)> {
+        self.kerning.as_ref().into_iter().flatten().copied().chain(
+            self.kerning
+                .is_none()
+                .then_some(&self.base.kerning)
+                .into_iter()
+                .flatten()
+                .map(borrow_pair),
+        )
+    }
+}
+
+fn borrow_pair(pair: &(String, String, f64)) -> (&str, &str, f64) {
+    (&pair.0, &pair.1, pair.2)
+}
+
+fn hash_glyph_identity(glyph: &LayoutGlyphView<'_>, hasher: &mut impl Hasher) {
     glyph.name.hash(hasher);
     glyph.codepoints.hash(hasher);
     glyph.category.hash(hasher);
@@ -1182,18 +1267,20 @@ impl LayoutInputs {
         (!self.axes.is_empty())
             .then(|| LocationVariationInfo::new(self.axes.clone(), self.location.clone()))
     }
+}
 
+impl LayoutBuildView<'_> {
     fn first_pass_key(&self) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         self.features.hash(&mut hasher);
         // Variable feature values are read at the location, so the first pass depends on it.
-        for axis in &self.axes {
+        for axis in &self.base.axes {
             format!("{axis:?}").hash(&mut hasher);
         }
-        for (tag, value) in self.location.iter() {
+        for (tag, value) in self.base.location.iter() {
             (tag, value.to_f64().to_bits()).hash(&mut hasher);
         }
-        for glyph in &self.glyphs {
+        for glyph in &self.base.glyphs {
             glyph.name.hash(&mut hasher);
         }
         hasher.finish()
@@ -1202,9 +1289,9 @@ impl LayoutInputs {
     fn mark_key(&self, first_pass: u64) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         first_pass.hash(&mut hasher);
-        for glyph in &self.glyphs {
-            hash_glyph_identity(glyph, &mut hasher);
-            for (name, x, y) in &glyph.anchors {
+        for glyph in self.glyphs() {
+            hash_glyph_identity(&glyph, &mut hasher);
+            for (name, x, y) in glyph.anchors {
                 (name, x.to_bits(), y.to_bits()).hash(&mut hasher);
             }
         }
@@ -1214,13 +1301,13 @@ impl LayoutInputs {
     fn kerning_key(&self, first_pass: u64) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         first_pass.hash(&mut hasher);
-        for glyph in &self.glyphs {
-            hash_glyph_identity(glyph, &mut hasher);
+        for glyph in self.glyphs() {
+            hash_glyph_identity(&glyph, &mut hasher);
             // The kerning writer reads widths only to tell spacing marks from others.
             (glyph.advance == 0.0).hash(&mut hasher);
         }
-        self.groups.hash(&mut hasher);
-        for (left, right, value) in &self.kerning {
+        self.base.groups.hash(&mut hasher);
+        for (left, right, value) in self.kerning() {
             (left, right, value.to_bits()).hash(&mut hasher);
         }
         hasher.finish()
@@ -1244,15 +1331,16 @@ fn feature_error(diagnostics: &DiagnosticSet, text: &str) -> String {
     format!("{FEA_ROOT} line {line}: {message}")
 }
 
-fn first_pass(inputs: &LayoutInputs, key: u64) -> Result<FirstPass, String> {
-    let glyph_map = GlyphMap::new(inputs.glyphs.iter().map(|glyph| glyph.name.as_str()))
+fn first_pass(inputs: &LayoutBuildView<'_>, key: u64) -> Result<FirstPass, String> {
+    let glyph_map = GlyphMap::new(inputs.base.glyphs.iter().map(|glyph| glyph.name.as_str()))
         .map_err(|error| format!("glyph order: {error}"))?;
     let glyph_order: GlyphOrder = inputs
+        .base
         .glyphs
         .iter()
         .map(|glyph| GlyphName::new(&glyph.name))
         .collect();
-    let text: Arc<str> = Arc::from(inputs.features.as_str());
+    let text: Arc<str> = Arc::from(inputs.features);
     let resolver = move |path: &Path| {
         if path == Path::new(FEA_ROOT) {
             Ok(text.clone())
@@ -1273,12 +1361,12 @@ fn first_pass(inputs: &LayoutInputs, key: u64) -> Result<FirstPass, String> {
     )
     .map_err(|error| format!("{FEA_ROOT}: {error}"))?;
     if diagnostics.has_errors() {
-        return Err(feature_error(&diagnostics, &inputs.features));
+        return Err(feature_error(&diagnostics, inputs.features));
     }
-    let variation = inputs.variation_info();
+    let variation = inputs.base.variation_info();
     let diagnostics = fea_rs::compile::validate(&ast, &glyph_map, variation.as_ref());
     if diagnostics.has_errors() {
-        return Err(feature_error(&diagnostics, &inputs.features));
+        return Err(feature_error(&diagnostics, inputs.features));
     }
     // fontbe compiles GSUB once here for the glyph closure of the mark and kerning writers.
     let (compilation, _) = fea_rs::compile::compile::<_, NopFeatureProvider>(
@@ -1288,7 +1376,7 @@ fn first_pass(inputs: &LayoutInputs, key: u64) -> Result<FirstPass, String> {
         None,
         Opts::new().compile_gpos(false),
     )
-    .map_err(|diagnostics| feature_error(&diagnostics, &inputs.features))?;
+    .map_err(|diagnostics| feature_error(&diagnostics, inputs.features))?;
     let output = FeaFirstPassOutput::new(ast, compilation).map_err(|error| error.to_string())?;
     Ok(FirstPass {
         key,
@@ -1300,7 +1388,7 @@ fn first_pass(inputs: &LayoutInputs, key: u64) -> Result<FirstPass, String> {
 
 /// Fill a fontc IR context with the values of `inputs` at the default location.
 fn ir_context(
-    inputs: &LayoutInputs,
+    inputs: &LayoutBuildView<'_>,
     glyph_order: &GlyphOrder,
     with_anchors: bool,
     with_kerning: bool,
@@ -1312,7 +1400,7 @@ fn ir_context(
         clippy::cast_sign_loss,
         reason = "units per em is clamped to the OpenType range first"
     )]
-    let units_per_em = inputs.units_per_em.clamp(16.0, 16384.0) as u16;
+    let units_per_em = inputs.base.units_per_em.clamp(16.0, 16384.0) as u16;
     let static_metadata = StaticMetadata::new(
         units_per_em,
         HashMap::new(),
@@ -1329,6 +1417,7 @@ fn ir_context(
     ir.glyph_order.set(glyph_order.clone());
     ir.gdef_categories.set(GdefCategories {
         categories: inputs
+            .base
             .glyphs
             .iter()
             .filter_map(|glyph| {
@@ -1338,8 +1427,8 @@ fn ir_context(
             })
             .collect(),
     });
-    for glyph in &inputs.glyphs {
-        let name = GlyphName::new(&glyph.name);
+    for glyph in inputs.glyphs() {
+        let name = GlyphName::new(glyph.name);
         let instance = GlyphInstance {
             width: glyph.advance,
             ..GlyphInstance::default()
@@ -1354,7 +1443,7 @@ fn ir_context(
         ir.glyphs.set_unconditionally(ir_glyph);
         if with_anchors && !glyph.anchors.is_empty() {
             let mut anchors = AnchorBuilder::new(name);
-            for (anchor, x, y) in &glyph.anchors {
+            for (anchor, x, y) in glyph.anchors {
                 anchors
                     .add(anchor.as_str().into(), default.clone(), (*x, *y).into())
                     .map_err(|error| error.to_string())?;
@@ -1368,7 +1457,7 @@ fn ir_context(
             locations: BTreeSet::from([default.clone()]),
         });
         let mut groups: BTreeMap<KernGroup, BTreeSet<GlyphName>> = BTreeMap::new();
-        for (name, members) in &inputs.groups {
+        for (name, members) in &inputs.base.groups {
             let key = if name.starts_with("public.kern1.") {
                 KernGroup::Side1(name.as_str().into())
             } else if name.starts_with("public.kern2.") {
@@ -1393,9 +1482,9 @@ fn ir_context(
             }
         };
         let mut kerns = BTreeMap::new();
-        for (left, right, value) in &inputs.kerning {
+        for (left, right, value) in inputs.kerning() {
             if let (Some(left), Some(right)) = (side(left, true), side(right, false)) {
-                kerns.insert((left, right), (*value).into());
+                kerns.insert((left, right), value.into());
             }
         }
         ir.kerning_at.set_unconditionally(KerningInstance {
@@ -1435,11 +1524,11 @@ impl LayoutTables {
         committed: &LayoutInputs,
         overrides: &LayoutOverrides,
     ) -> Result<LiveBuild, String> {
-        let inputs = committed.with_overrides(overrides);
-        match self.build(&inputs) {
-            Ok(font) => {
-                if self.good_features.as_deref() != Some(inputs.features.as_str()) {
-                    self.good_features = Some(inputs.features.clone());
+        let mut inputs = LayoutBuildView::new(committed, overrides);
+        match self.build_from(&inputs) {
+            Ok((font, _)) => {
+                if self.good_features.as_deref() != Some(inputs.features) {
+                    self.good_features = Some(inputs.features.to_owned());
                 }
                 Ok(LiveBuild {
                     font,
@@ -1451,9 +1540,8 @@ impl LayoutTables {
                 if good == inputs.features {
                     return Err(error);
                 }
-                let mut retry = inputs.into_owned();
-                retry.features = good;
-                let font = self.build(&retry)?;
+                inputs.features = &good;
+                let (font, _) = self.build_from(&inputs)?;
                 Ok(LiveBuild {
                     font,
                     feature_error: Some(error),
@@ -1473,8 +1561,15 @@ impl LayoutTables {
         &mut self,
         inputs: &LayoutInputs,
     ) -> Result<(ShapingFont, LayoutTimings), String> {
+        self.build_from(&LayoutBuildView::new(inputs, &LayoutOverrides::default()))
+    }
+
+    fn build_from(
+        &mut self,
+        inputs: &LayoutBuildView<'_>,
+    ) -> Result<(ShapingFont, LayoutTimings), String> {
         let mut timings = LayoutTimings::default();
-        if inputs.glyphs.is_empty() {
+        if inputs.base.glyphs.is_empty() {
             return Err("no glyphs to shape with".into());
         }
 
@@ -1548,7 +1643,7 @@ impl LayoutTables {
             kerning: &self.kerning.as_ref().expect("kerning was built").1,
             marks: &self.marks.as_ref().expect("marks were built").1,
         };
-        let variation = inputs.variation_info();
+        let variation = inputs.base.variation_info();
         let (mut compilation, _) = fea_rs::compile::compile(
             &pass.output.ast,
             &pass.glyph_map,
@@ -1556,12 +1651,13 @@ impl LayoutTables {
             Some(&provider),
             Opts::new(),
         )
-        .map_err(|diagnostics| feature_error(&diagnostics, &inputs.features))?;
+        .map_err(|diagnostics| feature_error(&diagnostics, inputs.features))?;
         self.counts.compiles += 1;
         // As fontbe's feature compilation: without a GlyphClassDef in the feature file, GDEF
         // takes the glyph classes from the categories of the source.
         if compilation.gdef_classes.is_none() {
             let class_def: ClassDef = inputs
+                .base
                 .glyphs
                 .iter()
                 .enumerate()
@@ -1579,15 +1675,14 @@ impl LayoutTables {
 
         let start = Instant::now();
         let glyphs: Vec<ShapingGlyph> = inputs
-            .glyphs
-            .iter()
+            .glyphs()
             .map(|glyph| ShapingGlyph {
-                name: glyph.name.clone(),
+                name: glyph.name.to_owned(),
                 advance: glyph.advance,
-                unicodes: glyph.codepoints.clone(),
+                unicodes: glyph.codepoints.to_vec(),
             })
             .collect();
-        let font = ShapingFont::from_tables(inputs.units_per_em, &glyphs, &compilation)?;
+        let font = ShapingFont::from_tables(inputs.base.units_per_em, &glyphs, &compilation)?;
         timings.assemble = start.elapsed();
         Ok((font, timings))
     }

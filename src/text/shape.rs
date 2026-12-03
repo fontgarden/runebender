@@ -9,8 +9,9 @@
 //! `ShapingSource` also supports a lightweight single-master font for standalone
 //! feature checks and fallback while a new document revision is compiling.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use fea_rs::{
     Compiler, GlyphMap,
@@ -73,11 +74,20 @@ pub struct ShapedGlyph {
 }
 
 /// A compiled shaping font, ready to shape with.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ShapingFont {
     bytes: Vec<u8>,
     names: Vec<String>,
     normalized: Vec<f64>,
+    glyph_classes: Arc<HashMap<String, u16>>,
+    shaper_data: Arc<OnceLock<ShaperData>>,
+}
+
+impl std::fmt::Debug for ShapingFont {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ShapingFont").field("glyph_count", &self.names.len())
+            .field("normalized", &self.normalized).finish_non_exhaustive()
+    }
 }
 
 /// features.fea handed to fea-rs from memory: there is no filesystem in
@@ -110,32 +120,23 @@ const FEA_ROOT: &str = "features.fea";
 impl ShapingFont {
     /// Use a complete compiled font and its actual post-table glyph order.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
-        use skrifa::{MetadataProvider as _, raw::TableProvider as _};
         let font = skrifa::FontRef::new(&bytes).map_err(|error| error.to_string())?;
-        let count = font.maxp().map_err(|error| error.to_string())?.num_glyphs();
-        // Read the names in one pass. Asking for one name at a time scans the `post` table's
-        // strings from the start for each glyph, which costs glyphs squared.
-        let mut found: Vec<Option<String>> = vec![None; usize::from(count)];
-        for (id, name) in font.glyph_names().iter() {
-            if let Some(slot) = usize::try_from(id.to_u32())
-                .ok()
-                .and_then(|index| found.get_mut(index))
-            {
-                *slot = Some(name.to_string());
+        let names = crate::font::compiler::compiled_glyph_order(&font)?;
+        Self::from_named_bytes(bytes, names)
+    }
+
+    fn from_named_bytes(bytes: Vec<u8>, names: Vec<String>) -> Result<Self, String> {
+        use skrifa::raw::TableProvider as _;
+        let font = skrifa::FontRef::new(&bytes).map_err(|error| error.to_string())?;
+        let mut glyph_classes = HashMap::new();
+        if let Some(classes) = font.gdef().ok().and_then(|table| table.glyph_class_def()?.ok()) {
+            for (index, name) in names.iter().enumerate() {
+                if let Ok(index) = u16::try_from(index) {
+                    glyph_classes.entry(name.clone()).or_insert_with(|| classes.get(skrifa::raw::types::GlyphId16::new(index)));
+                }
             }
         }
-        let names = found
-            .into_iter()
-            .enumerate()
-            .map(|(id, name)| {
-                name.ok_or_else(|| format!("compiled font has no name for glyph {id}"))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            bytes,
-            names,
-            normalized: Vec::new(),
-        })
+        Ok(Self { bytes, names, normalized: Vec::new(), glyph_classes: Arc::new(glyph_classes), shaper_data: Arc::default() })
     }
 
     /// Set normalized design coordinates in the font's axis order.
@@ -162,12 +163,7 @@ impl ShapingFont {
     /// The GDEF glyph class of a glyph by name: 1 base, 2 ligature, 3 mark, 4 component.
     /// `None` when the font has no such glyph or no GDEF glyph class table.
     pub fn glyph_class(&self, name: &str) -> Option<u16> {
-        use skrifa::raw::TableProvider as _;
-        let id = self.names.iter().position(|candidate| candidate == name)?;
-        let id = skrifa::raw::types::GlyphId16::new(u16::try_from(id).ok()?);
-        let font = skrifa::FontRef::new(&self.bytes).ok()?;
-        let classes = font.gdef().ok()?.glyph_class_def()?.ok()?;
-        Some(classes.get(id))
+        self.glyph_classes.get(name).copied()
     }
 
     /// Compile a font for shaping.
@@ -294,11 +290,7 @@ impl ShapingFont {
             ))
             .map_err(|e| e.to_string())?;
 
-        Ok(Self {
-            bytes: builder.build(),
-            names,
-            normalized: Vec::new(),
-        })
+        Self::from_named_bytes(builder.build(), names)
     }
 
     /// Shape one run of text in one direction.
@@ -333,7 +325,7 @@ impl ShapingFont {
         language: Option<&str>,
     ) -> Result<Vec<ShapedGlyph>, String> {
         let font = FontRef::new(&self.bytes).map_err(|e| format!("shaping font: {e}"))?;
-        let data = ShaperData::new(&font);
+        let data = self.shaper_data.get_or_init(|| ShaperData::new(&font));
         let instance = harfrust::ShaperInstance::from_coords(
             &font,
             self.normalized.iter().map(|v| {

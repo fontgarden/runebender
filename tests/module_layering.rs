@@ -74,7 +74,7 @@ const LIBRARY_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("font", "formats", 23),
     ("ui", "workflows", 5),
     ("font", "analysis", 4),
-    ("font", "text", 4),
+    ("font", "text", 3),
     ("outline", "formats", 4),
     ("ui", "font", 2),
     ("formats", "workflows", 1),

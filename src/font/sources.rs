@@ -8,11 +8,11 @@
 //! overwrite later content edits, which must be undone first.
 
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap};
 
 use crate::font::CanonicalSourceStructureSnapshot;
 use crate::font::LayerView;
-use crate::font::canonical_metadata::{CanonicalFontMetadata, KerningParticipant};
+use crate::font::canonical_metadata::CanonicalFontMetadata;
 use crate::font::history::{HistoryDirection, HistoryReplayError, HistoryReplayOutcome, UndoStack};
 use crate::font::model::designspace::{
     CanonicalLocation, InstanceId, SourceDescriptor, SourceOrderEntry, SparseSourceDescriptor,
@@ -251,22 +251,17 @@ impl Project {
             .document_feature_text(default_source)
             .ok_or("missing default source feature text")?
             .to_owned();
-        let source_metadata = self
-            .document_sources()
-            .map(|source| {
-                self.document_font_metadata(source.id())
-                    .cloned()
-                    .ok_or_else(|| format!("missing metadata for source {}", source.id().0))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let pairs = source_metadata
-            .iter()
-            .flat_map(|metadata| {
-                metadata
-                    .kerning_pairs()
-                    .map(|(left, right, _)| (left.clone(), right.clone()))
-            })
-            .collect::<BTreeSet<(KerningParticipant, KerningParticipant)>>();
+        let model = VariationModel::new(&self.master_locations)?;
+        let weights = model.weights(location)?;
+        let mut pairs = HashMap::new();
+        for (source, weight) in self.document_sources().zip(weights) {
+            let metadata = self
+                .document_font_metadata(source.id())
+                .ok_or_else(|| format!("missing metadata for source {}", source.id().0))?;
+            for (left, right, value) in metadata.kerning_pairs() {
+                *pairs.entry((left, right)).or_insert(0.0) += value * weight;
+            }
+        }
         let mut font_metadata = CanonicalFontMetadata::from_raw(
             self.document_font_metadata(default_source)
                 .ok_or("missing default source metadata")?
@@ -275,25 +270,9 @@ impl Project {
             BTreeMap::new(),
         )
         .map_err(|error| error.to_string())?;
-        let model = VariationModel::new(&self.master_locations)?;
-        for (left, right) in pairs {
-            let values = source_metadata
-                .iter()
-                .map(|metadata| {
-                    vec![
-                        metadata
-                            .kerning_pairs()
-                            .find_map(|(candidate_left, candidate_right, value)| {
-                                (candidate_left == &left && candidate_right == &right)
-                                    .then_some(value)
-                            })
-                            .unwrap_or(0.0),
-                    ]
-                })
-                .collect::<Vec<_>>();
-            let value = model.interpolate(&values, location)?[0];
+        for ((left, right), value) in pairs {
             font_metadata
-                .set_kerning_pair(left, right, Some(value))
+                .set_kerning_pair(left.clone(), right.clone(), Some(value))
                 .map_err(|error| error.to_string())?;
         }
 

@@ -146,6 +146,7 @@ pub(in crate::font) fn decode_sources<'a>(
         return Err(ProjectImportError::MissingSource);
     }
     data.next_source = data.source_ids.len();
+    data.rebuild_component_dependents();
     Ok(data)
 }
 

@@ -392,6 +392,12 @@ impl VariableData {
             let key = layer_key(&write.address.layer);
             if let Some(replacement) = replacement {
                 let (layer, preserved) = replacement.clone().into_parts();
+                Self::update_component_dependents(
+                    &mut self.component_dependents,
+                    &write.address,
+                    geometry.get_layer(&key),
+                    Some(&layer),
+                );
                 glyph
                     .layers
                     .insert(write.address.layer.clone(), Box::new(preserved));
@@ -405,6 +411,12 @@ impl VariableData {
                     geometry.layers.insert(index, layer);
                 }
             } else {
+                Self::update_component_dependents(
+                    &mut self.component_dependents,
+                    &write.address,
+                    geometry.get_layer(&key),
+                    None,
+                );
                 glyph.layers.remove(&write.address.layer);
                 geometry
                     .layers
