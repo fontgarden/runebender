@@ -49,13 +49,12 @@ impl PreservedFiles {
         glyph: norad::Glyph,
     ) -> Result<Option<GlifExport>, String> {
         let key = (layer_name.to_owned(), glyph.name().to_string());
-        let Some(file) = self
-            .glif_paths
-            .get(&key)
-            .filter(|path| path.components().count() == 1)
-        else {
+        let Some(file) = self.glif_paths.get(&key) else {
             return Ok(None);
         };
+        if !save_journal::supported_glif_path(layer_path, file) {
+            return Ok(None);
+        }
         let file = layer_path.join(file);
         let Some(&previous) = self.glif_revisions.get(&file) else {
             return Ok(None);
@@ -507,7 +506,7 @@ impl ExportPlan {
         Ok(())
     }
 
-    pub(crate) fn execute(self) -> Result<(), String> {
+    pub(crate) fn execute(self) -> Result<BTreeMap<PathBuf, Arc<PreservedFiles>>, String> {
         let _export = tracing::info_span!(
             "publish_font",
             sources = self.sources.len(),
@@ -538,7 +537,7 @@ impl ExportPlan {
             .iter()
             .map(|source| fresh_sibling(&source.destination, "stage"))
             .collect::<Result<Vec<_>, _>>()?;
-        let results: Vec<(StagedArtifact, Result<(), String>)> = std::thread::scope(|scope| {
+        let results: Vec<_> = std::thread::scope(|scope| {
             let workers: Vec<_> = self
                 .sources
                 .into_iter()
@@ -553,7 +552,7 @@ impl ExportPlan {
                             created_parents: Vec::new(),
                             retained: false,
                         };
-                        (artifact, result)
+                        (artifact, result.map(|()| source.preserved))
                     })
                 })
                 .collect();
@@ -563,15 +562,10 @@ impl ExportPlan {
                 .collect()
         });
         let mut staged = Vec::with_capacity(results.len());
-        let mut failure = None;
+        let mut saved = BTreeMap::new();
         for (artifact, result) in results {
+            saved.insert(artifact.destination.clone(), result?);
             staged.push(artifact);
-            if let Err(error) = result {
-                failure.get_or_insert(error);
-            }
-        }
-        if let Some(error) = failure {
-            return Err(error);
         }
         if staged.len() != source_count {
             return Err("staging a UFO source stopped unexpectedly".into());
@@ -634,9 +628,11 @@ impl ExportPlan {
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if let Some(recovery) = &recovery {
-            return recovery.publish(staged);
+            recovery.publish(staged)?;
+            return Ok(saved);
         }
-        publish(staged, self.replace_existing)
+        publish(staged, self.replace_existing)?;
+        Ok(saved)
     }
 }
 
@@ -788,12 +784,29 @@ fn stage_ufo(source: &mut SourceExport, stage: &Path) -> Result<(), String> {
     source.preserved.write_into(stage)?;
     // The staged UFO was read back and compared above. Read it again only when a file
     // changed after that check.
-    if moved || restored || !source.preserved.files.is_empty() {
-        let final_font = norad::Font::load(stage)
-            .map_err(|error| format!("staged {}: {error}", source.destination.display()))?;
-        source.preserved.validate_glif_paths(&final_font)?;
+    let final_font = if moved || restored || !source.preserved.files.is_empty() {
+        norad::Font::load(stage)
+            .map_err(|error| format!("staged {}: {error}", source.destination.display()))?
     } else {
-        source.preserved.validate_glif_paths(&actual)?;
+        actual
+    };
+    source.preserved.validate_glif_paths(&final_font)?;
+    // Capture the bytes under our control before publication releases the project lock.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use sha2::{Digest as _, Sha256};
+
+        let preserved = Arc::make_mut(&mut source.preserved);
+        let mut revisions = BTreeMap::new();
+        read_glifs(stage, &final_font, |layer, glyph, file, bytes| {
+            preserved.glif_paths.insert(
+                (layer.name().to_string(), glyph.name().to_string()),
+                file.to_owned(),
+            );
+            revisions.insert(layer.path().join(file), Sha256::digest(bytes).into());
+            Ok(())
+        })?;
+        preserved.glif_revisions = Arc::new(revisions);
     }
     sync_tree(stage)?;
     sync_directory(parent_directory(stage))
@@ -1106,47 +1119,27 @@ fn capture_preserved_files(root: &Path, font: &norad::Font) -> Result<PreservedF
     let mut files = BTreeMap::new();
     let mut remaining = MAX_PRESERVED_UFO_BYTES;
     collect_preserved(root, root, &managed, &mut files, &mut remaining)?;
-    let glif_paths = font
-        .layers
-        .iter()
-        .flat_map(|layer| {
-            layer.iter().filter_map(|glyph| {
-                layer.get_path(glyph.name().as_str()).map(|path| {
-                    (
-                        (layer.name().to_string(), glyph.name().to_string()),
-                        path.to_path_buf(),
-                    )
-                })
-            })
-        })
-        .collect();
+    let mut glif_paths = BTreeMap::new();
     let mut original_glifs = BTreeMap::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let mut glif_revisions = BTreeMap::new();
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     let native_ufo3 = plist::from_file::<_, norad::MetaInfo>(root.join("metainfo.plist"))
         .is_ok_and(|meta| meta.format_version == norad::FormatVersion::V3);
-    for layer in font.layers.iter() {
-        for glyph in layer.iter() {
-            let file = layer
-                .get_path(glyph.name().as_str())
-                .ok_or("missing imported GLIF path")?;
-            let path = root.join(layer.path()).join(file);
-            let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            if native_ufo3 {
-                use sha2::{Digest as _, Sha256};
+    read_glifs(root, font, |layer, glyph, file, bytes| {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if native_ufo3 {
+            use sha2::{Digest as _, Sha256};
 
-                glif_revisions.insert(layer.path().join(file), Sha256::digest(&bytes).into());
-            }
-            if let Some(original) = OriginalGlif::capture(bytes, glyph)? {
-                original_glifs.insert(
-                    (layer.name().to_string(), glyph.name().to_string()),
-                    original,
-                );
-            }
+            glif_revisions.insert(layer.path().join(file), Sha256::digest(&bytes).into());
         }
-    }
+        let key = (layer.name().to_string(), glyph.name().to_string());
+        if let Some(original) = OriginalGlif::capture(bytes, glyph)? {
+            original_glifs.insert(key.clone(), original);
+        }
+        glif_paths.insert(key, file.to_owned());
+        Ok(())
+    })?;
     Ok(PreservedFiles {
         files,
         glif_paths,
@@ -1154,6 +1147,24 @@ fn capture_preserved_files(root: &Path, font: &norad::Font) -> Result<PreservedF
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         glif_revisions: Arc::new(glif_revisions),
     })
+}
+
+fn read_glifs(
+    root: &Path,
+    font: &norad::Font,
+    mut visit: impl FnMut(&norad::Layer, &norad::Glyph, &Path, Vec<u8>) -> Result<(), String>,
+) -> Result<(), String> {
+    for layer in font.layers.iter() {
+        for glyph in layer.iter() {
+            let file = layer
+                .get_path(glyph.name().as_str())
+                .ok_or("missing GLIF path")?;
+            let path = root.join(layer.path()).join(file);
+            let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            visit(layer, glyph, file, bytes)?;
+        }
+    }
+    Ok(())
 }
 
 fn validate_relative_file(path: &Path) -> Result<(), String> {
@@ -1182,6 +1193,10 @@ fn collect_preserved(
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     for entry in entries {
         let entry = entry.map_err(|error| format!("{}: {error}", directory.display()))?;
+        let name = entry.file_name();
+        if is_save_scratch(&name.to_string_lossy()) {
+            continue;
+        }
         let path = entry.path();
         let relative = path
             .strip_prefix(root)
@@ -1235,6 +1250,27 @@ fn collect_preserved(
         }
     }
     Ok(())
+}
+
+// Match fresh_sibling's reserved names without discarding unrelated hidden payloads.
+fn is_save_scratch(name: &str) -> bool {
+    let Some(hidden) = name.strip_prefix('.') else {
+        return false;
+    };
+    [".runebender-stage-", ".runebender-exchange-probe-"]
+        .iter()
+        .any(|marker| {
+            name.starts_with(marker)
+                || hidden.rsplit_once(marker).is_some_and(|(target, suffix)| {
+                    !target.is_empty() && is_save_scratch_suffix(suffix)
+                })
+        })
+}
+
+fn is_save_scratch_suffix(suffix: &str) -> bool {
+    suffix.split_once('-').is_some_and(|(process, counter)| {
+        process.parse::<u32>().is_ok() && counter.parse::<u64>().is_ok()
+    })
 }
 
 fn open_preserved_file(path: &Path) -> std::io::Result<fs::File> {
@@ -1328,6 +1364,64 @@ mod tests {
             error.contains("oversized.bin") && error.contains("32 MiB"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn full_save_discards_orphan_glif_stages_and_probes_and_keeps_vendor_files() {
+        let scratch = Scratch::new("save-orphans");
+        let ufo = scratch.0.join("Regular.ufo");
+        write_ufo(&ufo, "Regular", false);
+        let glyph = ufo.join("glyphs/A.custom-name.glif");
+        let stage = fresh_sibling(&glyph, "stage").unwrap();
+        let probe = fresh_sibling(&glyph, "exchange-probe").unwrap();
+        let sidecar = glyph.with_file_name(".vendor.runebender-stage-notes");
+        let root_stage = ufo.join(".runebender-stage-abandoned");
+        fs::write(&root_stage, b"stale source").unwrap();
+        fs::write(&stage, b"stale glyph").unwrap();
+        fs::create_dir(&probe).unwrap();
+        fs::write(probe.join("orphan"), b"private").unwrap();
+        fs::write(&sidecar, b"vendor").unwrap();
+
+        let mut project = Project::load(&ufo).unwrap();
+        project.mark_sources_unsaved();
+        project.save().unwrap();
+        assert!(!stage.exists());
+        assert!(!root_stage.exists());
+        assert!(!probe.exists());
+        assert_eq!(fs::read(sidecar).unwrap(), b"vendor");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn full_save_handles_glif_paths_outside_the_journal_layout() {
+        for file in ["A.xml", "nested/A.glif"] {
+            let scratch = Scratch::new("unsupported-glif-path");
+            let ufo = scratch.0.join("Regular.ufo");
+            write_ufo(&ufo, "Regular", false);
+            let layer_dir = ufo.join("glyphs");
+            let glif = layer_dir.join(file);
+            fs::create_dir_all(glif.parent().unwrap()).unwrap();
+            fs::rename(layer_dir.join("A.custom-name.glif"), &glif).unwrap();
+            plist::to_file_xml(
+                layer_dir.join("contents.plist"),
+                &BTreeMap::from([("A", file)]),
+            )
+            .unwrap();
+            let mut project = Project::load(&ufo).unwrap();
+            let layer = project
+                .document_source(SourceId(0))
+                .unwrap()
+                .default_layer();
+            project
+                .edit_document_layer("A", &layer, |draft| {
+                    draft.set_width(625.0)?;
+                    Ok(())
+                })
+                .unwrap();
+
+            project.save().unwrap();
+            assert_eq!(norad::Glyph::load(&glif).unwrap().width, 625.0);
+        }
     }
 
     #[test]

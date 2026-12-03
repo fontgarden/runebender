@@ -509,12 +509,8 @@ impl Recovery {
         let relative_layer = parent
             .strip_prefix(&glif.source)
             .map_err(|error| at(&entry.destination, error))?;
-        if relative_layer.components().count() != 1
-            || !entry
-                .destination
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("glif"))
-        {
+        let file = Path::new(leaf(&entry.destination)?);
+        if !supported_glif_path(relative_layer, file) {
             return Err(at(
                 &entry.destination,
                 "save journal target must name a GLIF in a UFO layer",
@@ -537,7 +533,6 @@ impl Recovery {
                     .map_err(|error| at(parent, error))?;
             slot.insert(paths);
         }
-        let file = Path::new(leaf(&entry.destination)?);
         if contents
             .get(parent)
             .and_then(|paths| paths.get(&glif.glyph))
@@ -685,6 +680,16 @@ fn leaf(path: &Path) -> Result<&OsStr, String> {
         .ok_or_else(|| at(path, "save artifact filename is missing"))
 }
 
+pub(super) fn supported_glif_path(layer: &Path, file: &Path) -> bool {
+    layer
+        .file_name()
+        .is_some_and(|name| Path::new(name) == layer)
+        && file.file_name().is_some_and(|name| Path::new(name) == file)
+        && file
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("glif"))
+}
+
 fn probe_exchange(directory: &File, anchor: &Path, directories: bool) -> Result<bool, String> {
     let flags = if directories {
         AtFlags::REMOVEDIR
@@ -722,6 +727,9 @@ fn probe_exchange(directory: &File, anchor: &Path, directories: bool) -> Result<
         unlinkat(directory, second_name, flags).map_err(|error| at(&second, error))?;
         match result {
             Ok(()) => Ok(true),
+            // Darwin distinguishes ENOTSUP from EOPNOTSUPP.
+            #[cfg(target_os = "macos")]
+            Err(rustix::io::Errno::NOTSUP) => Ok(false),
             Err(
                 rustix::io::Errno::NOSYS
                 | rustix::io::Errno::OPNOTSUPP
@@ -824,10 +832,7 @@ fn valid_stage_name(entry: &Entry) -> bool {
             ".{}.runebender-stage-",
             destination.to_string_lossy()
         ))
-        .and_then(|suffix| suffix.split_once('-'))
-        .is_some_and(|(process, counter)| {
-            process.parse::<u32>().is_ok() && counter.parse::<u64>().is_ok()
-        })
+        .is_some_and(super::is_save_scratch_suffix)
 }
 
 fn identity(path: &Path, is_file: bool) -> Result<Option<Identity>, String> {
@@ -1106,6 +1111,13 @@ mod tests {
 
         project.save_overwriting_disk_changes().unwrap();
         assert_eq!(norad::Glyph::load(&a).unwrap().width, 550.0);
+
+        // A full overwrite establishes a new disk baseline for subsequent edits.
+        let b_after_full_save = identity(&b, true).unwrap();
+        edit(&mut project, 600.0);
+        project.save().unwrap();
+        assert_eq!(norad::Glyph::load(&a).unwrap().width, 600.0);
+        assert_eq!(identity(&b, true).unwrap(), b_after_full_save);
     }
 
     #[test]

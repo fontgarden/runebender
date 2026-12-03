@@ -60,9 +60,12 @@ impl Project {
             source_targets,
             designspace,
         } = plan;
-        export.execute()?;
+        let mut saved = export.execute()?;
 
         for (source, target) in self.sources.iter_mut().zip(source_targets) {
+            source.preserved_files = saved
+                .remove(&target)
+                .expect("each Save As source was staged");
             source.source_path = target;
             source.dirty = false;
         }
@@ -76,10 +79,10 @@ impl Project {
                 .first()
                 .map(|source| source.source_path.clone());
         }
-        self.native_save_revision = None;
         self.foreign_source = None;
         self.foreign_document = ForeignDocument::default();
         self.variable.revision = self.variable.revision.wrapping_add(1);
+        self.native_save_revision = Some(self.document_revision());
         Ok(())
     }
 

@@ -153,6 +153,7 @@ impl Project {
             }
             for (live, saved) in self.sources.iter_mut().zip(saved.sources) {
                 live.source_path = saved.source_path;
+                live.preserved_files = saved.preserved_files;
                 live.dirty = saved.dirty;
             }
             self.ds_dirty = saved.ds_dirty;
@@ -225,8 +226,14 @@ impl Project {
                 }
                 _ => plan,
             };
-            plan.execute()?;
+            let mut saved = plan.execute()?;
+            for source in &mut self.sources {
+                if let Some(preserved) = saved.remove(&source.source_path) {
+                    source.preserved_files = preserved;
+                }
+            }
             self.mark_saved();
+            self.native_save_revision = Some(self.document_revision());
         }
         self.foreign_document.save(
             self.foreign_source.as_ref(),
