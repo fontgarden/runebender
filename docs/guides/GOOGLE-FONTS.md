@@ -36,8 +36,9 @@ Use the build command with configurations you trust, since custom gftools recipe
 runebender export --config sources/config.yaml --out fonts-native
 ```
 
-Native family export compiles variable TrueType fonts and static TrueType fonts from single-source projects.
+Native family export compiles variable TrueType fonts, single-source static fonts, and static fonts at named Designspace instances.
+Set `buildWebfont: true` to put WOFF2 companions in the `webfonts` directory.
 For variable-only export, set `buildStatic: false`.
 For static TrueType, set `buildOTF: false`, `buildWebfont: false`, and `autohintTTF: false`.
 The output directory must be new, and the command publishes it after every selected font compiles successfully.
-Use the installed builder for CFF, WOFF2, autohinting, custom STAT, and recipe operations.
+Use the installed builder for CFF, autohinting, custom STAT, and recipe operations.

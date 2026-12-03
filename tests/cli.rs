@@ -324,11 +324,7 @@ fn unsupported_family_formats_leave_no_output_directory() {
     ]);
     assert_eq!(code, 3);
     let message = result["error"].as_str().unwrap();
-    for capability in [
-        "static OpenType (OTF/CFF)",
-        "WOFF2 webfonts",
-        "TrueType autohinting",
-    ] {
+    for capability in ["static OpenType (OTF/CFF)", "TrueType autohinting"] {
         assert!(message.contains(capability), "{message}");
     }
     assert!(!output.exists());
