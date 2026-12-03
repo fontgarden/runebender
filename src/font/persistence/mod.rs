@@ -9,6 +9,8 @@
 
 pub mod memory;
 mod original_glif;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod save_journal;
 use original_glif::OriginalGlif;
 pub(in crate::font) mod source_format;
 pub(crate) mod ufo_codec;
@@ -187,6 +189,8 @@ impl ImportPlan {
             .extension()
             .is_some_and(|extension| extension == "designspace")
         {
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let _recovery = save_journal::Recovery::open(path)?;
             let document = crate::formats::designspace::load(path)?;
             let directory = path
                 .parent()
@@ -283,6 +287,8 @@ pub(crate) struct ExportPlan {
     designspace: Option<(PathBuf, norad::designspace::DesignSpaceDocument)>,
     files: Vec<FileExport>,
     replace_existing: bool,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    recovery_path: Option<PathBuf>,
 }
 
 impl ExportPlan {
@@ -299,9 +305,18 @@ impl ExportPlan {
             designspace,
             files: Vec::new(),
             replace_existing: true,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            recovery_path: None,
         };
         plan.validate_destinations()?;
         Ok(plan)
+    }
+
+    /// Make a replacement of a saved Designspace and its UFOs recoverable.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(crate) fn with_recovery(mut self, designspace: &Path) -> Self {
+        self.recovery_path = Some(designspace.to_path_buf());
+        self
     }
 
     /// Add ordinary files that must stage and publish with the font sources.
@@ -361,6 +376,13 @@ impl ExportPlan {
     }
 
     pub(crate) fn execute(self) -> Result<(), String> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let recovery = self
+            .recovery_path
+            .as_deref()
+            .filter(|_| self.replace_existing)
+            .map(save_journal::Recovery::open)
+            .transpose()?;
         // Each source is staged in its own directory, so the sources are staged in parallel.
         // A `StagedArtifact` removes its directory when dropped, which also cleans up after
         // a failure in another source.
@@ -383,6 +405,7 @@ impl ExportPlan {
                             destination: source.destination,
                             stage,
                             created_parents: Vec::new(),
+                            retained: false,
                         };
                         (artifact, result)
                     })
@@ -431,11 +454,15 @@ impl ExportPlan {
                     destination.display()
                 ));
             }
-            staged.push(StagedArtifact {
+            let artifact = StagedArtifact {
                 destination,
                 stage,
                 created_parents: Vec::new(),
-            });
+                retained: false,
+            };
+            sync_file(&artifact.stage)?;
+            sync_directory(parent_directory(&artifact.stage))?;
+            staged.push(artifact);
         }
         for file in self.files {
             let stage = fresh_sibling(&file.destination, "stage")?;
@@ -443,6 +470,7 @@ impl ExportPlan {
                 destination: file.destination,
                 created_parents: create_parent_directories(&stage)?,
                 stage,
+                retained: false,
             };
             fs::write(&artifact.stage, &file.bytes)
                 .map_err(|error| format!("{}: {error}", artifact.destination.display()))?;
@@ -454,7 +482,15 @@ impl ExportPlan {
                     artifact.destination.display()
                 ));
             }
+            sync_file(&artifact.stage)?;
+            sync_directory(parent_directory(&artifact.stage))?;
             staged.push(artifact);
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Some(recovery) = &recovery
+            && staged.len() > 1
+        {
+            return recovery.publish(staged);
         }
         publish(staged, self.replace_existing)
     }
@@ -479,6 +515,7 @@ pub(crate) fn publish_converted_import(
         destination: destination.clone(),
         stage,
         created_parents: Vec::new(),
+        retained: false,
     };
     let open_relative = stage_generated_files(&staged.stage, result)?;
     ImportPlan::read(&staged.stage.join(&open_relative))
@@ -489,7 +526,7 @@ pub(crate) fn publish_converted_import(
             staged.destination.display()
         ));
     }
-    fs::rename(&staged.stage, &staged.destination).map_err(|error| {
+    move_to_vacant_path(&staged.stage, &staged.destination).map_err(|error| {
         format!(
             "could not publish generated import {}: {error}",
             staged.destination.display()
@@ -614,7 +651,8 @@ fn stage_ufo(source: &mut SourceExport, stage: &Path) -> Result<(), String> {
     } else {
         source.preserved.validate_glif_paths(&actual)?;
     }
-    Ok(())
+    sync_tree(stage)?;
+    sync_directory(parent_directory(stage))
 }
 
 #[derive(Debug)]
@@ -622,10 +660,14 @@ struct StagedArtifact {
     destination: PathBuf,
     stage: PathBuf,
     created_parents: Vec<PathBuf>,
+    retained: bool,
 }
 
 impl Drop for StagedArtifact {
     fn drop(&mut self) {
+        if self.retained {
+            return;
+        }
         remove_any(&self.stage);
         for directory in self.created_parents.iter().rev() {
             let _ = fs::remove_dir(directory);
@@ -643,7 +685,14 @@ fn publish(staged: Vec<StagedArtifact>, replace_existing: bool) -> Result<(), St
     let mut published = Vec::with_capacity(staged.len());
     for artifact in &staged {
         match publish_one(artifact, replace_existing) {
-            Ok(replacement) => published.push(replacement),
+            Ok(replacement) => {
+                published.push(replacement);
+                if let Err(error) = sync_directory(parent_directory(&artifact.destination)) {
+                    rollback(&published);
+                    cleanup_staged(&staged);
+                    return Err(error);
+                }
+            }
             Err(error) => {
                 rollback(&published);
                 cleanup_staged(&staged);
@@ -654,6 +703,7 @@ fn publish(staged: Vec<StagedArtifact>, replace_existing: bool) -> Result<(), St
     for artifact in &published {
         if let Some(backup) = &artifact.backup {
             remove_any(backup);
+            sync_directory(parent_directory(backup))?;
         }
     }
     Ok(())
@@ -673,7 +723,7 @@ fn publish_one(
             ));
         }
         let backup = fresh_sibling(destination, "backup")?;
-        fs::rename(destination, &backup).map_err(|error| {
+        move_to_vacant_path(destination, &backup).map_err(|error| {
             format!(
                 "could not stage existing {} for replacement: {error}",
                 destination.display()
@@ -684,9 +734,9 @@ fn publish_one(
         None
     };
 
-    if let Err(error) = fs::rename(&artifact.stage, destination) {
+    if let Err(error) = move_to_vacant_path(&artifact.stage, destination) {
         if let Some(backup) = &backup {
-            fs::rename(backup, destination).map_err(|restore| {
+            move_to_vacant_path(backup, destination).map_err(|restore| {
                 format!(
                     "could not publish {}: {error}. Restoring {} failed: {restore}",
                     destination.display(),
@@ -703,6 +753,79 @@ fn publish_one(
         destination: destination.clone(),
         backup,
     })
+}
+
+fn parent_directory(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+fn sync_file(path: &Path) -> Result<(), String> {
+    fs::File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| format!("could not sync {}: {error}", path.display()))
+}
+
+fn sync_directory(path: &Path) -> Result<(), String> {
+    #[cfg(unix)]
+    return sync_file(path);
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn designspace_master_filenames(path: &Path) -> Result<Vec<String>, String> {
+    norad::designspace::DesignSpaceDocument::load(path)
+        .map(|document| {
+            document
+                .sources
+                .into_iter()
+                .filter(|source| source.layer.is_none())
+                .map(|source| source.filename)
+                .collect()
+        })
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn sync_tree(root: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(root).map_err(|error| format!("{}: {error}", root.display()))? {
+        let entry = entry.map_err(|error| format!("{}: {error}", root.display()))?;
+        let path = entry.path();
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        if kind.is_dir() {
+            sync_tree(&path)?;
+        } else if kind.is_file() {
+            sync_file(&path)?;
+        } else {
+            return Err(format!("unexpected staging entry {}", path.display()));
+        }
+    }
+    sync_directory(root)
+}
+
+/// Rename a file or directory only when the target does not exist.
+pub(crate) fn move_to_vacant_path(from: &Path, to: &Path) -> Result<(), String> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
+            .map_err(|error| format!("{} to {}: {error}", from.display(), to.display()))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        if path_entry_exists(to)? {
+            return Err(format!("{} already exists", to.display()));
+        }
+        // The standard library lacks a portable atomic no-replace rename.
+        fs::rename(from, to)
+            .map_err(|error| format!("{} to {}: {error}", from.display(), to.display()))
+    }
 }
 
 fn cleanup_staged(staged: &[StagedArtifact]) {
@@ -1297,11 +1420,13 @@ mod tests {
                 destination: regular.clone(),
                 stage: staged_regular,
                 created_parents: Vec::new(),
+                retained: false,
             },
             StagedArtifact {
                 destination: bold.clone(),
                 stage: scratch.0.join("missing.stage"),
                 created_parents: Vec::new(),
+                retained: false,
             },
         ];
         let error = publish(staged, true).unwrap_err();

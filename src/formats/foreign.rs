@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest as _, Sha256};
 
-use crate::font::persistence::{fresh_sibling, path_entry_exists};
+use crate::font::persistence::{fresh_sibling, move_to_vacant_path, path_entry_exists};
 
 /// A format Runebender opens through a UFO working copy and saves back to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,27 +413,6 @@ fn replace_keeping_first_original(
         let _ = remove_any(&aside);
     }
     Ok(())
-}
-
-/// Move either kind of source without replacing a concurrently recreated destination.
-fn move_to_vacant_path(from: &Path, to: &Path) -> Result<(), String> {
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        use rustix::fs::{CWD, RenameFlags, renameat_with};
-
-        renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
-            .map_err(|error| format!("{} to {}: {error}", from.display(), to.display()))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        if path_entry_exists(to)? {
-            return Err(format!("{} already exists", to.display()));
-        }
-        // std has no portable no-replace rename. Cooperating editors still share the lock,
-        // but another process can create the destination between this check and the rename.
-        std::fs::rename(from, to)
-            .map_err(|error| format!("{} to {}: {error}", from.display(), to.display()))
-    }
 }
 
 fn remove_any(path: &Path) -> Result<(), String> {

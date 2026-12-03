@@ -6,7 +6,8 @@ The final section records substantial questions that still need a reproducer or 
 
 ## Saving and source fidelity
 
-- Recover an interrupted native multi-master save on reopen. [Publication] still keeps the rollback state in memory while it replaces targets one at a time, so test a process exit at each replacement boundary and require one complete revision on reopen.
+- Extend interrupted multi-master save recovery to platforms outside Linux and macOS.
+  Native [publication] uses a durable forward-recovery journal on Linux and macOS.
 - Add undo and redo for Add Glyph, Duplicate Glyph, and Remove Glyph across masters. [Glyph commands] update the inventory, but these edits still need history entries that restore the glyphs, source references, and selection together.
 - Preserve native per-point fields through outline edits. [Fontra write-back] rebuilds the native path when shapes change, so add a fixture with identifiable point metadata and verify that editing or splitting a contour retains fields on surviving points.
 - Preserve GDEF semantics for explicit UFO `unassigned` and `component` categories. [Compiler metadata] still rejects them during compilation, so verify the emitted classes in exported fonts.

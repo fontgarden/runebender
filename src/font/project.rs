@@ -2332,7 +2332,19 @@ impl Project {
         }
         let changed = !exports.is_empty() || designspace.is_some();
         if changed {
-            super::persistence::ExportPlan::new(exports, designspace)?.execute()?;
+            let plan = super::persistence::ExportPlan::new(exports, designspace)?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            let plan = match self.export_source.as_deref() {
+                Some(path)
+                    if path
+                        .extension()
+                        .is_some_and(|extension| extension == "designspace") =>
+                {
+                    plan.with_recovery(path)
+                }
+                _ => plan,
+            };
+            plan.execute()?;
             self.mark_saved();
         }
         self.foreign_document.save(

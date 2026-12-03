@@ -1,0 +1,682 @@
+// Copyright 2026 the Runebender Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Forward recovery of a native Designspace publication.
+//!
+//! Each exchange is individually atomic and leaves the displaced target at the stage path.
+//! Once the journal is durable, recovery only publishes the exact staged entries it recorded.
+
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read as _, Write as _};
+use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{
+    AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, open, openat,
+    renameat_with, statat, unlinkat,
+};
+use serde::{Deserialize, Serialize};
+
+use super::{
+    StagedArtifact, designspace_master_filenames, destination_key, fresh_sibling,
+    move_to_vacant_path, parent_directory, paths_overlap, sync_directory, validate_relative_path,
+};
+
+const JOURNAL_VERSION: u8 = 1;
+const MAX_JOURNAL_BYTES: u64 = 1_048_576;
+const MAX_ENTRIES: usize = 1_024;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+struct Identity {
+    device: u64,
+    inode: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    destination: PathBuf,
+    stage: PathBuf,
+    previous: Option<Identity>,
+    replacement: Identity,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Journal {
+    version: u8,
+    entries: Vec<Entry>,
+}
+
+/// The directory lock lasts through the save or import, including recovery and validation.
+pub(super) struct Recovery {
+    root_directory: File,
+    root: PathBuf,
+    designspace: PathBuf,
+    journal: PathBuf,
+}
+
+impl Recovery {
+    pub(super) fn open(designspace: &Path) -> Result<Self, String> {
+        let directory = parent_directory(designspace);
+        let root = fs::canonicalize(directory).map_err(|error| at(directory, error))?;
+        let lock = open(
+            &root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map(File::from)
+        .map_err(|error| at(&root, error))?;
+        flock(&lock, FlockOperation::LockExclusive).map_err(|error| {
+            format!(
+                "{}: another process is opening or saving this project: {error}",
+                root.display()
+            )
+        })?;
+        let filename = designspace
+            .file_name()
+            .ok_or("Designspace filename is missing")?;
+        let journal = root.join(format!(
+            ".{}.runebender-save.json",
+            filename.to_string_lossy()
+        ));
+        let recovery = Self {
+            root_directory: lock,
+            designspace: PathBuf::from(filename),
+            journal,
+            root,
+        };
+        if let Some(journal) = recovery.read_journal()? {
+            recovery.validate(&journal)?;
+            recovery.resume(&journal, || Ok(()))?;
+        }
+        Ok(recovery)
+    }
+
+    pub(super) fn publish(&self, staged: Vec<StagedArtifact>) -> Result<(), String> {
+        self.publish_with(staged, || Ok(()))
+    }
+
+    fn publish_with(
+        &self,
+        mut staged: Vec<StagedArtifact>,
+        after_replace: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let journal = self.prepare(&staged)?;
+        self.validate(&journal)?;
+        self.install_journal(&journal)?;
+        // A journal can already be visible if syncing its directory fails.
+        // From this point any failure must preserve every remaining stage for recovery.
+        for artifact in &mut staged {
+            artifact.retained = true;
+        }
+        sync_directory(&self.root)?;
+        self.resume(&journal, after_replace)
+    }
+
+    fn prepare(&self, staged: &[StagedArtifact]) -> Result<Journal, String> {
+        let mut entries = Vec::with_capacity(staged.len());
+        for artifact in staged {
+            let relative = |path: &Path| {
+                let parent = parent_directory(path);
+                let parent = fs::canonicalize(parent).map_err(|error| at(parent, error))?;
+                let name = path
+                    .file_name()
+                    .ok_or("save artifact filename is missing")?;
+                let relative = parent.strip_prefix(&self.root).map_err(|_| {
+                    format!(
+                        "save destination {} is outside the Designspace directory",
+                        path.display()
+                    )
+                })?;
+                Ok::<_, String>(relative.join(name))
+            };
+            let destination = relative(&artifact.destination)?;
+            let stage = relative(&artifact.stage)?;
+            let is_designspace = destination == self.designspace;
+            let previous = identity(&artifact.destination, is_designspace)?;
+            let replacement = identity(&artifact.stage, is_designspace)?.ok_or_else(|| {
+                format!("staged artifact is missing: {}", artifact.stage.display())
+            })?;
+            entries.push(Entry {
+                destination,
+                stage,
+                previous,
+                replacement,
+            });
+        }
+        Ok(Journal {
+            version: JOURNAL_VERSION,
+            entries,
+        })
+    }
+
+    fn install_journal(&self, journal: &Journal) -> Result<(), String> {
+        let bytes = serde_json::to_vec(journal).map_err(|error| at(&self.journal, error))?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_JOURNAL_BYTES {
+            return Err(at(&self.journal, "save journal exceeds size limit"));
+        }
+        let temporary = fresh_sibling(&self.journal, "journal")?;
+        let mut file = OpenOptions::new()
+            .mode(0o600)
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|error| at(&temporary, error))?;
+        let installed = file
+            .write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|error| at(&temporary, error))
+            .and_then(|()| move_to_vacant_path(&temporary, &self.journal));
+        if installed.is_err() {
+            let _ = fs::remove_file(&temporary);
+        }
+        installed
+    }
+
+    fn read_journal(&self) -> Result<Option<Journal>, String> {
+        let file = match open(
+            &self.journal,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => File::from(fd),
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(at(&self.journal, error)),
+        };
+        let metadata = file.metadata().map_err(|error| at(&self.journal, error))?;
+        if !metadata.is_file()
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.mode() & 0o077 != 0
+            || metadata.nlink() != 1
+            || metadata.len() > MAX_JOURNAL_BYTES
+        {
+            return Err(at(&self.journal, "invalid save journal file"));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_JOURNAL_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| at(&self.journal, error))?;
+        if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_JOURNAL_BYTES {
+            return Err(at(&self.journal, "save journal exceeds size limit"));
+        }
+        serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|error| at(&self.journal, error))
+    }
+
+    fn validate(&self, journal: &Journal) -> Result<(), String> {
+        if journal.version != JOURNAL_VERSION
+            || journal.entries.is_empty()
+            || journal.entries.len() > MAX_ENTRIES
+        {
+            return Err(at(
+                &self.journal,
+                "unsupported save journal version or entry count",
+            ));
+        }
+        let mut paths = Vec::new();
+        let mut identities = HashSet::new();
+        let mut designspaces = Vec::new();
+        let live_designspace = self.root.join(&self.designspace);
+        if identity(&live_designspace, true)?.is_some() {
+            designspaces.push(live_designspace);
+        }
+        for entry in &journal.entries {
+            for path in [&entry.destination, &entry.stage] {
+                validate_relative_path(path, "save journal")?;
+                let absolute = self.root.join(path);
+                let parent = parent_directory(&absolute);
+                if fs::canonicalize(parent).map_err(|error| at(parent, error))? != parent {
+                    return Err(at(
+                        &absolute,
+                        "save journal parent must be a non-symlink project directory",
+                    ));
+                }
+                if paths
+                    .iter()
+                    .any(|previous: &&Path| paths_overlap(previous, path))
+                {
+                    return Err(at(path, "overlapping save journal paths"));
+                }
+                paths.push(path.as_path());
+            }
+            if entry.stage.parent() != entry.destination.parent() || !valid_stage_name(entry) {
+                return Err(at(&entry.stage, "invalid save journal stage path"));
+            }
+            let is_designspace = entry.destination == self.designspace;
+            if !is_designspace
+                && !entry
+                    .destination
+                    .extension()
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ufo"))
+            {
+                return Err(at(
+                    &entry.destination,
+                    "save journal can only replace its Designspace and UFOs",
+                ));
+            }
+            for identity in entry.previous.into_iter().chain([entry.replacement]) {
+                if !identities.insert((identity.device, identity.inode)) {
+                    return Err(at(
+                        &entry.destination,
+                        "duplicate save journal artifact identity",
+                    ));
+                }
+            }
+            self.entry_state(entry)?;
+            let stage = self.root.join(&entry.stage);
+            if is_designspace && identity(&stage, true)?.is_some() {
+                designspaces.push(stage);
+            }
+        }
+        let mut permitted = HashSet::new();
+        for designspace in designspaces {
+            for filename in designspace_master_filenames(&designspace)? {
+                let filename = Path::new(&filename);
+                validate_relative_path(filename, "Designspace source")?;
+                let source = destination_key(&self.root.join(filename))?;
+                if !source.starts_with(&self.root) {
+                    return Err(at(
+                        filename,
+                        "Designspace source resolves outside the project directory",
+                    ));
+                }
+                permitted.insert(source);
+            }
+        }
+        for entry in &journal.entries {
+            if entry.destination != self.designspace
+                && !permitted.contains(&self.root.join(&entry.destination))
+            {
+                return Err(at(
+                    &entry.destination,
+                    "save journal target is not a Designspace master",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn entry_state(&self, entry: &Entry) -> Result<bool, String> {
+        let directory = self.open_entry_parent(entry)?;
+        self.entry_state_at(&directory, entry)
+    }
+
+    fn open_entry_parent(&self, entry: &Entry) -> Result<File, String> {
+        let mut directory = self
+            .root_directory
+            .try_clone()
+            .map_err(|error| at(&self.root, error))?;
+        for part in parent_directory(&entry.destination).components() {
+            directory = openat(
+                &directory,
+                part.as_os_str(),
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map(File::from)
+            .map_err(|error| at(&entry.destination, error))?;
+        }
+        Ok(directory)
+    }
+
+    fn entry_state_at(&self, directory: &File, entry: &Entry) -> Result<bool, String> {
+        let is_designspace = entry.destination == self.designspace;
+        let live = identity_at(directory, leaf(&entry.destination)?, is_designspace)
+            .map_err(|error| at(&entry.destination, error))?;
+        let staged = identity_at(directory, leaf(&entry.stage)?, is_designspace)
+            .map_err(|error| at(&entry.stage, error))?;
+        if live == entry.previous && staged == Some(entry.replacement) {
+            return Ok(false);
+        }
+        if live == Some(entry.replacement) && (staged.is_none() || staged == entry.previous) {
+            return Ok(true);
+        }
+        Err(at(
+            &entry.destination,
+            "save journal does not match the current files",
+        ))
+    }
+
+    fn resume(
+        &self,
+        journal: &Journal,
+        mut after_replace: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        for entry in &journal.entries {
+            let directory = self.open_entry_parent(entry)?;
+            if !self.entry_state_at(&directory, entry)? {
+                let flags = if entry.previous.is_some() {
+                    RenameFlags::EXCHANGE
+                } else {
+                    RenameFlags::NOREPLACE
+                };
+                renameat_with(
+                    &directory,
+                    leaf(&entry.stage)?,
+                    &directory,
+                    leaf(&entry.destination)?,
+                    flags,
+                )
+                .map_err(|error| at(&entry.destination, error))?;
+                after_replace()?;
+            }
+            directory
+                .sync_all()
+                .map_err(|error| at(&entry.destination, error))?;
+        }
+        for entry in &journal.entries {
+            let directory = self.open_entry_parent(entry)?;
+            let stage = leaf(&entry.stage)?;
+            let is_designspace = entry.destination == self.designspace;
+            if identity_at(&directory, stage, is_designspace)
+                .map_err(|error| at(&entry.stage, error))?
+                .is_some()
+            {
+                if !self.entry_state_at(&directory, entry)? {
+                    return Err(at(
+                        &entry.destination,
+                        "save journal target is no longer published",
+                    ));
+                }
+                if is_designspace {
+                    unlinkat(&directory, stage, AtFlags::empty())
+                        .map_err(|error| at(&entry.stage, error))?;
+                } else {
+                    remove_directory(&directory, stage).map_err(|error| at(&entry.stage, error))?;
+                }
+                directory
+                    .sync_all()
+                    .map_err(|error| at(&entry.stage, error))?;
+            }
+        }
+        unlinkat(&self.root_directory, leaf(&self.journal)?, AtFlags::empty())
+            .map_err(|error| at(&self.journal, error))?;
+        self.root_directory
+            .sync_all()
+            .map_err(|error| at(&self.root, error))
+    }
+}
+
+fn leaf(path: &Path) -> Result<&OsStr, String> {
+    path.file_name()
+        .ok_or_else(|| at(path, "save artifact filename is missing"))
+}
+
+fn identity_at(directory: &File, name: &OsStr, is_file: bool) -> Result<Option<Identity>, String> {
+    let stat = match statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) => stat,
+        Err(rustix::io::Errno::NOENT) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let kind = FileType::from_raw_mode(stat.st_mode);
+    if is_file && kind == FileType::RegularFile && stat.st_nlink == 1
+        || !is_file && kind == FileType::Directory
+    {
+        #[cfg(target_os = "linux")]
+        let device = stat.st_dev;
+        #[cfg(target_os = "macos")]
+        let device = i64::from(stat.st_dev).cast_unsigned();
+        return Ok(Some(Identity {
+            device,
+            inode: stat.st_ino,
+        }));
+    }
+    Err("unexpected save journal artifact type".into())
+}
+
+fn remove_directory(parent: &File, name: &OsStr) -> rustix::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let directory = File::from(openat(
+        parent,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    for entry in Dir::read_from(&directory)? {
+        let entry = entry?;
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name == "." || name == ".." {
+            continue;
+        }
+        let stat = statat(&directory, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
+            remove_directory(&directory, name)?;
+        } else {
+            unlinkat(&directory, name, AtFlags::empty())?;
+        }
+    }
+    unlinkat(parent, name, AtFlags::REMOVEDIR)
+}
+
+fn valid_stage_name(entry: &Entry) -> bool {
+    let Some(destination) = entry.destination.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let Some(stage) = entry.stage.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    stage
+        .strip_prefix(&format!(".{destination}.runebender-stage-"))
+        .and_then(|suffix| suffix.split_once('-'))
+        .is_some_and(|(process, counter)| {
+            process.parse::<u32>().is_ok() && counter.parse::<u64>().is_ok()
+        })
+}
+
+fn identity(path: &Path, is_file: bool) -> Result<Option<Identity>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata)
+            if if is_file {
+                metadata.is_file() && metadata.nlink() == 1
+            } else {
+                metadata.is_dir()
+            } =>
+        {
+            Ok(Some(Identity {
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            }))
+        }
+        Ok(_) => Err(at(path, "unexpected save journal artifact type")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(at(path, error)),
+    }
+}
+
+fn at(path: &Path, error: impl std::fmt::Display) -> String {
+    format!("{}: {error}", path.display())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::project::Project;
+    use crate::font::variable::SourceId;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            let mut random = [0; 8];
+            getrandom::fill(&mut random).unwrap();
+            let suffix = u64::from_ne_bytes(random);
+            let path = std::env::temp_dir().join(format!("runebender-save-journal-{suffix:x}"));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_ufo(path: &Path, width: f64) {
+        let mut font = norad::Font::new();
+        let mut glyph = norad::Glyph::new("A");
+        glyph.width = width;
+        font.default_layer_mut().insert_glyph(glyph);
+        font.save(path).unwrap();
+    }
+
+    fn write_designspace(path: &Path, style: &str) {
+        fs::write(path, format!(r#"<designspace format="5.0">
+  <axes><axis name="Weight" tag="wght" minimum="400" default="400" maximum="700"/></axes>
+  <sources>
+    <source filename="Regular.ufo" stylename="{style}"><location><dimension name="Weight" xvalue="400"/></location></source>
+    <source filename="Bold.ufo"><location><dimension name="Weight" xvalue="700"/></location></source>
+  </sources>
+</designspace>"#)).unwrap();
+    }
+
+    fn entry(destination: &Path) -> StagedArtifact {
+        StagedArtifact {
+            destination: destination.to_owned(),
+            stage: fresh_sibling(destination, "stage").unwrap(),
+            created_parents: Vec::new(),
+            retained: false,
+        }
+    }
+
+    #[test]
+    fn native_recovery_completes_one_revision_after_each_replacement() {
+        for interruption in 1..=3 {
+            let scratch = Scratch::new();
+            let regular = entry(&scratch.0.join("Regular.ufo"));
+            let bold = entry(&scratch.0.join("Bold.ufo"));
+            let designspace = entry(&scratch.0.join("Family.designspace"));
+            write_ufo(&regular.destination, 400.0);
+            write_ufo(&regular.stage, 500.0);
+            write_ufo(&bold.destination, 600.0);
+            write_ufo(&bold.stage, 700.0);
+            write_designspace(&designspace.destination, "Original");
+            write_designspace(&designspace.stage, "Updated");
+            let document = designspace.destination.clone();
+            let stages = [&regular.stage, &bold.stage, &designspace.stage].map(PathBuf::from);
+            let recovery = Recovery::open(&document).unwrap();
+            let journal = recovery.journal.clone();
+            let mut replacements = 0;
+            let result = recovery.publish_with(vec![regular, bold, designspace], || {
+                replacements += 1;
+                if replacements == interruption {
+                    return Err("simulated process interruption".into());
+                }
+                Ok(())
+            });
+            assert_eq!(result.unwrap_err(), "simulated process interruption");
+            assert!(journal.exists());
+            drop(recovery);
+
+            let project = Project::load(&document).unwrap();
+            for (index, expected) in [500.0, 700.0].into_iter().enumerate() {
+                let layer = project
+                    .document_source(SourceId(index))
+                    .unwrap()
+                    .default_layer();
+                assert_eq!(
+                    project.document_layer("A", &layer).unwrap().width(),
+                    expected
+                );
+            }
+            assert_eq!(
+                project.document_source(SourceId(0)).unwrap().name(),
+                "Updated"
+            );
+            assert!(!journal.exists());
+            assert!(stages.iter().all(|stage| !stage.exists()));
+        }
+    }
+
+    #[test]
+    fn native_recovery_refuses_a_forged_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = Scratch::new();
+        let outside = Scratch::new();
+        let document = scratch.0.join("Family.designspace");
+        write_designspace(&document, "Original");
+        symlink(&outside.0, scratch.0.join("link")).unwrap();
+        let target = outside.0.join("Regular.ufo");
+        let stage = fresh_sibling(&target, "stage").unwrap();
+        write_ufo(&target, 400.0);
+        write_ufo(&stage, 500.0);
+        let recovery = Recovery::open(&document).unwrap();
+        recovery
+            .install_journal(&Journal {
+                version: JOURNAL_VERSION,
+                entries: vec![Entry {
+                    destination: PathBuf::from("link/Regular.ufo"),
+                    stage: Path::new("link").join(stage.file_name().unwrap()),
+                    previous: identity(&target, false).unwrap(),
+                    replacement: identity(&stage, false).unwrap().unwrap(),
+                }],
+            })
+            .unwrap();
+        drop(recovery);
+
+        let error = Project::load(&document)
+            .err()
+            .expect("forged journal must fail");
+        assert!(error.contains("non-symlink project directory"), "{error}");
+        assert_eq!(
+            norad::Font::load(&target)
+                .unwrap()
+                .get_glyph("A")
+                .unwrap()
+                .width,
+            400.0
+        );
+        assert!(stage.exists());
+    }
+
+    #[test]
+    fn native_recovery_refuses_a_ufo_not_declared_by_the_designspace() {
+        let scratch = Scratch::new();
+        let document = scratch.0.join("Family.designspace");
+        write_designspace(&document, "Original");
+        let artifact = entry(&scratch.0.join("Other.ufo"));
+        write_ufo(&artifact.destination, 400.0);
+        write_ufo(&artifact.stage, 500.0);
+        let recovery = Recovery::open(&document).unwrap();
+        let journal = recovery.prepare(std::slice::from_ref(&artifact)).unwrap();
+        recovery.install_journal(&journal).unwrap();
+        drop(recovery);
+
+        let error = Project::load(&document)
+            .err()
+            .expect("forged journal must fail");
+        assert!(
+            error.contains("save journal target is not a Designspace master"),
+            "{error}"
+        );
+        assert_eq!(
+            norad::Font::load(&artifact.destination)
+                .unwrap()
+                .get_glyph("A")
+                .unwrap()
+                .width,
+            400.0
+        );
+        assert!(artifact.stage.exists());
+    }
+
+    #[test]
+    fn no_replace_rename_refuses_a_destination_created_after_staging() {
+        let scratch = Scratch::new();
+        let target = scratch.0.join("Target.ufo");
+        let stage = scratch.0.join("Stage.ufo");
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("data"), b"staged").unwrap();
+        assert!(!target.exists());
+        fs::create_dir(&target).unwrap();
+        assert!(move_to_vacant_path(&stage, &target).is_err());
+        assert!(target.read_dir().unwrap().next().is_none());
+        assert!(stage.join("data").is_file());
+    }
+}

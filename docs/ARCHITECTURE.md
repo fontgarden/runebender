@@ -180,7 +180,7 @@ Each directory under `src` has one row.
 | `src/font/compiler` | In-memory OpenType compilation, the tolerant preview snapshot, proof inputs and the proof job queue. |
 | `src/font/hoi` | Authoring and evaluation of higher-order interpolation. |
 | `src/font/model` | Value types: font info, glyph metadata, designspace data, kerning lookup, entity ids, HOI data and smart components. |
-| `src/font/persistence` | UFO and Designspace import, staged save, the in-memory codec, and source-format preservation. |
+| `src/font/persistence` | UFO and Designspace import, staged save and native save recovery, the in-memory codec, and source-format preservation. |
 | `src/font/project` | The parts of `Project` that `src/font/project.rs` mounts with `#[path]`: constructors, glyph transactions, edit transactions, proposal transactions, import errors and Save As. |
 | `src/font/proposal` | Detached proposal capture. |
 | `src/font/variable` | Glyph-first storage: constructors, glyph transactions, proposal transactions, background layers and the source builder. |
