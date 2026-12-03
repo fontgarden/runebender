@@ -328,7 +328,8 @@ fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
             items
                 .into_iter()
                 .enumerate()
-                .map(|(index, item)| (item, chosen == Some(index))),
+                .map(|(index, item)| (item, chosen == Some(index)))
+                .collect(),
             on_pick,
         )
         .boxed(),
@@ -492,7 +493,7 @@ pub(crate) fn picker(
 /// here from the dock width and an average glyph width.
 fn chips(
     pal: &Palette,
-    items: impl IntoIterator<Item = (String, bool)>,
+    items: Vec<(String, bool)>,
     on_pick: Pick,
 ) -> impl WidgetView<Workspace> + use<> {
     const GLYPH_PX: f64 = 6.5;
