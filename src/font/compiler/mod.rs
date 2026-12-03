@@ -13,6 +13,7 @@ mod metadata;
 mod preview_tolerance;
 mod source;
 mod varc;
+mod vertical;
 pub use hoi_export::{HoiBakeOptions, HoiBakeReport};
 pub(crate) use metadata::glyph_category_from_values;
 pub use preview_tolerance::{PreviewChange, PreviewException};
@@ -954,6 +955,11 @@ impl Project {
                 && source_glyph_metadata.is_none_or(|metadata| metadata.exported());
             for source in sources {
                 let key = super::babelfont::layer_key(&source.layer);
+                if let Some(view) = self.document_layer(&glyph.name, &source.layer)
+                    && let Some(layer) = glyph.get_layer_mut(&key)
+                {
+                    vertical::set_layer_metrics(layer, view.height(), view.vertical_origin())?;
+                }
                 if let Some(sparse) = structure.as_ref().and_then(|structure| {
                     structure
                         .sparse_sources

@@ -397,7 +397,8 @@ pub(super) fn metrics(
         SubscriptYOffset => subscript_y_offset, SuperscriptXSize => superscript_x_size,
         SuperscriptYSize => superscript_y_size, SuperscriptXOffset => superscript_x_offset,
         SuperscriptYOffset => superscript_y_offset, StrikeoutSize => strikeout_size,
-        StrikeoutPosition => strikeout_position,
+        StrikeoutPosition => strikeout_position, VheaAscender => vhea_ascender,
+        VheaDescender => vhea_descender, VheaLineGap => vhea_line_gap,
     }
     for (key, value) in [
         (

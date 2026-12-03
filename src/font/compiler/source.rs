@@ -31,11 +31,14 @@ pub(super) fn global_metrics_at(
     ),
     String,
 > {
+    let vertical_metrics = super::vertical::SourceMetrics::capture(font);
     let source = BabelfontIrSource::new(font.clone(), CompilationOptions::default());
     let context = Context::new_root(source.compilation_flags());
     for work in [
         source.create_static_metadata_work(),
-        source.create_global_metric_work(),
+        source
+            .create_global_metric_work()
+            .map(|work| vertical_metrics.global_work(work)),
     ] {
         let work = work.map_err(|error| error.to_string())?;
         let local = context.copy_for_work(work.read_access(), work.write_access());
@@ -121,6 +124,7 @@ pub(super) struct CompilerSource {
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
     font_info: Option<FontInfoOverrides>,
+    vertical_metrics: super::vertical::SourceMetrics,
     glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
 }
 
@@ -200,12 +204,14 @@ impl CompilerSource {
                 Some((GlyphName::new(&glyph.name), class))
             })
             .collect();
+        let vertical_metrics = super::vertical::SourceMetrics::capture(&font);
         Ok(Self {
             inner: BabelfontIrSource::new(font, options),
             classes,
             variations,
             instance_style,
             font_info,
+            vertical_metrics,
             glyph_order_output: None,
         })
     }
@@ -218,6 +224,7 @@ struct MetadataWork {
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
     font_info: Option<FontInfoOverrides>,
+    build_vertical: bool,
     glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
 }
 
@@ -250,8 +257,13 @@ impl Work<Context, WorkId, Error> for MetadataWork {
             }
             context.preliminary_gdef_categories.set(gdef);
         }
-        if self.variations.is_some() || self.instance_style.is_some() || self.font_info.is_some() {
+        if self.variations.is_some()
+            || self.instance_style.is_some()
+            || self.font_info.is_some()
+            || self.build_vertical
+        {
             let mut metadata = produced.static_metadata.get().as_ref().clone();
+            metadata.build_vertical |= self.build_vertical;
             if let Some(variations) = &self.variations {
                 metadata.variations = Some(variations.clone());
             }
@@ -310,11 +322,13 @@ impl Source for CompilerSource {
     }
     fn create_static_metadata_work(&self) -> Result<Box<IrWork>, Error> {
         let inner = self.inner.create_static_metadata_work()?;
+        let build_vertical = self.vertical_metrics.is_authored();
         if self.classes.is_empty()
             && self.variations.is_none()
             && self.instance_style.is_none()
             && self.font_info.is_none()
             && self.glyph_order_output.is_none()
+            && !build_vertical
         {
             return Ok(inner);
         }
@@ -324,14 +338,21 @@ impl Source for CompilerSource {
             variations: self.variations.clone(),
             instance_style: self.instance_style.clone(),
             font_info: self.font_info.clone(),
+            build_vertical,
             glyph_order_output: self.glyph_order_output.clone(),
         }))
     }
     fn create_global_metric_work(&self) -> Result<Box<IrWork>, Error> {
-        self.inner.create_global_metric_work()
+        self.inner
+            .create_global_metric_work()
+            .map(|work| self.vertical_metrics.global_work(work))
     }
     fn create_glyph_ir_work(&self) -> Result<Vec<Box<IrWork>>, Error> {
-        self.inner.create_glyph_ir_work()
+        self.inner.create_glyph_ir_work().map(|work| {
+            work.into_iter()
+                .map(|item| self.vertical_metrics.glyph_work(item))
+                .collect()
+        })
     }
     fn create_feature_ir_work(&self) -> Result<Box<IrWork>, Error> {
         self.inner.create_feature_ir_work()

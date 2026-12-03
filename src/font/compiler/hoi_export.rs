@@ -183,20 +183,68 @@ impl Project {
         location: &Location,
     ) -> Result<babelfont::Layer, String> {
         let output = self.try_interpolated_layer_at(glyph, location)?;
-        let source = self
-            .glyph_sources(glyph)?
-            .into_iter()
+        let sources = self.glyph_sources(glyph)?;
+        let source = sources
+            .iter()
             .find(|source| source.location.values().all(|value| value.abs() < 1e-9))
             .ok_or("evaluated glyph has no default source")?;
         let address = GlyphLayerAddress {
             glyph: glyph.to_owned(),
-            layer: source.layer,
+            layer: source.layer.clone(),
         };
         let base = self
             .capture_document_layer(&address)
             .ok_or("evaluated default layer is missing")?;
         let snapshot = interpolated_source_layer(base, &output, address)?;
-        Ok(snapshot.into_parts().0)
+        let mut layer = snapshot.into_parts().0;
+        let vertical = sources
+            .iter()
+            .map(|source| {
+                let view = self
+                    .document_layer(glyph, &source.layer)
+                    .ok_or("evaluated vertical metrics source is missing")?;
+                let info = self
+                    .document_font_info(source.layer.source)
+                    .ok_or("evaluated vertical metrics font info is missing")?;
+                let ascender = info
+                    .open_type_metrics
+                    .typo_ascender
+                    .map_or(info.metrics.ascender.unwrap_or(800.0), f64::from);
+                let descender = info
+                    .open_type_metrics
+                    .typo_descender
+                    .map_or(info.metrics.descender.unwrap_or(-200.0), f64::from);
+                Ok::<_, String>((view.height(), view.vertical_origin(), ascender, descender))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let has_height = vertical.iter().any(|(height, ..)| *height != 0.0);
+        let has_origin = vertical.iter().any(|(_, origin, ..)| origin.is_some());
+        if has_height || has_origin {
+            let locations = sources
+                .iter()
+                .map(|source| source.location.clone())
+                .collect::<Vec<_>>();
+            let values = vertical
+                .iter()
+                .map(|&(height, origin, ascender, descender)| {
+                    vec![
+                        if height != 0.0 {
+                            height
+                        } else {
+                            ascender - descender
+                        },
+                        origin.unwrap_or(ascender),
+                    ]
+                })
+                .collect::<Vec<_>>();
+            let metrics = VariationModel::new(&locations)?.interpolate(&values, location)?;
+            super::vertical::set_layer_metrics(
+                &mut layer,
+                if has_height { metrics[0] } else { 0.0 },
+                has_origin.then_some(metrics[1]),
+            )?;
+        }
+        Ok(layer)
     }
 
     /// Build a single-master snapshot using the exact shared evaluator at a normalized location.
@@ -385,6 +433,9 @@ fn interpolate_static_metrics(
             MetricType::HheaAscender => Some(GlobalMetric::HheaAscender),
             MetricType::HheaDescender => Some(GlobalMetric::HheaDescender),
             MetricType::HheaLineGap => Some(GlobalMetric::HheaLineGap),
+            MetricType::VheaAscender => Some(GlobalMetric::VheaAscender),
+            MetricType::VheaDescender => Some(GlobalMetric::VheaDescender),
+            MetricType::VheaLineGap => Some(GlobalMetric::VheaLineGap),
             MetricType::HheaCaretSlopeRise => Some(GlobalMetric::CaretSlopeRise),
             MetricType::HheaCaretSlopeRun => Some(GlobalMetric::CaretSlopeRun),
             MetricType::HheaCaretOffset => Some(GlobalMetric::CaretOffset),
