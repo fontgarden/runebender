@@ -32,7 +32,7 @@
 //!   [`super::glyphs_import`], or groups with such a glyph, and to `kerningLTR` otherwise.
 //!   A glyph that is new in the working copy is a left-to-right glyph.
 //! - Feature edits can update inline classes, prefixes and features that follow Glyphs record order.
-//!   Edits to externally stored features stay in the working copy.
+//!   Existing external records can receive code edits when the package keeps layout code in files.
 //! - Master ascenders, descenders, cap heights, x-heights and italic angles are merged.
 //! - Names and instances edited in Runebender stay in the working copy.
 //! - Export flags, production names, supported GDEF categories and vertical advances are merged.
@@ -60,21 +60,31 @@ use super::glyphs_import::{
 /// Write `original` with the working copy's edits merged in, at `stage`.
 pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> Result<(), String> {
     let mut external_features = false;
+    let mut external_updates = Vec::new();
     let loaded = if original.is_dir() {
-        // External feature records already have their own files. Do not serialize a second copy
-        // inside fontinfo when kerning or other records there are rewritten.
         let mut entries = crate::font::project::read_glyphspackage(original)?;
-        external_features = entries.keys().any(|name| name.starts_with("features/") && name.ends_with(".fea"));
+        let mut paths = entries
+            .keys()
+            .filter(|path| external_feature_record(path))
+            .cloned()
+            .collect::<Vec<_>>();
+        paths.sort_unstable();
+        external_features = !paths.is_empty();
         if external_features {
             let GlyphsFont::Glyphs3(projected) = GlyphsFont::load_package_entries(&entries)
-                .map_err(|error| error.to_string())?.upgrade() else {
-                    return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
-                };
-            let projected = super::glyphs_import::feature_text(&projected);
-            if edited_feature_text(sources, &projected)?.is_some() {
-                return Err("edited features in an externally stored Glyphs package remain in the UFO working copy".into());
+                .map_err(|error| error.to_string())?
+                .upgrade()
+            else {
+                return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
+            };
+            let before = super::glyphs_import::feature_text(&projected);
+            if let Some(text) = edited_feature_text(sources, &before)? {
+                external_updates =
+                    edit_external_feature_records(projected, &entries, &paths, text)?;
             }
-            entries.retain(|name, _| !name.starts_with("features/"));
+            for path in paths {
+                entries.remove(&path);
+            }
         }
         GlyphsFont::load_package_entries(&entries)
     } else {
@@ -99,8 +109,76 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
     end_with_newlines(stage)?;
     if original.is_dir() {
         restore_unchanged_package_files(original, stage, &changes)?;
+        for (relative, code) in external_updates {
+            let path = stage.join(relative);
+            std::fs::write(&path, code).map_err(|error| format!("{}: {error}", path.display()))?;
+        }
     }
     Ok(())
+}
+
+fn external_feature_record(path: &str) -> bool {
+    path.strip_prefix("features/")
+        .is_some_and(|leaf| !leaf.contains('/') && leaf.ends_with(".fea"))
+}
+
+fn edit_external_feature_records(
+    mut font: Glyphs3,
+    entries: &HashMap<String, String>,
+    paths: &[String],
+    text: &str,
+) -> Result<Vec<(String, String)>, String> {
+    // The reader appends external records to each list in sorted filename order.
+    let keys = |font: &Glyphs3| {
+        (
+            font.classes
+                .iter()
+                .filter(|record| !record.disabled)
+                .map(|record| record.name.clone())
+                .collect::<Vec<_>>(),
+            font.feature_prefixes
+                .iter()
+                .filter(|record| !record.disabled)
+                .map(|record| record.name.clone())
+                .collect::<Vec<_>>(),
+            font.features
+                .iter()
+                .filter(|record| !record.disabled)
+                .map(|record| record.tag.clone())
+                .collect::<Vec<_>>(),
+        )
+    };
+    let original = keys(&font);
+    if original.0.len() + original.1.len() + original.2.len() != paths.len() {
+        return Err("edited features in a mixed inline and external Glyphs package remain in the UFO working copy".into());
+    }
+    merge_feature_records(&mut font, text)?;
+    if keys(&font) != original {
+        return Err("adding, removing or reordering external Glyphs feature records requires editing the package".into());
+    }
+
+    let mut classes = font.classes.iter().filter(|record| !record.disabled);
+    let mut prefixes = font
+        .feature_prefixes
+        .iter()
+        .filter(|record| !record.disabled);
+    let mut features = font.features.iter().filter(|record| !record.disabled);
+    let mut updates = Vec::new();
+    for path in paths {
+        let leaf = path
+            .strip_prefix("features/")
+            .expect("validated feature path");
+        let code = match leaf.as_bytes().first() {
+            Some(b'@') => classes.next().map(|record| record.code.as_str()),
+            Some(b'_') => prefixes.next().map(|record| record.code.as_str()),
+            _ => features.next().map(|record| record.code.as_str()),
+        }
+        .ok_or("external Glyphs feature record list does not match its package files")?;
+        if code != entries[path] {
+            updates.push((path.clone(), format!("{}\n", code.trim_end())));
+        }
+    }
+    Ok(updates)
 }
 
 fn edited_feature_text<'a>(
@@ -727,6 +805,21 @@ fn merge_master_metrics(
             Some(-info.italic_angle.unwrap_or_default())
         }),
     ];
+    let update = |values: &mut Vec<MetricValue>, slot, metric_type, value: Option<f32>| {
+        let value = value.filter(|value| value.is_finite()).ok_or_else(|| {
+            format!("Glyphs {metric_type:?} metrics need finite values in every master")
+        })?;
+        if values.len() < slot {
+            return Err(format!(
+                "editing the Glyphs {metric_type:?} metric would fill unrelated metric slots"
+            ));
+        }
+        if values.len() == slot {
+            values.push(MetricValue::default());
+        }
+        values[slot].pos = value;
+        Ok(())
+    };
     let mut changed = false;
     for (metric_type, fallback, read) in projections {
         let slot = font
@@ -772,14 +865,12 @@ fn merge_master_metrics(
             slot
         };
         for (master_index, value) in edits {
-            let value = value.filter(|value| value.is_finite()).ok_or_else(|| {
-                format!("Glyphs {metric_type:?} metrics need finite values in every master")
-            })?;
-            let values = &mut font.masters[master_index].metric_values;
-            if values.len() <= slot {
-                values.resize(slot + 1, MetricValue::default());
-            }
-            values[slot].pos = value;
+            update(
+                &mut font.masters[master_index].metric_values,
+                slot,
+                metric_type,
+                value,
+            )?;
         }
         changed = true;
     }
@@ -1215,6 +1306,33 @@ feature liga { sub A B by AB; } liga;";
         let features = &reopened.as_glyphs3().unwrap().features;
         assert_eq!(features[0].tag, "salt");
         assert_eq!(features[0].code, "sub A by B;");
+    }
+
+    #[test]
+    fn saving_a_glyphs_package_edits_external_code_in_place() {
+        let scratch =
+            crate::helper_process::TemporaryDirectory::new("glyphspackage-features").unwrap();
+        let path = scratch.path().join("TestSans.glyphspackage");
+        GlyphsFont::load_str(SOURCE).unwrap().save(&path).unwrap();
+        let feature_dir = path.join("features");
+        std::fs::create_dir(&feature_dir).unwrap();
+        std::fs::write(feature_dir.join("salt.fea"), "sub A by B;\n").unwrap();
+        let languages = feature_dir.join("_Languagesystems.fea");
+        std::fs::write(&languages, "languagesystem DFLT dflt;\n\n").unwrap();
+        let mut project = crate::font::project::Project::load(&path).unwrap();
+        let before = project
+            .document_feature_text(crate::font::variable::SourceId(0))
+            .unwrap();
+        assert!(project.set_feature_text(before.replace("sub A by B;", "sub B by A;")));
+        project.save().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(feature_dir.join("salt.fea")).unwrap(),
+            "sub B by A;\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(languages).unwrap(),
+            "languagesystem DFLT dflt;\n\n"
+        );
     }
 
     const SOURCE: &str = r#"{
