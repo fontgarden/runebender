@@ -300,7 +300,9 @@ impl Project {
         }) {
             return Ok(false);
         }
-        publish_glifs(document, &edits)?;
+        if !publish_glifs(document, &edits)? {
+            return Ok(false);
+        }
         for (index, edit) in sources.into_iter().zip(edits) {
             Arc::make_mut(&mut self.sources[index].preserved_files).record_saved_glif(edit);
         }

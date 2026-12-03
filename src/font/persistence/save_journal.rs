@@ -15,8 +15,8 @@ use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{
-    AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, open, openat,
-    renameat_with, statat, unlinkat,
+    AtFlags, Dir, FileType, FlockOperation, Mode, OFlags, RenameFlags, flock, mkdirat, open,
+    openat, renameat_with, statat, unlinkat,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -229,7 +229,8 @@ impl Recovery {
         })
     }
 
-    pub(super) fn publish_glifs(&self, edits: &[GlifExport]) -> Result<(), String> {
+    /// Returns false when this filesystem needs the complete UFO save path.
+    pub(super) fn publish_glifs(&self, edits: &[GlifExport]) -> Result<bool, String> {
         self.publish_glifs_with(edits, || Ok(()))
     }
 
@@ -237,15 +238,17 @@ impl Recovery {
         &self,
         edits: &[GlifExport],
         after_replace: impl FnMut() -> Result<(), String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut staged = Vec::new();
         let mut entries = Vec::new();
+        let mut probed = HashSet::new();
         for edit in edits {
             let source = self.relative(&edit.source)?;
             validate_relative_path(&edit.file, "staged GLIF")?;
             let relative = source.join(&edit.file);
             let destination = self.root.join(&relative);
-            let directory = self.open_directory(parent_directory(&relative))?;
+            let parent = parent_directory(&relative);
+            let directory = self.open_directory(parent)?;
             let current = file_bytes_at(&directory, leaf(&relative)?)?;
             if current == edit.bytes {
                 continue;
@@ -255,6 +258,12 @@ impl Recovery {
                     &destination,
                     "GLIF changed on disk since it was opened or saved",
                 ));
+            }
+            // Keep an unsupported exchange out of the durable journal.
+            if probed.insert(parent.to_owned()) && !probe_exchange(&directory, &destination, false)?
+            {
+                self.require_ufo_exchange(edits)?;
+                return Ok(false);
             }
             let stage = fresh_sibling(&destination, "stage")?;
             let permission_bits = statat(&directory, leaf(&relative)?, AtFlags::SYMLINK_NOFOLLOW)
@@ -294,7 +303,7 @@ impl Recovery {
             entries.push(entry);
         }
         if entries.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         self.publish_prepared(
             &mut staged,
@@ -303,7 +312,26 @@ impl Recovery {
                 entries,
             },
             after_replace,
-        )
+        )?;
+        Ok(true)
+    }
+
+    fn require_ufo_exchange(&self, edits: &[GlifExport]) -> Result<(), String> {
+        let mut probed = HashSet::new();
+        for edit in edits {
+            let source = self.relative(&edit.source)?;
+            let parent = parent_directory(&source);
+            if probed.insert(parent.to_owned()) {
+                let directory = self.open_directory(parent)?;
+                if !probe_exchange(&directory, &self.root.join(&source), true)? {
+                    return Err(at(
+                        &edit.source,
+                        "filesystem does not support the atomic exchange required to save this UFO",
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn install_journal(&self, journal: &Journal) -> Result<(), String> {
@@ -657,6 +685,58 @@ fn leaf(path: &Path) -> Result<&OsStr, String> {
         .ok_or_else(|| at(path, "save artifact filename is missing"))
 }
 
+fn probe_exchange(directory: &File, anchor: &Path, directories: bool) -> Result<bool, String> {
+    let flags = if directories {
+        AtFlags::REMOVEDIR
+    } else {
+        AtFlags::empty()
+    };
+    let create = |path: &Path| {
+        let name = leaf(path)?;
+        let result = if directories {
+            mkdirat(directory, name, Mode::from_raw_mode(0o700))
+        } else {
+            openat(
+                directory,
+                name,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+                Mode::from_raw_mode(0o600),
+            )
+            .map(drop)
+        };
+        result.map_err(|error| at(path, error))
+    };
+    let first = fresh_sibling(anchor, "exchange-probe")?;
+    let first_name = leaf(&first)?;
+    let second = fresh_sibling(anchor, "exchange-probe")?;
+    let second_name = leaf(&second)?;
+    create(&first)?;
+    let result = create(&second).and_then(|()| {
+        let result = renameat_with(
+            directory,
+            first_name,
+            directory,
+            second_name,
+            RenameFlags::EXCHANGE,
+        );
+        unlinkat(directory, second_name, flags).map_err(|error| at(&second, error))?;
+        match result {
+            Ok(()) => Ok(true),
+            Err(
+                rustix::io::Errno::NOSYS
+                | rustix::io::Errno::OPNOTSUPP
+                | rustix::io::Errno::INVAL
+                | rustix::io::Errno::XDEV,
+            ) => Ok(false),
+            Err(error) => Err(at(anchor, error)),
+        }
+    });
+    let cleanup = unlinkat(directory, first_name, flags).map_err(|error| at(&first, error));
+    let supported = result?;
+    cleanup?;
+    Ok(supported)
+}
+
 fn file_bytes_at(directory: &File, name: &OsStr) -> Result<Vec<u8>, String> {
     let file = openat(
         directory,
@@ -969,7 +1049,7 @@ mod tests {
             }
             assert!(!journal.exists());
             let recovery = Recovery::open(&ufo).unwrap();
-            recovery.publish_glifs(&glifs).unwrap();
+            assert!(recovery.publish_glifs(&glifs).unwrap());
             assert!(!journal.exists());
         }
     }

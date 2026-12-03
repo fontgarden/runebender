@@ -382,8 +382,13 @@ pub(in crate::font) struct GlifExport {
 }
 
 /// Publish existing GLIFs as one native journaled save.
+///
+/// Returns false when the filesystem requires a complete UFO directory exchange.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(in crate::font) fn publish_glifs(document: &Path, edits: &[GlifExport]) -> Result<(), String> {
+pub(in crate::font) fn publish_glifs(
+    document: &Path,
+    edits: &[GlifExport],
+) -> Result<bool, String> {
     save_journal::Recovery::open(document)?.publish_glifs(edits)
 }
 
