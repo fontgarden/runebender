@@ -5,6 +5,7 @@
 """Release gates must fail before an unsigned or changed artifact can be published."""
 
 import hashlib
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -28,6 +29,21 @@ class ReleaseGateTests(unittest.TestCase):
 
     def write_receipt(self):
         (self.directory / "build-info.json").write_text(json.dumps(self.receipt))
+
+    def test_rejected_stream_keeps_the_previous_asset_and_cleans_the_stage(self):
+        from release_io import atomic_output, sha256_stream
+
+        path = self.directory / "cached"
+        path.write_bytes(b"original")
+        before = set(self.directory.iterdir())
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            with atomic_output(path) as out:
+                sha256_stream(io.BytesIO(b"too long"), 4, out)
+        self.assertEqual(path.read_bytes(), b"original")
+        self.assertEqual(set(self.directory.iterdir()), before)
+        with atomic_output(path) as out:
+            digest = sha256_stream(io.BytesIO(b"next"), 4, out)
+        self.assertEqual(digest, hashlib.sha256(path.read_bytes()).hexdigest())
 
     def test_local_build_is_not_a_public_candidate(self):
         with patch.object(release, "run") as command:

@@ -176,6 +176,16 @@ Each of these workarounds is a file in `src/application/widgets/`.
 - Before the pull request: ask Raph Levien whether he wants the update separately or as part of spline#28 or the hyperbezier release.
 - Runebender code removed after merge: the `kurbo_09` dependency in `Cargo.toml` and the conversions.
 
+## Other pinned dependencies
+
+The Metal renderer still pulls in `block` 0.1.6.
+Runebender pins the [reviewed rust-block change](https://github.com/vaimeai/rust-block/commit/b88ec0fad1ed2a675bef651e8e23d49b649ba0be) that gives its external static an inhabited C-compatible representation.
+Remove the patch when Metal no longer depends on this crate or its upstream publishes a compatible fix.
+
+Norad 0.18 still selects quick-xml 0.38 alongside the editor’s direct 0.41 dependency.
+The two [advisory exceptions](../../../.github/deny.toml) apply to that transitive version.
+Test the UFO and Designspace round trips against a Norad release using quick-xml 0.41 or later, then remove both exceptions and verify both lockfiles.
+
 ## Suggested order
 
 1. Item 6: a defect with a test, small, no new API.

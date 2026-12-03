@@ -30,8 +30,8 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.RUST_MIN_VER }}
           components: rustfmt
@@ -39,7 +39,7 @@ jobs:
         run: cargo fmt --all --check
       - name: Browser adapter formatting
         run: rustfmt --check --edition 2024 web/compat/src/lib.rs
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: taplo@0.10.0,typos-cli@1.52.1
       - name: TOML formatting
@@ -66,8 +66,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: eliheuer/virtua-grotesk
           ref: 018488ed9499b7f2c18a249f5406797fc6a20e1d
@@ -82,12 +82,12 @@ jobs:
             libfontconfig-dev libwayland-dev libxkbcommon-dev \
             libx11-dev libxcb1-dev libvulkan1 libssl-dev \
             libglib2.0-dev libgtk-3-dev libxdo-dev libasound2-dev
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.RUST_MIN_VER }}
           components: clippy
           targets: wasm32-unknown-unknown
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.14"
       # The browser workspace has no loadable manifest until the adapter is prepared,
@@ -95,13 +95,13 @@ jobs:
       - name: Prepare browser adapter
         if: runner.os == 'Linux'
         run: python3 web/prepare.py
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: runner.os == 'Linux'
         with:
           workspaces: |
             . -> target
             web -> target
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: runner.os != 'Linux'
         with:
           workspaces: . -> target
@@ -148,7 +148,7 @@ jobs:
         run: >-
           cargo run --locked -- check-proof tests/fixtures/arabic/Arabic-Regular.ufo
           tests/fixtures/arabic/proofs.json --images "${{ runner.temp }}/arabic-proof"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && runner.os == 'Linux' }}
         with:
           name: compiled-arabic-proof
@@ -176,7 +176,7 @@ jobs:
     env:
       RUSTFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Linux system libraries
         run: |
           sudo apt-get update
@@ -184,8 +184,10 @@ jobs:
             libfontconfig-dev libwayland-dev libxkbcommon-dev \
             libx11-dev libxcb1-dev libvulkan1 libssl-dev \
             libglib2.0-dev libgtk-3-dev libxdo-dev libasound2-dev
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # Explicit +stable overrides the repository's pinned rust-toolchain.toml.
       - name: Production compatibility
         run: cargo +stable check --workspace --lib --bins --locked
@@ -200,26 +202,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: eliheuer/virtua-grotesk
           ref: 018488ed9499b7f2c18a249f5406797fc6a20e1d
           path: test-fonts
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: ${{ env.RUST_MIN_VER }}
           targets: wasm32-unknown-unknown
       - name: Prepare browser adapter
         run: python3 web/prepare.py
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: web -> target
       # web/build.sh refuses any other wasm-bindgen version.
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: wasm-bindgen@0.2.127
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
           cache: npm
@@ -250,7 +252,7 @@ jobs:
           node web/portable-source.cjs
           node web/recovery.cjs
           node web/menu-appearance.cjs
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: browser-proofs
@@ -261,12 +263,14 @@ jobs:
     name: security advisories
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: cargo-deny@0.20.2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
       # The separate web workspace needs its generated, pinned adapter manifest.
@@ -277,10 +281,10 @@ jobs:
       # Run every audit after a failure so one graph cannot hide another's findings.
       - name: Root Cargo.lock advisories
         if: ${{ !cancelled() }}
-        run: cargo deny --locked --config .github/deny.toml check advisories
+        run: cargo deny --locked --config .github/deny.toml check advisories licenses bans sources
       - name: Browser Cargo.lock advisories
         if: ${{ !cancelled() }}
-        run: cargo deny --manifest-path web/Cargo.toml --locked --config .github/deny.toml check advisories
+        run: cargo deny --manifest-path web/Cargo.toml --locked --config .github/deny.toml check advisories licenses bans sources
       - name: Browser package-lock.json advisories
         if: ${{ !cancelled() }}
         working-directory: web

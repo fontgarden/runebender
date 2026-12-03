@@ -90,8 +90,8 @@ Run both RustSec advisory checks from the repository root with the shared [advis
 
 ```sh
 python3 web/prepare.py
-cargo deny --locked --config .github/deny.toml check advisories
-cargo deny --manifest-path web/Cargo.toml --locked --config .github/deny.toml check advisories
+cargo deny --locked --config .github/deny.toml check advisories licenses bans sources
+cargo deny --manifest-path web/Cargo.toml --locked --config .github/deny.toml check advisories licenses bans sources
 ```
 
 ## Windows native crash evidence

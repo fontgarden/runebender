@@ -6,7 +6,6 @@
 
 import argparse
 import base64
-import hashlib
 import html
 import json
 from pathlib import Path
@@ -16,7 +15,10 @@ import sys
 import urllib.request
 import xml.etree.ElementTree as ET
 
+from release_io import atomic_output, sha256_stream
 import sparkle
+
+MAX_DMG_BYTES = 4 * 1024**3
 
 ROOT = Path(__file__).resolve().parent.parent
 REPOSITORY = "fontgarden/runebender"
@@ -33,7 +35,9 @@ def artifact(directory, local_test=False):
     dmg = directory / receipt["artifact"]
     if dmg.parent != directory or not dmg.is_file():
         raise ValueError("The receipt must name one DMG inside its artifact directory")
-    if hashlib.sha256(dmg.read_bytes()).hexdigest() != receipt["artifact_sha256"]:
+    with dmg.open("rb") as local_file:
+        digest = sha256_stream(local_file, MAX_DMG_BYTES)
+    if digest != receipt["artifact_sha256"]:
         raise ValueError("The artifact no longer matches its tested checksum")
     if not receipt.get("updates", {}).get("enabled"):
         raise ValueError("This artifact does not include the updater")
@@ -198,14 +202,23 @@ def publish(args):
     remote_asset = next((a for a in release["assets"] if a["name"] == dmg.name), None)
     if remote_asset is None:
         raise ValueError("The draft has no DMG asset")
-    remote_bytes = subprocess.check_output(["gh", "api", "-H", "Accept: application/octet-stream",
-        f"repos/{REPOSITORY}/releases/assets/{remote_asset['apiUrl'].rsplit('/', 1)[-1]}"])
-    if hashlib.sha256(remote_bytes).hexdigest() != receipt["artifact_sha256"]:
+    with subprocess.Popen(["gh", "api", "-H", "Accept: application/octet-stream",
+            f"repos/{REPOSITORY}/releases/assets/{remote_asset['apiUrl'].rsplit('/', 1)[-1]}"],
+            stdout=subprocess.PIPE) as command:
+        try:
+            with command.stdout as stream:
+                remote_hash = sha256_stream(stream, dmg.stat().st_size)
+        except BaseException:
+            command.kill()
+            raise
+        if command.wait():
+            raise ValueError("Could not download the draft DMG")
+    if remote_hash != receipt["artifact_sha256"]:
         raise ValueError("The uploaded DMG does not match the tested file")
     subprocess.run(["gh", "release", "edit", tag, "--repo", REPOSITORY, "--draft=false", "--latest=false"], check=True)
     verify_tag_target(tag, receipt["source_commit"], required=True)
     with urllib.request.urlopen(manifest["artifacts"][0]["url"], timeout=120) as response:
-        public_hash = hashlib.sha256(response.read()).hexdigest()
+        public_hash = sha256_stream(response, dmg.stat().st_size)
     if public_hash != receipt["artifact_sha256"]:
         raise ValueError("Public download verification failed; website metadata was not changed")
     new_tree = ET.parse(directory / "appcast.xml")
@@ -217,8 +230,10 @@ def publish(args):
             if build >= receipt["build_number"]:
                 raise ValueError("The website feed already has this build or a newer one; do not move it backward")
             channel.append(old)
-    new_tree.write(feed, encoding="utf-8", xml_declaration=True)
-    shutil.copy2(directory / "release.json", website / "src/data/release.json")
+    with atomic_output(feed) as out:
+        new_tree.write(out, encoding="utf-8", xml_declaration=True)
+    with (directory / "release.json").open("rb") as source, atomic_output(website / "src/data/release.json") as out:
+        shutil.copyfileobj(source, out)
     print("Public download verified. Website source updated; build, review, commit and deploy the website next.")
 
 

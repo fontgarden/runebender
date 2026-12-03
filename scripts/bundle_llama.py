@@ -30,7 +30,6 @@ tarballs, and put their build number and SHA-256 sums in RELEASE below.
 """
 
 import argparse
-import hashlib
 import shutil
 import subprocess
 import sys
@@ -38,6 +37,10 @@ import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
+
+from release_io import atomic_output, sha256_stream
+
+MAX_ARCHIVE_BYTES = 1024 * 1024 * 1024
 
 RELEASE = {
     "build": "b11756",
@@ -80,15 +83,16 @@ def download(target: str, cache: Path) -> Path:
     name = f"llama-{build}-bin-{ASSET[target]}.tar.gz"
     path = cache / name
     expected = RELEASE["sha256"][target]
-    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != expected:
-        cache.mkdir(parents=True, exist_ok=True)
-        url = f"https://github.com/ggml-org/llama.cpp/releases/download/{build}/{name}"
-        print(f"Downloading {url}")
-        with urllib.request.urlopen(url, timeout=120) as response, path.open("wb") as file:
-            shutil.copyfileobj(response, file)
-        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    if path.is_file() and path.stat().st_size <= MAX_ARCHIVE_BYTES:
+        with path.open("rb") as cached:
+            if sha256_stream(cached, MAX_ARCHIVE_BYTES) == expected:
+                return path
+    cache.mkdir(parents=True, exist_ok=True)
+    url = f"https://github.com/ggml-org/llama.cpp/releases/download/{build}/{name}"
+    print(f"Downloading {url}")
+    with urllib.request.urlopen(url, timeout=120) as response, atomic_output(path) as out:
+        actual = sha256_stream(response, MAX_ARCHIVE_BYTES, out)
         if actual != expected:
-            path.unlink()
             raise RuntimeError(f"{name}: SHA-256 {actual} is not the pinned {expected}")
     return path
 
