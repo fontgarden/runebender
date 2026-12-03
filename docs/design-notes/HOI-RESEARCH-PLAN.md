@@ -179,7 +179,9 @@ The authored package can now be opened in the Phase 3 tool for direct trajectory
 After building and serving `web/`, run `node web/hoi-preservation.cjs` with the usual Playwright/Chrome variables.
 Set `RUNEBENDER_HOI_SOURCE="$PWD/target/hoi-phase2-proof/source"` to repeat the same check on the authored package.
 
-Static snapshots currently retain default-source naming, interpolate explicit full-source metrics and kerning, and reject Designspace rules, cross-axis mappings, differing custom OpenType master values, and mismatched explicit metric sets.
+Coordinate-based static snapshots retain default-source naming, and named static exports use the instance's names and style metadata.
+Static snapshots interpolate full-source metrics and kerning, inherit font-wide OpenType settings from the default source, and materialize the Designspace substitutions active at the instance location.
+Cross-axis mappings remain unsupported.
 A glyph containing both legacy midpoint HOI and new scoped trajectories is rejected, with its original data retained.
 Existing legacy-only behavior is unchanged; no implicit conversion is claimed.
 Adaptive sampling, export settings UI, general final-font error certification, and portable baked Designspace/UFO packaging remain Phase 5 work.
