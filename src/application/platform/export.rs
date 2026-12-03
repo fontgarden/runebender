@@ -170,7 +170,8 @@ fn export_native(
         use runebender::analysis::google_fonts::{QaProfile, Severity};
 
         let input = fontspector::compiled_filename(&compiled.bytes);
-        let qa = fontspector::inspect(QaProfile::GoogleFonts, vec![(input, compiled.bytes)]);
+        let bytes = Arc::unwrap_or_clone(compiled.bytes);
+        let qa = fontspector::inspect(QaProfile::GoogleFonts, vec![(input, bytes)]);
         match qa {
             Ok(findings) => {
                 let failures = findings
