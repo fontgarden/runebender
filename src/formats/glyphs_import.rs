@@ -466,7 +466,7 @@ fn import_warnings(font: &Glyphs3) -> Vec<String> {
 }
 
 /// The working-copy UFO a Glyphs master converts to, such as `Family-Regular.ufo`.
-pub(crate) fn master_ufo_name(font: &Glyphs3, master: &glyphslib::glyphs3::Master) -> String {
+pub(crate) fn master_ufo_name(font: &Glyphs3, master: &Master) -> String {
     let family = font.family_name.trim();
     let family = if family.is_empty() {
         "Untitled"
@@ -504,7 +504,7 @@ fn compact_family(family: &str) -> String {
     }
 }
 
-fn master_display_name(font: &Glyphs3, master: &glyphslib::glyphs3::Master) -> String {
+fn master_display_name(font: &Glyphs3, master: &Master) -> String {
     if !master.name.trim().is_empty() {
         return master.name.trim().to_string();
     }
@@ -527,11 +527,7 @@ fn master_display_name(font: &Glyphs3, master: &glyphslib::glyphs3::Master) -> S
     }
 }
 
-fn metric_value(
-    font: &Glyphs3,
-    master: &glyphslib::glyphs3::Master,
-    wanted: MetricType,
-) -> Option<f32> {
+fn metric_value(font: &Glyphs3, master: &Master, wanted: MetricType) -> Option<f32> {
     font.metrics
         .iter()
         .position(|m| m.metric_type.as_ref() == Some(&wanted))
@@ -539,12 +535,7 @@ fn metric_value(
         .map(|v| v.pos)
 }
 
-fn fontinfo_plist(
-    font: &Glyphs3,
-    master: &glyphslib::glyphs3::Master,
-    family: &str,
-    master_name: &str,
-) -> String {
+fn fontinfo_plist(font: &Glyphs3, master: &Master, family: &str, master_name: &str) -> String {
     let mut body = String::from("<dict>\n");
     let mut push_str = |key: &str, value: &str| {
         body.push_str(&format!(
@@ -622,7 +613,7 @@ fn fontinfo_plist(
 /// Whether `layer` is a plain backup layer of `master`: a named layer associated with the
 /// master that is not its master layer and has no special role. Brace layers (`{…}`), bracket
 /// layers (`[…]`) and layers with attributes, such as color layers, are not backup layers.
-pub(crate) fn is_backup_layer(layer: &glyphslib::glyphs3::Layer, master: &str) -> bool {
+pub(crate) fn is_backup_layer(layer: &Layer, master: &str) -> bool {
     layer.associated_master_id.as_deref() == Some(master)
         && layer.layer_id != master
         && layer.attr.is_empty()
@@ -813,11 +804,7 @@ pub(crate) fn bracket_alternates(font: &Glyphs3) -> Vec<BracketAlternate<'_>> {
     alternates
 }
 
-fn layer_to_glif(
-    font: &Glyphs3,
-    glyph: &glyphslib::glyphs3::Glyph,
-    layer: &glyphslib::glyphs3::Layer,
-) -> Result<String, String> {
+fn layer_to_glif(font: &Glyphs3, glyph: &Glyph, layer: &Layer) -> Result<String, String> {
     let out = layer_to_norad(font, glyph, layer)?;
     encode_glif(&out)
 }
@@ -830,8 +817,8 @@ fn encode_glif(out: &norad::Glyph) -> Result<String, String> {
 /// A Glyphs layer as the UFO glyph the import writes for it.
 pub(crate) fn layer_to_norad(
     font: &Glyphs3,
-    glyph: &glyphslib::glyphs3::Glyph,
-    layer: &glyphslib::glyphs3::Layer,
+    glyph: &Glyph,
+    layer: &Layer,
 ) -> Result<norad::Glyph, String> {
     layer_to_norad_named(font, glyph, layer, &glyph.name)
 }
@@ -893,7 +880,7 @@ fn layer_to_norad_named(
                     points.push(norad::ContourPoint::new(
                         node.x as f64,
                         node.y as f64,
-                        point_type(node.node_type),
+                        point_type(node.node_type)?,
                         is_smooth(node.node_type),
                         None,
                         None,
@@ -967,13 +954,13 @@ fn layer_to_norad_named(
             .iter()
             .map(|axis| {
                 let dictionary = plist::Dictionary::from_iter([
-                    ("name".into(), plist::Value::String(axis.name.clone())),
+                    ("name", plist::Value::String(axis.name.clone())),
                     (
-                        "bottomValue".into(),
+                        "bottomValue",
                         plist::Value::Integer(i64::from(axis.bottom_value).into()),
                     ),
                     (
-                        "topValue".into(),
+                        "topValue",
                         plist::Value::Integer(i64::from(axis.top_value).into()),
                     ),
                 ]);
@@ -1012,13 +999,19 @@ fn layer_to_norad_named(
     Ok(out)
 }
 
-fn point_type(node_type: NodeType) -> norad::PointType {
-    match node_type {
+fn point_type(node_type: NodeType) -> Result<norad::PointType, String> {
+    Ok(match node_type {
         NodeType::Line | NodeType::LineSmooth => norad::PointType::Line,
         NodeType::Curve | NodeType::CurveSmooth => norad::PointType::Curve,
         NodeType::QCurve | NodeType::QCurveSmooth => norad::PointType::QCurve,
         NodeType::OffCurve => norad::PointType::OffCurve,
-    }
+        _ => {
+            return Err(format!(
+                "unsupported Glyphs node type {}",
+                node_type.as_str()
+            ));
+        }
+    })
 }
 
 fn is_smooth(node_type: NodeType) -> bool {

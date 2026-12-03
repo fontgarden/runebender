@@ -268,7 +268,7 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
             .expect("encode png");
         out
     }
@@ -303,7 +303,7 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        img.write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
             .expect("encode png");
         out
     }
@@ -448,10 +448,7 @@ mod tests {
         }
         let mut bytes = Vec::new();
         image
-            .write_to(
-                &mut std::io::Cursor::new(&mut bytes),
-                image::ImageFormat::Png,
-            )
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
             .unwrap();
         let error = trace_image_calibrated(
             &bytes,
@@ -632,10 +629,7 @@ mod placed_tests {
         }
         let mut bytes = Vec::new();
         image::DynamicImage::ImageLuma8(image)
-            .write_to(
-                &mut std::io::Cursor::new(&mut bytes),
-                image::ImageFormat::Png,
-            )
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
             .unwrap();
         bytes
     }
