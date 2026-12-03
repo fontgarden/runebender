@@ -1183,7 +1183,6 @@ mod tests {
         DecompositionGlyph {
             name: name.to_owned(),
             codepoints: codepoint.into_iter().collect(),
-            height: 0.0,
             empty,
             recipe: recipe.map(str::to_owned),
         }
