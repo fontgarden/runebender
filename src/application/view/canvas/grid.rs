@@ -357,6 +357,7 @@ struct GridLayout {
 
 #[derive(Clone, PartialEq)]
 struct AccessCell {
+    position: usize,
     index: usize,
     row: usize,
     column: usize,
@@ -435,6 +436,7 @@ pub(crate) struct GridWidget {
     /// The pointer is over the grid, which is when the scroll thumb shows.
     hovered: bool,
     layout: RefCell<Option<GridLayout>>,
+    // Key mounted children by displayed slot, because a glyph can occupy multiple slots.
     access_cells: BTreeMap<usize, (AccessCell, WidgetPod<AccessibleGlyph>)>,
     access_rows: BTreeMap<usize, NodeId>,
 }
@@ -457,6 +459,7 @@ impl GridWidget {
                 let width = self.cell_width(span);
                 let cell = &self.cells[position];
                 cells.push(AccessCell {
+                    position,
                     index: cell.index,
                     row,
                     column,
@@ -481,7 +484,7 @@ impl GridWidget {
         let mut rows = BTreeSet::new();
         for cell in visible {
             rows.insert(cell.row);
-            let pod = if let Some((old, mut pod)) = previous.remove(&cell.index) {
+            let pod = if let Some((old, mut pod)) = previous.remove(&cell.position) {
                 if old != cell {
                     moved |= old.bounds != cell.bounds;
                     let mut child = grid.ctx.get_mut(&mut pod);
@@ -493,7 +496,7 @@ impl GridWidget {
                 added = true;
                 WidgetPod::new(AccessibleGlyph(cell.clone()))
             };
-            grid.widget.access_cells.insert(cell.index, (cell, pod));
+            grid.widget.access_cells.insert(cell.position, (cell, pod));
         }
         for (_, pod) in previous.into_values() {
             grid.ctx.remove_child(pod);
@@ -965,7 +968,7 @@ impl Widget for GridWidget {
         if visible.len() != self.access_cells.len()
             || visible.iter().any(|cell| {
                 self.access_cells
-                    .get(&cell.index)
+                    .get(&cell.position)
                     .is_none_or(|(old, _)| old != cell)
             })
         {
@@ -1304,13 +1307,14 @@ impl Widget for GridWidget {
         if !matches!(event.action, Action::Click | Action::Focus) {
             return;
         }
-        let Some((&index, _)) = self
+        let Some((cell, _)) = self
             .access_cells
-            .iter()
-            .find(|(_, (_, pod))| pod.id() == ctx.target())
+            .values()
+            .find(|(_, pod)| pod.id() == ctx.target())
         else {
             return;
         };
+        let index = cell.index;
         self.selected = Some(index);
         self.multi = Arc::default();
         ctx.request_focus();
@@ -1359,9 +1363,11 @@ impl Widget for GridWidget {
         node.set_children(children);
         node.set_row_count(self.packed().len());
         node.set_column_count(self.columns());
-        if let Some((_, pod)) = self
-            .selected
-            .and_then(|index| self.access_cells.get(&index))
+        if let Some(index) = self.selected
+            && let Some((_, pod)) = self
+                .access_cells
+                .values()
+                .find(|(cell, _)| cell.index == index)
         {
             node.set_active_descendant(pod.id().into());
         }
