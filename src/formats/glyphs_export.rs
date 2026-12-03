@@ -323,10 +323,10 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
                 match metadata.category() {
                     Some(OpenTypeGlyphCategory::Mark) => glyph.category = Some("Mark".into()),
                     Some(OpenTypeGlyphCategory::Ligature) => {
-                        glyph.subcategory = Some("Ligature".into())
+                        glyph.subcategory = Some("Ligature".into());
                     }
                     Some(OpenTypeGlyphCategory::Component) => {
-                        glyph.category = Some("Component".into())
+                        glyph.category = Some("Component".into());
                     }
                     Some(category) => {
                         return Err(format!(

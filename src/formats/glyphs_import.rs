@@ -228,7 +228,7 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
             .filter_map(|glyph| {
                 Some((
                     glyph.name.clone(),
-                    glyph.production.as_ref()?.clone().into(),
+                    plist::Value::String(glyph.production.as_ref()?.clone()),
                 ))
             })
             .collect();
