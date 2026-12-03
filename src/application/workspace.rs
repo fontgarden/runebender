@@ -497,7 +497,9 @@ pub(crate) struct PendingOpen {
     pub(crate) apply_launch_options: bool,
 }
 
+    pub(crate) replaced_modified: bool,
 #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) startup_notice: Option<String>,
 pub(crate) struct PendingWorkspaceIo {
     pub(crate) job: crate::application::font_model::DocumentJob<WorkspaceIoResult>,
     pub(crate) revision: u64,
@@ -506,6 +508,7 @@ pub(crate) struct PendingWorkspaceIo {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) allow_dirty_reload: bool,
 pub(crate) enum WorkspaceIoResult {
     Reload(Option<Box<OpenedFont>>),
     Conflict(u64),
@@ -530,6 +533,8 @@ enum AfterSave {
 }
 
 impl AsRef<Palette> for Workspace {
+    #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+    RestartAfterUpdate,
     fn as_ref(&self) -> &Palette {
         &self.palette
     }
@@ -654,7 +659,7 @@ impl AppState {
         if self
             .workspace
             .as_ref()
-            .is_some_and(|workspace| workspace.modified)
+            .is_some_and(|workspace| workspace.modified || workspace.inspector.features_edited || workspace.session.gesture_in_progress())
         {
             let error = "Save or discard changes before opening another font".to_string();
             if let Some(workspace) = self.workspace.as_mut() {
@@ -716,9 +721,15 @@ impl AppState {
                 })
             {
                 self.file_notice("The current document changed while the other font opened".into());
+                        || workspace.modified != opening.replaced_modified
             } else {
                 match result.and_then(|font| Workspace::from_opened(font, opening.apply_launch_options)) {
-                    Ok(workspace) => self.install_workspace(workspace),
+                    Ok(mut workspace) => {
+                        if let Some(notice) = opening.startup_notice {
+                            workspace.note = notice;
+                        }
+                        self.install_workspace(workspace);
+                    }
                     Err(error) => self.file_notice(error),
                 }
             }
@@ -735,14 +746,18 @@ impl AppState {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn request_document_action(&mut self, action: AfterSave, label: &str) {
+    fn request_document_action(&mut self, action: AfterSave, label: &str) -> bool {
         if self
             .workspace
             .as_ref()
             .is_some_and(Workspace::file_save_running)
         {
             self.file_notice(format!("Wait for the save to finish before {label}"));
-            return;
+            return false;
+        }
+        if self.workspace.as_ref().is_some_and(|workspace| workspace.session.gesture_in_progress()) {
+            self.file_notice(format!("Finish the current edit before {label}"));
+            return false;
         }
         let dirty = self
             .workspace
@@ -759,9 +774,15 @@ impl AppState {
                     self.after_save = Some(action);
                 }
             }
-            DirtyDecision::Discard => self.resume_document_action(action),
-            DirtyDecision::Cancel => (),
+            DirtyDecision::Discard => {
+                self.resume_document_action(action);
+                true
+            }
+            DirtyDecision::Cancel => false,
         }
+                    true
+                } else {
+                    false
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -782,6 +803,11 @@ impl AppState {
                 self.running = false;
             }
         }
+            #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+            AfterSave::RestartAfterUpdate => {
+                self.opening = None;
+                crate::application::platform::updates::continue_restart();
+            }
     }
 
     /// The base colour of whichever window state is active.
@@ -939,20 +965,14 @@ impl AppState {
 impl AppState {
     /// Preserve the normal save/discard/cancel behavior before Sparkle restarts the app.
     #[cfg(feature = "macos-updater")]
-    pub(crate) fn confirm_update_restart(&mut self) -> bool {
-        let decision = if self
-            .workspace
-            .as_ref()
-            .is_some_and(|workspace| workspace.modified)
-        {
-            dialogs::dirty_decision("installing an update and restarting Runebender")
-        } else {
-            DirtyDecision::Discard
-        };
-        self.resolve_update_restart(decision)
+    pub(crate) fn request_update_restart(&mut self) -> bool {
+        self.request_document_action(
+            AfterSave::RestartAfterUpdate,
+            "installing an update and restarting Runebender",
+        )
     }
 
-    #[cfg(feature = "macos-updater")]
+    #[cfg(all(feature = "macos-updater", test))]
     fn resolve_update_restart(&mut self, decision: DirtyDecision) -> bool {
         // Sparkle owns termination after this succeeds; do not stop the event loop here.
         self.resolve_dirty(decision)

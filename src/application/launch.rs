@@ -45,6 +45,8 @@ pub(crate) fn run(
         if let Some(error) = config_error {
             workspace.note = error;
         }
+    } else if let Some(opening) = app.opening.as_mut() {
+        opening.startup_notice = config_error;
     }
     // Headless: render one frame and exit. No window, no event loop.
     if let Some(capture) = &options.capture {

@@ -105,6 +105,26 @@ pub(crate) fn submit_document_job<T: Send + 'static>(
     Ok(DocumentJob { result, cancelled })
 }
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn dropped_document_job_does_not_run_after_the_worker_is_released() {
+    let (release, blocked) = mpsc::sync_channel(1);
+    let barrier = submit_document_job(move || {
+        blocked.recv().unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let (ran, cancelled) = mpsc::sync_channel(1);
+    let queued = submit_document_job(move || Ok(ran.send(()).unwrap())).unwrap();
+    drop(queued);
+    release.send(()).unwrap();
+    assert_eq!(
+        cancelled.recv_timeout(std::time::Duration::from_secs(5)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    drop(barrier);
+}
+
 /// Everything the grid and previews need for one glyph, without touching norad.
 #[derive(Clone)]
 pub(crate) struct GlyphEntry {

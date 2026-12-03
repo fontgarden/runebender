@@ -51,23 +51,25 @@ mod native {
                 if updater.automatically_checks_for_updates().unwrap_or(false)
                     && let Err(error) = updater.check_for_updates_in_background()
                 {
-                    eprintln!("Update check could not start: {error}");
+                    tracing::warn!(%error, "Update check could not start");
                 }
                 UPDATER.with(|slot| *slot.borrow_mut() = Some(updater));
             }
             Ok(None) => {} // `cargo run` and standalone executables are not app bundles.
-            Err(error) => eprintln!("Automatic updates are unavailable: {error}"),
+            Err(error) => tracing::warn!(%error, "Automatic updates are unavailable"),
         }
     }
 
-    fn resume_restart(app: &mut AppState) {
-        if !app.confirm_update_restart() {
+    fn request_restart(app: &mut AppState) {
+        if !app.request_update_restart() {
             app.notice = Some(
                 "Update postponed. Save your work, then choose Runebender > Check for Updates… to continue."
                     .into(),
             );
-            return;
         }
+    }
+
+    pub(crate) fn continue_restart() {
         if let Some(main_thread) = MainThreadMarker::new()
             && let Some(continuation) = RESTART.with(|slot| slot.borrow_mut().take())
         {
@@ -79,7 +81,7 @@ mod native {
     pub(crate) fn poll(app: &mut AppState) {
         start();
         if PROMPT.replace(false) {
-            resume_restart(app);
+            request_restart(app);
         }
     }
 
@@ -97,7 +99,7 @@ mod native {
     pub(crate) fn check(app: &mut AppState) {
         start();
         if RESTART.with(|slot| slot.borrow().is_some()) {
-            resume_restart(app);
+            request_restart(app);
             return;
         }
         UPDATER.with(|slot| {
@@ -111,7 +113,7 @@ mod native {
 }
 
 #[cfg(feature = "macos-updater")]
-pub(crate) use native::{can_check, check, poll};
+pub(crate) use native::{can_check, check, continue_restart, poll};
 
 #[cfg(not(feature = "macos-updater"))]
 pub(crate) fn can_check() -> bool {

@@ -157,6 +157,8 @@ impl AppState {
                     job,
                     replaced: self.document_identity(),
                     apply_launch_options,
+                    startup_notice: None,
+                    replaced_modified: self.workspace.as_ref().is_some_and(|workspace| workspace.modified),
                     replaced_feature_draft: self
                         .workspace
                         .as_ref()
@@ -242,7 +244,7 @@ impl Workspace {
             [] => String::new(),
             warnings => {
                 for warning in warnings {
-                    eprintln!("runebender: import: {warning}");
+                    tracing::warn!(%warning, "Source import skipped an unreadable item");
                 }
                 format!(
                     "Opened with {} unread item(s), listed in the terminal: {}",
@@ -593,6 +595,10 @@ impl Workspace {
     }
 
     /// Publish a Save As copy on the desktop worker or synchronously in a headless host.
+        if self.session.gesture_in_progress() {
+            self.note = "Finish the current edit before saving".into();
+            return false;
+        }
     pub(crate) fn request_save_as(&mut self, directory: &FsPath) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if background_documents() {
@@ -633,6 +639,7 @@ impl Workspace {
                 }
                 project.save()
             };
+                    allow_dirty_reload: false,
             let roots = project_roots(&project);
             let fingerprint = source_fingerprint(&roots);
             Ok(WorkspaceIoResult::Saved(Box::new(SavedFont {
@@ -661,6 +668,7 @@ impl Workspace {
             }
         }
     }
+                        && (pending.allow_dirty_reload || !self.modified)
 
     /// Whether a save must finish before this document can be replaced or the window closed.
     #[cfg(not(target_arch = "wasm32"))]
@@ -692,7 +700,7 @@ impl Workspace {
                 None
             }
             Ok(WorkspaceIoResult::Conflict(observed)) => {
-                if !current {
+                if !current || self.inspector.features_edited || self.session.gesture_in_progress() {
                     self.note =
                         "Sources changed on disk. Save again to review the conflict.".into();
                     return Some(false);
@@ -768,13 +776,16 @@ impl Workspace {
             overwritten,
             error,
         } = saved;
-        let retargeted = directory.is_some() && error.is_none();
+        let retargeted = directory.is_some()
+            && error.is_none()
+            && !self.inspector.features_edited
+            && !self.session.gesture_in_progress();
         let current = if directory.is_none() || retargeted {
             self.font
                 .project
                 .accept_worker_save(revision, project, retargeted)
         } else {
-            self.font.project.document_revision() == revision
+            false
         };
         // Only adopt an ordinary save baseline if the working UFO save completed.
         // A failed save may have observed unrelated disk changes after admission.
@@ -858,7 +869,7 @@ impl Workspace {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn start_reload_job(&mut self, force: bool) {
-        if self.file_save_running() {
+        if self.file_save_running() || (!force && self.jobs.file_job.is_some()) {
             return;
         }
         if self.untitled {
@@ -886,7 +897,11 @@ impl Workspace {
                     revision,
                     save: false,
                     feature_draft: self.inspector.features_edited.then(|| self.inspector.features_buf.clone()),
-                })
+                    allow_dirty_reload: force,
+                });
+                if force {
+                    self.note = "Reloading…".into();
+                }
             }
             Err(error) => self.note = format!("Could not start reload: {error}"),
         }
@@ -1123,9 +1138,39 @@ mod tests {
             !saved,
             "the completed write is older than the live document"
         );
+        let destination = directory.join("Copy");
+        let mut snapshot = workspace.font.project.snapshot_for_worker();
+        let revision = snapshot.document_revision();
+        snapshot.save_as(&destination).unwrap();
+        let roots = project_roots(&snapshot);
+        let saved = SavedFont {
+            project: snapshot,
+            fingerprint: source_fingerprint(&roots),
+            roots,
+            directory: Some(destination.clone()),
+            overwritten: false,
+            error: None,
+        };
+        workspace.inspector.features_edited = true;
+        assert!(!workspace.finish_worker_save(revision, saved));
+        assert!(destination.join("Fixture.ufo").exists());
+        assert_eq!(workspace.font.document_source(), path);
+        assert!(workspace.inspector.features_edited);
         assert!(workspace.modified);
         assert_eq!(
             workspace
+    #[test]
+    fn dropped_font_cannot_replace_an_unapplied_feature_draft() {
+        let mut app = AppState::open(None);
+        let workspace = app.workspace.as_mut().unwrap();
+        workspace.inspector.features_edited = true;
+        let id = workspace.document_id;
+        assert!(!app.open_path(FsPath::new("Other.ufo")));
+        let workspace = app.workspace.as_ref().unwrap();
+        assert_eq!(workspace.document_id, id);
+        assert!(workspace.inspector.features_edited);
+    }
+
                 .font
                 .project
                 .document_layer("A", &layer)
