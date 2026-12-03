@@ -115,7 +115,8 @@ fn dropped_document_job_does_not_run_after_the_worker_is_released() {
     })
     .unwrap();
     let (ran, cancelled) = mpsc::sync_channel(1);
-    let queued = submit_document_job(move || Ok(ran.send(()).unwrap())).unwrap();
+    let queued =
+        submit_document_job(move || ran.send(()).map_err(|error| error.to_string())).unwrap();
     drop(queued);
     release.send(()).unwrap();
     assert_eq!(
