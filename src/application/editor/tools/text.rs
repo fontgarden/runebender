@@ -1537,8 +1537,18 @@ mod tests {
         );
 
         state.buffer.set_cursor(9);
+        let before_right = state.buffer.layout(state.line_height).cursor_x;
         state.buffer.extend_selection_visual_right();
-        assert_eq!(state.buffer.selection_range(), Some(9..10));
+        // The space after the digits lies visually between beh and the left edge of “123”.
+        assert!(state.buffer.layout(state.line_height).cursor_x > before_right);
+        assert_eq!(state.buffer.cursor(), 5);
+        assert_eq!(state.buffer.selected_text().as_deref(), Some("123 "));
+        state.buffer.extend_selection_visual_left();
+        assert_eq!(state.buffer.cursor(), 9);
+        assert_eq!(state.buffer.selection_range(), None);
+
+        state.buffer.select_range(9, 10);
+        assert_eq!(state.buffer.selected_text().as_deref(), Some("ب"));
         assert!(
             state.placed().iter().any(|sort| sort.selected),
             "the real Arabic selection has visible geometry"
