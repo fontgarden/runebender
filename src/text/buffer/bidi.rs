@@ -41,7 +41,7 @@ impl TextBuffer {
         &self,
         line_start: usize,
         line_end: usize,
-    ) -> Rc<Vec<VisualRun>> {
+    ) -> Arc<Vec<VisualRun>> {
         let line_number = self.line_number_for_sort(line_start);
         let base_rtl = self.resolved_line_direction(line_number) == TextDirection::RightToLeft;
         self.visual_runs_in(line_start, line_end, base_rtl)
@@ -55,18 +55,99 @@ impl TextBuffer {
         start: usize,
         end: usize,
         base_rtl: bool,
-    ) -> Rc<Vec<VisualRun>> {
+    ) -> Arc<Vec<VisualRun>> {
         let key = (start, end, base_rtl, self.bidi_fingerprint(start, end));
-        if let Some(runs) = self.bidi_runs.0.borrow().get(&key) {
-            return Rc::clone(runs);
+        if let Some(runs) = self
+            .bidi_runs
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&key)
+        {
+            return Arc::clone(runs);
         }
-        let runs = Rc::new(self.compute_visual_runs(start, end, base_rtl));
-        let mut cache = self.bidi_runs.0.borrow_mut();
+        let runs = Arc::new(self.compute_visual_runs(start, end, base_rtl));
+        let mut cache = self
+            .bidi_runs
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if cache.len() >= BIDI_CACHE_LIMIT {
             cache.clear();
         }
-        cache.insert(key, Rc::clone(&runs));
+        cache.insert(key, Arc::clone(&runs));
         runs
+    }
+
+    /// Primary caret positions in screen order on a mixed-direction line.
+    /// At an embedding boundary the paragraph-direction run owns the primary caret.
+    fn mixed_carets(&self) -> Option<Vec<usize>> {
+        let (start, end) = self.line_range_for_number(self.line_number_for_sort(self.cursor));
+        let runs = self.visual_runs_for_line(start, end);
+        if !runs.iter().any(|run| run.rtl) || !runs.iter().any(|run| !run.rtl) {
+            return None;
+        }
+        let rtl = self.cursor_direction() == TextDirection::RightToLeft;
+        let mut positions = vec![0; end - start + 1];
+        let mut leading = Vec::new();
+        positions[0] = if rtl { end - start } else { 0 };
+        let mut x = 0;
+        for run in runs.iter() {
+            for &sort in run.visual_order() {
+                positions[sort - start + 1] = x + usize::from(!run.rtl);
+                if run.rtl == rtl {
+                    leading.push((sort - start, x + usize::from(run.rtl)));
+                }
+                x += 1;
+            }
+        }
+        for (index, position) in leading {
+            positions[index] = position;
+        }
+        let mut stops: Vec<_> = (start..=end).collect();
+        stops.sort_by_key(|index| positions[index - start]);
+        Some(stops)
+    }
+
+    pub(super) fn step_visual(&mut self, right: bool) {
+        if let Some(stops) = self.mixed_carets()
+            && let Some(index) = stops.iter().position(|&stop| stop == self.cursor)
+        {
+            let next = if right {
+                index.checked_add(1)
+            } else {
+                index.checked_sub(1)
+            };
+            if let Some(stop) = next.and_then(|next| stops.get(next)) {
+                self.cursor = *stop;
+                return;
+            }
+        }
+        if right == (self.cursor_direction() == TextDirection::LeftToRight) {
+            self.step_cursor_right();
+        } else {
+            self.step_cursor_left();
+        }
+    }
+
+    pub(super) fn selection_visual_edge(
+        &self,
+        range: std::ops::Range<usize>,
+        right: bool,
+    ) -> usize {
+        if let Some(stops) = self.mixed_carets()
+            && let (Some(a), Some(b)) = (
+                stops.iter().position(|&s| s == range.start),
+                stops.iter().position(|&s| s == range.end),
+            )
+        {
+            return stops[if right { a.max(b) } else { a.min(b) }];
+        }
+        if right == (self.cursor_direction() == TextDirection::LeftToRight) {
+            range.end
+        } else {
+            range.start
+        }
     }
 
     /// What the runs for a stretch of sorts depend on: the characters

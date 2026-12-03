@@ -14,8 +14,6 @@ The final section records substantial questions that still need a reproducer or 
 
 ## Text, drawing, and accessibility
 
-- Use the visual run order for horizontal caret movement and selection. [Text buffer navigation] still steps according to the line direction, so test keyboard and pointer placement at both sides of a mixed-direction boundary such as `AאבB`.
-- Connect manual kerning drags to the Text tool. [The text buffer] has a drag lifecycle without a caller in the editor canvas, so test visible movement, commit, and undo together.
 - Reconcile the joining-context generator with the Unicode data used by shaping. [Context samples] still use a handwritten table, so preserve intentional sample choices and test the supported Arabic, Persian, and Urdu forms when sharing Unicode properties.
 - Give the glyph grid individually accessible cells and an open action. [The grid] announces the selected name through its canvas description, so verify selecting and opening a glyph with VoiceOver in a native window.
 
@@ -43,8 +41,6 @@ The final section records substantial questions that still need a reproducer or 
 [Fontra write-back]: ../src/formats/fontra.rs
 [MCP installation]: ../src/application/cli/mcp_install.rs
 [graph serialization]: ../src/workflows/graph.rs
-[Text buffer navigation]: ../src/text/buffer/mod.rs
-[The text buffer]: ../src/text/buffer/kerning.rs
 [Context samples]: ../src/text/contexts.rs
 [The grid]: ../src/application/view/canvas/grid.rs
 [The llama.cpp launcher]: ../src/workflows/llama_server.rs

@@ -3,10 +3,12 @@
 
 //! Shaping the buffer: through the font's own features when they compile, and through the Arabic joining rules otherwise.
 
+use std::cell::RefCell;
+
 use super::*;
 
 /// A parsed compiled preview with the bytes it was parsed from.
-type ParsedPreview = (Arc<Vec<u8>>, Rc<ShapingFont>);
+type ParsedPreview = (Arc<Vec<u8>>, Arc<ShapingFont>);
 
 thread_local! {
     /// The compiled preview last parsed for shaping.
@@ -18,7 +20,7 @@ thread_local! {
 }
 
 /// Parse a compiled preview font once per binary.
-fn parsed_preview(bytes: &Arc<Vec<u8>>) -> Option<Rc<ShapingFont>> {
+fn parsed_preview(bytes: &Arc<Vec<u8>>) -> Option<Arc<ShapingFont>> {
     PARSED_PREVIEW.with(|slot| {
         let mut slot = slot.borrow_mut();
         if let Some((parsed_from, font)) = slot.as_ref()
@@ -26,7 +28,7 @@ fn parsed_preview(bytes: &Arc<Vec<u8>>) -> Option<Rc<ShapingFont>> {
         {
             return Some(font.clone());
         }
-        let font = Rc::new(ShapingFont::from_bytes((**bytes).clone()).ok()?);
+        let font = Arc::new(ShapingFont::from_bytes((**bytes).clone()).ok()?);
         *slot = Some((bytes.clone(), font.clone()));
         Some(font)
     })
@@ -36,13 +38,13 @@ impl TextBuffer {
     /// The compiled shaping font for the current inventory, or `None`
     /// when there is no features.fea or it does not compile. Built once
     /// and cached until the inventory changes.
-    pub(super) fn shaping_font(&self) -> Option<Rc<ShapingFont>> {
+    pub(super) fn shaping_font(&self) -> Option<Arc<ShapingFont>> {
         if let Some(bytes) = &self.compiled_font {
             if let Some(cached) = self.shaping_font.get() {
                 return cached;
             }
             let built = parsed_preview(bytes)
-                .map(|font| Rc::new((*font).clone().at_normalized(self.normalized.clone())));
+                .map(|font| Arc::new((*font).clone().at_normalized(self.normalized.clone())));
             self.shaping_font.set(built.clone());
             return built;
         }
@@ -93,7 +95,7 @@ impl TextBuffer {
             glyphs,
             features: self.glyph_inventory.features.clone(),
         })
-        .map(Rc::new)
+        .map(Arc::new)
         .map_err(|e| {
             // Expected while the feature file is being edited; the old
             // joining rules carry on.

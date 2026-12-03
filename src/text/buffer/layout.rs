@@ -95,6 +95,8 @@ impl TextBuffer {
                 None
             };
             let mut caret_at_line_start = self.cursor == line_start;
+            let mixed = runs.iter().any(|run| run.rtl) && runs.iter().any(|run| !run.rtl);
+            let mut primary_caret = None;
 
             for run in runs.iter() {
                 let mut previous: Option<&str> = None;
@@ -149,6 +151,12 @@ impl TextBuffer {
                         });
                         x += glyph.advance;
                     }
+                    if mixed
+                        && self.cursor == index
+                        && run.rtl == (direction == TextDirection::RightToLeft)
+                    {
+                        primary_caret = Some(if run.rtl { x } else { sort_start });
+                    }
                     previous = glyph_name;
 
                     // The caret follows the text, not the screen: after a
@@ -175,7 +183,7 @@ impl TextBuffer {
             if caret_at_line_start && direction == TextDirection::RightToLeft {
                 caret_at = Some(line_width);
             }
-            let caret_at = caret_at.map(|caret| caret + line_left);
+            let caret_at = primary_caret.or(caret_at).map(|caret| caret + line_left);
 
             let caret_at = match caret_at {
                 Some(caret) => Some(caret),

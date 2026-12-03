@@ -60,12 +60,9 @@ pub(in super::super) fn move_kern(editor: &mut EditorWidget, x: f64) -> Option<E
     let x = x + (viewport.offset.x - *start_offset) / viewport.zoom;
     let previous = *value;
     let step = runebender::outline::point_ops::DOT_GRID_SPACING;
-    let delta = if *rtl { *start_x - x } else { x - *start_x };
-    *value = if delta.abs() < step / 2.0 {
-        *original
-    } else {
-        ((*original + delta) / step).round() * step
-    };
+    *value = runebender::text::buffer::TextBuffer::manual_kerning_value(
+        *original, *start_x, x, *rtl, step,
+    );
     if *value == previous {
         return None;
     }

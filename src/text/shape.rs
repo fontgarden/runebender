@@ -30,6 +30,8 @@ use write_fonts::{
         hhea::Hhea,
         hmtx::{Hmtx, LongMetric},
         maxp::Maxp,
+        vhea::Vhea,
+        vmtx::Vmtx,
     },
     types::GlyphId,
 };
@@ -67,6 +69,8 @@ pub struct ShapedGlyph {
     pub cluster: u32,
     /// Horizontal advance in font units, after positioning.
     pub x_advance: f64,
+    /// Signed vertical advance in font units, after positioning.
+    pub y_advance: f64,
     /// Horizontal offset from the pen position in font units.
     pub x_offset: f64,
     /// Vertical offset from the baseline in font units.
@@ -85,8 +89,10 @@ pub struct ShapingFont {
 
 impl std::fmt::Debug for ShapingFont {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShapingFont").field("glyph_count", &self.names.len())
-            .field("normalized", &self.normalized).finish_non_exhaustive()
+        f.debug_struct("ShapingFont")
+            .field("glyph_count", &self.names.len())
+            .field("normalized", &self.normalized)
+            .finish_non_exhaustive()
     }
 }
 
@@ -129,14 +135,26 @@ impl ShapingFont {
         use skrifa::raw::TableProvider as _;
         let font = skrifa::FontRef::new(&bytes).map_err(|error| error.to_string())?;
         let mut glyph_classes = HashMap::new();
-        if let Some(classes) = font.gdef().ok().and_then(|table| table.glyph_class_def()?.ok()) {
+        if let Some(classes) = font
+            .gdef()
+            .ok()
+            .and_then(|table| table.glyph_class_def()?.ok())
+        {
             for (index, name) in names.iter().enumerate() {
                 if let Ok(index) = u16::try_from(index) {
-                    glyph_classes.entry(name.clone()).or_insert_with(|| classes.get(skrifa::raw::types::GlyphId16::new(index)));
+                    glyph_classes
+                        .entry(name.clone())
+                        .or_insert_with(|| classes.get(skrifa::raw::types::GlyphId16::new(index)));
                 }
             }
         }
-        Ok(Self { bytes, names, normalized: Vec::new(), glyph_classes: Arc::new(glyph_classes), shaper_data: Arc::default() })
+        Ok(Self {
+            bytes,
+            names,
+            normalized: Vec::new(),
+            glyph_classes: Arc::new(glyph_classes),
+            shaper_data: Arc::default(),
+        })
     }
 
     /// Set normalized design coordinates in the font's axis order.
@@ -259,6 +277,29 @@ impl ShapingFont {
             .add_table(&Hmtx::new(metrics, Vec::new()))
             .map_err(|e| e.to_string())?;
 
+        // The lightweight shaping source has no vertical metrics, so use one em per glyph.
+        // Complete compiled fonts retain their own vhea and vmtx tables.
+        builder
+            .add_table(&Vhea {
+                number_of_long_ver_metrics: glyph_count,
+                advance_height_max: upem_u16.into(),
+                caret_slope_run: 1,
+                ..Vhea::default()
+            })
+            .map_err(|e| e.to_string())?;
+        builder
+            .add_table(&Vmtx::new(
+                vec![
+                    LongMetric {
+                        advance: upem_u16,
+                        side_bearing: 0
+                    };
+                    glyphs.len()
+                ],
+                Vec::new(),
+            ))
+            .map_err(|e| e.to_string())?;
+
         let mappings: Vec<(char, GlyphId)> = glyphs
             .iter()
             .enumerate()
@@ -324,6 +365,38 @@ impl ShapingFont {
         script: Option<&str>,
         language: Option<&str>,
     ) -> Result<Vec<ShapedGlyph>, String> {
+        self.shape_direction(
+            text,
+            if right_to_left {
+                Direction::RightToLeft
+            } else {
+                Direction::LeftToRight
+            },
+            features,
+            script,
+            language,
+        )
+    }
+
+    /// Shape a vertical proof from top to bottom with the font’s vertical metrics and features.
+    pub fn shape_vertical(
+        &self,
+        text: &str,
+        features: &[(String, bool)],
+        script: Option<&str>,
+        language: Option<&str>,
+    ) -> Result<Vec<ShapedGlyph>, String> {
+        self.shape_direction(text, Direction::TopToBottom, features, script, language)
+    }
+
+    fn shape_direction(
+        &self,
+        text: &str,
+        direction: Direction,
+        features: &[(String, bool)],
+        script: Option<&str>,
+        language: Option<&str>,
+    ) -> Result<Vec<ShapedGlyph>, String> {
         let font = FontRef::new(&self.bytes).map_err(|e| format!("shaping font: {e}"))?;
         let data = self.shaper_data.get_or_init(|| ShaperData::new(&font));
         let instance = harfrust::ShaperInstance::from_coords(
@@ -338,7 +411,7 @@ impl ShapingFont {
         );
         let shaper = data.shaper(&font).instance(Some(&instance)).build();
 
-        let ranges = script_runs(text, right_to_left, script);
+        let ranges = script_runs(text, direction == Direction::RightToLeft, script);
         let script = script
             .map(str::trim)
             .filter(|tag| tag.len() == 4 && tag.is_ascii())
@@ -363,11 +436,7 @@ impl ShapingFont {
             let offset = u32::try_from(range.start).expect("a range starts within the text");
             buffer.set_cluster_level(harfrust::BufferClusterLevel::MonotoneCharacters);
             buffer.push_str(&text[range]);
-            buffer.set_direction(if right_to_left {
-                Direction::RightToLeft
-            } else {
-                Direction::LeftToRight
-            });
+            buffer.set_direction(direction);
             if let Some(script) = script {
                 buffer.set_script(script);
             }
@@ -385,6 +454,7 @@ impl ShapingFont {
                         glyph_id: u16::try_from(info.glyph_id).unwrap_or(0),
                         cluster: offset + info.cluster,
                         x_advance: pos.x_advance as f64,
+                        y_advance: f64::from(pos.y_advance),
                         x_offset: pos.x_offset as f64,
                         y_offset: pos.y_offset as f64,
                     }),
@@ -436,7 +506,7 @@ pub fn script_runs(
 }
 
 /// The host function that receives text shaping failures.
-static SHAPING_FAILURE_REPORTER: std::sync::OnceLock<fn(&str)> = std::sync::OnceLock::new();
+static SHAPING_FAILURE_REPORTER: OnceLock<fn(&str)> = OnceLock::new();
 
 /// Install the host function that receives text shaping failures.
 ///
@@ -645,5 +715,38 @@ mod tests {
         let mut source = virtua_grotesk();
         source.features = "feature liga { sub nonexistent by alsoMissing; } liga;".into();
         assert!(ShapingFont::build(&source).is_err());
+    }
+}
+
+#[cfg(test)]
+mod vertical_tests {
+    use super::*;
+
+    #[test]
+    fn cjk_proof_uses_vertical_advances() {
+        let font = ShapingFont::build(&ShapingSource {
+            units_per_em: 1000.0,
+            glyphs: vec![
+                ShapingGlyph {
+                    name: ".notdef".into(),
+                    advance: 500.0,
+                    unicodes: Vec::new(),
+                },
+                ShapingGlyph {
+                    name: "uni4E00".into(),
+                    advance: 700.0,
+                    unicodes: vec![0x4e00],
+                },
+            ],
+            features: String::new(),
+        })
+        .unwrap();
+        let glyphs = font.shape_vertical("一一", &[], None, None).unwrap();
+        assert_eq!(glyphs.len(), 2);
+        assert!(
+            glyphs
+                .iter()
+                .all(|glyph| (glyph.x_advance, glyph.y_advance) == (0.0, -1000.0))
+        );
     }
 }

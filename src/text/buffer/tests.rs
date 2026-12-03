@@ -2726,3 +2726,56 @@ fn a_right_to_left_run_kerns_right_to_left_in_either_line_direction_and_digits_l
     // The digit after the space starts its run, so it has no pair with reh.
     assert_eq!(buffer.drag_pair(2), None);
 }
+
+#[test]
+fn every_codepoint_of_a_source_glyph_types_the_same_sort() {
+    use crate::font::project::{Project, SourceInput};
+    use crate::font::variable::SourceId;
+    let mut font = norad::Font::new();
+    let mut glyph = norad::Glyph::new("space");
+    glyph.codepoints = norad::Codepoints::new([' ', '\u{a0}']);
+    glyph.width = 250.0;
+    font.default_layer_mut().insert_glyph(glyph);
+    let project = Project::from_source(SourceInput::from_font(font, "Spaces.ufo".into())).unwrap();
+    let mut buffer = TextBuffer::new();
+    buffer.set_glyph_inventory(TextGlyphInventory::from_project(&project, SourceId(0)).unwrap());
+    assert!(buffer.insert_character(' '));
+    assert!(buffer.insert_character('\u{a0}'));
+    assert_eq!(buffer.sort(0).unwrap().glyph_name(), Some("space"));
+    assert_eq!(buffer.sort(1).unwrap().glyph_name(), Some("space"));
+}
+
+#[test]
+fn visual_arrows_and_selection_cross_hebrew_runs_on_a_latin_line() {
+    for (text, expected) in [
+        ("AאבB", vec![0, 1, 2, 3, 4]),
+        ("AאבגB", vec![0, 1, 3, 2, 4, 5]),
+    ] {
+        let mut buffer = TextBuffer::new();
+        for ch in text.chars() {
+            buffer.insert_glyph(&ch.to_string(), Some(ch), 500.0);
+        }
+        buffer.set_cursor(0);
+        let mut x = buffer.layout(1000.0).cursor_x;
+        for stop in expected.iter().skip(1) {
+            buffer.extend_selection_visual_right();
+            assert_eq!(buffer.cursor(), *stop);
+            assert_eq!(buffer.selection_range(), Some(0..*stop));
+            let next_x = buffer.layout(1000.0).cursor_x;
+            assert!(next_x > x);
+            x = next_x;
+        }
+        buffer.set_cursor(*expected.last().unwrap());
+        for stop in expected.iter().rev().skip(1) {
+            buffer.move_cursor_visual_left();
+            assert_eq!(buffer.cursor(), *stop);
+        }
+    }
+}
+
+#[test]
+fn buffer_and_compiled_shaping_are_send_and_sync() {
+    fn check<T: Send + Sync>() {}
+    check::<TextBuffer>();
+    check::<ShapingFont>();
+}

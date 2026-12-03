@@ -177,6 +177,27 @@ impl TextBuffer {
         self.kerning.kerning.get(first)?.get(second).copied()
     }
 
+    /// Resolve a pointer movement to a kerning value in the pair’s visual direction.
+    /// A pointer within half a grid step of the press leaves the original value intact.
+    pub fn manual_kerning_value(
+        original: f64,
+        start_x: f64,
+        current_x: f64,
+        rtl: bool,
+        step: f64,
+    ) -> f64 {
+        let delta = if rtl {
+            start_x - current_x
+        } else {
+            current_x - start_x
+        };
+        if delta.abs() < step / 2.0 {
+            original
+        } else {
+            ((original + delta) / step).round() * step
+        }
+    }
+
     /// Start dragging the kerning of the pair that ends at `sort_index`, with the pointer at `start_x`.
     /// Records the pair's current value as the baseline and activates the sort. Returns false for index `0`, a line break, or an index out of range.
     pub fn begin_manual_kerning(&mut self, sort_index: usize, start_x: f64) -> bool {
@@ -207,15 +228,14 @@ impl TextBuffer {
     /// The offset is negated on an RTL line so a rightward drag still closes the gap. Writes the new value into the kerning model and returns it, or `None` when no session is open or the rounded offset did not change.
     pub fn drag_manual_kerning(&mut self, current_x: f64) -> Option<f64> {
         let session = self.manual_kerning?;
-        let mut current_offset = (current_x - session.start_x).round();
-        // In a right-to-left line the pair's visual gap sits on the
-        // other side of the dragged sort — the logical-previous glyph
-        // draws to the right — so a rightward drag closes the gap and
-        // the offset flips sign.
-        let line = self.line_number_for_sort(session.sort_index);
-        if self.resolved_line_direction(line) == TextDirection::RightToLeft {
-            current_offset = -current_offset;
-        }
+        let value = Self::manual_kerning_value(
+            session.original_value,
+            session.start_x,
+            current_x,
+            self.active_run_is_rtl().unwrap_or(false),
+            1.0,
+        );
+        let current_offset = value - session.original_value;
         if current_offset == session.current_offset {
             return None;
         }
@@ -224,7 +244,6 @@ impl TextBuffer {
             ..session
         });
         let (left, right) = self.glyph_pair_names(session.sort_index)?;
-        let value = (session.original_value + current_offset).round();
         self.set_direct_kerning(&left, &right, value);
         Some(value)
     }

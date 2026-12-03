@@ -37,12 +37,10 @@
 use crate::{font::model::kerning::lookup_kerning as lookup_xilem_kerning, text::joining};
 use icu_properties::{CodePointMapData, props::BidiClass};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use unicode_bidi::{BidiInfo, Level};
 
 use crate::text::shape::{ShapingFont, ShapingGlyph, ShapingSource, log_shaping_failure};
@@ -313,7 +311,7 @@ impl TextGlyphInventory {
         let mut widths = HashMap::new();
         for glyph in font.default_layer().iter() {
             let name = glyph.name().to_string();
-            if let Some(c) = glyph.codepoints.iter().next() {
+            for c in glyph.codepoints.iter() {
                 unicode.entry(c as u32).or_insert_with(|| name.clone());
             }
             widths.insert(name, glyph.width);
@@ -345,7 +343,7 @@ impl TextGlyphInventory {
             let Some(layer) = project.document_layer(name, &layer_id) else {
                 continue;
             };
-            if let Some(codepoint) = layer.codepoints().next() {
+            for codepoint in layer.codepoints() {
                 unicode
                     .entry(u32::from(codepoint))
                     .or_insert_with(|| name.to_owned());
@@ -523,7 +521,7 @@ impl TextSort {
 /// Cache slot for the compiled shaping font. Derived state: equality and
 /// cloning ignore it.
 #[derive(Debug, Default)]
-struct ShapingFontCache(RefCell<Option<Option<Rc<ShapingFont>>>>);
+struct ShapingFontCache(Mutex<Option<Option<Arc<ShapingFont>>>>);
 
 /// The glyphs that shaping gave one sort, when they are more than its own glyph at the pen.
 #[derive(Debug, Clone, PartialEq)]
@@ -571,16 +569,25 @@ impl PartialEq for ShapingFontCache {
 }
 
 impl ShapingFontCache {
-    fn get(&self) -> Option<Option<Rc<ShapingFont>>> {
-        self.0.borrow().clone()
+    fn get(&self) -> Option<Option<Arc<ShapingFont>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
-    fn set(&self, value: Option<Rc<ShapingFont>>) {
-        self.0.replace(Some(value));
+    fn set(&self, value: Option<Arc<ShapingFont>>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(value);
     }
 
     fn clear(&self) {
-        self.0.replace(None);
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 }
 
@@ -591,7 +598,7 @@ impl ShapingFontCache {
 /// Without this the whole buffer is re-analysed on every frame, which at
 /// a page of text costs more than drawing it.
 #[derive(Debug, Default)]
-struct BidiRunCache(RefCell<HashMap<BidiKey, Rc<Vec<VisualRun>>>>);
+struct BidiRunCache(Mutex<HashMap<BidiKey, Arc<Vec<VisualRun>>>>);
 
 /// What a cached set of runs was computed from: the stretch of sorts,
 /// the base direction, and a hash of the characters in it.
@@ -1251,10 +1258,7 @@ impl TextBuffer {
     /// Move the cursor one sort toward the left of the screen: back on an LTR line, forward on an RTL line.
     pub fn move_cursor_visual_left(&mut self) {
         if let Some(range) = self.selection_range() {
-            self.cursor = match self.cursor_direction() {
-                TextDirection::LeftToRight => range.start,
-                TextDirection::RightToLeft => range.end,
-            };
+            self.cursor = self.selection_visual_edge(range, false);
             self.selection_anchor = None;
             return;
         }
@@ -1270,19 +1274,13 @@ impl TextBuffer {
     }
 
     fn step_cursor_visual_left(&mut self) {
-        match self.cursor_direction() {
-            TextDirection::LeftToRight => self.step_cursor_left(),
-            TextDirection::RightToLeft => self.step_cursor_right(),
-        }
+        self.step_visual(false);
     }
 
     /// Move the cursor one sort toward the right of the screen: forward on an LTR line, back on an RTL line.
     pub fn move_cursor_visual_right(&mut self) {
         if let Some(range) = self.selection_range() {
-            self.cursor = match self.cursor_direction() {
-                TextDirection::LeftToRight => range.end,
-                TextDirection::RightToLeft => range.start,
-            };
+            self.cursor = self.selection_visual_edge(range, true);
             self.selection_anchor = None;
             return;
         }
@@ -1298,10 +1296,7 @@ impl TextBuffer {
     }
 
     fn step_cursor_visual_right(&mut self) {
-        match self.cursor_direction() {
-            TextDirection::LeftToRight => self.step_cursor_right(),
-            TextDirection::RightToLeft => self.step_cursor_left(),
-        }
+        self.step_visual(true);
     }
 
     /// Move the caret to the line above or below, keeping it as close
