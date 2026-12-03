@@ -1222,7 +1222,8 @@ mod tests {
         fs::write(
             &path,
             r#"<designspace format="5.0">
-  <sources><source filename="../Outside.ufo" layer="Sketch"><location/></source></sources>
+  <axes><axis name="Weight" tag="wght" minimum="400" default="400" maximum="700"/></axes>
+  <sources><source filename="../Outside.ufo" layer="Sketch"><location><dimension name="Weight" xvalue="400"/></location></source></sources>
 </designspace>"#,
         )
         .unwrap();
@@ -1282,7 +1283,8 @@ mod tests {
             path,
             format!(
                 r#"<designspace format="5.0">
-  <sources><source filename="{filename}" stylename="Regular"><location/></source></sources>
+  <axes><axis name="Weight" tag="wght" minimum="400" default="400" maximum="700"/></axes>
+  <sources><source filename="{filename}" stylename="Regular"><location><dimension name="Weight" xvalue="400"/></location></source></sources>
 </designspace>"#
             ),
         )
