@@ -5,6 +5,17 @@
 
 use super::*;
 
+/// Read-only canonical data captured for a background layout build.
+#[derive(Debug)]
+pub struct LayoutSnapshot(Project);
+
+impl LayoutSnapshot {
+    /// Borrow the canonical state used by the layout input builders.
+    pub fn project(&self) -> &Project {
+        &self.0
+    }
+}
+
 impl Project {
     /// Opens a designspace, UFO, Glyphs source, Babelfont package, or binary font. Sets `export_source` to `path` when the loader left it unset.
     pub fn load(path: &Path) -> Result<Self, SourceError> {
@@ -96,6 +107,16 @@ impl Project {
             foreign_document: self.foreign_document.clone(),
             import_warnings: self.import_warnings.clone(),
         }
+    }
+
+    /// Copy the canonical document for layout without retaining opaque save payloads.
+    pub fn snapshot_for_layout(&self) -> LayoutSnapshot {
+        let mut snapshot = self.snapshot_for_worker();
+        for source in &mut snapshot.sources {
+            source.preserved_files = Arc::default();
+        }
+        snapshot.compat = super::super::variable::shared::Shared::default();
+        LayoutSnapshot(snapshot)
     }
 
     /// Apply persistence bookkeeping from the finished worker without replacing live geometry.

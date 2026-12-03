@@ -55,6 +55,9 @@ impl Workspace {
             self.note = "an export is already running".into();
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let snapshot = self.font.project.snapshot_for_worker();
+        #[cfg(target_arch = "wasm32")]
         let snapshot = match self.font.project.babelfont_snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
@@ -69,12 +72,16 @@ impl Workspace {
         let notifications = self.notifications.clone();
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
-            let result = runebender::font::compiler::CompiledFont::export(
-                snapshot,
-                runebender::font::compiler::ExportCompileOptions::default(),
-            )
-            .map_err(String::from)
-            .and_then(|compiled| run(source, compiled));
+            let result = snapshot
+                .babelfont_snapshot()
+                .and_then(|font| {
+                    runebender::font::compiler::CompiledFont::export(
+                        font,
+                        runebender::font::compiler::ExportCompileOptions::default(),
+                    )
+                    .map_err(String::from)
+                })
+                .and_then(|compiled| run(source, compiled));
             *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
             notifications
                 .ready(crate::application::workspace::notifications::BackgroundJob::Export);

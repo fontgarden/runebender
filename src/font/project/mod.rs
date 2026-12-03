@@ -73,6 +73,7 @@ pub use interpolation_error::InterpolationError;
 mod proposal_transactions;
 mod save_as;
 mod source_io;
+pub use source_io::LayoutSnapshot;
 #[path = "../sources.rs"]
 mod sources;
 pub use import_error::{ProjectImportError, SourceError};
@@ -373,7 +374,7 @@ pub struct Project {
     /// Current preview location, normalized, by axis name.
     pub(super) location: Location,
     /// Per-glyph master point-compatibility (designspaces only).
-    pub(super) compat: HashMap<String, bool>,
+    pub(super) compat: super::variable::shared::Shared<HashMap<String, bool>>,
     /// Original source path used to choose export and new-source destinations.
     /// Compilation reads the live document rather than this file.
     /// `None` until a new project has a home on disk.
@@ -545,7 +546,7 @@ impl Project {
             master_locations: vec![Location::new()],
             model: None,
             location: Location::new(),
-            compat: HashMap::new(),
+            compat: super::variable::shared::Shared::default(),
             export_source: None,
             instances: Vec::new(),
             ds_dirty: false,

@@ -309,7 +309,7 @@ pub(crate) struct VariableData {
     pub(super) glyphs: Shared<BTreeMap<String, VariableGlyph>>,
     /// Position of each glyph in `font.glyphs`, which is a plain list that finds a name by
     /// scanning. Kept current by [`Self::push_geometry`] and [`Self::reindex_geometry`].
-    geometry_index: HashMap<String, usize>,
+    geometry_index: Shared<HashMap<String, usize>>,
     component_dependents: HashMap<String, BTreeSet<GlyphLayerAddress>>,
     /// What recent layer commits changed, oldest first, one entry per revision they produced.
     /// A revision produced any other way has no entry; see [`Self::layer_changes_since`].
@@ -477,7 +477,8 @@ impl VariableData {
             .iter()
             .enumerate()
             .map(|(index, glyph)| (glyph.name.to_string(), index))
-            .collect();
+            .collect::<HashMap<_, _>>()
+            .into();
     }
 }
 

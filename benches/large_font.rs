@@ -206,6 +206,11 @@ fn scaling_report(glyph_count: u32, root: &Path) {
     snapshot.expect("snapshot the fixture for the compiler");
     report("snapshot for preview compile", elapsed, glyph_count);
 
+    let (_, elapsed) = timed(|| project.snapshot_for_worker());
+    report("capture for background work", elapsed, glyph_count);
+    let (_, elapsed) = timed(|| project.snapshot_for_layout());
+    report("capture for background layout", elapsed, glyph_count);
+
     let (saved, elapsed) = timed(|| project.save());
     saved.expect("save the fixture after one edit");
     report("save after two edits", elapsed, glyph_count);

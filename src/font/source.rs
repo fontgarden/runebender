@@ -9,6 +9,7 @@
 //! status that are not canonical font data.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// One decoded UFO at an explicit import or fixture boundary.
 ///
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 pub struct SourceInput {
     pub(super) font: norad::Font,
     pub(super) source_path: PathBuf,
-    pub(super) preserved_files: super::persistence::PreservedFiles,
+    pub(super) preserved_files: Arc<super::persistence::PreservedFiles>,
     pub(super) dirty: bool,
 }
 
@@ -27,7 +28,7 @@ impl SourceInput {
         Self {
             font,
             source_path,
-            preserved_files: super::persistence::PreservedFiles::default(),
+            preserved_files: Arc::default(),
             dirty: false,
         }
     }
@@ -43,7 +44,7 @@ impl SourceInput {
 #[derive(Debug, Clone)]
 pub(super) struct SourceState {
     /// Filesystem details outside canonical ownership that must survive saves.
-    pub(super) preserved_files: super::persistence::PreservedFiles,
+    pub(super) preserved_files: Arc<super::persistence::PreservedFiles>,
     /// Path of the UFO on disk, or a virtual path for in-memory hosts.
     pub(super) source_path: PathBuf,
     /// Whether canonical or persistence state changed since the last save.
@@ -61,7 +62,7 @@ impl SourceState {
 
     pub(super) fn new(source_path: PathBuf, dirty: bool) -> Self {
         Self {
-            preserved_files: super::persistence::PreservedFiles::default(),
+            preserved_files: Arc::default(),
             source_path,
             dirty,
         }

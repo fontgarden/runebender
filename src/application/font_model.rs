@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::Path as FsPath;
 #[cfg(test)]
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -105,6 +105,103 @@ pub(crate) fn submit_document_job<T: Send + 'static>(
     Ok(DocumentJob { result, cancelled })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn submit_layout_job<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<DocumentJob<T>, String> {
+    type Work = Box<dyn FnOnce() + Send>;
+    type Mailbox = (Arc<Mutex<Option<Work>>>, mpsc::SyncSender<()>);
+    static WORKER: OnceLock<Result<Mailbox, String>> = OnceLock::new();
+    let mailbox = WORKER
+        .get_or_init(|| {
+            let mailbox = Arc::new(Mutex::new(None::<Work>));
+            let pending = mailbox.clone();
+            let (wake, receiver) = mpsc::sync_channel(1);
+            std::thread::Builder::new()
+                .name("runebender-layout".into())
+                .spawn(move || {
+                    while receiver.recv().is_ok() {
+                        let work = pending
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner())
+                            .take();
+                        if let Some(work) = work {
+                            work();
+                            document_job_ready().notify_one();
+                        }
+                    }
+                })
+                .map(|_| (mailbox, wake))
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(String::clone)?;
+    let (sender, result) = mpsc::sync_channel(1);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let admission = cancelled.clone();
+    let mut pending = mailbox.0.lock().unwrap_or_else(|error| error.into_inner());
+    *pending = Some(Box::new(move || {
+        if !admission.load(Ordering::Acquire) {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Err("layout worker could not complete the operation".into()));
+            let _ = sender.send(result);
+        }
+    }));
+    match mailbox.1.try_send(()) {
+        Ok(()) | Err(mpsc::TrySendError::Full(())) => {}
+        Err(mpsc::TrySendError::Disconnected(())) => return Err("layout worker stopped".into()),
+    }
+    Ok(DocumentJob { result, cancelled })
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn layout_burst_keeps_only_the_latest_pending_job_and_leaves_document_io_free() {
+    use std::time::Duration;
+
+    let deadline = Duration::from_secs(10);
+    let (release, blocked) = mpsc::channel();
+    let (started, running) = mpsc::channel();
+    let _barrier = submit_layout_job(move || {
+        started.send(()).unwrap();
+        blocked
+            .recv_timeout(deadline)
+            .map_err(|error| error.to_string())
+    })
+    .unwrap();
+    running.recv_timeout(deadline).unwrap();
+
+    let (ran, completed) = mpsc::channel();
+    let pending = (0..50)
+        .map(|index| {
+            let ran = ran.clone();
+            submit_layout_job(move || ran.send(index).map_err(|error| error.to_string())).unwrap()
+        })
+        .collect::<Vec<_>>();
+    drop(ran);
+    let save = submit_document_job(|| Ok("saved")).unwrap();
+    assert_eq!(
+        save.result.recv_timeout(deadline).unwrap().unwrap(),
+        "saved"
+    );
+
+    release.send(()).unwrap();
+    assert_eq!(completed.recv_timeout(deadline).unwrap(), 49);
+    assert_eq!(
+        completed.recv_timeout(deadline),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    );
+    assert_eq!(
+        pending
+            .last()
+            .unwrap()
+            .result
+            .recv_timeout(deadline)
+            .unwrap(),
+        Ok(())
+    );
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[test]
 fn dropped_document_job_does_not_run_after_the_worker_is_released() {
@@ -179,19 +276,19 @@ pub(crate) struct FontModel {
     pub axes: Vec<Axis>,
     /// The text inputs last read from this model, reused while nothing they read has changed.
     pub(crate) text_inputs:
-        std::sync::Mutex<Option<crate::application::editor::tools::text::CachedTextInputs>>,
+        Mutex<Option<crate::application::editor::tools::text::CachedTextInputs>>,
     /// The interpolated advances and outlines of the text between masters, at the location last
     /// asked for.
     pub(crate) interpolated_text:
-        std::sync::Mutex<Option<crate::application::editor::tools::text::CachedInterpolatedText>>,
+        Mutex<Option<crate::application::editor::tools::text::CachedInterpolatedText>>,
     /// The layout tables at the location last asked for, built from live values; see
     /// [`Self::live_layout`].
-    live_layout: std::sync::Mutex<LiveLayoutCache>,
+    live_layout: Mutex<LiveLayoutCache>,
     /// The outlines of masters that are not active, by master index, with the document
     /// revision they were read at; see [`Self::master_outlines`].
-    master_outlines: std::sync::Mutex<HashMap<usize, (u64, MasterOutlines)>>,
+    master_outlines: Mutex<HashMap<usize, (u64, MasterOutlines)>>,
     /// Inspector readouts that walk the whole font, kept until the document changes.
-    readouts: std::sync::Mutex<Readouts>,
+    readouts: Mutex<Readouts>,
     /// Whether [`Self::preview_font`] compiles on the calling thread or on a worker thread.
     preview_mode: CompileMode,
 }
@@ -366,51 +463,51 @@ impl FontModel {
         if let Some(result) = cache.pending.as_ref().and_then(DocumentJob::take) {
             cache.pending = None;
             if cache.key.as_ref() == Some(&key) {
-                cache.install(result);
+                let layer = cache.pending_layer.take();
+                cache.install(result, layer, &key);
             }
         }
         if cache.key.as_ref() != Some(&key) {
-            cache.key = Some(key);
+            cache.key = Some(key.clone());
             let source = self.project.source_id(self.active());
             let at_active = self.at_active_master(values);
             let location = self.normalized_location(values);
-            cache.layer = source
+            let layer = source
                 .and_then(|source| self.project.document_source(source))
                 .map(|source| source.default_layer());
             let tables = cache.tables.clone();
             #[cfg(not(target_arch = "wasm32"))]
             if background_documents() {
                 cache.pending = None;
-                cache.inputs = None;
-                let project = self.project.snapshot_for_worker();
-                match submit_document_job(move || {
-                    read_live_layout(&project, source, at_active, &location, &tables)
+                let project = self.project.snapshot_for_layout();
+                match submit_layout_job(move || {
+                    read_live_layout(project.project(), source, at_active, &location, &tables)
                 }) {
-                    Ok(job) => cache.pending = Some(job),
+                    Ok(job) => {
+                        cache.pending = Some(job);
+                        cache.pending_layer = layer;
+                    }
                     Err(_) => cache.key = None,
                 }
             } else {
-                cache.install(read_live_layout(
-                    &self.project,
-                    source,
-                    at_active,
-                    &location,
-                    &tables,
-                ));
+                cache.install(
+                    read_live_layout(&self.project, source, at_active, &location, &tables),
+                    layer,
+                    &key,
+                );
             }
             #[cfg(target_arch = "wasm32")]
-            cache.install(read_live_layout(
-                &self.project,
-                source,
-                at_active,
-                &location,
-                &tables,
-            ));
+            cache.install(
+                read_live_layout(&self.project, source, at_active, &location, &tables),
+                layer,
+                &key,
+            );
         }
         let source = cache
             .inputs
             .clone()
             .zip(cache.layer.clone())
+            .filter(|_| cache.installed_key.as_ref() == Some(&key))
             .map(|(inputs, layer)| LiveLayoutSource {
                 inputs,
                 basis: cache.basis.clone(),
@@ -516,11 +613,11 @@ impl FontModel {
             parked_entries: HashMap::new(),
             axes,
             edit_layers: HashMap::new(),
-            text_inputs: std::sync::Mutex::new(None),
-            interpolated_text: std::sync::Mutex::new(None),
-            live_layout: std::sync::Mutex::default(),
-            master_outlines: std::sync::Mutex::default(),
-            readouts: std::sync::Mutex::new(Readouts::default()),
+            text_inputs: Mutex::new(None),
+            interpolated_text: Mutex::new(None),
+            live_layout: Mutex::default(),
+            master_outlines: Mutex::default(),
+            readouts: Mutex::new(Readouts::default()),
             preview_mode: CompileMode::current(),
         };
         model.rebuild_cache();
@@ -1783,7 +1880,7 @@ pub(crate) struct LiveLayoutSource {
     inputs: Arc<runebender::text::layout_tables::LayoutInputs>,
     /// How the values of a gesture on `layer` reach `inputs`.
     basis: Arc<runebender::text::layout_tables::OverrideBasis>,
-    tables: Arc<std::sync::Mutex<runebender::text::layout_tables::LayoutTables>>,
+    tables: Arc<Mutex<runebender::text::layout_tables::LayoutTables>>,
     /// The layer that a gesture edits: the default layer of the active master.
     layer: runebender::font::variable::LayerId,
 }
@@ -1837,8 +1934,8 @@ impl LiveLayoutSource {
 }
 
 fn lock_tables(
-    tables: &std::sync::Mutex<runebender::text::layout_tables::LayoutTables>,
-) -> std::sync::MutexGuard<'_, runebender::text::layout_tables::LayoutTables> {
+    tables: &Mutex<runebender::text::layout_tables::LayoutTables>,
+) -> MutexGuard<'_, runebender::text::layout_tables::LayoutTables> {
     tables.lock().unwrap_or_else(|error| error.into_inner())
 }
 
@@ -1859,7 +1956,7 @@ fn read_live_layout(
     source: Option<runebender::font::variable::SourceId>,
     at_active: bool,
     location: &runebender::font::var_model::Location,
-    tables: &std::sync::Mutex<runebender::text::layout_tables::LayoutTables>,
+    tables: &Mutex<runebender::text::layout_tables::LayoutTables>,
 ) -> Result<PreparedLayout, String> {
     use runebender::text::layout_tables::{LayoutInputs, LayoutOverrides, OverrideBasis};
     let source = source.ok_or("the active source is not loaded")?;
@@ -1900,9 +1997,12 @@ fn read_live_layout(
 struct LiveLayoutCache {
     #[cfg(not(target_arch = "wasm32"))]
     pending: Option<DocumentJob<PreparedLayout>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pending_layer: Option<runebender::font::variable::LayerId>,
     /// The state of the last build attempt.
     key: Option<LiveLayoutKey>,
-    tables: Arc<std::sync::Mutex<runebender::text::layout_tables::LayoutTables>>,
+    installed_key: Option<LiveLayoutKey>,
+    tables: Arc<Mutex<runebender::text::layout_tables::LayoutTables>>,
     /// The committed inputs of `font`, when the last build attempt succeeded.
     inputs: Option<Arc<runebender::text::layout_tables::LayoutInputs>>,
     /// The layer that `inputs` were read from.
@@ -1917,9 +2017,16 @@ struct LiveLayoutCache {
 }
 
 impl LiveLayoutCache {
-    fn install(&mut self, prepared: Result<PreparedLayout, String>) {
+    fn install(
+        &mut self,
+        prepared: Result<PreparedLayout, String>,
+        layer: Option<runebender::font::variable::LayerId>,
+        key: &LiveLayoutKey,
+    ) {
         match prepared {
             Ok(prepared) => {
+                self.installed_key = Some(key.clone());
+                self.layer = layer;
                 self.inputs = Some(prepared.inputs);
                 self.basis = prepared.basis;
                 self.diagnostics = prepared.diagnostics;

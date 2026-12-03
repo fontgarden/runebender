@@ -106,10 +106,12 @@ fn canonical_design_location(
 /// One background compilation and its eventual result.
 #[derive(Clone, Debug)]
 pub struct PreviewJob {
-    finished: Arc<std::sync::Mutex<Option<CompileResult>>>,
-    /// What the snapshot of this job changed so that it compiles.
+    finished: Arc<std::sync::Mutex<Option<PreviewResult>>>,
+    #[cfg(target_arch = "wasm32")]
     exceptions: Arc<[PreviewException]>,
 }
+
+type PreviewResult = (CompileResult, Arc<[PreviewException]>);
 
 impl PreviewJob {
     /// Whether this worker has posted its result, including compile errors.
@@ -126,28 +128,28 @@ impl PreviewJob {
         *self
             .finished
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) =
-            Some(result.map_err(CompileError::Backend));
+            .unwrap_or_else(|error| error.into_inner()) = Some((
+            result.map_err(CompileError::Backend),
+            self.exceptions.clone(),
+        ));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn start(
-        font: babelfont::Font,
-        exceptions: Arc<[PreviewException]>,
-        notifications: Option<PreviewNotifications>,
-    ) -> Self {
+    fn start(project: Project, notifications: Option<PreviewNotifications>) -> Self {
         let job = Self {
             finished: Arc::new(std::sync::Mutex::new(None)),
-            exceptions,
         };
         let output = job.finished.clone();
         std::thread::spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                CompiledFont::build(font)
+                match project.preview_snapshot() {
+                    Ok((font, exceptions)) => {
+                        (CompiledFont::build(font).map(Arc::new), exceptions.into())
+                    }
+                    Err(error) => (Err(CompileError::Input(error)), Arc::from([])),
+                }
             }))
-            .map_err(|_| CompileError::WorkerStopped)
-            .and_then(std::convert::identity)
-            .map(Arc::new);
+            .unwrap_or_else(|_| (Err(CompileError::WorkerStopped), Arc::from([])));
             *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
             if let Some(notifications) = notifications {
                 (notifications.0)(None);
@@ -1033,10 +1035,8 @@ impl Project {
 
     /// The flag that postpones the snapshot for the preview compile.
     ///
-    /// A snapshot copies the whole font on the calling thread, which is the interface
-    /// thread. The editor sets the flag while a pointer gesture is in progress, so the copy
-    /// does not take frames from a drag. [`Self::request_preview`] takes the snapshot on its
-    /// first call after the flag is cleared.
+    /// During a pointer gesture the editor retains the previous compiled preview.
+    /// [`Self::request_preview`] can start the next job after the flag is cleared.
     pub fn preview_hold(&self) -> Arc<std::sync::atomic::AtomicBool> {
         self.compile_cache().hold.clone()
     }
@@ -1091,7 +1091,7 @@ impl Project {
         }
         if cache.pending.as_ref().is_some_and(PreviewJob::is_finished) {
             let job = cache.pending.take().expect("finished job");
-            let result = job
+            let (result, exceptions) = job
                 .finished
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
@@ -1101,12 +1101,10 @@ impl Project {
                 // A pending debounce means the key changed after this job started,
                 // so its result belongs to an older revision.
                 cache.result = Some(result);
-                cache.exceptions = job.exceptions;
+                cache.exceptions = exceptions;
             }
         }
-        // The snapshot copies the whole font on this thread. Take it only when no
-        // compile is running, so one compile needs one copy, and never during a pointer
-        // gesture.
+        // Start one compile at a time and retain the previous display during a gesture.
         if cache.pending.is_none()
             && !hold
             && cache
@@ -1114,32 +1112,27 @@ impl Project {
                 .is_some_and(|since| since.elapsed() >= PREVIEW_DEBOUNCE)
         {
             cache.wanted = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                cache.pending = Some(PreviewJob::start(
+                    self.snapshot_for_worker(),
+                    cache.notifications.clone(),
+                ));
+            }
+            #[cfg(target_arch = "wasm32")]
             match self.preview_snapshot() {
-                Ok((font, exceptions)) => {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    {
-                        cache.pending = Some(PreviewJob::start(
-                            font,
-                            exceptions.into(),
-                            cache.notifications.clone(),
-                        ));
+                Ok((font, exceptions)) => match serde_json::to_vec(&font) {
+                    Ok(snapshot) => {
+                        let job = PreviewJob {
+                            finished: Arc::default(),
+                            exceptions: exceptions.into(),
+                        };
+                        cache.pending = Some(job.clone());
+                        let worker = cache.worker.expect("browser worker installed");
+                        worker(snapshot, job);
                     }
-                    #[cfg(target_arch = "wasm32")]
-                    match serde_json::to_vec(&font) {
-                        Ok(snapshot) => {
-                            let job = PreviewJob {
-                                finished: Arc::default(),
-                                exceptions: exceptions.into(),
-                            };
-                            cache.pending = Some(job.clone());
-                            let worker = cache.worker.expect("browser worker installed");
-                            worker(snapshot, job);
-                        }
-                        Err(error) => {
-                            cache.result = Some(Err(CompileError::Input(error.to_string())))
-                        }
-                    }
-                }
+                    Err(error) => cache.result = Some(Err(CompileError::Input(error.to_string()))),
+                },
                 Err(error) => cache.result = Some(Err(CompileError::Input(error))),
             }
         }

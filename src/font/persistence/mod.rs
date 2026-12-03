@@ -20,6 +20,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::project::{SourceError, SourceInput};
@@ -169,7 +170,7 @@ pub(crate) struct ImportedUfo {
 impl ImportedUfo {
     pub(crate) fn into_source_input(self, path: PathBuf) -> SourceInput {
         let mut source = SourceInput::from_font(self.font, path);
-        source.preserved_files = self.preserved;
+        source.preserved_files = Arc::new(self.preserved);
         source
     }
 }
@@ -290,7 +291,7 @@ pub(crate) fn load_ufo(path: &Path) -> Result<ImportedUfo, SourceError> {
 pub(crate) struct SourceExport {
     pub(crate) destination: PathBuf,
     pub(crate) font: norad::Font,
-    pub(crate) preserved: PreservedFiles,
+    pub(crate) preserved: Arc<PreservedFiles>,
 }
 
 /// One non-UFO file that must publish atomically with a Save As copy.
@@ -1153,6 +1154,7 @@ fn managed_ufo_files(font: &norad::Font) -> HashSet<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
@@ -1482,12 +1484,12 @@ mod tests {
                 SourceExport {
                     destination: regular.clone(),
                     font: regular_font,
-                    preserved: PreservedFiles::default(),
+                    preserved: Arc::default(),
                 },
                 SourceExport {
                     destination: bold.clone(),
                     font: bold_font,
-                    preserved: PreservedFiles::default(),
+                    preserved: Arc::default(),
                 },
             ],
             None,
@@ -1643,7 +1645,7 @@ mod tests {
         SourceExport {
             destination,
             font: norad::Font::default(),
-            preserved: PreservedFiles::default(),
+            preserved: Arc::default(),
         }
     }
 

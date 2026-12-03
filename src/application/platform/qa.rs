@@ -15,6 +15,9 @@ impl Workspace {
             return;
         }
         let revision = self.font.project.document_revision();
+        #[cfg(not(target_arch = "wasm32"))]
+        let snapshot = self.font.project.snapshot_for_worker();
+        #[cfg(target_arch = "wasm32")]
         let input = match QaInput::capture(&self.font.project, None) {
             Ok(input) => input,
             Err(error) => {
@@ -28,8 +31,8 @@ impl Workspace {
         let notifications = self.notifications.clone();
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
-            let result = input.run().0;
-            *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(Ok(result));
+            let result = QaInput::capture(&snapshot, None).map(|input| input.run().0);
+            *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
             notifications.ready(crate::application::workspace::notifications::BackgroundJob::Qa);
         });
         #[cfg(target_arch = "wasm32")]
