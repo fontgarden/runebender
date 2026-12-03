@@ -425,6 +425,12 @@ impl LayoutInputs {
             glyph.anchors = anchors;
         }
 
+        if project
+            .document_source(source)
+            .is_some_and(|active| locations_match(active.location(), location))
+        {
+            return Ok((inputs, diagnostics));
+        }
         match kerning_at(project, designspace, location) {
             Ok(kerning) => inputs.kerning = kerning,
             Err(error) => diagnostics.push(LayoutDiagnostic {
