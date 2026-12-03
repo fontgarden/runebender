@@ -3,7 +3,7 @@
 
 //! Offline Google Fonts preparation checks for editable sources and OpenType binaries.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -217,12 +217,33 @@ impl QaInput {
             finding.glyphs = self.incompatible.into_iter().take(EXAMPLE_LIMIT).collect();
             report.findings.push(finding);
         }
+        let production_to_source: HashMap<_, _> = self
+            .font
+            .glyphs
+            .iter()
+            .filter_map(|glyph| {
+                Some((
+                    glyph.production_name.as_ref()?.to_string(),
+                    glyph.name.to_string(),
+                ))
+            })
+            .collect();
         let names = self
             .font
             .glyphs
             .iter()
             .map(|glyph| glyph.name.to_string())
+            .chain(production_to_source.keys().cloned())
             .collect();
+        let source_glyphs = |finding: &mut Finding| {
+            for glyph in &mut finding.glyphs {
+                if let Some(source) = production_to_source.get(glyph) {
+                    glyph.clone_from(source);
+                }
+            }
+            let mut seen = HashSet::new();
+            finding.glyphs.retain(|glyph| seen.insert(glyph.clone()));
+        };
         match CompiledFont::export(self.font, ExportCompileOptions::default()) {
             Ok(compiled) => {
                 report.add(
@@ -231,7 +252,10 @@ impl QaInput {
                     "Compiled a production TrueType font",
                 );
                 match OfflineQa.inspect(&compiled.bytes, self.glyphset.as_deref(), &names) {
-                    Ok(checks) => report.findings.extend(checks.findings),
+                    Ok(mut checks) => {
+                        checks.findings.iter_mut().for_each(source_glyphs);
+                        report.findings.extend(checks.findings);
+                    }
                     Err(error) => report.add("opentype", Severity::Fail, error),
                 }
                 if self.profile != QaProfile::Preflight {
@@ -240,7 +264,10 @@ impl QaInput {
                         self.profile,
                         vec![(filename, compiled.bytes.as_ref().clone())],
                     ) {
-                        Ok(findings) => report.findings.extend(findings),
+                        Ok(mut findings) => {
+                            findings.iter_mut().for_each(source_glyphs);
+                            report.findings.extend(findings);
+                        }
                         Err(error) => report.add("fontspector", Severity::Error, error),
                     }
                 }
@@ -412,7 +439,7 @@ fn inferred_glyphsets(font: &FontRef<'_>) -> Vec<&'static GfGlyphset> {
     sets
 }
 
-fn specialist_targets() -> &'static std::collections::HashMap<&'static str, (&'static str, char)> {
+fn specialist_targets() -> &'static HashMap<&'static str, (&'static str, char)> {
     use std::collections::HashMap;
     use std::sync::OnceLock;
 

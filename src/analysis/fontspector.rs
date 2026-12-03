@@ -64,6 +64,7 @@ pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec
     let profile = registry
         .get_profile(name)
         .ok_or_else(|| format!("Fontspector profile {name} is missing"))?;
+    let mut used_names = HashSet::new();
     let files = fonts
         .into_iter()
         .map(|(name, bytes)| {
@@ -78,6 +79,17 @@ pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec
                 "ttf"
             };
             name.set_extension(suffix);
+            let stem = name
+                .file_stem()
+                .ok_or("missing font file stem")?
+                .to_os_string();
+            let mut ordinal = 2;
+            while !used_names.insert(name.clone()) {
+                let mut unique = stem.clone();
+                unique.push(format!("-{ordinal}"));
+                name = PathBuf::from(unique).with_extension(suffix);
+                ordinal += 1;
+            }
             Ok(Testable::new_with_contents(name, bytes))
         })
         .collect::<Result<Vec<_>, String>>()?;
