@@ -1604,7 +1604,7 @@ mod thumbnail_tests {
         let grid = rail();
         let mut harness = TestHarness::create_with_size(
             crate::application::view::default_property_set(),
-            grid,
+            masonry::core::NewWidget::new(grid),
             (246, 240),
         );
         let _ = harness.render();
