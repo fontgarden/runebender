@@ -45,11 +45,11 @@ pub struct CompiledProofRendering {
     pub height_px: u32,
     /// Rendered pixels per font em, independent of the font's units per em.
     pub pixels_per_em: f64,
-    /// Inset from the left and right edges in pixels.
+    /// Inset from the left and right edges, and from the top and bottom edges in vertical text.
     pub margin_px: f64,
     /// First line baseline in pixels from the bottom edge.
     pub first_baseline_px: f64,
-    /// Distance between wrapped line baselines in pixels.
+    /// Distance between wrapped line baselines, or between vertical columns, in pixels.
     pub line_height_px: f64,
     /// RGB paper color, painted beneath the glyphs.
     pub background_rgb: [u8; 3],
@@ -73,6 +73,40 @@ pub struct CompiledProofLine {
     /// Where the line sits across the page.
     #[serde(default)]
     pub align: CompiledProofAlign,
+}
+
+/// Reading direction for one compiled proof.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub enum CompiledProofDirection {
+    /// Horizontal text progressing left to right.
+    #[serde(rename = "ltr")]
+    LeftToRight,
+    /// Horizontal text progressing right to left.
+    #[serde(rename = "rtl")]
+    RightToLeft,
+    /// Vertical text progressing down each column, with columns ordered from right to left.
+    #[serde(rename = "ttb")]
+    TopToBottom,
+}
+
+impl CompiledProofDirection {
+    /// Resolve an optional direction against the older horizontal direction flag.
+    pub fn resolve(direction: Option<Self>, right_to_left: bool) -> Self {
+        direction.unwrap_or(if right_to_left {
+            Self::RightToLeft
+        } else {
+            Self::LeftToRight
+        })
+    }
+
+    /// The direction tag used by proof manifests and HarfBuzz traces.
+    pub fn tag(self) -> &'static str {
+        match self {
+            Self::LeftToRight => "ltr",
+            Self::RightToLeft => "rtl",
+            Self::TopToBottom => "ttb",
+        }
+    }
 }
 
 /// Horizontal placement of a page line.
@@ -115,7 +149,17 @@ impl CompiledProofRendering {
         &self,
         text: &'a str,
     ) -> impl Iterator<Item = (usize, &'a str)> + use<'a> {
-        let limit = if self.lines.is_empty() { 1 } else { usize::MAX };
+        self.shaping_spans(text, CompiledProofDirection::LeftToRight)
+    }
+
+    /// Shape each explicitly positioned line or vertical column independently.
+    pub fn shaping_spans<'a>(
+        &self,
+        text: &'a str,
+        direction: CompiledProofDirection,
+    ) -> impl Iterator<Item = (usize, &'a str)> + use<'a> {
+        let split = !self.lines.is_empty() || direction == CompiledProofDirection::TopToBottom;
+        let limit = if split { usize::MAX } else { 1 };
         text.splitn(limit, '\n').scan(0, |offset, line| {
             let start = *offset;
             *offset += line.len() + 1;
@@ -421,8 +465,12 @@ pub struct CompiledProofRecipe {
     pub text: String,
     /// Normalized variation coordinates in the compiled font's axis order.
     pub normalized_location: Vec<f64>,
-    /// Shape and place glyphs right-to-left when true.
+    /// Legacy horizontal direction when no explicit direction is supplied.
+    #[serde(default)]
     pub right_to_left: bool,
+    /// Optional direction that takes precedence over the legacy flag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<CompiledProofDirection>,
     /// Explicit OpenType feature overrides over the complete text run.
     pub features: Vec<(String, bool)>,
     /// Optional ISO 15924 script override such as `arab`.
@@ -467,6 +515,7 @@ impl CompiledProofRecipe {
             text: selection.text,
             normalized_location: selection.normalized_location,
             right_to_left: selection.right_to_left,
+            direction: None,
             features: selection.features,
             script: selection.script,
             language: selection.language,
@@ -484,6 +533,11 @@ impl CompiledProofRecipe {
         };
         recipe.validate()?;
         Ok(recipe)
+    }
+
+    /// Direction used for shaping and placement.
+    pub fn direction(&self) -> CompiledProofDirection {
+        CompiledProofDirection::resolve(self.direction, self.right_to_left)
     }
 
     /// Validate bounded, finite inputs before expensive outline extraction.
@@ -551,11 +605,25 @@ impl CompiledProofRecipe {
         }) {
             return Err("proof target has an invalid glyph name, cluster or occurrence".into());
         }
+        let direction = self.direction();
+        if direction == CompiledProofDirection::TopToBottom {
+            if self.target.is_some() {
+                return Err("a vertical proof does not support a horizontal detail target".into());
+            }
+            if self.text.split('\n').count() > MAX_PAGE_LINES {
+                return Err(format!(
+                    "a proof accepts at most {MAX_PAGE_LINES} explicit columns"
+                ));
+            }
+            if 2.0 * self.rendering.margin_px >= f64::from(self.rendering.height_px) {
+                return Err("proof margin must leave positive column height".into());
+            }
+        }
         if !self.rendering.lines.is_empty() {
             if self.text.split('\n').count() != self.rendering.lines.len() {
                 return Err("a proof page needs one line setting per line of text".into());
             }
-            if self.right_to_left || self.target.is_some() {
+            if direction != CompiledProofDirection::LeftToRight || self.target.is_some() {
                 return Err("a proof page sets left-to-right text without a target".into());
             }
         }
@@ -574,10 +642,17 @@ pub struct CompiledProofGlyph {
     pub cluster: u32,
     /// Positioned horizontal advance in font units.
     pub x_advance: f64,
+    /// Signed vertical advance in font units.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub y_advance: f64,
     /// Positioned horizontal offset in font units.
     pub x_offset: f64,
     /// Positioned vertical offset in font units.
     pub y_offset: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    value.classify() == std::num::FpCategory::Zero
 }
 
 /// Complete compiled proof data, including PNG bytes.
@@ -719,15 +794,22 @@ fn shape_runs(
     // whole recipe text. `line_ends` holds where each line's glyphs end.
     let mut glyphs = Vec::new();
     let mut line_ends = Vec::new();
-    for (offset, run) in recipe.rendering.shaping_lines(&recipe.text) {
+    let direction = recipe.direction();
+    for (offset, run) in recipe.rendering.shaping_spans(&recipe.text, direction) {
         let offset = u32::try_from(offset).expect("a validated proof fits its cluster type");
-        let shaped = shaper.shape_with_options(
-            run,
-            recipe.right_to_left,
-            &recipe.features,
-            recipe.script.as_deref(),
-            recipe.language.as_deref(),
-        )?;
+        let script = recipe.script.as_deref();
+        let language = recipe.language.as_deref();
+        let shaped = if direction == CompiledProofDirection::TopToBottom {
+            shaper.shape_vertical(run, &recipe.features, script, language)?
+        } else {
+            shaper.shape_with_options(
+                run,
+                direction == CompiledProofDirection::RightToLeft,
+                &recipe.features,
+                script,
+                language,
+            )?
+        };
         if glyphs.len() + shaped.len() > MAX_SHAPED_GLYPHS {
             return Err(format!("proof shapes at most {MAX_SHAPED_GLYPHS} glyphs"));
         }
@@ -741,6 +823,7 @@ fn shape_runs(
                     .cloned(),
                 cluster: glyph.cluster + offset,
                 x_advance: glyph.x_advance,
+                y_advance: glyph.y_advance,
                 x_offset: glyph.x_offset,
                 y_offset: glyph.y_offset,
             }
@@ -789,12 +872,21 @@ pub fn prove(
         .map(|(_, outline)| outline)
         .collect::<Vec<_>>();
     let units_per_em = units_per_em(&snapshot.font.bytes)?;
-    let scene = if recipe.rendering.lines.is_empty() {
+    let direction = recipe.direction();
+    let scene = if direction == CompiledProofDirection::TopToBottom {
+        vertical_scene(
+            &glyphs,
+            &line_ends,
+            &outlines,
+            units_per_em,
+            &recipe.rendering,
+        )?
+    } else if recipe.rendering.lines.is_empty() {
         scene(
             &glyphs,
             &outlines,
             units_per_em,
-            recipe.right_to_left,
+            direction == CompiledProofDirection::RightToLeft,
             &recipe.rendering,
         )?
     } else {
@@ -907,24 +999,7 @@ fn scene(
     right_to_left: bool,
     rendering: &CompiledProofRendering,
 ) -> Result<serde_json::Value, String> {
-    use kurbo::{Affine, Shape as _};
-    use serde_json::json;
-
-    if !units_per_em.is_finite() || units_per_em <= 0.0 {
-        return Err("compiled font has an invalid units-per-em value".into());
-    }
-    rendering.validate()?;
-    let scale = rendering.pixels_per_em / units_per_em;
-    if !scale.is_finite() {
-        return Err("proof scale is non-finite".into());
-    }
-    let mut paths = Vec::with_capacity(glyphs.len());
-    if rendering.background_rgb != [255; 3] {
-        paths.push(json!({
-            "d": format!("M0 0H{}V{}H0Z", rendering.width_px, rendering.height_px),
-            "color": rendering.background_rgb,
-        }));
-    }
+    let scale = proof_scale(units_per_em, rendering)?;
     // HarfRust returns RTL glyphs in visual order with positive advances. Start their pen at
     // the left edge of the right-anchored run, then move forward through that exact order.
     // A zero-advance mark can precede its base and still use its original GPOS offset.
@@ -948,14 +1023,9 @@ fn scene(
         x = f64::from(rendering.width_px) - rendering.margin_px - total_advance;
     }
     let mut baseline = rendering.first_baseline_px;
+    let mut positions = Vec::with_capacity(glyphs.len());
     for glyph in glyphs {
-        let path = outlines
-            .get(usize::from(glyph.glyph_id))
-            .ok_or_else(|| format!("compiled outline missing for glyph {}", glyph.glyph_id))?;
-        if !glyph.x_advance.is_finite()
-            || !glyph.x_offset.is_finite()
-            || !glyph.y_offset.is_finite()
-        {
+        if !glyph.x_advance.is_finite() {
             return Err("compiled glyph positioning contains a non-finite value".into());
         }
         let advance = if right_to_left {
@@ -973,11 +1043,97 @@ fn scene(
         if baseline + rendering.line_height_px > f64::from(rendering.height_px) {
             return Err("proof exceeds the bounded image height".into());
         }
-        let translated = Affine::translate((
-            x + glyph.x_offset * scale,
-            baseline + glyph.y_offset * scale,
-        )) * Affine::scale(scale)
-            * path.as_ref();
+        positions.push((x, baseline));
+        x += advance;
+    }
+    bounded_scene(glyphs, outlines, scale, &positions, rendering)
+}
+
+/// Set vertical runs top to bottom, wrapping at cluster boundaries into columns to the left.
+fn vertical_scene(
+    glyphs: &[CompiledProofGlyph],
+    column_ends: &[usize],
+    outlines: &[Arc<kurbo::BezPath>],
+    units_per_em: f64,
+    rendering: &CompiledProofRendering,
+) -> Result<serde_json::Value, String> {
+    let scale = proof_scale(units_per_em, rendering)?;
+    let inset = rendering.margin_px;
+    let top = f64::from(rendering.height_px) - inset;
+    let mut x = f64::from(rendering.width_px) - inset - rendering.pixels_per_em / 2.0;
+    let mut start = 0;
+    let mut positions = Vec::with_capacity(glyphs.len());
+    for &end in column_ends {
+        let mut y = top;
+        for cluster in glyphs[start..end].chunk_by(|a, b| a.cluster == b.cluster) {
+            let delta = cluster
+                .iter()
+                .map(|glyph| glyph.y_advance * scale)
+                .sum::<f64>();
+            if !delta.is_finite() {
+                return Err("compiled glyph positioning contains a non-finite value".into());
+            }
+            if top + delta < inset {
+                return Err("one shaped cluster exceeds the bounded proof height".into());
+            }
+            if y + delta < inset {
+                x -= rendering.line_height_px;
+                y = top;
+            }
+            if x < inset {
+                return Err("vertical proof exceeds the bounded image width".into());
+            }
+            for glyph in cluster {
+                positions.push((x, y));
+                y += glyph.y_advance * scale;
+            }
+        }
+        start = end;
+        x -= rendering.line_height_px;
+    }
+    bounded_scene(glyphs, outlines, scale, &positions, rendering)
+}
+
+fn proof_scale(units_per_em: f64, rendering: &CompiledProofRendering) -> Result<f64, String> {
+    if !units_per_em.is_finite() || units_per_em <= 0.0 {
+        return Err("compiled font has an invalid units-per-em value".into());
+    }
+    rendering.validate()?;
+    let scale = rendering.pixels_per_em / units_per_em;
+    if !scale.is_finite() {
+        return Err("proof scale is non-finite".into());
+    }
+    Ok(scale)
+}
+
+fn bounded_scene(
+    glyphs: &[CompiledProofGlyph],
+    outlines: &[Arc<kurbo::BezPath>],
+    scale: f64,
+    positions: &[(f64, f64)],
+    rendering: &CompiledProofRendering,
+) -> Result<serde_json::Value, String> {
+    use kurbo::{Affine, Shape as _};
+    use serde_json::json;
+
+    let mut paths = Vec::with_capacity(glyphs.len());
+    if rendering.background_rgb != [255; 3] {
+        paths.push(json!({
+            "d": format!("M0 0H{}V{}H0Z", rendering.width_px, rendering.height_px),
+            "color": rendering.background_rgb,
+        }));
+    }
+    for (glyph, &(x, y)) in glyphs.iter().zip(positions) {
+        let path = outlines
+            .get(usize::from(glyph.glyph_id))
+            .ok_or_else(|| format!("compiled outline missing for glyph {}", glyph.glyph_id))?;
+        if !glyph.x_offset.is_finite() || !glyph.y_offset.is_finite() {
+            return Err("compiled glyph positioning contains a non-finite value".into());
+        }
+        let translated =
+            Affine::translate((x + glyph.x_offset * scale, y + glyph.y_offset * scale))
+                * Affine::scale(scale)
+                * path.as_ref();
         let bounds = translated.bounding_box();
         if !translated.is_empty()
             && (bounds.x0 < 0.0
@@ -992,7 +1148,6 @@ fn scene(
         } else {
             paths.push(json!({"d": translated.to_svg(), "color": rendering.ink_rgb}));
         }
-        x += advance;
     }
     Ok(json!({
         "version": 1,
@@ -1216,6 +1371,7 @@ mod tests {
             text: text.into(),
             normalized_location: vec![normalized_location],
             right_to_left,
+            direction: None,
             features: Vec::new(),
             script: script.map(str::to_owned),
             language: None,
@@ -1262,6 +1418,82 @@ mod tests {
     }
 
     #[test]
+    fn vertical_recipe_shapes_columns_with_global_byte_clusters() {
+        let recipe: CompiledProofRecipe = serde_json::from_value(serde_json::json!({
+            "text": "A\nA",
+            "normalized_location": [0.0],
+            "features": [],
+            "direction": "ttb",
+        }))
+        .unwrap();
+        assert_eq!(recipe.direction(), CompiledProofDirection::TopToBottom);
+        let snapshot = compile(capture(&project()).unwrap()).unwrap();
+        let glyphs = shape_text(&snapshot, &recipe).unwrap();
+        assert_eq!(
+            glyphs.iter().map(|glyph| glyph.cluster).collect::<Vec<_>>(),
+            [0, 2]
+        );
+        assert!(glyphs.iter().all(|glyph| glyph.y_advance < 0.0));
+        assert!(serde_json::to_value(&glyphs[0]).unwrap()["y_advance"].is_number());
+    }
+
+    #[test]
+    fn vertical_scene_moves_down_and_wraps_left_without_splitting_clusters() {
+        use kurbo::{BezPath, Rect, Shape as _};
+
+        let base = CompiledProofGlyph {
+            glyph_id: 0,
+            glyph_name: Some("A".into()),
+            cluster: 0,
+            x_advance: 0.0,
+            y_advance: -500.0,
+            x_offset: -50.0,
+            y_offset: -300.0,
+        };
+        let second = CompiledProofGlyph {
+            cluster: 1,
+            ..base.clone()
+        };
+        let mark = CompiledProofGlyph {
+            y_advance: 0.0,
+            y_offset: 200.0,
+            ..second.clone()
+        };
+        let third = CompiledProofGlyph {
+            cluster: 2,
+            ..base.clone()
+        };
+        let rendering = CompiledProofRendering {
+            width_px: 256,
+            height_px: 128,
+            pixels_per_em: 100.0,
+            margin_px: 8.0,
+            first_baseline_px: 40.0,
+            line_height_px: 80.0,
+            ..CompiledProofRendering::default()
+        };
+        let outlines = [Arc::new(Rect::new(0.0, 20.0, 100.0, 100.0).to_path(0.1))];
+        let output = vertical_scene(
+            &[base, second, mark, third],
+            &[4],
+            &outlines,
+            1000.0,
+            &rendering,
+        )
+        .unwrap();
+        let bounds = |index| {
+            let path: &serde_json::Value = &output["paths"][index];
+            BezPath::from_svg(path["d"].as_str().unwrap())
+                .unwrap()
+                .bounding_box()
+        };
+        assert_eq!(bounds(0_usize), Rect::new(193.0, 92.0, 203.0, 100.0));
+        assert_eq!(bounds(1_usize), Rect::new(193.0, 42.0, 203.0, 50.0));
+        assert_eq!(bounds(2_usize), bounds(1_usize));
+        assert_eq!(bounds(3_usize), Rect::new(113.0, 92.0, 123.0, 100.0));
+    }
+
+    #[test]
     fn rendering_rejects_nonfinite_oversized_and_unusable_layout() {
         let mut recipe = recipe("A", 0.0, false, None);
         recipe.rendering.pixels_per_em = f64::NAN;
@@ -1297,6 +1529,7 @@ mod tests {
             glyph_name: Some("A".into()),
             cluster: 0,
             x_advance: 500.0,
+            y_advance: 0.0,
             x_offset: 0.0,
             y_offset: 0.0,
         };
@@ -1356,6 +1589,7 @@ mod tests {
             glyph_name: None,
             cluster: 0,
             x_advance: 500.0,
+            y_advance: 0.0,
             x_offset: 0.0,
             y_offset: 0.0,
         };
@@ -1435,6 +1669,7 @@ mod tests {
             glyph_name: Some("kasra".into()),
             cluster: 2,
             x_advance: 0.0,
+            y_advance: 0.0,
             x_offset: 40.0,
             y_offset: 60.0,
         };
@@ -1443,6 +1678,7 @@ mod tests {
             glyph_name: Some("beh".into()),
             cluster: 0,
             x_advance: 500.0,
+            y_advance: 0.0,
             x_offset: 0.0,
             y_offset: 0.0,
         };
@@ -1491,6 +1727,7 @@ mod tests {
                 glyph_name: Some("preceding".into()),
                 cluster: 0,
                 x_advance: 500.0,
+                y_advance: 0.0,
                 x_offset: 0.0,
                 y_offset: 0.0,
             },
@@ -1499,6 +1736,7 @@ mod tests {
                 glyph_name: Some("selected".into()),
                 cluster: 1,
                 x_advance: 500.0,
+                y_advance: 0.0,
                 x_offset: 0.0,
                 y_offset: 0.0,
             },
@@ -1573,6 +1811,7 @@ mod tests {
             glyph_name: Some("A".into()),
             cluster: 0,
             x_advance: 500.0,
+            y_advance: 0.0,
             x_offset: 0.0,
             y_offset: 0.0,
         };

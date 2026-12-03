@@ -367,6 +367,7 @@ mod tests {
                 text: "A".into(),
                 normalized_location: Vec::new(),
                 right_to_left: false,
+                direction: None,
                 features: Vec::new(),
                 script: None,
                 language: None,

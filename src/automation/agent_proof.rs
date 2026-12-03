@@ -202,7 +202,7 @@ pub fn tools() -> Vec<Tool> {
     let handle = json!({"type":"string","minLength":1,"maxLength":32});
     let mut result = vec![Tool {
         name: "proof_start".into(),
-        description: "Capture the exact canonical live revision and enqueue a full-family compiled PNG proof. Does not mutate or save the font. Repeating a retained operation_key with the identical request returns the original handle; different payloads reject. Poll proof_status. At most eight retained jobs per document; release terminal jobs explicitly. The handle retains this proof only, not reusable font bytes.".into(),
+        description: "Capture the exact canonical live revision and enqueue a full-family compiled PNG proof. Set recipe.direction to ttb for vertical columns. Does not mutate or save the font. Repeating a retained operation_key with the identical request returns the original handle; different payloads reject. Poll proof_status. At most eight retained jobs per document; release terminal jobs explicitly. The handle retains this proof only, not reusable font bytes.".into(),
         parameters: json!({"type":"object","additionalProperties":false,
             "required":["expected_document_epoch","expected_document_revision","operation_key","recipe"],
             "properties":{
@@ -210,11 +210,12 @@ pub fn tools() -> Vec<Tool> {
                 "expected_document_revision":{"type":"integer","minimum":0},
                 "operation_key":{"type":"string","minLength":1,"maxLength":128},
                 "recipe":{"type":"object","additionalProperties":false,
-                    "required":["text","normalized_location","right_to_left","features"],
+                    "required":["text","normalized_location","features"],
                     "properties":{
                         "text":{"type":"string","minLength":1,"maxLength":4096},
                         "normalized_location":{"type":"array","maxItems":64,"items":{"type":"number","minimum":-1,"maximum":1}},
-                        "right_to_left":{"type":"boolean"},
+                        "right_to_left":{"type":"boolean","default":false},
+                        "direction":{"enum":["ltr","rtl","ttb",null]},
                         "features":{"type":"array","maxItems":64,"items":{"type":"array","minItems":2,"maxItems":2,"prefixItems":[{"type":"string","minLength":4,"maxLength":4},{"type":"boolean"}]}},
                         "script":{"type":["string","null"],"minLength":4,"maxLength":4},
                         "language":{"type":["string","null"],"minLength":1,"maxLength":35},
@@ -341,6 +342,7 @@ mod tests {
                     text: "A".into(),
                     normalized_location: vec![],
                     right_to_left: false,
+                    direction: None,
                     features: vec![],
                     script: None,
                     language: None,
@@ -363,6 +365,7 @@ mod tests {
                     glyph_name: Some("A".into()),
                     cluster: 0,
                     x_advance: 500.0,
+                    y_advance: 0.0,
                     x_offset: 0.0,
                     y_offset: 0.0,
                 }],

@@ -15,12 +15,15 @@ Its reference drawings are geometric test fixtures.
 ## Record a case
 
 Each entry in the JSON array has a name, the literal proof text, and an expected list of glyphs in paint order.
-Each glyph entry gives the glyph name, UTF-8 byte offset into the text, horizontal advance, horizontal offset, and vertical offset.
+Each glyph entry gives the glyph name, UTF-8 byte offset into the text, signed advance along the reading axis, horizontal offset, and vertical offset.
 The three distances are in font units.
 Use a user-space axis tag and coordinate in `location`, for example `{"wght": 550}`.
 Omitted axes take their default positions.
 Unknown axes and out-of-range positions are errors.
-Use `features` for tag-to-boolean overrides, `right_to_left` for an RTL run, and the optional `script` and `language` entries for an ISO 15924 script and a BCP 47 language.
+Use `features` for tag-to-boolean overrides and the optional `script` and `language` entries for an ISO 15924 script and a BCP 47 language.
+Use `"direction": "ltr"`, `"direction": "rtl"`, or `"direction": "ttb"` to choose horizontal or vertical shaping.
+Existing manifests can continue to select right-to-left shaping with `"right_to_left": true`.
+For a vertical case, the advance in each placement is the signed vertical advance, typically negative.
 
 Start a new case with `"expected": []`.
 Run it on the approved source with `--json`, inspect the actual sequence and its rendering, and copy the reviewed placements into `expected`.
@@ -36,6 +39,8 @@ hb-shape --utf8-clusters --cluster-level=1 --variations=wght=550 Core.ttf AV
 Pass `--images DIR` to write a PNG for every case to a **new** directory.
 The numbers start at one and follow manifest order.
 Optional `rendering` settings set the proof dimensions, scale, margins, and baseline.
+Vertical proofs start at the top-right, wrap at cluster boundaries toward the left, and start a new column at each newline.
+In a vertical proof `line_height_px` sets the distance between columns and the horizontal baseline setting is unused.
 To protect an outline or mark from a visual regression even when advances and offsets stay the same, keep the reviewed PNG next to the manifest and set `reference_png` to its filename.
 The check compares decoded RGBA pixels and dimensions.
 When an output directory is requested, it includes both images for reference cases.

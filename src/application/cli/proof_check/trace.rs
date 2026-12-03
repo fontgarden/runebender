@@ -7,7 +7,7 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use runebender::font::compiler::proof::CompiledProofSnapshot;
+use runebender::font::compiler::proof::{CompiledProofDirection, CompiledProofSnapshot};
 use runebender::text::shape::script_runs;
 use runebender::workflows::process::{self, ProcessCancellation, ProcessLimits, ProcessOutcome};
 use serde_json::{Value, json};
@@ -20,13 +20,16 @@ pub(super) fn run(case: &Case, snapshot: &CompiledProofSnapshot) -> Result<Value
     let mut runs = Vec::new();
     let started = Instant::now();
     let mut budget = 8 * 1024 * 1024;
-    let direction = if case.right_to_left { "rtl" } else { "ltr" };
-    let features = case
+    let direction = CompiledProofDirection::resolve(case.direction, case.right_to_left);
+    let mut features = case
         .features
         .iter()
         .map(|(tag, &on)| format!("{tag}={}", u8::from(on)))
-        .collect::<Vec<_>>()
-        .join(",");
+        .collect::<Vec<_>>();
+    if direction == CompiledProofDirection::TopToBottom && !case.features.contains_key("vkrn") {
+        features.push("vkrn=1".into());
+    }
+    let features = features.join(",");
     let variations = case
         .location
         .iter()
@@ -36,11 +39,15 @@ pub(super) fn run(case: &Case, snapshot: &CompiledProofSnapshot) -> Result<Value
 
     let ranges = case
         .rendering
-        .shaping_lines(&case.text)
+        .shaping_spans(&case.text, direction)
         .flat_map(|(start, line)| {
-            script_runs(line, case.right_to_left, case.script.as_deref())
-                .into_iter()
-                .map(move |range| (start + range.start)..(start + range.end))
+            script_runs(
+                line,
+                direction == CompiledProofDirection::RightToLeft,
+                case.script.as_deref(),
+            )
+            .into_iter()
+            .map(move |range| (start + range.start)..(start + range.end))
         });
     for range in ranges {
         let text = &case.text[range.clone()];
@@ -67,7 +74,7 @@ pub(super) fn run(case: &Case, snapshot: &CompiledProofSnapshot) -> Result<Value
         ]);
         command
             .arg(format!("--unicodes={unicodes}"))
-            .arg(format!("--direction={direction}"))
+            .arg(format!("--direction={}", direction.tag()))
             .arg(format!(
                 "--language={}",
                 case.language.as_deref().unwrap_or("und")
@@ -124,7 +131,7 @@ pub(super) fn run(case: &Case, snapshot: &CompiledProofSnapshot) -> Result<Value
     }
     Ok(json!({
         "engine": "hb-shape", "font_sha256": snapshot.font_sha256(),
-        "direction": direction, "runs": runs,
+        "direction": direction.tag(), "runs": runs,
     }))
 }
 

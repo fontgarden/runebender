@@ -337,6 +337,11 @@ Registries: `src/automation/live.rs`, `src/automation/agent_edit.rs`,
 `src/automation/agent_proof.rs`, `src/automation/agent_graph.rs`,
 `src/automation/tool_contracts.rs`.
 
+Set `recipe.direction` to `ttb` in `proof_start` for a compiled vertical text proof.
+Columns start at the right and progress left, with newline characters starting new columns.
+The compiled glyph result includes signed `y_advance` values when present.
+See [project proofs](guides/PROJECT-PROOFS.md) for shared rendering options and the headless CLI workflow.
+
 The live `spacing_scan` tool reads a root source, ranks spacing candidates, and returns a report for the requested offset and limit.
 Set `include_sheet` to receive the corresponding SVG in `proof_svg`.
 The shell command `runebender spacing-scan FONT --out DIR` creates a new directory containing the report and SVG.

@@ -9,7 +9,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use runebender::font::compiler::proof::{
-    self, CompiledProofGlyph, CompiledProofRecipe, CompiledProofRendering, CompiledProofSnapshot,
+    self, CompiledProofDirection, CompiledProofGlyph, CompiledProofRecipe, CompiledProofRendering,
+    CompiledProofSnapshot,
 };
 use runebender::font::project::Project;
 use serde::{Deserialize, Serialize};
@@ -34,17 +35,24 @@ pub(super) struct Args {
     trace_case: Option<String>,
 }
 
-/// One glyph in paint order: name, UTF-8 cluster, advance, x offset and y offset.
+/// One glyph in paint order: name, UTF-8 cluster, signed advance along the reading axis, x offset and y offset.
 type Placement = (String, u32, f64, f64, f64);
 
-fn placement(glyph: CompiledProofGlyph) -> Result<Placement, CliError> {
+fn placement(
+    glyph: CompiledProofGlyph,
+    direction: CompiledProofDirection,
+) -> Result<Placement, CliError> {
     let name = glyph
         .glyph_name
         .ok_or_else(|| CliError::failed(format!("unnamed glyph {}", glyph.glyph_id)))?;
     Ok((
         name,
         glyph.cluster,
-        glyph.x_advance,
+        if direction == CompiledProofDirection::TopToBottom {
+            glyph.y_advance
+        } else {
+            glyph.x_advance
+        },
         glyph.x_offset,
         glyph.y_offset,
     ))
@@ -96,6 +104,7 @@ struct Case {
     location: BTreeMap<String, f32>,
     #[serde(default)]
     right_to_left: bool,
+    direction: Option<CompiledProofDirection>,
     #[serde(default)]
     features: BTreeMap<String, bool>,
     script: Option<String>,
@@ -126,6 +135,7 @@ impl Case {
             text: self.text.clone(),
             normalized_location: normalized.coords().iter().map(|v| v.to_f64()).collect(),
             right_to_left: self.right_to_left,
+            direction: self.direction,
             features: self.features.iter().map(|(k, v)| (k.clone(), *v)).collect(),
             script: self.script.clone(),
             language: self.language.clone(),
@@ -212,6 +222,7 @@ pub(super) fn check(args: &Args) -> CommandResult {
         let recipe = case
             .recipe(&font)
             .map_err(|e| CliError::usage(format!("{}: {e}", case.name)))?;
+        let direction = recipe.direction();
         let (glyphs, pixels_match) = case.measure(
             &snapshot,
             recipe,
@@ -221,7 +232,7 @@ pub(super) fn check(args: &Args) -> CommandResult {
         )?;
         let actual = glyphs
             .into_iter()
-            .map(placement)
+            .map(|glyph| placement(glyph, direction))
             .collect::<Result<Vec<_>, _>>()?;
         let trace = if args.trace_case.as_ref() == Some(&case.name) {
             Some(trace::run(case, &snapshot).map_err(CliError::failed)?)

@@ -956,6 +956,7 @@ mod tests {
             text: "مكتبة".into(),
             normalized_location: vec![],
             right_to_left: true,
+            direction: None,
             features: vec![],
             script: Some("arab".into()),
             language: Some("ar".into()),
