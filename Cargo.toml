@@ -99,7 +99,9 @@ objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, 
 
 [dev-dependencies]
 masonry_testing = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf" }
+proptest = { version = "1", default-features = false, features = ["std"] }
 syn = { version = "2.0.119", features = ["full", "visit"] }
+tempfile = "3.27.0"
 
 [patch.crates-io]
 # Metal/wgpu still require block 0.1.6. This reviewed fork replaces its uninhabited
