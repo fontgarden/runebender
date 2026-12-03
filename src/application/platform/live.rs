@@ -95,12 +95,18 @@ impl Workspace {
                 | "graph_trace"
         ) || (call.name == "graph_mutate"
             && graph_mutation_changes_content(call));
-        let refusal = if call.name == "graph_run"
+        let refusal = if call.name == "graph_run" && self.live_graph_session().is_none() {
+            Some((
+                "graph_not_initialized",
+                "Discover or open the graph in Runebender before requesting a run",
+            ))
+        } else if call.name == "graph_run"
             && self.live_graph_session().is_some_and(|session| {
                 runebender::workflows::graph_live::contains_specimen_script(
                     &session.snapshot().graph,
                 )
-            }) {
+            })
+        {
             Some((
                 "specimen_script_refused",
                 "Run specimen scripts from the native Graph view",
@@ -781,6 +787,29 @@ mod tests {
             app.call_remote_live(&call, RemoteLivePolicy::Interactive)["error_code"],
             "editor_approval_pending"
         );
+    }
+
+    #[test]
+    fn remote_graph_run_requires_an_initialized_graph_before_approval() {
+        let mut app = Workspace::untitled().unwrap();
+        assert!(app.live_graph_session().is_none());
+        let call = runebender::automation::agent::ToolCall {
+            name: "graph_run".into(),
+            arguments: serde_json::json!({}),
+        };
+        for policy in [
+            RemoteLivePolicy::Interactive,
+            RemoteLivePolicy::Headless {
+                allow_test_automation: true,
+            },
+        ] {
+            assert_eq!(
+                app.call_remote_live(&call, policy)["error_code"],
+                "graph_not_initialized"
+            );
+            assert!(app.pending_live_approval.is_none());
+            assert!(app.live_graph_session().is_none());
+        }
     }
 
     #[test]

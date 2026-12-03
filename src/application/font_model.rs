@@ -106,15 +106,20 @@ pub(crate) fn submit_document_job<T: Send + 'static>(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+type LayoutWork = Box<dyn FnOnce() + Send>;
+#[cfg(not(target_arch = "wasm32"))]
+type LayoutMailbox = (Arc<Mutex<Option<LayoutWork>>>, mpsc::SyncSender<()>);
+#[cfg(not(target_arch = "wasm32"))]
+type LayoutWorker = OnceLock<Result<LayoutMailbox, String>>;
+
+#[cfg(not(target_arch = "wasm32"))]
 fn submit_layout_job<T: Send + 'static>(
+    worker: &LayoutWorker,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<DocumentJob<T>, String> {
-    type Work = Box<dyn FnOnce() + Send>;
-    type Mailbox = (Arc<Mutex<Option<Work>>>, mpsc::SyncSender<()>);
-    static WORKER: OnceLock<Result<Mailbox, String>> = OnceLock::new();
-    let mailbox = WORKER
+    let mailbox = worker
         .get_or_init(|| {
-            let mailbox = Arc::new(Mutex::new(None::<Work>));
+            let mailbox = Arc::new(Mutex::new(None::<LayoutWork>));
             let pending = mailbox.clone();
             let (wake, receiver) = mpsc::sync_channel(1);
             std::thread::Builder::new()
@@ -162,7 +167,8 @@ fn layout_burst_keeps_only_the_latest_pending_job_and_leaves_document_io_free() 
     let deadline = Duration::from_secs(10);
     let (release, blocked) = mpsc::channel();
     let (started, running) = mpsc::channel();
-    let _barrier = submit_layout_job(move || {
+    let worker = LayoutWorker::new();
+    let _barrier = submit_layout_job(&worker, move || {
         started.send(()).unwrap();
         blocked
             .recv_timeout(deadline)
@@ -171,11 +177,21 @@ fn layout_burst_keeps_only_the_latest_pending_job_and_leaves_document_io_free() 
     .unwrap();
     running.recv_timeout(deadline).unwrap();
 
+    let other_worker = LayoutWorker::new();
+    let other = submit_layout_job(&other_worker, || Ok("other model")).unwrap();
+    assert_eq!(
+        other.result.recv_timeout(deadline).unwrap(),
+        Ok("other model")
+    );
+
     let (ran, completed) = mpsc::channel();
     let pending = (0..50)
         .map(|index| {
             let ran = ran.clone();
-            submit_layout_job(move || ran.send(index).map_err(|error| error.to_string())).unwrap()
+            submit_layout_job(&worker, move || {
+                ran.send(index).map_err(|error| error.to_string())
+            })
+            .unwrap()
         })
         .collect::<Vec<_>>();
     drop(ran);
@@ -480,7 +496,7 @@ impl FontModel {
             if background_documents() {
                 cache.pending = None;
                 let project = self.project.snapshot_for_layout();
-                match submit_layout_job(move || {
+                match submit_layout_job(&cache.worker, move || {
                     read_live_layout(project.project(), source, at_active, &location, &tables)
                 }) {
                     Ok(job) => {
@@ -1995,6 +2011,8 @@ fn read_live_layout(
 /// The last build of the live layout and the state it was built from.
 #[derive(Default)]
 struct LiveLayoutCache {
+    #[cfg(not(target_arch = "wasm32"))]
+    worker: LayoutWorker,
     #[cfg(not(target_arch = "wasm32"))]
     pending: Option<DocumentJob<PreparedLayout>>,
     #[cfg(not(target_arch = "wasm32"))]

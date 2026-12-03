@@ -310,7 +310,7 @@ pub(crate) struct VariableData {
     /// Position of each glyph in `font.glyphs`, which is a plain list that finds a name by
     /// scanning. Kept current by [`Self::push_geometry`] and [`Self::reindex_geometry`].
     geometry_index: Shared<HashMap<String, usize>>,
-    component_dependents: HashMap<String, BTreeSet<GlyphLayerAddress>>,
+    component_dependents: Shared<HashMap<String, BTreeSet<GlyphLayerAddress>>>,
     /// What recent layer commits changed, oldest first, one entry per revision they produced.
     /// A revision produced any other way has no entry; see [`Self::layer_changes_since`].
     layer_changes: std::collections::VecDeque<(u64, Vec<LayerChange>)>,
@@ -1051,7 +1051,7 @@ impl VariableData {
                 Self::update_component_dependents(&mut dependents, &address, None, Some(layer));
             }
         }
-        self.component_dependents = dependents;
+        self.component_dependents = dependents.into();
     }
 
     fn update_component_dependents(

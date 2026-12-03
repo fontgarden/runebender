@@ -220,8 +220,13 @@ fn exchange(
                 | std::io::ErrorKind::Interrupted
         )
     };
-    let mut stream =
-        TcpStream::connect_timeout(&address, remaining()?.min(polling)).map_err(failure)?;
+    let mut stream = loop {
+        match TcpStream::connect_timeout(&address, remaining()?.min(polling)) {
+            Ok(stream) => break stream,
+            Err(error) if retry(&error) => {}
+            Err(error) => return Err(failure(error)),
+        }
+    };
     while !request.is_empty() {
         stream
             .set_write_timeout(Some(remaining()?.min(polling)))
