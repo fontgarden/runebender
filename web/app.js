@@ -316,21 +316,21 @@ async function saveSources(intoNewFolder) {
     downloadSources(true);
   }
 }
-async function compileSnapshot(snapshot) {
+async function compileSnapshot(snapshot, preview = true) {
   const worker = new Worker(wasm.exportWorkerUrl, { type: 'module' });
   try {
     return await new Promise((resolve, reject) => {
       worker.onmessage = ({ data }) => data.error ? reject(data.error) : resolve(data.bytes);
       worker.onerror = event => reject(event.message || 'Could not start the font compiler worker');
       worker.onmessageerror = () => reject('Could not read the compiled font');
-      worker.postMessage({ bindingsUrl: wasm.bindingsUrl, snapshot }, [snapshot.buffer]);
+      worker.postMessage({ bindingsUrl: wasm.bindingsUrl, snapshot, preview }, [snapshot.buffer]);
     });
   } finally {
     worker.terminate();
   }
 }
 async function downloadExport(name, snapshot) {
-  const bytes = await compileSnapshot(snapshot);
+  const bytes = await compileSnapshot(snapshot, false);
   const url = URL.createObjectURL(new Blob([bytes], { type: 'font/ttf' }));
   const link = document.createElement('a');
   link.download = name;

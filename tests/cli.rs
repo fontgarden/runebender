@@ -134,7 +134,7 @@ fn a_font_that_does_not_compile_is_a_failure() {
     let (dir, ufo) = scratch_ufo();
     std::fs::write(
         ufo.join("features.fea"),
-        "feature liga { sub nosuchglyph by A; } liga;\n",
+        "feature liga {\n sub nosuchglyph by A;\n} liga;\n",
     )
     .expect("write features");
     let out = dir.0.join("Font.ttf");
@@ -146,7 +146,26 @@ fn a_font_that_does_not_compile_is_a_failure() {
     ]);
     assert_eq!(code, 4, "{result}");
     assert_eq!(result["ok"], false);
+    let error = &result["error"];
+    assert!(
+        error["message"].as_str().unwrap().contains("nosuchglyph"),
+        "{error}"
+    );
+    assert!(error["message"].as_str().unwrap().contains('\n'), "{error}");
+    assert!(
+        !error["diagnostics"].as_array().unwrap().is_empty(),
+        "{error}"
+    );
     assert!(!out.exists(), "nothing is written for a failed compile");
+    std::fs::write(&out, b"existing export").unwrap();
+    let (code, _) = run(&[
+        "compile",
+        ufo.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 4);
+    assert_eq!(std::fs::read(&out).unwrap(), b"existing export");
     // A missing source is still a usage error.
     let (code, _) = run(&[
         "compile",

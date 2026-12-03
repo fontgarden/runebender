@@ -165,10 +165,15 @@ pub const PSNAMES_KEY: &str = "public.postscriptNames";
 
 /// Looks up the production name for `glyph` in `public.postscriptNames`, if set.
 pub fn read_production_name(font: &norad::Font, glyph: &str) -> Option<String> {
-    match font.lib.get(PSNAMES_KEY)? {
-        plist::Value::Dictionary(d) => d.get(glyph)?.as_string().map(str::to_string),
-        _ => None,
-    }
+    production_names(&font.lib)?
+        .get(glyph)?
+        .as_string()
+        .map(str::to_owned)
+}
+
+/// Production name mapping retained in the source library.
+pub(crate) fn production_names(lib: &plist::Dictionary) -> Option<&plist::Dictionary> {
+    lib.get(PSNAMES_KEY)?.as_dictionary()
 }
 
 /// Rename references without rebuilding lib values or changing production names.

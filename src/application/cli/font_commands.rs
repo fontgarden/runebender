@@ -87,6 +87,15 @@ pub(in crate::application::cli) struct CompileArgs {
     /// New TTF file to write.
     #[arg(long)]
     out: PathBuf,
+    /// Export a static instance at normalized axis coordinates such as Weight=0.5.
+    #[arg(long = "instance", value_name = "AXIS=VALUE", value_delimiter = ',')]
+    instance: Vec<String>,
+    /// Preserve source glyph names in the exported post table.
+    #[arg(long)]
+    source_names: bool,
+    /// Produce VARC for supported variable components.
+    #[arg(long)]
+    varc: bool,
 }
 
 /// Compile a single-source or variable project without overwriting an existing output.
@@ -94,15 +103,62 @@ pub(in crate::application::cli) struct CompileArgs {
 /// A source that does not load and an output that cannot be created are usage errors.
 /// A source that loads and does not compile is a failure.
 pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult {
-    use std::io::Write as _;
+    use runebender::font::compiler::{CompiledFont, ExportCompileOptions};
+    use runebender::font::var_model::Location;
+    use runebender::workflows::guarded_file::{self, GuardedFileError};
+    if !args
+        .out
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("ttf"))
+    {
+        return Err(CliError::usage(
+            "the pinned fontc backend supports TrueType (.ttf) output",
+        ));
+    }
     let project = Project::load(&args.source).map_err(CliError::usage)?;
-    let compiled = project.compile().map_err(CliError::failed)?;
-    let mut file = std::fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&args.out)
-        .map_err(CliError::usage)?;
-    file.write_all(&compiled.bytes).map_err(CliError::failed)?;
+    let mut location = Location::new();
+    for coordinate in &args.instance {
+        let (axis, value) = coordinate
+            .split_once('=')
+            .ok_or_else(|| CliError::usage("--instance expects AXIS=VALUE"))?;
+        let value = value.parse::<f64>().map_err(CliError::usage)?;
+        if location.insert(axis.to_owned(), value).is_some() {
+            return Err(CliError::usage(format!("duplicate instance axis {axis}")));
+        }
+    }
+    let snapshot = if location.is_empty() {
+        project.babelfont_snapshot()
+    } else {
+        project.static_babelfont_snapshot(&location)
+    }
+    .map_err(CliError::failed)?;
+    let compiled = CompiledFont::export(
+        snapshot,
+        ExportCompileOptions {
+            production_names: !args.source_names,
+            produce_varc_table: args.varc,
+        },
+    )
+    .map_err(|error| CliError::failed_typed(&error))?;
+    let parent = args
+        .out
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    guarded_file::write_guarded(
+        parent,
+        &args.out,
+        &compiled.bytes,
+        None,
+        usize::MAX,
+        ".runebender-export",
+    )
+    .map_err(|error| match error {
+        GuardedFileError::AlreadyExists => {
+            CliError::usage(format!("{} already exists", args.out.display()))
+        }
+        _ => CliError::failed(format!("{}: {error:?}", args.out.display())),
+    })?;
     let bytes = compiled.bytes.len();
     Ok(CommandOutput::new(
         json!({"ok":true,"output":args.out,"bytes":bytes}),

@@ -193,6 +193,108 @@ fn draw_glyph(
     Ok(pen.0)
 }
 
+/// One diagnostic in the flattened feature source supplied to the compiler.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct FeatureDiagnostic {
+    /// Byte range in that feature source.
+    pub span: std::ops::Range<usize>,
+    /// Whether this message is an error.
+    pub is_error: bool,
+    /// Description supplied by fea-rs.
+    pub message: String,
+}
+
+/// A production compilation failure with its full human-readable report.
+#[derive(Debug, serde::Serialize)]
+pub struct CompileError {
+    /// Full compiler output including feature-source lines.
+    pub message: String,
+    /// Structured diagnostics when the feature compiler reports them.
+    pub diagnostics: Vec<FeatureDiagnostic>,
+}
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+impl From<String> for CompileError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            diagnostics: Vec::new(),
+        }
+    }
+}
+
+impl From<fontc::Error> for CompileError {
+    fn from(error: fontc::Error) -> Self {
+        if let fontc::Error::Backend(fontbe::error::Error::FeaCompileError(fea)) = error {
+            let diagnostics = fea
+                .diagnostics()
+                .into_iter()
+                .flat_map(|set| set.diagnostics())
+                .map(|diagnostic| FeatureDiagnostic {
+                    span: diagnostic.span(),
+                    is_error: diagnostic.is_error(),
+                    message: diagnostic.text().to_owned(),
+                })
+                .collect();
+            Self {
+                message: fea.display_verbose().to_string(),
+                diagnostics,
+            }
+        } else {
+            error.to_string().into()
+        }
+    }
+}
+
+/// Editor compilation keeps source glyph names for selection, shaping and proof overlays.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PreviewCompileOptions;
+
+/// Production OpenType options shared by native, browser and headless exports.
+#[derive(Clone, Copy, Debug)]
+pub struct ExportCompileOptions {
+    /// Use the source production names in the OpenType post table.
+    pub production_names: bool,
+    /// Emit a VARC table for supported variable components.
+    pub produce_varc_table: bool,
+}
+
+impl Default for ExportCompileOptions {
+    fn default() -> Self {
+        Self {
+            production_names: true,
+            produce_varc_table: false,
+        }
+    }
+}
+
+impl From<PreviewCompileOptions> for CompilationOptions {
+    fn from(_: PreviewCompileOptions) -> Self {
+        Self {
+            dont_use_production_names: true,
+            produce_varc_table: false,
+            ..Self::default()
+        }
+    }
+}
+
+impl From<ExportCompileOptions> for CompilationOptions {
+    fn from(options: ExportCompileOptions) -> Self {
+        Self {
+            dont_use_production_names: !options.production_names,
+            produce_varc_table: options.produce_varc_table,
+            ..Self::default()
+        }
+    }
+}
+
 /// A compiled, immutable revision, shared by shaping and binary export.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledFont {
@@ -276,29 +378,46 @@ impl CompiledFont {
             .collect()
     }
 
-    /// Compile the same snapshot used for preview or export.
+    /// Compile an editor snapshot with its original source glyph names.
     /// `head.modified` uses the captured creation time, not the export wall clock.
     pub fn build(font: babelfont::Font) -> Result<Self, String> {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Self::build_inner(font)))
-                .map_err(|_| {
-                    "The font compiler stopped unexpectedly; check source compatibility".to_string()
-                })?
-        }
-        #[cfg(target_arch = "wasm32")]
-        Self::build_inner(font)
+        Self::build_with_options(font, PreviewCompileOptions.into()).map_err(|error| error.message)
     }
 
-    fn build_inner(mut font: babelfont::Font) -> Result<Self, String> {
-        if font.masters.is_empty() || font.glyphs.iter().next().is_none() {
-            return Err("the font needs a source and at least one glyph".into());
+    /// Compile an export snapshot with production naming and variable component options.
+    pub fn export(
+        font: babelfont::Font,
+        options: ExportCompileOptions,
+    ) -> Result<Self, CompileError> {
+        Self::build_with_options(font, options.into())
+    }
+
+    fn build_with_options(
+        font: babelfont::Font,
+        options: CompilationOptions,
+    ) -> Result<Self, CompileError> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                Self::build_inner(font, options)
+            }))
+            .map_err(|_| {
+                "The font compiler stopped unexpectedly; check source compatibility".to_string()
+            })?
         }
-        let options = CompilationOptions {
-            dont_use_production_names: true,
-            produce_varc_table: false,
-            ..CompilationOptions::default()
-        };
+        #[cfg(target_arch = "wasm32")]
+        Self::build_inner(font, options)
+    }
+
+    fn build_inner(
+        mut font: babelfont::Font,
+        options: CompilationOptions,
+    ) -> Result<Self, CompileError> {
+        if font.masters.is_empty() || font.glyphs.iter().next().is_none() {
+            return Err("the font needs a source and at least one glyph"
+                .to_string()
+                .into());
+        }
         // This snapshot already represents UFO semantics. The convenience compiler
         // applies Glyphs feature rewrites whose AST cannot parse fractional rule
         // conditions. Preserve raw FEA and pass the Babelfont IR source to fontc.
@@ -319,9 +438,8 @@ impl CompiledFont {
         font.source = None;
         font.features.include_paths.clear();
         let source = BabelfontIrSource::new(font, options);
-        let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())
-            .map_err(|error| one_line(&error.to_string()))?;
-        Self::from_bytes(stable_modified_timestamp(bytes)?)
+        let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())?;
+        Ok(Self::from_bytes(stable_modified_timestamp(bytes)?)?)
     }
 
     /// Index the glyphs and variation axes of a compiled OpenType font for proofing.
@@ -347,36 +465,6 @@ impl CompiledFont {
             glyph_ids,
         })
     }
-}
-
-/// A compiler message on one line, for a panel row or the status bar.
-///
-/// A feature-file error can span several lines; its first line names the fault,
-/// and the count of the other lines tells the reader that more text exists.
-fn one_line(message: &str) -> String {
-    let mut lines = message
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty());
-    let first = lines.next().unwrap_or("the compiler failed").to_string();
-    match lines.count() {
-        0 => first,
-        more => format!("{first} (and {more} more lines)"),
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn a_compiler_message_is_one_line() {
-    assert_eq!(
-        one_line("'tet-hb' has interpolation-incompatible paths"),
-        "'tet-hb' has interpolation-incompatible paths"
-    );
-    assert_eq!(
-        one_line("feature error\n  at line 3\n\n  at line 9\n"),
-        "feature error (and 2 more lines)"
-    );
-    assert_eq!(one_line(""), "the compiler failed");
 }
 
 #[cfg(test)]
@@ -702,7 +790,11 @@ impl Project {
             )?;
             font.masters.push(master);
         }
+        let format = self.variable.source_formats.get(&default_id);
         for glyph in &mut font.glyphs.0 {
+            if let Some(name) = format.and_then(|source| source.production_name(&glyph.name)) {
+                glyph.production_name = Some(name.into());
+            }
             let sources = self.glyph_sources(&glyph.name)?;
             let source_glyph_metadata =
                 self.document_source_glyph_metadata(default_id, &glyph.name);
@@ -756,7 +848,8 @@ impl Project {
 
     /// Compile current unsaved sources into a complete static or variable TTF.
     pub fn compile(&self) -> Result<CompiledFont, String> {
-        CompiledFont::build(self.babelfont_snapshot()?)
+        CompiledFont::export(self.babelfont_snapshot()?, ExportCompileOptions::default())
+            .map_err(|error| error.message)
     }
 
     /// The snapshot of the background preview compile, and what it changed so that it compiles.

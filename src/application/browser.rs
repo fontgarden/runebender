@@ -49,10 +49,15 @@ thread_local! {
 /// Compile the immutable font snapshot in a dedicated browser worker.
 #[wasm_bindgen]
 #[expect(unreachable_pub, reason = "exported to JavaScript by wasm-bindgen")]
-pub fn compile_export(snapshot: &[u8]) -> Result<Vec<u8>, JsError> {
+pub fn compile_export(snapshot: &[u8], preview: bool) -> Result<Vec<u8>, JsError> {
     let font = serde_json::from_slice(snapshot)?;
-    let compiled = runebender::font::compiler::CompiledFont::build(font)
-        .map_err(|error| JsError::new(&error))?;
+    use runebender::font::compiler::{CompiledFont, ExportCompileOptions};
+    let compiled = if preview {
+        CompiledFont::build(font)
+    } else {
+        CompiledFont::export(font, ExportCompileOptions::default()).map_err(|error| error.message)
+    }
+    .map_err(|error| JsError::new(&error))?;
     Ok(Arc::unwrap_or_clone(compiled.bytes))
 }
 use xilem::WidgetView;

@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use babelfont::LayerType;
 use fontdrasil::coords::{DesignCoord, DesignLocation};
 
-use super::{CompiledFont, metadata};
+use super::{CompiledFont, ExportCompileOptions, metadata};
 use crate::font::hoi::curvature_bound;
 use crate::font::model::kerning::group_fallback;
 use crate::font::project::Project;
@@ -289,7 +289,11 @@ impl Project {
 
     /// Compile a static instance directly from exact evaluated outlines, then convert to OpenType.
     pub fn compile_static(&self, location: &Location) -> Result<CompiledFont, String> {
-        CompiledFont::build(self.static_babelfont_snapshot(location)?)
+        CompiledFont::export(
+            self.static_babelfont_snapshot(location)?,
+            ExportCompileOptions::default(),
+        )
+        .map_err(|error| error.message)
     }
 }
 

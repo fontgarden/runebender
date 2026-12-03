@@ -9,6 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::formats::metadata::lib_keys;
+
 /// Glyph-free UFO structure and opaque resources retained for exact persistence.
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::font) struct SourceFormatData {
@@ -65,18 +67,24 @@ impl SourceFormatData {
         font
     }
 
+    pub(in crate::font) fn production_name(&self, glyph: &str) -> Option<&str> {
+        lib_keys::production_names(&self.lib)?
+            .get(glyph)?
+            .as_string()
+    }
+
     /// Update supported font-lib references without changing opaque source data.
     pub(in crate::font) fn rename_glyph_references(
         &mut self,
         old: &str,
         new: &str,
     ) -> Result<bool, String> {
-        crate::formats::metadata::lib_keys::rename_glyph_lib_references(&mut self.lib, old, new)
+        lib_keys::rename_glyph_lib_references(&mut self.lib, old, new)
     }
 
     /// Remove supported font-lib references to one glyph.
     pub(in crate::font) fn remove_glyph_references(&mut self, name: &str) -> Result<bool, String> {
-        crate::formats::metadata::lib_keys::remove_glyph_lib_references(&mut self.lib, name)
+        lib_keys::remove_glyph_lib_references(&mut self.lib, name)
     }
 
     pub(in crate::font) fn default_layer_name(&self) -> &str {

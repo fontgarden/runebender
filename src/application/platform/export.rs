@@ -1,7 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Export the live document through the same Rust compiler used by preview.
+//! Compile and publish production TrueType files from the live document.
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
@@ -30,7 +30,21 @@ fn run(
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let stem = source.file_stem().unwrap_or_default().to_string_lossy();
     let path = directory.join(format!("{stem}.ttf"));
-    std::fs::write(&path, compiled.bytes.as_slice()).map_err(|error| error.to_string())?;
+    use runebender::workflows::guarded_file::{self, GuardedFileError};
+    let expected = match guarded_file::read_regular(&path, usize::MAX) {
+        Ok((bytes, _)) => Some(guarded_file::revision(&bytes)),
+        Err(GuardedFileError::NotFound) => None,
+        Err(error) => return Err(format!("{}: {error:?}", path.display())),
+    };
+    guarded_file::write_guarded(
+        &directory,
+        &path,
+        &compiled.bytes,
+        expected.as_deref(),
+        usize::MAX,
+        ".runebender-export",
+    )
+    .map_err(|error| format!("{}: {error:?}", path.display()))?;
     Ok(format!("Exported {}", path.display()))
 }
 
@@ -53,8 +67,12 @@ impl Workspace {
         let worker = finished.clone();
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
-            let result = runebender::font::compiler::CompiledFont::build(snapshot)
-                .and_then(|compiled| run(source, compiled));
+            let result = runebender::font::compiler::CompiledFont::export(
+                snapshot,
+                runebender::font::compiler::ExportCompileOptions::default(),
+            )
+            .map_err(|error| error.message)
+            .and_then(|compiled| run(source, compiled));
             *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
         });
         #[cfg(target_arch = "wasm32")]

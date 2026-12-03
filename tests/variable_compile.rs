@@ -930,3 +930,25 @@ fn a_held_preview_starts_no_compile_until_the_gesture_ends() {
         .unwrap();
     assert_eq!(shaped[0].x_advance, 900.0);
 }
+
+#[test]
+fn production_export_uses_ufo_names_while_preview_keeps_source_names() {
+    let mut font = project().encode_ufo_source(SourceId(0)).unwrap();
+    let mut names = plist::Dictionary::new();
+    names.insert("A".into(), "uni0041".into());
+    font.lib
+        .insert("public.postscriptNames".into(), names.into());
+    let project = Project::from_source(SourceInput::from_font(font, "Fixture.ufo".into())).unwrap();
+    let exported = project.compile().unwrap();
+    let post = skrifa::FontRef::new(&exported.bytes)
+        .unwrap()
+        .post()
+        .unwrap();
+    assert!(post.glyph_names().any(|(_, name)| name == "uni0041"));
+    let preview = project.compiled_preview().unwrap();
+    let post = skrifa::FontRef::new(&preview.bytes)
+        .unwrap()
+        .post()
+        .unwrap();
+    assert!(post.glyph_names().any(|(_, name)| name == "A"));
+}
