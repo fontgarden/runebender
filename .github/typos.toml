@@ -24,6 +24,8 @@ extend-exclude = [
 extend-ignore-re = ['--shapers=ot']
 
 [default.extend-identifiers]
+# rustix uses the POSIX write-only open flag name.
+WRONLY = "WRONLY"
 # OpenType axis/table tags are fixed external identifiers, not English spellings.
 ital = "ital"
 opsz = "opsz"
