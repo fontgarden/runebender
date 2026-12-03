@@ -22,16 +22,7 @@ const MAP: &str = "docs/ARCHITECTURE.md";
 
 /// Top-level entries whose paths the document may name.
 const REPOSITORY_ROOTS: &[&str] = &[
-    ".github/",
-    "assets/",
-    "benches/",
-    "crates/",
-    "docs/",
-    "examples/",
-    "scripts/",
-    "skills/",
-    "src/",
-    "tests/",
+    ".github/", "assets/", "benches/", "crates/", "docs/", "scripts/", "skills/", "src/", "tests/",
     "web/",
 ];
 

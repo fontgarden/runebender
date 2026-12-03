@@ -102,10 +102,6 @@ name = "runebender"
 path = "src/main.rs"
 required-features = ["application"]
 
-[[example]]
-name = "macos_vibrancy"
-required-features = ["application"]
-
 [[test]]
 name = "cli"
 required-features = ["application"]

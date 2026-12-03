@@ -10,7 +10,7 @@
 
 # Checked-in app artwork, documentation images, and test fixtures.
 !/assets/icons/runebender.png
-!/docs/examples/**/*.png
+!/docs/guides/examples/**/*.png
 !/tests/fixtures/**
 !/web/icons/*.png
 

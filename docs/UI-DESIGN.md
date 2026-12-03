@@ -216,7 +216,7 @@ To use the backdrop, enable `blurBackground`; its color and opacity are independ
 Run with `RUNEBENDER_FRAME_STATS=1` to have the window render every frame and report its frame cadence on stderr, which is how the backdrop's cost is measured.
 The original zero-overlay test can be reproduced with `blurTintOpacity = 0.0`.
 Earlier 0.8 and 0.65 tint settings appeared washed out.
-The small Xilem example in `examples/macos_vibrancy.rs` reproduced bright, jagged edges on translucent text and shapes.
+A small Xilem diagnostic reproduced bright, jagged edges on translucent text and shapes.
 An isolated comparison with Vello 0.10.0 and wgpu 30.0.1 still reproduced those artifacts.
 Backporting [wgpu #9922](https://github.com/gfx-rs/wgpu/pull/9922) made the demo and editor text smooth, as confirmed by the user on-screen.
 The native dependencies now pin a Xilem fork that applies the equivalent Metal premultiplication workaround to the supported renderer versions.
