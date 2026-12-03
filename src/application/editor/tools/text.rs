@@ -938,6 +938,7 @@ impl TextState {
                     advance: item.advance_width,
                     nominal_width: item.nominal_width,
                     spacing_before: item.spacing_before,
+                    vertical_cell: item.vertical_cell,
                     active: active == Some((item.index, item.cluster_glyph)),
                     selected,
                 })
@@ -1044,6 +1045,7 @@ impl TextState {
 pub(crate) struct PlacedSort {
     pub nominal_width: f64,
     pub spacing_before: f64,
+    pub vertical_cell: Option<masonry::kurbo::Rect>,
     pub index: usize,
     pub cluster_glyph: Option<usize>,
     pub outline: Arc<BezPath>,

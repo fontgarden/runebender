@@ -63,6 +63,9 @@ impl TextBuffer {
     /// Place every drawn sort and the caret in font units.
     /// Lines stack downward by `line_height`; LTR lines start at x `0` and RTL lines share one right edge at the widest line. Kerning and bidi run order are applied. Absorbed sorts and line breaks get no item.
     pub fn layout(&self, line_height: f64) -> TextLayout {
+        if self.is_vertical() {
+            return self.vertical_layout(line_height);
+        }
         let mut items = Vec::with_capacity(self.sorts.len());
         let mut caret_positions = vec![0.0; self.sorts.len() + 1];
         let mut cursor_y = 0.0;
@@ -137,6 +140,7 @@ impl TextBuffer {
                             x: x + glyph.dx,
                             y: y + glyph.dy,
                             advance_width: glyph.advance,
+                            vertical_cell: None,
                         });
                         x += glyph.advance;
                     }
@@ -149,9 +153,10 @@ impl TextBuffer {
             }
 
             let line_width = x;
-            let line_left = match direction {
-                TextDirection::LeftToRight => 0.0,
-                TextDirection::RightToLeft => rtl_line_start_x - line_width,
+            let line_left = if direction == TextDirection::RightToLeft {
+                rtl_line_start_x - line_width
+            } else {
+                0.0
             };
             if line_left != 0.0 {
                 for item in &mut items[line_items_start..] {
@@ -181,9 +186,57 @@ impl TextBuffer {
         }
     }
 
+    fn vertical_layout(&self, line_height: f64) -> TextLayout {
+        let width = line_height.max(1.0);
+        let mut items = Vec::with_capacity(self.sorts.len());
+        let mut caret_positions = vec![0.0; self.sorts.len() + 1];
+        let mut cursor_x = 0.0;
+        for (column, (start, end)) in self.line_ranges().enumerate() {
+            let x = -(column as f64) * width;
+            let mut y = 0.0;
+            for index in start..end {
+                if !self.sorts[index].absorbed {
+                    for glyph in self.placed_glyphs(index) {
+                        let next_y = y - glyph.advance;
+                        let cell = kurbo::Rect::new(
+                            x - width * 0.5,
+                            y.min(next_y),
+                            x + width * 0.5,
+                            y.max(next_y),
+                        );
+                        items.push(TextLayoutItem {
+                            index,
+                            cluster_glyph: glyph.cluster_glyph,
+                            x: x + glyph.dx,
+                            y: y + glyph.dy,
+                            advance_width: glyph.advance,
+                            nominal_width: width,
+                            spacing_before: 0.0,
+                            vertical_cell: Some(cell),
+                        });
+                        y = next_y;
+                    }
+                }
+                caret_positions[index + 1] = y;
+            }
+            if (start..=end).contains(&self.cursor) {
+                cursor_x = x;
+            }
+        }
+        TextLayout {
+            items,
+            cursor_x,
+            cursor_y: caret_positions[self.cursor],
+            caret_positions,
+        }
+    }
+
     /// Place every drawn sort on one visual line at y `0`, for the preview strip.
     /// Consecutive lines that read the same way run on as one paragraph. Kerning is applied within a run but never across a line break.
     pub fn preview_layout(&self) -> Vec<TextLayoutItem> {
+        if self.is_vertical() {
+            return self.layout(self.glyph_inventory.units_per_em).items;
+        }
         // The strip is one visual line. Lines that read the same way run
         // on into each other as a single paragraph — an Arabic paragraph
         // keeps reading right to left across its line breaks — while the
@@ -227,6 +280,7 @@ impl TextBuffer {
                             nominal_width: glyph.advance,
                             spacing_before: if position == 0 { kern } else { 0.0 },
                             advance_width: glyph.advance,
+                            vertical_cell: None,
                         });
                         x += glyph.advance;
                     }
@@ -298,10 +352,10 @@ impl TextBuffer {
                 cluster_glyph: item.cluster_glyph,
             };
         }
-        let target_line = self.line_number_for_y(y, line_height.max(1.0), ascender, descender);
-        let (line_start, line_end) = self.line_range_for_number(target_line);
+        let (line, inline) = self.line_at_point(x, y, line_height.max(1.0), ascender, descender);
+        let (line_start, line_end) = self.line_range_for_number(line);
         TextHit {
-            cursor: self.nearest_cursor_for_line(x, line_start, line_end, layout),
+            cursor: self.nearest_cursor_for_line(inline, line_start, line_end, layout),
             active_sort: None,
             cluster_glyph: None,
         }
@@ -321,6 +375,31 @@ impl TextBuffer {
             .take(line_number.saturating_add(1))
             .last()
             .unwrap_or((self.sorts.len(), self.sorts.len()))
+    }
+
+    pub(super) fn line_at_point(
+        &self,
+        x: f64,
+        y: f64,
+        line_height: f64,
+        ascender: f64,
+        descender: f64,
+    ) -> (usize, f64) {
+        if self.is_vertical() {
+            let nearest = (0..self.line_count())
+                .min_by(|&a, &b| {
+                    (x + a as f64 * line_height)
+                        .abs()
+                        .total_cmp(&(x + b as f64 * line_height).abs())
+                })
+                .unwrap_or(0);
+            (nearest, y)
+        } else {
+            (
+                self.line_number_for_y(y, line_height, ascender, descender),
+                x,
+            )
+        }
     }
 
     pub(super) fn line_number_for_y(
@@ -362,13 +441,19 @@ impl TextBuffer {
         }
 
         let line_height = line_height.max(1.0);
-        let target_line = self.line_number_for_y(y, line_height, ascender, descender);
+        let (target_line, _) = self.line_at_point(x, y, line_height, ascender, descender);
         let (line_start, line_end) = self.line_range_for_number(target_line);
         for item in layout
             .items
             .iter()
             .filter(|item| (line_start..line_end).contains(&item.index))
         {
+            if let Some(cell) = item.vertical_cell {
+                if x >= cell.x0 && x < cell.x1 && y >= cell.y0 && y < cell.y1 {
+                    return Some(*item);
+                }
+                continue;
+            }
             // Min edges inclusive, max edges exclusive, as `kurbo::Rect::contains` tests them.
             let within_x = x >= item.x && x < item.x + item.advance_width;
             let within_y = y >= item.y + descender && y < item.y + ascender;
@@ -447,12 +532,33 @@ impl TextBuffer {
             .shaped
             .0
             .get(&index)
-            .filter(|cluster| cluster.glyphs.len() > 1);
+            .filter(|cluster| self.is_vertical() || cluster.glyphs.len() > 1);
         let own = cluster.is_none().then(|| {
-            let (dx, dy) = self.shaped_offset(index);
+            let name = self.sort_glyph_name(index).unwrap_or_default();
+            let advance = self.sort_advance(index);
+            let (advance, dx, dy) = if self.is_vertical() {
+                let height = self
+                    .glyph_inventory
+                    .heights
+                    .get(name)
+                    .copied()
+                    .unwrap_or(self.glyph_inventory.units_per_em);
+                let origin = self
+                    .glyph_inventory
+                    .vertical_metrics
+                    .glyphs
+                    .get(name)
+                    .map_or(self.glyph_inventory.units_per_em * 0.8, |metric| {
+                        metric.origin
+                    });
+                (height, -advance * 0.5, -origin)
+            } else {
+                let (dx, dy) = self.shaped_offset(index);
+                (advance, dx, dy)
+            };
             PlacedGlyph {
-                name: self.sort_glyph_name(index).unwrap_or_default(),
-                advance: self.sort_advance(index),
+                name,
+                advance,
                 dx,
                 dy,
                 cluster_glyph: None,

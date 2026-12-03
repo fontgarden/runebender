@@ -412,6 +412,7 @@ impl Workspace {
                 "direction": self.text_dir.map(|direction| match direction {
                     runebender::text::buffer::TextDirection::LeftToRight => "ltr",
                     runebender::text::buffer::TextDirection::RightToLeft => "rtl",
+                    runebender::text::buffer::TextDirection::TopToBottom => "ttb",
                 }).unwrap_or("auto"),
                 "features_disabled": disabled,
                 "feature_overrides": self.text_feature_overrides,

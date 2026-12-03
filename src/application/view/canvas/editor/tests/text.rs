@@ -92,6 +92,42 @@ fn outline_tools_use_the_active_sorts_origin() {
 }
 
 #[test]
+fn vertical_text_keys_follow_columns_and_extend_the_selection() {
+    use masonry::core::keyboard::{KeyboardEvent, Modifiers};
+    use runebender::text::buffer::TextDirection;
+
+    let mut editor = widget();
+    let mut text = crate::application::editor::tools::text::TextState::test_buffer();
+    text.buffer.clear();
+    text.buffer.set_direction(TextDirection::TopToBottom);
+    text.buffer.insert_text("AB\nAB");
+    text.buffer.set_cursor(0);
+    editor.text = Some(text);
+    editor.tool = Tool::Text;
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (600, 400));
+    harness.focus_on(Some(harness.root_id()));
+    for (key, modifiers, cursor, selection) in [
+        (NamedKey::ArrowDown, Modifiers::empty(), 1, None),
+        (NamedKey::ArrowLeft, Modifiers::empty(), 4, None),
+        (NamedKey::ArrowUp, Modifiers::SHIFT, 3, Some(3..4)),
+        (NamedKey::ArrowRight, Modifiers::empty(), 0, None),
+    ] {
+        harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(key),
+            modifiers,
+            ..KeyboardEvent::default()
+        }));
+        harness.edit_root_widget(|root| {
+            let buffer = &root.widget.text.as_ref().unwrap().buffer;
+            assert_eq!(buffer.cursor(), cursor);
+            assert_eq!(buffer.selection_range(), selection);
+        });
+    }
+}
+
+#[test]
 fn parked_text_does_not_consume_outline_tool_typing() {
     use masonry::core::Ime;
     use masonry::core::keyboard::{Code, KeyboardEvent, Modifiers};

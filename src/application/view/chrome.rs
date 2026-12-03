@@ -91,7 +91,7 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     ))
 }
 
-/// LTR, RTL, and automatic writing-direction controls.
+/// Writing-direction controls.
 ///
 /// Up whenever a glyph is open, not only under the text tool: the
 /// direction is a property of what is being reviewed, not of the tool
@@ -115,6 +115,7 @@ pub(crate) fn direction_chips(app: &Workspace) -> impl WidgetView<Workspace> + u
         (
             chip("LTR", Some(TextDirection::LeftToRight)),
             chip("RTL", Some(TextDirection::RightToLeft)),
+            chip("Vertical", Some(TextDirection::TopToBottom)),
             chip("Auto", None),
         ),
     )

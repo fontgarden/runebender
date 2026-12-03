@@ -164,6 +164,33 @@ impl EditorWidget {
         let Some(text) = &self.text else {
             return;
         };
+        if text.buffer.is_vertical() {
+            let caret = text.caret();
+            let half_em = text.line_height * 0.5;
+            let cell = Rect::new(
+                caret.x - half_em,
+                caret.y - half_em,
+                caret.x + half_em,
+                caret.y,
+            );
+            let bounds = text.placed().into_iter().fold(cell, |bounds, sort| {
+                bounds
+                    .union(sort.outline.bounding_box() + sort.origin.to_vec2())
+                    .union(sort.vertical_cell.unwrap_or(cell))
+            });
+            let height = (self.size.height - PANEL_HEIGHT - METRICS_CARD_BOTTOM).max(1.0);
+            let zoom = ((self.size.width * 0.8) / bounds.width().max(1.0))
+                .min(height * 0.8 / bounds.height().max(1.0))
+                .max(0.001);
+            let center = bounds.center();
+            self.session.viewport.zoom = zoom;
+            self.session.viewport.offset = kurbo::Vec2::new(
+                self.size.width * 0.5 - center.x * zoom,
+                height * 0.5 + center.y * zoom,
+            );
+            self.session.fitted = true;
+            return;
+        }
         let m = self.session.metrics;
         let width: f64 = text
             .placed()

@@ -161,15 +161,23 @@ impl EditorWidget {
         let mark = (sort_height_px * 0.05).clamp(1.5, 24.0);
         let metric_ys = text_sort_metric_ys(m);
         let placed = text.placed();
+        let sort_box = |sort: &crate::application::editor::tools::text::PlacedSort| {
+            let bounds = sort.vertical_cell.unwrap_or_else(|| {
+                Rect::new(
+                    sort.origin.x,
+                    sort_bottom + sort.origin.y,
+                    sort.origin.x + sort.nominal_width,
+                    sort_top + sort.origin.y,
+                )
+            });
+            view_affine.transform_rect_bbox(bounds)
+        };
+        let vertical = text.buffer.is_vertical();
         let rule = Stroke::new(DesignStroke::Hairline.px());
         let fixed_scale =
             self.view.thickness && self.interp.is_none() && self.view.thickness_reference.is_some();
         for sort in &placed {
-            let box_ = Rect::from_points(
-                view_affine * Point::new(sort.origin.x, sort_bottom + sort.origin.y),
-                view_affine
-                    * Point::new(sort.origin.x + sort.nominal_width, sort_top + sort.origin.y),
-            );
+            let box_ = sort_box(sort);
             let kern_target = match self.drag {
                 Drag::Kern { grabbed, .. } => Some(grabbed),
                 Drag::None if self.tool == Tool::Text && self.kern_alt_down => {
@@ -189,12 +197,8 @@ impl EditorWidget {
             }
         }
         // Paint every background before any glyph ink, including overhangs.
-        for sort in &placed {
-            let box_ = Rect::from_points(
-                view_affine * Point::new(sort.origin.x, sort_bottom + sort.origin.y),
-                view_affine
-                    * Point::new(sort.origin.x + sort.nominal_width, sort_top + sort.origin.y),
-            );
+        for sort in placed.iter().filter(|_| !vertical) {
+            let box_ = sort_box(sort);
             if sort.spacing_before.abs() >= 0.5 {
                 let x = (view_affine
                     * Point::new(sort.origin.x - sort.spacing_before, sort.origin.y))
@@ -269,7 +273,7 @@ impl EditorWidget {
         }
         // Draw crosses over every sort's quiet rules, including shared
         // boundaries. Only the Text tool draws marks on the active sort.
-        if mark >= 3.0 {
+        if mark >= 3.0 && !vertical {
             for sort in placed.iter().filter(|sort| !sort.active).chain(
                 placed
                     .iter()
@@ -310,6 +314,16 @@ impl EditorWidget {
             // inward triangular caps scaled from its on-screen height. It
             // uses the same single outline stroke as the sort corners.
             let caret = text.caret();
+            if vertical {
+                let half_width = text.line_height * 0.5;
+                let left = view_affine * Point::new(caret.x - half_width, caret.y);
+                let right = view_affine * Point::new(caret.x + half_width, caret.y);
+                painter
+                    .stroke(Line::new(left, right), &rule, pal.outline)
+                    .draw();
+                self.paint_metrics(painter);
+                return false;
+            }
             let top = view_affine * Point::new(caret.x, caret.y + sort_top);
             let bottom = view_affine * Point::new(caret.x, caret.y + sort_bottom);
             let cursor = pal.outline;

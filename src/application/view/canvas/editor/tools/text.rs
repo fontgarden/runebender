@@ -263,6 +263,34 @@ pub(in super::super) fn typing_key(
                 text.buffer.insert_line_break();
                 (true, true)
             }
+            Key::Named(arrow @ (NamedKey::ArrowLeft | NamedKey::ArrowRight))
+                if text.buffer.is_vertical() =>
+            {
+                let delta = if *arrow == NamedKey::ArrowLeft { 1 } else { -1 };
+                if shift {
+                    text.buffer
+                        .extend_selection_vertically(delta, text.line_height);
+                } else {
+                    text.buffer.move_cursor_vertically(delta, text.line_height);
+                }
+                (true, false)
+            }
+            Key::Named(NamedKey::ArrowUp) if text.buffer.is_vertical() => {
+                if shift {
+                    text.buffer.extend_selection_visual_left();
+                } else {
+                    text.buffer.move_cursor_visual_left();
+                }
+                (true, false)
+            }
+            Key::Named(NamedKey::ArrowDown) if text.buffer.is_vertical() => {
+                if shift {
+                    text.buffer.extend_selection_visual_right();
+                } else {
+                    text.buffer.move_cursor_visual_right();
+                }
+                (true, false)
+            }
             Key::Named(NamedKey::ArrowLeft) => {
                 if shift {
                     text.buffer.extend_selection_visual_left();

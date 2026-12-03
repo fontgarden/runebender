@@ -99,6 +99,9 @@ impl TextBuffer {
     /// Marks are skipped on both sides: a grabbed mark kerns as its base, and the pair is that
     /// base and the base before it, with the marks of the earlier base moving with it.
     pub fn drag_pair(&self, grabbed: usize) -> Option<(&str, &str, usize, bool, f64)> {
+        if self.is_vertical() {
+            return None;
+        }
         let (start, end) = self.line_range_for_number(self.line_number_for_sort(grabbed));
         let runs = self.visual_runs_for_line(start, end);
         let run = runs.iter().find(|r| r.sorts.contains(&grabbed))?;

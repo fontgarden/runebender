@@ -157,7 +157,13 @@ impl TextBuffer {
     /// shaper takes its script from the first character, and the Arabic
     /// features, including the lam-alef ligature, never run.
     pub(super) fn shape_with_font(&mut self) -> Option<bool> {
-        let Some(font) = self.shaping_font() else {
+        let vertical = self.is_vertical();
+        let font = if vertical {
+            self.inventory_shaping_font()
+        } else {
+            self.shaping_font()
+        };
+        let Some(font) = font else {
             self.shaped.0.clear();
             return None;
         };
@@ -169,7 +175,15 @@ impl TextBuffer {
         for line in 0..self.line_count() {
             let (line_start, line_end) = self.line_range_for_number(line);
 
-            for bidi_run in self.visual_runs_for_line(line_start, line_end).iter() {
+            let runs = if vertical {
+                Arc::new(vec![VisualRun::new(
+                    false,
+                    (line_start..line_end).collect(),
+                )])
+            } else {
+                self.visual_runs_for_line(line_start, line_end)
+            };
+            for bidi_run in runs.iter() {
                 // A glyph inserted by name must break shaping on either side: dropping it
                 // from the input would let its neighbors join or form a ligature across it.
                 for sorts in bidi_run
@@ -190,13 +204,23 @@ impl TextBuffer {
                         text.push(character);
                         absorbed[sort_index] = true;
                     }
-                    let Ok(shaped) = font.shape_with_options(
-                        &text,
-                        bidi_run.rtl,
-                        &self.feature_overrides,
-                        self.script_override.as_deref(),
-                        self.language_override.as_deref(),
-                    ) else {
+                    let direction = if vertical {
+                        font.shape_vertical(
+                            &text,
+                            &self.feature_overrides,
+                            self.script_override.as_deref(),
+                            self.language_override.as_deref(),
+                        )
+                    } else {
+                        font.shape_with_options(
+                            &text,
+                            bidi_run.rtl,
+                            &self.feature_overrides,
+                            self.script_override.as_deref(),
+                            self.language_override.as_deref(),
+                        )
+                    };
+                    let Ok(shaped) = direction else {
                         self.shaped.0.clear();
                         return None;
                     };
@@ -211,13 +235,24 @@ impl TextBuffer {
                                     .glyph_name(glyph.glyph_id)
                                     .unwrap_or(".notdef")
                                     .to_owned(),
-                                advance: glyph.x_advance,
+                                advance: if vertical {
+                                    -glyph.y_advance
+                                } else {
+                                    glyph.x_advance
+                                },
                                 x_offset: glyph.x_offset,
                                 y_offset: glyph.y_offset,
                             })
                             .collect();
                         let own = if bidi_run.rtl { glyphs.len() - 1 } else { 0 };
-                        updates.push((sort_index, glyphs[own].name.clone(), glyphs[own].advance));
+                        let advance = if vertical {
+                            self.glyph_inventory
+                                .advance(&glyphs[own].name)
+                                .unwrap_or_else(|| self.sort_advance(sort_index))
+                        } else {
+                            glyphs[own].advance
+                        };
+                        updates.push((sort_index, glyphs[own].name.clone(), advance));
                         clusters.insert(sort_index, ShapedCluster { glyphs, own });
                         absorbed[sort_index] = false;
                     }
@@ -234,7 +269,7 @@ impl TextBuffer {
         // Keep only what layout cannot read from the sort: an offset, or more than one glyph.
         clusters.retain(|_, cluster| {
             let (x, y) = cluster.own_offset();
-            cluster.glyphs.len() > 1 || x != 0.0 || y != 0.0
+            vertical || cluster.glyphs.len() > 1 || x != 0.0 || y != 0.0
         });
         let clusters_changed = clusters != self.shaped.0;
         self.shaped.0 = clusters;

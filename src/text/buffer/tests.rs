@@ -7,6 +7,52 @@
 
 use super::*;
 
+#[test]
+fn vertical_columns_shape_edit_and_hit_test() {
+    let mut buffer = TextBuffer::new();
+    buffer.set_glyph_inventory(TextGlyphInventory {
+        unicode: HashMap::from([(u32::from('一'), "one".into())]),
+        widths: HashMap::from([("one".into(), 500.0), ("one.vert".into(), 500.0)]),
+        heights: HashMap::from([("one".into(), 850.0), ("one.vert".into(), 725.0)]),
+        features: "languagesystem DFLT dflt; feature vert { sub one by one.vert; } vert;".into(),
+        units_per_em: 1000.0,
+        ..TextGlyphInventory::default()
+    });
+    buffer.set_direction(TextDirection::TopToBottom);
+    assert_eq!(buffer.insert_text("一一\n一"), 4);
+    let layout = buffer.layout(1000.0);
+    assert_eq!(layout.caret_positions, [0.0, -725.0, -1450.0, 0.0, -725.0]);
+    assert_eq!((layout.cursor_x, layout.cursor_y), (-1000.0, -725.0));
+    assert_eq!(buffer.item_glyph_name(&layout.items[0]), Some("one.vert"));
+    assert_eq!(
+        layout.items[0].vertical_cell,
+        Some(kurbo::Rect::new(-500.0, -725.0, 500.0, 0.0)),
+    );
+    assert_eq!(
+        buffer
+            .hit_test(0.0, -900.0, 1000.0, 800.0, -200.0)
+            .active_sort,
+        Some(1)
+    );
+    assert_eq!(
+        buffer.place_cursor_at(0.0, -140.0, 1000.0, 800.0, -200.0),
+        0
+    );
+    buffer.extend_selection_visual_right();
+    assert_eq!(buffer.selected_text().as_deref(), Some("一"));
+    assert!(buffer.move_cursor_vertically(1, 1000.0));
+    assert_eq!(buffer.cursor(), 4);
+    assert!(buffer.selection_range().is_none());
+    assert!(buffer.drag_pair(1).is_none());
+
+    buffer.set_auto_direction();
+    buffer.refresh_shaping();
+    assert_eq!(buffer.direction(), TextDirection::LeftToRight);
+    let horizontal = buffer.layout(1000.0);
+    assert!(horizontal.items[0].vertical_cell.is_none());
+    assert_eq!(buffer.item_glyph_name(&horizontal.items[0]), Some("one"));
+}
+
 /// Typing after a seeded active sort must lay out to the right of
 /// it, with the active index stable. Regression test for a GPUI
 /// overlap.

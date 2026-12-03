@@ -81,12 +81,22 @@ impl EditorWidget {
     /// Give the text line inputs that the app read again, keeping what was typed, and keep
     /// the active sort in place on the screen.
     pub(super) fn refresh_text(&mut self, inputs: &TextInputs) {
+        let is_vertical = |editor: &Self| {
+            editor
+                .text
+                .as_ref()
+                .is_some_and(|text| text.buffer.is_vertical())
+        };
+        let was_vertical = is_vertical(self);
         self.change_text_anchored(|text| {
             text.refresh(inputs);
             true
         });
         // A gesture that is still in progress applies its values to the new inputs.
         self.follow_gesture();
+        if is_vertical(self) != was_vertical {
+            self.fit_text();
+        }
     }
 
     /// Run `change` on the text line, then move the viewport by the distance on the screen

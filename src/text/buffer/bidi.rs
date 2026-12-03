@@ -21,7 +21,7 @@ impl TextBuffer {
         self.auto_direction
     }
 
-    /// Pin every line to one direction (the toolbar's LTR / RTL).
+    /// Pin every line to the chosen reading direction.
     pub fn set_direction(&mut self, direction: TextDirection) {
         self.direction = direction;
         self.auto_direction = false;
@@ -29,7 +29,15 @@ impl TextBuffer {
 
     /// Go back to per-line detection.
     pub fn set_auto_direction(&mut self) {
+        if self.is_vertical() {
+            self.direction = TextDirection::default();
+        }
         self.auto_direction = true;
+    }
+
+    /// Whether the buffer reads top to bottom.
+    pub fn is_vertical(&self) -> bool {
+        self.direction == TextDirection::TopToBottom
     }
 
     /// Sorts of one line in visual order, left to right, grouped into
@@ -82,6 +90,9 @@ impl TextBuffer {
     /// Primary caret positions in screen order on a mixed-direction line.
     /// At an embedding boundary the paragraph-direction run owns the primary caret.
     fn mixed_carets(&self) -> Option<Vec<usize>> {
+        if self.is_vertical() {
+            return None;
+        }
         let (start, end) = self.line_range_for_number(self.line_number_for_sort(self.cursor));
         let runs = self.visual_runs_for_line(start, end);
         if !runs.iter().any(|run| run.rtl) || !runs.iter().any(|run| !run.rtl) {
@@ -117,7 +128,7 @@ impl TextBuffer {
             }
             return;
         }
-        if right == (self.cursor_direction() == TextDirection::LeftToRight) {
+        if right == (self.cursor_direction() != TextDirection::RightToLeft) {
             self.step_cursor_right();
         } else {
             self.step_cursor_left();
@@ -137,7 +148,7 @@ impl TextBuffer {
         {
             return stops[if right { a.max(b) } else { a.min(b) }];
         }
-        if right == (self.cursor_direction() == TextDirection::LeftToRight) {
+        if right == (self.cursor_direction() != TextDirection::RightToLeft) {
             range.end
         } else {
             range.start

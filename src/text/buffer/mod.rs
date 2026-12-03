@@ -75,6 +75,8 @@ pub enum TextDirection {
     LeftToRight,
     /// Reads right to left, as Arabic and Hebrew do.
     RightToLeft,
+    /// Reads from top to bottom, with new columns added to the left.
+    TopToBottom,
 }
 
 /// What a sort holds: a glyph with its metrics, or a line break.
@@ -137,11 +139,11 @@ pub struct TextProofSelection {
 pub struct TextLayout {
     /// One entry per drawn sort. Line breaks and absorbed sorts have no item.
     pub items: Vec<TextLayoutItem>,
-    /// Screen-space x of each logical insertion boundary, including bidi run transitions.
+    /// Font-unit insertion boundaries along x in horizontal lines and y in vertical columns.
     pub caret_positions: Vec<f64>,
     /// Caret x in font units, at the edge the caret's line reads from when the line is empty.
     pub cursor_x: f64,
-    /// Caret baseline y. Lines go down, so line `n` sits at `-n * line_height`.
+    /// Caret y in font units along the column or on the horizontal line baseline.
     pub cursor_y: f64,
 }
 
@@ -159,16 +161,18 @@ pub struct TextLayoutItem {
     /// `Some(position)` for another glyph of the sort's cluster, at that position of
     /// [`TextBuffer::cluster_glyphs`].
     pub cluster_glyph: Option<usize>,
-    /// Left edge of the glyph in font units, kerning already applied.
+    /// Origin x of the positioned glyph in font units.
     pub x: f64,
-    /// Baseline y of the glyph's line.
+    /// Origin y of the positioned glyph in font units.
     pub y: f64,
-    /// Advance width of the glyph as placed, after shaping.
+    /// Shaped advance along the line's reading direction.
     pub advance_width: f64,
     /// The sort's unkerned frame width at this location.
     pub nominal_width: f64,
     /// Signed distance from the preceding visual sort's nominal edge, within its run.
     pub spacing_before: f64,
+    /// The advance cell of a top-to-bottom glyph in Y-up font coordinates.
+    pub vertical_cell: Option<kurbo::Rect>,
 }
 
 /// One stretch of a line at a single bidi embedding level.
@@ -907,6 +911,9 @@ impl TextBuffer {
     /// Multiple selections, line breaks, manual-name sorts, mixed bidi text and absorbed
     /// characters cannot be represented by the current proof shaper's one-run recipe.
     pub fn proof_selection(&self) -> Result<TextProofSelection, String> {
+        if self.is_vertical() {
+            return Err("the selected-occurrence proof requires horizontal text".into());
+        }
         if self.compiled_font.is_none() {
             return Err("selected text has no compiled preview font".into());
         }
@@ -1283,7 +1290,7 @@ impl TextBuffer {
         Some(deleted)
     }
 
-    /// Move the cursor one sort toward the left of the screen: back on an LTR line, forward on an RTL line.
+    /// Move one boundary left on a horizontal line or up a vertical column.
     pub fn move_cursor_visual_left(&mut self) {
         if let Some(range) = self.selection_range() {
             self.cursor = self.selection_visual_edge(range, false);
@@ -1294,7 +1301,7 @@ impl TextBuffer {
         self.step_cursor_visual_left();
     }
 
-    /// Extend the selection one sort toward the left of the screen.
+    /// Extend the selection one boundary left or up, following the inline axis.
     pub fn extend_selection_visual_left(&mut self) {
         self.begin_selection_extension();
         self.step_cursor_visual_left();
@@ -1305,7 +1312,7 @@ impl TextBuffer {
         self.step_visual(false);
     }
 
-    /// Move the cursor one sort toward the right of the screen: forward on an LTR line, back on an RTL line.
+    /// Move one boundary right on a horizontal line or down a vertical column.
     pub fn move_cursor_visual_right(&mut self) {
         if let Some(range) = self.selection_range() {
             self.cursor = self.selection_visual_edge(range, true);
@@ -1316,7 +1323,7 @@ impl TextBuffer {
         self.step_cursor_visual_right();
     }
 
-    /// Extend the selection one sort toward the right of the screen.
+    /// Extend the selection one boundary right or down, following the inline axis.
     pub fn extend_selection_visual_right(&mut self) {
         self.begin_selection_extension();
         self.step_cursor_visual_right();
@@ -1327,9 +1334,9 @@ impl TextBuffer {
         self.step_visual(true);
     }
 
-    /// Move the caret to the line above or below, keeping it as close
-    /// as possible to the x it is at now, the way arrow keys work in
-    /// any text editor. Returns false when there is no line that way.
+    /// Move to another line or column while retaining the nearest inline position.
+    /// A positive delta moves down through horizontal lines or left through vertical columns.
+    /// Returns false when there is no line that way.
     pub fn move_cursor_vertically(&mut self, delta: i32, line_height: f64) -> bool {
         self.selection_anchor = None;
         self.move_cursor_vertically_inner(delta, line_height)
@@ -1357,9 +1364,9 @@ impl TextBuffer {
         }
         let line_height = line_height.max(1.0);
         let layout = self.layout(line_height);
-        let x = layout.cursor_x;
+        let inline = layout.caret_positions[self.cursor];
         let (line_start, line_end) = self.line_range_for_number(target);
-        self.cursor = self.nearest_cursor_for_line(x, line_start, line_end, &layout);
+        self.cursor = self.nearest_cursor_for_line(inline, line_start, line_end, &layout);
         true
     }
 
@@ -1397,9 +1404,9 @@ impl TextBuffer {
         self.selection_anchor = None;
         let line_height = line_height.max(1.0);
         let layout = self.layout(line_height);
-        let line = self.line_number_for_y(y, line_height, ascender, descender);
+        let (line, inline) = self.line_at_point(x, y, line_height, ascender, descender);
         let (line_start, line_end) = self.line_range_for_number(line);
-        self.cursor = self.nearest_cursor_for_line(x, line_start, line_end, &layout);
+        self.cursor = self.nearest_cursor_for_line(inline, line_start, line_end, &layout);
         self.cursor
     }
 
