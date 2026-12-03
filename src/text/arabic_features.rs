@@ -1132,6 +1132,7 @@ mod tests {
         let glyph = |name: &str, codepoint: Option<u32>| LayoutGlyph {
             name: name.to_owned(),
             codepoints: codepoint.into_iter().collect(),
+            height: 0.0,
             advance: 500.0,
             anchors: Vec::new(),
             category: Some(LayoutCategory::Base),
@@ -1182,6 +1183,7 @@ mod tests {
         DecompositionGlyph {
             name: name.to_owned(),
             codepoints: codepoint.into_iter().collect(),
+            height: 0.0,
             empty,
             recipe: recipe.map(str::to_owned),
         }
@@ -1353,6 +1355,7 @@ mod tests {
                      category: LayoutCategory| LayoutGlyph {
             name: name.to_owned(),
             codepoints: codepoint.into_iter().collect(),
+            height: 0.0,
             advance: if category == LayoutCategory::Mark {
                 0.0
             } else {

@@ -42,6 +42,8 @@ enum Setting {
     Even { max_em: f64 },
     /// The first line as large as fits, up to `max_em`, and each next line smaller.
     Waterfall { max_em: f64 },
+    /// A block of right-to-left columns whose top is at y = 0.
+    Vertical { max_em: f64, depth: f64 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -554,7 +556,12 @@ pub(crate) const LIVE_EM_DEFAULT: f64 = 40.0;
 /// `text` shaped from the live outline of the open glyph, for the Proof section of the editor
 /// panel, set at `size` pixels of em and wrapped at spaces to the panel's width.
 /// The shaping options of the Shaping section apply. `None` when nothing has ink or advance.
-pub(crate) fn live_block(app: &Workspace, text: &str, size: f64) -> Option<(Block, f64, f64)> {
+pub(crate) fn live_block(
+    app: &Workspace,
+    text: &str,
+    size: f64,
+    vertical: bool,
+) -> Option<(Block, f64, f64)> {
     let inputs = text_tool::TextInputs::new(&app.font)
         .with_location(&app.font, &app.axis_values)
         .with_shaping_options(
@@ -573,6 +580,15 @@ pub(crate) fn live_block(app: &Workspace, text: &str, size: f64) -> Option<(Bloc
     let ascender = app.font.ascender();
     let descender = app.font.descender();
     let em = (ascender - descender).max(1.0);
+    if vertical {
+        let block = vertical_block(
+            &text_tool::TextState::new(&inputs),
+            text,
+            size,
+            app.font.units_per_em(),
+        )?;
+        return Some((block, ascender, descender));
+    }
     let measure = design::DOCK_WIDTH - 2.0 * design::PANEL_SECTION_INSET.px();
     // Words fill each line at `size` pixels of em; a word wider than the panel has its own
     // line and makes every line smaller.
@@ -616,6 +632,76 @@ pub(crate) fn live_block(app: &Workspace, text: &str, size: f64) -> Option<(Bloc
     ))
 }
 
+/// Set up to eight columns of eight ems with the shaper's actual advances and offsets.
+fn vertical_block(state: &text_tool::TextState, text: &str, size: f64, em: f64) -> Option<Block> {
+    use masonry::kurbo::Rect;
+
+    let mut paths = Vec::new();
+    let mut bounds = Rect::new(-em * 0.5, 0.0, em * 0.5, 0.0);
+    let mut columns = 0;
+    for paragraph in text.split('\n') {
+        if columns == LIVE_MAX_LINES {
+            break;
+        }
+        let mut pen_x = 0.0;
+        let mut pen_y = 0.0;
+        let mut column_x = -(f64::from(u32::try_from(columns).ok()?)) * em;
+        columns += 1;
+        let shaped = state.buffer.vertical_glyphs(paragraph)?;
+        for cluster in shaped.chunk_by(|(_, a), (_, b)| a.cluster == b.cluster) {
+            let advance = cluster.iter().map(|(_, g)| g.y_advance).sum::<f64>();
+            if pen_y < 0.0 && -(pen_y + advance) > 8.0 * em {
+                if columns == LIVE_MAX_LINES {
+                    break;
+                }
+                columns += 1;
+                column_x -= em;
+                pen_x = 0.0;
+                pen_y = 0.0;
+            }
+            for (name, glyph) in cluster {
+                if let Some(path) = state.outline(name).filter(|path| !path.is_empty()) {
+                    let translation = Affine::translate((
+                        column_x + pen_x + glyph.x_offset,
+                        pen_y + glyph.y_offset,
+                    ));
+                    let path = translation * (*path).clone();
+                    bounds = bounds.union(path.bounding_box());
+                    paths.push(path);
+                }
+                pen_x += glyph.x_advance;
+                pen_y += glyph.y_advance;
+            }
+            bounds = bounds.union(Rect::new(
+                column_x - em * 0.5,
+                pen_y,
+                column_x + em * 0.5,
+                0.0,
+            ));
+        }
+    }
+    if paths.is_empty() {
+        return None;
+    }
+    let shift = Affine::translate((-bounds.x0, -bounds.y1));
+    for path in &mut paths {
+        path.apply_affine(shift);
+    }
+    Some(Block {
+        key: "Proof",
+        caption: String::new(),
+        lines: vec![Run {
+            paths,
+            width: bounds.width(),
+            rtl: true,
+        }],
+        setting: Setting::Vertical {
+            max_em: size,
+            depth: bounds.height(),
+        },
+    })
+}
+
 /// The smallest waterfall line, in pixels of em.
 const SMALLEST_EM: f64 = 9.0;
 /// Each waterfall line is this much of the one above it.
@@ -627,7 +713,7 @@ const LINE: f64 = 1.15;
 fn line_scales(block: &Block, width: f64, em: f64) -> Vec<f64> {
     let widest = block.lines.iter().map(|run| run.width).fold(1.0, f64::max);
     match block.setting {
-        Setting::Even { max_em } => {
+        Setting::Even { max_em } | Setting::Vertical { max_em, .. } => {
             let scale = (width / widest).min(max_em / em);
             vec![scale; block.lines.len()]
         }
@@ -663,16 +749,19 @@ fn layout(
     let mut y = margin;
     for block in &specimen.blocks {
         let scales = line_scales(block, width, em);
-        let lines_height: f64 = scales.iter().map(|scale| scale * em * LINE).sum();
-        let height = lines_height;
+        let (step, baseline_offset) = match block.setting {
+            Setting::Vertical { depth, .. } => (depth, 0.0),
+            _ => (em * LINE, (em * LINE - em) * 0.5 + specimen.ascender),
+        };
+        let height: f64 = scales.iter().map(|scale| scale * step).sum();
         if scales.is_empty() || y + height > size_height - margin {
             break;
         }
         for (run, scale) in block.lines.iter().zip(&scales) {
-            let line = scale * em * LINE;
+            let line = scale * step;
             if let Some((painter, ink)) = painter.as_mut() {
                 // The baseline sits so the em box is centred in the line.
-                let baseline = y + (line - scale * em) / 2.0 + specimen.ascender * scale;
+                let baseline = y + baseline_offset * scale;
                 let x = if run.rtl {
                     margin + width - run.width * scale
                 } else {
@@ -863,7 +952,7 @@ mod tests {
         use masonry::kurbo::Shape as _;
         let mut app = workspace_for_layout();
         let top = |app: &Workspace| {
-            let (block, _, _) = live_block(app, "A A", LIVE_EM_DEFAULT).expect("A has ink");
+            let (block, _, _) = live_block(app, "A A", LIVE_EM_DEFAULT, false).expect("A has ink");
             block.lines[0]
                 .paths
                 .iter()
@@ -879,11 +968,35 @@ mod tests {
     }
 
     #[test]
+    fn the_vertical_panel_places_glyphs_down_then_left() {
+        use crate::application::view::render::panel_resize_tests_support::workspace_for_layout;
+        let app = workspace_for_layout();
+        let (block, ascender, descender) =
+            live_block(&app, "AA\nA", LIVE_EM_DEFAULT, true).unwrap();
+        let positions: Vec<_> = block.lines[0]
+            .paths
+            .iter()
+            .map(Shape::bounding_box)
+            .collect();
+        assert_eq!(positions.len(), 3);
+        assert!(positions[1].y1 < positions[0].y1);
+        assert!(positions[2].x1 < positions[0].x1);
+        assert_eq!(positions[0].y1, positions[2].y1);
+        let specimen = Specimen {
+            blocks: vec![block],
+            ascender,
+            descender,
+            ..Default::default()
+        };
+        assert!(layout(None, &specimen, 260.0, f64::INFINITY) >= LIVE_EM_DEFAULT);
+    }
+
+    #[test]
     fn the_panel_proof_wraps_into_more_lines_as_its_size_grows() {
         use crate::application::view::render::panel_resize_tests_support::workspace_for_layout;
         let app = workspace_for_layout();
         let lines = |size: f64| {
-            live_block(&app, "A A A A A A A A A A A A", size)
+            live_block(&app, "A A A A A A A A A A A A", size, false)
                 .expect("A has ink")
                 .0
                 .lines

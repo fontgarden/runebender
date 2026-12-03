@@ -107,6 +107,8 @@ pub struct LayoutGlyph {
     pub codepoints: Vec<u32>,
     /// Advance width in font units.
     pub advance: f64,
+    /// Authored vertical advance, or zero for the one-em default.
+    pub height: f64,
     /// The anchors the glyph offers, its own or those of its components: name, x, y.
     pub anchors: Vec<(String, f64, f64)>,
     /// The GDEF class, when the source gives or implies one.
@@ -173,6 +175,7 @@ impl LayoutInputs {
                         name: name.to_string(),
                         codepoints: Vec::new(),
                         advance: 500.0,
+                        height: 0.0,
                         anchors: Vec::new(),
                         category: Some(LayoutCategory::Base),
                     });
@@ -201,6 +204,7 @@ impl LayoutInputs {
                 name: name.to_string(),
                 codepoints: layer.codepoints().map(u32::from).collect(),
                 advance: layer.width(),
+                height: layer.height(),
                 // A composite without anchors takes those of its components, as the
                 // compiler snapshot gives them to fontc.
                 anchors: crate::font::composites::effective_document_anchors(layer, |name| {
@@ -327,6 +331,7 @@ impl LayoutInputs {
                 .find(|(glyph_source, _)| locations_match(&glyph_source.location, location))
             {
                 glyph.advance = layer.width();
+                glyph.height = layer.height();
                 glyph.anchors = anchors_of(*layer, &exact.layer)
                     .into_iter()
                     .map(|(name, at)| (name, at.x, at.y))
@@ -362,6 +367,24 @@ impl LayoutInputs {
                 Some(_) => weighted(&widths),
                 None => widths[nearest],
             };
+
+            if layers.iter().any(|(_, layer)| layer.height() > 0.0) {
+                let heights: Vec<_> = layers
+                    .iter()
+                    .map(|(_, layer)| {
+                        if layer.height() > 0.0 {
+                            layer.height()
+                        } else {
+                            inputs.units_per_em
+                        }
+                    })
+                    .collect();
+                glyph.height = if glyph_weights.is_some() {
+                    weighted(&heights)
+                } else {
+                    heights[nearest]
+                };
+            }
 
             let per_layer: Vec<Vec<(String, kurbo::Point)>> = layers
                 .iter()
@@ -1148,6 +1171,7 @@ struct LayoutAssembly {
     compilation: Compilation,
     font: ShapingFont,
     units_per_em: f64,
+    heights_key: u64,
 }
 
 impl std::fmt::Debug for LayoutTables {
@@ -1182,6 +1206,7 @@ impl FeatureProvider for GeneratedFeatures<'_> {
 struct LayoutGlyphView<'a> {
     name: &'a str,
     codepoints: &'a [u32],
+    height: f64,
     advance: f64,
     anchors: &'a [(String, f64, f64)],
     category: Option<LayoutCategory>,
@@ -1243,6 +1268,7 @@ impl<'a> LayoutBuildView<'a> {
             LayoutGlyphView {
                 name: &glyph.name,
                 codepoints: &glyph.codepoints,
+                height: glyph.height,
                 category: glyph.category,
                 advance: edit.map_or(glyph.advance, |edit| edit.advance),
                 anchors: edit.and_then(|edit| edit.anchors).unwrap_or(&glyph.anchors),
@@ -1678,13 +1704,20 @@ impl LayoutTables {
         let mark_key = inputs.mark_key(first_key);
         let kerning_key = inputs.kerning_key(first_key);
         let assembly_key = (first_key, mark_key, kerning_key);
+        let mut heights = std::collections::hash_map::DefaultHasher::new();
+        for glyph in &inputs.base.glyphs {
+            glyph.height.to_bits().hash(&mut heights);
+        }
+        let heights_key = heights.finish();
         if let Some(assembled) = self
             .assembled
             .as_ref()
             .filter(|last| last.key == assembly_key)
         {
             let start = Instant::now();
-            let font = if assembled.units_per_em == inputs.base.units_per_em {
+            let font = if assembled.units_per_em == inputs.base.units_per_em
+                && assembled.heights_key == heights_key
+            {
                 assembled
                     .font
                     .with_horizontal_advances(inputs.glyphs().map(|glyph| glyph.advance))?
@@ -1771,6 +1804,7 @@ impl LayoutTables {
             compilation,
             font: font.clone(),
             units_per_em: inputs.base.units_per_em,
+            heights_key,
         });
         timings.assemble = start.elapsed();
         Ok((font, timings))
@@ -1787,6 +1821,7 @@ fn assemble_font(
             name: glyph.name.to_owned(),
             advance: glyph.advance,
             unicodes: glyph.codepoints.to_vec(),
+            height: glyph.height,
         })
         .collect();
     ShapingFont::from_tables(inputs.base.units_per_em, &glyphs, compilation)

@@ -43,6 +43,8 @@ pub struct ShapingGlyph {
     pub name: String,
     /// Advance width in font units.
     pub advance: f64,
+    /// Authored advance height in font units, or zero to use one em.
+    pub height: f64,
     /// Codepoints that map to this glyph. Usually zero or one.
     pub unicodes: Vec<u32>,
 }
@@ -212,12 +214,17 @@ impl ShapingFont {
 
     /// Use a complete compiled font and its actual post-table glyph order.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
+        Self::from_shared_bytes(Arc::new(bytes))
+    }
+
+    /// Read a shared preview without copying its font data.
+    pub fn from_shared_bytes(bytes: Arc<Vec<u8>>) -> Result<Self, String> {
         let font = skrifa::FontRef::new(&bytes).map_err(|error| error.to_string())?;
         let names = crate::font::compiler::compiled_glyph_order(&font)?;
         Self::from_named_bytes(bytes, names)
     }
 
-    fn from_named_bytes(bytes: Vec<u8>, names: Vec<String>) -> Result<Self, String> {
+    fn from_named_bytes(bytes: Arc<Vec<u8>>, names: Vec<String>) -> Result<Self, String> {
         use skrifa::raw::TableProvider as _;
         let font = skrifa::FontRef::new(&bytes).map_err(|error| error.to_string())?;
         let mut glyph_classes = HashMap::new();
@@ -235,7 +242,7 @@ impl ShapingFont {
             }
         }
         Ok(Self {
-            bytes: Arc::new(bytes),
+            bytes,
             names: Arc::new(names),
             normalized: Vec::new(),
             glyph_classes: Arc::new(glyph_classes),
@@ -368,27 +375,33 @@ impl ShapingFont {
             .add_table(&Hmtx::new(metrics, Vec::new()))
             .map_err(|e| e.to_string())?;
 
-        // The lightweight shaping source has no vertical metrics, so use one em per glyph.
-        // Complete compiled fonts retain their own vhea and vmtx tables.
+        let vertical: Vec<_> = glyphs
+            .iter()
+            .map(|glyph| LongMetric {
+                advance: if glyph.height > 0.0 {
+                    u16::try_from(round_units(glyph.height.min(f64::from(u16::MAX))))
+                        .unwrap_or(u16::MAX)
+                } else {
+                    upem_u16
+                },
+                side_bearing: 0,
+            })
+            .collect();
         builder
             .add_table(&Vhea {
                 number_of_long_ver_metrics: glyph_count,
-                advance_height_max: upem_u16.into(),
+                advance_height_max: vertical
+                    .iter()
+                    .map(|metric| metric.advance)
+                    .max()
+                    .unwrap_or(upem_u16)
+                    .into(),
                 caret_slope_run: 1,
                 ..Vhea::default()
             })
             .map_err(|e| e.to_string())?;
         builder
-            .add_table(&Vmtx::new(
-                vec![
-                    LongMetric {
-                        advance: upem_u16,
-                        side_bearing: 0
-                    };
-                    glyphs.len()
-                ],
-                Vec::new(),
-            ))
+            .add_table(&Vmtx::new(vertical, Vec::new()))
             .map_err(|e| e.to_string())?;
 
         let mappings: Vec<(char, GlyphId)> = glyphs
@@ -422,7 +435,7 @@ impl ShapingFont {
             ))
             .map_err(|e| e.to_string())?;
 
-        Self::from_named_bytes(builder.build(), names)
+        Self::from_named_bytes(Arc::new(builder.build()), names)
     }
 
     /// Shape one run of text in one direction.
@@ -682,6 +695,7 @@ mod tests {
                 let glyph = font.layers.default_layer().get_glyph(name.as_str());
                 ShapingGlyph {
                     name: name.clone(),
+                    height: glyph.map_or(0.0, |glyph| glyph.height),
                     advance: glyph.map(|g| g.width).unwrap_or(0.0),
                     unicodes: glyph
                         .map(|g| g.codepoints.iter().map(|c| c as u32).collect())
@@ -821,11 +835,13 @@ mod vertical_tests {
                 ShapingGlyph {
                     name: ".notdef".into(),
                     advance: 500.0,
+                    height: 0.0,
                     unicodes: Vec::new(),
                 },
                 ShapingGlyph {
                     name: "uni4E00".into(),
                     advance: 700.0,
+                    height: 925.0,
                     unicodes: vec![0x4e00],
                 },
             ],
@@ -837,7 +853,7 @@ mod vertical_tests {
         assert!(
             glyphs
                 .iter()
-                .all(|glyph| (glyph.x_advance, glyph.y_advance) == (0.0, -1000.0))
+                .all(|glyph| (glyph.x_advance, glyph.y_advance) == (0.0, -925.0))
         );
     }
 }

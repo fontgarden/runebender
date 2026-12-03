@@ -398,6 +398,7 @@ fn specimen_canonical<'a>(
         .map(|(name, layer)| ShapingGlyph {
             name: name.clone(),
             advance: layer.width(),
+            height: layer.height(),
             unicodes: layer.codepoints().map(u32::from).collect(),
         })
         .collect::<Vec<_>>();
@@ -408,6 +409,7 @@ fn specimen_canonical<'a>(
             ShapingGlyph {
                 name: ".notdef".into(),
                 advance: units_per_em * 0.5,
+                height: 0.0,
                 unicodes: vec![],
             },
         );

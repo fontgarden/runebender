@@ -108,6 +108,7 @@ proptest! {
                 .map(|(name, codepoint, advance)| ShapingGlyph {
                     name: name.into(),
                     advance,
+                height: 0.0,
                     unicodes: codepoint.into_iter().collect(),
                 })
                 .collect(),

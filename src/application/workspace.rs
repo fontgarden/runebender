@@ -232,6 +232,8 @@ pub(crate) struct PreviewState {
     pub(crate) panel_sample: Option<String>,
     /// The em size of the Proof section's sample, in pixels.
     pub(crate) panel_proof_size: f64,
+    /// Lay out East Asian proof samples in vertical columns.
+    pub(crate) panel_vertical: bool,
     /// The document whose proof files a background task watches, and whether the proof view,
     /// which also reads reference fonts, is open. Updated on each interface rebuild.
     pub(crate) proof_watch: Arc<std::sync::Mutex<(std::path::PathBuf, bool)>>,

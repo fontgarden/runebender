@@ -19,11 +19,28 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let samples = app.glyph_proof_samples();
     let shown = app.glyph_proof_sample(app.preview.panel_sample.as_deref());
     let mut rows = Vec::new();
+    let mut controls = Vec::new();
     // A folded section shows nothing, so it does not shape the sample or read the font for it.
     let open = !app.collapsed.contains(KEY);
     if let Some(sample) = shown.as_ref().filter(|_| open) {
         let text = app.proof_sample_text(sample);
-        match specimen::live_block(app, &text, app.preview.panel_proof_size) {
+        let vertical_sample = text
+            .chars()
+            .filter_map(runebender::text::proof_samples::SampleScript::of)
+            .any(runebender::text::proof_samples::SampleScript::has_vertical_proof);
+        if vertical_sample {
+            controls.push(Row::Choice {
+                options: vec!["Horizontal".into(), "Vertical".into()],
+                chosen: usize::from(app.preview.panel_vertical),
+                on_pick: Arc::new(|app, index| app.preview.panel_vertical = index == 1),
+            });
+        }
+        match specimen::live_block(
+            app,
+            &text,
+            app.preview.panel_proof_size,
+            vertical_sample && app.preview.panel_vertical,
+        ) {
             Some((block, ascender, descender)) => rows.push(Row::Specimen {
                 block,
                 ascender,
@@ -37,7 +54,6 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         }
     }
     // The controls come first, so they stay in place while the sample's height changes.
-    let mut controls = Vec::new();
     if samples.len() > 1 {
         let keys: Vec<String> = samples.iter().map(|sample| sample.key.clone()).collect();
         controls.push(Row::Dropdown {
@@ -73,9 +89,10 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 
 /// The characters of `text` that no glyph of the font has, at most eight, as `U+05B8` codes.
 fn missing_characters(app: &Workspace, text: &str) -> String {
+    let inputs = crate::application::editor::tools::text::TextInputs::new(&app.font);
     let mut missing: Vec<char> = text
         .chars()
-        .filter(|c| !c.is_whitespace() && app.font.glyphs.iter().all(|g| g.codepoint != Some(*c)))
+        .filter(|c| !c.is_whitespace() && !inputs.covers(*c))
         .collect();
     missing.sort_unstable();
     missing.dedup();

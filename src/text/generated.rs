@@ -198,6 +198,7 @@ mod tests {
             glyphs.push(ShapingGlyph {
                 name: name.clone(),
                 advance: view.map_or(500.0, |layer| layer.width()),
+                height: view.map_or(0.0, |layer| layer.height()),
                 unicodes: view
                     .map(|layer| layer.codepoints().map(u32::from).collect())
                     .unwrap_or_default(),

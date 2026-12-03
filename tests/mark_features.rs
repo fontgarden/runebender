@@ -43,6 +43,7 @@ fn shaping_font(project: &Project, source: SourceId) -> ShapingFont {
             Some(ShapingGlyph {
                 name: name.to_owned(),
                 advance: glyph.width(),
+                height: glyph.height(),
                 unicodes: glyph.codepoints().map(u32::from).collect(),
             })
         })

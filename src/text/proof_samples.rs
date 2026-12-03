@@ -33,6 +33,14 @@ pub const GLYPH_PLACEHOLDER: &str = "{glyph}";
 /// A script that a sample can be for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SampleScript {
+    /// Han ideographs.
+    Han,
+    /// The Hiragana syllabary.
+    Hiragana,
+    /// The Katakana syllabary.
+    Katakana,
+    /// The Hangul script.
+    Hangul,
     /// The Latin script.
     Latin,
     /// The Hebrew script.
@@ -45,6 +53,14 @@ impl SampleScript {
     /// The script of a character, or `None` for a character of no listed script, such as a
     /// European digit, punctuation or a space.
     pub fn of(character: char) -> Option<Self> {
+        use icu_properties::{CodePointMapData, props::Script};
+        match CodePointMapData::<Script>::new().get(character) {
+            Script::Han => return Some(Self::Han),
+            Script::Hiragana => return Some(Self::Hiragana),
+            Script::Katakana => return Some(Self::Katakana),
+            Script::Hangul => return Some(Self::Hangul),
+            _ => (),
+        }
         match u32::from(character) {
             0x0590..=0x05FF | 0xFB1D..=0xFB4F => Some(Self::Hebrew),
             0x0600..=0x06FF
@@ -66,9 +82,21 @@ impl SampleScript {
         }
     }
 
+    /// Whether the Proof panel offers vertical columns for a sample containing this script.
+    pub fn has_vertical_proof(self) -> bool {
+        matches!(
+            self,
+            Self::Han | Self::Hiragana | Self::Katakana | Self::Hangul
+        )
+    }
+
     /// The script with this name in a sample file.
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
+            "Han" => Some(Self::Han),
+            "Hiragana" => Some(Self::Hiragana),
+            "Katakana" => Some(Self::Katakana),
+            "Hangul" => Some(Self::Hangul),
             "Latin" => Some(Self::Latin),
             "Hebrew" => Some(Self::Hebrew),
             "Arabic" => Some(Self::Arabic),
@@ -79,6 +107,10 @@ impl SampleScript {
     /// The name of the script in a sample file.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Han => "Han",
+            Self::Hiragana => "Hiragana",
+            Self::Katakana => "Katakana",
+            Self::Hangul => "Hangul",
             Self::Latin => "Latin",
             Self::Hebrew => "Hebrew",
             Self::Arabic => "Arabic",

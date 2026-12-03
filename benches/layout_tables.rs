@@ -189,6 +189,7 @@ fn benchmark(workload: &Workload) {
         for index in base.glyphs.len()..INVENTORY {
             base.glyphs.push(LayoutGlyph {
                 name: format!("synthetic{index}"),
+                height: 0.0,
                 advance: 600.0,
                 codepoints: Vec::new(),
                 anchors: Vec::new(),

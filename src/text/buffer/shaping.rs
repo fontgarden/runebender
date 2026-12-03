@@ -28,7 +28,7 @@ fn parsed_preview(bytes: &Arc<Vec<u8>>) -> Option<Arc<ShapingFont>> {
         {
             return Some(font.clone());
         }
-        let font = Arc::new(ShapingFont::from_bytes((**bytes).clone()).ok()?);
+        let font = Arc::new(ShapingFont::from_shared_bytes(bytes.clone()).ok()?);
         *slot = Some((bytes.clone(), font.clone()));
         Some(font)
     })
@@ -39,6 +39,42 @@ impl TextBuffer {
     /// when there is no features.fea or it does not compile. Built once
     /// and cached until the inventory changes.
     pub(super) fn shaping_font(&self) -> Option<Arc<ShapingFont>> {
+        if self.compiled_font.is_none() && self.glyph_inventory.features.trim().is_empty() {
+            return None;
+        }
+        self.inventory_shaping_font()
+    }
+
+    /// Shape a top-to-bottom run with the current advances, feature settings and variation location.
+    pub fn vertical_glyphs(
+        &self,
+        text: &str,
+    ) -> Option<Vec<(String, crate::text::shape::ShapedGlyph)>> {
+        let font = self.inventory_shaping_font()?;
+        let shaped = font
+            .shape_vertical(
+                text,
+                &self.feature_overrides,
+                self.script_override.as_deref(),
+                self.language_override.as_deref(),
+            )
+            .ok()?;
+        Some(
+            shaped
+                .into_iter()
+                .map(|glyph| {
+                    (
+                        font.glyph_name(glyph.glyph_id)
+                            .unwrap_or(".notdef")
+                            .to_owned(),
+                        glyph,
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    fn inventory_shaping_font(&self) -> Option<Arc<ShapingFont>> {
         if let Some(bytes) = &self.compiled_font {
             if let Some(cached) = self.shaping_font.get() {
                 return cached;
@@ -47,9 +83,6 @@ impl TextBuffer {
                 .map(|font| Arc::new((*font).clone().at_normalized(self.normalized.clone())));
             self.shaping_font.set(built.clone());
             return built;
-        }
-        if self.glyph_inventory.features.trim().is_empty() {
-            return None;
         }
         if let Some(cached) = self.shaping_font.get() {
             return cached;
@@ -86,6 +119,12 @@ impl TextBuffer {
                     .get(name)
                     .copied()
                     .unwrap_or(0.0),
+                height: self
+                    .glyph_inventory
+                    .heights
+                    .get(name)
+                    .copied()
+                    .unwrap_or_default(),
                 unicodes: unicodes.get(name).cloned().unwrap_or_default(),
             })
             .collect();

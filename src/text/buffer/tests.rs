@@ -1211,6 +1211,7 @@ fn buffer_with_shaping_font() -> TextBuffer {
     buffer.set_glyph_inventory(TextGlyphInventory {
         unicode,
         widths,
+        heights: HashMap::new(),
         outlines: HashMap::new(),
         features,
         units_per_em: 1000.0,

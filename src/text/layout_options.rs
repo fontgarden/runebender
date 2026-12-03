@@ -130,6 +130,7 @@ mod tests {
             ]
             .into_iter()
             .map(|(name, unicodes)| ShapingGlyph {
+                height: 0.0,
                 name: name.into(),
                 advance: 600.0,
                 unicodes,

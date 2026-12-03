@@ -1195,6 +1195,7 @@ fn compose_derives_marks_and_the_result_shapes() {
             ShapingGlyph {
                 name: name.clone(),
                 advance: g.map_or(0.0, |g| g.width),
+                height: g.map_or(0.0, |g| g.height),
                 unicodes: g
                     .map(|g| g.codepoints.iter().map(|c| c as u32).collect())
                     .unwrap_or_default(),

@@ -144,8 +144,10 @@ Sources: `src/application/view/canvas/proof.rs`, `src/application/editor/tools/r
   Sample offers Glyph, the proof samples for the script of the glyph, Alphabet, and Custom; Custom accepts multiline Unicode text.
   The proof samples are the defaults in `assets/data/proof-samples.toml` and the `sample` tables of `sources/proof-samples.toml` at the project root, the file that the Font.Garden web proof reads; outside Git, `proof-samples.toml` next to the font.
   A sample with the key of a default replaces it, and `defaults = false` removes the defaults.
-  `{glyph}` in a sample text is the character of the open glyph; the defaults use it for a spacing sample in Latin, Hebrew, and Arabic context.
-  The script comes from the Unicode value of the glyph, or of its base glyph for an unencoded form; a glyph of no Latin, Hebrew, or Arabic character gets every sample.
+  `{glyph}` in a sample text is the character of the open glyph; the defaults use it in Latin, Hebrew, Arabic, and East Asian spacing samples.
+  The script comes from the Unicode value of the glyph, or of its base glyph for an unencoded form; glyphs outside the supported scripts get every sample.
+  The editor’s Proof section offers Horizontal and Vertical for samples containing Han, Hiragana, Katakana, or Hangul.
+  Vertical sets columns from right to left using the active location’s vertical advances and shaping features.
   The proof opens on the first sample of the script, and an error in the file is shown on the page while the defaults stay in use.
 - Capturing Before also keeps an immutable full-font snapshot for reading proofs.
   That full-font snapshot remains available across glyph selections in the same document; the outline comparison still requires a matching glyph and source.

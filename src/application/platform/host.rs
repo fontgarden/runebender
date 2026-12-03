@@ -542,6 +542,7 @@ impl Workspace {
                 proof_samples: crate::application::platform::proof_samples::ProofSamples::default(),
                 panel_sample: None,
                 panel_proof_size: canvas::specimen::LIVE_EM_DEFAULT,
+                panel_vertical: false,
                 proof_watch: Arc::default(),
                 preview_view: crate::application::pieces::PreviewView::default(),
             },

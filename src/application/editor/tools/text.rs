@@ -313,6 +313,11 @@ pub(crate) struct CachedInterpolatedText {
 }
 
 impl TextInputs {
+    /// Whether any encoded glyph covers this character.
+    pub(crate) fn covers(&self, character: char) -> bool {
+        self.inventory.covers(character)
+    }
+
     /// Read a master: glyph advances, kerning, outlines, metrics.
     pub(crate) fn new(font: &FontModel) -> Self {
         let key = (
@@ -843,7 +848,8 @@ impl TextState {
         Some((self.buffer.active_sort()?, self.active_origin()?))
     }
 
-    fn outline(&self, name: &str) -> Option<Arc<BezPath>> {
+    /// The current outline of a shaped glyph, including unsaved edits.
+    pub(crate) fn outline(&self, name: &str) -> Option<Arc<BezPath>> {
         match &self.live_outline {
             Some((live, path)) if live == name => Some(path.clone()),
             _ => self.outlines.get(name),

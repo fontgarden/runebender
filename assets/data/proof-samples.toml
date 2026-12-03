@@ -25,6 +25,11 @@ label = "Latin spacing"
 scripts = ["Latin"]
 text = "HOHOH nonon"
 
+[sample.cjk-glyph-spacing]
+label = "CJK glyph spacing"
+scripts = ["Han", "Hiragana", "Katakana", "Hangul"]
+text = "{glyph}{glyph}{glyph}\n「{glyph}」、{glyph}。"
+
 [sample.hebrew-glyph-spacing]
 label = "Hebrew glyph spacing"
 scripts = ["Hebrew"]

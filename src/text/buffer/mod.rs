@@ -276,6 +276,8 @@ pub struct TextGlyphInventory {
     widths: HashMap<String, f64>,
     #[serde(default)]
     outlines: HashMap<String, String>,
+    #[serde(default)]
+    heights: HashMap<String, f64>,
     /// The master's features.fea. Empty means shape with the built-in
     /// joining rules instead of the font's own.
     #[serde(default)]
@@ -299,6 +301,11 @@ impl TextGlyphInventory {
         self.widths.get(name).copied()
     }
 
+    /// Whether the active source encodes this character on any glyph.
+    pub fn covers(&self, character: char) -> bool {
+        self.unicode.contains_key(&u32::from(character))
+    }
+
     fn has_glyph(&self, name: &str) -> bool {
         self.widths.contains_key(name) || self.outlines.contains_key(name)
     }
@@ -311,16 +318,21 @@ impl TextGlyphInventory {
     pub fn from_font(font: &norad::Font) -> Self {
         let mut unicode = HashMap::new();
         let mut widths = HashMap::new();
+        let mut heights = HashMap::new();
         for glyph in font.default_layer().iter() {
             let name = glyph.name().to_string();
             for c in glyph.codepoints.iter() {
                 unicode.entry(c as u32).or_insert_with(|| name.clone());
+            }
+            if glyph.height > 0.0 {
+                heights.insert(name.clone(), glyph.height);
             }
             widths.insert(name, glyph.width);
         }
         Self {
             unicode,
             widths,
+            heights,
             outlines: HashMap::new(),
             // The file plus the mark features its anchors imply, so a
             // mark typed after a base lands where the built font puts it.
@@ -341,6 +353,7 @@ impl TextGlyphInventory {
         let layer_id = project.document_source(source)?.default_layer();
         let mut unicode = HashMap::new();
         let mut widths = HashMap::new();
+        let mut heights = HashMap::new();
         for name in project.glyph_names() {
             let Some(layer) = project.document_layer(name, &layer_id) else {
                 continue;
@@ -350,11 +363,15 @@ impl TextGlyphInventory {
                     .entry(u32::from(codepoint))
                     .or_insert_with(|| name.to_owned());
             }
+            if layer.height() > 0.0 {
+                heights.insert(name.to_owned(), layer.height());
+            }
             widths.insert(name.to_owned(), layer.width());
         }
         Some(Self {
             unicode,
             widths,
+            heights,
             outlines: HashMap::new(),
             features: crate::text::features::with_generated_project(project, source)?,
             units_per_em: project
