@@ -1228,6 +1228,63 @@ mod canonical_render_tests {
     }
 
     #[test]
+    fn varc_outline_matches_live_smart_component_geometry() {
+        use crate::font::compiler::{CompiledFont, ExportCompileOptions};
+        use skrifa::raw::TableProvider as _;
+        let mut part = rectangle("part", 200.0, 100.0);
+        part.lib.insert(
+            SMART_COMPONENT_AXES_KEY.into(),
+            plist::Value::Array(vec![smart_axis("Width")]),
+        );
+        let mut wide = rectangle("part", 500.0, 100.0);
+        wide.lib
+            .insert(SMART_COMPONENT_POLE_KEY.into(), smart_pole(&["Width"]));
+        let mut user = Glyph::new("composite");
+        user.width = 600.0;
+        user.components.push(component(
+            "part",
+            AffineTransform {
+                x_offset: 31.0,
+                y_offset: 17.0,
+                ..Default::default()
+            },
+        ));
+        user.lib.insert(
+            SMART_COMPONENT_VALUES_KEY.into(),
+            smart_values(&[("Width", 50.0)]),
+        );
+        let mut font = Font::default();
+        font.default_layer_mut().insert_glyph(part);
+        font.default_layer_mut().insert_glyph(user);
+        font.layers.new_layer("wide").unwrap().insert_glyph(wide);
+        let project = Project::from_source(SourceInput::from_font(
+            font,
+            "VariableComponents.ufo".into(),
+        ))
+        .unwrap();
+        let layer = project.document_sources().next().unwrap().default_layer();
+        let expected = canonical_full_path(&project, "composite", &layer);
+        let exported = CompiledFont::export(
+            project.babelfont_snapshot().unwrap(),
+            ExportCompileOptions::default(),
+        )
+        .unwrap();
+        let raw = skrifa::FontRef::new(&exported.bytes).unwrap();
+        assert!(raw.varc().is_ok());
+        let actual = exported.outline("composite", &[]).unwrap().unwrap();
+        assert_eq!(actual.bounding_box(), expected.bounding_box());
+        assert_eq!(actual.bounding_box().width(), 350.0);
+        // TrueType can reverse a contour or choose a different start point.
+        for point in [
+            kurbo::Point::new(50.0, 50.0),
+            kurbo::Point::new(350.0, 90.0),
+            kurbo::Point::new(400.0, 90.0),
+        ] {
+            assert_eq!(actual.winding(point).abs(), expected.winding(point).abs());
+        }
+    }
+
+    #[test]
     fn canonical_two_axis_smart_component_matches_the_ufo_boundary() {
         let mut part = rectangle("_part.box", 100.0, 100.0);
         part.lib.insert(

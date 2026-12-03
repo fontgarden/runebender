@@ -635,7 +635,8 @@ The [write-back adapter](../../src/formats/glyphs_export.rs) documents loss of n
 Keeping an unedited foreign-source payload is different from making its HOI usable in the UFO working copy.
 Whether particular Glyphs 4 files parse at all has not been tested here.
 
-The [Fontra adapter](../../src/formats/fontra.rs) reads basic outlines and full font sources, but explicitly omits cross-axis mappings, sparse and intermediate glyph sources, local glyph axes, and variable-component locations.
+The [Fontra adapter](../../src/formats/fontra.rs) reads outlines, full font sources, local axes with endpoint defaults, corner pole drawings, and variable-component locations.
+Cross-axis mappings, local axes with interior defaults, and other intermediate glyph sources remain in the native package.
 It bypasses the pinned Babelfont Fontra loader because that loader is incomplete, as documented in the module header.
 These gaps can affect both ordinary variations and a future linked-axis HOI conversion.
 Opening `.fontra` is therefore not a claim of complete variation interchange.

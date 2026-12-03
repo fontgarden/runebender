@@ -12,6 +12,7 @@ mod hoi_export;
 mod metadata;
 mod preview_tolerance;
 mod source;
+mod varc;
 pub use hoi_export::{HoiBakeOptions, HoiBakeReport};
 pub(crate) use metadata::glyph_category_from_values;
 pub use preview_tolerance::{PreviewChange, PreviewException};
@@ -27,7 +28,6 @@ use fontdrasil::coords::{DesignCoord, DesignLocation};
 
 use super::project::Project;
 use super::variable::{LayerId, SourceId};
-use crate::text::shape::ShapingFont;
 
 type CompileResult = Result<Arc<CompiledFont>, String>;
 
@@ -412,7 +412,7 @@ impl CompiledFont {
 
     fn build_inner(
         mut font: babelfont::Font,
-        options: CompilationOptions,
+        mut options: CompilationOptions,
     ) -> Result<Self, CompileError> {
         if font.masters.is_empty() || font.glyphs.iter().next().is_none() {
             return Err("the font needs a source and at least one glyph"
@@ -422,7 +422,18 @@ impl CompiledFont {
         // This snapshot already represents UFO semantics. The convenience compiler
         // applies Glyphs feature rewrites whose AST cannot parse fractional rule
         // conditions. Preserve raw FEA and pass the Babelfont IR source to fontc.
-        use babelfont::filters::{FontFilter as _, RetainGlyphs};
+        use babelfont::filters::{FontFilter as _, RetainGlyphs, RewriteSmartAxes};
+        let variable_components = font
+            .glyphs
+            .iter()
+            .any(|glyph| glyph.layers.iter().any(|layer| layer.is_smart_composite()));
+        if variable_components {
+            options.produce_varc_table = true;
+            varc::validate_internal_axes(&font)?;
+            RewriteSmartAxes
+                .apply(&mut font)
+                .map_err(|error| error.to_string())?;
+        }
         let features = std::mem::take(&mut font.features);
         let names = font
             .glyphs
@@ -438,22 +449,28 @@ impl CompiledFont {
         // Disable fontc filesystem resolution even for snapshots supplied by other callers.
         font.source = None;
         font.features.include_paths.clear();
+        let varc = variable_components
+            .then(|| varc::Plan::take(&mut font))
+            .transpose()?;
         let source = source::CompilerSource::from_snapshot(font, options)?;
         let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())?;
+        let bytes = match varc {
+            Some(plan) => plan.finish(bytes)?,
+            None => bytes,
+        };
         Ok(Self::from_bytes(stable_modified_timestamp(bytes)?)?)
     }
 
     /// Index the glyphs and variation axes of a compiled OpenType font for proofing.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
-        let shaping = ShapingFont::from_bytes(bytes.clone())?;
         use skrifa::MetadataProvider as _;
-        let axis_tags = skrifa::FontRef::new(&bytes)
-            .map_err(|error| error.to_string())?
+        let font = skrifa::FontRef::new(&bytes).map_err(|error| error.to_string())?;
+        let axis_tags = font
             .axes()
             .iter()
             .map(|axis| axis.tag().to_string())
             .collect();
-        let glyph_order = shaping.glyph_order().to_vec();
+        let glyph_order = compiled_glyph_order(&font)?;
         let glyph_ids = glyph_order
             .iter()
             .enumerate()
@@ -466,6 +483,21 @@ impl CompiledFont {
             glyph_ids,
         })
     }
+}
+
+/// Read the glyph names in a single pass through the compiled font's `post` table.
+pub(crate) fn compiled_glyph_order(font: &skrifa::FontRef<'_>) -> Result<Vec<String>, String> {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let count = font.maxp().map_err(|error| error.to_string())?.num_glyphs();
+    let mut found = vec![None; usize::from(count)];
+    for (id, name) in font.glyph_names().iter() {
+        if let Some(slot) = usize::try_from(id.to_u32()).ok().and_then(|index| found.get_mut(index)) {
+            *slot = Some(name.to_string());
+        }
+    }
+    found.into_iter().enumerate().map(|(id, name)| {
+        name.ok_or_else(|| format!("compiled font has no name for glyph {id}"))
+    }).collect()
 }
 
 #[cfg(test)]
@@ -833,6 +865,7 @@ impl Project {
                 )?;
             }
         }
+        varc::project_axes(self, &mut font, &default_source.default_layer)?;
         font.instances = if let Some(structure) = &structure {
             structure
                 .instances

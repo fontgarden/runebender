@@ -28,6 +28,7 @@ const ALLOWED_BOUNDARIES: &[&str] = &[
     "formats/color_font.rs",
     "formats/designspace.rs",
     "formats/fontra.rs",
+    "formats/fontra/smart.rs",
     "formats/foreign.rs",
     "formats/glyphs_export.rs",
     "formats/glyphs_import.rs",

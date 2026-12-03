@@ -13,7 +13,8 @@
 //! Read: continuous axes and their mappings, full font sources, outlines, components, anchors,
 //! advance widths, kerning groups and values, and feature text.
 //! A source's sub-layers (`<layer>^<name>`) are read and written as UFO layers named `<name>`.
-//! Not read: sparse sources, glyph layers between sources, glyph axes and component locations.
+//! Component locations and endpoint-default glyph axes with corner pole sources enter the editable model.
+//! Other sparse and intermediate sources stay in the native folder.
 //! They stay in the folder on write-back and are reported as warnings when the folder opens.
 //! The folder layout follows Fontra's own backend, `fontra/backends/fontra.py`.
 //!
@@ -26,9 +27,7 @@
 //!
 //! - Discrete axes open at their default value only, and sources at other values are skipped.
 //!   Cross-axis mappings are ignored.
-//! - Sparse sources, glyph sources between font sources, glyph axes, and the location of
-//!   variable components are not read, so they cannot be edited. Write-back leaves them as
-//!   they were, bound to each imported component's identity even after a move or reorder.
+//! - Glyph-local axes with an interior default and sources between their corner poles remain native.
 //! - Only the `kern` kerning table is read. Kerning groups come from the first source and
 //!   other UFO groups are dropped. Pair rows are written in sorted order, not file order.
 //! - Feature text comes from the first source only. Conditional substitutions are not read.
@@ -39,6 +38,8 @@
 //! - Background images and the glyph-info columns after the code points are kept as they
 //!   were, but they cannot be edited.
 //! - Written folders have not yet been opened in Fontra itself.
+
+mod smart;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -243,9 +244,9 @@ impl FontData {
     fn layer_for<'a>(&self, glyph: &'a Value, source: &FontSource) -> Option<&'a str> {
         let sources = glyph["sources"].as_array()?;
         let active = || {
-            sources
-                .iter()
-                .filter(|s| !s["inactive"].as_bool().unwrap_or(false))
+            sources.iter().filter(|s| {
+                !s["inactive"].as_bool().unwrap_or(false) && smart::at_local_default(glyph, s)
+            })
         };
         if !source.id.is_empty()
             && let Some(found) = active().find(|s| s["locationBase"].as_str() == Some(&source.id))
@@ -660,7 +661,7 @@ fn read_layer(
     name: &str,
     glyph: &Value,
     codepoints: &[char],
-    warnings: &mut Vec<String>,
+    _warnings: &mut Vec<String>,
 ) -> Result<norad::Glyph, String> {
     let mut out = norad::Glyph::new(name);
     out.width = glyph["xAdvance"].as_f64().unwrap_or_default();
@@ -689,14 +690,6 @@ fn read_layer(
     }
     for component in glyph["components"].as_array().into_iter().flatten() {
         let base = component["name"].as_str().unwrap_or_default();
-        if component["location"]
-            .as_object()
-            .is_some_and(|location| !location.is_empty())
-        {
-            warnings.push(format!(
-                "{name}: the location of component {base} is not read"
-            ));
-        }
         let c = compose(&component["transformation"]).as_coeffs();
         let mut imported = norad::Component::new(
             norad::Name::new(base).map_err(|error| format!("{name}: component {base}: {error}"))?,
@@ -727,11 +720,12 @@ fn read_layer(
             None,
         ));
     }
+    smart::import_locations(glyph, &mut out)?;
     Ok(out)
 }
 
 /// Encode changed geometry, including the original payloads bound to edited components.
-fn write_shapes(glyph: &norad::Glyph) -> (Value, Value) {
+fn write_path(glyph: &norad::Glyph) -> Value {
     let contours: Vec<Value> = glyph
         .contours
         .iter()
@@ -771,29 +765,7 @@ fn write_shapes(glyph: &norad::Glyph) -> (Value, Value) {
             json!({"points": points, "isClosed": closed})
         })
         .collect();
-    let components: Vec<Value> = glyph
-        .components
-        .iter()
-        .map(|component| {
-            let mut value = super::metadata::lib_keys::read_fontra_component(component)
-                .unwrap_or_else(|| json!({"name": component.base.as_str()}));
-            let transform = component.transform;
-            if compose(&value["transformation"]).as_coeffs()
-                != [
-                    transform.x_scale,
-                    transform.xy_scale,
-                    transform.yx_scale,
-                    transform.y_scale,
-                    transform.x_offset,
-                    transform.y_offset,
-                ]
-            {
-                value["transformation"] = decompose(transform);
-            }
-            value
-        })
-        .collect();
-    (json!({ "contours": contours }), components.into())
+    json!({ "contours": contours })
 }
 
 /// Keep native fields on anchors matched by name, consuming each original at most once.
@@ -846,7 +818,13 @@ fn merge_layer(glyph: &mut Value, layer: &str, name: &str, edited: &norad::Glyph
     let width_changed = imported.is_none_or(|old| !close(old.width, edited.width));
     let shapes_changed = imported.is_none_or(|old| !same_shapes(old, edited));
     let anchors_changed = imported.is_none_or(|old| !same_anchors(old, edited));
-    if !width_changed && !shapes_changed && !anchors_changed {
+    let components = smart::components(edited);
+    let components_changed = current["components"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        != components.as_slice();
+    if !width_changed && !shapes_changed && !anchors_changed && !components_changed {
         return;
     }
     if !glyph["layers"].is_object() {
@@ -864,9 +842,10 @@ fn merge_layer(glyph: &mut Value, layer: &str, name: &str, edited: &norad::Glyph
         target["xAdvance"] = number(edited.width);
     }
     if shapes_changed {
-        let (path, components) = write_shapes(edited);
-        target["path"] = path;
-        target["components"] = components;
+        target["path"] = write_path(edited);
+    }
+    if components_changed {
+        target["components"] = components.into();
     }
     if anchors_changed {
         target["anchors"] = write_anchors(&target["anchors"], edited);
@@ -1176,12 +1155,46 @@ pub fn to_ufo_files(folder: &Path) -> Result<ConversionResult, String> {
                 matched_layers.insert((name.to_string(), layer_name.to_owned()));
                 let static_glyph = &glyph["layers"][layer_name]["glyph"];
                 let codepoints = codepoints.get(name).copied().unwrap_or_default();
-                ufo.default_layer_mut().insert_glyph(read_layer(
-                    name,
-                    static_glyph,
-                    codepoints,
-                    &mut warnings,
-                )?);
+                let mut drawing = read_layer(name, static_glyph, codepoints, &mut warnings)?;
+                smart::import_axes(glyph, &mut drawing);
+                ufo.default_layer_mut().insert_glyph(drawing);
+                for (index, local) in glyph["sources"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
+                    if local["inactive"].as_bool().unwrap_or(false) {
+                        continue;
+                    }
+                    let matches = match local["locationBase"].as_str() {
+                        Some(id) => {
+                            id == source.id
+                                && font.axes.iter().all(|axis| {
+                                    local["location"][&axis.name]
+                                        .as_f64()
+                                        .is_none_or(|v| v == source.location[&axis.name])
+                                })
+                        }
+                        None => {
+                            same_location(&font.full_location(&local["location"]), &source.location)
+                        }
+                    };
+                    let Some(pole) = matches.then(|| smart::pole(glyph, local)).flatten() else {
+                        continue;
+                    };
+                    let key = local["layerName"]
+                        .as_str()
+                        .ok_or("Fontra pole has no layer name")?;
+                    let mut drawing =
+                        read_layer(name, &glyph["layers"][key]["glyph"], &[], &mut warnings)?;
+                    pole.write_to_lib(&mut drawing.lib);
+                    ufo.layers
+                        .get_or_create_layer(&smart::pole_name(index))
+                        .map_err(|e| e.to_string())?
+                        .insert_glyph(drawing);
+                    matched_layers.insert((name.to_string(), key.to_owned()));
+                }
                 imported.push(*name);
                 // The source's sub-layers, `<layer>^<name>`, become UFO layers named `<name>`.
                 for (key, sub_layer) in glyph["layers"].as_object().into_iter().flatten() {
@@ -1552,6 +1565,7 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
             )
         });
         let before = glyph.clone();
+        let mut changed_axes = None;
         for (source, working) in &font_sources {
             let Some(edited) = working.font.default_layer().get_glyph(name) else {
                 continue;
@@ -1584,7 +1598,16 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
                     layer
                 }
             };
+            if let Some(axes) = smart::edited_axes(&before["axes"], edited)? {
+                if changed_axes.as_ref().is_some_and(|other| other != &axes) {
+                    return Err(format!("{name}: sources have conflicting glyph axis edits"));
+                }
+                changed_axes = Some(axes);
+            }
             merge_layer(&mut glyph, &layer_name, name, edited);
+        }
+        if let Some(axes) = changed_axes {
+            glyph["axes"] = axes;
         }
         // The UFO's extra layers go back as the source's sub-layers, `<layer>^<name>`.
         for (source, working) in &font_sources {
@@ -1601,6 +1624,13 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
                 let Some(edited) = ufo_layer.get_glyph(name) else {
                     continue;
                 };
+                if let Some((index, native)) = smart::native_pole(&glyph, &sub_name) {
+                    let native = native.to_owned();
+                    smart::write_pole(&mut glyph, index, edited)?;
+                    kept.insert(native.clone());
+                    merge_layer(&mut glyph, &native, name, edited);
+                    continue;
+                }
                 let key = format!("{layer_name}^{sub_name}");
                 kept.insert(key.clone());
                 merge_layer(&mut glyph, &key, name, edited);
@@ -1949,6 +1979,80 @@ mod tests {
         assert_eq!(
             read_json(&again.join(path)).unwrap()["layers"]["default"]["glyph"]["components"],
             *output
+        );
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    #[test]
+    fn local_axes_poles_and_component_locations_round_trip_after_editing() {
+        use crate::font::model::smart_components::{
+            SMART_COMPONENT_AXES_KEY, SMART_COMPONENT_POLE_KEY, SMART_COMPONENT_VALUES_KEY,
+        };
+        let folder = fixture("smart-glyph");
+        let base_path = folder.join("glyphs/A^1.json");
+        let mut base = read_json(&base_path).unwrap();
+        base["axes"] = json!([{"name":"Width","minValue":0,"defaultValue":0,"maxValue":100,"customData":{"unit":"test"}}]);
+        let wide = base["layers"]["regular"].clone();
+        base["layers"]["wide-part"] = wide;
+        base["sources"].as_array_mut().unwrap().insert(0,json!({"name":"Wide part","locationBase":"regular","location":{"Width":100},"layerName":"wide-part"}));
+        write_text(&base_path, &fontra_json(&base)).unwrap();
+        let user_path = folder.join("glyphs/Aacute^1.json");
+        let mut user = read_json(&user_path).unwrap();
+        user["layers"]["default"]["glyph"]["components"][0]["location"] = json!({"Width":50});
+        write_text(&user_path, &fontra_json(&user)).unwrap();
+        let mut sources = load(
+            &to_ufo_files(&folder).unwrap(),
+            &folder.with_file_name("Working"),
+        );
+        let font = &mut sources[1].font;
+        let axes = font.get_glyph("A").unwrap().lib[SMART_COMPONENT_AXES_KEY]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            axes[0].as_dictionary().unwrap()["name"].as_string(),
+            Some("Width")
+        );
+        let pole = font
+            .layers
+            .get(&smart::pole_name(0))
+            .unwrap()
+            .get_glyph("A")
+            .unwrap();
+        assert_eq!(
+            pole.lib[SMART_COMPONENT_POLE_KEY].as_dictionary().unwrap()["Width"]
+                .as_signed_integer(),
+            Some(2)
+        );
+        let edited = font.default_layer_mut().get_glyph_mut("Aacute").unwrap();
+        let values = edited
+            .lib
+            .get_mut(SMART_COMPONENT_VALUES_KEY)
+            .unwrap()
+            .as_array_mut()
+            .unwrap();
+        values[0]
+            .as_dictionary_mut()
+            .unwrap()
+            .insert("Width".into(), 75.0.into());
+        let stage = folder.with_file_name("Saved.fontra");
+        write_back(&folder, &sources, &stage).unwrap();
+        assert_eq!(read_json(&stage.join("glyphs/A^1.json")).unwrap(), base);
+        user["layers"]["default"]["glyph"]["components"][0]["location"]["Width"] = 75.into();
+        assert_eq!(
+            read_json(&stage.join("glyphs/Aacute^1.json")).unwrap(),
+            user
+        );
+        let reopened = load(
+            &to_ufo_files(&stage).unwrap(),
+            &folder.with_file_name("Reopened"),
+        );
+        let location = reopened[1].font.get_glyph("Aacute").unwrap().lib
+            [SMART_COMPONENT_VALUES_KEY]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            location[0].as_dictionary().unwrap()["Width"].as_real(),
+            Some(75.0)
         );
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
