@@ -277,10 +277,10 @@ jobs:
       # Run every audit after a failure so one graph cannot hide another's findings.
       - name: Root Cargo.lock advisories
         if: ${{ !cancelled() }}
-        run: cargo deny --locked check advisories
+        run: cargo deny --locked --config .github/deny.toml check advisories
       - name: Browser Cargo.lock advisories
         if: ${{ !cancelled() }}
-        run: cargo deny --manifest-path web/Cargo.toml --locked --config deny.toml check advisories
+        run: cargo deny --manifest-path web/Cargo.toml --locked --config .github/deny.toml check advisories
       - name: Browser package-lock.json advisories
         if: ${{ !cancelled() }}
         working-directory: web

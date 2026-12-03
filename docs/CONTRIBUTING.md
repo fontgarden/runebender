@@ -86,7 +86,13 @@ Report the commands actually run, their results, and any missing prerequisites; 
 Run `cargo update` from the workspace whose lockfile you want to refresh.
 The pinned Cargo uses [the repository configuration](../.cargo/config.toml) to filter registry versions published within the last seven days, with an exception for versions already in the lockfile.
 When updating the Google Fonts compiler, match the editor’s ICU properties version to the [fontc workspace manifest](https://github.com/googlefonts/fontc/blob/main/Cargo.toml) and refresh both lockfiles.
-Run the locked checks after updating.
+Run both RustSec advisory checks from the repository root with the shared [advisory policy](../.github/deny.toml).
+
+```sh
+python3 web/prepare.py
+cargo deny --locked --config .github/deny.toml check advisories
+cargo deny --manifest-path web/Cargo.toml --locked --config .github/deny.toml check advisories
+```
 
 ## Windows native crash evidence
 
