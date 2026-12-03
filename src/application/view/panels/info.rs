@@ -297,7 +297,8 @@ fn anchor_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>>
         .anchors()
         .find(|anchor| anchor.id() == id)?;
     let name = app
-        .inspector.anchor_name_draft
+        .inspector
+        .anchor_name_draft
         .as_ref()
         .filter(|(draft, _)| *draft == id)
         .map_or_else(|| anchor.name().to_owned(), |(_, text)| text.clone());

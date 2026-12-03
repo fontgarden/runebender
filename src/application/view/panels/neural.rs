@@ -74,7 +74,8 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         active,
                         move |app: &mut Workspace| {
                             app.model.version = Some(name.clone());
-                            app.preview.preview_view = crate::application::pieces::PreviewView::Model;
+                            app.preview.preview_view =
+                                crate::application::pieces::PreviewView::Model;
                         },
                     )
                     .boxed()
@@ -93,11 +94,12 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 .color(pal.text_muted)
         });
     // The preview is a scratch pad: one click puts it back as it starts.
-    let reset = (app.preview.preview_view == crate::application::pieces::PreviewView::Model).then(|| {
-        recipes::action(pal, "Reset preview".into(), |app: &mut Workspace| {
-            app.reset_model_preview();
-        })
-    });
+    let reset =
+        (app.preview.preview_view == crate::application::pieces::PreviewView::Model).then(|| {
+            recipes::action(pal, "Reset preview".into(), |app: &mut Workspace| {
+                app.reset_model_preview();
+            })
+        });
     xcolumn(
         Region::Form,
         (

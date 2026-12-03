@@ -18,10 +18,23 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
 
     // Each section here is one group, so the section title is its caption.
     // Model: which one, what it says about itself, how hard it pushes.
-    let names: Vec<String> = app.ai_tools.ai.installed.iter().map(|(n, _)| n.clone()).collect();
-    let paths: Vec<_> = app.ai_tools.ai.installed.iter().map(|(_, p)| p.clone()).collect();
+    let names: Vec<String> = app
+        .ai_tools
+        .ai
+        .installed
+        .iter()
+        .map(|(n, _)| n.clone())
+        .collect();
+    let paths: Vec<_> = app
+        .ai_tools
+        .ai
+        .installed
+        .iter()
+        .map(|(_, p)| p.clone())
+        .collect();
     let chosen = app
-        .ai_tools.ai
+        .ai_tools
+        .ai
         .dir
         .as_ref()
         .and_then(|d| paths.iter().position(|p| p == d));
@@ -63,7 +76,8 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
     let mut task_rows = Vec::new();
     let mut primary_taken = false;
     for task in app
-        .ai_tools.ai
+        .ai_tools
+        .ai
         .tasks
         .iter()
         .filter(|t| t.implemented && !t.takes_text())
@@ -129,7 +143,8 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
             options: vec!["Compare".into(), "Hide".into()],
             chosen: usize::from(!comparing),
             on_pick: Arc::new(move |app: &mut Workspace, i| {
-                let showing = app.ai_tools.ai.preview_task.as_deref() == Some(compare_task.as_str());
+                let showing =
+                    app.ai_tools.ai.preview_task.as_deref() == Some(compare_task.as_str());
                 if (i == 0) != showing {
                     app.toggle_proposal_preview(&compare_task);
                 }

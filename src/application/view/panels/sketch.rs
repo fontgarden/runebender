@@ -173,7 +173,8 @@ fn model_controls(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
     let selected = app.ai_tools.sketch_selected_model.clone();
     let model_rows: Vec<_> = app
-        .ai_tools.sketch_models
+        .ai_tools
+        .sketch_models
         .iter()
         .map(|model| {
             let id = model.id.clone();
@@ -194,7 +195,8 @@ fn model_controls(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         })
         .collect();
     let selected_status: String = app
-        .ai_tools.sketch_models
+        .ai_tools
+        .sketch_models
         .iter()
         .find(|model| model.id == selected)
         .map_or_else(

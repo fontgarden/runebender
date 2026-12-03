@@ -240,9 +240,7 @@ impl CanonicalSourceStructureSnapshot {
                 .get_mut(&address.glyph)
                 .ok_or_else(|| format!("missing canonical geometry for {}", address.glyph))?;
             let (layer, preserved) = snapshot.into_parts();
-            glyph
-                .layers
-                .insert(address.layer.clone(), preserved.into());
+            glyph.layers.insert(address.layer.clone(), preserved.into());
             glyph.source_metadata.insert(source, source_metadata);
             geometry.layers.push(layer);
         }

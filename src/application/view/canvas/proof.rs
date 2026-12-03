@@ -246,7 +246,8 @@ pub(crate) mod references;
 fn comparison_picker(app: &Workspace, pal: &Palette) -> Option<impl WidgetView<Workspace> + use<>> {
     let selected = app.ai_tools.ai.preview_task.clone();
     let tasks: Vec<_> = app
-        .ai_tools.ai
+        .ai_tools
+        .ai
         .proposals
         .iter()
         .filter(|proposal| proposal.glyphs.contains(&app.session.glyph_name))

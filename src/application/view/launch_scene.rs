@@ -56,7 +56,8 @@ impl LaunchOptions {
         }
         if let Some(task) = &self.proposal_preview
             && app
-                .ai_tools.ai
+                .ai_tools
+                .ai
                 .proposals
                 .iter()
                 .any(|proposal| proposal.task == *task)

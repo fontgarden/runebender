@@ -495,15 +495,20 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                             "eye-closed"
                         },
                         "Show proof",
-                        |app: &mut Workspace| app.preview.preview_visible = !app.preview.preview_visible,
+                        |app: &mut Workspace| {
+                            app.preview.preview_visible = !app.preview.preview_visible
+                        },
                     )
                     .icon_size(STATUS_ICON_SIZE)
                     .tile_size(STATUS_ICON_SIZE),
                     icon_button(
-                        ControlStyle::new(pal, ControlKind::Tool).selected(pal, app.preview.preview_invert),
+                        ControlStyle::new(pal, ControlKind::Tool)
+                            .selected(pal, app.preview.preview_invert),
                         "invert",
                         "Invert proof",
-                        |app: &mut Workspace| app.preview.preview_invert = !app.preview.preview_invert,
+                        |app: &mut Workspace| {
+                            app.preview.preview_invert = !app.preview.preview_invert
+                        },
                     )
                     .icon_size(STATUS_ICON_SIZE)
                     .tile_size(STATUS_ICON_SIZE),
@@ -521,7 +526,8 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                     // The proof view in place of the canvas: the glyph and its
                     // proposal as drawings and in text.
                     icon_button(
-                        ControlStyle::new(pal, ControlKind::Tool).selected(pal, app.preview.proof_view),
+                        ControlStyle::new(pal, ControlKind::Tool)
+                            .selected(pal, app.preview.proof_view),
                         "text",
                         "Proof view",
                         |app: &mut Workspace| app.toggle_proof_view(),

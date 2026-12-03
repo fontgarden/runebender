@@ -249,7 +249,8 @@ fn persistent_chat_reads_unsaved_font_proposes_and_reuses_server_across_turns() 
         ChatEntry::Detail { text, open: false } if text == "The advance goes from 412 to 500."
     )));
     assert!(
-        app.ai_tools.chat
+        app.ai_tools
+            .chat
             .entries
             .iter()
             .all(|entry| !matches!(entry, ChatEntry::Error(_))),
@@ -262,7 +263,8 @@ fn persistent_chat_reads_unsaved_font_proposes_and_reuses_server_across_turns() 
     });
     assert_eq!(foreground["advance"], 412.0);
     assert!(
-        app.ai_tools.ai
+        app.ai_tools
+            .ai
             .proposals
             .iter()
             .any(|p| p.task.starts_with("persistent-width-"))
@@ -271,7 +273,8 @@ fn persistent_chat_reads_unsaved_font_proposes_and_reuses_server_across_turns() 
     assert!(pump(&mut app).is_empty());
     server.join().unwrap();
     assert!(
-        app.ai_tools.chat
+        app.ai_tools
+            .chat
             .entries
             .iter()
             .all(|entry| !matches!(entry, ChatEntry::Error(_))),
@@ -303,7 +306,8 @@ fn cancelling_persistent_chat_before_inference_returns_never_dispatches_its_tool
     assert!(pump(&mut app).is_empty());
     server.join().unwrap();
     assert!(
-        app.ai_tools.chat
+        app.ai_tools
+            .chat
             .entries
             .iter()
             .any(|entry| matches!(entry,ChatEntry::Error(text) if text.contains("cancel")))
@@ -335,7 +339,8 @@ fn replacing_document_after_inference_discards_reply_and_context() {
     app.chat_send("Describe this font.".into());
     let deadline = Instant::now() + Duration::from_secs(5);
     while app
-        .ai_tools.chat
+        .ai_tools
+        .chat
         .job
         .as_ref()
         .unwrap()
@@ -503,7 +508,8 @@ fn a_real_model_checks_its_proposal_with_proof_images() {
         "{dispatched:?}"
     );
     assert!(
-        app.ai_tools.chat
+        app.ai_tools
+            .chat
             .entries
             .iter()
             .any(|entry| matches!(entry, ChatEntry::Assistant(text) if !text.is_empty()))

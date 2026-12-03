@@ -51,7 +51,8 @@ impl Workspace {
         let by_name = self.filters.search_mode != 2;
         let by_unicode = self.filters.search_mode != 1;
         let re = self
-            .filters.search_regex
+            .filters
+            .search_regex
             .then_some(self.filters.search_re.as_ref())
             .flatten();
         let out: Vec<Cell> = self

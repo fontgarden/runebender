@@ -69,7 +69,8 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                     "Text",
                     app.label_text(),
                     move |app: &mut Workspace, text| {
-                        app.inspector.label_buf = Some((app.session.glyph_name.clone(), position, text));
+                        app.inspector.label_buf =
+                            Some((app.session.glyph_name.clone(), position, text));
                     },
                     |app: &mut Workspace, text| {
                         app.inspector.label_buf = None;

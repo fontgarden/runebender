@@ -577,9 +577,12 @@ pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + 
             Region::List,
             (
                 sized_box(portal(input_typography::input_typography(
-                    text_input(app.inspector.features_buf.clone(), |app: &mut Workspace, value| {
-                        app.edit_features(value);
-                    })
+                    text_input(
+                        app.inspector.features_buf.clone(),
+                        |app: &mut Workspace, value| {
+                            app.edit_features(value);
+                        },
+                    )
                     .placeholder("OpenType feature code")
                     .insert_newline(masonry::widgets::InsertNewline::OnEnter)
                     .text_color(pal.text)

@@ -380,7 +380,12 @@ impl Workspace {
     pub(crate) fn retry_sketch_trace(&mut self) {
         #[cfg(unix)]
         {
-            let Some(backend) = self.ai_tools.sketch_trace.as_ref().map(|trace| trace.backend) else {
+            let Some(backend) = self
+                .ai_tools
+                .sketch_trace
+                .as_ref()
+                .map(|trace| trace.backend)
+            else {
                 self.note = "No retained brush candidate to retry".into();
                 return;
             };
@@ -402,7 +407,8 @@ impl Workspace {
     pub(crate) fn open_sketch_comparison(&mut self) {
         self.refresh_sketch_trace();
         if self
-            .ai_tools.sketch_trace
+            .ai_tools
+            .sketch_trace
             .as_ref()
             .is_some_and(|trace| trace.phase == "completed")
         {
@@ -415,7 +421,8 @@ impl Workspace {
     fn sketch_trace_call(&mut self, name: &str) -> Result<serde_json::Value, String> {
         let request = {
             let trace = self
-                .ai_tools.sketch_trace
+                .ai_tools
+                .sketch_trace
                 .as_ref()
                 .ok_or("No retained brush trace")?;
             serde_json::json!({
@@ -450,7 +457,8 @@ impl Workspace {
     #[cfg(unix)]
     fn release_sketch_trace_result(&mut self) -> Result<(), String> {
         if self
-            .ai_tools.sketch_trace
+            .ai_tools
+            .sketch_trace
             .as_ref()
             .is_none_or(|trace| !trace.terminal())
         {
@@ -488,7 +496,8 @@ impl Workspace {
                 return Err("Choose an installed Virtua model before drafting".into());
             }
             if !self
-                .ai_tools.sketch_models
+                .ai_tools
+                .sketch_models
                 .iter()
                 .any(|entry| entry.id == selected && entry.ready)
             {
@@ -497,7 +506,9 @@ impl Workspace {
                         .into(),
                 );
             }
-            if !self.ai_tools.sketch_identity.is_finite() || !(0.0..=1.5).contains(&self.ai_tools.sketch_identity) {
+            if !self.ai_tools.sketch_identity.is_finite()
+                || !(0.0..=1.5).contains(&self.ai_tools.sketch_identity)
+            {
                 return Err("Virtua identity must be between 0 and 1.5".into());
             }
             Some(GraphLocalSketchSettings {

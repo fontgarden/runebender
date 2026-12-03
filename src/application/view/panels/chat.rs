@@ -143,7 +143,9 @@ fn transcript_row(
                 if open { "Less" } else { "Detail" },
                 true,
                 move |app: &mut Workspace| {
-                    if let Some(ChatEntry::Detail { open, .. }) = app.ai_tools.chat.entries.get_mut(index) {
+                    if let Some(ChatEntry::Detail { open, .. }) =
+                        app.ai_tools.chat.entries.get_mut(index)
+                    {
                         *open = !*open;
                     }
                 },
@@ -198,7 +200,8 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     let pal = &app.palette;
     let busy = app.ai_tools.chat.job.is_some();
     let external = app.ai_tools.chat.endpoint.is_some();
-    let empty = app.ai_tools.chat.entries.is_empty() && app.ai_tools.chat.streaming_artifacts.is_empty();
+    let empty =
+        app.ai_tools.chat.entries.is_empty() && app.ai_tools.chat.streaming_artifacts.is_empty();
 
     // The conversation, newest at the bottom, or the note on how to start.
     let conversation: Box<xilem::AnyWidgetView<Workspace>> = if empty {
@@ -229,14 +232,16 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         .boxed()
     } else {
         let mut rows: Vec<Box<xilem::AnyWidgetView<Workspace>>> = app
-            .ai_tools.chat
+            .ai_tools
+            .chat
             .entries
             .iter()
             .enumerate()
             .filter_map(|(index, entry)| transcript_row(app, index, entry))
             .collect();
         rows.extend(
-            app.ai_tools.chat
+            app.ai_tools
+                .chat
                 .streaming_artifacts
                 .iter()
                 .map(|artifact| script_artifact_row(app, artifact)),
@@ -282,7 +287,8 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     // opened it. Picking a row, the chosen one included, closes it.
     let selected = app.ai_tools.chat.model.clone();
     let model_name = app
-        .ai_tools.chat
+        .ai_tools
+        .chat
         .installed
         .iter()
         .find(|(_, path)| selected.as_deref() == Some(path.as_path()))
@@ -291,13 +297,15 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     let picking = app.ai_tools.chat.picking && !external;
     let picker = picking.then(|| {
         let names = app
-            .ai_tools.chat
+            .ai_tools
+            .chat
             .installed
             .iter()
             .map(|(name, _)| name.clone())
             .collect();
         let chosen = app
-            .ai_tools.chat
+            .ai_tools
+            .chat
             .installed
             .iter()
             .position(|(_, path)| selected.as_deref() == Some(path.as_path()));
@@ -331,7 +339,12 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         .color(pal.text_muted)
     });
     let listening = app.ai_tools.voice.capture.is_some();
-    let flowing = app.ai_tools.voice.capture.as_ref().is_some_and(|c| c.started);
+    let flowing = app
+        .ai_tools
+        .voice
+        .capture
+        .as_ref()
+        .is_some_and(|c| c.started);
     let transcribing = !listening && app.ai_tools.voice.job.is_some();
     // Clear is the quiet cross: the row has no room for a word beside the
     // model's name and the two voice controls.

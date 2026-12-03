@@ -120,7 +120,8 @@ impl Workspace {
         #[cfg(not(unix))]
         let brush_candidate = None;
         let proposal = self
-            .ai_tools.ai
+            .ai_tools
+            .ai
             .preview_task
             .as_deref()
             .and_then(|task| self.model_proposal_outline(task, &self.session.glyph_name))
@@ -188,7 +189,8 @@ impl Workspace {
 
     /// Whether the selected dimension can scale about the chosen reference.
     pub(crate) fn can_resize_coords(&self, width: bool) -> bool {
-        self.inspector.coord_bounds
+        self.inspector
+            .coord_bounds
             .and_then(|bounds| resizable_extent(bounds, width))
             .is_some()
     }
@@ -278,7 +280,8 @@ impl Workspace {
             return;
         }
         // The engine transform is in a frame centered on the selection bounds.
-        let reference = self.inspector.coord_quadrant.point_in_dspace_rect(bounds) - bounds.center();
+        let reference =
+            self.inspector.coord_quadrant.point_in_dspace_rect(bounds) - bounds.center();
         let (sx, sy) = if width { (scale, 1.0) } else { (1.0, scale) };
         let transform = kurbo::Affine::translate(-reference)
             .then_scale_non_uniform(sx, sy)
@@ -377,9 +380,9 @@ impl Workspace {
         let Some(before) = self.font.glyph_codepoints(name) else {
             return;
         };
-        let Ok(codepoints) =
-            runebender::font::model::glyph_metadata::parse_codepoints(self.inspector.unicode_buf.trim())
-        else {
+        let Ok(codepoints) = runebender::font::model::glyph_metadata::parse_codepoints(
+            self.inspector.unicode_buf.trim(),
+        ) else {
             return;
         };
         let after = vec![codepoints; before.len()];
@@ -801,7 +804,8 @@ impl Workspace {
     /// selection.
     pub(crate) fn new_group_from_buf(&mut self) {
         let group = self
-            .inspector.group_name_buf
+            .inspector
+            .group_name_buf
             .trim()
             .trim_start_matches('@')
             .to_string();
@@ -868,12 +872,16 @@ impl Workspace {
             self.inspector.features_status = Some("The active source is unavailable".into());
             return;
         };
-        let block =
-            arabic_features::generate_project(&self.font.project, source, &self.inspector.features_buf);
+        let block = arabic_features::generate_project(
+            &self.font.project,
+            source,
+            &self.inspector.features_buf,
+        );
         let fea = match block.apply_to(&self.inspector.features_buf) {
             Ok(fea) => fea,
             Err(error) => {
-                self.inspector.features_status = Some(format!("Cannot place the generated block: {error}"));
+                self.inspector.features_status =
+                    Some(format!("Cannot place the generated block: {error}"));
                 return;
             }
         };
@@ -912,7 +920,8 @@ impl Workspace {
     pub(crate) fn apply_features(&mut self) {
         let verdict = self.feature_compile_verdict(&self.inspector.features_buf);
         if !self.inspector.features_edited {
-            self.inspector.features_status = Some(Self::feature_verdict_status("Already applied", verdict));
+            self.inspector.features_status =
+                Some(Self::feature_verdict_status("Already applied", verdict));
             return;
         }
         let history = self.font_data_history_context();
@@ -1321,7 +1330,8 @@ mod size_tests {
         app.check_features();
 
         assert!(
-            app.inspector.features_status
+            app.inspector
+                .features_status
                 .as_deref()
                 .is_some_and(|status| status.starts_with("Checked, but does not compile:"))
         );
@@ -1427,7 +1437,8 @@ mod size_tests {
         app.apply_features();
         assert_eq!(app.font.feature_text(), generated);
         assert!(
-            app.inspector.features_status
+            app.inspector
+                .features_status
                 .as_deref()
                 .is_some_and(|status| status.contains("compiled clean")),
             "{:?}",

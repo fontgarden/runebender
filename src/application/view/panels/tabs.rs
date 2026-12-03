@@ -88,14 +88,22 @@ fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 app.filters.search_mode != 0,
                 |app: &mut Workspace| app.filters.search_mode = (app.filters.search_mode + 1) % 3,
             ),
-            toggle(".*".into(), app.filters.search_regex, |app: &mut Workspace| {
-                app.filters.search_regex = !app.filters.search_regex;
-                app.rebuild_search_regex();
-            }),
-            toggle("Aa".into(), app.filters.search_case, |app: &mut Workspace| {
-                app.filters.search_case = !app.filters.search_case;
-                app.rebuild_search_regex();
-            }),
+            toggle(
+                ".*".into(),
+                app.filters.search_regex,
+                |app: &mut Workspace| {
+                    app.filters.search_regex = !app.filters.search_regex;
+                    app.rebuild_search_regex();
+                },
+            ),
+            toggle(
+                "Aa".into(),
+                app.filters.search_case,
+                |app: &mut Workspace| {
+                    app.filters.search_case = !app.filters.search_case;
+                    app.rebuild_search_regex();
+                },
+            ),
         ),
     )
 }
@@ -609,8 +617,8 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         let subs = runebender::ui::sidebar::category_subfilters(c.display_name());
         let key = c.display_name();
         let open = app.filters.expanded_categories.contains(key);
-        let selected =
-            app.filters.sel == Sel::Category(c) || matches!(app.filters.sel, Sel::Subfilter(cat, _) if cat == c);
+        let selected = app.filters.sel == Sel::Category(c)
+            || matches!(app.filters.sel, Sel::Subfilter(cat, _) if cat == c);
         let marker = if subs.is_empty() {
             recipes::Marker::Bullet
         } else if open {
@@ -652,8 +660,8 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         .enumerate()
     {
         let open = app.filters.expanded_scripts.contains(&i);
-        let selected =
-            app.filters.sel == Sel::Language(i) || matches!(app.filters.sel, Sel::LanguageFilter(gi, _) if gi == i);
+        let selected = app.filters.sel == Sel::Language(i)
+            || matches!(app.filters.sel, Sel::LanguageFilter(gi, _) if gi == i);
         let marker = if g.filters.is_empty() {
             recipes::Marker::Bullet
         } else if open {
@@ -763,14 +771,15 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             Region::List,
             (
                 glyph_search(app),
-                (!app.filters.filter.trim().is_empty() && app.font.index_of(app.filters.filter.trim()).is_none())
-                    .then(|| {
-                        recipes::action(
-                            pal,
-                            format!("+ New {}", app.filters.filter.trim()),
-                            |app: &mut Workspace| app.new_glyph(),
-                        )
-                    }),
+                (!app.filters.filter.trim().is_empty()
+                    && app.font.index_of(app.filters.filter.trim()).is_none())
+                .then(|| {
+                    recipes::action(
+                        pal,
+                        format!("+ New {}", app.filters.filter.trim()),
+                        |app: &mut Workspace| app.new_glyph(),
+                    )
+                }),
             ),
         )
         .padding(Space::Md),
