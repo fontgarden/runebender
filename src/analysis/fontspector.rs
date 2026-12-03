@@ -33,7 +33,7 @@ pub fn compiled_filename(bytes: &[u8]) -> PathBuf {
 
 /// Build the file stem for an exported SFNT using its PostScript name and ordered axes.
 pub(crate) fn family_filename_stem(
-    font: &skrifa::FontRef<'_>,
+    font: &FontRef<'_>,
     variable: bool,
     axis_order: &[String],
 ) -> Result<String, String> {

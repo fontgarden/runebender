@@ -233,11 +233,11 @@ impl ShapingFont {
         let (index, metric) = records
             .iter()
             .enumerate()
-            .find(|(_, record)| record.tag() == write_fonts::types::Tag::new(b"hmtx"))
+            .find(|(_, record)| record.tag() == Tag::new(b"hmtx"))
             .ok_or("missing live hmtx table")?;
         let head = records
             .iter()
-            .find(|record| record.tag() == write_fonts::types::Tag::new(b"head"))
+            .find(|record| record.tag() == Tag::new(b"head"))
             .ok_or("missing live head table")?;
         let adjustment = usize::try_from(head.offset())
             .map_err(|_| "invalid live head offset")?

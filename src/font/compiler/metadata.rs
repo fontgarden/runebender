@@ -410,9 +410,8 @@ pub(super) fn metrics(
         ),
     ] {
         if let Some(value) = value {
-            master
-                .metrics
-                .insert(key, metric(&format!("{key:?}"), value)?);
+            let value = metric(&format!("{key:?}"), value)?;
+            master.metrics.insert(key, value);
         }
     }
     for (key, value) in [

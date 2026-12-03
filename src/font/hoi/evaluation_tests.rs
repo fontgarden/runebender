@@ -935,6 +935,7 @@ fn overflowing_curvature_never_becomes_a_silent_linear_export() {
             .project
             .babelfont_snapshot()
             .unwrap_err()
+            .to_string()
             .contains("finite")
     );
 }
