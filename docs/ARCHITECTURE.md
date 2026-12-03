@@ -48,6 +48,7 @@ Library order: `helper_process`, `ui`, `outline`, `font`, `text`, `formats`, `an
 
 | Order | Module | Responsibility | Can depend on |
 |---|---|---|---|
+| 0 | `src/helper_process.rs` | Private scratch directories and environment construction for native helpers. | Standard library. |
 | 1 | `src/ui` | Interface data that each front end shares: the color type, the theme parser, the viewport, the sidebar filter data, icon geometry, node-graph layout, the Vim key model and syntax highlighting. | No library module. |
 | 2 | `src/outline` | Geometry: the path types, point and segment edits, the knife, effects, emboldening, metaballs, and the builders that make a `kurbo::BezPath` from a layer. | `ui` |
 | 3 | `src/font` | Document, interpolation, history, persistence and compilation. | `outline` and platform-neutral helper infrastructure. The font engine has no UI dependency. |
@@ -173,6 +174,7 @@ Each directory under `src` has one row.
 | `src/application/view/canvas/proof` | The reading proof and the reference font cards. |
 | `src/application/view/panels` | The side panels, one file for each region or feature. |
 | `src/application/widgets` | One file for each widget. |
+| `src/application/workspace` | Background completion events and their document bindings. |
 | `src/automation` | One file for each tool surface, and the shared contracts. |
 | `src/automation/agent_edit` | The result types of the live edit tools. |
 | `src/automation/agent_graph` | The result types of the live graph tools. |
@@ -213,7 +215,7 @@ The other files in the row are the next ones that the change touches.
 | An installed proof renderer or graph tool | The renderer in `src/formats` or graph runner in `src/workflows/graph_run.rs` | `src/helper_process.rs` for private scratch directories and the child environment allowlist. |
 | Google Fonts preparation | `src/analysis/google_fonts.rs` for offline font checks | `src/formats/gftools_config.rs` for family settings, `src/workflows/google_fonts.rs` for installed tools, and `src/application/platform/qa.rs` for live reports. |
 | Compile and export | `src/font/compiler/mod.rs` | `src/application/platform/export.rs` for the Export command, `preview_font` in `src/application/font_model.rs` for the preview compile. Text is not shaped by a compiled font: see `live_layout` there and `src/text/layout_tables.rs`. |
-| Undo | `src/font/history.rs` for the undo stores | `undo_active_edit` in `src/application/editor/session.rs`, which selects the store for one Undo command, `src/font/sources.rs` for source history, `src/application/editor/inspector.rs` for metadata steps, `src/application/editor/agent_history.rs` for edit groups. |
+| Undo | `src/font/project/timeline.rs` owns document history ordering and replay. | `undo_active_edit` in `src/application/editor/agent_history.rs` applies a transaction and restores its canvas selection. |
 | Application state | `src/application/workspace.rs` | `src/application/editor/session.rs` for one glyph tab, `src/application/font_model.rs` for caches of the font. |
 | A menu item | `ACTIONS` in `src/application/actions.rs` | `AppAction` in `src/application/app_action.rs`, `dispatch` in `src/application/editor/commands.rs`, and the command method that it calls. |
 | Canvas interaction | `src/application/view/canvas/editor/pointer.rs` | `src/application/view/canvas/editor/tools` for each tool, `src/application/view/canvas/editor/keyboard.rs`, `src/application/view/canvas/editor/paint.rs`, `src/application/view/canvas/editor/text_line.rs` for the text line during a gesture, and `src/application/editor/session.rs` for the edit. |
