@@ -21,7 +21,7 @@ pub(super) struct McpArgs {
     /// Discover and connect to editor sessions through tools, without changing client config.
     #[arg(long, conflicts_with = "session")]
     live: bool,
-    /// Existing directory that may receive new files from the live export_proof tool.
+    /// Existing directory that may receive new files from the live `export_proof` tool.
     #[arg(long, conflicts_with_all = ["font", "install"])]
     proof_output_dir: Option<PathBuf>,
     /// The font-ml binary, for propose.
