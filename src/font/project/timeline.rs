@@ -127,7 +127,7 @@ impl EditHistoryEntry {
         )
     }
 
-    fn scope(&self) -> Option<Scope<'_>> {
+    pub(super) fn scope(&self) -> Option<Scope<'_>> {
         match &self.contents {
             EditHistoryContents::Checkpoint(pair) => Some(pair.0.scope()),
             EditHistoryContents::Background(_) | EditHistoryContents::Layers(_) => None,
