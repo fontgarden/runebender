@@ -23,22 +23,62 @@ pub const MAX_FAMILY_BYTES: usize = 128 * 1024 * 1024;
 pub fn compiled_filename(bytes: &[u8]) -> PathBuf {
     let name = FontRef::new(bytes)
         .ok()
-        .and_then(|font| {
-            font.localized_strings(StringId::POSTSCRIPT_NAME)
-                .english_or_first()
-                .map(|name| name.chars().collect::<String>())
-        })
-        .filter(|name| {
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-        });
+        .and_then(|font| family_filename_stem(&font, !font.axes().is_empty(), &[]).ok());
     PathBuf::from(name.as_deref().unwrap_or("font")).with_extension(if bytes.starts_with(b"OTTO") {
         "otf"
     } else {
         "ttf"
     })
+}
+
+/// Build the file stem for an exported SFNT using its PostScript name and ordered axes.
+pub(crate) fn family_filename_stem(
+    font: &skrifa::FontRef<'_>,
+    variable: bool,
+    axis_order: &[String],
+) -> Result<String, String> {
+    let name = font
+        .localized_strings(StringId::POSTSCRIPT_NAME)
+        .english_or_first()
+        .map(|name| name.chars().collect::<String>())
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        })
+        .ok_or("compiled font needs a PostScript name usable as an export filename")?;
+    if variable {
+        let mut tags = font
+            .axes()
+            .iter()
+            .map(|axis| axis.tag().to_string())
+            .collect::<Vec<_>>();
+        if tags.is_empty() {
+            return Err("source did not compile to a variable font".into());
+        }
+        if tags
+            .iter()
+            .any(|tag| !tag.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        {
+            return Err("compiled axis tag cannot be used in a family filename".into());
+        }
+        tags.sort_by(|left, right| {
+            let position = |tag: &str| {
+                axis_order
+                    .iter()
+                    .position(|axis| axis == tag)
+                    .unwrap_or(usize::MAX)
+            };
+            position(left)
+                .cmp(&position(right))
+                .then_with(|| left.cmp(right))
+        });
+        let stem = name.strip_suffix("-Regular").unwrap_or(&name);
+        Ok(format!("{stem}[{}]", tags.join(",")))
+    } else {
+        Ok(name)
+    }
 }
 
 /// Run the selected profile on individual font binaries and on their family as a collection.

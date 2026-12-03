@@ -192,8 +192,12 @@ pub fn export_family_with_report(
     let mut files = Vec::new();
     let mut names = HashSet::new();
     let mut publish = |compiled: &crate::font::compiler::CompiledFont, variable| {
-        let path =
-            family_artifact_path(&compiled.bytes, variable, &config.axis_order).map_err(Failed)?;
+        let font =
+            skrifa::FontRef::new(&compiled.bytes).map_err(|error| Failed(error.to_string()))?;
+        let stem =
+            crate::analysis::fontspector::family_filename_stem(&font, variable, &config.axis_order)
+                .map_err(Failed)?;
+        let path = Path::new(if variable { "variable" } else { "ttf" }).join(format!("{stem}.ttf"));
         if !names.insert(path.to_string_lossy().to_ascii_lowercase()) {
             return Err(Invalid(format!(
                 "duplicate family export path {}",
@@ -327,58 +331,6 @@ fn inspect_staged_family(stage: &Path, files: &[PathBuf]) -> Result<QaReport, St
         findings,
         fontspector: None,
     })
-}
-
-fn family_artifact_path(
-    bytes: &[u8],
-    variable: bool,
-    axis_order: &[String],
-) -> Result<PathBuf, String> {
-    use skrifa::MetadataProvider as _;
-
-    let font = skrifa::FontRef::new(bytes).map_err(|error| error.to_string())?;
-    let name = font
-        .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
-        .english_or_first()
-        .map(|name| name.chars().collect::<String>())
-        .filter(|name| {
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-        })
-        .ok_or("compiled font needs a PostScript name usable as an export filename")?;
-    if variable {
-        let mut tags = font
-            .axes()
-            .iter()
-            .map(|axis| axis.tag().to_string())
-            .collect::<Vec<_>>();
-        if tags.is_empty() {
-            return Err("source did not compile to a variable font".into());
-        }
-        if tags
-            .iter()
-            .any(|tag| !tag.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-        {
-            return Err("compiled axis tag cannot be used in a family filename".into());
-        }
-        tags.sort_by(|left, right| {
-            let position = |tag: &str| {
-                axis_order
-                    .iter()
-                    .position(|axis| axis == tag)
-                    .unwrap_or(usize::MAX)
-            };
-            position(left)
-                .cmp(&position(right))
-                .then_with(|| left.cmp(right))
-        });
-        let stem = name.strip_suffix("-Regular").unwrap_or(&name);
-        Ok(Path::new("variable").join(format!("{stem}[{}].ttf", tags.join(","))))
-    } else {
-        Ok(Path::new("ttf").join(format!("{name}.ttf")))
-    }
 }
 
 /// The full Google Fonts profile, through the installed Fontspector CLI.
