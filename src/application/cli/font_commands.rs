@@ -9,6 +9,7 @@ mod features;
 mod inspection;
 mod outlines;
 mod proposals;
+pub(super) mod qa;
 
 pub(super) use features::{ComposeArgs, FeaturesArgs, compose, features};
 pub(super) use inspection::{InfoArgs, PROOF_COLUMNS, ProofArgs, info, proof, proof_content};

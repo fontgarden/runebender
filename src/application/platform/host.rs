@@ -392,6 +392,7 @@ impl Workspace {
             #[cfg(unix)]
             live_graph_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             export_job: None,
+            qa: Default::default(),
             train: crate::application::platform::train::TrainState::default(),
             preview_view: crate::application::pieces::PreviewView::default(),
             pieces: crate::application::pieces::PieceCache::default(),

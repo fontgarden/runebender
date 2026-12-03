@@ -11,6 +11,7 @@ pub mod collisions;
 pub mod curve;
 pub mod dimensions;
 pub mod glyph;
+pub mod google_fonts;
 pub mod measure;
 pub mod report;
 pub mod spacing;

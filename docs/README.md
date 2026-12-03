@@ -6,6 +6,7 @@ Use the [editor manual](https://runebender.org/docs/) to learn Runebender or the
 
 - [Draw quadratic outlines](guides/QUADRATIC-OUTLINES.md).
 - [Review spacing proposals](guides/AGENT-SPACING.md), [choose proof references](guides/PROOF-REFERENCES.md), or [check an exported font](guides/PROJECT-PROOFS.md).
+- [Build and check a Google Fonts family](guides/GOOGLE-FONTS.md).
 - [Connect an MCP client](../README.md#mcp) or [try the Antigravity walkthrough](guides/ANTIGRAVITY.md).
 - [Set up local models](guides/LOCAL-MODELS.md), [try the Virtua brush](guides/VIRTUA-REGULAR-TESTING.md), or [look up an AI feature](LOCAL-AI.md).
 

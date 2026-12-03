@@ -18,6 +18,7 @@ pub(crate) mod interpolation;
 pub(crate) mod live_proof;
 pub(crate) mod local_ai;
 pub(crate) mod preview;
+pub(crate) mod qa;
 pub(crate) mod scripts;
 pub(crate) mod sections;
 pub(crate) mod sketch;

@@ -50,7 +50,7 @@ use serde_json::json;
     subcommand_precedence_over_arg = true,
     about = "Runebender font editor and headless font tools",
     long_about = "Runebender font editor and headless font tools.\n\nOpen the editor with no \
-                  arguments, or pass a UFO or designspace path. Subcommands run without \
+                  arguments, or pass a UFO, designspace, or gftools builder config. Subcommands run without \
                   opening a window.\n\nUse --json for machine-readable output. \
                   Exit codes: 0 ok, 2 usage, 3 not built, 4 failed."
 )]
@@ -60,7 +60,7 @@ struct Cli {
     json: bool,
     #[command(subcommand)]
     command: Option<Command>,
-    /// A UFO or designspace to open in the editor.
+    /// A UFO, designspace, or Google Fonts family config to open in the editor.
     #[arg(exclusive = true)]
     font: Option<PathBuf>,
 }
@@ -82,6 +82,12 @@ enum Command {
     /// What a font is: names, metrics, counts, and any proposals
     /// waiting in it.
     Info(InfoArgs),
+    /// Report Google Fonts preparation checks on a source, binary, or builder family.
+    Qa(font_commands::qa::QaArgs),
+    /// Read or write a gftools builder configuration without running it.
+    GfConfig(font_commands::qa::GfConfigArgs),
+    /// Run gftools builder for a family and its configured output formats.
+    GfBuild(font_commands::qa::GfBuildArgs),
     /// Draw a proof sheet as SVG, with metrics per glyph.
     Proof(ProofArgs),
     /// Rank spacing proof strings for one source and optionally write a review sheet.
@@ -226,6 +232,9 @@ pub(crate) fn run() -> Startup {
         Command::CollapseMetaballs(args) => emit(json, collapse_metaballs(args)),
         Command::Sessions => emit(true, sessions()),
         Command::Info(args) => emit(json, info(args)),
+        Command::Qa(args) => emit(json, font_commands::qa::qa(args)),
+        Command::GfConfig(args) => emit(json, font_commands::qa::config(args)),
+        Command::GfBuild(args) => emit(json, font_commands::qa::build(args)),
         Command::SpacingScan(args) => emit(json, font_commands::spacing_scan(args)),
         Command::Proof(args) => emit(json, proof(args)),
         Command::CheckProof(args) => emit(json, proof_check::check(args)),

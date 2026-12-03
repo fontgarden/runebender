@@ -436,6 +436,19 @@ fn agent_call_value(
     if name == "project_info" {
         return project_info(font);
     }
+    if name == "google_fonts_qa" {
+        if args
+            .get("glyphset")
+            .is_some_and(|glyphset| !glyphset.is_string())
+        {
+            return json!({"ok": false, "error": "glyphset must be a string"});
+        }
+        return document(super::font_commands::qa::qa_font(
+            font,
+            args.get("glyphset").and_then(serde_json::Value::as_str),
+            false,
+        ));
+    }
     if name == "docs" {
         return docs_search(args.get("query").and_then(|v| v.as_str()).unwrap_or(""));
     }

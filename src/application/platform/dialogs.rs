@@ -23,6 +23,8 @@ pub(crate) fn font(directory: &Path) -> Option<PathBuf> {
             "nufo",
             "otf",
             "ttf",
+            "yaml",
+            "yml",
         ],
     );
     #[cfg(target_os = "macos")]

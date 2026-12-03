@@ -72,6 +72,13 @@ pub fn tools() -> Vec<Tool> {
             parameters: params(json!({}), &[]),
         },
         Tool {
+            name: "google_fonts_qa".into(),
+            description: "Runs offline Google Fonts preparation checks on the source or family, including glyphset coverage, naming, metrics, interpolation, outlines, and OpenType layout tables.".into(),
+            parameters: params(json!({
+                "glyphset": { "type": "string", "description": "Bundled Google Fonts glyphset such as GF_Latin_Core or GF_Arabic_Core." }
+            }), &[]),
+        },
+        Tool {
             name: "read_glyph".into(),
             description: "Returns one glyph's numbers: advance width, left and right \
                           sidebearings, bounds, point and contour counts, the contours \

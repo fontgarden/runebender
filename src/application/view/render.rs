@@ -453,6 +453,8 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
     #[cfg(target_arch = "wasm32")]
     return content;
     #[cfg(not(target_arch = "wasm32"))]
+    let content = qa_pump(content.boxed(), app.qa.pending.clone()).boxed();
+    #[cfg(not(target_arch = "wasm32"))]
     watch::with_watch(
         debt_eval_pump(
             ai_pump(
@@ -761,6 +763,27 @@ fn export_pump<V: WidgetView<Workspace>>(
             }
         },
         |app| app.export_pump(),
+    )
+}
+
+/// Wake the interface when the offline preparation report is available.
+#[cfg(not(target_arch = "wasm32"))]
+fn qa_pump<V: WidgetView<Workspace>>(
+    view: V,
+    job: Option<crate::application::workspace::QaJob>,
+) -> impl WidgetView<Workspace> + use<V> {
+    poll(
+        view,
+        job,
+        millis(120),
+        |job| {
+            if is_set(&job.finished) {
+                Poll::WakeThenStop
+            } else {
+                Poll::Wait
+            }
+        },
+        |app| app.finish_google_fonts_qa(),
     )
 }
 

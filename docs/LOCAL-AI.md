@@ -287,6 +287,7 @@ The `design_context` tool and the Chat prompt read these files.
 | `runebender mcp --install [clients] [--dry-run]` | Registers `runebender mcp --live` by absolute path in Claude Code, Codex, Claude Desktop, Cursor and Google Antigravity |
 | `runebender mcp --live` | Live server for open editors |
 | `runebender mcp --font <path>` | Server for saved files |
+| `runebender qa <font>` | Offline Google Fonts preparation report for a saved font or builder family |
 | `runebender agent serve --font <path> --glyph <name>` | Headless unsaved session (Unix) |
 | `runebender agent tools [--contracts]` | Prompt and tools as JSON; the live surface when `RUNEBENDER_LIVE_SESSION` is set |
 | `runebender agent call <tool>` | One tool call |
@@ -302,6 +303,8 @@ Pass a single new filename such as `latin.png` or `spacing.pdf` to `export_proof
 The host rejects paths, symlinks and existing files and returns the full path after writing.
 
 See the [Antigravity setup and spacing test](guides/ANTIGRAVITY.md) to run these tools from a Gemini session in the App or CLI.
+The saved-file MCP tool `google_fonts_qa` checks its selected font or family configuration using the same offline backend as `runebender qa`.
+It accepts an optional bundled `glyphset` identifier and returns findings per source without invoking Fontspector or gftools. [Google Fonts workflow](guides/GOOGLE-FONTS.md)
 
 ### 3.2 Live tools
 

@@ -279,10 +279,12 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         (!editing).then(|| recipes::panel_group(pal, groups_section(app))),
         (!editing).then(|| recipes::panel_group(pal, compare_section(app))),
         (!editing).then(|| recipes::panel_group(pal, features_section(app))),
-        (!editing)
-            .then(|| layers_section(app))
-            .flatten()
-            .map(|body| recipes::panel_group(pal, body)),
+        (!editing).then(|| {
+            recipes::panel_stack((
+                layers_section(app).map(|body| recipes::panel_group(pal, body)),
+                (!nodes && !neural).then(|| recipes::panel_group(pal, super::qa::section(app))),
+            ))
+        }),
         editing.then(|| recipes::panel_group(pal, measure_section(app))),
     )))
 }

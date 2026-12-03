@@ -360,14 +360,14 @@ async function saveSources(intoNewFolder) {
     downloadSources(true);
   }
 }
-async function compileSnapshot(snapshot, preview = true) {
+async function compileSnapshot(snapshot, preview = true, qa = false) {
   const worker = new Worker(wasm.exportWorkerUrl, { type: 'module' });
   try {
     return await new Promise((resolve, reject) => {
       worker.onmessage = ({ data }) => data.error ? reject(data.error) : resolve(data.bytes);
       worker.onerror = event => reject(event.message || 'Could not start the font compiler worker');
       worker.onmessageerror = () => reject('Could not read the compiled font');
-      worker.postMessage({ bindingsUrl: wasm.bindingsUrl, snapshot, preview }, [snapshot.buffer]);
+      worker.postMessage({ bindingsUrl: wasm.bindingsUrl, snapshot, preview, qa }, [snapshot.buffer]);
     });
   } finally {
     worker.terminate();
@@ -855,6 +855,7 @@ try {
     } catch (error) { editor.host_result('open', false, String(error?.message ?? error)); }
   }
   window.runebender = { downloadExport, compilePreview: compileSnapshot, previewFinished: pollPreview,
+    checkGoogleFonts: snapshot => compileSnapshot(snapshot, false, true),
     exportFinished: () => { editor.host_result('export-finished', true, ''); schedule(); },
     state: () => JSON.parse(editor.state()),
     metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }) };

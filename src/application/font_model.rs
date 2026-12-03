@@ -58,6 +58,8 @@ impl GlyphEntry {
 pub(crate) struct FontModel {
     /// The engine project: the masters, the designspace, and the undo piles.
     pub project: Project,
+    /// The family build configuration when it was the entry point for the document.
+    pub(crate) family_build: Option<Arc<runebender::formats::gftools_config::FamilyBuild>>,
     /// The active source's canonical glyph entries in display order.
     pub glyphs: Vec<GlyphEntry>,
     /// Constant-time lookup into the display-ordered canonical entries.
@@ -420,6 +422,17 @@ impl FontModel {
     }
 
     pub(crate) fn open(path: &FsPath) -> Result<Self, String> {
+        use runebender::formats::gftools_config::{FamilyBuild, find_config};
+        if let Some(config) = find_config(path) {
+            let build = FamilyBuild::read(&config)?;
+            let source = build
+                .sources
+                .first()
+                .ok_or("builder config has no sources")?;
+            let mut opened = Self::from_project(Project::load(source)?);
+            opened.family_build = Some(Arc::new(build));
+            return Ok(opened);
+        }
         let project = Project::load(path)?;
         Ok(Self::from_project(project))
     }
@@ -428,6 +441,7 @@ impl FontModel {
         let axes = project.axes.iter().map(|axis| axis.user.clone()).collect();
         let mut model = Self {
             project,
+            family_build: None,
             glyphs: Vec::new(),
             name_map: Arc::default(),
             parked_entries: HashMap::new(),

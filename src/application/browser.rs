@@ -60,6 +60,15 @@ pub fn compile_export(snapshot: &[u8], preview: bool) -> Result<Vec<u8>, JsError
     .map_err(|error| JsError::new(&error))?;
     Ok(Arc::unwrap_or_clone(compiled.bytes))
 }
+
+/// Compile and check an immutable source snapshot in the browser's module worker.
+#[wasm_bindgen]
+#[expect(unreachable_pub, reason = "exported to JavaScript by wasm-bindgen")]
+pub fn check_google_fonts(snapshot: &[u8]) -> Result<Vec<u8>, JsError> {
+    let input: runebender::analysis::google_fonts::QaInput = serde_json::from_slice(snapshot)?;
+    let (report, _) = input.run();
+    Ok(serde_json::to_vec(&report)?)
+}
 use xilem::WidgetView;
 use xilem::core::ViewPathTracker;
 use xilem::core::{DynMessage, MessageCtx, ProxyError, RawProxy, SendMessage, ViewId};
@@ -550,6 +559,9 @@ where
     fn host_result(&mut self, kind: &str, ok: bool, message: &str) {
         let note = match (kind, ok) {
             ("poll-preview", _) => {
+                if let Some(workspace) = self.app.workspace.as_mut() {
+                    workspace.finish_google_fonts_qa();
+                }
                 let Some(w) = &self.app.workspace else {
                     return;
                 };

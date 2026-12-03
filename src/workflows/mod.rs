@@ -8,12 +8,15 @@
 
 /// Lowercase hexadecimal SHA-256 digests shared by workflow, agent and file identities.
 pub mod digest;
+/// Explicit native integrations with installed Google Fonts build and QA tools.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod google_fonts;
 pub mod graph;
-pub mod guarded_file;
 /// Connected workflows over the editor's isolated font versions.
 pub mod graph_live;
 pub mod graph_run;
 pub mod graph_session;
+pub mod guarded_file;
 /// Bounded requests to an externally managed local chat server.
 pub mod llama_server;
 pub mod local_chat;

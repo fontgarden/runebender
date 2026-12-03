@@ -12,6 +12,7 @@ use crate::application::view::canvas;
 use crate::application::view::canvas::grid::Cell;
 use crate::application::view::panels::tabs::Rail;
 use runebender::GlyphCategory;
+use runebender::analysis::google_fonts::QaReport;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -19,6 +20,22 @@ use std::sync::Arc;
 pub(crate) enum Sort {
     Name,
     Unicode,
+}
+
+type QaResult = Result<QaReport, String>;
+
+/// An editor revision and the result slot owned by its QA worker.
+#[derive(Clone)]
+pub(crate) struct QaJob {
+    pub(crate) revision: u64,
+    pub(crate) finished: Arc<std::sync::Mutex<Option<QaResult>>>,
+}
+
+/// QA state belonging to one open document.
+#[derive(Default)]
+pub(crate) struct QaState {
+    pub(crate) pending: Option<QaJob>,
+    pub(crate) report: Option<(u64, QaResult)>,
 }
 
 /// The active sidebar selection: a category chip, a language group, or a
@@ -451,6 +468,8 @@ pub(crate) struct Workspace {
     pub(crate) live_graph_pending: Arc<std::sync::atomic::AtomicBool>,
     /// A font build running outside the UI thread.
     pub(crate) export_job: Option<export::ExportJob>,
+    /// The current editor revision's Google Fonts preparation job and report.
+    pub(crate) qa: QaState,
     /// Training a neural font from the open source: the run, its status, the versions.
     pub(crate) train: crate::application::platform::train::TrainState,
     /// The Local AI panel: models, tasks, a run, proposals.

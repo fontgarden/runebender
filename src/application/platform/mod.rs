@@ -10,6 +10,7 @@ pub(crate) mod dialogs;
 #[path = "browser_dialogs.rs"]
 pub(crate) mod dialogs;
 pub(crate) mod export;
+pub(crate) mod qa;
 
 /// Browser font compilation and completion signals provided by the page.
 #[cfg(target_arch = "wasm32")]
@@ -32,6 +33,8 @@ pub(crate) mod font_worker {
         async fn compile_preview(snapshot: Vec<u8>) -> Result<Uint8Array, JsValue>;
         #[wasm_bindgen(js_namespace = ["window", "runebender"], js_name = previewFinished)]
         pub(crate) fn preview_finished();
+        #[wasm_bindgen(catch, js_namespace = ["window", "runebender"], js_name = checkGoogleFonts)]
+        pub(crate) async fn check_google_fonts(snapshot: Vec<u8>) -> Result<Uint8Array, JsValue>;
     }
 
     /// Compile a project or reading specimen snapshot in the page's module worker.
