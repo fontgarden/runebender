@@ -1187,7 +1187,7 @@ mod tests {
             "sources changed on disk; Save As preserves your edits, or Revert to Saved accepts disk changes"
         );
         assert!(workspace.modified);
-        assert!(!workspace.save_with_conflict(|| super::SaveConflict::Cancel));
+        assert!(!workspace.save_with_conflict(|| SaveConflict::Cancel));
         assert!(workspace.modified);
         assert_eq!(
             norad::Font::load(&path)
@@ -1197,7 +1197,7 @@ mod tests {
                 .width,
             712.0
         );
-        assert!(workspace.save_with_conflict(|| super::SaveConflict::Overwrite));
+        assert!(workspace.save_with_conflict(|| SaveConflict::Overwrite));
         assert!(
             workspace.note.ends_with("over changes made on disk"),
             "{}",
@@ -1247,7 +1247,7 @@ mod tests {
         std::fs::write(&dependency, "# external replacement\n")
             .expect("the dependency changes externally");
 
-        assert!(!workspace.save_with_conflict(|| super::SaveConflict::Cancel));
+        assert!(!workspace.save_with_conflict(|| SaveConflict::Cancel));
         assert!(workspace.modified);
         assert!(norad::Font::load(&source).unwrap().get_glyph("A").is_none());
         assert_eq!(

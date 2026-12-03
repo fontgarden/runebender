@@ -684,6 +684,8 @@ impl AppState {
     /// workspace while keeping application-level theme state available on the
     /// welcome screen.
     pub(crate) fn dispatch(&mut self, action: crate::application::app_action::AppAction) {
+        use crate::application::app_action::AppAction;
+
         #[cfg(target_arch = "wasm32")]
         {
             let modified = self
@@ -697,28 +699,25 @@ impl AppState {
                 return;
             }
         }
-        if action == crate::application::app_action::AppAction::Quit {
+        if action == AppAction::Quit {
             self.request_quit();
             return;
         }
-        if action == crate::application::app_action::AppAction::ToggleTranslucency {
+        if action == AppAction::ToggleTranslucency {
             // The native window follows the palette on the next view rebuild; the theme's
             // own setting applies again after a restart.
             crate::application::design::theme::set_translucency_override(Some(
                 !self.active_palette().blur_background,
             ));
-            self.dispatch(crate::application::app_action::AppAction::Theme(
-                self.active_palette().id,
-            ));
+            self.dispatch(AppAction::Theme(self.active_palette().id));
             return;
         }
         if self.workspace.is_none()
-            && let crate::application::app_action::AppAction::Theme(id) = action
+            && let AppAction::Theme(id) = action
         {
             self.welcome_palette = Arc::new(Palette::load(id));
             return;
         }
-        use crate::application::app_action::AppAction;
         if matches!(action, AppAction::OpenFont | AppAction::OpenFontFolder) {
             let directory = self
                 .workspace
@@ -740,17 +739,14 @@ impl AppState {
             }
             return;
         }
-        if action == crate::application::app_action::AppAction::NewFont && self.workspace.is_none()
-        {
+        if action == AppAction::NewFont && self.workspace.is_none() {
             match Workspace::untitled() {
                 Ok(workspace) => self.install_workspace(workspace),
                 Err(error) => self.notice = Some(format!("could not create new font: {error}")),
             }
             return;
         }
-        if action == crate::application::app_action::AppAction::NewFont
-            && !self.confirm_replacement("creating a new font")
-        {
+        if action == AppAction::NewFont && !self.confirm_replacement("creating a new font") {
             return;
         }
         if let Some(workspace) = self.workspace.as_mut() {
@@ -893,10 +889,10 @@ mod tests {
             _ => None,
         };
         let home = |path: &str| Some(std::path::PathBuf::from(path));
-        assert_eq!(super::dialog_home(false, get), home("/home/editor"));
-        assert_eq!(super::dialog_home(true, get), home(r"C:\Users\editor"));
+        assert_eq!(dialog_home(false, get), home("/home/editor"));
+        assert_eq!(dialog_home(true, get), home(r"C:\Users\editor"));
         assert_eq!(
-            super::dialog_home(true, |k| if k == "USERPROFILE" {
+            dialog_home(true, |k| if k == "USERPROFILE" {
                 Some("profile".into())
             } else {
                 get(k)

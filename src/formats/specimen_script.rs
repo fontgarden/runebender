@@ -107,19 +107,19 @@ static CONFIGURED: std::sync::OnceLock<ConfiguredTools> = std::sync::OnceLock::n
 
 #[derive(Debug, Default)]
 struct ConfiguredTools {
-    designbot: Option<std::path::PathBuf>,
-    drawbot: Option<std::path::PathBuf>,
+    designbot: Option<PathBuf>,
+    drawbot: Option<PathBuf>,
 }
 
 /// Set where `designbot` and `drawbot` are, from the application config. Each path may name the
 /// executable or a Python virtual environment holding it in `bin/`. Only the first call counts.
-pub fn configure_tools(designbot: Option<std::path::PathBuf>, drawbot: Option<std::path::PathBuf>) {
+pub fn configure_tools(designbot: Option<PathBuf>, drawbot: Option<PathBuf>) {
     let _ = CONFIGURED.set(ConfiguredTools { designbot, drawbot });
 }
 
 /// The renderer for a language: its environment variable, then the config, then Runebender's
 /// Python environment for `DrawBot`, then `PATH`.
-fn renderer(language: ScriptLanguage) -> Result<std::path::PathBuf, String> {
+fn renderer(language: ScriptLanguage) -> Result<PathBuf, String> {
     let (variable, name, label) = match language {
         ScriptLanguage::Designbot => ("DESIGNBOT_BIN", "designbot", "DesignBot"),
         ScriptLanguage::Drawbot => ("DRAWBOT_BIN", "drawbot", "DrawBot"),
@@ -256,13 +256,13 @@ pub fn render(script: &SpecimenScript, font: &[u8]) -> Result<RenderedSpecimenSc
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-    let size = std::fs::metadata(&output)
+    let size = fs::metadata(&output)
         .map_err(|_| format!("{label} script wrote no image: {}", diagnostics(&errors)))?
         .len();
     if size > MAX_SCRIPT_PNG_BYTES {
         return Err("the script image exceeds 32 MiB".into());
     }
-    let png = std::fs::read(&output).map_err(|error| error.to_string())?;
+    let png = fs::read(&output).map_err(|error| error.to_string())?;
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(format!("{label} script did not write a PNG"));
     }
@@ -445,12 +445,12 @@ fn family_name(font: &[u8]) -> Result<String, String> {
 /// The last diagnostics a failed renderer wrote.
 fn diagnostics(path: &Path) -> String {
     let mut text = String::new();
-    if let Ok(file) = std::fs::File::open(path) {
+    if let Ok(file) = File::open(path) {
         let length = file.metadata().map_or(0, |metadata| metadata.len());
         let mut file = file;
         if length > MAX_DIAGNOSTIC_BYTES {
             use std::io::Seek as _;
-            let _ = file.seek(std::io::SeekFrom::Start(length - MAX_DIAGNOSTIC_BYTES));
+            let _ = file.seek(io::SeekFrom::Start(length - MAX_DIAGNOSTIC_BYTES));
         }
         let mut bytes = Vec::new();
         let _ = file.take(MAX_DIAGNOSTIC_BYTES).read_to_end(&mut bytes);
@@ -804,7 +804,7 @@ mod tests {
     #[test]
     #[ignore = "needs the designbot and drawbot commands and a font"]
     fn starters_render_with_the_installed_tools() {
-        let font = std::fs::read(std::env::var_os("RUNEBENDER_SCRIPT_FONT").expect("a TTF path"))
+        let font = fs::read(std::env::var_os("RUNEBENDER_SCRIPT_FONT").expect("a TTF path"))
             .expect("the font reads");
         for example in EXAMPLES {
             for language in [ScriptLanguage::Designbot, ScriptLanguage::Drawbot] {
@@ -818,7 +818,7 @@ mod tests {
                         // RUNEBENDER_SCRIPT_OUT keeps the images for review.
                         if let Some(out) = std::env::var_os("RUNEBENDER_SCRIPT_OUT") {
                             let name = format!("{}-{}.png", example.title, language.name());
-                            std::fs::write(Path::new(&out).join(name), &rendered.png)
+                            fs::write(Path::new(&out).join(name), &rendered.png)
                                 .expect("the review image writes");
                         }
                     }
