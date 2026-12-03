@@ -64,7 +64,7 @@ impl CompileJob {
     ) -> Self {
         Self::run(mode, notify, move || {
             input
-                .and_then(proof::compile)
+                .and_then(|input| proof::compile(input).map_err(String::from))
                 .map(|snapshot| snapshot.compiled_font())
         })
     }
@@ -75,7 +75,7 @@ impl CompileJob {
     ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
         return Self::run(CompileMode::current(), _notify, move || {
-            input.and_then(proof::CompileProofInput::compile_preview)
+            input.and_then(|input| input.compile_preview().map_err(String::from))
         });
         #[cfg(target_arch = "wasm32")]
         Self::in_browser(input, true)

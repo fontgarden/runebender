@@ -110,7 +110,8 @@ impl Workspace {
             identity: self.review_identity()?,
             drawing: self.review_working_drawing(),
             font: super::review_reading::CompileJob::new(
-                runebender::font::compiler::proof::capture(&self.font.project),
+                runebender::font::compiler::proof::capture(&self.font.project)
+                    .map_err(String::from),
                 self.review_compiler_notification(),
             ),
         })

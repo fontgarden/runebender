@@ -223,11 +223,9 @@ impl CompileProofInput {
     ///
     /// Run this after deriving the proposal so both the working and proposed reading fonts
     /// receive the same compatibility adjustments before shaping with their OpenType features.
-    pub fn compile_preview(mut self) -> Result<Arc<CompiledFont>, String> {
+    pub fn compile_preview(mut self) -> Result<Arc<CompiledFont>, super::CompileError> {
         super::preview_tolerance::make_tolerant(&mut self.font)?;
-        CompiledFont::build(self.font)
-            .map(Arc::new)
-            .map_err(Into::into)
+        CompiledFont::build(self.font).map(Arc::new)
     }
 
     /// Encode a captured reading specimen for compilation in the browser worker.
@@ -341,7 +339,7 @@ impl CompileProofInput {
 /// Capture canonical compile inputs without compiling or borrowing UI state.
 ///
 /// Move the returned value to a worker and call [`compile`].
-pub fn capture(project: &Project) -> Result<CompileProofInput, String> {
+pub fn capture(project: &Project) -> Result<CompileProofInput, super::CompileError> {
     let mut font = project.babelfont_snapshot()?;
     font.source = None;
     font.features.include_paths.clear();
@@ -403,7 +401,7 @@ impl CompiledProofSnapshot {
 ///
 /// A failure returns no snapshot, so a caller cannot accidentally attach a
 /// previous image or hash to a failed current compilation.
-pub fn compile(input: CompileProofInput) -> Result<CompiledProofSnapshot, String> {
+pub fn compile(input: CompileProofInput) -> Result<CompiledProofSnapshot, super::CompileError> {
     let font = Arc::new(CompiledFont::build(input.font)?);
     let font_sha256 = sha256(&font.bytes);
     Ok(CompiledProofSnapshot {

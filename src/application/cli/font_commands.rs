@@ -108,7 +108,7 @@ pub(in crate::application::cli) struct CompileArgs {
 /// A source that does not load and an output that cannot be created are usage errors.
 /// A source that loads and does not compile is a failure.
 pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult {
-    use runebender::font::compiler::{CompiledFont, ExportCompileOptions};
+    use runebender::font::compiler::{CompileError, CompiledFont, ExportCompileOptions};
     use runebender::font::var_model::Location;
     use runebender::workflows::guarded_file::{self, GuardedFileError};
     let extension = args.out.extension().and_then(std::ffi::OsStr::to_str);
@@ -134,13 +134,15 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
         }
     }
     let snapshot = if let Some(name) = instance {
-        project.named_instance_snapshot(name).map_err(String::from)
+        project.named_instance_snapshot(name)
     } else if location.is_empty() {
         project.babelfont_snapshot()
     } else {
-        project.static_babelfont_snapshot(&location)
+        project
+            .static_babelfont_snapshot(&location)
+            .map_err(CompileError::from)
     }
-    .map_err(CliError::failed)?;
+    .map_err(|error| CliError::failed_typed(&error))?;
     let compiled = CompiledFont::export(
         snapshot,
         ExportCompileOptions {

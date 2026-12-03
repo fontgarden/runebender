@@ -146,7 +146,7 @@ impl PreviewJob {
                     Ok((font, exceptions)) => {
                         (CompiledFont::build(font).map(Arc::new), exceptions.into())
                     }
-                    Err(error) => (Err(CompileError::Input(error)), Arc::from([])),
+                    Err(error) => (Err(error), Arc::from([])),
                 }
             }))
             .unwrap_or_else(|_| (Err(CompileError::WorkerStopped), Arc::from([])));
@@ -382,12 +382,13 @@ pub struct CompiledFont {
 
 impl CompiledFont {
     /// Compiled advances, including HVAR, for encoded and unencoded glyphs.
-    pub fn advances(&self, normalized: &[f64]) -> Result<Vec<(String, f64)>, String> {
+    pub fn advances(&self, normalized: &[f64]) -> Result<Vec<(String, f64)>, CompileError> {
         use skrifa::{
             MetadataProvider as _,
             instance::{LocationRef, Size},
         };
-        let font = skrifa::FontRef::new(&self.bytes).map_err(|error| error.to_string())?;
+        let font = skrifa::FontRef::new(&self.bytes)
+            .map_err(|error| CompileError::InvalidBinary(error.to_string()))?;
         #[expect(
             clippy::cast_possible_truncation,
             reason = "OpenType coordinates use 14 fractional bits"
@@ -401,8 +402,10 @@ impl CompiledFont {
             .iter()
             .enumerate()
             .map(|(index, name)| {
-                let id =
-                    skrifa::GlyphId::new(u32::try_from(index).map_err(|_| "glyph id overflow")?);
+                let id = skrifa::GlyphId::new(
+                    u32::try_from(index)
+                        .map_err(|_| CompileError::InvalidBinary("glyph id overflow".into()))?,
+                );
                 Ok((
                     name.clone(),
                     f64::from(metrics.advance_width(id).unwrap_or(0.0)),
@@ -731,8 +734,9 @@ fn stable_modified_timestamp(mut bytes: Vec<u8>) -> Result<Vec<u8>, String> {
 impl Project {
     /// A Babelfont snapshot of all live source layers, including unsaved edits.
     /// UFO-only metadata remains in the document's persistence adapter.
-    pub fn babelfont_snapshot(&self) -> Result<babelfont::Font, String> {
+    pub fn babelfont_snapshot(&self) -> Result<babelfont::Font, CompileError> {
         self.snapshot_with_features(None)
+            .map_err(CompileError::Input)
     }
 
     /// Check a feature draft with all live masters, axes and Designspace rules.
@@ -1037,7 +1041,9 @@ impl Project {
     /// `preview_tolerance`. One unfinished glyph then does not take interpolated outlines,
     /// proofs and the axes panel from the whole font. Export uses the complete snapshot and
     /// still reports the precise failure.
-    pub fn preview_snapshot(&self) -> Result<(babelfont::Font, Vec<PreviewException>), String> {
+    pub fn preview_snapshot(
+        &self,
+    ) -> Result<(babelfont::Font, Vec<PreviewException>), CompileError> {
         let mut font = self.babelfont_snapshot()?;
         let exceptions = preview_tolerance::make_tolerant(&mut font)?;
         Ok((font, exceptions))
@@ -1072,7 +1078,7 @@ impl Project {
                 Ok((font, exceptions)) => {
                     (CompiledFont::build(font).map(Arc::new), exceptions.into())
                 }
-                Err(error) => (Err(CompileError::Input(error)), Arc::from([])),
+                Err(error) => (Err(error), Arc::from([])),
             };
             cache.result = Some(result);
             cache.exceptions = exceptions;
@@ -1183,7 +1189,7 @@ impl Project {
                     }
                     Err(error) => cache.result = Some(Err(CompileError::Input(error.to_string()))),
                 },
-                Err(error) => cache.result = Some(Err(CompileError::Input(error))),
+                Err(error) => cache.result = Some(Err(error)),
             }
         }
         cache.result.clone().transpose()

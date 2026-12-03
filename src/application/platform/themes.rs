@@ -66,7 +66,7 @@ impl ThemeCatalog {
             if let Some((id, _)) = self.themes.get_key_value(&requested) {
                 return id;
             }
-            eprintln!("Unknown Runebender theme '{requested}'; using Gray");
+            tracing::warn!(theme = requested, "Unknown Runebender theme. Using Gray.");
         }
         "gray"
     }
@@ -127,7 +127,7 @@ impl ThemeCatalog {
             self.insert(theme)
         })();
         if let Err(error) = result {
-            eprintln!("Theme {}: {error}", path.display());
+            tracing::warn!(theme_path = %path.display(), %error, "Could not load theme");
         }
     }
 }
