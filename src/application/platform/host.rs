@@ -407,6 +407,8 @@ impl Workspace {
                 .map_err(|e| eprintln!("Live tools unavailable: {e}"))
                 .ok(),
             #[cfg(unix)]
+            pending_live_approval: None,
+            #[cfg(unix)]
             agent_sessions: std::collections::BTreeMap::new(),
             #[cfg(unix)]
             proof_jobs: super::live_proofs::LiveProofSession::default(),

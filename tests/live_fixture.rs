@@ -23,6 +23,7 @@ impl Fixture {
         Self::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
             "agent",
             "fixture",
+            "--allow-test-automation",
             "--duration-seconds",
             "15",
         ]))
@@ -132,6 +133,93 @@ impl Drop for Fixture {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+fn mcp_requires_host_authorization_for_live_edits_and_graph_execution() {
+    let mut fixture = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
+        "agent",
+        "fixture",
+        "--duration-seconds",
+        "15",
+    ]));
+    let ready = fixture.read();
+    let epoch = &ready["document_epoch"];
+    let mut mcp = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
+        "mcp",
+        "--session",
+        ready["session"].as_str().unwrap(),
+    ]));
+    mcp.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+    let discovered = mcp.tool("graph_discover", json!({"expected_document_epoch":epoch}));
+    let snapshot = mcp.tool(
+        "graph_snapshot",
+        json!({"expected_document_epoch":epoch,
+        "identity":discovered["identity"]}),
+    );
+    let snapshot = &snapshot["snapshot"];
+    let denied = mcp.rejected_tool("graph_run", json!({"expected_document_epoch":epoch,
+        "guard":{"identity":discovered["identity"],"semantic_revision":snapshot["semantic_revision"],
+            "semantic_hash":snapshot["semantic_hash"]},
+        "actor":"fixture","operation_key":"unapproved-run","source":0,"glyphs":["A"]}));
+    assert_eq!(denied["error_code"], "editor_authorization_required");
+
+    let read = mcp.tool(
+        "read_glyph",
+        json!({"expected_document_epoch":epoch,"glyph":"A","source":0}),
+    );
+    let denied = mcp.rejected_tool("agent_apply", json!({"expected_document_epoch":epoch,
+        "actor":"fixture","operation_key":"unapproved-edit","authorization":"user-approved","source":0,
+        "history_name":"Fixture edit","edits":[{"target":{"glyph":"A","glyph_id":read["glyph_id"],
+            "layer":read["layer"],"expected_revision":read["revision"]},
+            "operations":[{"op":"set_width","width":999.0}]}]}));
+    assert_eq!(denied["error_code"], "editor_authorization_required");
+    assert_eq!(fixture.control("state")["canonical_advance"], 412.0);
+}
+
+#[test]
+fn mcp_graph_run_refuses_proof_recipe_specimen_scripts_in_an_opted_in_host() {
+    let mut fixture = Fixture::start();
+    let ready = fixture.read();
+    let epoch = &ready["document_epoch"];
+    let mut mcp = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
+        "mcp",
+        "--session",
+        ready["session"].as_str().unwrap(),
+    ]));
+    mcp.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+    let discovered = mcp.tool("graph_discover", json!({"expected_document_epoch":epoch}));
+    let identity = &discovered["identity"];
+    let snapshot = mcp.tool(
+        "graph_snapshot",
+        json!({"expected_document_epoch":epoch,"identity":identity}),
+    );
+    let snapshot = &snapshot["snapshot"];
+    let node = snapshot["graph"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["type"] == "live.proof")
+        .unwrap();
+    let mut recipe = node["values"]["recipe"].clone();
+    recipe["specimen_script"] = json!({"language":"drawbot","code":"# inert fixture"});
+    let mutated = mcp.tool(
+        "graph_mutate",
+        json!({"expected_document_epoch":epoch,"request":{
+        "guard":{"identity":identity,"revision":snapshot["revision"]},
+        "actor":"fixture","operation_key":"specimen-recipe",
+        "mutation":{"mutation":"patch","edits":[{"edit":"set_value","node":node["id"],
+            "field":"recipe","value":recipe}]}}}),
+    );
+    let snapshot = &mutated["snapshot"];
+    let denied = mcp.rejected_tool(
+        "graph_run",
+        json!({"expected_document_epoch":epoch,
+        "guard":{"identity":identity,"semantic_revision":snapshot["semantic_revision"],
+            "semantic_hash":snapshot["semantic_hash"]},
+        "actor":"fixture","operation_key":"refused-specimen","source":0,"glyphs":["A"]}),
+    );
+    assert_eq!(denied["error_code"], "specimen_script_refused");
 }
 
 #[test]
@@ -356,7 +444,13 @@ fn file_backed_host_edits_and_undoes_without_rewriting_source() {
         Command::new(env!("CARGO_BIN_EXE_runebender"))
             .args(["agent", "serve", "--font"])
             .arg(&font_path)
-            .args(["--glyph", "trial", "--duration-seconds", "15"]),
+            .args([
+                "--glyph",
+                "trial",
+                "--duration-seconds",
+                "15",
+                "--allow-test-automation",
+            ]),
     );
     let ready = host.read();
     assert_eq!(ready["ok"], true, "{ready}");
@@ -612,6 +706,7 @@ fn mcp_graph_results_preserve_captures_images_and_explicit_apply_receipts() {
     let mut fixture = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
         "agent",
         "fixture",
+        "--allow-test-automation",
         "--duration-seconds",
         "45",
     ]));
@@ -934,6 +1029,7 @@ fn mcp_dag_chains_branches_and_keeps_successful_proofs_after_partial_failure() {
     let mut fixture = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
         "agent",
         "fixture",
+        "--allow-test-automation",
         "--duration-seconds",
         "90",
     ]));

@@ -391,6 +391,8 @@ pub(crate) fn status(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 )
             }),
             document_readout(app, text).flex(1.0),
+            #[cfg(unix)]
+            live_approval_button(app),
             // The slider sits where the overview's cell-size slider does.
             matches!(app.mode, Mode::Graph).then(|| {
                 use crate::application::view::canvas::graph::{ZOOM_MAX, ZOOM_MIN};
@@ -566,6 +568,8 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
             )
             .gap(Space::Sm),
             document_readout(app, text).flex(1.0),
+            #[cfg(unix)]
+            live_approval_button(app),
             label("blur").color(pal.text_muted),
             recipes::neutral_slider(
                 pal,
@@ -578,6 +582,17 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
             inspector_toggle(app),
         ),
     )
+}
+
+#[cfg(unix)]
+fn live_approval_button(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    app.can_review_live_approval().then(|| {
+        footer_button(
+            &app.palette,
+            "Review Agent Request",
+            Workspace::review_live_approval,
+        )
+    })
 }
 
 /// A footer action named in words: a Secondary control at the footer's height.

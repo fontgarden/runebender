@@ -11,6 +11,26 @@ use std::sync::{
 use crate::application::editor::tools::local_ai::InstalledProposalEdit;
 use crate::application::workspace::Workspace;
 
+/// The local host, rather than the socket request, selects the approval policy.
+pub(crate) enum RemoteLivePolicy {
+    Interactive,
+    Headless { allow_test_automation: bool },
+}
+
+fn graph_mutation_changes_content(call: &runebender::automation::agent::ToolCall) -> bool {
+    use runebender::automation::agent_graph::GraphMutateRequest;
+    use runebender::workflows::graph_session::{GraphEdit, GraphMutation};
+
+    serde_json::from_value::<GraphMutateRequest>(call.arguments.clone()).is_ok_and(|request| {
+        match request.request.mutation {
+            GraphMutation::Patch { edits } => edits
+                .iter()
+                .any(|edit| !matches!(edit, GraphEdit::MoveNode { .. })),
+            GraphMutation::Undo | GraphMutation::Redo => true,
+        }
+    })
+}
+
 fn installed_in_active_source(
     project: &runebender::font::project::Project,
     result: &serde_json::Value,
@@ -90,7 +110,8 @@ pub(crate) fn with_live<V: xilem::WidgetView<Workspace>>(
                     else {
                         break;
                     };
-                    request.respond(|call| app.call_live(call));
+                    request
+                        .respond(|call| app.call_remote_live(call, RemoteLivePolicy::Interactive));
                 }
                 app.live_graph_pending
                     .store(app.live_graph_wants_wake(), Ordering::Release);
@@ -100,7 +121,146 @@ pub(crate) fn with_live<V: xilem::WidgetView<Workspace>>(
 }
 
 impl Workspace {
-    /// Dispatch through the same application refresh/history path for IPC and headless checks.
+    /// Check host authorization before dispatching a request from the agent socket.
+    pub(crate) fn call_remote_live(
+        &mut self,
+        call: &runebender::automation::agent::ToolCall,
+        policy: RemoteLivePolicy,
+    ) -> serde_json::Value {
+        use serde_json::json;
+
+        let requires_grant = matches!(
+            call.name.as_str(),
+            "agent_apply"
+                | "agent_history"
+                | "proposal_install"
+                | "experiment_apply"
+                | "experiment_undo_apply"
+                | "graph_apply"
+                | "graph_run"
+                | "graph_trace"
+        ) || (call.name == "graph_mutate"
+            && graph_mutation_changes_content(call));
+        let refusal = if call.name == "graph_run"
+            && self.live_graph_session().is_some_and(|session| {
+                runebender::workflows::graph_live::contains_specimen_script(
+                    &session.snapshot().graph,
+                )
+            }) {
+            Some((
+                "specimen_script_refused",
+                "Run specimen scripts from the native Graph view",
+            ))
+        } else if requires_grant {
+            match policy {
+                RemoteLivePolicy::Interactive => self.queue_live_approval(call),
+                RemoteLivePolicy::Headless {
+                    allow_test_automation: false,
+                } => Some((
+                    "editor_authorization_required",
+                    "This operation requires approval in Runebender or an explicitly opted-in headless test host",
+                )),
+                RemoteLivePolicy::Headless {
+                    allow_test_automation: true,
+                } => None,
+            }
+        } else {
+            None
+        };
+        if let Some((code, error)) = refusal {
+            return json!({"ok":false,"error_code":code,"error":error,"root_changed":false,
+                "saved":false,"document_revision":self.font.project.document_revision()});
+        }
+        self.call_live(call)
+    }
+
+    fn current_live_approval(&self) -> Option<&crate::application::workspace::PendingLiveApproval> {
+        self.pending_live_approval.as_ref().filter(|approval| {
+            approval.expires > std::time::Instant::now()
+                && approval.revision == self.font.project.document_revision()
+        })
+    }
+
+    fn queue_live_approval(
+        &mut self,
+        call: &runebender::automation::agent::ToolCall,
+    ) -> Option<(&'static str, &'static str)> {
+        use crate::application::workspace::PendingLiveApproval;
+
+        if let Some(approval) = self.current_live_approval() {
+            if approval.call != *call {
+                return Some((
+                    "editor_approval_busy",
+                    "Another live request is awaiting editor approval",
+                ));
+            }
+            if approval.approved {
+                self.pending_live_approval = None;
+                return None;
+            }
+        } else {
+            self.pending_live_approval = Some(PendingLiveApproval {
+                call: call.clone(),
+                revision: self.font.project.document_revision(),
+                expires: std::time::Instant::now() + std::time::Duration::from_secs(120),
+                approved: false,
+            });
+        }
+        Some((
+            "editor_approval_pending",
+            "Use Review Agent Request in Runebender, then retry the exact request",
+        ))
+    }
+
+    /// Whether the native footer should offer to review a pending request.
+    pub(crate) fn can_review_live_approval(&self) -> bool {
+        self.current_live_approval()
+            .is_some_and(|approval| !approval.approved)
+    }
+
+    /// Review the exact request and grant that request one execution on retry.
+    pub(crate) fn review_live_approval(&mut self) {
+        let Some(approval) = self.current_live_approval() else {
+            self.pending_live_approval = None;
+            return;
+        };
+        let details =
+            serde_json::to_string_pretty(&approval.call).expect("the live request is already JSON");
+        if details.len() > 8_192 {
+            self.note = "Agent request is too large to review. Ask for smaller requests.".into();
+            self.pending_live_approval = None;
+            return;
+        }
+        let heading = if approval.call.name == "graph_run" {
+            "This request can execute the Python code in the Graph view. Review that code before allowing the run."
+        } else {
+            "Allow this request once when the agent retries?"
+        };
+        if rfd::MessageDialog::new()
+            .set_title("Review Agent Request")
+            .set_description(format!("{heading}\n\n{details}"))
+            .set_level(rfd::MessageLevel::Warning)
+            .set_buttons(rfd::MessageButtons::OkCancel)
+            .show()
+            == rfd::MessageDialogResult::Ok
+        {
+            self.approve_live_request();
+        } else {
+            self.pending_live_approval = None;
+            self.note = "Agent request declined".into();
+        }
+    }
+
+    fn approve_live_request(&mut self) {
+        if self.current_live_approval().is_some()
+            && let Some(approval) = &mut self.pending_live_approval
+        {
+            approval.approved = true;
+            self.note = "Agent request approved. Retry the exact request.".into();
+        }
+    }
+
+    /// Dispatch a native operation through the shared application refresh and history path.
     pub(crate) fn call_live(
         &mut self,
         call: &runebender::automation::agent::ToolCall,
@@ -636,6 +796,42 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         client.join().unwrap()
+    }
+
+    #[test]
+    fn editor_approval_binds_one_retry_to_the_exact_request_and_revision() {
+        use runebender::automation::agent::ToolCall;
+        use serde_json::json;
+
+        let mut app = Workspace::untitled().unwrap();
+        let call = ToolCall {
+            name: "agent_history".into(),
+            arguments: json!({"expected_document_epoch":app.live.as_ref().unwrap().document_epoch(),
+                "actor":"test","operation_key":"approved-edit","authorization":"user-approved","direction":"undo"}),
+        };
+        let mut different = call.clone();
+        different.arguments["direction"] = json!("redo");
+        let pending = app.call_remote_live(&call, RemoteLivePolicy::Interactive);
+        assert_eq!(pending["error_code"], "editor_approval_pending");
+        assert!(app.can_review_live_approval());
+        app.approve_live_request();
+        assert!(!app.can_review_live_approval());
+        assert_eq!(
+            app.call_remote_live(&different, RemoteLivePolicy::Interactive)["error_code"],
+            "editor_approval_busy"
+        );
+        let dispatched = app.call_remote_live(&call, RemoteLivePolicy::Interactive);
+        assert_ne!(dispatched["error_code"], "editor_approval_pending");
+        assert!(app.pending_live_approval.is_none());
+
+        app.call_remote_live(&call, RemoteLivePolicy::Interactive);
+        app.approve_live_request();
+        app.font
+            .project
+            .add_document_glyph("approval-test", 400.0, None)
+            .unwrap();
+        let invalidated = app.call_remote_live(&call, RemoteLivePolicy::Interactive);
+        assert_eq!(invalidated["error_code"], "editor_approval_pending");
     }
 
     #[test]

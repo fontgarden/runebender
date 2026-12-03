@@ -43,11 +43,12 @@ fn workspace() -> Result<Workspace, String> {
 }
 
 /// Serve a synthetic unsaved Workspace until shutdown, stdin EOF, or the bounded deadline.
-pub(crate) fn serve(duration: Duration) -> Result<(), String> {
+pub(crate) fn serve(duration: Duration, allow_test_automation: bool) -> Result<(), String> {
     super::live_host::serve_workspace(
         workspace()?,
         "A",
         duration,
+        allow_test_automation,
         json!({"fixture":true, "fixture_version":1,
             "initial_advance":400.0, "unsaved_advance":412.0}),
     )

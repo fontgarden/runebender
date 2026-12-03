@@ -202,6 +202,15 @@ impl MetadataEdit {
     }
 }
 
+/// One exact live request that the editor can authorize for a bounded time.
+#[cfg(unix)]
+pub(crate) struct PendingLiveApproval {
+    pub(crate) call: runebender::automation::agent::ToolCall,
+    pub(crate) revision: u64,
+    pub(crate) expires: std::time::Instant,
+    pub(crate) approved: bool,
+}
+
 pub(crate) struct Workspace {
     /// Native full-screen windows do not need a traffic-light inset.
     pub(crate) fullscreen: bool,
@@ -212,6 +221,8 @@ pub(crate) struct Workspace {
     /// The live document's private agent endpoint, serviced on the UI thread.
     #[cfg(unix)]
     pub(crate) live: Option<runebender::automation::live_socket::Server>,
+    #[cfg(unix)]
+    pub(crate) pending_live_approval: Option<PendingLiveApproval>,
     /// Bounded actor ledgers, bound lazily to the live endpoint's exact epoch.
     #[cfg(unix)]
     pub(crate) agent_sessions:

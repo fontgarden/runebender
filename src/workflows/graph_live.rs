@@ -54,6 +54,18 @@ pub fn effective_proof_recipe(graph: &NodeGraph, node: u32) -> Value {
 /// Node type holding designer drawing code that a proof renders with the font.
 pub const SPECIMEN_SCRIPT: &str = "live.specimen_script";
 
+/// Whether a graph contains drawing code in a script node or a proof recipe.
+pub fn contains_specimen_script(graph: &NodeGraph) -> bool {
+    graph.nodes.iter().any(|node| {
+        node.type_name == SPECIMEN_SCRIPT
+            || (node.type_name == "live.proof"
+                && node
+                    .values
+                    .get("recipe")
+                    .is_some_and(|recipe| !recipe["specimen_script"].is_null()))
+    })
+}
+
 /// Node types executed against an open editor, rather than the disk runner.
 pub fn types() -> Vec<NodeType> {
     let port = |name: &str, input: bool| Port {

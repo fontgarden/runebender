@@ -17,6 +17,8 @@ use crate::application::font_model::FontModel;
 use crate::application::workspace::Workspace;
 use runebender::font::history::HistoryDirection;
 
+use super::live::RemoteLivePolicy;
+
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Control {
@@ -27,7 +29,12 @@ enum Control {
 }
 
 /// Open a file-backed font in memory without a native window, source watching or saving.
-pub(crate) fn serve_font(path: &Path, glyph: &str, duration: Duration) -> Result<(), String> {
+pub(crate) fn serve_font(
+    path: &Path,
+    glyph: &str,
+    duration: Duration,
+    allow_test_automation: bool,
+) -> Result<(), String> {
     let path = path.canonicalize().map_err(|error| error.to_string())?;
     let mut app = Workspace::from_model(FontModel::open(&path)?)?;
     let index = app
@@ -39,6 +46,7 @@ pub(crate) fn serve_font(path: &Path, glyph: &str, duration: Duration) -> Result
         app,
         glyph,
         duration,
+        allow_test_automation,
         json!({"fixture":false,"font_path":path}),
     )
 }
@@ -77,6 +85,7 @@ pub(crate) fn serve_workspace(
     mut app: Workspace,
     glyph: &str,
     duration: Duration,
+    allow_test_automation: bool,
     mut ready: Value,
 ) -> Result<(), String> {
     let server = app
@@ -91,6 +100,7 @@ pub(crate) fn serve_workspace(
     ready["source_id"] = state(&app, glyph)?["source_id"].clone();
     ready["control_actions"] = json!(["state", "undo", "redo", "shutdown"]);
     ready["duration_seconds"] = json!(duration.as_secs());
+    ready["allow_test_automation"] = json!(allow_test_automation);
     let mut output = std::io::stdout().lock();
     write(&mut output, &ready)?;
     let (sender, receiver) = mpsc::sync_channel(4);
@@ -127,7 +137,14 @@ pub(crate) fn serve_workspace(
             Err(mpsc::TryRecvError::Empty) => {}
         }
         if let Some(request) = app.live.as_ref().and_then(|server| server.try_recv()) {
-            request.respond(|call| app.call_live(call));
+            request.respond(|call| {
+                app.call_remote_live(
+                    call,
+                    RemoteLivePolicy::Headless {
+                        allow_test_automation,
+                    },
+                )
+            });
         }
         std::thread::sleep(Duration::from_millis(5));
     }

@@ -512,11 +512,11 @@ mod tests {
         writeln!(
             client,
             "{}",
-            serde_json::to_string(&ToolCall {
-                name: "agent_apply".into(),
-                arguments: payload.clone()
+            serde_json::json!({
+                "name": "agent_apply",
+                "arguments": payload,
+                "token": std::fs::read_to_string(app.live.as_ref().unwrap().path().with_file_name("token")).unwrap()
             })
-            .unwrap()
         )
         .unwrap();
         drop(client); // Commit after the caller has lost its response channel.

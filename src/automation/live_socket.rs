@@ -5,7 +5,7 @@
 
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::{
-    fs::DirBuilderExt,
+    fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     net::{UnixListener, UnixStream},
 };
 use std::path::{Path, PathBuf};
@@ -41,21 +41,117 @@ pub const MAX_LIVE_CONNECTIONS: usize = 32;
 pub const CANCELLATION_CAPACITY: usize = 2048;
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// Lists endpoint paths in this user's temporary directory, without contacting editors.
-/// A crashed editor may leave a stale entry; a call to it fails rather than using disk.
+fn private_metadata(path: &Path) -> io::Result<std::fs::Metadata> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink()
+        || metadata.uid() != rustix::process::geteuid().as_raw()
+        || metadata.mode() & 0o077 != 0
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "insecure live endpoint permissions",
+        ));
+    }
+    Ok(metadata)
+}
+
+fn runtime_directory() -> io::Result<PathBuf> {
+    #[cfg(target_os = "linux")]
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    #[cfg(not(target_os = "linux"))]
+    let runtime: Option<PathBuf> = None;
+    let directory = if let Some(parent) = runtime {
+        if !parent.is_absolute() || !private_metadata(&parent)?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "invalid runtime directory",
+            ));
+        }
+        parent.join("runebender")
+    } else {
+        std::env::temp_dir().join(format!("rb-{}", rustix::process::geteuid().as_raw()))
+    };
+    match std::fs::DirBuilder::new().mode(0o700).create(&directory) {
+        Ok(()) => (),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
+        Err(error) => return Err(error),
+    }
+    if !private_metadata(&directory)?.is_dir() {
+        return Err(io::Error::other(
+            "live runtime path must be a private directory",
+        ));
+    }
+    Ok(directory)
+}
+
+fn valid_endpoint(path: &Path, root: &Path) -> bool {
+    path.file_name().is_some_and(|name| name == "session.sock")
+        && path.parent().is_some_and(|dir| {
+            dir.parent() == Some(root) && private_metadata(dir).is_ok_and(|m| m.is_dir())
+        })
+        && private_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+}
+
+fn peer_is_owner(stream: &UnixStream) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use nix::sys::socket::{getsockopt, sockopt::PeerCredentials};
+        getsockopt(stream, PeerCredentials)
+            .is_ok_and(|peer| peer.uid() == nix::unistd::geteuid().as_raw())
+    }
+    #[cfg(any(
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
+    {
+        nix::unistd::getpeereid(stream).is_ok_and(|(uid, _)| uid == nix::unistd::geteuid())
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    )))]
+    {
+        let _ = stream;
+        false
+    }
+}
+
+fn create_token(directory: &Path) -> io::Result<String> {
+    use std::fmt::Write as _;
+    let mut entropy = [0u8; 32];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut entropy)?;
+    let mut token = String::with_capacity(64);
+    for byte in entropy {
+        write!(token, "{byte:02x}").expect("writing to a String succeeds");
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(directory.join("token"))?
+        .write_all(token.as_bytes())?;
+    Ok(token)
+}
+
+/// Lists private socket endpoints owned by the current user.
 pub fn sessions() -> Vec<PathBuf> {
-    let mut paths: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+    let Ok(root) = runtime_directory() else {
+        return Vec::new();
+    };
+    let mut paths: Vec<_> = std::fs::read_dir(&root)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("runebender-live-")
-        })
         .map(|entry| entry.path().join("session.sock"))
-        .filter(|path| path.exists())
+        .filter(|path| valid_endpoint(path, &root))
         .collect();
     paths.sort();
     paths
@@ -77,8 +173,14 @@ pub fn prune_stale() -> usize {
 }
 
 fn prune(paths: impl IntoIterator<Item = PathBuf>, min_age: Duration) -> usize {
+    let Ok(root) = runtime_directory() else {
+        return 0;
+    };
     let mut removed = 0;
     for path in paths {
+        if !valid_endpoint(&path, &root) {
+            continue;
+        }
         let Some(directory) = path.parent() else {
             continue;
         };
@@ -97,8 +199,11 @@ fn prune(paths: impl IntoIterator<Item = PathBuf>, min_age: Duration) -> usize {
                 io::ErrorKind::ConnectionRefused | io::ErrorKind::NotFound
             ),
         };
-        if dead && std::fs::remove_file(&path).is_ok() && std::fs::remove_dir(directory).is_ok() {
-            removed += 1;
+        if dead && std::fs::remove_file(&path).is_ok() {
+            let _ = std::fs::remove_file(directory.join("token"));
+            if std::fs::remove_dir(directory).is_ok() {
+                removed += 1;
+            }
         }
     }
     removed
@@ -196,12 +301,20 @@ impl Server {
         // macOS gives Unix sockets a short path budget, including the user temp root.
         // Exclusive directory creation rejects even an unlikely digest collision.
         let suffix = format!("{:x}", Sha256::digest(epoch.as_bytes()));
-        let directory = std::env::temp_dir().join(format!("runebender-live-{}", &suffix[..16]));
+        let directory = runtime_directory()?.join(&suffix[..16]);
         std::fs::DirBuilder::new().mode(0o700).create(&directory)?;
         let path = directory.join("session.sock");
-        let listener = match UnixListener::bind(&path) {
-            Ok(listener) => listener,
+        let setup = || -> io::Result<_> {
+            let token = create_token(&directory)?;
+            let listener = UnixListener::bind(&path)?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+            Ok((listener, Arc::new(token)))
+        };
+        let (listener, token) = match setup() {
+            Ok(pair) => pair,
             Err(error) => {
+                let _ = std::fs::remove_file(directory.join("token"));
+                let _ = std::fs::remove_file(&path);
                 let _ = std::fs::remove_dir(&directory);
                 return Err(error);
             }
@@ -226,6 +339,10 @@ impl Server {
                         if stopping.load(Ordering::Relaxed) {
                             break;
                         }
+                        if !peer_is_owner(&stream) {
+                            continue;
+                        }
+                        let token = token.clone();
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
                         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -251,6 +368,7 @@ impl Server {
                                 &mut stream,
                                 &sender,
                                 &epoch,
+                                &token,
                                 &cancellations,
                                 &pending,
                                 &stop,
@@ -332,6 +450,7 @@ impl Drop for Server {
             std::thread::sleep(Duration::from_millis(5));
         }
         if let Some(parent) = self.path.parent() {
+            let _ = std::fs::remove_file(parent.join("token"));
             let _ = std::fs::remove_dir(parent);
         }
     }
@@ -376,11 +495,12 @@ fn answer(
     stream: &mut UnixStream,
     sender: &mpsc::SyncSender<Pending>,
     epoch: &str,
+    token: &str,
     cancellations: &AgentCancellationRegistry,
     pending: &AtomicBool,
     stop: &AtomicBool,
 ) {
-    let result = serve(stream, sender, epoch, cancellations, pending, stop)
+    let result = serve(stream, sender, epoch, token, cancellations, pending, stop)
         .unwrap_or_else(LiveError::into_value);
     let _ = write_envelope(stream, result, epoch);
 }
@@ -393,14 +513,26 @@ fn serve(
     stream: &mut UnixStream,
     sender: &mpsc::SyncSender<Pending>,
     epoch: &str,
+    token: &str,
     cancellations: &AgentCancellationRegistry,
     pending: &AtomicBool,
     stop: &AtomicBool,
 ) -> Result<Value, LiveError> {
     let frame = read_frame(stream, MAX_FRAME_BYTES)
         .map_err(|error| LiveError::new("invalid_request", error))?;
-    let call: ToolCall =
-        serde_json::from_str(&frame).map_err(|error| LiveError::new("invalid_request", error))?;
+    #[derive(Deserialize)]
+    struct Request {
+        #[serde(default)]
+        token: String,
+        #[serde(flatten)]
+        call: ToolCall,
+    }
+    let request: Request = serde_json::from_str(&frame)
+        .map_err(|_| LiveError::new("invalid_request", "invalid live request"))?;
+    if request.token != token {
+        return Err(LiveError::new("unauthorized", "invalid session credential"));
+    }
+    let call = request.call;
     if matches!(call.name.as_str(), "agent_reserve" | "agent_release") {
         let reserve = call.name == "agent_reserve";
         let request: AgentEditRequest = match serde_json::from_value(call.arguments) {
@@ -513,7 +645,20 @@ fn serve(
     let deadline = Instant::now() + TIMEOUT;
     loop {
         match receive.recv_timeout(STOP_POLL) {
-            Ok(result) => return Ok(result),
+            Ok(result) => {
+                if matches!(
+                    result["error_code"].as_str(),
+                    Some(
+                        "editor_approval_pending"
+                            | "editor_approval_busy"
+                            | "editor_authorization_required"
+                    )
+                ) && let Some((identity, payload_digest, _)) = &cancellation
+                {
+                    let _ = cancellations.release_unqueued(identity, *payload_digest);
+                }
+                return Ok(result);
+            }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Err(LiveError::new(
                     "editor_closed",
@@ -607,10 +752,35 @@ fn encode_frame(value: &Value) -> io::Result<Vec<u8>> {
 
 /// Sends one bounded call to an explicit editor endpoint. Never falls back to disk.
 pub fn call(path: &Path, call: &ToolCall) -> io::Result<Value> {
+    if !valid_endpoint(path, &runtime_directory()?) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "invalid live endpoint",
+        ));
+    }
     let mut stream = UnixStream::connect(path)?;
+    if !peer_is_owner(&stream) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "invalid live peer",
+        ));
+    }
+    let token_path = path.with_file_name("token");
+    if !private_metadata(&token_path)?.is_file() {
+        return Err(io::Error::other("invalid session credential file"));
+    }
+    let mut token = String::new();
+    std::fs::File::open(token_path)?
+        .take(65)
+        .read_to_string(&mut token)?;
+    if token.len() != 64 {
+        return Err(io::Error::other("invalid session credential"));
+    }
     stream.set_read_timeout(Some(TIMEOUT + Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let request = serde_json::to_string(call)?;
+    let request = serde_json::to_string(
+        &serde_json::json!({"token":token, "name":call.name, "arguments":call.arguments}),
+    )?;
     if request.len() as u64 >= MAX_FRAME_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -714,9 +884,13 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         for _ in 0..MAX_LIVE_CONNECTIONS {
             let mut client = UnixStream::connect(server.path()).unwrap();
-            client
-                .write_all(b"{\"name\":\"font_info\",\"arguments\":{}}\n")
-                .unwrap();
+            let token = std::fs::read_to_string(server.path().with_file_name("token")).unwrap();
+            writeln!(
+                client,
+                "{}",
+                serde_json::json!({"token":token, "name":"font_info", "arguments":{}})
+            )
+            .unwrap();
             let request = loop {
                 if let Some(request) = server.try_recv() {
                     break request;
@@ -964,6 +1138,31 @@ mod tests {
     }
 
     #[test]
+    fn authentication_rejects_missing_and_incorrect_credentials_before_dispatch() {
+        let server = Server::start().unwrap();
+        let token = server.path().with_file_name("token");
+        assert_eq!(private_metadata(&token).unwrap().mode() & 0o777, 0o600);
+        for supplied in [None, Some("unrelated")] {
+            let mut request = serde_json::json!({"name":"font_info", "arguments":{}});
+            if let Some(value) = supplied {
+                request["token"] = value.into();
+            }
+            let mut stream = UnixStream::connect(server.path()).unwrap();
+            write_frame(&mut stream, &request).unwrap();
+            let response: Value =
+                serde_json::from_str(&read_frame(&mut stream, MAX_FRAME_BYTES).unwrap()).unwrap();
+            assert_eq!(response["error_code"], "unauthorized");
+            assert!(server.try_recv().is_none());
+        }
+        let root = runtime_directory().unwrap();
+        let alias = root.join(format!("alias-{}", server.document_epoch()));
+        std::os::unix::fs::symlink(server.path().parent().unwrap(), &alias).unwrap();
+        assert!(!sessions().contains(&alias.join("session.sock")));
+        assert_eq!(prune([alias.join("session.sock")], Duration::ZERO), 0);
+        std::fs::remove_file(alias).unwrap();
+    }
+
+    #[test]
     fn malformed_request_receives_one_error_frame() {
         let server = Server::start().unwrap();
         let mut client = UnixStream::connect(server.path()).unwrap();
@@ -997,13 +1196,14 @@ mod tests {
         let cancellations = AgentCancellationRegistry::new("current", 4).unwrap();
         let (mut client, mut handler) = UnixStream::pair().unwrap();
         client
-            .write_all(b"{\"name\":\"font_info\",\"arguments\":{}}\n")
+            .write_all(b"{\"token\":\"fixture\",\"name\":\"font_info\",\"arguments\":{}}\n")
             .unwrap();
         let pending = AtomicBool::new(false);
         answer(
             &mut handler,
             &sender,
             "current",
+            "fixture",
             &cancellations,
             &pending,
             &AtomicBool::new(false),
@@ -1025,12 +1225,17 @@ mod prune_tests {
     fn prune_removes_dead_sessions_and_keeps_live_ones() {
         let live = Server::start().expect("a live server");
         let live_path = live.path().to_path_buf();
-        let dead_dir =
-            std::env::temp_dir().join(format!("runebender-live-dead{}", std::process::id()));
+        let dead_dir = runtime_directory()
+            .unwrap()
+            .join(format!("dead{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dead_dir);
-        std::fs::create_dir(&dead_dir).unwrap();
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&dead_dir)
+            .unwrap();
         let dead_sock = dead_dir.join("session.sock");
         drop(UnixListener::bind(&dead_sock).unwrap());
+        std::fs::set_permissions(&dead_sock, std::fs::Permissions::from_mode(0o600)).unwrap();
         assert!(dead_sock.exists());
         // A new directory is too young for `prune_stale`, which protects editors that are
         // starting, so prune these two paths with no age limit.

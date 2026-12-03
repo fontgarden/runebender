@@ -318,7 +318,7 @@ The shell command `runebender spacing-scan FONT --out DIR` creates a new directo
 
 To review one staged glyph in real words, open that glyph in the native editor and call `editor_review` with `action: "spacing"`, the proposal task, a fresh context revision and one to eight words.
 Agent Proof opens Text mode with the same sample in the Working and Proposal cards.
-The agent can accept or reject the proposal after the designer decides in the client.
+The designer can accept a live proposal in the editor or review the agent's install request using the native editor footer.
 Send `expected_document_epoch` and the reviewed `expected_document_revision` on `proposal_install` or `proposal_discard` to bind that decision to the comparison.
 An accepted change takes effect in the live document and can be saved from the editor.
 See the [spacing review workflow](guides/AGENT-SPACING.md) for a sample request.
@@ -359,9 +359,18 @@ compiled into the binary by `src/automation/prompts.rs`. Each declares
 
 ### 3.5 Safety model
 
+- Live clients authenticate with a private per-session credential file and the operating system verifies that both socket peers belong to the current user.
+  Linux uses `XDG_RUNTIME_DIR/runebender` when available.
 - Each open document has one epoch. A request with a stale epoch is refused.
-- `proposal_install`, `experiment_apply`, `experiment_undo_apply`, `agent_history`
-  and `graph_apply` require `authorization: "user-approved"`.
+- The native editor requires a one-time approval for remote foreground installs, applies, agent history, Graph execution and changes to Graph content.
+  Use **Review Agent Request** in the footer, inspect the request, and retry the exact request after approval.
+  The editor holds one request per document for up to two minutes and expires it when the document revision changes.
+  The `authorization: "user-approved"` wire field records intent for tools that require it.
+- `agent fixture` and `agent serve` require the local `--allow-test-automation` flag to grant the same operations during headless tests.
+  Native Graph Run can execute specimen scripts, while the socket rejects specimen scripts in graph runs and proof requests.
+  Graph autorun skips Python and specimen scripts.
+- `design_context` labels font-repository context files as untrusted project data.
+  These files supply design references such as spacing and metrics.
 - Red marks permit outline replacement. Green glyphs are frozen and are the only references.
   Purple marks a machine draft that the designer has not reviewed.
   `flag_glyph` sets pink only. Source: `src/automation/glyph_grading.rs`.

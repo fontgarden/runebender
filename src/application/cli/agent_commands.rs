@@ -26,12 +26,18 @@ pub(super) enum AgentAction {
         /// Maximum lifetime; keep stdin open. All unsaved edits disappear on exit.
         #[arg(long, default_value_t = 3600, value_parser = clap::value_parser!(u64).range(1..=86400))]
         duration_seconds: u64,
+        /// Grant this headless test host access to live editing and Graph execution tools.
+        #[arg(long)]
+        allow_test_automation: bool,
     },
     /// Serve a synthetic unsaved application fixture for headless live-client tests (Unix only).
     Fixture {
         /// Maximum lifetime; keep stdin open and send newline-delimited control JSON.
         #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=3600))]
         duration_seconds: u64,
+        /// Grant this headless test host access to live editing and Graph execution tools.
+        #[arg(long)]
+        allow_test_automation: bool,
     },
     /// The system prompt and every tool, as JSON.
     Tools {
@@ -76,39 +82,55 @@ pub(super) fn agent_command(action: &AgentAction) -> i32 {
             font,
             glyph,
             duration_seconds,
-        } => served(agent_serve(font, glyph, *duration_seconds)),
-        AgentAction::Fixture { duration_seconds } => served(agent_fixture(*duration_seconds)),
+            allow_test_automation,
+        } => served(agent_serve(
+            font,
+            glyph,
+            *duration_seconds,
+            *allow_test_automation,
+        )),
+        AgentAction::Fixture {
+            duration_seconds,
+            allow_test_automation,
+        } => served(agent_fixture(*duration_seconds, *allow_test_automation)),
         AgentAction::Tools { contracts } => emit(true, Ok(agent_tools(*contracts))),
         AgentAction::Call(args) => emit(true, agent_call(args)),
     }
 }
 
 /// `agent serve`: a headless live session until the deadline or the end of standard input.
-fn agent_serve(font: &Path, glyph: &str, duration_seconds: u64) -> Result<(), CliError> {
+fn agent_serve(
+    font: &Path,
+    glyph: &str,
+    duration_seconds: u64,
+    allow_test_automation: bool,
+) -> Result<(), CliError> {
     #[cfg(unix)]
     return crate::application::platform::live_host::serve_font(
         font,
         glyph,
         std::time::Duration::from_secs(duration_seconds),
+        allow_test_automation,
     )
     .map_err(CliError::failed);
     #[cfg(not(unix))]
     {
-        let _ = (font, glyph, duration_seconds);
+        let _ = (font, glyph, duration_seconds, allow_test_automation);
         Err(CliError::usage("headless live sessions require Unix"))
     }
 }
 
 /// `agent fixture`: the synthetic live fixture until the deadline or the end of standard input.
-fn agent_fixture(duration_seconds: u64) -> Result<(), CliError> {
+fn agent_fixture(duration_seconds: u64, allow_test_automation: bool) -> Result<(), CliError> {
     #[cfg(unix)]
-    return crate::application::platform::live_fixture::serve(std::time::Duration::from_secs(
-        duration_seconds,
-    ))
+    return crate::application::platform::live_fixture::serve(
+        std::time::Duration::from_secs(duration_seconds),
+        allow_test_automation,
+    )
     .map_err(CliError::failed);
     #[cfg(not(unix))]
     {
-        let _ = duration_seconds;
+        let _ = (duration_seconds, allow_test_automation);
         Err(CliError::usage("live fixtures require Unix"))
     }
 }
@@ -424,7 +446,8 @@ fn agent_call_value(
             .filter(|file| wanted.is_none_or(|layer| file.layer.name() == layer))
             .collect();
         return json!({ "ok": true,
-            "precedence": "A later layer wins where it disagrees with an earlier one: font over personal over default.",
+            "precedence": runebender::automation::context::DESIGN_PRECEDENCE,
+            "context_policy": runebender::automation::context::FONT_CONTEXT_TRUST,
             "files": runebender::automation::context::to_json(&files) });
     }
     let master = match args.get("master") {

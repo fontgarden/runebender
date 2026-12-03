@@ -674,8 +674,7 @@ const RENDER_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Whether the shown live graph is waiting to render the current font.
 ///
-/// Only a graph without Python renders on its own: a Python recipe runs code
-/// and needs a glyph scope, so it waits for Run.
+/// Automatic rendering is limited to graphs without user-authored code.
 #[cfg(unix)]
 pub(crate) fn live_autorun_waiting(app: &Workspace) -> bool {
     matches!(app.mode, crate::application::workspace::Mode::Graph)
@@ -687,13 +686,12 @@ pub(crate) fn live_autorun_waiting(app: &Workspace) -> bool {
             .rendered_revision
             .is_none_or(|revision| revision != app.font.project.document_revision())
         && app.live_graph.as_ref().is_some_and(|state| {
-            !state
-                .session
-                .snapshot()
-                .graph
+            let graph = state.session.snapshot().graph;
+            !graph
                 .nodes
                 .iter()
                 .any(|node| node.type_name == "live.python")
+                && !runebender::workflows::graph_live::contains_specimen_script(&graph)
         })
 }
 
