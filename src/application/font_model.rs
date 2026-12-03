@@ -8,6 +8,12 @@
 use std::collections::HashMap;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 
 use crate::application::launch_options::CompileMode;
 
@@ -21,6 +27,82 @@ use runebender::outline::glyph_paths;
 use runebender::ui::theme::{self, Theme};
 
 pub(crate) use runebender::font::axis::Axis;
+
+/// Whether this host expects file and cold layout completions through the window event loop.
+pub(crate) fn background_documents() -> bool {
+    cfg!(not(target_arch = "wasm32")) && CompileMode::current() == CompileMode::Background
+}
+
+/// Wake the window when a bounded worker finishes, including dropped or failed work.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn document_job_ready() -> &'static tokio::sync::Notify {
+    static READY: OnceLock<tokio::sync::Notify> = OnceLock::new();
+    READY.get_or_init(tokio::sync::Notify::new)
+}
+
+/// A one-shot result whose dropped owner cancels work that has yet to start.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct DocumentJob<T> {
+    result: mpsc::Receiver<Result<T, String>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T> DocumentJob<T> {
+    pub(crate) fn take(&self) -> Option<Result<T, String>> {
+        match self.result.try_recv() {
+            Ok(result) => Some(result),
+            Err(mpsc::TryRecvError::Empty) => None,
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err("document worker stopped".into())),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T> Drop for DocumentJob<T> {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn submit_document_job<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<DocumentJob<T>, String> {
+    type Work = Box<dyn FnOnce() + Send>;
+    static WORKER: OnceLock<Result<mpsc::SyncSender<Work>, String>> = OnceLock::new();
+    let worker = WORKER
+        .get_or_init(|| {
+            let (sender, receiver) = mpsc::sync_channel::<Work>(4);
+            std::thread::Builder::new()
+                .name("runebender-document".into())
+                .spawn(move || {
+                    while let Ok(work) = receiver.recv() {
+                        work();
+                        document_job_ready().notify_one();
+                    }
+                })
+                .map(|_| sender)
+                .map_err(|error| error.to_string())
+        })
+        .as_ref()
+        .map_err(String::clone)?;
+    let (sender, result) = mpsc::sync_channel(1);
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let admission = cancelled.clone();
+    worker
+        .try_send(Box::new(move || {
+            if !admission.load(Ordering::Acquire) {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                    .unwrap_or_else(|_| {
+                        Err("document worker could not complete the operation".into())
+                    });
+                let _ = sender.send(result);
+            }
+        }))
+        .map_err(|error| error.to_string())?;
+    Ok(DocumentJob { result, cancelled })
+}
 
 /// Everything the grid and previews need for one glyph, without touching norad.
 #[derive(Clone)]
@@ -281,66 +363,50 @@ impl FontModel {
             .live_layout
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(result) = cache.pending.as_ref().and_then(DocumentJob::take) {
+            cache.pending = None;
+            if cache.key.as_ref() == Some(&key) {
+                cache.install(result);
+            }
+        }
         if cache.key.as_ref() != Some(&key) {
             cache.key = Some(key);
-            let source = self
-                .project
-                .source_id(self.active())
-                .ok_or_else(|| "the active source is not loaded".to_string());
+            let source = self.project.source_id(self.active());
+            let at_active = self.at_active_master(values);
+            let location = self.normalized_location(values);
             cache.layer = source
-                .clone()
-                .ok()
                 .and_then(|source| self.project.document_source(source))
                 .map(|source| source.default_layer());
-            let read = source.and_then(|source| {
-                use runebender::text::layout_tables::{LayoutInputs, OverrideBasis};
-                if self.at_active_master(values) {
-                    LayoutInputs::from_project(&self.project, source).map(|inputs| {
-                        let basis = OverrideBasis::at_master(&self.project, source);
-                        (inputs, Vec::new(), basis)
-                    })
-                } else {
-                    let location = self.normalized_location(values);
-                    let (inputs, diagnostics) =
-                        LayoutInputs::at_location(&self.project, &location, source)?;
-                    let basis = OverrideBasis::at_location(&self.project, &location, source)?;
-                    Ok((inputs, diagnostics, basis))
+            let tables = cache.tables.clone();
+            #[cfg(not(target_arch = "wasm32"))]
+            if background_documents() {
+                cache.pending = None;
+                cache.inputs = None;
+                let project = self.project.snapshot_for_worker();
+                match submit_document_job(move || {
+                    read_live_layout(&project, source, at_active, &location, &tables)
+                }) {
+                    Ok(job) => cache.pending = Some(job),
+                    Err(_) => cache.key = None,
                 }
-            });
-            match read {
-                Ok((inputs, diagnostics, basis)) => {
-                    cache.basis = Arc::new(basis);
-                    cache.diagnostics = Arc::new(diagnostics);
-                    cache.advances = Arc::new(
-                        inputs
-                            .glyphs
-                            .iter()
-                            .map(|glyph| (glyph.name.clone(), glyph.advance))
-                            .collect(),
-                    );
-                    let inputs = Arc::new(inputs);
-                    let built = lock_tables(&cache.tables).build_live(
-                        &inputs,
-                        &runebender::text::layout_tables::LayoutOverrides::default(),
-                    );
-                    match built {
-                        Ok(built) => {
-                            cache.font = Some(Arc::new(built.font.into_bytes()));
-                            cache.layout_options = Arc::default();
-                            cache.error = built.feature_error;
-                            cache.inputs = Some(inputs);
-                        }
-                        Err(error) => {
-                            cache.error = Some(error);
-                            cache.inputs = None;
-                        }
-                    }
-                }
-                Err(error) => {
-                    cache.error = Some(error);
-                    cache.inputs = None;
-                }
+            } else {
+                cache.install(read_live_layout(
+                    &self.project,
+                    source,
+                    at_active,
+                    &location,
+                    &tables,
+                ));
             }
+            #[cfg(target_arch = "wasm32")]
+            cache.install(read_live_layout(
+                &self.project,
+                source,
+                at_active,
+                &location,
+                &tables,
+            ));
         }
         let source = cache
             .inputs
@@ -574,13 +640,6 @@ impl FontModel {
             .get(index)
             .map(|n| n.to_string())
             .unwrap_or_default()
-    }
-
-    pub(crate) fn master_paths(&self) -> Vec<PathBuf> {
-        self.project
-            .document_sources()
-            .map(|source| source.path().to_owned())
-            .collect()
     }
 
     /// Switch the active master. Each master keeps its own edits, so
@@ -1748,7 +1807,12 @@ impl LiveLayoutSource {
         &self,
         overrides: &runebender::text::layout_tables::LayoutOverrides,
     ) -> Option<Arc<Vec<u8>>> {
-        match lock_tables(&self.tables).build_live(&self.inputs, overrides) {
+        let mut tables = if background_documents() {
+            self.tables.try_lock().ok()?
+        } else {
+            lock_tables(&self.tables)
+        };
+        match tables.build_live(&self.inputs, overrides) {
             Ok(built) => Some(Arc::new(built.font.into_bytes())),
             Err(error) => {
                 runebender::text::shape::log_shaping_failure(&error);
@@ -1773,9 +1837,60 @@ fn lock_tables(
 /// The layout revision, the active master and the bits of the normalized location of a build.
 type LiveLayoutKey = (u64, usize, Vec<u64>);
 
+struct PreparedLayout {
+    inputs: Arc<runebender::text::layout_tables::LayoutInputs>,
+    basis: Arc<runebender::text::layout_tables::OverrideBasis>,
+    diagnostics: Arc<Vec<runebender::text::layout_tables::LayoutDiagnostic>>,
+    advances: Arc<HashMap<String, f64>>,
+    font: Arc<Vec<u8>>,
+    error: Option<String>,
+}
+
+fn read_live_layout(
+    project: &Project,
+    source: Option<runebender::font::variable::SourceId>,
+    at_active: bool,
+    location: &runebender::font::var_model::Location,
+    tables: &std::sync::Mutex<runebender::text::layout_tables::LayoutTables>,
+) -> Result<PreparedLayout, String> {
+    use runebender::text::layout_tables::{LayoutInputs, LayoutOverrides, OverrideBasis};
+    let source = source.ok_or("the active source is not loaded")?;
+    let (inputs, diagnostics, basis) = if at_active {
+        (
+            LayoutInputs::from_project(project, source)?,
+            Vec::new(),
+            OverrideBasis::at_master(project, source),
+        )
+    } else {
+        let (inputs, diagnostics) = LayoutInputs::at_location(project, location, source)?;
+        (
+            inputs,
+            diagnostics,
+            OverrideBasis::at_location(project, location, source)?,
+        )
+    };
+    let built = lock_tables(tables).build_live(&inputs, &LayoutOverrides::default())?;
+    Ok(PreparedLayout {
+        advances: Arc::new(
+            inputs
+                .glyphs
+                .iter()
+                .map(|glyph| (glyph.name.clone(), glyph.advance))
+                .collect(),
+        ),
+        inputs: Arc::new(inputs),
+        basis: Arc::new(basis),
+        diagnostics: Arc::new(diagnostics),
+        font: Arc::new(built.font.into_bytes()),
+        error: built.feature_error,
+    })
+}
+
 /// The last build of the live layout and the state it was built from.
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct LiveLayoutCache {
+    #[cfg(not(target_arch = "wasm32"))]
+    pending: Option<DocumentJob<PreparedLayout>>,
     /// The state of the last build attempt.
     key: Option<LiveLayoutKey>,
     tables: Arc<std::sync::Mutex<runebender::text::layout_tables::LayoutTables>>,
@@ -1790,4 +1905,24 @@ struct LiveLayoutCache {
     error: Option<String>,
     diagnostics: Arc<Vec<runebender::text::layout_tables::LayoutDiagnostic>>,
     advances: Arc<HashMap<String, f64>>,
+}
+
+impl LiveLayoutCache {
+    fn install(&mut self, prepared: Result<PreparedLayout, String>) {
+        match prepared {
+            Ok(prepared) => {
+                self.inputs = Some(prepared.inputs);
+                self.basis = prepared.basis;
+                self.diagnostics = prepared.diagnostics;
+                self.advances = prepared.advances;
+                self.font = Some(prepared.font);
+                self.layout_options = Arc::default();
+                self.error = prepared.error;
+            }
+            Err(error) => {
+                self.error = Some(error);
+                self.inputs = None;
+            }
+        }
+    }
 }

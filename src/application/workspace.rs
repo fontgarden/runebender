@@ -236,6 +236,8 @@ pub(crate) struct Workspace {
     /// reloading the same path creates a new session, so background work can
     /// never apply a result to a replacement document by accident.
     pub(crate) document_id: u64,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_job: Option<PendingWorkspaceIo>,
     /// The live document's private agent endpoint, serviced on the UI thread.
     #[cfg(unix)]
     pub(crate) live: Option<runebender::automation::live_socket::Server>,
@@ -552,6 +554,57 @@ pub(crate) struct AppState {
     pub(crate) notice: Option<String>,
     /// False only after an accepted window-close or Quit request.
     pub(crate) running: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) opening: Option<PendingOpen>,
+    #[cfg(not(target_arch = "wasm32"))]
+    after_save: Option<AfterSave>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct OpenedFont {
+    pub(crate) font: crate::application::font_model::FontModel,
+    pub(crate) roots: Vec<std::path::PathBuf>,
+    pub(crate) fingerprint: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingOpen {
+    pub(crate) job: crate::application::font_model::DocumentJob<OpenedFont>,
+    pub(crate) replaced: Option<(u64, u64)>,
+    pub(crate) replaced_feature_draft: Option<String>,
+    pub(crate) apply_launch_options: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingWorkspaceIo {
+    pub(crate) job: crate::application::font_model::DocumentJob<WorkspaceIoResult>,
+    pub(crate) revision: u64,
+    pub(crate) save: bool,
+    pub(crate) feature_draft: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum WorkspaceIoResult {
+    Reload(Option<Box<OpenedFont>>),
+    Conflict(u64),
+    Saved(Box<SavedFont>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct SavedFont {
+    pub(crate) project: runebender::font::project::Project,
+    pub(crate) roots: Vec<std::path::PathBuf>,
+    pub(crate) fingerprint: u64,
+    pub(crate) directory: Option<std::path::PathBuf>,
+    pub(crate) overwritten: bool,
+    pub(crate) error: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum AfterSave {
+    Open(std::path::PathBuf),
+    NewFont,
+    Quit,
 }
 
 impl AsRef<Palette> for Workspace {
@@ -601,8 +654,17 @@ impl AppState {
             welcome_palette: Arc::new(Palette::load(theme_id)),
             notice: None,
             running: true,
+            #[cfg(not(target_arch = "wasm32"))]
+            opening: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            after_save: None,
         };
         if let Some(path) = path {
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::application::font_model::background_documents() {
+                app.begin_open(path, true);
+                return app;
+            }
             app.open_path(path);
         } else {
             app.dispatch(crate::application::app_action::AppAction::NewFont);
@@ -679,6 +741,10 @@ impl AppState {
             self.notice = Some(error);
             return false;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::application::font_model::background_documents() {
+            return self.begin_open(path, false);
+        }
         match Workspace::open(path) {
             Ok(workspace) => {
                 self.install_workspace(workspace);
@@ -690,6 +756,108 @@ impl AppState {
                 }
                 self.notice = Some(error);
                 false
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn file_notice(&mut self, note: String) {
+        if let Some(workspace) = self.workspace.as_mut() {
+            workspace.note = note.clone();
+        }
+        self.notice = Some(note);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn document_identity(&self) -> Option<(u64, u64)> {
+        self.workspace.as_ref().map(|workspace| {
+            (
+                workspace.document_id,
+                workspace.font.project.document_revision(),
+            )
+        })
+    }
+
+    /// Deliver file results without replacing a document edited after a request started.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_document_jobs(&mut self) {
+        if let Some(result) = self.opening.as_ref().and_then(|opening| opening.job.take()) {
+            let opening = self.opening.take().expect("just polled this open request");
+            if opening.replaced != self.document_identity()
+                || self.workspace.as_ref().is_some_and(|workspace| {
+                    let draft = workspace
+                        .features_edited
+                        .then_some(workspace.features_buf.as_str());
+                    draft != opening.replaced_feature_draft.as_deref()
+                        || workspace.session.gesture_in_progress()
+                        || workspace.file_save_running()
+                })
+            {
+                self.file_notice("The current document changed while the other font opened".into());
+            } else {
+                match result.and_then(|font| Workspace::from_opened(font, opening.apply_launch_options)) {
+                    Ok(workspace) => self.install_workspace(workspace),
+                    Err(error) => self.file_notice(error),
+                }
+            }
+        }
+        if self.opening.is_some() {
+            return;
+        }
+        if let Some(saved) = self.workspace.as_mut().and_then(Workspace::poll_file_job)
+            && let Some(action) = self.after_save.take()
+            && saved
+        {
+            self.resume_document_action(action);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn request_document_action(&mut self, action: AfterSave, label: &str) {
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(Workspace::file_save_running)
+        {
+            self.file_notice(format!("Wait for the save to finish before {label}"));
+            return;
+        }
+        let dirty = self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.modified || workspace.features_edited);
+        let decision = if dirty {
+            dialogs::dirty_decision(label)
+        } else {
+            DirtyDecision::Discard
+        };
+        match decision {
+            DirtyDecision::Save => {
+                if self.workspace.as_mut().is_some_and(Workspace::request_save) {
+                    self.after_save = Some(action);
+                }
+            }
+            DirtyDecision::Discard => self.resume_document_action(action),
+            DirtyDecision::Cancel => (),
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resume_document_action(&mut self, action: AfterSave) {
+        match action {
+            AfterSave::Open(path) => {
+                self.begin_open(&path, false);
+            }
+            AfterSave::NewFont => {
+                self.opening = None;
+                match Workspace::untitled() {
+                    Ok(workspace) => self.install_workspace(workspace),
+                    Err(error) => self.file_notice(error),
+                }
+            }
+            AfterSave::Quit => {
+                self.opening = None;
+                self.running = false;
             }
         }
     }
@@ -751,22 +919,36 @@ impl AppState {
             } else {
                 dialogs::font(&directory)
             };
-            if let Some(path) = path
-                && self.confirm_replacement("opening another font")
-            {
-                self.open_path(&path);
+            if let Some(path) = path {
+                #[cfg(not(target_arch = "wasm32"))]
+                if crate::application::font_model::background_documents() {
+                    self.request_document_action(AfterSave::Open(path), "opening another font");
+                    return;
+                }
+                if self.confirm_replacement("opening another font") {
+                    self.open_path(&path);
+                }
             }
             return;
         }
         if action == AppAction::NewFont && self.workspace.is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
+            { self.opening = None; }
             match Workspace::untitled() {
                 Ok(workspace) => self.install_workspace(workspace),
                 Err(error) => self.notice = Some(format!("could not create new font: {error}")),
             }
             return;
         }
-        if action == AppAction::NewFont && !self.confirm_replacement("creating a new font") {
-            return;
+        if action == AppAction::NewFont {
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::application::font_model::background_documents() {
+                self.request_document_action(AfterSave::NewFont, "creating a new font");
+                return;
+            }
+            if !self.confirm_replacement("creating a new font") {
+                return;
+            }
         }
         if let Some(workspace) = self.workspace.as_mut() {
             workspace.dispatch(action);
@@ -776,6 +958,11 @@ impl AppState {
 
     /// Handle a close or Quit request, asking before a dirty document is lost.
     pub(crate) fn request_quit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::application::font_model::background_documents() {
+            self.request_document_action(AfterSave::Quit, "quitting Runebender");
+            return;
+        }
         let decision = if self
             .workspace
             .as_ref()

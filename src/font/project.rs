@@ -2294,6 +2294,65 @@ impl Project {
         &self.variable
     }
 
+    /// Copy the current document for background reads or saving, without edit histories.
+    pub fn snapshot_for_worker(&self) -> Self {
+        Self {
+            sources: self.sources.clone(),
+            variable: self.variable.clone(),
+            source_history: Default::default(),
+            hoi_history: Default::default(),
+            document_history: Default::default(),
+            edit_transaction_history: Default::default(),
+            source_metadata_history: Default::default(),
+            active: self.active,
+            master_names: self.master_names.clone(),
+            axes: self.axes.clone(),
+            master_locations: self.master_locations.clone(),
+            model: self.model.clone(),
+            location: self.location.clone(),
+            compat: self.compat.clone(),
+            export_source: self.export_source.clone(),
+            instances: self.instances.clone(),
+            ds_dirty: self.ds_dirty,
+            brace: self.brace.clone(),
+            experiments: Default::default(),
+            foreign_source: self.foreign_source.clone(),
+            foreign_document: self.foreign_document.clone(),
+            import_warnings: self.import_warnings.clone(),
+        }
+    }
+
+    /// Apply persistence bookkeeping from the finished worker without replacing live geometry.
+    ///
+    /// Returns whether the live revision still matches the snapshot that went to disk.
+    /// Ordinary saves can update foreign-file conflict tracking even when edits have advanced.
+    pub fn accept_worker_save(&mut self, revision: u64, saved: Self, retargeted: bool) -> bool {
+        let current = self.document_revision() == revision;
+        if !retargeted
+            && self.export_source == saved.export_source
+            && self.foreign_source == saved.foreign_source
+        {
+            self.foreign_document = saved.foreign_document.clone();
+        }
+        if current {
+            if retargeted {
+                if let Some(designspace) = saved.document_designspace() {
+                    self.variable.install_designspace(designspace.clone());
+                }
+                self.variable.revision = saved.variable.revision;
+                self.export_source = saved.export_source;
+                self.foreign_source = saved.foreign_source;
+                self.foreign_document = saved.foreign_document;
+            }
+            for (live, saved) in self.sources.iter_mut().zip(saved.sources) {
+                live.source_path = saved.source_path;
+                live.dirty = saved.dirty;
+            }
+            self.ds_dirty = saved.ds_dirty;
+        }
+        current
+    }
+
     /// Save edited sources and Designspace metadata, then publish any pending foreign write-back.
     pub fn save(&mut self) -> Result<(), String> {
         let mut exports = Vec::with_capacity(self.sources.len());

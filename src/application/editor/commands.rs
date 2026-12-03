@@ -722,7 +722,7 @@ impl Workspace {
         let Some(directory) = directory else {
             return false;
         };
-        self.save_as_to(directory)
+        self.request_save_as(directory)
     }
 
     /// Copy this document into a new directory and make that copy current.
@@ -1041,7 +1041,7 @@ impl Workspace {
                 if matches!(self.mode, Mode::Graph) {
                     self.save_graph_file();
                 }
-                self.save();
+                self.request_save();
             }
             A::OpenFont | A::OpenFontFolder => unreachable!("Open belongs to AppState"),
             A::SaveAs => {

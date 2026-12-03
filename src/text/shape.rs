@@ -124,6 +124,33 @@ impl SourceResolver for InMemoryFea {
 const FEA_ROOT: &str = "features.fea";
 
 impl ShapingFont {
+    /// Replace all long horizontal advance metrics in a lightweight live layout font.
+    pub(crate) fn with_horizontal_advances(
+        &self,
+        advances: impl ExactSizeIterator<Item = f64>,
+    ) -> Result<Self, String> {
+        if advances.len() != self.names.len() {
+            return Err("advance count differs from the layout glyph order".into());
+        }
+        let metrics = advances
+            .map(|advance| LongMetric {
+                advance: u16::try_from(round_units(advance.clamp(0.0, f64::from(u16::MAX))))
+                    .unwrap_or(u16::MAX),
+                side_bearing: 0,
+            })
+            .collect();
+        let font = skrifa::FontRef::new(&self.bytes).map_err(|error| error.to_string())?;
+        let mut builder = FontBuilder::new();
+        builder
+            .add_table(&Hmtx::new(metrics, Vec::new()))
+            .map_err(|error| error.to_string())?
+            .copy_missing_tables(font);
+        let mut patched = self.clone();
+        patched.bytes = builder.build();
+        patched.shaper_data = Arc::default();
+        Ok(patched)
+    }
+
     /// Use a complete compiled font and its actual post-table glyph order.
     pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
         let font = skrifa::FontRef::new(&bytes).map_err(|error| error.to_string())?;

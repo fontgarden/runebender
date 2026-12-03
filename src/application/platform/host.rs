@@ -17,6 +17,13 @@ use crate::application::view::canvas::grid::cells_of;
 use crate::application::view::panels::sections::metric_bufs;
 use crate::application::view::panels::tabs::Rail;
 use crate::application::workspace::{Mode, Sel, Sort, Tab, TextContext, Tool, Workspace};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::application::{
+    font_model::{background_documents, submit_document_job},
+    workspace::{
+        AppState, OpenedFont, PendingOpen, PendingWorkspaceIo, SavedFont, WorkspaceIoResult,
+    },
+};
 use runebender::GlyphCategory;
 use runebender::outline::glyph_paths::round_units;
 use std::borrow::Cow;
@@ -33,6 +40,15 @@ pub(crate) enum SaveConflict {
     Cancel,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+struct SaveResult {
+    current: bool,
+    retargeted: bool,
+    error: Option<String>,
+    overwritten: bool,
+    directory: Option<std::path::PathBuf>,
+}
+
 /// The next identity for an in-memory document session.
 ///
 /// This is deliberately process-local: background jobs only need to tell a
@@ -42,14 +58,33 @@ static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) static NEXT_TEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn source_roots(font: &FontModel) -> Vec<std::path::PathBuf> {
-    let mut roots = font.master_paths();
-    roots.push(font.document_source().to_path_buf());
-    if let Ok(dependencies) = font.project.feature_dependency_paths() {
+    project_roots(&font.project)
+}
+
+fn project_roots(project: &runebender::font::project::Project) -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<_> = project
+        .document_sources()
+        .map(|source| source.path().to_owned())
+        .collect();
+    roots.extend(project.export_source.clone());
+    if let Ok(dependencies) = project.feature_dependency_paths() {
         roots.extend(dependencies);
     }
     roots.sort();
     roots.dedup();
     roots
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_document(path: &FsPath) -> Result<OpenedFont, String> {
+    let font = FontModel::open(path)?;
+    let roots = source_roots(&font);
+    let fingerprint = source_fingerprint(&roots);
+    Ok(OpenedFont {
+        font,
+        roots,
+        fingerprint,
+    })
 }
 
 /// A value that changes when a source file is added, removed, resized or rewritten.
@@ -59,7 +94,8 @@ fn source_roots(font: &FontModel) -> Vec<std::path::PathBuf> {
 fn source_fingerprint(roots: &[std::path::PathBuf]) -> u64 {
     fn hash_path(path: &FsPath, state: &mut std::collections::hash_map::DefaultHasher) {
         path.hash(state);
-        if path.is_dir() {
+        let metadata = std::fs::symlink_metadata(path);
+        if metadata.as_ref().is_ok_and(std::fs::Metadata::is_dir) {
             let mut entries: Vec<_> = std::fs::read_dir(path)
                 .into_iter()
                 .flatten()
@@ -73,7 +109,7 @@ fn source_fingerprint(roots: &[std::path::PathBuf]) -> u64 {
         } else {
             // A file's length and modification time stand for its contents. Reading every
             // glyph file took as long as opening the font, at open and twice per save.
-            match std::fs::metadata(path) {
+            match metadata {
                 Ok(metadata) => {
                     metadata.len().hash(state);
                     metadata.modified().ok().hash(state);
@@ -85,9 +121,80 @@ fn source_fingerprint(roots: &[std::path::PathBuf]) -> u64 {
 
     let mut state = std::collections::hash_map::DefaultHasher::new();
     for root in roots {
-        hash_path(root, &mut state);
+        root.hash(&mut state);
+        let canonical = root.canonicalize().ok();
+        hash_path(canonical.as_deref().unwrap_or(root), &mut state);
     }
     state.finish()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AppState {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn begin_open(
+        &mut self,
+        path: &std::path::Path,
+        apply_launch_options: bool,
+    ) -> bool {
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(Workspace::file_save_running)
+        {
+            self.file_notice("Wait for the save to finish before opening another font".into());
+            return false;
+        }
+        let label = path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy();
+        let label = format!("Opening {label}…");
+        let path = path.to_owned();
+        let job = submit_document_job(move || open_document(&path));
+        match job {
+            Ok(job) => {
+                self.opening = Some(PendingOpen {
+                    job,
+                    replaced: self.document_identity(),
+                    apply_launch_options,
+                    replaced_feature_draft: self
+                        .workspace
+                        .as_ref()
+                        .filter(|workspace| workspace.features_edited)
+                        .map(|workspace| workspace.features_buf.clone()),
+                });
+                self.file_notice(label);
+                true
+            }
+            Err(error) => {
+                self.file_notice(format!("Could not start open: {error}"));
+                false
+            }
+        }
+    }
+}
+
+/// Deliver document worker results through the window's event loop.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn with_document_jobs<V: xilem::WidgetView<AppState>>(
+    view: V,
+) -> impl xilem::WidgetView<AppState> + use<V> {
+    xilem::core::fork(
+        view,
+        xilem::view::task_raw(
+            |proxy: xilem::core::MessageProxy<()>, _: &mut AppState| async move {
+                loop {
+                    crate::application::font_model::document_job_ready()
+                        .notified()
+                        .await;
+                    if proxy.message(()).is_err() {
+                        return;
+                    }
+                }
+            },
+            |app: &mut AppState, ()| app.poll_document_jobs(),
+        ),
+    )
 }
 
 impl Workspace {
@@ -102,9 +209,33 @@ impl Workspace {
 
     /// Create the workspace of a font with these launch options.
     pub(crate) fn new(font: FontModel, options: &LaunchOptions) -> Result<Self, String> {
-        let modified = font.project.is_modified();
         let source_roots = source_roots(&font);
         let source_fingerprint = source_fingerprint(&source_roots);
+        Self::new_prepared(font, options, source_roots, source_fingerprint)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn from_opened(opened: OpenedFont, apply_launch_options: bool) -> Result<Self, String> {
+        let options = LaunchOptions::current();
+        let mut workspace = Self::new_prepared(
+            opened.font,
+            options,
+            opened.roots,
+            opened.fingerprint,
+        )?;
+        if apply_launch_options {
+            options.apply(&mut workspace);
+        }
+        Ok(workspace)
+    }
+
+    fn new_prepared(
+        font: FontModel,
+        options: &LaunchOptions,
+        source_roots: Vec<std::path::PathBuf>,
+        source_fingerprint: u64,
+    ) -> Result<Self, String> {
+        let modified = font.project.is_modified();
         let features_buf = font.feature_text().to_owned();
         // A Glyphs or Fontra source opens through UFOs; say what the conversion left out.
         let import_note = match font.project.import_warnings.as_slice() {
@@ -422,6 +553,8 @@ impl Workspace {
             agent_sessions: std::collections::BTreeMap::new(),
             #[cfg(unix)]
             proof_jobs: super::live_proofs::LiveProofSession::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            file_job: None,
         };
         app.park();
         app.init_graph();
@@ -438,6 +571,217 @@ impl Workspace {
     /// Saves the live document and reports whether the disk now matches it.
     pub(crate) fn save(&mut self) -> bool {
         self.save_with_conflict(super::dialogs::save_conflict)
+    }
+
+    /// Start the desktop save without making the current geometry unavailable for editing.
+    pub(crate) fn request_save(&mut self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if background_documents() {
+            if self.untitled {
+                return self.command_save_as();
+            }
+            return self.start_save_job(None, None);
+        }
+        self.save()
+    }
+
+    /// Publish a Save As copy on the desktop worker or synchronously in a headless host.
+    pub(crate) fn request_save_as(&mut self, directory: &FsPath) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        if background_documents() {
+            return self.start_save_job(Some(directory.to_owned()), None);
+        }
+        self.save_as_to(directory)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_save_job(
+        &mut self,
+        directory: Option<std::path::PathBuf>,
+        overwrite: Option<u64>,
+    ) -> bool {
+        if self.features_edited {
+            self.note = "Apply or Revert feature edits before saving".into();
+            return false;
+        }
+        if self.file_job.as_ref().is_some_and(|job| job.save) {
+            self.note = "A save is already running".into();
+            return false;
+        }
+        let mut project = self.font.project.snapshot_for_worker();
+        let revision = project.document_revision();
+        let roots = self.source_roots.clone();
+        let baseline = self.source_fingerprint;
+        let job = submit_document_job(move || {
+            let result = if let Some(directory) = &directory {
+                project.save_as(directory)
+            } else {
+                let observed = source_fingerprint(&roots);
+                if let Some(allowed) = overwrite {
+                    if observed != allowed {
+                        return Err("The sources changed again while confirming the save".into());
+                    }
+                } else if observed != baseline {
+                    return Ok(WorkspaceIoResult::Conflict(observed));
+                }
+                project.save()
+            };
+            let roots = project_roots(&project);
+            let fingerprint = source_fingerprint(&roots);
+            Ok(WorkspaceIoResult::Saved(Box::new(SavedFont {
+                project,
+                roots,
+                fingerprint,
+                directory,
+                overwritten: overwrite.is_some(),
+                error: result.err(),
+            })))
+        });
+        match job {
+            Ok(job) => {
+                self.file_job = Some(PendingWorkspaceIo {
+                    job,
+                    revision,
+                    save: true,
+                    feature_draft: None,
+                });
+                self.note = "Saving…".into();
+                true
+            }
+            Err(error) => {
+                self.note = format!("Could not start save: {error}");
+                false
+            }
+        }
+    }
+
+    /// Whether a save must finish before this document can be replaced or the window closed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn file_save_running(&self) -> bool {
+        self.file_job.as_ref().is_some_and(|job| job.save)
+    }
+
+    /// Adopt matching I/O results. A save status is returned only when the save chain ended.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_file_job(&mut self) -> Option<bool> {
+        let result = self.file_job.as_ref()?.job.take()?;
+        let pending = self.file_job.take().expect("just polled this file job");
+        let current = self.font.project.document_revision() == pending.revision;
+        match result {
+            Ok(WorkspaceIoResult::Reload(opened)) => {
+                if let Some(opened) = opened {
+                    let draft = self.features_edited.then_some(self.features_buf.as_str());
+                    if current
+                        && !self.session.gesture_in_progress()
+                        && draft == pending.feature_draft.as_deref()
+                    {
+                        self.install_reload(Self::from_opened(*opened, false));
+                    } else {
+                        self.note =
+                            "Sources changed on disk; Revert to Saved accepts the disk version"
+                                .into();
+                    }
+                }
+                None
+            }
+            Ok(WorkspaceIoResult::Conflict(observed)) => {
+                if !current {
+                    self.note =
+                        "Sources changed on disk. Save again to review the conflict.".into();
+                    return Some(false);
+                }
+                match super::dialogs::save_conflict() {
+                    SaveConflict::SaveAs if self.command_save_as() => None,
+                    SaveConflict::Overwrite if self.start_save_job(None, Some(observed)) => None,
+                    _ => {
+                        self.note = "Save cancelled; the sources changed on disk".into();
+                        Some(false)
+                    }
+                }
+            }
+            Ok(WorkspaceIoResult::Saved(saved)) => {
+                Some(self.finish_worker_save(pending.revision, *saved))
+            }
+            Err(error) => {
+                self.note = error;
+                pending.save.then_some(false)
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn finish_worker_save(&mut self, revision: u64, saved: SavedFont) -> bool {
+        let SaveResult {
+            current,
+            retargeted,
+            error,
+            overwritten,
+            directory,
+        } = self.adopt_worker_save(revision, saved);
+        if current && retargeted {
+            self.untitled = false;
+        }
+        if let Some(error) = error {
+            self.note = format!("Save failed: {error}");
+            return false;
+        }
+        if !current || self.session.gesture_in_progress() || self.features_edited {
+            self.note = directory.map_or_else(
+                || "Saved an earlier revision; newer edits are still unsaved".into(),
+                |directory| {
+                    format!(
+                        "Saved a copy in {}; newer edits remain in this document",
+                        directory.display()
+                    )
+                },
+            );
+            return false;
+        }
+        self.modified = false;
+        let source = self.font.source();
+        let label = source
+            .file_name()
+            .unwrap_or(source.as_os_str())
+            .to_string_lossy();
+        self.note = if overwritten {
+            format!("Saved {label} over changes made on disk")
+        } else {
+            format!("Saved {label}")
+        };
+        true
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn adopt_worker_save(&mut self, revision: u64, saved: SavedFont) -> SaveResult {
+        let SavedFont {
+            project,
+            roots,
+            fingerprint,
+            directory,
+            overwritten,
+            error,
+        } = saved;
+        let retargeted = directory.is_some() && error.is_none();
+        let current = if directory.is_none() || retargeted {
+            self.font
+                .project
+                .accept_worker_save(revision, project, retargeted)
+        } else {
+            self.font.project.document_revision() == revision
+        };
+        // Only adopt an ordinary save baseline if the working UFO save completed.
+        // A failed save may have observed unrelated disk changes after admission.
+        if error.is_none() && (directory.is_none() || current) {
+            self.source_roots = roots;
+            self.source_fingerprint = fingerprint;
+        }
+        SaveResult {
+            current,
+            retargeted,
+            error,
+            overwritten,
+            directory,
+        }
     }
 
     fn save_with_conflict(&mut self, decide: impl FnOnce() -> SaveConflict) -> bool {
@@ -497,7 +841,48 @@ impl Workspace {
     /// Unsaved work wins: if this editor has edits that are not on disk,
     /// the reload is skipped rather than throwing them away.
     pub(crate) fn reload_from_disk(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if background_documents() {
+            self.start_reload_job(false);
+            return;
+        }
         self.reload_from_disk_inner(false);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn start_reload_job(&mut self, force: bool) {
+        if self.file_save_running() {
+            return;
+        }
+        if self.untitled {
+            self.note = "This new font has no saved version yet".into();
+            return;
+        }
+        let path = self.font.document_source().to_path_buf();
+        let roots = self.source_roots.clone();
+        let baseline = self.source_fingerprint;
+        let revision = self.font.project.document_revision();
+        let dirty = self.modified || self.features_edited || self.session.gesture_in_progress();
+        let job = submit_document_job(move || {
+            if !force && source_fingerprint(&roots) == baseline {
+                return Ok(WorkspaceIoResult::Reload(None));
+            }
+            if dirty && !force {
+                return Err("Sources changed on disk; Save As preserves your edits, or Revert to Saved accepts disk changes".into());
+            }
+            open_document(&path).map(|opened| WorkspaceIoResult::Reload(Some(Box::new(opened))))
+        });
+        match job {
+            Ok(job) => {
+                self.file_job = Some(PendingWorkspaceIo {
+                    job,
+                    revision,
+                    save: false,
+                    feature_draft: self.features_edited.then(|| self.features_buf.clone()),
+                })
+            }
+            Err(error) => self.note = format!("Could not start reload: {error}"),
+        }
     }
 
     fn reload_from_disk_inner(&mut self, force: bool) {
@@ -512,6 +897,11 @@ impl Workspace {
             self.note = "sources changed on disk; Save As preserves your edits, or Revert to Saved accepts disk changes".into();
             return;
         }
+        let source = self.font.document_source().to_path_buf();
+        self.install_reload(Self::open(&source));
+    }
+
+    fn install_reload(&mut self, result: Result<Self, String>) {
         // Sessions hold outlines and undo state from the old core project, so
         // re-create them from the fresh font. Viewport, fitted state, and the
         // selected tab are presentation state and remain meaningful after an
@@ -534,7 +924,6 @@ impl Workspace {
             })
             .collect();
         let was_editor = matches!(self.mode, Mode::Editor(_));
-        let source = self.font.document_source().to_path_buf();
         let active_master = self.font.active();
         let list = self.list;
         let detail = self.detail;
@@ -544,7 +933,7 @@ impl Workspace {
         let search_mode = self.search_mode;
         let search_case = self.search_case;
         let search_regex = self.search_regex;
-        match Self::open(&source) {
+        match result {
             Ok(mut fresh) => {
                 fresh.font.set_active(active_master);
                 fresh.axis_values = fresh.font.master_axis_values(fresh.font.active());
@@ -610,6 +999,11 @@ impl Workspace {
 
     /// Deliberately discard in-memory edits and accept the current source tree.
     pub(crate) fn revert_to_saved(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if background_documents() {
+            self.start_reload_job(true);
+            return;
+        }
         self.reload_from_disk_inner(true);
     }
 
@@ -660,6 +1054,88 @@ impl Workspace {
 mod tests {
     use super::*;
     use masonry::kurbo::Point;
+
+    #[test]
+    fn background_save_keeps_edits_made_while_the_snapshot_is_pending() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory =
+            std::env::temp_dir().join(format!("runebender-bg-save-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("Fixture.ufo");
+        let mut font = norad::Font::new();
+        let mut glyph = norad::Glyph::new("A");
+        glyph.width = 400.0;
+        font.default_layer_mut().insert_glyph(glyph);
+        font.save(&path).unwrap();
+        let mut workspace = Workspace::open(&path).unwrap();
+        let layer = workspace
+            .font
+            .project
+            .document_sources()
+            .next()
+            .unwrap()
+            .default_layer();
+        let set_width = |workspace: &mut Workspace, width| {
+            workspace
+                .font
+                .project
+                .edit_document_layer("A", &layer, |draft| {
+                    draft.set_width(width)?;
+                    Ok(())
+                })
+                .unwrap();
+            workspace.modified = true;
+        };
+        set_width(&mut workspace, 500.0);
+        let (release, blocked) = mpsc::sync_channel(1);
+        let _barrier = submit_document_job(move || {
+            blocked.recv().unwrap();
+            Ok(())
+        })
+        .unwrap();
+        assert!(workspace.start_save_job(None, None));
+        assert!(workspace.poll_file_job().is_none());
+        set_width(&mut workspace, 600.0);
+        release.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let saved = loop {
+            if let Some(saved) = workspace.poll_file_job() {
+                break saved;
+            }
+            assert!(Instant::now() < deadline, "background save did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert!(
+            !saved,
+            "the completed write is older than the live document"
+        );
+        assert!(workspace.modified);
+        assert_eq!(
+            workspace
+                .font
+                .project
+                .document_layer("A", &layer)
+                .unwrap()
+                .width(),
+            600.0
+        );
+        assert_eq!(
+            norad::Font::load(&path)
+                .unwrap()
+                .get_glyph("A")
+                .unwrap()
+                .width,
+            500.0
+        );
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 
     fn projected_glyph(session: &Session) -> norad::Glyph {
         session

@@ -48,7 +48,7 @@ use std::time::Duration;
 
 use fea_rs::{
     DiagnosticSet, GlyphMap, Opts,
-    compile::{FeatureBuilder, FeatureProvider, NopFeatureProvider},
+    compile::{Compilation, FeatureBuilder, FeatureProvider, NopFeatureProvider},
     parse::SourceLoadError,
 };
 use fontbe::orchestration::{
@@ -1127,12 +1127,20 @@ pub struct LayoutTables {
     first_pass: Option<FirstPass>,
     marks: Option<(u64, Arc<FeaRsMarks>)>,
     kerning: Option<(u64, Arc<FeaRsKerns>)>,
+    assembled: Option<LayoutAssembly>,
     /// The first-pass key and error of a feature text that did not compile, so a drag with
     /// broken features does not parse them again on every step.
     failed: Option<(u64, String)>,
     /// The last feature text that compiled; see [`Self::build_live`].
     good_features: Option<String>,
     counts: LayoutBuildCounts,
+}
+
+struct LayoutAssembly {
+    key: (u64, u64, u64),
+    compilation: Compilation,
+    font: ShapingFont,
+    units_per_em: f64,
 }
 
 impl std::fmt::Debug for LayoutTables {
@@ -1222,7 +1230,7 @@ impl<'a> LayoutBuildView<'a> {
         }
     }
 
-    fn glyphs(&self) -> impl Iterator<Item = LayoutGlyphView<'_>> {
+    fn glyphs(&self) -> impl ExactSizeIterator<Item = LayoutGlyphView<'_>> {
         self.base.glyphs.iter().map(|glyph| {
             let edit = self.glyph_overrides.get(glyph.name.as_str());
             LayoutGlyphView {
@@ -1289,6 +1297,7 @@ impl LayoutBuildView<'_> {
     fn mark_key(&self, first_pass: u64) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         first_pass.hash(&mut hasher);
+        self.base.units_per_em.to_bits().hash(&mut hasher);
         for glyph in self.glyphs() {
             hash_glyph_identity(&glyph, &mut hasher);
             for (name, x, y) in glyph.anchors {
@@ -1301,6 +1310,7 @@ impl LayoutBuildView<'_> {
     fn kerning_key(&self, first_pass: u64) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         first_pass.hash(&mut hasher);
+        self.base.units_per_em.to_bits().hash(&mut hasher);
         for glyph in self.glyphs() {
             hash_glyph_identity(&glyph, &mut hasher);
             // The kerning writer reads widths only to tell spacing marks from others.
@@ -1603,6 +1613,23 @@ impl LayoutTables {
 
         let mark_key = inputs.mark_key(first_key);
         let kerning_key = inputs.kerning_key(first_key);
+        let assembly_key = (first_key, mark_key, kerning_key);
+        if let Some(assembled) = self
+            .assembled
+            .as_ref()
+            .filter(|last| last.key == assembly_key)
+        {
+            let start = Instant::now();
+            let font = if assembled.units_per_em == inputs.base.units_per_em {
+                assembled
+                    .font
+                    .with_horizontal_advances(inputs.glyphs().map(|glyph| glyph.advance))?
+            } else {
+                assemble_font(inputs, &assembled.compilation)?
+            };
+            timings.assemble = start.elapsed();
+            return Ok((font, timings));
+        }
         let marks_stale = self.marks.as_ref().is_none_or(|(key, _)| *key != mark_key);
         let kerning_stale = self
             .kerning
@@ -1674,18 +1701,31 @@ impl LayoutTables {
         timings.compile = start.elapsed();
 
         let start = Instant::now();
-        let glyphs: Vec<ShapingGlyph> = inputs
-            .glyphs()
-            .map(|glyph| ShapingGlyph {
-                name: glyph.name.to_owned(),
-                advance: glyph.advance,
-                unicodes: glyph.codepoints.to_vec(),
-            })
-            .collect();
-        let font = ShapingFont::from_tables(inputs.base.units_per_em, &glyphs, &compilation)?;
+        let font = assemble_font(inputs, &compilation)?;
+        self.assembled = Some(LayoutAssembly {
+            key: assembly_key,
+            compilation,
+            font: font.clone(),
+            units_per_em: inputs.base.units_per_em,
+        });
         timings.assemble = start.elapsed();
         Ok((font, timings))
     }
+}
+
+fn assemble_font(
+    inputs: &LayoutBuildView<'_>,
+    compilation: &Compilation,
+) -> Result<ShapingFont, String> {
+    let glyphs: Vec<ShapingGlyph> = inputs
+        .glyphs()
+        .map(|glyph| ShapingGlyph {
+            name: glyph.name.to_owned(),
+            advance: glyph.advance,
+            unicodes: glyph.codepoints.to_vec(),
+        })
+        .collect();
+    ShapingFont::from_tables(inputs.base.units_per_em, &glyphs, compilation)
 }
 
 /// Build a shaping font from `inputs` with nothing cached.
@@ -1805,7 +1845,7 @@ mod live_tests {
         assert_eq!(after.first_passes, counts.first_passes);
         assert_eq!(after.marks, counts.marks);
         assert_eq!(after.kerning, counts.kerning);
-        assert_eq!(after.compiles, counts.compiles + 1);
+        assert_eq!(after.compiles, counts.compiles);
     }
 
     #[test]

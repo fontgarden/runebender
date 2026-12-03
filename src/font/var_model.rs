@@ -17,7 +17,7 @@ use fontdrasil::variations::RoundingBehaviour;
 pub type Location = HashMap<String, f64>;
 
 /// Runebender's checked adapter to Babelfont's variation-math dependency.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct VariationModel {
     backend: fontdrasil::variations::VariationModel,
     axes: BTreeMap<String, Tag>,

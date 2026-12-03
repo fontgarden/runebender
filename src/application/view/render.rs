@@ -827,7 +827,10 @@ pub(crate) fn root_logic(app: &mut AppState) -> impl WidgetView<AppState> + use<
     .boxed();
     #[cfg(not(target_os = "macos"))]
     let root = menu_shell::menu_shell(content, app.active_palette().clone(), app).boxed();
-    actions::with_menu_events(root)
+    let root = actions::with_menu_events(root);
+    #[cfg(not(target_arch = "wasm32"))]
+    let root = crate::application::platform::host::with_document_jobs(root);
+    root
 }
 
 /// A stable first frame for a window that has no document yet.
