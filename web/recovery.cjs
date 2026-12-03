@@ -9,6 +9,7 @@ const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
 
 const fixture = path.join(__dirname, '../assets/font-sources/variable-fonts/HOIShapes');
 const url = process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/';
+const testUrl = process.env.RUNEBENDER_TEST_URL || 'http://127.0.0.1:4326/target/test-site/';
 const boxPath = master => `HOIShapes-${master}.ufo/glyphs/box.glif`;
 
 async function openBox(page) {
@@ -97,7 +98,7 @@ async function verifyLegacyRestore(browser) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
   try {
     const page = await context.newPage();
-    const bootstrap = new URL('recovery-test-bootstrap', url).href;
+    const bootstrap = new URL('recovery-test-bootstrap', testUrl).href;
     await page.route(bootstrap, route => route.fulfill({ contentType: 'text/html', body: '' }));
     await page.goto(bootstrap);
     await page.evaluate(async encoded => {
@@ -120,9 +121,7 @@ async function verifyLegacyRestore(browser) {
       });
       db.close();
     }, bytes);
-    const testing = new URL(url);
-    testing.searchParams.set('test', '1');
-    await page.goto(testing.href);
+    await page.goto(testUrl);
     await page.getByRole('button', { name: 'Recover', exact: true }).click();
     await page.waitForFunction(() => window.runebender);
     assert.equal(await page.evaluate(() => window.runebender.state().modified), true);

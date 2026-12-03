@@ -74,6 +74,12 @@ function unbundle(bytes) {
 }
 const MAX_FOLDER_FILES = 32_768;
 const MAX_FOLDER_BYTES = 256 * 1024 * 1024;
+const MAX_FOLDER_DEPTH = 64;
+function checkFolderDepth(depth) {
+  if (depth >= MAX_FOLDER_DEPTH) {
+    throw new Error(`A source folder can contain at most ${MAX_FOLDER_DEPTH} nested folders`);
+  }
+}
 async function readSourceFile(path, file, input) {
   if (input.files.length >= MAX_FOLDER_FILES) throw new Error(`A source folder can contain at most ${MAX_FOLDER_FILES} files`);
   if (file.size > MAX_FOLDER_BYTES - input.bytes) throw new Error('A source folder can contain at most 256 MiB of files');
@@ -81,7 +87,7 @@ async function readSourceFile(path, file, input) {
   input.files.push([path, new Uint8Array(await file.arrayBuffer())]);
 }
 async function readTree(directory, prefix, input, depth = 0) {
-  if (depth >= 64) throw new Error('A source folder can contain at most 64 nested folders');
+  checkFolderDepth(depth);
   for await (const [name, handle] of directory.entries()) {
     if (skipEntry(name)) continue;
     if (handle.kind === 'file') await readSourceFile(prefix + name, await handle.getFile(), input);
@@ -282,6 +288,7 @@ async function importFolder(offerPicker) {
     const [name, ...parts] = file.webkitRelativePath.split('/');
     if (!root || name !== root || !parts.length) throw new Error('Choose one project folder');
     if (parts.some(skipEntry)) continue;
+    checkFolderDepth(parts.length - 1);
     await readSourceFile(parts.join('/'), file, source);
   }
   await openSources(root, source.files, null);
@@ -859,17 +866,7 @@ try {
     exportFinished: () => { editor.host_result('export-finished', true, ''); schedule(); },
     state: () => JSON.parse(editor.state()),
     metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }) };
-  // Tests can use the open and save paths without a folder picker.
-  if (options.get('test') === '1') Object.assign(window.runebender, {
-    openFiles: (ufoName, files) => {
-      const error = editor.open_bundle(ufoName, bundle(files));
-      if (!error) recovery.newDocument();
-      schedule();
-      return error;
-    },
-    saveFiles: () => { const bytes = editor.save_bundle(false); return bytes.length ? unbundle(bytes) : null; },
-    saved: () => { editor.host_result('save', true, ''); schedule(); },
-  });
+  // Test hook insertion point for prepare.py --test-site.
   draw(performance.now());
   if (!stopped) loading.hidden = true;
   canvas.focus({ preventScroll: true });

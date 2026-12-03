@@ -17,7 +17,13 @@ if (output) fs.mkdirSync(output, { recursive: true });
       // A Rust panic reaches the page as a console error, not as a page error.
       const consoleErrors = [];
       page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
-      await page.goto(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
+      await page.addInitScript(() => {
+        window.cspViolations = [];
+        window.addEventListener('securitypolicyviolation', event => window.cspViolations.push(event.violatedDirective));
+      });
+      const url = new URL(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
+      if (!process.env.RUNEBENDER_IFRAME) url.searchParams.set('test', '1');
+      await page.goto(url.href);
       const frame = process.env.RUNEBENDER_IFRAME ? page.frames().find(f => f.url().includes('/app/index.html')) : page;
       assert.ok(frame, 'editor frame exists');
       await frame.waitForFunction(() => window.runebender).catch(error => {
@@ -297,6 +303,7 @@ if (output) fs.mkdirSync(output, { recursive: true });
       }
       await devtools.detach();
       assert.deepEqual(errors, []);
+      assert.deepEqual(await frame.evaluate(() => window.cspViolations), []);
       const m = await metrics(), times = m.renderMs.slice(2).sort((a, b) => a - b);
       reports.push({ dpr, backend: m.backend, frames: m.frames, medianMs: times[Math.floor(times.length / 2)], p95Ms: times[Math.floor(times.length * .95)] });
       console.log('PASS', reports.at(-1));

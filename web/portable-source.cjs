@@ -14,6 +14,12 @@ const masters = ['Core-Regular.ufo', 'Core-Bold.ufo'];
 const descriptor = 'Core.designspace';
 const attachment = 'références/notes.bin';
 
+function writeNestedSidecar(directory, levels) {
+  const nested = path.join(directory, ...Array(levels).fill('d'));
+  fs.mkdirSync(nested, { recursive: true });
+  fs.writeFileSync(path.join(nested, 'notes.txt'), 'Source notes');
+}
+
 function createFamily(directory) {
   fs.mkdirSync(path.join(directory, 'masters'), { recursive: true });
   for (const master of masters) {
@@ -90,6 +96,10 @@ async function roundTrip(engine, original, scratch) {
   const pageErrors = [];
   const newPage = async () => {
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    await context.addInitScript(() => {
+      window.cspViolations = [];
+      window.addEventListener('securitypolicyviolation', event => window.cspViolations.push(event.violatedDirective));
+    });
     if (engine === chromium) {
       // Permission denial routes this browser through the same visible import control.
       await context.addInitScript(() => {
@@ -130,6 +140,7 @@ async function roundTrip(engine, original, scratch) {
       page.keyboard.press('Control+s'),
     ]);
     assert.match(download.suggestedFilename(), /\.zip$/i);
+    assert.deepEqual(await page.evaluate(() => window.cspViolations), []);
     const zip = path.join(scratch, engine.name() + '.zip');
     await download.saveAs(zip);
     await page.context().close();
@@ -142,6 +153,19 @@ async function roundTrip(engine, original, scratch) {
     assert.deepEqual(await openGlyph(reopened), { glyph: before.glyph, points: edited },
       'the edited outline survives opening the downloaded source in a fresh browser session');
     assert.deepEqual(pageErrors, []);
+
+    const tooDeep = path.join(scratch, 'Too deep');
+    writeNestedSidecar(tooDeep, 64);
+    await reopened.keyboard.press('Control+o');
+    const picker = reopened.locator('#source-import');
+    await picker.getByRole('button', { name: 'Cancel' }).click();
+    await picker.waitFor({ state: 'hidden' });
+    await reopened.keyboard.press('Control+o');
+    await picker.waitFor({ state: 'visible' });
+    await picker.locator('input').setInputFiles(tooDeep);
+    await reopened.waitForFunction(() => window.runebender.state().note.includes('at most 64 nested folders'));
+    assert.equal(await reopened.evaluate(() => window.runebender.state().source), descriptor);
+    assert.deepEqual(await reopened.evaluate(() => window.cspViolations), []);
     console.log(`${engine.name()} (${backend}) portable source passed: fresh reopen with the edited glyph and ${preserved} byte-identical files`);
   } finally {
     await browser.close();
@@ -153,6 +177,7 @@ async function main() {
   try {
     const family = path.join(scratch, 'Portable Family');
     createFamily(family);
+    writeNestedSidecar(family, 63);
     for (const engine of [firefox, webkit, chromium]) await roundTrip(engine, family, scratch);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });

@@ -31,9 +31,7 @@ function readFiles(directory, files = []) {
     await page.addInitScript(() => {
       window.showDirectoryPicker = async () => window.testFontDirectory;
     });
-    const url = new URL(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
-    url.searchParams.set('test', '1');
-    await page.goto(url.href);
+    await page.goto(process.env.RUNEBENDER_TEST_URL || 'http://127.0.0.1:4326/target/test-site/');
     await page.waitForFunction(() => window.runebender);
     const files = readFiles(root);
     const master = 'HOIShapes-Regular.ufo';

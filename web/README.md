@@ -38,7 +38,7 @@ Run `node web/accessibility.cjs` with the Playwright settings below to exercise 
 In browsers that grant directory access, Open and folder drop connect to a folder on disk.
 Save updates its managed font files, and Save As writes a full copy into a chosen destination.
 Runebender remembers the folder handle and can reopen it when the browser retains permission.
-An import can contain up to 32,768 files, 256 MiB of file data, and 64 nested folders.
+An import can contain up to 32,768 files, 256 MiB of file data, and 64 directory levels including the selected folder.
 File → Download Editable Sources (.zip) also makes a portable copy while leaving the original folder connected.
 
 When the directory picker is unavailable or access is denied, Open offers a directory input.
@@ -97,7 +97,13 @@ Install Python 3.11 or later, the Rust `wasm32-unknown-unknown` target, and wasm
 Normal preparation and builds validate the browser's Xilem pins and never rewrite tracked Cargo manifests.
 Serve `web/` over HTTP and open `index.html`.
 The page uses a same-origin Content Security Policy, with permission to compile WebAssembly and load the generated stylesheet in `pkg/`.
+It disallows form submissions that navigate to a URL.
 Deploy only `index.html`, `app.js`, `pkg/`, `licenses/`, `manifest.webmanifest`, and `icons/`; build caches and source font JSON are not separate runtime requests.
+
+Configure the production server to send `Content-Security-Policy: frame-ancestors 'self'` for the editor document when using a same-origin frame like the Runebender website wrapper.
+Use `frame-ancestors 'none'` for a standalone editor or list the exact permitted parent origins for cross-origin embedding.
+Set `X-Content-Type-Options: nosniff` on all editor responses and serve JavaScript and Wasm with their correct content types.
+The HTML meta policy cannot enforce `frame-ancestors`, so set it in the HTTP response.
 
 ## Test WebGPU and WebGL2 presentation
 
@@ -193,6 +199,7 @@ To run them locally, install the pinned version once:
 
 ```sh
 (cd web && npm ci && npx playwright install chromium firefox webkit)
+python3 web/prepare.py --test-site
 python3 -m http.server 4326 --bind 127.0.0.1 --directory web &
 node web/quality.cjs
 ```
@@ -211,6 +218,7 @@ An idle editor should stop requesting frames.
 Environment variables:
 
 - `RUNEBENDER_DEMO_URL`: another local or published URL.
+- `RUNEBENDER_TEST_URL`: a different URL for the prepared Playwright site, default `http://127.0.0.1:4326/target/test-site/`.
 - `RUNEBENDER_IFRAME=1`: test the website's full-screen wrapper.
 - `RUNEBENDER_CHROME`: an installed Chrome executable.
 - `RUNEBENDER_PLAYWRIGHT`: an existing Playwright module installation.
@@ -218,7 +226,8 @@ Environment variables:
 - `RUNEBENDER_PROOFS`: save screenshots and frame timing measurements here.
 
 `smoke.cjs` and `themes.cjs` remain aliases for this shared check, at 1×.
-Checks that call the editor's file test hooks opt in with `?test=1`.
+Checks that call the editor's file test hooks use the generated `web/target/test-site/` site.
+Regenerate the test site after editing the browser host or its HTML, and serve it only for local tests.
 Browser frame timings are local measurements, not guarantees for other machines.
 The composition checks dispatch DOM events; they do not certify every OS IME.
 

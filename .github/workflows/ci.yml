@@ -238,6 +238,7 @@ jobs:
           RUNEBENDER_TEST_FONTS: ${{ github.workspace }}/test-fonts/sources
           RUNEBENDER_PROOFS: ${{ github.workspace }}/browser-proofs
         run: |
+          python3 web/prepare.py --test-site
           python3 -m http.server 4326 --bind 127.0.0.1 --directory web > /dev/null 2>&1 &
           for attempt in $(seq 1 30); do
             curl --silent --fail --output /dev/null http://127.0.0.1:4326/ && break

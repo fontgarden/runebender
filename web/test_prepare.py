@@ -1,14 +1,14 @@
 # Copyright 2026 the Runebender Authors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-"""Pin checks use temporary manifests and never invoke Cargo."""
+"""Preparation checks use temporary files and never invoke Cargo."""
 
 import pathlib
 import tempfile
 import tomllib
 import unittest
 
-from prepare import check_browser_pins, stage_adapter
+from prepare import check_browser_pins, prepare_demo, prepare_test_site, stage_adapter
 
 
 URL = 'https://github.com/eliheuer/xilem'
@@ -143,6 +143,63 @@ class BrowserAdapterTest(unittest.TestCase):
                 'tracing': {'version': '0.2', 'default-features': False, 'features': ['std', 'log']},
                 'tokio': {'version': '1.81', 'features': ['rt', 'time', 'sync']},
             })
+
+
+class BrowserDemoTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = pathlib.Path(temporary.name)
+        self.source = self.root / 'assets/font-sources/variable-fonts/VirtuaGrotesk'
+        self.source.mkdir(parents=True)
+        self.target = self.root / 'web/target/demo.bundle'
+        self.target.parent.mkdir(parents=True)
+        self.target.write_bytes(b'previous bundle')
+
+    def test_symlinks_leave_previous_bundle_untouched(self):
+        original = self.root / 'fixture'
+        original.write_bytes(b'fixture bytes')
+        for name, destination, directory in (
+            ('file-link', original, False),
+            ('directory-link', self.root, True),
+            ('.broken-link', self.root / 'missing', False),
+        ):
+            with self.subTest(name=name):
+                link = self.source / name
+                link.symlink_to(destination, target_is_directory=directory)
+                with self.assertRaisesRegex(ValueError, f'Demo source contains a symlink: {name}'):
+                    prepare_demo(self.root)
+                self.assertEqual(self.target.read_bytes(), b'previous bundle')
+                link.unlink()
+
+    def test_symlinked_demo_root_is_rejected(self):
+        self.source.rename(self.root / 'fixture')
+        self.source.symlink_to(self.root / 'fixture', target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, 'Demo source contains a symlink: .*/VirtuaGrotesk'):
+            prepare_demo(self.root)
+
+
+class BrowserTestSiteTest(unittest.TestCase):
+    def test_hooks_are_staged_only_in_the_test_site(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            web = pathlib.Path(temporary)
+            (web / 'pkg').mkdir()
+            (web / 'pkg/runebender_browser.js').touch()
+            (web / 'icons').mkdir()
+            (web / 'licenses').mkdir()
+            (web / 'index.html').write_text('<script type="module" src="./app.js"></script>')
+            (web / 'manifest.webmanifest').write_text('{}')
+            production = 'start();\n  // Test hook insertion point for prepare.py --test-site.\n'
+            (web / 'app.js').write_text(production)
+            (web / 'test-hooks.js').write_text('addHooks();\n')
+
+            prepare_test_site(web)
+            prepare_test_site(web)
+            self.assertEqual((web / 'app.js').read_text(), production)
+            site = web / 'target/test-site'
+            self.assertEqual((site / 'app.js').read_text(), 'start();\n  addHooks();\n')
+            self.assertEqual((site / 'index.html').read_text(), (web / 'index.html').read_text())
+            self.assertEqual((site / 'pkg').resolve(), (web / 'pkg').resolve())
 
 
 if __name__ == '__main__':

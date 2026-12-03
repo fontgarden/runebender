@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // Profile overview Grid and List on the same large UFO, using the browser's normal UI handlers.
-// Usage: RUNEBENDER_DEMO_URL=http://127.0.0.1:4326/ node web/list-bench.cjs [512,2048] [12]
+// Usage: node web/list-bench.cjs [512,2048] [12] against the Playwright test site.
 // Set RUNEBENDER_LIST_UFO to import a real UFO, and RUNEBENDER_LIST_RENDERER for webgl2 or cpu.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
@@ -227,11 +227,10 @@ async function checkNavigation(page, count) {
 async function run(browser, { count, directory }, steps) {
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   try {
-    const url = new URL(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
+    const url = new URL(process.env.RUNEBENDER_TEST_URL || 'http://127.0.0.1:4326/target/test-site/');
     const backend = process.env.RUNEBENDER_LIST_RENDERER || 'webgpu';
     assert.ok(['webgpu', 'webgl2', 'cpu'].includes(backend));
     url.searchParams.set('renderer', backend);
-    url.searchParams.set('test', '1');
     await page.addInitScript(observeDraw);
     if (directory) {
       await page.addInitScript(() => { window.showDirectoryPicker = undefined; });

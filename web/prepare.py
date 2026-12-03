@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+from textwrap import indent
 
 
 def check_browser_pins(root, url, rev, *, update_pins=False):
@@ -68,11 +69,17 @@ def check_browser_pins(root, url, rev, *, update_pins=False):
 
 def prepare_demo(root):
     """Pack the pinned source tree in the same format as an opened browser folder."""
-    source = root / 'assets/font-sources/variable-fonts/VirtuaGrotesk'
+    source = root
+    for part in ('assets', 'font-sources', 'variable-fonts', 'VirtuaGrotesk'):
+        source /= part
+        if source.is_symlink():
+            raise ValueError(f'Demo source contains a symlink: {source.relative_to(root)}')
     entries = []
     payload = bytearray()
     for path in sorted(source.rglob('*')):
         relative = path.relative_to(source)
+        if path.is_symlink():
+            raise ValueError(f'Demo source contains a symlink: {relative}')
         if any(part.startswith('.') for part in relative.parts) or not path.is_file():
             continue
         content = path.read_bytes()
@@ -83,6 +90,26 @@ def prepare_demo(root):
     target = root / 'web/target/demo.bundle'
     if not target.exists() or target.read_bytes() != bundle:
         target.write_bytes(bundle)
+
+
+def prepare_test_site(web):
+    """Stage a test-only page using the existing production Wasm build."""
+    if not (web / 'pkg/runebender_browser.js').is_file():
+        raise ValueError('Build the browser editor with ./web/build.sh first')
+    marker = '  // Test hook insertion point for prepare.py --test-site.\n'
+    app = (web / 'app.js').read_text()
+    if app.count(marker) != 1:
+        raise ValueError('Expected one test hook insertion point in web/app.js')
+    hooks = indent((web / 'test-hooks.js').read_text(), '  ')
+    site = web / 'target/test-site'
+    site.mkdir(parents=True, exist_ok=True)
+    for name in ('index.html', 'manifest.webmanifest'):
+        shutil.copyfile(web / name, site / name)
+    for name in ('pkg', 'icons', 'licenses'):
+        link = site / name
+        if not link.is_symlink():
+            link.symlink_to(pathlib.Path('../..') / name, target_is_directory=True)
+    (site / 'app.js').write_text(app.replace(marker, hooks))
 
 
 def toml_value(value):
@@ -179,14 +206,20 @@ def prepare(root, *, update_pins=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         '--update-pins',
         action='store_true',
         help='explicitly synchronize tracked browser manifests with the desktop Xilem pin',
     )
+    mode.add_argument('--test-site', action='store_true', help='stage a Playwright site with file test hooks')
     args = parser.parse_args()
+    root = pathlib.Path(__file__).resolve().parent.parent
     try:
-        prepare(pathlib.Path(__file__).resolve().parent.parent, update_pins=args.update_pins)
+        if args.test_site:
+            prepare_test_site(root / 'web')
+        else:
+            prepare(root, update_pins=args.update_pins)
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'prepare.py: {error}\n')
 
