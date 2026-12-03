@@ -23,6 +23,7 @@ async function checkOpeningProof(page) {
   const text = await page.getByRole('button', { name: 'Text', exact: true }).boundingBox();
   await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
   await page.mouse.click(560, 387);
+  await page.waitForFunction(() => document.activeElement?.id === 'text-input');
   await page.keyboard.insertText('A بَبِ A');
   for (const [x, y, glyph] of [
     [745, 245, 'fatha-ar'], [625, 338, 'beh-ar.fina'], [641, 427, 'kasra-ar'],
