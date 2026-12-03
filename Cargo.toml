@@ -67,6 +67,7 @@ xilem = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e
 
 # CLI and editor services (application feature)
 base64 = { version = "0.22.1", optional = true }
+toml_edit = { version = "=0.20.2", optional = true }
 clap = { version = "4", features = ["derive"], optional = true }
 copypasta = { version = "0.10.2", optional = true }
 cpal = { version = "0.18.2", optional = true }
@@ -251,6 +252,7 @@ application = [
     "dep:accesskit_consumer",
     "dep:base64",
     "dep:neuraltype-core",
+    "dep:toml_edit",
     "dep:clap",
     "dep:copypasta",
     "dep:cpal",

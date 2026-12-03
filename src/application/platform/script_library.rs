@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::guarded_file::{self, GuardedFileError};
+use runebender::workflows::guarded_file::{self, GuardedFileError};
 
 const MAX_SCRIPT_BYTES: usize = 256 * 1024;
 const MAX_NAME_BYTES: usize = 128;

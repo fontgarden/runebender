@@ -29,3 +29,7 @@ pub(crate) fn confirm_revert() -> bool {
 pub(crate) fn dirty_decision(_: &str) -> crate::application::workspace::DirtyDecision {
     crate::application::workspace::DirtyDecision::Cancel
 }
+
+pub(crate) fn save_conflict() -> super::host::SaveConflict {
+    super::host::SaveConflict::Cancel
+}

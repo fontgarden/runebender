@@ -24,6 +24,14 @@ use std::path::Path as FsPath;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+/// Choice when a save would replace changes observed on disk.
+#[derive(Clone, Copy)]
+pub(crate) enum SaveConflict {
+    Overwrite,
+    SaveAs,
+    Cancel,
+}
+
 /// The next identity for an in-memory document session.
 ///
 /// This is deliberately process-local: background jobs only need to tell a
@@ -427,6 +435,10 @@ impl Workspace {
 
     /// Saves the live document and reports whether the disk now matches it.
     pub(crate) fn save(&mut self) -> bool {
+        self.save_with_conflict(super::dialogs::save_conflict)
+    }
+
+    fn save_with_conflict(&mut self, decide: impl FnOnce() -> SaveConflict) -> bool {
         if cfg!(target_arch = "wasm32") {
             self.note = "Edits stay in this tab. Use the desktop app to save fonts.".into();
             return false;
@@ -438,9 +450,23 @@ impl Workspace {
         if self.untitled {
             return self.command_save_as();
         }
-        // The editor's version wins: when the sources changed on disk since they were
-        // opened, Save still writes, and says so.
-        let disk_changed = source_fingerprint(&self.source_roots) != self.source_fingerprint;
+        let observed = source_fingerprint(&self.source_roots);
+        let disk_changed = observed != self.source_fingerprint;
+        if disk_changed {
+            match decide() {
+                SaveConflict::SaveAs => return self.command_save_as(),
+                SaveConflict::Cancel => {
+                    self.note = "Save cancelled; the sources changed on disk".into();
+                    return false;
+                }
+                SaveConflict::Overwrite => {
+                    if observed != source_fingerprint(&self.source_roots) {
+                        self.note = "The sources changed again while confirming the save".into();
+                        return false;
+                    }
+                }
+            }
+        }
         match self.font.save() {
             Ok(()) => {
                 self.source_fingerprint = source_fingerprint(&self.source_roots);
@@ -1160,8 +1186,17 @@ mod tests {
             "sources changed on disk; Save As preserves your edits, or Revert to Saved accepts disk changes"
         );
         assert!(workspace.modified);
-        // Save writes the editor's version over the external change, and says so.
-        assert!(workspace.save(), "Save writes the editor's version");
+        assert!(!workspace.save_with_conflict(|| super::SaveConflict::Cancel));
+        assert!(workspace.modified);
+        assert_eq!(
+            norad::Font::load(&path)
+                .unwrap()
+                .get_glyph("A")
+                .unwrap()
+                .width,
+            712.0
+        );
+        assert!(workspace.save_with_conflict(|| super::SaveConflict::Overwrite));
         assert!(
             workspace.note.ends_with("over changes made on disk"),
             "{}",
@@ -1198,9 +1233,9 @@ mod tests {
         let source = directory.join("Source.ufo");
         std::fs::create_dir(&directory).expect("the fixture directory is created");
         let mut font = norad::Font::new();
-        font.features = "include(../shared.fea);".into();
+        font.features = "include(shared.fea);".into();
         font.save(&source).expect("the source fixture saves");
-        let dependency = directory.join("shared.fea");
+        let dependency = source.join("shared.fea");
         std::fs::write(&dependency, "# original dependency\n")
             .expect("the dependency fixture saves");
         let mut workspace = Workspace::open(&source).expect("the source fixture opens");
@@ -1211,19 +1246,12 @@ mod tests {
         std::fs::write(&dependency, "# external replacement\n")
             .expect("the dependency changes externally");
 
-        // The editor's version wins: Save writes, and the note says the disk had changed.
-        assert!(workspace.save());
-        assert!(
-            workspace.note.ends_with("over changes made on disk"),
-            "{}",
-            workspace.note
-        );
-        assert!(
-            norad::Font::load(&source)
-                .expect("the source remains readable")
-                .get_glyph("A")
-                .is_some(),
-            "the save wrote the editor's version"
+        assert!(!workspace.save_with_conflict(|| super::SaveConflict::Cancel));
+        assert!(workspace.modified);
+        assert!(norad::Font::load(&source).unwrap().get_glyph("A").is_none());
+        assert_eq!(
+            std::fs::read_to_string(&dependency).unwrap(),
+            "# external replacement\n"
         );
         std::fs::remove_dir_all(directory).expect("the fixture directory is removed");
     }

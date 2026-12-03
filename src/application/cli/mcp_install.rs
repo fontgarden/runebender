@@ -9,6 +9,7 @@
 //! editor the person installed. Other servers and top-level settings
 //! are kept. Antigravity also retains its per-server tool settings.
 
+use runebender::workflows::guarded_file;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -113,26 +114,34 @@ pub(crate) fn install(
     let mut reports = Vec::new();
     for client in clients {
         let path = client.config_path(home);
-        let existed = path.is_file();
-        let before = if existed {
-            std::fs::read_to_string(&path)
-                .map_err(|error| format!("read {}: {error}", path.display()))?
-        } else {
-            String::new()
+        let before_bytes = match guarded_file::read_regular(&path, usize::MAX) {
+            Ok((bytes, _)) => Some(bytes),
+            Err(guarded_file::GuardedFileError::NotFound) => None,
+            Err(error) => return Err(format!("read {}: {error:?}", path.display())),
         };
+        let existed = before_bytes.is_some();
+        let before = std::str::from_utf8(before_bytes.as_deref().unwrap_or_default())
+            .map_err(|error| format!("{}: {error}", path.display()))?;
         let after = match client {
-            McpClient::Codex => with_toml_entry(&before, &entry),
-            _ => with_json_entry(*client, &before, &entry)
-                .map_err(|error| format!("{}: {error}", path.display()))?,
-        };
+            McpClient::Codex => with_toml_entry(before, binary),
+            _ => with_json_entry(*client, before, &entry),
+        }
+        .map_err(|error| format!("{}: {error}", path.display()))?;
         let changed = after != before;
         if changed && !dry_run {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| format!("create {}: {error}", parent.display()))?;
-            }
-            std::fs::write(&path, &after)
-                .map_err(|error| format!("write {}: {error}", path.display()))?;
+            let parent = path.parent().ok_or("missing config directory")?;
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("create {}: {error}", parent.display()))?;
+            let expected = before_bytes.as_deref().map(guarded_file::revision);
+            guarded_file::write_guarded(
+                parent,
+                &path,
+                after.as_bytes(),
+                expected.as_deref(),
+                usize::MAX,
+                ".runebender-mcp",
+            )
+            .map_err(|error| format!("write {}: {error:?}", path.display()))?;
         }
         reports.push(InstallReport {
             client: client.name(),
@@ -190,49 +199,37 @@ fn with_json_entry(client: McpClient, before: &str, entry: &Value) -> Result<Str
 
 /// The file with a `[mcp_servers.runebender]` table set. The text is
 /// edited, not reserialized, so comments and ordering survive.
-fn with_toml_entry(before: &str, entry: &Value) -> String {
-    let command = entry["command"].as_str().unwrap_or_default();
-    let args = entry["args"]
-        .as_array()
-        .map(|args| {
-            args.iter()
-                .filter_map(Value::as_str)
-                .map(|arg| format!("{arg:?}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+fn with_toml_entry(before: &str, binary: &Path) -> Result<String, String> {
+    use toml_edit::{Array, Document, Item, Table, value};
+    let mut document = before
+        .parse::<Document>()
+        .map_err(|error| error.to_string())?;
+    let servers = document
+        .entry("mcp_servers")
+        .or_insert_with(|| {
+            let mut table = Table::new();
+            table.set_implicit(true);
+            Item::Table(table)
         })
-        .unwrap_or_default();
-    let table = format!("[mcp_servers.runebender]\ncommand = {command:?}\nargs = [{args}]\n");
-    let mut out = String::new();
-    let mut skipping = false;
-    let mut replaced = false;
-    for line in before.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') {
-            if trimmed.trim_start_matches("[").trim_end_matches("]").trim()
-                == "mcp_servers.runebender"
-            {
-                skipping = true;
-                if !replaced {
-                    out.push_str(&table);
-                    replaced = true;
-                }
-                continue;
-            }
-            skipping = false;
-        }
-        if !skipping {
-            out.push_str(line);
-            out.push('\n');
-        }
+        .as_table_like_mut()
+        .ok_or("mcp_servers must be a table")?;
+    let server = servers
+        .entry("runebender")
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or("mcp_servers.runebender must be a table")?;
+    for key in [
+        "url",
+        "http_headers",
+        "env_http_headers",
+        "bearer_token_env_var",
+    ] {
+        server.remove(key);
     }
-    if !replaced {
-        if !out.is_empty() && !out.ends_with("\n\n") {
-            out.push('\n');
-        }
-        out.push_str(&table);
-    }
-    out
+    server.insert("command", value(binary.to_string_lossy().as_ref()));
+    let args: Array = ["mcp", "--live"].into_iter().collect();
+    server.insert("args", value(args));
+    Ok(document.to_string())
 }
 
 #[cfg(test)]
@@ -293,7 +290,7 @@ mod tests {
     #[test]
     fn toml_entry_replaces_its_table_and_keeps_comments() {
         let before = "# mine\nmodel = \"o3\"\n\n[mcp_servers.runebender]\ncommand = \"old\"\nargs = [\"mcp\"]\n\n[mcp_servers.other]\ncommand = \"y\"\n";
-        let after = with_toml_entry(before, &server_entry(Path::new("/opt/rb")));
+        let after = with_toml_entry(before, Path::new("/opt/rb")).unwrap();
         assert!(after.starts_with("# mine\nmodel = \"o3\"\n"));
         assert!(after.contains(
             "[mcp_servers.runebender]\ncommand = \"/opt/rb\"\nargs = [\"mcp\", \"--live\"]\n"
@@ -306,8 +303,19 @@ mod tests {
             parsed["mcp_servers"]["runebender"]["args"][1].as_str(),
             Some("--live")
         );
-        let fresh = with_toml_entry("", &server_entry(Path::new("/opt/rb")));
+        let fresh = with_toml_entry("", Path::new("/opt/rb")).unwrap();
         assert!(fresh.starts_with("[mcp_servers.runebender]\n"));
+        let nested = with_toml_entry(
+            "[mcp_servers.runebender.env]\nSPECIAL = 'keep'\n",
+            Path::new("/opt/rb"),
+        )
+        .unwrap();
+        let parsed: toml::Table = toml::from_str(&nested).unwrap();
+        assert_eq!(
+            parsed["mcp_servers"]["runebender"]["env"]["SPECIAL"].as_str(),
+            Some("keep")
+        );
+        assert!(with_toml_entry("incomplete = ", Path::new("/opt/rb")).is_err());
     }
 
     #[test]

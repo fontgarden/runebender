@@ -9,6 +9,7 @@
 /// Lowercase hexadecimal SHA-256 digests shared by workflow, agent and file identities.
 pub mod digest;
 pub mod graph;
+pub mod guarded_file;
 /// Connected workflows over the editor's isolated font versions.
 pub mod graph_live;
 pub mod graph_run;

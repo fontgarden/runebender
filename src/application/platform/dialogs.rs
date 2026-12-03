@@ -109,3 +109,23 @@ pub(crate) fn dirty_decision(action: &str) -> crate::application::workspace::Dir
         _ => crate::application::workspace::DirtyDecision::Cancel,
     }
 }
+
+/// Ask the designer where to save after another writer changed the source.
+pub(crate) fn save_conflict() -> super::host::SaveConflict {
+    use super::host::SaveConflict;
+    let result = rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("Font Changed on Disk")
+        .set_description("Another writer changed this font since it was opened or saved. Where should these edits be saved?")
+        .set_buttons(rfd::MessageButtons::YesNoCancelCustom("Save As…".into(), "Overwrite Disk Changes".into(), "Cancel".into()))
+        .show();
+    match result {
+        rfd::MessageDialogResult::Yes => SaveConflict::SaveAs,
+        rfd::MessageDialogResult::No => SaveConflict::Overwrite,
+        rfd::MessageDialogResult::Custom(label) if label == "Save As…" => SaveConflict::SaveAs,
+        rfd::MessageDialogResult::Custom(label) if label == "Overwrite Disk Changes" => {
+            SaveConflict::Overwrite
+        }
+        _ => SaveConflict::Cancel,
+    }
+}

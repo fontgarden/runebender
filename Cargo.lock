@@ -4820,6 +4820,7 @@ dependencies = [
  "syn 2.0.119",
  "tokio",
  "toml",
+ "toml_edit 0.20.2",
  "unicode-bidi",
  "unicode-normalization",
  "web-time",

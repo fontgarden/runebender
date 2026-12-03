@@ -14,13 +14,13 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use runebender::workflows::digest;
+use super::digest;
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
 /// Failure of a bounded read or a guarded write.
 #[derive(Debug)]
-pub(crate) enum GuardedFileError {
+pub enum GuardedFileError {
     /// The entry is missing, not a regular file, or is a symbolic link.
     NotFound,
     /// The file is larger than the caller's limit.
@@ -43,12 +43,12 @@ impl From<io::Error> for GuardedFileError {
 }
 
 /// Revision of exact file bytes.
-pub(crate) fn revision(bytes: &[u8]) -> String {
+pub fn revision(bytes: &[u8]) -> String {
     digest::sha256_hex(bytes)
 }
 
 /// Read a regular, non-symlink file of at most `limit` bytes, with its metadata.
-pub(crate) fn read_regular(
+pub fn read_regular(
     path: &Path,
     limit: usize,
 ) -> Result<(Vec<u8>, fs::Metadata), GuardedFileError> {
@@ -80,7 +80,7 @@ pub(crate) fn read_regular(
 }
 
 /// Check that `path` is absent (`None`) or holds the `expected` revision.
-pub(crate) fn check_expected(
+pub fn check_expected(
     path: &Path,
     expected_revision: Option<&str>,
     limit: usize,
@@ -111,7 +111,7 @@ pub(crate) fn check_expected(
 /// `None` requires the destination to remain absent.
 /// `Some` requires the destination to hold that revision before staging and before the rename.
 /// `temporary_prefix` names the hidden staging file, such as `.runebender-graph`.
-pub(crate) fn write_guarded(
+pub fn write_guarded(
     parent: &Path,
     path: &Path,
     bytes: &[u8],
@@ -126,7 +126,13 @@ pub(crate) fn write_guarded(
         file.sync_all()?;
         drop(file);
         check_expected(path, expected_revision, limit)?;
-        fs::rename(&temporary, path)?;
+        if expected_revision.is_some() {
+            fs::rename(&temporary, path)?;
+        } else {
+            // Linking a new name is atomic and fails if another writer has created it.
+            fs::hard_link(&temporary, path)?;
+            fs::remove_file(&temporary)?;
+        }
         sync_directory(parent)?;
         Ok(())
     })();
@@ -137,7 +143,7 @@ pub(crate) fn write_guarded(
 }
 
 /// Flush a directory entry change where the platform supports it.
-pub(crate) fn sync_directory(path: &Path) -> Result<(), GuardedFileError> {
+pub fn sync_directory(path: &Path) -> Result<(), GuardedFileError> {
     #[cfg(unix)]
     File::open(path)?.sync_all()?;
     // Windows cannot open a directory as a file to flush it.
@@ -151,7 +157,14 @@ fn create_temporary(parent: &Path, prefix: &str) -> Result<(PathBuf, File), Guar
         let sequence = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let name = format!("{prefix}-{}-{sequence}.tmp", std::process::id());
         let path = parent.join(name);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),

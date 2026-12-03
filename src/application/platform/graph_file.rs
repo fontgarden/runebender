@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use runebender::workflows::graph::{EXTENSION, FILE_VERSION, NodeGraph};
 
-use super::guarded_file::{self, GuardedFileError};
+use runebender::workflows::guarded_file::{self, GuardedFileError};
 
 const MAX_GRAPH_BYTES: usize = 2 * 1024 * 1024;
 
@@ -136,8 +136,10 @@ pub(crate) fn save(
     guarded_file::check_expected(path, expected_revision, MAX_GRAPH_BYTES)?;
     let mut graph = graph.clone();
     strip_session_values(&mut graph);
-    let bytes = serde_json::to_vec_pretty(&graph)
-        .map_err(|error| LiveGraphFileError::InvalidGraph(error.to_string()))?;
+    let bytes = graph
+        .to_json()
+        .map_err(LiveGraphFileError::InvalidGraph)?
+        .into_bytes();
     if bytes.len() > MAX_GRAPH_BYTES {
         return Err(LiveGraphFileError::TooLarge);
     }

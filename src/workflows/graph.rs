@@ -823,13 +823,38 @@ impl NodeGraph {
 
     /// Writes a file, pretty, one link per line.
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        let text = self.to_json();
-        std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+        use super::guarded_file::{self, GuardedFileError};
+        let text = self.to_json()?;
+        let old = match guarded_file::read_regular(path, usize::MAX) {
+            Ok((bytes, _)) => Some(guarded_file::revision(&bytes)),
+            Err(GuardedFileError::NotFound) => None,
+            Err(error) => return Err(format!("{}: {error:?}", path.display())),
+        };
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        guarded_file::write_guarded(
+            parent,
+            path,
+            text.as_bytes(),
+            old.as_deref(),
+            usize::MAX,
+            ".runebender-graph",
+        )
+        .map_err(|error| format!("{}: {error:?}", path.display()))
     }
 
     /// The file's text.
-    pub fn to_json(&self) -> String {
-        serde_json::to_string_pretty(self).unwrap_or_default()
+    pub fn to_json(&self) -> Result<String, String> {
+        if let Some(node) = self
+            .nodes
+            .iter()
+            .find(|n| !n.pos.iter().all(|p| p.is_finite()))
+        {
+            return Err(format!("node {} has a non-finite canvas position", node.id));
+        }
+        serde_json::to_string_pretty(self).map_err(|error| error.to_string())
     }
 
     /// The node by id.
@@ -1344,10 +1369,22 @@ mod tests {
     #[test]
     fn round_trips_through_json() {
         let g = demo();
-        let text = g.to_json();
+        let text = g.to_json().unwrap();
         let back: NodeGraph = serde_json::from_str(&text).unwrap();
         assert_eq!(back, g);
         assert!(text.contains("[1, \"source\", 3, \"source\"]") || text.contains("\"source\""));
+    }
+
+    #[test]
+    fn invalid_graph_save_keeps_existing_file() {
+        let temp = crate::helper_process::TemporaryDirectory::new("rb-graph-save").unwrap();
+        let path = temp.path().join("layout.json");
+        let mut graph = demo();
+        graph.save(&path).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        graph.nodes[0].pos[0] = f32::NAN;
+        assert!(graph.save(&path).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), before);
     }
 
     #[test]
