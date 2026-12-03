@@ -32,7 +32,7 @@
 //!   [`super::glyphs_import`], or groups with such a glyph, and to `kerningLTR` otherwise.
 //!   A glyph that is new in the working copy is a left-to-right glyph.
 //! - Feature code, master metrics, names and instances edited in Runebender stay in the working copy.
-//! - Glyph metadata (category, export flag, production name) is not written back.
+//! - Export flags, production names, supported GDEF categories and vertical advances are merged.
 //! - A new master layer copies the first layer in the file as a template.
 //! - Written files have not yet been opened in Glyphs itself.
 
@@ -313,7 +313,7 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
                 if glyph
                     .category
                     .as_deref()
-                    .is_some_and(|value| matches!(value, "Mark" | "Component"))
+                    .is_some_and(|value| matches!(value, "Letter" | "Mark" | "Component"))
                 {
                     glyph.category = None;
                 }
@@ -321,6 +321,7 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
                     glyph.subcategory = None;
                 }
                 match metadata.category() {
+                    Some(OpenTypeGlyphCategory::Base) => glyph.category = Some("Letter".into()),
                     Some(OpenTypeGlyphCategory::Mark) => glyph.category = Some("Mark".into()),
                     Some(OpenTypeGlyphCategory::Ligature) => {
                         glyph.subcategory = Some("Ligature".into());
@@ -537,6 +538,7 @@ fn apply_bracket_layer(
     let imported = layer_to_norad(original, bracket.glyph, fallback).ok();
     if imported.as_ref().is_some_and(|imported| {
         imported.width == edited.width
+            && imported.height == edited.height
             && same_shapes(imported, edited)
             && same_anchors(imported, edited)
             && imported.lib.get(SMART_COMPONENT_VALUES_KEY)

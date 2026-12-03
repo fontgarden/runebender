@@ -370,6 +370,7 @@ pub(super) fn glyph_metadata(
         (Some("Mark"), _) => Some(OpenTypeGlyphCategory::Mark),
         (_, Some("Ligature")) => Some(OpenTypeGlyphCategory::Ligature),
         (Some("Component"), _) => Some(OpenTypeGlyphCategory::Component),
+        (Some("Letter"), _) => Some(OpenTypeGlyphCategory::Base),
         _ => None,
     };
     CanonicalSourceGlyphMetadata::new(glyph.export, category)
@@ -446,6 +447,15 @@ fn import_warnings(font: &Glyphs3) -> Vec<String> {
                                 | "Virtual Master"
                                 | "Use Typo Metrics"
                                 | "fsType"
+                                | "typoAscender"
+                                | "typoDescender"
+                                | "typoLineGap"
+                                | "hheaAscender"
+                                | "hheaDescender"
+                                | "hheaLineGap"
+                                | "winAscent"
+                                | "winDescent"
+                                | "vendorID"
                                 | "Write DisplayStrings"
                                 | "Disable Last Change"
                         )
@@ -1285,18 +1295,22 @@ fn kerning_plist(kerning: &BTreeMap<String, BTreeMap<String, f32>>) -> String {
     plist_doc(&body)
 }
 
-fn axis_parameter(parameters: &[CustomParameter], name: &str, axis: &str) -> Option<f32> {
+fn axis_parameter_values<'a>(
+    parameters: &'a [CustomParameter],
+    name: &'a str,
+    axis: &'a str,
+) -> impl Iterator<Item = f32> + 'a {
     parameters
         .iter()
-        .filter(|param| !param.disabled && param.name == name)
-        .find_map(|param| {
-            param.value.as_array()?.iter().find_map(|value| {
-                let fields = value.as_dict()?;
-                if fields.get("Axis")?.as_str()? != axis {
-                    return None;
-                }
-                design_coordinate(fields.get("Location")?.as_f64()?)
-            })
+        .filter(move |param| !param.disabled && param.name == name)
+        .filter_map(|param| param.value.as_array())
+        .flatten()
+        .filter_map(move |value| {
+            let fields = value.as_dict()?;
+            if fields.get("Axis")?.as_str()? != axis {
+                return None;
+            }
+            design_coordinate(fields.get("Location")?.as_f64()?)
         })
 }
 
@@ -1316,7 +1330,9 @@ fn axis_mapping(font: &Glyphs3, index: usize) -> Vec<(f32, f32)> {
         .filter_map(|(design, parameters)| {
             let design = *design.get(index)?;
             Some((
-                axis_parameter(parameters, "Axis Location", &axis.name).unwrap_or(design),
+                axis_parameter_values(parameters, "Axis Location", &axis.name)
+                    .next()
+                    .unwrap_or(design),
                 design,
             ))
         })
@@ -1413,7 +1429,7 @@ fn designspace_xml(
                     .values()
                     .filter_map(|location| location.get(i).copied()),
             )
-            .chain(axis_parameter(
+            .chain(axis_parameter_values(
                 &font.custom_parameters,
                 "Virtual Master",
                 &axis.name,
@@ -1706,6 +1722,7 @@ mod tests {
         assert_eq!(space.rules().len(), 1);
         assert_eq!(space.instances().len(), 1);
         assert_eq!(space.axes()[0].design_maximum(), 900.0);
+        assert_eq!(space.axes()[0].design_minimum(), 50.0);
         let features_before = project
             .document_feature_text(SourceId(0))
             .unwrap()
@@ -1808,6 +1825,7 @@ customParameters = (
 {name = "Use Typo Metrics"; value = 1;},
 {name = fsType; value = (2);},
 {name = "Virtual Master"; value = ({Axis = Weight; Location = 900;});},
+{name = "Virtual Master"; value = ({Axis = Weight; Location = 50;});},
 {name = "Write DisplayStrings"; value = 1;},
 {name = "Disable Last Change"; value = 1;}
 );
