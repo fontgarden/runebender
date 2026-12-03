@@ -35,6 +35,7 @@ use syn::visit::Visit as _;
 
 /// Library modules, lowest layer first. Each entry is a child module of `src/lib.rs`.
 const LIBRARY_ORDER: &[&str] = &[
+    "helper_process",
     "ui",
     "outline",
     "font",

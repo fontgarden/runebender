@@ -174,7 +174,7 @@ fn a_designspace_opened_through_an_ancestor_alias_resolves_canonical_sources() {
     for name in ["Regular.ufo", "shared.fea"] {
         std::fs::rename(fixture.root.join(name), family.join(name)).unwrap();
     }
-    std::fs::write(family.join("Family.designspace"), r#"<designspace format="5.0"><sources><source filename="Regular.ufo"/></sources></designspace>"#).unwrap();
+    std::fs::write(family.join("Family.designspace"), r#"<designspace format="5.0"><axes><axis name="Weight" tag="wght" minimum="0" default="0" maximum="1"/></axes><sources><source filename="Regular.ufo"><location><dimension name="Weight" xvalue="0"/></location></source></sources></designspace>"#).unwrap();
     let alias = fixture.root.join("alias");
     std::os::unix::fs::symlink(&fixture.root, &alias).unwrap();
     let project = Project::load(&alias.join("family/Family.designspace")).unwrap();

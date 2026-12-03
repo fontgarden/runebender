@@ -43,7 +43,7 @@ The [engineering backlog](BACKLOG.md#architecture-and-performance) tracks work t
 The table is in dependency order, lowest layer first.
 
 <!-- check: library-order -->
-Library order: `ui`, `outline`, `font`, `text`, `formats`, `analysis`, `workflows`, `automation`.
+Library order: `helper_process`, `ui`, `outline`, `font`, `text`, `formats`, `analysis`, `workflows`, `automation`.
 <!-- end -->
 
 | Order | Module | Responsibility | Can depend on |
@@ -185,6 +185,7 @@ Each directory under `src` has one row.
 | `src/font/proposal` | Detached proposal capture. |
 | `src/font/variable` | Glyph-first storage: constructors, glyph transactions, proposal transactions, background layers and the source builder. |
 | `src/formats` | One file for each file format. |
+| `src/formats/fontra` | Fontra variable-component axes, pole mappings and placement records. |
 | `src/formats/metadata` | Codecs for UFO lib keys: mark colors, metaballs and metrics keys. |
 | `src/outline` | One file for each group of geometry operations. |
 | `src/outline/metaballs` | The fit of metaball boundaries to cubic contours. |

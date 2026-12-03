@@ -101,11 +101,11 @@ mod tests {
 
     #[test]
     fn helper_environment_discards_secret_and_injection_variables() {
-        const SECRET: &str = "RUNEBENDER_SECRET_TEST_TOKEN";
+        const SECRET: &str = "HELPER_SECRET_TEST_TOKEN";
         const TEST_VALUE: &str = "runebender helper environment fixture";
         if std::env::var(SECRET).as_deref() == Ok(TEST_VALUE) {
             let script = concat!(
-                "test -z \"${RUNEBENDER_SECRET_TEST_TOKEN+x}\" && ",
+                "test -z \"${HELPER_SECRET_TEST_TOKEN+x}\" && ",
                 "test -z \"${PYTHONPATH+x}\" && ",
                 "test \"${CARGO_HOME-unset}\" = \"$1\""
             );

@@ -1357,7 +1357,10 @@ fn family_requires_explicit_master_and_reports_sources() {
     );
     assert_eq!(read["ok"], true, "{read}");
     assert_eq!(read["result"]["master"], 1);
-    assert_eq!(read["result"]["source"], second.to_str().unwrap());
+    assert_eq!(
+        read["result"]["source"],
+        second.canonicalize().unwrap().to_str().unwrap()
+    );
 }
 
 #[test]

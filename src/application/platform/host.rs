@@ -1741,9 +1741,10 @@ mod tests {
         std::fs::create_dir(&dir).expect("the fixture directory is created");
         let original = dir.join("Source.ufo");
         let mut font = norad::Font::new();
-        font.features = "include(../shared.fea);".into();
+        font.features = "include(includes/shared.fea);".into();
         font.save(&original).expect("the original UFO saves");
-        std::fs::write(dir.join("shared.fea"), "# shared Save As include\n")
+        std::fs::create_dir(original.join("includes")).unwrap();
+        std::fs::write(original.join("includes/shared.fea"), "# shared Save As include\n")
             .expect("the shared feature include is written");
         let mut workspace = Workspace::open(&original).expect("the original UFO opens");
         workspace.filter = "A".into();
@@ -1767,9 +1768,9 @@ mod tests {
             reopened.font.font_snapshot().get_glyph("A").unwrap().width,
             543.0
         );
-        assert_eq!(reopened.font.feature_text(), "include(../shared.fea);");
+        assert_eq!(reopened.font.feature_text(), "include(includes/shared.fea);");
         assert_eq!(
-            std::fs::read_to_string(copy.join("shared.fea")).unwrap(),
+            std::fs::read_to_string(target.join("includes/shared.fea")).unwrap(),
             "# shared Save As include\n"
         );
 

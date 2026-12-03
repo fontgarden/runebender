@@ -320,7 +320,7 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
     if font.masters.len() > 1
         || !brace_sources.is_empty()
         || !brackets.is_empty()
-        || (!font.axes.is_empty() && !font.instances.is_empty())
+        || (!font.axes.is_empty() && named_instances(font).next().is_some())
     {
         let family_compact = compact_family(family);
         files.push(ConvertedFile {
@@ -1260,6 +1260,13 @@ fn write_location(xml: &mut String, font: &Glyphs3, values: &[f32]) {
     }
 }
 
+fn named_instances(font: &Glyphs3) -> impl Iterator<Item = &glyphslib::glyphs3::Instance> {
+    font.instances.iter().filter(|instance| {
+        instance.exports && matches!(instance.export_type,
+            glyphslib::glyphs3::ExportType::Static | glyphslib::glyphs3::ExportType::Single)
+    })
+}
+
 fn designspace_xml(
     font: &Glyphs3,
     family: &str,
@@ -1384,24 +1391,23 @@ fn designspace_xml(
             xml.push_str("    </location></source>\n");
         }
     }
-    xml.push_str("  </sources>\n  <instances>\n");
-    for instance in font.instances.iter().filter(|instance| {
-        instance.exports
-            && matches!(
-                instance.export_type,
-                glyphslib::glyphs3::ExportType::Static | glyphslib::glyphs3::ExportType::Single
-            )
-    }) {
-        xml.push_str(&format!(
-            "    <instance name=\"{}\" familyname=\"{}\" stylename=\"{}\"><location>\n",
-            xml_escape(&instance.name),
-            xml_escape(family),
-            xml_escape(&instance.name)
-        ));
-        write_location(&mut xml, font, &instance.axes_values);
-        xml.push_str("    </location></instance>\n");
+    xml.push_str("  </sources>\n");
+    let mut instances = named_instances(font).peekable();
+    if instances.peek().is_some() {
+        xml.push_str("  <instances>\n");
+        for instance in instances {
+            xml.push_str(&format!(
+                "    <instance name=\"{}\" familyname=\"{}\" stylename=\"{}\"><location>\n",
+                xml_escape(&instance.name),
+                xml_escape(family),
+                xml_escape(&instance.name)
+            ));
+            write_location(&mut xml, font, &instance.axes_values);
+            xml.push_str("    </location></instance>\n");
+        }
+        xml.push_str("  </instances>\n");
     }
-    xml.push_str("  </instances>\n</designspace>\n");
+    xml.push_str("</designspace>\n");
     xml
 }
 

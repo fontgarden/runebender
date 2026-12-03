@@ -389,6 +389,7 @@ A test checks that this section and the previous one name every `RUNEBENDER_*` v
 | `RUNEBENDER_CORE=<path>` | The executable that Chat runs for its tools; the default is the editor itself. |
 | `RUNEBENDER_CHAT_ENDPOINT=<url>` | An OpenAI-compatible chat server to use instead of a local model. |
 | `RUNEBENDER_CHAT_MODEL=<name>` | The model name sent to `RUNEBENDER_CHAT_ENDPOINT`; the default is `font-ml`. |
+| `RUNEBENDER_DISABLE_UPDATES=1` | Disable Sparkle update checks for this launch. |
 | `RUNEBENDER_MODELS_DIR=<dir>` | The folder of Virtua sketch models; the default is `~/runebender/models`. |
 | `RUNEBENDER_SKETCH_REPOSITORY=<dir>` | The sketch runtime checkout, instead of the one in `runtime.json`. |
 | `RUNEBENDER_SKETCH_CHECKPOINT=<dir>` | The sketch checkpoint for a request that selects no model package. |
