@@ -322,7 +322,7 @@ impl Workspace {
             #[cfg(not(target_arch = "wasm32"))]
             notifications: notifications.clone(),
             #[cfg(not(target_arch = "wasm32"))]
-            disk_watch: Default::default(),
+            disk_watch: crate::application::workspace::watch::DiskWatch::default(),
             fullscreen: false,
             document_id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             font,
