@@ -1580,9 +1580,11 @@ mod tests {
         .unwrap();
 
         let mut project = Project::load(&designspace).unwrap();
-        // A save replaces a written UFO directory, so an unchanged inode means it was skipped.
         let inode = |path: &Path| fs::metadata(path).unwrap().ino();
-        let (regular_before, bold_before) = (inode(&regular), inode(&bold));
+        let regular_glyph = regular.join("glyphs/A.custom-name.glif");
+        let bold_glyph = bold.join("glyphs/A.custom-name.glif");
+        let regular_before = inode(&regular_glyph);
+        let bold_before = (inode(&bold), inode(&bold_glyph));
         let layer = project
             .document_source(project.source_id(0).unwrap())
             .unwrap()
@@ -1597,12 +1599,12 @@ mod tests {
         project.save().unwrap();
 
         assert_ne!(
-            inode(&regular),
+            inode(&regular_glyph),
             regular_before,
             "the edited master is written"
         );
         assert_eq!(
-            inode(&bold),
+            (inode(&bold), inode(&bold_glyph)),
             bold_before,
             "the unedited master is left alone"
         );
@@ -1618,9 +1620,9 @@ mod tests {
         assert_ne!(width(&bold), 612.5);
 
         // A second save has nothing to write.
-        let regular_saved = inode(&regular);
+        let regular_saved = inode(&regular_glyph);
         project.save().unwrap();
-        assert_eq!(inode(&regular), regular_saved);
+        assert_eq!(inode(&regular_glyph), regular_saved);
     }
 
     #[test]
@@ -1640,6 +1642,8 @@ mod tests {
             }),
             Ok(DocumentEditOutcome::Changed { .. })
         ));
+        // Exercise publication of the complete UFO, including its managed features and sidecars.
+        project.mark_sources_unsaved();
         project.save().unwrap();
 
         let reloaded = norad::Font::load(&path).unwrap();
