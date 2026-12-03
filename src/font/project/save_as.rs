@@ -5,9 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, Mutex};
-
-use fea_rs::parse::{FileSystemResolver, SourceLoadError, SourceResolver};
 
 use super::*;
 
@@ -35,8 +32,11 @@ impl Project {
             if !text.contains("include") {
                 continue;
             }
-            let source_root = super::super::persistence::destination_key(source.path())?;
-            dependencies.extend(feature_dependencies(&source_root, text)?);
+            dependencies.extend(
+                self.capture_features(source.path(), text)?
+                    .files
+                    .into_keys(),
+            );
         }
         dependencies.sort();
         dependencies.dedup();
@@ -219,7 +219,10 @@ fn plan_feature_includes(
         }
         let source_root =
             super::super::persistence::destination_key(&project.sources[index].source_path)?;
-        for dependency in feature_dependencies(&source_root, text)? {
+        for (dependency, contents) in project
+            .capture_features(&project.sources[index].source_path, text)?
+            .files
+        {
             if dependency.starts_with(&source_root) {
                 continue;
             }
@@ -232,8 +235,7 @@ fn plan_feature_includes(
                     dependency.display()
                 ));
             }
-            let bytes = std::fs::read(&dependency)
-                .map_err(|error| format!("{}: {error}", dependency.display()))?;
+            let bytes = contents.as_bytes().to_vec();
             if let Some((previous, previous_bytes)) = planned.get(&destination) {
                 if previous != &dependency || previous_bytes != &bytes {
                     return Err(format!(
@@ -255,60 +257,6 @@ fn plan_feature_includes(
             },
         )
         .collect())
-}
-
-fn feature_dependencies(source_root: &Path, text: &str) -> Result<Vec<PathBuf>, String> {
-    let root = source_root.join("features.fea");
-    let loaded = Arc::new(Mutex::new(Vec::new()));
-    let resolver = FeatureResolver {
-        inner: FileSystemResolver::new(source_root.to_path_buf()),
-        root: root.clone(),
-        root_text: text.into(),
-        loaded: loaded.clone(),
-    };
-    fea_rs::parse::parse_root(root, None, Box::new(resolver))
-        .map_err(|error| format!("could not resolve feature includes: {error}"))?;
-    let mut dependencies = loaded
-        .lock()
-        .map_err(|_| "feature include resolver was interrupted".to_string())?
-        .clone();
-    dependencies.sort();
-    dependencies.dedup();
-    Ok(dependencies)
-}
-
-struct FeatureResolver {
-    inner: FileSystemResolver,
-    root: PathBuf,
-    root_text: Arc<str>,
-    loaded: Arc<Mutex<Vec<PathBuf>>>,
-}
-
-impl SourceResolver for FeatureResolver {
-    fn get_contents(&self, path: &Path) -> Result<Arc<str>, SourceLoadError> {
-        if path == self.root {
-            return Ok(self.root_text.clone());
-        }
-        let contents = self.inner.get_contents(path)?;
-        let canonical = self.inner.canonicalize(path)?;
-        self.loaded
-            .lock()
-            .map_err(|_| SourceLoadError::new(path.to_path_buf(), "resolver was interrupted"))?
-            .push(canonical);
-        Ok(contents)
-    }
-
-    fn resolve_raw_path(&self, path: &Path, included_from: Option<&Path>) -> PathBuf {
-        self.inner.resolve_raw_path(path, included_from)
-    }
-
-    fn canonicalize(&self, path: &Path) -> Result<PathBuf, SourceLoadError> {
-        if path == self.root {
-            Ok(self.root.clone())
-        } else {
-            self.inner.canonicalize(path)
-        }
-    }
 }
 
 fn relative_path(base: &Path, target: &Path) -> Result<PathBuf, String> {
@@ -850,7 +798,7 @@ glyphs = ({
     }
 
     #[test]
-    fn single_ufo_save_as_copies_nested_relative_includes_without_overwriting() {
+    fn single_source_designspace_copies_nested_relative_includes_without_overwriting() {
         let scratch = Scratch::new("single");
         let source = scratch.0.join("Source.ufo");
         write_font(&source, "Regular", 500.0, "include(../shared/main.fea);");
@@ -861,7 +809,13 @@ glyphs = ({
             "feature kern { pos A A -10; } kern;",
         )
         .unwrap();
-        let mut project = Project::load(&source).unwrap();
+        let designspace = scratch.0.join("Source.designspace");
+        let document = crate::font::persistence::memory::designspace_from_str(
+            r#"<designspace format="5.0"><sources><source filename="Source.ufo"/></sources></designspace>"#,
+        )
+        .unwrap();
+        document.save(&designspace).unwrap();
+        let mut project = Project::load(&designspace).unwrap();
         let copy = scratch.0.join("copy");
         std::fs::create_dir(&copy).unwrap();
         std::fs::create_dir(copy.join("shared")).unwrap();
@@ -894,7 +848,7 @@ glyphs = ({
             std::fs::read_to_string(source.join("features.fea")).unwrap(),
             "include(../shared/main.fea);"
         );
-        let reopened = Project::load(&target).unwrap();
+        let reopened = Project::load(&copy.join("Source.designspace")).unwrap();
         assert_eq!(
             reopened.document_feature_text(SourceId(0)),
             Some("include(../shared/main.fea);")

@@ -10,7 +10,6 @@
 //! The live-session adapter owns snapshot handles, epochs and late-result
 //! rejection around these values.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -341,7 +340,9 @@ impl CompileProofInput {
 ///
 /// Move the returned value to a worker and call [`compile`].
 pub fn capture(project: &Project) -> Result<CompileProofInput, String> {
-    let font = captured_font(project)?;
+    let mut font = project.babelfont_snapshot()?;
+    font.source = None;
+    font.features.include_paths.clear();
     let canonical_input_sha256 = sha256(
         &serde_json::to_vec(&font)
             .map_err(|error| format!("could not encode captured compiler input: {error}"))?,
@@ -899,75 +900,6 @@ fn prove_specimen_script(
     })
 }
 
-fn captured_font(project: &Project) -> Result<babelfont::Font, String> {
-    use babelfont::filters::{FontFilter as _, ResolveIncludes};
-
-    let mut font = project.babelfont_snapshot()?;
-    let base = font
-        .source
-        .as_ref()
-        .and_then(|source| source.parent())
-        .map(PathBuf::from);
-    ResolveIncludes::new(base)
-        .apply(&mut font)
-        .map_err(|error| format!("could not capture feature includes: {error}"))?;
-    if has_unresolved_feature_include(&font.features.to_fea()) {
-        return Err(
-            "could not capture feature includes: unresolved include directive remains after resolution"
-                .into(),
-        );
-    }
-    // No compiler work after this capture may read a live feature source or include path.
-    font.source = None;
-    font.features.include_paths.clear();
-    Ok(font)
-}
-
-fn has_unresolved_feature_include(features: &str) -> bool {
-    let mut code = String::with_capacity(features.len());
-    let mut comment = false;
-    let mut quoted = false;
-    let mut escaped = false;
-    for character in features.chars() {
-        if comment {
-            if character == '\n' {
-                comment = false;
-                code.push('\n');
-            }
-        } else if quoted {
-            if escaped {
-                escaped = false;
-            } else if character == '\\' {
-                escaped = true;
-            } else if character == '"' {
-                quoted = false;
-            }
-            code.push(' ');
-        } else if character == '#' {
-            comment = true;
-        } else if character == '"' {
-            quoted = true;
-            code.push(' ');
-        } else {
-            code.push(character);
-        }
-    }
-    let mut remaining = code.as_str();
-    while let Some(index) = remaining.find("include") {
-        let (prefix, after_prefix) = remaining.split_at(index);
-        let suffix = &after_prefix["include".len()..];
-        let starts_identifier = prefix
-            .as_bytes()
-            .last()
-            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
-        if !starts_identifier && suffix.trim_start().starts_with('(') {
-            return true;
-        }
-        remaining = suffix;
-    }
-    false
-}
-
 fn scene(
     glyphs: &[CompiledProofGlyph],
     outlines: &[Arc<kurbo::BezPath>],
@@ -1266,6 +1198,7 @@ fn sha256(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -1708,24 +1641,7 @@ mod tests {
     }
 
     #[test]
-    fn capture_rejects_whitespace_feature_include_that_resolver_cannot_freeze() {
-        assert!(!has_unresolved_feature_include(
-            "# include (commented.fea);"
-        ));
-        assert!(!has_unresolved_feature_include(
-            "myinclude (identifier.fea);"
-        ));
-        assert!(has_unresolved_feature_include("include (live.fea);"));
-        assert!(has_unresolved_feature_include(
-            "include\n# comment\n(live.fea);"
-        ));
-        assert!(has_unresolved_feature_include(
-            "nameid 1 \"Hash#name\"; include\n(live.fea);"
-        ));
-        assert!(!has_unresolved_feature_include(
-            "nameid 1 \"include (only a string)\";"
-        ));
-
+    fn capture_freezes_whitespace_feature_includes() {
         let root = std::env::temp_dir().join(format!(
             "runebender-compiled-proof-whitespace-features-{}",
             std::process::id()
@@ -1741,8 +1657,9 @@ mod tests {
         ))
         .expect("valid source fixture");
 
-        let error = capture(&project).unwrap_err();
-        assert!(error.contains("unresolved include directive"));
+        let captured = capture(&project).unwrap().font.features.to_fea();
+        assert!(captured.contains("# captured include"));
+        assert!(!captured.contains("include ("));
         fs::remove_dir_all(root).unwrap();
     }
 

@@ -314,6 +314,10 @@ impl CompiledFont {
             .apply(&mut font)
             .map_err(|error| error.to_string())?;
         font.features = features;
+        // The project already captured its include graph.
+        // Disable fontc filesystem resolution even for snapshots supplied by other callers.
+        font.source = None;
+        font.features.include_paths.clear();
         let source = BabelfontIrSource::new(font, options);
         let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())
             .map_err(|error| one_line(&error.to_string()))?;
@@ -641,7 +645,8 @@ impl Project {
             .filter(|line| line.trim() != crate::text::features::INCLUDE_LINE)
             .collect::<Vec<_>>()
             .join("\n");
-        font.features = babelfont::Features::from_fea(&features);
+        let captured = self.capture_features(&default_source.path, &features)?;
+        font.features = babelfont::Features::from_fea(&captured.text);
         metadata::apply(&mut font, info)?;
         metadata::rules(structure.as_ref(), &mut font)?;
         font.source = Some(default_source.path.join("features.fea"));

@@ -82,3 +82,104 @@ fn canonical_compilation_resolves_a_relative_feature_include() {
     let fixture = fixture();
     fixture.project.compile().unwrap();
 }
+
+#[test]
+fn standalone_ufo_confines_includes_for_proofs_compilation_watching_and_save_as() {
+    let fixture = fixture();
+    let ufo = fixture.root.join("Regular.ufo");
+    let shared = fixture.root.join("shared.fea");
+    std::fs::write(&shared, "# private fixture marker").unwrap();
+    let copy = fixture.root.join("copy");
+    std::fs::create_dir(&copy).unwrap();
+    let includes = vec![
+        shared,
+        PathBuf::from("../shared.fea"),
+        PathBuf::from("../../secret.fea"),
+    ];
+    #[cfg(unix)]
+    let includes = {
+        let mut includes = includes;
+        std::os::unix::fs::symlink(fixture.root.join("shared.fea"), ufo.join("linked.fea"))
+            .unwrap();
+        includes.push(PathBuf::from("linked.fea"));
+        includes
+    };
+    for raw in includes {
+        let mut font = Font::new();
+        font.default_layer_mut().insert_glyph(Glyph::new("A"));
+        font.features = format!("include({});", raw.display());
+        let mut project = Project::from_source(SourceInput::from_font(font, ufo.clone())).unwrap();
+        for error in [
+            project.feature_dependency_paths().unwrap_err(),
+            project.compile().unwrap_err(),
+            runebender::font::compiler::proof::capture(&project).unwrap_err(),
+            project.save_as(&copy).unwrap_err(),
+        ] {
+            assert!(error.contains("feature include"), "{error}");
+            assert!(!error.contains("private fixture marker"), "{error}");
+        }
+        assert_eq!(std::fs::read_dir(&copy).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn includes_are_bounded_before_compilation() {
+    let fixture = fixture();
+    let ufo = fixture.root.join("Regular.ufo");
+    let mut font = Font::new();
+    font.features = "include(0.fea);".into();
+    let project = Project::from_source(SourceInput::from_font(font, ufo.clone())).unwrap();
+    for index in 0..17 {
+        std::fs::write(
+            ufo.join(format!("{index}.fea")),
+            format!("include({}.fea);", index + 1),
+        )
+        .unwrap();
+    }
+    std::fs::write(ufo.join("17.fea"), "# leaf").unwrap();
+    assert!(
+        project
+            .feature_dependency_paths()
+            .unwrap_err()
+            .contains("depth limit")
+    );
+    std::fs::write(ufo.join("0.fea"), "include(0.fea);").unwrap();
+    assert!(
+        project
+            .feature_dependency_paths()
+            .unwrap_err()
+            .contains("cyclical")
+    );
+    // Charge both expansions even when they use the same captured source.
+    std::fs::write(ufo.join("0.fea"), "include(leaf.fea); include(leaf.fea);").unwrap();
+    std::fs::write(
+        ufo.join("leaf.fea"),
+        format!("#{}", "x".repeat(4 * 1024 * 1024)),
+    )
+    .unwrap();
+    assert!(
+        project
+            .feature_dependency_paths()
+            .unwrap_err()
+            .contains("byte limit")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_designspace_opened_through_an_ancestor_alias_resolves_canonical_sources() {
+    let fixture = fixture();
+    let family = fixture.root.join("family");
+    std::fs::create_dir(&family).unwrap();
+    for name in ["Regular.ufo", "shared.fea"] {
+        std::fs::rename(fixture.root.join(name), family.join(name)).unwrap();
+    }
+    std::fs::write(family.join("Family.designspace"), r#"<designspace format="5.0"><sources><source filename="Regular.ufo"/></sources></designspace>"#).unwrap();
+    let alias = fixture.root.join("alias");
+    std::os::unix::fs::symlink(&fixture.root, &alias).unwrap();
+    let project = Project::load(&alias.join("family/Family.designspace")).unwrap();
+    assert_eq!(
+        project.feature_dependency_paths().unwrap(),
+        [std::fs::canonicalize(family.join("shared.fea")).unwrap()]
+    );
+}
