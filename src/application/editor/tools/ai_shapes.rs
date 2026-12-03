@@ -391,7 +391,7 @@ impl Workspace {
         match self.ai_tools.shapes.rect {
             Some(rect) => self.shapes_draw(rect, word, 0),
             None => {
-                self.ai_tools.shapes.note = format!("Drag a box on the glyph to place a {word}")
+                self.ai_tools.shapes.note = format!("Drag a box on the glyph to place a {word}");
             }
         }
     }
@@ -774,6 +774,11 @@ impl Workspace {
         #[cfg(not(target_arch = "wasm32"))]
         let notifications = self.notifications.clone();
         std::thread::spawn(move || {
+            let signal = || {
+                #[cfg(not(target_arch = "wasm32"))]
+                notifications
+                    .ready(crate::application::workspace::notifications::BackgroundJob::Shapes);
+            };
             let mut cmd = std::process::Command::new(font_ml);
             cmd.arg("run")
                 .arg("train-draw")
@@ -818,18 +823,15 @@ impl Workspace {
                 if let Some((done, total, note)) = parse_progress(line) {
                     *progress.lock().unwrap_or_else(|e| e.into_inner()) =
                         (done, total, note.to_string());
+                    signal();
                 } else if let Some((_, word, path)) = parse_sample(line) {
                     let mut list = samples.lock().unwrap_or_else(|e| e.into_inner());
                     match list.iter_mut().find(|(w, _)| *w == word) {
                         Some(slot) => slot.1 = path,
                         None => list.push((word, path)),
                     }
-                } else {
-                    return;
+                    signal();
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                notifications
-                    .ready(crate::application::workspace::notifications::BackgroundJob::Shapes);
             });
             let report: serde_json::Value = String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -852,9 +854,7 @@ impl Workspace {
                     })),
             };
             *job.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
-            #[cfg(not(target_arch = "wasm32"))]
-            notifications
-                .ready(crate::application::workspace::notifications::BackgroundJob::Shapes);
+            signal();
         });
     }
 

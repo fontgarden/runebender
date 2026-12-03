@@ -332,7 +332,7 @@ impl Workspace {
             mode,
             selected: open.or(first),
             multi_selected: Arc::new(std::collections::HashSet::new()),
-            history_views: Default::default(),
+            history_views: std::collections::BTreeMap::default(),
             detail: false,
             list: options.list,
             rail: Rail::Glyphs,
@@ -533,7 +533,7 @@ impl Workspace {
             },
             jobs: crate::application::workspace::BackgroundJobs {
                 export_job: None,
-                qa: Default::default(),
+                qa: crate::application::workspace::QaState::default(),
                 script_jobs: None,
                 #[cfg(not(target_arch = "wasm32"))]
                 file_job: None,
