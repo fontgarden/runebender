@@ -439,7 +439,7 @@ function keyboardViewport() {
   // editor out above an overlay keyboard (iOS can shrink only the visual viewport).
   const unzoomed = viewport && Math.abs(viewport.scale - 1) < 0.01;
   const height = imeActive && unzoomed && viewport.height < document.documentElement.clientHeight
-    ? `${viewport.height}px` : '';
+    ? `max(1px, calc(${viewport.height}px - var(--notice-bar-height)))` : '';
   if (canvas.style.height !== height) {
     canvas.style.height = height;
     if (surface) surface.style.height = height;

@@ -3,6 +3,7 @@
  */
 
 * { box-sizing: border-box; }
+:root { --notice-bar-height: 24px; }
 html, body {
   margin: 0;
   width: 100%;
@@ -15,10 +16,18 @@ html, body {
 #app {
   display: block;
   width: 100%;
-  height: 100%;
+  height: calc(100% - var(--notice-bar-height));
   outline: none;
   touch-action: none;
 }
+#browser-notices {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--notice-bar-height);
+  padding-inline: 12px;
+}
+#browser-notices a { color: inherit; }
 #loading {
   position: fixed;
   inset: 0;
@@ -33,7 +42,7 @@ html, body {
   position: fixed;
   inset: 0;
   width: 100%;
-  height: 100%;
+  height: calc(100% - var(--notice-bar-height));
   pointer-events: none;
 }
 #drafts { min-inline-size: 0; }

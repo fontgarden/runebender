@@ -31,6 +31,11 @@ if (output) fs.mkdirSync(output, { recursive: true });
       });
       assert.deepEqual(await frame.evaluate(() => ['openFiles', 'saveFiles', 'saved']
         .filter(name => name in window.runebender)), [], 'production does not expose test hooks');
+      const notices = frame.getByRole('link', { name: 'Third-Party Notices and Source Code' });
+      assert.ok(await notices.isVisible(), 'the editor exposes its third-party notices');
+      const noticeResponse = await page.request.get(await notices.evaluate(link => link.href));
+      assert.ok(noticeResponse.ok(), 'the notices ship beside the browser editor');
+      assert.match(await noticeResponse.text(), /Mozilla Public License, Version 2\.0/);
       const settle = () => page.waitForTimeout(120);
       const state = () => frame.evaluate(() => window.runebender.state());
       const metrics = () => frame.evaluate(() => window.runebender.metrics());
@@ -89,15 +94,17 @@ if (output) fs.mkdirSync(output, { recursive: true });
       });
       await settle(); await backing();
       const shell = await frame.evaluate(() => {
-        const canvas = document.querySelector('#app');
+        const canvas = document.querySelector('#app').getBoundingClientRect();
+        const footer = document.querySelector('#browser-notices').getBoundingClientRect();
         return {
-          canvasHeight: canvas.getBoundingClientRect().height,
+          canvasBottom: canvas.bottom,
+          footerTop: footer.top,
+          footerBottom: footer.bottom,
           viewportHeight: innerHeight,
-          footerCount: document.querySelectorAll('footer').length,
         };
       });
-      assert.equal(shell.canvasHeight, shell.viewportHeight, 'canvas fills the browser viewport');
-      assert.equal(shell.footerCount, 0, 'browser-only preview footer is absent');
+      assert.equal(shell.canvasBottom, shell.footerTop, 'the notices stay outside the editor canvas');
+      assert.equal(shell.footerBottom, shell.viewportHeight, 'the editor and notices fill the viewport');
       assert.equal((await state()).glyph_count, 863);
       assert.equal((await state()).simd, true, 'optimized WASM SIMD pipeline is compiled in');
       await shot('overview-gray');

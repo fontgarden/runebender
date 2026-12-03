@@ -42,6 +42,8 @@ Native FreeType checks
 Portions of this software are copyright © 1996–2024 The FreeType Project (www.freetype.org).
 All rights reserved.
 The Rust bindings are copyright (c) 2014 PistonDevelopers.
+The MIT license for both freetype-rs and freetype-sys is included in freetype-sys-MIT.txt.
 The FreeType engine, drivers, HarfBuzz-derived code, bundled compression libraries and bindings carry the accompanying FreeType, libpng, zlib and MIT notices.
+https://static.crates.io/crates/freetype-rs/freetype-rs-0.38.0.crate
 https://static.crates.io/crates/freetype-sys/freetype-sys-0.23.0.crate
 https://static.crates.io/crates/libz-sys/libz-sys-1.1.33.crate

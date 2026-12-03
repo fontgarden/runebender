@@ -5,19 +5,22 @@ Use File → Open to edit another source, for example the italic designspace in 
 The editor resolves source paths beneath the configuration directory and keeps builder recipes as data while opening and editing.
 
 The Google Fonts QA section in the font overview checks the current edits in the background and shows findings for the checked revision.
-The desktop and browser versions check bundled glyphset coverage, interpolation compatibility, OpenType names and metrics, outline readability at the default location, and GDEF and GPOS table readability.
+The desktop and browser versions run the embedded Google Fonts profile by default, alongside Runebender's source and binary preflight checks.
 
 ```sh
 runebender qa sources/Family.designspace
-runebender qa fonts/variable/Family.ttf --glyphset GF_Latin_Core --fontspector
-runebender qa sources/config.yaml --json
+runebender qa fonts/variable/Family.ttf --profile opentype --glyphset GF_Latin_Core
+runebender qa sources/config.yaml --profile googlefonts --fail-on warn --json
 ```
 
-The built-in report works offline.
-Install Fontspector on PATH and add `--fontspector` for its full `googlefonts` profile with network checks disabled.
+The embedded profiles run offline.
+Use `--profile googlefonts`, `universal`, or `opentype` to select the embedded profile, or `--profile preflight` to run only Runebender's checks.
+Use `--fontspector` to select the installed Google Fonts runner with network checks disabled.
 Run the profile on the published binary paths to include their actual filenames and neighboring family metadata.
 The JSON report includes a `passed` field, check identifiers, and findings per source.
-A failed check exits with code 4 and still prints the report. [Google Fonts QA guide](https://googlefonts.github.io/gf-guide/qa.html)
+The default `--fail-on fail` exits with code 4 when a check fails or errors.
+Use `--fail-on warn` to treat warnings as failures too.
+The command prints the report in either case. [Google Fonts QA guide](https://googlefonts.github.io/gf-guide/qa.html)
 
 Use the saved-file MCP tool `google_fonts_qa` for the same built-in report.
 

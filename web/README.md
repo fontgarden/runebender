@@ -99,6 +99,7 @@ Serve `web/` over HTTP and open `index.html`.
 The page uses a same-origin Content Security Policy, with permission to compile WebAssembly and load the generated stylesheet in `pkg/`.
 It disallows form submissions that navigate to a URL.
 Deploy only `index.html`, `app.js`, `pkg/`, `licenses/`, `manifest.webmanifest`, and `icons/`; build caches and source font JSON are not separate runtime requests.
+The website packager copies the complete `licenses/` tree alongside the editor page so the footer's third-party notices and source link resolve.
 
 Configure the production server to send `Content-Security-Policy: frame-ancestors 'self'` for the editor document when using a same-origin frame like the Runebender website wrapper.
 Use `frame-ancestors 'none'` for a standalone editor or list the exact permitted parent origins for cross-origin embedding.

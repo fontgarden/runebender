@@ -1,3 +1,5 @@
+with_protoc = PROTOC="$$(python3 scripts/locked_protoc.py)" && export PROTOC &&
+
 help:
 	@printf '%-46s %s\n' \
 		'make help' 'List available commands' \
@@ -6,12 +8,12 @@ help:
 		'make run-release FONT=path/to/Font.designspace' 'Run the release build'
 
 install:
-	cargo install --path . --locked
+	$(with_protoc) cargo install --path . --locked
 
 run:
-	cargo run --locked -- $${FONT:+"$$FONT"}
+	$(with_protoc) cargo run --locked -- $${FONT:+"$$FONT"}
 
 run-release:
-	cargo run --release --locked -- $${FONT:+"$$FONT"}
+	$(with_protoc) cargo run --release --locked -- $${FONT:+"$$FONT"}
 
 .PHONY: help install run run-release
