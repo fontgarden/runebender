@@ -1012,7 +1012,7 @@ mod tests {
             change_drawing_context(&mut app, change);
             let before = app.font.project.document_snapshot();
             let revision = app.font.project.document_revision();
-            let history = app.metadata_undo.len();
+            let history = app.history_step_count(false);
             finish_drawing(&job);
 
             app.shapes_pump();
@@ -1022,7 +1022,7 @@ mod tests {
             assert!(job.cancellation.is_cancelled(), "{change:?}");
             assert_eq!(app.font.project.document_snapshot(), before, "{change:?}");
             assert_eq!(app.font.project.document_revision(), revision, "{change:?}");
-            assert_eq!(app.metadata_undo.len(), history, "{change:?}");
+            assert_eq!(app.history_step_count(false), history, "{change:?}");
         }
     }
 
@@ -1032,7 +1032,7 @@ mod tests {
         let job = pending_drawing(&mut app);
         let before = app.font.project.document_snapshot();
         let revision = app.font.project.document_revision();
-        let history = app.metadata_undo.len();
+        let history = app.history_step_count(false);
         let address = app.font.active_layer_address("A").unwrap();
         finish_drawing(&job);
 
@@ -1043,12 +1043,12 @@ mod tests {
             .expect("the current result previews");
         assert_eq!(app.font.project.document_snapshot(), before);
         assert_eq!(app.font.project.document_revision(), revision);
-        assert_eq!(app.metadata_undo.len(), history);
+        assert_eq!(app.history_step_count(false), history);
         assert_eq!(ghost.path.bounding_box(), job.rect);
         assert!(app.shapes_accept(&ghost));
         assert!(!job.cancellation.is_cancelled());
         assert_eq!(app.font.project.document_revision(), revision + 1);
-        assert_eq!(app.metadata_undo.len(), history + 1);
+        assert_eq!(app.history_step_count(false), history + 1);
         assert_eq!(
             app.font
                 .project
@@ -1087,7 +1087,7 @@ mod tests {
             change_drawing_context(&mut app, change);
             let before = app.font.project.document_snapshot();
             let revision = app.font.project.document_revision();
-            let history = app.metadata_undo.len();
+            let history = app.history_step_count(false);
 
             if !matches!(change, DrawContextChange::PendingRevision) {
                 assert!(app.shapes_current_ghost().is_none(), "{change:?}");
@@ -1097,7 +1097,7 @@ mod tests {
             assert!(app.shapes.ghost.is_none(), "{change:?}");
             assert_eq!(app.font.project.document_snapshot(), before, "{change:?}");
             assert_eq!(app.font.project.document_revision(), revision, "{change:?}");
-            assert_eq!(app.metadata_undo.len(), history, "{change:?}");
+            assert_eq!(app.history_step_count(false), history, "{change:?}");
         }
     }
 
@@ -1138,7 +1138,7 @@ mod tests {
         assert!(app.shapes.ghost.is_none());
         assert!(app.shapes.rect.is_none());
         assert_eq!(app.font.project.document_snapshot(), before);
-        assert!(app.metadata_undo.is_empty());
+        assert!(app.history_step_count(false) == 0);
     }
 
     #[test]

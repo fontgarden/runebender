@@ -476,7 +476,7 @@ mod tests {
         let applied = app.call_agent_edit(&tool).unwrap();
         assert_eq!(applied["receipt"]["outcome"]["status"], "committed");
         assert_eq!(width(&app, 0, "A"), 430.0);
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         app.undo_active_edit(false);
         assert_eq!(width(&app, 0, "A"), 400.0);
         let retried = app.call_agent_edit(&tool).unwrap();
@@ -522,7 +522,7 @@ mod tests {
         drop(client); // Commit after the caller has lost its response channel.
         dispatch_pending(&mut app);
         assert_eq!(app.font.project.document_revision(), revision + 1);
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         assert_eq!(app.session.advance(), 430.0);
         assert_eq!(
             app.tabs
@@ -564,7 +564,7 @@ mod tests {
         app.undo_active_edit(false);
         assert_eq!(width(&app, 0, "A"), 400.0);
         assert_eq!(width(&app, 0, "B"), 400.0);
-        assert_eq!(app.metadata_redo.len(), 1);
+        assert_eq!(app.history_step_count(true), 1);
         assert_eq!(replay(&mut app, &payload, "undo")["ok"], false);
         let retry = call(&mut app, "agent_apply", payload.clone());
         assert_eq!(retry["receipt"], receipt["receipt"]);
@@ -581,7 +581,7 @@ mod tests {
         );
         app.undo_active_edit(true);
         assert_eq!(app.session.advance(), 430.0);
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         assert!(
             !std::env::temp_dir()
                 .join("agent-transaction-never-saved.ufo")
@@ -638,7 +638,7 @@ mod tests {
         assert_eq!(result["root_changed"], false);
         assert_eq!(app.font.project.document_revision(), revision);
         assert_eq!(width(&app, 0, "A"), 400.0);
-        assert!(app.metadata_undo.is_empty());
+        assert!(app.history_step_count(false) == 0);
 
         let retry = call(&mut app, "agent_apply", payload);
         assert_eq!(retry["replayed"], true);
@@ -698,7 +698,7 @@ mod tests {
         assert_eq!(recorded["replayed"], false);
         assert_eq!(app.font.project.document_revision(), revision);
         assert_eq!(width(&app, 0, "A"), 400.0);
-        assert!(app.metadata_undo.is_empty());
+        assert!(app.history_step_count(false) == 0);
 
         let replayed = call(&mut app, "agent_apply", payload.clone());
         assert_eq!(replayed["replayed"], true);
@@ -732,7 +732,7 @@ mod tests {
         assert_eq!(app.font.project.document_revision(), revision);
         assert_eq!(width(&app, 0, "A"), 400.0);
         assert_eq!(width(&app, 0, "B"), 400.0);
-        assert!(app.metadata_undo.is_empty());
+        assert!(app.history_step_count(false) == 0);
         let repeat = call(&mut app, "agent_apply", payload.clone());
         assert_eq!(repeat["receipt"], failed["receipt"]);
         payload["edits"][1]["operations"]
@@ -961,7 +961,7 @@ mod tests {
             "actor_capacity"
         );
         assert_eq!(app.font.project.document_revision(), revision);
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         let mut fresh = workspace(project());
         let mut lookup = identity(&payload);
         lookup["expected_document_epoch"] = json!(fresh.live.as_ref().unwrap().document_epoch());
@@ -1045,7 +1045,7 @@ mod tests {
                 .width(),
             470.0
         );
-        assert!(app.can_metadata_history_step(false));
+        assert!(app.can_editor_history_step(false));
         app.undo_active_edit(false);
         assert_eq!(
             app.font

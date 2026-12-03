@@ -251,6 +251,7 @@ fn glyph_local_bake_and_static_export_match_saved_curves_at_unsampled_locations(
     );
     assert!(report.generated_layers > 0);
     assert!(report.source_error_bound <= 0.25);
+    let source_font = memory.project.variable_font();
     for name in ["fixed", "space", ".notdef"] {
         let baked = snapshot
             .glyphs
@@ -258,9 +259,7 @@ fn glyph_local_bake_and_static_export_match_saved_curves_at_unsampled_locations(
             .iter()
             .find(|glyph| glyph.name == name)
             .unwrap();
-        let original = memory
-            .project
-            .variable_font()
+        let original = source_font
             .glyphs
             .0
             .iter()

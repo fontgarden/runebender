@@ -28,7 +28,8 @@ impl std::error::Error for GlyphTransactionError {}
 
 #[derive(Clone, Debug)]
 enum HistoryUpdate {
-    None,
+    Add,
+    Duplicate,
     Remove(String),
     Rename { old: String, new: String },
 }
@@ -62,7 +63,7 @@ impl Project {
                 replacement: base.clone(),
                 base,
                 affected_layers: Vec::new(),
-                history: HistoryUpdate::None,
+                history: HistoryUpdate::Add,
             });
         }
         let codepoint = unicode.and_then(char::from_u32).or_else(|| {
@@ -78,7 +79,7 @@ impl Project {
             base,
             replacement,
             affected_layers,
-            history: HistoryUpdate::None,
+            history: HistoryUpdate::Add,
         })
     }
 
@@ -115,7 +116,7 @@ impl Project {
                 base,
                 replacement,
                 affected_layers,
-                history: HistoryUpdate::None,
+                history: HistoryUpdate::Duplicate,
             },
         ))
     }
@@ -157,7 +158,7 @@ impl Project {
             base,
             replacement,
             affected_layers,
-            history: HistoryUpdate::None,
+            history: HistoryUpdate::Add,
         });
         Ok((added, transaction))
     }
@@ -225,7 +226,7 @@ impl Project {
         let dependency_names = match &transaction.history {
             HistoryUpdate::Remove(name) => vec![name.as_str()],
             HistoryUpdate::Rename { old, .. } => vec![old.as_str()],
-            HistoryUpdate::None => transaction
+            HistoryUpdate::Add | HistoryUpdate::Duplicate => transaction
                 .affected_layers
                 .iter()
                 .map(|address| address.glyph.as_str())
@@ -237,6 +238,7 @@ impl Project {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect();
+        let after = sources::SourceFrame::from_snapshot(self, transaction.replacement.clone());
         let changed = self
             .variable
             .restore_source_structure_if_current(&transaction.base, transaction.replacement)
@@ -246,16 +248,21 @@ impl Project {
                 revision: self.variable.revision,
             });
         }
-        match &transaction.history {
-            HistoryUpdate::None => {}
-            HistoryUpdate::Remove(name) => {
-                self.document_history.clear_glyph(name);
-            }
+        let (before_name, after_name, label) = match transaction.history {
+            HistoryUpdate::Add => (None, None, "Add glyph"),
+            HistoryUpdate::Duplicate => (None, None, "Duplicate glyph"),
+            HistoryUpdate::Remove(_) => (None, None, "Remove glyph"),
             HistoryUpdate::Rename { old, new } => {
-                let moved = self.document_history.rename_glyph(old, new);
-                debug_assert!(moved, "validated rename cannot collide with layer history");
+                self.edit_transaction_history.rename_glyph(&old, &new);
+                (Some(old), Some(new), "Rename glyph")
             }
-        }
+        };
+        let before = sources::SourceFrame::from_snapshot(self, transaction.base);
+        self.edit_transaction_history.record_pair(
+            label,
+            Checkpoint::Glyphs(before, before_name),
+            Checkpoint::Glyphs(after, after_name),
+        );
         self.ds_dirty |= designspace_changed;
         self.mark_every_source_changed();
         Ok(DocumentEditOutcome::Changed {
@@ -775,7 +782,73 @@ mod tests {
     }
 
     #[test]
-    fn rename_moves_and_remove_clears_project_layer_history() {
+    fn one_timeline_replays_interleaved_document_transactions_across_masters() {
+        use crate::font::history::HistoryDirection::{Redo, Undo};
+
+        let mut project = project();
+        let address = GlyphLayerAddress {
+            glyph: "A".into(),
+            layer: project.document_sources().next().unwrap().default_layer(),
+        };
+        let mut states = vec![project.document_snapshot()];
+        let mut edit = project.begin_document_layer_transaction(&address).unwrap();
+        edit.draft_mut()
+            .start_contour(kurbo::Point::new(12.25, 72.5))
+            .unwrap();
+        project.commit_document_layer_transaction(edit).unwrap();
+        states.push(project.document_snapshot());
+
+        let metadata = project.begin_document_source_metadata_history();
+        assert!(project.set_feature_text("# comment from the feature editor".into()));
+        assert!(project.record_document_source_metadata_history(metadata));
+        states.push(project.document_snapshot());
+
+        project.add_document_glyph("extra", 620.125, None).unwrap();
+        states.push(project.document_snapshot());
+        let (duplicate, _) = project.duplicate_document_glyph("A").unwrap();
+        states.push(project.document_snapshot());
+        project.remove_document_glyph(&duplicate).unwrap();
+        states.push(project.document_snapshot());
+        project
+            .add_glyph_layer("A", &address.layer, "backup")
+            .unwrap();
+        states.push(project.document_snapshot());
+
+        let group = project
+            .begin_document_edit_transaction(
+                address.layer.source,
+                "Agent width",
+                Vec::new(),
+                vec![DocumentLayerEdit::new(
+                    project.capture_document_layer(&address).unwrap(),
+                    vec![DocumentEditOperation::SetWidth(605.25)],
+                )],
+            )
+            .unwrap();
+        project.commit_document_edit_transaction(group).unwrap();
+        states.push(project.document_snapshot());
+
+        for direction in [Undo, Redo, Undo, Redo] {
+            let expected: Vec<_> = match direction {
+                Undo => states[..states.len() - 1].iter().rev().collect(),
+                Redo => states[1..].iter().collect(),
+            };
+            for target in expected {
+                let group = project.next_document_history_group(direction).unwrap();
+                project
+                    .check_document_edit_history_group(group, direction)
+                    .unwrap();
+                project
+                    .replay_document_edit_history_group(group, direction)
+                    .unwrap();
+                assert_eq!(&project.document_snapshot(), target);
+            }
+            assert!(project.next_document_history_group(direction).is_none());
+        }
+    }
+
+    #[test]
+    fn rename_moves_and_remove_hides_project_layer_history() {
         let mut project = metadata_project();
         let source = project.document_sources().next().unwrap();
         let old = GlyphLayerAddress {

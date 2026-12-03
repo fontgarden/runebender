@@ -69,6 +69,7 @@ pub use edit_transactions::{
     DocumentEditObjectKind, DocumentEditOperation, DocumentEditTransactionError,
     DocumentEditTransactionOutcome, DocumentLayerEdit, EditHistoryGroupId, EditHistoryGroupState,
 };
+use edit_transactions::{Checkpoint, Scope};
 #[path = "project/import_error.rs"]
 mod import_error;
 #[path = "project/proposal_transactions.rs"]
@@ -361,12 +362,7 @@ pub struct Project {
     /// Glyph-free persistence state in canonical source display order.
     sources: Vec<SourceState>,
     pub(super) variable: VariableData,
-    source_history: sources::SourceHistory,
-    pub(super) hoi_history:
-        super::history::UndoStack<super::model::designspace::CanonicalDesignspace>,
-    document_history: super::history::DocumentHistory,
     edit_transaction_history: edit_transactions::EditTransactionHistory,
-    source_metadata_history: super::history::SourceMetadataHistory,
     /// Index into `sources` of the source being edited.
     pub active: usize,
     /// Style names for the master switcher, one per master.
@@ -544,11 +540,7 @@ impl Project {
     fn single_source(variable: VariableData, source: SourceState, name: Arc<str>) -> Self {
         Self {
             variable,
-            source_history: sources::SourceHistory::default(),
-            hoi_history: super::history::UndoStack::default(),
-            document_history: super::history::DocumentHistory::default(),
             edit_transaction_history: edit_transactions::EditTransactionHistory::default(),
-            source_metadata_history: super::history::SourceMetadataHistory::default(),
             sources: vec![source],
             active: 0,
             master_names: vec![name],
@@ -1803,10 +1795,12 @@ impl Project {
         &mut self,
         before: CanonicalSourceMetadataSnapshot,
     ) -> bool {
-        let mut history = std::mem::take(&mut self.source_metadata_history);
-        let recorded = history.record_completed(self, before);
-        self.source_metadata_history = history;
-        recorded
+        let after = self.capture_document_source_metadata();
+        self.edit_transaction_history.record_pair(
+            "Edit source metadata",
+            Checkpoint::Metadata(before),
+            Checkpoint::Metadata(after),
+        )
     }
 
     /// Extend the newest source-metadata history transaction with the live state.
@@ -1814,15 +1808,16 @@ impl Project {
         &mut self,
         previous: &CanonicalSourceMetadataSnapshot,
     ) -> bool {
-        let mut history = std::mem::take(&mut self.source_metadata_history);
-        let coalesced = history.coalesce_completed(self, previous);
-        self.source_metadata_history = history;
-        coalesced
+        let after = self.capture_document_source_metadata();
+        self.edit_transaction_history.coalesce(
+            &Checkpoint::Metadata(previous.clone()),
+            Checkpoint::Metadata(after),
+        )
     }
 
     /// Drop the newest source-metadata undo transaction.
     pub fn discard_document_source_metadata_history(&mut self) -> bool {
-        self.source_metadata_history.discard_last()
+        self.edit_transaction_history.discard(Scope::Metadata)
     }
 
     /// Whether Project-owned source-metadata history can replay in `direction`.
@@ -1830,7 +1825,7 @@ impl Project {
         &self,
         direction: super::history::HistoryDirection,
     ) -> bool {
-        self.source_metadata_history.can_replay(direction)
+        self.document_source_metadata_history_depth(direction) != 0
     }
 
     /// Number of Project-owned source-metadata steps available in `direction`.
@@ -1838,7 +1833,8 @@ impl Project {
         &self,
         direction: super::history::HistoryDirection,
     ) -> usize {
-        self.source_metadata_history.depth(direction)
+        self.edit_transaction_history
+            .depth(Scope::Metadata, direction)
     }
 
     /// Replay one Project-owned whole-source metadata transaction.
@@ -1849,39 +1845,13 @@ impl Project {
         DocumentHistoryReplayOutcome,
         super::history::HistoryReplayError<DocumentSourceMetadataHistoryError>,
     > {
-        let before = self.capture_document_source_metadata();
-        let mut history = std::mem::take(&mut self.source_metadata_history);
-        let replayed = history.replay(self, direction);
-        self.source_metadata_history = history;
-        match replayed? {
-            super::history::HistoryReplayOutcome::Empty => {
-                Ok(DocumentHistoryReplayOutcome::Empty {
-                    revision: self.variable.revision,
-                })
-            }
-            super::history::HistoryReplayOutcome::Applied => {
-                let after = self.capture_document_source_metadata();
-                let affected = before.changed_sources(&after);
-                let metrics_changed = before.metrics_changed(&after);
-                Ok(DocumentHistoryReplayOutcome::Changed {
-                    revision: self.variable.revision,
-                    change: DocumentChange {
-                        affected_layers: Vec::new(),
-                        dependent_layers: Vec::new(),
-                        source_metadata: affected,
-                        geometry: false,
-                        metrics: metrics_changed,
-                        metadata: true,
-                        compilation: true,
-                    },
-                })
-            }
-        }
+        self.replay_checkpoint(Scope::Metadata, direction)
+            .map_err(|_| super::history::HistoryReplayError::Stale)
     }
 
     /// Forget all Project-owned source-metadata history.
     pub fn clear_document_source_metadata_history(&mut self) {
-        self.source_metadata_history.clear();
+        self.edit_transaction_history.clear(Scope::Metadata);
     }
 
     /// Restore all canonical source metadata only when the live snapshot still matches.
@@ -1951,10 +1921,15 @@ impl Project {
         address: &GlyphLayerAddress,
         before: super::CanonicalLayerSnapshot,
     ) -> Result<bool, DocumentHistoryError> {
-        let mut history = std::mem::take(&mut self.document_history);
-        let recorded = history.record_completed(self, address, before);
-        self.document_history = history;
-        recorded
+        if before.address() != address {
+            return Err(DocumentHistoryError::AddressMismatch(address.clone()));
+        }
+        let after = self.begin_document_layer_history(address)?;
+        Ok(self.edit_transaction_history.record_pair(
+            "Edit glyph layer",
+            Checkpoint::Layer(before),
+            Checkpoint::Layer(after),
+        ))
     }
 
     /// Extend the newest history step with the live result of a repeated gesture edit.
@@ -1963,15 +1938,19 @@ impl Project {
         address: &GlyphLayerAddress,
         previous: &super::CanonicalLayerSnapshot,
     ) -> Result<bool, DocumentHistoryError> {
-        let mut history = std::mem::take(&mut self.document_history);
-        let coalesced = history.coalesce_completed(self, address, previous);
-        self.document_history = history;
-        coalesced
+        if previous.address() != address {
+            return Err(DocumentHistoryError::AddressMismatch(address.clone()));
+        }
+        let after = self.begin_document_layer_history(address)?;
+        Ok(self.edit_transaction_history.coalesce(
+            &Checkpoint::Layer(previous.clone()),
+            Checkpoint::Layer(after),
+        ))
     }
 
     /// Drop the newest undo step for an operation that produced no usable edit.
     pub fn discard_document_layer_history(&mut self, address: &GlyphLayerAddress) -> bool {
-        self.document_history.discard_last(address)
+        self.edit_transaction_history.discard(Scope::Layer(address))
     }
 
     /// Whether one addressed Project-owned layer pile can replay in `direction`.
@@ -1980,7 +1959,7 @@ impl Project {
         address: &GlyphLayerAddress,
         direction: super::history::HistoryDirection,
     ) -> bool {
-        self.document_history.can_replay(address, direction)
+        self.document_layer_history_depth(address, direction) != 0
     }
 
     /// Number of Project-owned layer steps available in `direction`.
@@ -1989,7 +1968,15 @@ impl Project {
         address: &GlyphLayerAddress,
         direction: super::history::HistoryDirection,
     ) -> usize {
-        self.document_history.depth(address, direction)
+        if self
+            .document_layer(&address.glyph, &address.layer)
+            .is_some()
+        {
+            self.edit_transaction_history
+                .depth(Scope::Layer(address), direction)
+        } else {
+            0
+        }
     }
 
     /// Replay one Project-owned canonical layer step with its exact invalidation scope.
@@ -2001,60 +1988,31 @@ impl Project {
         DocumentHistoryReplayOutcome,
         super::history::HistoryReplayError<DocumentHistoryError>,
     > {
-        let before = self.capture_document_layer(address).ok_or_else(|| {
-            super::history::HistoryReplayError::Apply(DocumentHistoryError::MissingLayer(
-                address.clone(),
-            ))
-        })?;
-        let mut history = std::mem::take(&mut self.document_history);
-        let replayed = history.replay(self, address, direction);
-        self.document_history = history;
-        match replayed? {
-            super::history::HistoryReplayOutcome::Empty => {
-                Ok(DocumentHistoryReplayOutcome::Empty {
-                    revision: self.variable.revision,
-                })
-            }
-            super::history::HistoryReplayOutcome::Applied => {
-                let after = self.capture_document_layer(address).ok_or_else(|| {
-                    super::history::HistoryReplayError::Apply(DocumentHistoryError::MissingLayer(
-                        address.clone(),
-                    ))
-                })?;
-                let delta = after.delta_from(&before).ok_or_else(|| {
-                    super::history::HistoryReplayError::Apply(
-                        DocumentHistoryError::AddressMismatch(address.clone()),
-                    )
-                })?;
-                Ok(DocumentHistoryReplayOutcome::Changed {
-                    revision: self.variable.revision,
-                    change: DocumentChange {
-                        affected_layers: vec![address.clone()],
-                        dependent_layers: self.variable.dependent_component_layers(&address.glyph),
-                        source_metadata: Vec::new(),
-                        geometry: delta.geometry,
-                        metrics: delta.metrics,
-                        metadata: delta.metadata,
-                        compilation: true,
-                    },
-                })
-            }
+        if self
+            .document_layer(&address.glyph, &address.layer)
+            .is_none()
+        {
+            return Err(super::history::HistoryReplayError::Apply(
+                DocumentHistoryError::MissingLayer(address.clone()),
+            ));
         }
+        self.replay_checkpoint(Scope::Layer(address), direction)
+            .map_err(|_| super::history::HistoryReplayError::Stale)
     }
 
     /// Move all Project-owned layer histories during one committed glyph rename.
     pub fn rename_document_layer_history_glyph(&mut self, old: &str, new: &str) -> bool {
-        self.document_history.rename_glyph(old, new)
+        self.edit_transaction_history.rename_glyph(old, new)
     }
 
     /// Forget every Project-owned layer history for a permanently removed glyph.
     pub fn clear_document_layer_history_glyph(&mut self, name: &str) {
-        self.document_history.clear_glyph(name);
+        self.edit_transaction_history.clear_glyph(name);
     }
 
     /// Forget one Project-owned layer history pile after permanent layer removal.
     pub fn clear_document_layer_history(&mut self, address: &GlyphLayerAddress) {
-        self.document_history.clear_layer(address);
+        self.edit_transaction_history.clear(Scope::Layer(address));
     }
 
     /// Restore a canonical layer only when its live state still equals `expected`.
@@ -2169,51 +2127,35 @@ impl Project {
         if layers.len() != values.len() {
             return Err(super::DocumentEditError::SourceCountMismatch);
         }
-        let drafts = layers
+        let edits = layers
             .into_iter()
             .zip(values)
             .map(|(layer, codepoints)| {
                 let address = GlyphLayerAddress {
-                    glyph: name.to_owned(),
+                    glyph: name.into(),
                     layer,
                 };
-                let mut draft = self
-                    .variable
-                    .layer_edit_draft(&address.glyph, &address.layer)
-                    .ok_or(super::DocumentEditError::MissingLayer)?;
-                draft.set_codepoints(codepoints.iter().copied());
-                Ok((address, draft))
+                let mut transaction = self
+                    .begin_document_layer_transaction(&address)
+                    .map_err(|_| super::DocumentEditError::MissingLayer)?;
+                transaction
+                    .draft_mut()
+                    .set_codepoints(codepoints.iter().copied());
+                Ok(transaction)
             })
             .collect::<Result<Vec<_>, super::DocumentEditError>>()?;
-        let changed = self
-            .variable
-            .commit_layer_edits(drafts)
-            .ok_or(super::DocumentEditError::MissingLayer)?;
-        if changed.is_empty() {
-            return Ok(DocumentEditOutcome::Unchanged {
+        match self
+            .commit_document_layer_group("Edit glyph Unicode", edits)
+            .map_err(|_| super::DocumentEditError::MissingLayer)?
+        {
+            Some((_, change)) => Ok(DocumentEditOutcome::Changed {
                 revision: self.variable.revision,
-            });
+                change,
+            }),
+            None => Ok(DocumentEditOutcome::Unchanged {
+                revision: self.variable.revision,
+            }),
         }
-        let affected_layers = changed
-            .into_iter()
-            .map(|(address, _)| address)
-            .collect::<Vec<_>>();
-        let dependent_layers = self.variable.dependent_component_layers(name);
-        for address in &affected_layers {
-            self.record_layer_change(&address.glyph, &address.layer);
-        }
-        Ok(DocumentEditOutcome::Changed {
-            revision: self.variable.revision,
-            change: DocumentChange {
-                affected_layers,
-                dependent_layers,
-                source_metadata: Vec::new(),
-                geometry: false,
-                metrics: false,
-                metadata: true,
-                compilation: true,
-            },
-        })
     }
 
     /// Apply an owned source-metadata draft atomically.
@@ -2299,11 +2241,7 @@ impl Project {
         Self {
             sources: self.sources.clone(),
             variable: self.variable.clone(),
-            source_history: Default::default(),
-            hoi_history: Default::default(),
-            document_history: Default::default(),
             edit_transaction_history: Default::default(),
-            source_metadata_history: Default::default(),
             active: self.active,
             master_names: self.master_names.clone(),
             axes: self.axes.clone(),

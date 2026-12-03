@@ -1382,7 +1382,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             .capture_document_layer(&address)
             .unwrap();
         let revision = workspace.font.project.document_revision();
-        let history = workspace.metadata_undo.len();
+        let history = workspace.history_step_count(false);
         workspace.ai.dir = Some(root.0.join("valid"));
         workspace.graph.font_ml = Some(offline_model_worker(&root.0));
         workspace.run_task("bolden", Some(index));
@@ -1404,7 +1404,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             before
         );
         assert_eq!(workspace.font.project.document_revision(), revision);
-        assert_eq!(workspace.metadata_undo.len(), history);
+        assert_eq!(workspace.history_step_count(false), history);
         assert!(workspace.modified);
         assert_eq!(workspace.font.source(), source);
         assert!(
@@ -1423,7 +1423,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
                 .width(),
             620.0
         );
-        assert_eq!(workspace.metadata_undo.len(), history + 1);
+        assert_eq!(workspace.history_step_count(false), history + 1);
         assert_eq!(norad::Font::load(&source).unwrap(), original);
         workspace.undo_open_glyph(false);
         assert_eq!(
@@ -1485,7 +1485,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             assert_eq!(workspace.font.project.document_snapshot(), before);
             assert!(workspace.ai.pending.is_empty());
             assert!(!workspace.modified);
-            assert!(workspace.metadata_undo.is_empty());
+            assert!(workspace.history_step_count(false) == 0);
         }
     }
 
@@ -1769,7 +1769,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         let mut workspace = Workspace::open(&path).expect("the fixture opens");
         workspace.open_glyph(0);
         workspace.set_advance_from_buf("510".into());
-        assert_eq!(workspace.metadata_undo.len(), 1);
+        assert_eq!(workspace.history_step_count(false), 1);
         let source = workspace.font.project.source_id(0).unwrap();
         let layer = workspace
             .font
@@ -1797,14 +1797,14 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         workspace.refresh_proposals();
         workspace.install_proposal(&batch.task, None);
         assert_eq!(workspace.session.advance(), 620.0);
-        assert_eq!(workspace.metadata_undo.len(), 1);
+        assert_eq!(workspace.history_step_count(false), 1);
 
         workspace.undo_open_glyph(false);
         assert_eq!(workspace.session.advance(), 510.0);
-        assert_eq!(workspace.metadata_undo.len(), 1);
+        assert_eq!(workspace.history_step_count(false), 1);
         workspace.undo_open_glyph(false);
         assert_eq!(workspace.session.advance(), 500.0);
-        assert!(workspace.metadata_undo.is_empty());
+        assert!(workspace.history_step_count(false) == 0);
 
         std::fs::remove_dir_all(path).expect("the fixture is removed");
     }

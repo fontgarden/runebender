@@ -280,30 +280,6 @@ impl FontModel {
         })
     }
 
-    /// Project-owned history depth for one active-source glyph layer.
-    pub(crate) fn history_depth(
-        &self,
-        glyph: &str,
-        direction: runebender::font::history::HistoryDirection,
-    ) -> usize {
-        self.active_layer_address(glyph).map_or(0, |address| {
-            self.project
-                .document_layer_history_depth(&address, direction)
-        })
-    }
-
-    /// Whether Project-owned history can replay one active-source glyph layer.
-    pub(crate) fn can_replay_history(
-        &self,
-        glyph: &str,
-        direction: runebender::font::history::HistoryDirection,
-    ) -> bool {
-        self.active_layer_address(glyph).is_some_and(|address| {
-            self.project
-                .can_replay_document_layer_history(&address, direction)
-        })
-    }
-
     pub(crate) fn preview_font(
         &self,
     ) -> Result<Option<Arc<runebender::font::compiler::CompiledFont>>, String> {

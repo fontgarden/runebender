@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::font::CanonicalSourceStructureSnapshot;
 use crate::font::LayerView;
 use crate::font::canonical_metadata::CanonicalFontMetadata;
-use crate::font::history::{HistoryDirection, HistoryReplayError, HistoryReplayOutcome, UndoStack};
+use crate::font::history::HistoryDirection;
 use crate::font::model::designspace::{
     CanonicalLocation, InstanceId, SourceDescriptor, SourceOrderEntry, SparseSourceDescriptor,
 };
@@ -21,7 +21,7 @@ use crate::font::model::font_info::CanonicalFontInfo;
 use crate::font::variable::source_builder;
 
 #[derive(Debug, Clone)]
-struct SourceFrame {
+pub(super) struct SourceFrame {
     canonical: CanonicalSourceStructureSnapshot,
     active: Option<SourceId>,
 }
@@ -33,19 +33,29 @@ impl PartialEq for SourceFrame {
 }
 
 impl SourceFrame {
-    fn capture(project: &Project) -> Self {
-        let canonical = project.variable.source_structure_snapshot();
+    pub(super) fn capture(project: &Project) -> Self {
+        Self::from_snapshot(project, project.variable.source_structure_snapshot())
+    }
+
+    pub(super) fn from_snapshot(
+        project: &Project,
+        canonical: CanonicalSourceStructureSnapshot,
+    ) -> Self {
         Self {
             active: canonical.source_ids().get(project.active).copied(),
             canonical,
         }
     }
 
-    fn matches(&self, project: &Project) -> bool {
+    pub(super) fn matches(&self, project: &Project) -> bool {
         project.variable.source_structure_matches(&self.canonical)
     }
 
-    fn restore_if_current(&self, project: &mut Project, expected: &Self) -> Result<(), String> {
+    pub(super) fn restore_if_current(
+        &self,
+        project: &mut Project,
+        expected: &Self,
+    ) -> Result<(), String> {
         if !expected.matches(project) {
             return Err("source structure changed after history capture".into());
         }
@@ -139,11 +149,6 @@ impl SourceFrame {
     }
 }
 
-#[derive(Debug, Default)]
-pub(super) struct SourceHistory {
-    transactions: UndoStack<SourceFrame>,
-}
-
 impl Project {
     fn finish_source_change(&mut self) {
         self.finish_source_restore();
@@ -221,7 +226,11 @@ impl Project {
         if before.canonical != after.canonical && self.variable.revision == revision {
             self.variable.revision = self.variable.revision.wrapping_add(1);
         }
-        self.source_history.transactions.record(before, after);
+        self.edit_transaction_history.record_pair(
+            "Edit sources and layers",
+            Checkpoint::Sources(before),
+            Checkpoint::Sources(after),
+        );
     }
 
     /// Restore the structure captured in `before` after a step that should not fail did fail.
@@ -238,7 +247,11 @@ impl Project {
     fn record_canonical_source_change(&mut self, before: SourceFrame) {
         self.finish_source_restore();
         let after = SourceFrame::capture(self);
-        self.source_history.transactions.record(before, after);
+        self.edit_transaction_history.record_pair(
+            "Edit sources and layers",
+            Checkpoint::Sources(before),
+            Checkpoint::Sources(after),
+        );
     }
 
     fn interpolated_source_metadata(
@@ -317,25 +330,18 @@ impl Project {
         } else {
             HistoryDirection::Undo
         };
-        self.source_history.transactions.can_replay(direction)
+        self.edit_transaction_history
+            .depth(Scope::Sources, direction)
+            != 0
     }
 
     /// Undo or redo one source/layer transaction, preserving later unrelated edits.
     pub fn undo_sources(&mut self, direction: HistoryDirection) -> Result<bool, String> {
-        let current = SourceFrame::capture(self);
-        let mut history = std::mem::take(&mut self.source_history);
-        let transactions = &mut history.transactions;
-        let replayed = transactions.replay(&current, direction, |expected, replacement| {
-            replacement.restore_if_current(self, expected)
-        });
-        self.source_history = history;
-        match replayed {
-            Ok(HistoryReplayOutcome::Empty) => Ok(false),
-            Ok(HistoryReplayOutcome::Applied) => Ok(true),
-            Err(HistoryReplayError::Stale | HistoryReplayError::Apply(_)) => {
-                Err("Undo later glyph or metadata edits before this source/layer change".into())
-            }
-        }
+        self.replay_checkpoint(Scope::Sources, direction)
+            .map(|outcome| matches!(outcome, DocumentHistoryReplayOutcome::Changed { .. }))
+            .map_err(|_| {
+                "Undo later glyph or metadata edits before this source/layer change".into()
+            })
     }
 
     /// Add a complete source interpolated at normalized design coordinates.

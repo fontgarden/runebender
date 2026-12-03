@@ -167,7 +167,9 @@ impl Workspace {
                 self.font.edit_layers.insert(glyph.clone(), renamed.clone());
                 self.layer_name_buf.clone_from(&renamed.name);
                 // The renamed layer starts a new edit history, at depth 0.
-                self.record_layer_structure(&glyph, "layer rename", 0);
+                self.font
+                    .project
+                    .name_latest_document_history_group("layer rename");
                 self.refresh_source_views();
                 self.modified = true;
                 self.note = format!("Renamed the layer to {}", renamed.name);
@@ -217,12 +219,11 @@ impl Workspace {
             count += 1;
         }
         self.park();
-        let undo_depth = self
-            .font
-            .history_depth(&glyph, runebender::font::history::HistoryDirection::Undo);
         match self.font.project.add_glyph_layer(&glyph, &from, &name) {
             Ok(layer) => {
-                self.record_layer_structure(&glyph, "new layer", undo_depth);
+                self.font
+                    .project
+                    .name_latest_document_history_group("new layer");
                 self.visible_layers
                     .insert(GlyphLayerAddress { glyph, layer });
                 self.refresh_source_views();
@@ -251,13 +252,12 @@ impl Workspace {
         self.park();
         self.font.edit_layers.remove(&glyph);
         // Undo reaches this entry from the master layer, where the deletion leaves the editor.
-        let undo_depth = self
-            .font
-            .history_depth(&glyph, runebender::font::history::HistoryDirection::Undo);
         // One source change removes the layer and its folder when no other glyph uses it.
         match self.font.project.delete_glyph_layer(&glyph, &layer) {
             Ok(()) => {
-                self.record_layer_structure(&glyph, "layer deletion", undo_depth);
+                self.font
+                    .project
+                    .name_latest_document_history_group("layer deletion");
                 self.visible_layers.remove(&GlyphLayerAddress {
                     glyph,
                     layer: layer.clone(),
@@ -302,20 +302,6 @@ fn backup_layer_name() -> String {
 }
 
 impl Workspace {
-    /// Put a layer addition or deletion on the editor's undo stack.
-    fn record_layer_structure(&mut self, glyph: &str, label: &str, undo_depth: usize) {
-        self.metadata_undo.push(
-            crate::application::workspace::MetadataEdit::LayerStructure {
-                revision: self.font.project.document_revision(),
-                glyph: glyph.to_owned(),
-                label: label.to_owned(),
-                undo_depth,
-            },
-        );
-        self.metadata_redo.clear();
-        self.overview_redo.clear();
-    }
-
     /// Make the backup layer being edited the master's drawing: the two layers swap their
     /// contours and widths, so the old master drawing stays in the backup layer. The editor
     /// moves to the master layer. One Undo swaps them back.

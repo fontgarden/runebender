@@ -5,7 +5,7 @@
 
 use crate::application::editor::session::Session;
 use crate::application::view::canvas::grid::cells_of;
-use crate::application::workspace::{Mode, OverviewEditBatch, Workspace};
+use crate::application::workspace::{DocumentGroupScope, Mode, Workspace};
 use runebender::formats::metadata::metaballs::{Metaball, MetaballGroup};
 use runebender::outline::metaballs::OutlineOptions;
 use std::collections::{HashMap, HashSet};
@@ -398,7 +398,7 @@ impl Workspace {
             .iter()
             .map(|entry| entry.name.clone())
             .collect::<Vec<_>>();
-        let mut names = Vec::new();
+        let mut edits = Vec::new();
         let mut failure = None;
         for name in candidates {
             let address = runebender::font::variable::GlyphLayerAddress {
@@ -423,27 +423,27 @@ impl Workspace {
             if collapsed == 0 {
                 continue;
             }
-            if matches!(
-                self.font
-                    .project
-                    .commit_document_layer_transaction(transaction),
-                Ok(runebender::font::project::DocumentEditOutcome::Changed { .. })
-            ) {
-                names.push(name);
-            }
+            edits.push(transaction);
         }
-        if names.is_empty() {
+        if edits.is_empty() {
             self.note = failure.unwrap_or_else(|| "No live metaballs in this master".into());
             return;
         }
-        let names_converted = names.len();
-        self.overview_undo.push(OverviewEditBatch {
-            source,
-            glyphs: names,
-            revision: self.font.project.document_revision(),
-        });
-        self.overview_redo.clear();
-        self.metadata_redo.clear();
+        let names_converted = edits.len();
+        match self
+            .font
+            .project
+            .commit_document_layer_group("Convert live metaballs", edits)
+        {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Document)
+            }
+            Ok(None) => return,
+            Err(error) => {
+                self.note = error.to_string();
+                return;
+            }
+        }
         self.font.rebuild_cache();
         self.cells = Arc::new(cells_of(&self.font, &self.palette));
         self.modified = true;
@@ -519,7 +519,7 @@ mod tests {
         let original = app.session.metaball_data().unwrap();
         let before = app.session.outline_arc();
         let revision = app.font.project.document_revision();
-        let history = app.metadata_undo.len();
+        let history = app.history_step_count(false);
         for value in [310.0, 325.0, 350.0] {
             app.slide_metaball_value("X", value, true);
             let data = app.session.metaball_data().unwrap();
@@ -527,7 +527,7 @@ mod tests {
             assert_eq!(app.session.metaball_slider_value("X"), value);
             assert_ne!(app.session.outline_arc(), before);
             assert_eq!(app.font.project.document_revision(), revision);
-            assert_eq!(app.metadata_undo.len(), history);
+            assert_eq!(app.history_step_count(false), history);
         }
         let live = app.session.outline_arc();
         let inputs = TextInputs::new(&app.font)
@@ -540,7 +540,7 @@ mod tests {
         }
         app.finish_metaball_slider(false);
         assert_eq!(app.font.project.document_revision(), revision + 1);
-        assert_eq!(app.metadata_undo.len(), history + 1);
+        assert_eq!(app.history_step_count(false), history + 1);
         app.undo_open_glyph(false);
         assert_eq!(app.session.metaball_data().unwrap(), original);
         Arc::make_mut(&mut app.session).select_all_metaballs();
@@ -549,10 +549,10 @@ mod tests {
         app.finish_metaball_slider(true);
         assert_eq!(app.session.metaball_data().unwrap(), original);
         assert_eq!(app.session.outline_arc(), before);
-        assert_eq!(app.metadata_undo.len(), history);
+        assert_eq!(app.history_step_count(false), history);
         app.slide_metaball_value("Reach", 2.5, false);
         assert_eq!(
-            app.metadata_undo.len(),
+            app.history_step_count(false),
             history + 1,
             "keyboard changes commit directly"
         );

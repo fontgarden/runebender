@@ -382,7 +382,7 @@ impl Project {
             .map_err(|_| "Designspace changed during HOI authoring")?;
         self.variable.revision = self.variable.revision.wrapping_add(1);
         self.ds_dirty = true;
-        self.hoi_history.record(before, after);
+        self.record_hoi_checkpoint(before, after);
         Ok(true)
     }
 
@@ -394,24 +394,23 @@ impl Project {
         &mut self,
         direction: HistoryDirection,
     ) -> Result<HistoryReplayOutcome, HistoryReplayError<String>> {
-        let current = self
-            .document_designspace()
-            .cloned()
-            .ok_or_else(|| HistoryReplayError::Apply("HOI needs a Designspace".to_owned()))?;
-        let mut history = std::mem::take(&mut self.hoi_history);
-        let result = history.replay(&current, direction, |expected, replacement| {
-            for record in replacement.hoi_trajectories()? {
-                self.bind_hoi_trajectory(&record)?;
-            }
-            self.variable
-                .replace_designspace_if_current(expected, replacement.clone())
-                .map_err(|_| "Designspace changed during HOI history replay".to_owned())?;
-            self.variable.revision = self.variable.revision.wrapping_add(1);
-            self.ds_dirty = true;
-            Ok(())
-        });
-        self.hoi_history = history;
-        result
+        self.replay_hoi_checkpoint(direction)
+    }
+
+    pub(super) fn restore_hoi_checkpoint(
+        &mut self,
+        expected: &super::model::designspace::CanonicalDesignspace,
+        replacement: &super::model::designspace::CanonicalDesignspace,
+    ) -> Result<(), String> {
+        for record in replacement.hoi_trajectories()? {
+            self.bind_hoi_trajectory(&record)?;
+        }
+        self.variable
+            .replace_designspace_if_current(expected, replacement.clone())
+            .map_err(|_| "Designspace changed during HOI history replay".to_owned())?;
+        self.variable.revision = self.variable.revision.wrapping_add(1);
+        self.ds_dirty = true;
+        Ok(())
     }
 
     /// Validate authoring metadata before rendering or exporting, never silently linearizing it.

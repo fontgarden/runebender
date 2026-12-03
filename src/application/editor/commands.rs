@@ -8,9 +8,7 @@ use crate::application::editor::session;
 use crate::application::editor::session::{Session, SessionSyncOutcome};
 use crate::application::platform::dialogs;
 use crate::application::view::canvas::grid::cells_of;
-use crate::application::workspace::{
-    DocumentGroupScope, MetadataEdit, Mode, Sel, Sort, Tool, Workspace,
-};
+use crate::application::workspace::{DocumentGroupScope, Mode, Sel, Sort, Tool, Workspace};
 use std::sync::Arc;
 
 const SAMPLE_STRINGS: &[&str] = &[
@@ -67,19 +65,10 @@ impl Workspace {
             return;
         };
         self.refresh_changed_glyphs(&change);
-        self.metadata_undo.push(MetadataEdit::DocumentLayer {
-            revision: self.font.project.document_revision(),
-            glyph,
-            address: address.clone(),
-            label: "component add".into(),
-            component_selection: (self.session.selected_component, Some(component_id)),
-            layer_history_depth: self.font.project.document_layer_history_depth(
-                &address,
-                runebender::font::history::HistoryDirection::Undo,
-            ),
-        });
-        self.metadata_redo.clear();
-        self.overview_redo.clear();
+        self.remember_layer_selection(
+            "component add",
+            (self.session.selected_component, Some(component_id)),
+        );
         if self.reload_canonical_layer(&address) {
             let mut session = (*self.session).clone();
             let _ = session.select_component_id(component_id);
@@ -152,19 +141,10 @@ impl Workspace {
             return;
         };
         self.refresh_changed_glyphs(&change);
-        self.metadata_undo.push(MetadataEdit::DocumentLayer {
-            revision: self.font.project.document_revision(),
-            glyph,
-            address: address.clone(),
-            label: "component alignment".into(),
-            component_selection: (Some(component_id), Some(component_id)),
-            layer_history_depth: self.font.project.document_layer_history_depth(
-                &address,
-                runebender::font::history::HistoryDirection::Undo,
-            ),
-        });
-        self.metadata_redo.clear();
-        self.overview_redo.clear();
+        self.remember_layer_selection(
+            "component alignment",
+            (Some(component_id), Some(component_id)),
+        );
         let _ = self.reload_canonical_layer(&address);
         let aligned = disabled;
         self.note = if aligned {
@@ -293,22 +273,13 @@ impl Workspace {
             outcome,
             runebender::font::project::DocumentEditOutcome::Changed { .. }
         ) {
-            self.metadata_undo.push(MetadataEdit::DocumentLayer {
-                revision: self.font.project.document_revision(),
-                glyph: name.clone(),
-                address: address.clone(),
-                label: "reinterpolate".into(),
-                component_selection: (
+            self.remember_layer_selection(
+                "reinterpolate",
+                (
                     self.session.selected_component,
                     self.session.selected_component,
                 ),
-                layer_history_depth: self.font.project.document_layer_history_depth(
-                    &address,
-                    runebender::font::history::HistoryDirection::Undo,
-                ),
-            });
-            self.metadata_redo.clear();
-            self.overview_redo.clear();
+            );
             self.font.rebuild_cache();
             if matches!(self.mode, Mode::Editor(_)) {
                 let _ = self.reload_canonical_layer(&address);
@@ -1330,22 +1301,13 @@ impl Workspace {
             return;
         };
         self.refresh_changed_glyphs(&change);
-        self.metadata_undo.push(MetadataEdit::DocumentLayer {
-            revision: self.font.project.document_revision(),
-            glyph,
-            address: address.clone(),
-            label: "paste contours".into(),
-            component_selection: (
+        self.remember_layer_selection(
+            "paste contours",
+            (
                 self.session.selected_component,
                 self.session.selected_component,
             ),
-            layer_history_depth: self.font.project.document_layer_history_depth(
-                &address,
-                runebender::font::history::HistoryDirection::Undo,
-            ),
-        });
-        self.metadata_redo.clear();
-        self.overview_redo.clear();
+        );
         if self.reload_canonical_layer(&address)
             && let Some(layer) = self
                 .font
@@ -1659,7 +1621,7 @@ mod tests {
         app.command_expand_stroke();
         assert_ne!(projected_glyph(&app.session).contours, original);
         assert_eq!(app.session.advance(), 500.0);
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         app.undo_active_edit(false);
         assert_eq!(projected_glyph(&app.session).contours, original);
         use crate::application::app_action::AppAction;
@@ -1736,7 +1698,7 @@ mod tests {
                 .iter()
                 .all(|point| *point != selected)
         );
-        assert_eq!(workspace.metadata_undo.len(), 1);
+        assert_eq!(workspace.history_step_count(false), 1);
         workspace.undo_active_edit(false);
         assert_eq!(projected_glyph(&workspace.session).contours.len(), 1);
         workspace.undo_active_edit(true);
@@ -1792,16 +1754,20 @@ mod tests {
                 .x,
             0.0
         );
-        assert_eq!(workspace.metadata_undo.len(), 1);
+        assert_eq!(workspace.history_step_count(false), 1);
         workspace.send_to_background();
-        assert_eq!(workspace.metadata_undo.len(), 1, "a no-op adds no history");
+        assert_eq!(
+            workspace.history_step_count(false),
+            1,
+            "a no-op adds no history"
+        );
 
         let replacement = rectangle("A", 200.0, 300.0).contours;
         let replacement = runebender::formats::ufo::decode_contours(&replacement).unwrap();
         workspace.apply_op(move |session| session.replace_imported_contours(replacement));
-        assert_eq!(workspace.metadata_undo.len(), 2);
+        assert_eq!(workspace.history_step_count(false), 2);
         workspace.swap_background();
-        assert_eq!(workspace.metadata_undo.len(), 3);
+        assert_eq!(workspace.history_step_count(false), 3);
         let foreground_x = workspace
             .font
             .project
@@ -1909,7 +1875,7 @@ mod tests {
         workspace.open_glyph(index);
         assert_eq!(Arc::make_mut(&mut workspace.session).select_contour(0), 4);
         workspace.apply_op(|session| session.rotate_90());
-        assert_eq!(workspace.metadata_undo.len(), 1);
+        assert_eq!(workspace.history_step_count(false), 1);
 
         workspace.apply_op(|session| session.duplicate_repeat());
         let glyph = projected_glyph(&workspace.session);
@@ -1924,7 +1890,7 @@ mod tests {
             })
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(workspace.session.selection, duplicate_ids);
-        assert_eq!(workspace.metadata_undo.len(), 2);
+        assert_eq!(workspace.history_step_count(false), 2);
         workspace.undo_active_edit(false);
         assert_eq!(projected_glyph(&workspace.session).contours.len(), 2);
         workspace.undo_active_edit(true);
@@ -1985,7 +1951,7 @@ mod tests {
         assert_eq!(glyph.contours.len(), 2);
         assert_eq!(glyph.contours[1].points.len(), 3);
         assert_ne!(glyph.contours[1].points[0].typ, norad::PointType::Move);
-        assert_eq!(workspace.metadata_undo.len(), 4);
+        assert_eq!(workspace.history_step_count(false), 4);
         std::fs::remove_dir_all(path).expect("the fixture is removed");
     }
 
@@ -2021,13 +1987,13 @@ mod tests {
             projected_glyph(&workspace.session).contours[0].points[0].x,
             50.0
         );
-        assert!(workspace.metadata_undo.is_empty());
+        assert!(workspace.history_step_count(false) == 0);
 
         let mut no_op = (*workspace.session).clone();
         no_op.begin_point_drag();
         no_op.end_point_drag();
         workspace.sync_session_from(&mut no_op);
-        assert!(workspace.metadata_undo.is_empty());
+        assert!(workspace.history_step_count(false) == 0);
 
         let mut committed = (*workspace.session).clone();
         committed.begin_point_drag();
@@ -2038,7 +2004,7 @@ mod tests {
             projected_glyph(&workspace.session).contours[0].points[0].x,
             80.0
         );
-        assert_eq!(workspace.metadata_undo.len(), 1);
+        assert_eq!(workspace.history_step_count(false), 1);
         workspace.undo_active_edit(false);
         assert_eq!(
             projected_glyph(&workspace.session).contours[0].points[0].x,
@@ -2076,7 +2042,7 @@ mod tests {
             .project
             .remove_document_glyph("A")
             .expect("the canonical glyph is removed before the stale edit commits");
-        let undo_steps = workspace.metadata_undo.len();
+        let undo_steps = workspace.history_step_count(false);
         assert!(!workspace.modified);
 
         let outcome = workspace.sync_session_from(&mut stale);
@@ -2085,7 +2051,7 @@ mod tests {
             workspace.sync_session_from(&mut stale),
             SessionSyncOutcome::Rejected
         );
-        assert_eq!(workspace.metadata_undo.len(), undo_steps);
+        assert_eq!(workspace.history_step_count(false), undo_steps);
         assert!(!workspace.modified);
         assert!(workspace.font.project.document_glyph("A").is_none());
         assert!(workspace.font.font_snapshot().get_glyph("A").is_none());
@@ -2251,7 +2217,7 @@ mod tests {
         app.selected = None;
         let before = app.font.project.document_snapshot();
         app.dispatch(crate::application::app_action::AppAction::UpdateMetrics);
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         for (source, (left, width)) in app
             .font
             .project
@@ -2293,7 +2259,7 @@ mod tests {
         assert_eq!(app.font.project.document_snapshot(), after);
         app.dispatch(crate::application::app_action::AppAction::UpdateMetrics);
         assert_eq!(
-            app.metadata_undo.len(),
+            app.history_step_count(false),
             1,
             "an in-sync command adds no history"
         );
@@ -2301,9 +2267,9 @@ mod tests {
         app.dispatch(crate::application::app_action::AppAction::Undo);
         assert_eq!(app.font.project.document_snapshot(), before);
         app.dispatch(crate::application::app_action::AppAction::UpdateMetrics);
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         assert_eq!(app.font.project.document_snapshot(), after);
-        assert!(app.can_metadata_history_step(false));
+        assert!(app.can_editor_history_step(false));
         app.dispatch(crate::application::app_action::AppAction::Undo);
         assert_eq!(app.font.project.document_snapshot(), before);
         app.dispatch(crate::application::app_action::AppAction::Redo);
@@ -2339,10 +2305,13 @@ mod tests {
                 app.dispatch(crate::application::app_action::AppAction::BakeMasks);
                 let after = app.font.project.document_snapshot();
                 assert_ne!(before, after);
-                assert_eq!(app.metadata_undo.len(), 1);
-                let MetadataEdit::DocumentGroup { addresses, .. } = &app.metadata_undo[0] else {
-                    panic!("baking records one canonical group");
-                };
+                assert_eq!(app.history_step_count(false), 1);
+                let group = app
+                    .font
+                    .project
+                    .next_document_history_group(runebender::font::history::HistoryDirection::Undo)
+                    .unwrap();
+                let addresses = app.font.project.document_history_group_layers(group);
                 assert_eq!(addresses.len(), if active_masked { 2 } else { 1 });
                 if !active_masked {
                     assert_ne!(
@@ -2355,7 +2324,11 @@ mod tests {
                 app.dispatch(crate::application::app_action::AppAction::Redo);
                 assert_eq!(app.font.project.document_snapshot(), after);
                 app.dispatch(crate::application::app_action::AppAction::BakeMasks);
-                assert_eq!(app.metadata_undo.len(), 1, "already baked adds no history");
+                assert_eq!(
+                    app.history_step_count(false),
+                    1,
+                    "already baked adds no history"
+                );
             }
         }
     }
@@ -2385,8 +2358,8 @@ mod tests {
         app.dispatch(crate::application::app_action::AppAction::Undo);
         assert_eq!(app.font.project.document_snapshot(), before);
         assert_eq!(app.font.project.document_revision(), revision);
-        assert_eq!(app.metadata_undo.len(), 1);
-        assert!(app.metadata_redo.is_empty());
+        assert_eq!(app.history_step_count(false), 1);
+        assert!(app.history_step_count(true) == 0);
     }
 
     #[test]
@@ -2395,7 +2368,7 @@ mod tests {
         app.open_glyph(app.font.index_of("A").unwrap());
         app.set_advance_from_buf("650".into());
         app.dispatch(crate::application::app_action::AppAction::BakeMasks);
-        assert_eq!(app.metadata_undo.len(), 2);
+        assert_eq!(app.history_step_count(false), 2);
         let source = app.font.project.source_id(1).unwrap();
         let layer = app
             .font
@@ -2411,11 +2384,11 @@ mod tests {
             })
             .unwrap();
         let before = app.font.project.document_snapshot();
-        assert!(!app.can_metadata_history_step(false));
+        assert!(!app.can_editor_history_step(false));
         app.dispatch(crate::application::app_action::AppAction::Undo);
         assert_eq!(app.font.project.document_snapshot(), before);
-        assert_eq!(app.metadata_undo.len(), 2);
-        assert!(app.metadata_redo.is_empty());
+        assert_eq!(app.history_step_count(false), 2);
+        assert!(app.history_step_count(true) == 0);
     }
 
     fn command_history_workspace() -> Workspace {
@@ -2449,7 +2422,7 @@ mod tests {
             }
             let after = app.font.project.document_snapshot();
             assert_ne!(before, after);
-            assert_eq!(app.metadata_undo.len(), 1);
+            assert_eq!(app.history_step_count(false), 1);
             app.new_tab();
             app.open_glyph(app.font.index_of("B").unwrap());
             let unrelated = app.session.clone();
@@ -2458,15 +2431,15 @@ mod tests {
             assert!(app.can_overview_history_step(false));
             app.dispatch(crate::application::app_action::AppAction::Undo);
             assert_eq!(app.font.project.document_snapshot(), before);
-            assert!(app.metadata_undo.is_empty());
-            assert_eq!(app.metadata_redo.len(), 1);
+            assert!(app.history_step_count(false) == 0);
+            assert_eq!(app.history_step_count(true), 1);
             assert!(Arc::ptr_eq(&app.session, &unrelated));
             assert_eq!(app.tabs[0].session.advance(), 500.0);
             assert!(app.can_overview_history_step(true));
             app.dispatch(crate::application::app_action::AppAction::Redo);
             assert_eq!(app.font.project.document_snapshot(), after);
-            assert_eq!(app.metadata_undo.len(), 1);
-            assert!(app.metadata_redo.is_empty());
+            assert_eq!(app.history_step_count(false), 1);
+            assert!(app.history_step_count(true) == 0);
             assert!(Arc::ptr_eq(&app.session, &unrelated));
         }
     }
@@ -2601,7 +2574,7 @@ mod tests {
         app.dispatch(crate::application::app_action::AppAction::Undo);
         app.open_glyph(app.font.index_of("B").unwrap());
         app.set_advance_from_buf("650".into());
-        assert!(app.metadata_redo.is_empty());
+        assert!(app.history_step_count(true) == 0);
         app.open_glyph(app.font.index_of("A").unwrap());
         let before_redo = app.font.project.document_snapshot();
         assert!(!app.can_editor_history_step(true));

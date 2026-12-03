@@ -204,8 +204,8 @@ fn pointer_cancel_restores_pen_preview_and_preserves_canonical_redo() {
     let baseline = projected_glyph(&workspace.session);
     let selection = workspace.session.selection.clone();
     let revision = workspace.font.project.document_revision();
-    let undo = workspace.metadata_undo.len();
-    let redo = workspace.metadata_redo.len();
+    let undo = workspace.history_step_count(false);
+    let redo = workspace.history_step_count(true);
     let address = workspace.font.active_layer_address("A").unwrap();
     assert!(workspace.font.project.can_replay_document_layer_history(
         &address,
@@ -253,8 +253,8 @@ fn pointer_cancel_restores_pen_preview_and_preserves_canonical_redo() {
     });
     assert!(!workspace.modified);
     assert_eq!(workspace.font.project.document_revision(), revision);
-    assert_eq!(workspace.metadata_undo.len(), undo);
-    assert_eq!(workspace.metadata_redo.len(), redo);
+    assert_eq!(workspace.history_step_count(false), undo);
+    assert_eq!(workspace.history_step_count(true), redo);
     assert!(workspace.font.project.can_replay_document_layer_history(
         &address,
         runebender::font::history::HistoryDirection::Redo,

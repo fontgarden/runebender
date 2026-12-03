@@ -110,77 +110,16 @@ pub(crate) enum DocumentGroupScope {
     Document,
 }
 
-/// Metadata and grouped commands ordered by original commit revision alongside overview actions.
-/// Per-glyph depths also keep metadata ordered with the editor's layer history.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum MetadataEdit {
-    /// A layer of `glyph` was added or deleted in the Layers panel. The project's source
-    /// history holds the exact structure; `undo_depth` is the edited layer's history depth
-    /// when it happened, so Undo reaches this entry in order.
-    LayerStructure {
-        revision: u64,
-        glyph: String,
-        label: String,
-        undo_depth: usize,
-    },
-    Interpolation {
-        revision: u64,
-        glyph: String,
-        undo_depth: usize,
-    },
-    DocumentGroup {
-        revision: u64,
-        group: runebender::font::project::EditHistoryGroupId,
-        addresses: Vec<runebender::font::variable::GlyphLayerAddress>,
-        scope: DocumentGroupScope,
-    },
-    Rename {
-        revision: u64,
-        before: String,
-        after: String,
-        undo_depth: usize,
-    },
-    Unicode {
-        revision: u64,
-        source_ids: Vec<runebender::font::variable::SourceId>,
-        glyph: String,
-        before: Vec<Vec<char>>,
-        after: Vec<Vec<char>>,
-        undo_depth: usize,
-    },
-    SourceMetadata {
-        revision: u64,
-        glyph: String,
-        label: String,
-        undo_depth: usize,
-    },
-    DocumentLayer {
-        revision: u64,
-        glyph: String,
-        address: runebender::font::variable::GlyphLayerAddress,
-        label: String,
-        layer_history_depth: usize,
-        // Selection belongs to the editor; geometry and history stay in Project.
-        component_selection: (
-            Option<runebender::font::ComponentId>,
-            Option<runebender::font::ComponentId>,
-        ),
-    },
-}
-
-impl MetadataEdit {
-    /// Original commit order; replay retains it when moving between history piles.
-    pub(crate) fn revision(&self) -> u64 {
-        match self {
-            Self::Interpolation { revision, .. }
-            | Self::LayerStructure { revision, .. }
-            | Self::DocumentGroup { revision, .. }
-            | Self::Rename { revision, .. }
-            | Self::Unicode { revision, .. }
-            | Self::SourceMetadata { revision, .. }
-            | Self::DocumentLayer { revision, .. } => *revision,
-        }
-    }
+/// View-only state associated with a retained Project transaction.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum HistoryView {
+    /// Stable component selection before and after a canvas action.
+    Selection(
+        Option<runebender::font::ComponentId>,
+        Option<runebender::font::ComponentId>,
+    ),
+    /// An agent action is offered in the editing context of the addressed glyphs.
+    Contextual,
 }
 
 /// One exact live request that the editor can authorize for a bounded time.
@@ -227,14 +166,9 @@ pub(crate) struct Workspace {
     pub(crate) mode: Mode,
     pub(crate) selected: Option<usize>,
     pub(crate) multi_selected: Arc<std::collections::HashSet<usize>>,
-    /// Atomic glyph batches edited from the overview, newest at the end.
-    /// The font engine still owns each glyph snapshot; this records which snapshots make
-    /// one user action so a multi-selection mark change undoes once.
-    pub(crate) overview_undo: Vec<OverviewEditBatch>,
-    pub(crate) overview_redo: Vec<OverviewEditBatch>,
-    /// Metadata and grouped commands, ordered with overview and per-glyph engine history.
-    pub(crate) metadata_undo: Vec<MetadataEdit>,
-    pub(crate) metadata_redo: Vec<MetadataEdit>,
+    /// Presentation associated with stable history handles; Project owns replay and ordering.
+    pub(crate) history_views:
+        std::collections::BTreeMap<runebender::font::project::EditHistoryGroupId, HistoryView>,
     pub(crate) filter: String,
     /// The grid's Detail view: cells carry their category and advance.
     pub(crate) detail: bool,

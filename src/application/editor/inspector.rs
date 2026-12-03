@@ -10,14 +10,12 @@ use crate::application::view::canvas::grid::cells_of;
 use crate::application::view::panels::sections::metric_bufs;
 #[cfg(unix)]
 use crate::application::workspace::Tool;
-use crate::application::workspace::{
-    DocumentGroupScope, MetadataEdit, Mode, OverviewEditBatch, Workspace,
-};
+use crate::application::workspace::{DocumentGroupScope, Mode, Workspace};
 use runebender::font::AnchorId;
 use runebender::font::CanonicalSourceMetadataSnapshot;
 use runebender::font::canonical_metadata::{KerningParticipant, KerningSide};
+#[cfg(test)]
 use runebender::font::history::HistoryDirection;
-use runebender::font::project::DocumentHistoryReplayOutcome;
 use runebender::outline::glyph_paths::round_units;
 use std::sync::Arc;
 
@@ -83,49 +81,18 @@ fn mark_cloud(
 }
 
 impl Workspace {
-    fn font_data_history_context(
-        &self,
-    ) -> Option<(String, usize, CanonicalSourceMetadataSnapshot)> {
-        let glyph = match self.mode {
-            Mode::Editor(_) => self.session.glyph_name.clone(),
-            Mode::Overview => self
-                .selected
-                .and_then(|index| self.font.glyphs.get(index))?
-                .name
-                .clone(),
-            Mode::Graph => return None,
-        };
-        let undo_depth = self.font.history_depth(&glyph, HistoryDirection::Undo);
-        Some((
-            glyph,
-            undo_depth,
-            self.font.project.begin_document_source_metadata_history(),
-        ))
+    fn font_data_history_context(&self) -> CanonicalSourceMetadataSnapshot {
+        self.font.project.begin_document_source_metadata_history()
     }
 
-    fn finish_font_data_history(
-        &mut self,
-        context: Option<(String, usize, CanonicalSourceMetadataSnapshot)>,
-        label: &str,
-    ) {
-        let Some((glyph, undo_depth, before)) = context else {
-            return;
-        };
-        if !self
+    fn finish_font_data_history(&mut self, before: CanonicalSourceMetadataSnapshot, label: &str) {
+        if self
             .font
             .project
             .record_document_source_metadata_history(before)
         {
-            return;
+            self.font.project.name_latest_document_history_group(label);
         }
-        self.metadata_undo.push(MetadataEdit::SourceMetadata {
-            revision: self.font.project.document_revision(),
-            glyph,
-            label: label.into(),
-            undo_depth,
-        });
-        self.metadata_redo.clear();
-        self.overview_redo.clear();
     }
 
     /// What sits under the drawing: the background layer if it is turned
@@ -419,20 +386,7 @@ impl Workspace {
         if before == after {
             return;
         }
-        let undo_depth = self.font.history_depth(name, HistoryDirection::Undo);
         if self.apply_unicode_snapshot(name, &after) {
-            self.metadata_undo.push(MetadataEdit::Unicode {
-                revision: self.font.project.document_revision(),
-                source_ids: (0..self.font.master_count())
-                    .map(|index| self.font.project.source_id(index).expect("source identity"))
-                    .collect(),
-                glyph: name.into(),
-                before,
-                after,
-                undo_depth,
-            });
-            self.metadata_redo.clear();
-            self.overview_redo.clear();
             self.note = format!("Updated Unicode for {name}");
         }
     }
@@ -480,26 +434,15 @@ impl Workspace {
         if new.is_empty() || new == old {
             return;
         }
-        let undo_depth = self.font.history_depth(old, HistoryDirection::Undo);
-        if self.rename_without_history(old, new) {
-            self.metadata_undo.push(MetadataEdit::Rename {
-                revision: self.font.project.document_revision(),
-                before: old.into(),
-                after: new.into(),
-                undo_depth,
-            });
-            self.metadata_redo.clear();
-            self.overview_redo.clear();
-        }
-    }
-
-    /// Apply an already validated rename without creating another rename step.
-    fn rename_without_history(&mut self, old: &str, new: &str) -> bool {
         if !self.font.rename_glyph(old, new) {
             self.name_buf = old.to_string();
             self.note = format!("Cannot rename {old} to {new}");
-            return false;
+            return;
         }
+        self.refresh_renamed_glyph(old, new);
+    }
+
+    pub(super) fn refresh_renamed_glyph(&mut self, old: &str, new: &str) {
         // Tabs address their glyph by name, so every tab showing the
         // old one has to learn the new one or it points at nothing.
         for tab in &mut self.tabs {
@@ -521,390 +464,6 @@ impl Workspace {
         }
         self.modified = true;
         self.note = format!("Renamed {old} to {new}");
-        true
-    }
-
-    /// Select by editing context before considering guards. An unrelated contextual agent group
-    /// is not a candidate; a stale group in this context remains the next action and blocks replay.
-    pub(crate) fn metadata_history_index(&self, redo: bool) -> Option<usize> {
-        let entries = if redo {
-            &self.metadata_redo
-        } else {
-            &self.metadata_undo
-        };
-        entries.iter().rposition(|edit| {
-            if matches!(edit, MetadataEdit::DocumentGroup { .. }) {
-                return self.document_group_in_context(edit);
-            }
-            if !matches!(self.mode, Mode::Editor(_)) {
-                return true;
-            }
-            let glyph = match edit {
-                MetadataEdit::Rename { before, after, .. } => {
-                    if redo {
-                        before
-                    } else {
-                        after
-                    }
-                }
-                MetadataEdit::Unicode { glyph, .. }
-                | MetadataEdit::SourceMetadata { glyph, .. }
-                | MetadataEdit::Interpolation { glyph, .. }
-                | MetadataEdit::LayerStructure { glyph, .. }
-                | MetadataEdit::DocumentLayer { glyph, .. } => glyph,
-                MetadataEdit::DocumentGroup { .. } => return false,
-            };
-            *glyph == self.session.glyph_name
-        })
-    }
-
-    /// Undo or redo metadata when it is next in the active glyph's history.
-    pub(crate) fn metadata_history_step(&mut self, redo: bool) -> bool {
-        let Some(index) = self.metadata_history_index(redo) else {
-            return false;
-        };
-        let edit = if redo {
-            self.metadata_redo[index].clone()
-        } else {
-            self.metadata_undo[index].clone()
-        };
-        let (expected, undo_depth) = match &edit {
-            MetadataEdit::DocumentGroup { .. } => return self.document_group_step(&edit, redo),
-            MetadataEdit::Rename {
-                before,
-                after,
-                undo_depth,
-                ..
-            } => (if redo { before } else { after }, *undo_depth),
-            MetadataEdit::Unicode {
-                glyph, undo_depth, ..
-            }
-            | MetadataEdit::SourceMetadata {
-                glyph, undo_depth, ..
-            }
-            | MetadataEdit::Interpolation {
-                glyph, undo_depth, ..
-            }
-            | MetadataEdit::LayerStructure {
-                glyph, undo_depth, ..
-            } => (glyph, *undo_depth),
-            MetadataEdit::DocumentLayer {
-                glyph,
-                layer_history_depth,
-                ..
-            } => (
-                glyph,
-                if redo {
-                    layer_history_depth.saturating_sub(1)
-                } else {
-                    *layer_history_depth
-                },
-            ),
-        };
-        let current_name = match self.mode {
-            Mode::Editor(_) => Some(self.session.glyph_name.as_str()),
-            Mode::Overview => self
-                .selected
-                .and_then(|index| self.font.glyphs.get(index))
-                .map(|glyph| glyph.name.as_str()),
-            Mode::Graph => None,
-        };
-        if matches!(self.mode, Mode::Editor(_)) && current_name != Some(expected.as_str()) {
-            return false;
-        }
-        if self.font.index_of(expected).is_none() {
-            return false;
-        }
-        let depth = self.font.history_depth(expected, HistoryDirection::Undo);
-        if depth != undo_depth {
-            // A lower depth means an older glyph edit must redo first; a
-            // higher depth means a later edit must undo first.
-            return false;
-        }
-        let note = match &edit {
-            MetadataEdit::DocumentGroup { .. } => return false,
-            MetadataEdit::Rename { before, after, .. } => {
-                let (old, new) = if redo {
-                    (before, after)
-                } else {
-                    (after, before)
-                };
-                if !self.rename_without_history(old, new) {
-                    return false;
-                }
-                format!("{} rename to {new}", if redo { "Redid" } else { "Undid" })
-            }
-            MetadataEdit::Unicode {
-                glyph,
-                source_ids,
-                before,
-                after,
-                ..
-            } => {
-                let values = if redo { after } else { before };
-                let Some(values) = self.reorder_source_snapshot(source_ids, values) else {
-                    return false;
-                };
-                if !self.apply_unicode_snapshot(glyph, &values) {
-                    return false;
-                }
-                format!(
-                    "{} Unicode for {glyph}",
-                    if redo { "Redid" } else { "Undid" }
-                )
-            }
-            MetadataEdit::LayerStructure { label, .. } => {
-                self.park();
-                match self.font.project.undo_sources(if redo {
-                    HistoryDirection::Redo
-                } else {
-                    HistoryDirection::Undo
-                }) {
-                    Ok(true) => {
-                        // A restored or removed layer changes which layers exist to show
-                        // and edit; a choice that no longer exists falls back to the master.
-                        let project = &self.font.project;
-                        self.visible_layers.retain(|address| {
-                            project
-                                .document_layer(&address.glyph, &address.layer)
-                                .is_some()
-                        });
-                        self.refresh_source_views();
-                        self.modified = true;
-                    }
-                    Ok(false) => return false,
-                    Err(error) => {
-                        self.note = error;
-                        return true;
-                    }
-                }
-                format!("{} {label}", if redo { "Redid" } else { "Undid" })
-            }
-            MetadataEdit::Interpolation { .. } => {
-                let direction = if redo {
-                    HistoryDirection::Redo
-                } else {
-                    HistoryDirection::Undo
-                };
-                match self.font.project.replay_hoi_history(direction) {
-                    Ok(runebender::font::history::HistoryReplayOutcome::Applied) => {
-                        self.cancel_interpolation_draft();
-                        self.modified = true;
-                    }
-                    Ok(_) => return false,
-                    Err(error) => {
-                        self.note = error.to_string();
-                        return true;
-                    }
-                }
-                format!("{} interpolation", if redo { "Redid" } else { "Undid" })
-            }
-            MetadataEdit::SourceMetadata { label, .. } => {
-                let direction = if redo {
-                    HistoryDirection::Redo
-                } else {
-                    HistoryDirection::Undo
-                };
-                let Ok(DocumentHistoryReplayOutcome::Changed { .. }) = self
-                    .font
-                    .project
-                    .replay_document_source_metadata_history(direction)
-                else {
-                    return false;
-                };
-                self.features_buf = self.font.feature_text().to_owned();
-                self.features_edited = false;
-                self.refresh_metric_bufs();
-                self.modified = true;
-                format!("{} {label}", if redo { "Redid" } else { "Undid" })
-            }
-            MetadataEdit::DocumentLayer {
-                address,
-                label,
-                layer_history_depth,
-                component_selection,
-                ..
-            } => {
-                let expected_depth = if redo {
-                    layer_history_depth.saturating_sub(1)
-                } else {
-                    *layer_history_depth
-                };
-                if self
-                    .font
-                    .project
-                    .document_layer_history_depth(address, HistoryDirection::Undo)
-                    != expected_depth
-                {
-                    return false;
-                }
-                let direction = if redo {
-                    HistoryDirection::Redo
-                } else {
-                    HistoryDirection::Undo
-                };
-                let Ok(DocumentHistoryReplayOutcome::Changed { change, .. }) = self
-                    .font
-                    .project
-                    .replay_document_layer_history(address, direction)
-                else {
-                    return false;
-                };
-                self.refresh_changed_glyphs(&change);
-                if crate::application::editor::session::moves_anchors(label) {
-                    self.realign_composites_using(&change);
-                }
-                if self.session.canonical_address() == Some(address)
-                    && self.reload_canonical_layer(address)
-                {
-                    let selected = if redo {
-                        component_selection.1
-                    } else {
-                        component_selection.0
-                    };
-                    let session = Arc::make_mut(&mut self.session);
-                    session.selected_component = None;
-                    if let Some(component) = selected {
-                        let _ = session.select_component_id(component);
-                    }
-                    if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                        tab.session = self.session.clone();
-                    }
-                    self.refresh_coord_bufs();
-                }
-                self.modified = true;
-                format!("{} {label}", if redo { "Redid" } else { "Undid" })
-            }
-        };
-        let edit = if redo {
-            self.metadata_redo.remove(index)
-        } else {
-            self.metadata_undo.remove(index)
-        };
-        let entries = if redo {
-            &mut self.metadata_undo
-        } else {
-            &mut self.metadata_redo
-        };
-        let position = entries.partition_point(|candidate| {
-            if redo {
-                candidate.revision() < edit.revision()
-            } else {
-                candidate.revision() > edit.revision()
-            }
-        });
-        entries.insert(position, edit);
-        self.note = note;
-        true
-    }
-
-    pub(crate) fn can_metadata_history_step(&self, redo: bool) -> bool {
-        let Some(index) = self.metadata_history_index(redo) else {
-            return false;
-        };
-        let edit = if redo {
-            &self.metadata_redo[index]
-        } else {
-            &self.metadata_undo[index]
-        };
-        let (expected, undo_depth) = match edit {
-            MetadataEdit::DocumentGroup { .. } => return self.can_document_group_step(edit, redo),
-            MetadataEdit::Rename {
-                before,
-                after,
-                undo_depth,
-                ..
-            } => (if redo { before } else { after }, *undo_depth),
-            MetadataEdit::Unicode {
-                glyph, undo_depth, ..
-            }
-            | MetadataEdit::SourceMetadata {
-                glyph, undo_depth, ..
-            }
-            | MetadataEdit::Interpolation {
-                glyph, undo_depth, ..
-            }
-            | MetadataEdit::LayerStructure {
-                glyph, undo_depth, ..
-            } => (glyph, *undo_depth),
-            MetadataEdit::DocumentLayer {
-                glyph,
-                layer_history_depth,
-                ..
-            } => (
-                glyph,
-                if redo {
-                    layer_history_depth.saturating_sub(1)
-                } else {
-                    *layer_history_depth
-                },
-            ),
-        };
-        let current_name = match self.mode {
-            Mode::Editor(_) => Some(self.session.glyph_name.as_str()),
-            Mode::Overview => self
-                .selected
-                .and_then(|index| self.font.glyphs.get(index))
-                .map(|glyph| glyph.name.as_str()),
-            Mode::Graph => None,
-        };
-        let source_metadata_available = !matches!(edit, MetadataEdit::SourceMetadata { .. })
-            || self
-                .font
-                .project
-                .can_replay_document_source_metadata_history(if redo {
-                    HistoryDirection::Redo
-                } else {
-                    HistoryDirection::Undo
-                });
-        let document_layer_available = match edit {
-            MetadataEdit::DocumentLayer {
-                address,
-                layer_history_depth,
-                ..
-            } => {
-                let expected_depth = if redo {
-                    layer_history_depth.saturating_sub(1)
-                } else {
-                    *layer_history_depth
-                };
-                self.font.project.can_replay_document_layer_history(
-                    address,
-                    if redo {
-                        HistoryDirection::Redo
-                    } else {
-                        HistoryDirection::Undo
-                    },
-                ) && self
-                    .font
-                    .project
-                    .document_layer_history_depth(address, HistoryDirection::Undo)
-                    == expected_depth
-            }
-            _ => true,
-        };
-        source_metadata_available
-            && document_layer_available
-            && (!matches!(self.mode, Mode::Editor(_)) || current_name == Some(expected.as_str()))
-            && self.font.index_of(expected).is_some()
-            && self.font.history_depth(expected, HistoryDirection::Undo) == undo_depth
-    }
-
-    fn reorder_source_snapshot<T: Clone>(
-        &self,
-        ids: &[runebender::font::variable::SourceId],
-        values: &[T],
-    ) -> Option<Vec<T>> {
-        if ids.len() != self.font.master_count() {
-            return None;
-        }
-        (0..self.font.master_count())
-            .map(|index| {
-                let id = self.font.project.source_id(index)?;
-                let original = ids.iter().position(|candidate| *candidate == id)?;
-                values.get(original).cloned()
-            })
-            .collect()
     }
 
     /// The overview panel writes to the highlighted cell, not to a
@@ -942,19 +501,7 @@ impl Workspace {
         if width.is_finite()
             && let Some(i) = self.selected
         {
-            let glyph = self.font.glyphs[i].name.clone();
             if self.font.set_glyph_advance(i, width) {
-                self.overview_undo.push(OverviewEditBatch {
-                    source: self
-                        .font
-                        .project
-                        .source_id(self.font.active())
-                        .expect("active source identity"),
-                    glyphs: vec![glyph],
-                    revision: self.font.project.document_revision(),
-                });
-                self.overview_redo.clear();
-                self.metadata_redo.clear();
                 self.modified = true;
                 self.refresh_glyph_entry(i);
             }
@@ -981,7 +528,7 @@ impl Workspace {
                 return;
             };
             let (mark_label, mark_color) = semantic_mark(label.as_deref());
-            let mut changed = Vec::new();
+            let mut edits = Vec::new();
             for index in indices {
                 let Some(name) = self.font.glyphs.get(index).map(|glyph| glyph.name.clone()) else {
                     continue;
@@ -998,25 +545,16 @@ impl Workspace {
                 if transaction.draft_mut().set_mark(mark_label, mark_color) != Ok(true) {
                     continue;
                 }
-                if matches!(
-                    self.font
-                        .project
-                        .commit_document_layer_transaction(transaction),
-                    Ok(runebender::font::project::DocumentEditOutcome::Changed { .. })
-                ) {
-                    changed.push(name);
-                }
+                edits.push(transaction);
             }
-            if changed.is_empty() {
+            let Ok(Some((group, change))) = self
+                .font
+                .project
+                .commit_document_layer_group("Set glyph mark", edits)
+            else {
                 return;
-            }
-            self.overview_undo.push(OverviewEditBatch {
-                source,
-                glyphs: changed,
-                revision: self.font.project.document_revision(),
-            });
-            self.overview_redo.clear();
-            self.metadata_redo.clear();
+            };
+            self.record_document_group(group, &change, DocumentGroupScope::Document);
             self.font.rebuild_cache();
             self.cells = Arc::new(cells_of(&self.font, &self.palette));
             self.modified = true;
@@ -1480,15 +1018,13 @@ mod size_tests {
                 app.overview_set_advance("600".into());
             }
             app.dispatch(AppAction::Undo);
-            assert_eq!(!app.metadata_redo.is_empty(), metadata_redo);
-            assert_eq!(!app.overview_redo.is_empty(), !metadata_redo);
+            assert_eq!(app.history_step_count(true), 1);
             if metadata_redo {
                 app.overview_set_advance("650".into());
             } else {
                 app.overview_set_unicode("0044".into());
             }
-            assert!(app.overview_redo.is_empty());
-            assert!(app.metadata_redo.is_empty());
+            assert_eq!(app.history_step_count(true), 0);
             let before_redo = app.font.project.document_snapshot();
             assert!(!app.can_overview_history_step(true));
             app.dispatch(AppAction::Redo);
@@ -1517,12 +1053,25 @@ mod size_tests {
         assert_eq!(app.font.glyphs[a].mark.as_deref(), Some("blue"));
         assert_eq!(app.font.glyphs[b].mark.as_deref(), Some("blue"));
         assert!(app.cells[a].mark.is_some() && app.cells[b].mark.is_some());
-        assert_eq!(
-            Some(app.overview_undo[0].source),
-            app.font.project.source_id(app.font.active())
+        let group = app
+            .font
+            .project
+            .next_document_history_group(HistoryDirection::Undo)
+            .unwrap();
+        let addresses = app.font.project.document_history_group_layers(group);
+        let source = app.font.project.source_id(app.font.active()).unwrap();
+        assert!(
+            addresses
+                .iter()
+                .all(|address| address.layer.source == source)
         );
-        assert_eq!(app.overview_undo[0].glyphs, vec!["mark_a", "mark_b"]);
-        let source = app.overview_undo[0].source;
+        assert_eq!(
+            addresses
+                .iter()
+                .map(|address| address.glyph.as_str())
+                .collect::<Vec<_>>(),
+            ["mark_a", "mark_b"]
+        );
         let layer = app
             .font
             .project
@@ -1530,15 +1079,6 @@ mod size_tests {
             .expect("the active source exists")
             .default_layer();
         for glyph in ["mark_a", "mark_b"] {
-            let address = runebender::font::variable::GlyphLayerAddress {
-                glyph: glyph.into(),
-                layer: layer.clone(),
-            };
-            assert!(
-                app.font
-                    .project
-                    .can_replay_document_layer_history(&address, HistoryDirection::Undo)
-            );
             let view = app
                 .font
                 .project
@@ -1552,15 +1092,29 @@ mod size_tests {
         assert!(app.font.glyphs[a].mark.is_none());
         assert!(app.font.glyphs[b].mark.is_none());
         assert!(app.cells[a].mark.is_none() && app.cells[b].mark.is_none());
-        assert_eq!(app.overview_redo[0].glyphs, vec!["mark_a", "mark_b"]);
+        assert_eq!(
+            app.font
+                .project
+                .next_document_history_group(HistoryDirection::Redo),
+            Some(group)
+        );
 
         app.undo_active_edit(true);
         assert_eq!(app.font.glyphs[a].mark.as_deref(), Some("blue"));
         assert_eq!(app.font.glyphs[b].mark.as_deref(), Some("blue"));
-        assert_eq!(app.overview_undo[0].glyphs, vec!["mark_a", "mark_b"]);
+        assert_eq!(
+            app.font
+                .project
+                .next_document_history_group(HistoryDirection::Undo),
+            Some(group)
+        );
 
         app.set_mark(Some("blue".into()));
-        assert_eq!(app.overview_undo.len(), 1, "a no-op adds no undo step");
+        assert_eq!(
+            app.history_step_count(false),
+            1,
+            "a no-op adds no undo step"
+        );
         std::fs::remove_dir_all(path).expect("remove disposable font");
     }
 
@@ -1712,7 +1266,7 @@ mod size_tests {
         let state = TextState::new(&TextInputs::new(&app.font).with_text("AV"));
         assert_eq!(state.buffer.layout(state.line_height).items[1].x, 420.0);
 
-        let history_len = app.metadata_undo.len();
+        let history_len = app.history_step_count(false);
         app.kern_value_buf = "NaN".into();
         app.set_kern_pair_from_bufs();
         assert_eq!(app.note, "kerning value must be finite");
@@ -1720,7 +1274,7 @@ mod size_tests {
             app.font.font_metadata().raw_kerning()["public.kern1.A"]["V"],
             -80.0
         );
-        assert_eq!(app.metadata_undo.len(), history_len);
+        assert_eq!(app.history_step_count(false), history_len);
 
         assert!(app.save());
         assert!(!app.modified);
@@ -1944,7 +1498,7 @@ mod size_tests {
         assert!(app.note.contains("control characters"));
         app.rename_anchor(anchor, "anchor.0");
         assert_eq!(app.font.project.document_snapshot(), before);
-        assert!(app.metadata_undo.is_empty());
+        assert!(app.history_step_count(false) == 0);
 
         app.rename_anchor(anchor, "top");
         assert_eq!(app.session.selected_anchor(), Some(anchor));
@@ -1960,7 +1514,7 @@ mod size_tests {
             .transform();
         assert_eq!(moved.as_coeffs(), [1.0, 0.0, 0.0, 1.0, 300.0, 700.0]);
         let after = app.font.project.document_snapshot();
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         app.undo_active_edit(false);
         assert_eq!(app.font.project.document_snapshot(), before);
         app.undo_active_edit(true);
@@ -1999,7 +1553,7 @@ mod size_tests {
         session.end_point_drag();
         app.sync_session_from(&mut session);
         app.session = Arc::new(session);
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         app.undo_open_glyph(false);
         assert_eq!(
             app.session.anchor_points()[0].1,

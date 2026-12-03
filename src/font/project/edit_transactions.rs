@@ -14,6 +14,10 @@ use crate::font::variable::GlyphId;
 use crate::font::variable::background::BackgroundEdit;
 use crate::font::{AnchorId, CanonicalLayerSnapshot, ContourId, DocumentEditError, PointId};
 
+#[path = "timeline.rs"]
+mod timeline;
+pub(super) use timeline::{Checkpoint, Scope};
+
 const MAX_EDIT_LAYERS: usize = 64;
 const MAX_EDIT_OPERATIONS: usize = 256;
 const MAX_HISTORY_GROUPS: usize = 128;
@@ -252,6 +256,8 @@ pub enum DocumentEditTransactionError {
         /// First affected address that no longer matches the group's expected side.
         address: GlyphLayerAddress,
     },
+    /// A document-wide transaction no longer matches its captured source or metadata state.
+    StaleDocument,
     /// The bounded session history no longer retains this group.
     UnknownHistoryGroup(EditHistoryGroupId),
     /// Undo or redo was requested from the wrong side of this group.
@@ -290,6 +296,7 @@ impl std::fmt::Display for DocumentEditTransactionError {
                 "edit history group {} conflicts at {} in {}",
                 group.0, address.glyph, address.layer.name
             ),
+            Self::StaleDocument => formatter.write_str("document changed after history capture"),
             Self::UnknownHistoryGroup(group) => {
                 write!(formatter, "edit history group {} is not retained", group.0)
             }
@@ -369,12 +376,14 @@ struct EditHistoryEntry {
     name: String,
     contents: EditHistoryContents,
     state: EditHistoryGroupState,
+    addressed_only: bool,
 }
 
 #[derive(Clone, Debug)]
 enum EditHistoryContents {
     Layers(Vec<SnapshotEdit>),
     Background(Box<BackgroundEdit>),
+    Checkpoint(Box<(Checkpoint, Checkpoint)>),
 }
 
 #[derive(Clone, Debug)]
@@ -409,6 +418,17 @@ impl EditTransactionHistory {
         name: String,
         contents: EditHistoryContents,
     ) -> EditHistoryGroupId {
+        self.groups.retain_mut(|entry| {
+            if entry.state == EditHistoryGroupState::Applied {
+                return true;
+            }
+            // An unrelated addressed redo can still be replayed through its exact live guard.
+            entry.addressed_only = true;
+            match entry.scope() {
+                Some(scope) => !contents.supersedes(scope),
+                None => false,
+            }
+        });
         let id = EditHistoryGroupId(self.next_id);
         self.next_id = self.next_id.wrapping_add(1).max(1);
         self.groups.push_back(EditHistoryEntry {
@@ -416,6 +436,7 @@ impl EditTransactionHistory {
             name,
             contents,
             state: EditHistoryGroupState::Applied,
+            addressed_only: false,
         });
         if self.groups.len() > MAX_HISTORY_GROUPS {
             self.groups.pop_front();
@@ -497,8 +518,6 @@ impl Project {
         anchor: AnchorId,
         name: &str,
     ) -> Result<Option<(EditHistoryGroupId, DocumentChange)>, String> {
-        use crate::font::composites::realign_document_layer;
-
         let mut renamed = self
             .begin_document_layer_transaction(address)
             .map_err(|error| error.to_string())?;
@@ -509,6 +528,17 @@ impl Project {
         {
             return Ok(None);
         }
+        self.commit_document_anchor_edit("rename anchor", renamed)
+    }
+
+    /// Publish an edited anchor layer and every direct composite alignment as one user action.
+    pub fn commit_document_anchor_edit(
+        &mut self,
+        name: &str,
+        mut renamed: CanonicalLayerTransaction,
+    ) -> Result<Option<(EditHistoryGroupId, DocumentChange)>, String> {
+        use crate::font::composites::realign_document_layer;
+        let address = renamed.address().clone();
         realign_document_layer(
             renamed.draft_mut(),
             |base| self.document_layer(base, &address.layer),
@@ -519,7 +549,7 @@ impl Project {
         let mut edits = Vec::new();
         let renamed_layer = renamed.draft().view();
         for dependent in self.variable.dependent_component_layers(&address.glyph) {
-            if dependent.layer != address.layer || &dependent == address {
+            if dependent.layer != address.layer || dependent == address {
                 continue;
             }
             let mut edit = self
@@ -542,7 +572,7 @@ impl Project {
             }
         }
         edits.push(renamed);
-        self.commit_document_layer_group("rename anchor", edits)
+        self.commit_document_layer_group(name, edits)
             .map_err(|error| error.to_string())
     }
 
@@ -551,14 +581,6 @@ impl Project {
         mut edit: BackgroundEdit,
     ) -> Result<Option<(EditHistoryGroupId, DocumentChange)>, String> {
         let change = self.publish_background_edit(&mut edit, true)?;
-        for address in edit
-            .reads
-            .iter()
-            .map(CanonicalLayerSnapshot::address)
-            .chain(edit.writes.iter().map(|write| &write.address))
-        {
-            self.document_history.clear_redo(address);
-        }
         let group = self.edit_transaction_history.record_contents(
             edit.label.into(),
             EditHistoryContents::Background(Box::new(edit)),
@@ -665,9 +687,6 @@ impl Project {
             .map(|edit| edit.after.clone())
             .collect::<Vec<_>>();
         let change = self.commit_edit_replacements(&replacements)?;
-        for address in change.affected_layers() {
-            self.document_history.clear_redo(address);
-        }
         let group = self.edit_transaction_history.record(history_name, edits);
         Ok(Some((group, change)))
     }
@@ -970,9 +989,6 @@ impl Project {
             .collect::<Vec<_>>();
         let before_revision = self.variable.revision;
         let change = self.commit_edit_replacements(&replacements)?;
-        for address in change.affected_layers() {
-            self.document_history.clear_redo(address);
-        }
         let history_group = self
             .edit_transaction_history
             .record(transaction.history_name, edits);
@@ -1011,6 +1027,17 @@ impl Project {
             .edit_transaction_history
             .replay_entry(group, direction)?;
         match &entry.contents {
+            EditHistoryContents::Checkpoint(pair) => {
+                let expected = match direction {
+                    HistoryDirection::Undo => &pair.1,
+                    HistoryDirection::Redo => &pair.0,
+                };
+                if expected.matches(self) {
+                    Ok(())
+                } else {
+                    Err(DocumentEditTransactionError::StaleDocument)
+                }
+            }
             EditHistoryContents::Layers(edits) => self.validate_history_group_snapshots(
                 group,
                 edits.iter().map(|edit| match direction {
@@ -1062,7 +1089,23 @@ impl Project {
             let index = history.replay_index(group, direction)?;
             let entry = &mut history.groups[index];
             let before_revision = self.variable.revision;
+            let mut rebind = None;
             let change = match &mut entry.contents {
+                EditHistoryContents::Checkpoint(pair) => {
+                    let (expected, replacement) = match direction {
+                        HistoryDirection::Undo => (&pair.1, &pair.0),
+                        HistoryDirection::Redo => (&pair.0, &pair.1),
+                    };
+                    if !expected.matches(self) {
+                        return Err(DocumentEditTransactionError::StaleDocument);
+                    }
+                    if let (Checkpoint::Glyphs(_, Some(old)), Checkpoint::Glyphs(_, Some(new))) =
+                        (expected, replacement)
+                    {
+                        rebind = Some((old.clone(), new.clone()));
+                    }
+                    replacement.restore(self, expected)?
+                }
                 EditHistoryContents::Layers(edits) => {
                     let plan = EditTransactionHistory::replay_plan(edits, direction);
                     self.validate_history_group_snapshots(group, &plan.expected)?;
@@ -1078,6 +1121,9 @@ impl Project {
                         },
                     })?,
             };
+            if let Some((old, new)) = rebind {
+                history.rename_glyph(&old, &new);
+            }
             history.finish_replay(group, direction);
             let state = match direction {
                 HistoryDirection::Undo => EditHistoryGroupState::Undone,

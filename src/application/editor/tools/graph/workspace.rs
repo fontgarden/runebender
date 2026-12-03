@@ -2027,7 +2027,7 @@ json.dump({"schema_version":1,"job_id":p["job_id"],"input_hash":p["input_hash"],
         app.mode = crate::application::workspace::Mode::Graph;
         let graph_before_undo =
             serde_json::to_value(app.live_graph_session().unwrap().snapshot()).unwrap();
-        assert!(app.can_metadata_history_step(false));
+        assert!(app.can_editor_history_step(false));
         app.undo_active_edit(false);
         assert_eq!(
             app.font
@@ -2041,7 +2041,7 @@ json.dump({"schema_version":1,"job_id":p["job_id"],"input_hash":p["input_hash"],
             app.font.project.capture_document_layer(&address).unwrap(),
             before
         );
-        assert!(app.can_metadata_history_step(true));
+        assert!(app.can_editor_history_step(true));
         app.undo_active_edit(true);
         assert_eq!(
             app.font.project.capture_document_layer(&address).unwrap(),

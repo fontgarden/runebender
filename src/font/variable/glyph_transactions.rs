@@ -3,7 +3,6 @@
 
 //! Stable glyph identity and canonical whole-glyph storage transactions.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use babelfont::Glyph;
@@ -218,21 +217,36 @@ impl CanonicalSourceStructureSnapshot {
             if geometry.name == old {
                 continue;
             }
-            for layer in &mut geometry.layers {
-                let Some((_, preserved)) =
-                    self.glyphs
-                        .get_mut(geometry.name.as_str())
-                        .and_then(|glyph| {
-                            glyph.layers.iter_mut().find(|(id, _)| {
-                                layer.id.as_deref()
-                                    == Some(crate::font::babelfont::layer_key(id).as_str())
-                            })
-                        })
-                else {
+            let Some(record) = self.glyphs.get(geometry.name.as_str()) else {
+                continue;
+            };
+            let mut changed = Vec::new();
+            for (layer_index, layer) in geometry.layers.iter().enumerate() {
+                let Some((id, preserved)) = record.layers.iter().find(|(id, _)| {
+                    layer.id.as_deref() == Some(crate::font::babelfont::layer_key(id).as_str())
+                }) else {
                     continue;
                 };
+                if crate::font::babelfont::glyph_transactions::references_glyph(
+                    layer, preserved, old,
+                ) {
+                    changed.push((layer_index, id.clone()));
+                }
+            }
+            if changed.is_empty() {
+                continue;
+            }
+            let record = self
+                .glyphs
+                .get_mut(geometry.name.as_str())
+                .expect("canonical glyph exists");
+            for (index, id) in changed {
+                let preserved = record.layers.get_mut(&id).expect("canonical layer exists");
                 crate::font::babelfont::glyph_transactions::rename_references(
-                    layer, preserved, old, new,
+                    &mut geometry.layers[index],
+                    preserved,
+                    old,
+                    new,
                 );
             }
         }

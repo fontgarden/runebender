@@ -111,8 +111,8 @@ fn unchanged_editor_release_skips_the_real_edited_callback_and_retains_redo() {
 
     workspace.modified = false;
     let revision = workspace.font.project.document_revision();
-    let undo = workspace.metadata_undo.len();
-    let redo = workspace.metadata_redo.len();
+    let undo = workspace.history_step_count(false);
+    let redo = workspace.history_step_count(true);
     let callbacks = std::cell::Cell::new(0);
 
     let mut unchanged = (*workspace.session).clone();
@@ -154,8 +154,8 @@ fn unchanged_editor_release_skips_the_real_edited_callback_and_retains_redo() {
     assert_eq!(callbacks.get(), 0);
     assert!(!workspace.modified);
     assert_eq!(workspace.font.project.document_revision(), revision);
-    assert_eq!(workspace.metadata_undo.len(), undo);
-    assert_eq!(workspace.metadata_redo.len(), redo);
+    assert_eq!(workspace.history_step_count(false), undo);
+    assert_eq!(workspace.history_step_count(true), redo);
     assert!(workspace.font.project.can_replay_document_layer_history(
         &address,
         runebender::font::history::HistoryDirection::Redo,

@@ -162,13 +162,6 @@ impl<S: PartialEq> UndoStack<S> {
         }
     }
 
-    /// Forget the redo steps, returning whether there were any.
-    fn clear_redo(&mut self) -> bool {
-        let changed = !self.redo.is_empty();
-        self.redo.clear();
-        changed
-    }
-
     /// Forget every step, such as after replacing the open document.
     pub fn clear(&mut self) {
         self.undo.clear();
@@ -382,16 +375,6 @@ impl DocumentHistory {
     /// Drop the newest undo step after an operation reports no usable change.
     pub fn discard_last(&mut self, address: &GlyphLayerAddress) -> bool {
         self.layers.discard_last(address)
-    }
-
-    /// Invalidate an addressed redo branch when a new grouped edit supersedes it.
-    ///
-    /// Group replay deliberately does not call this: it must retain later per-layer redo entries.
-    pub(crate) fn clear_redo(&mut self, address: &GlyphLayerAddress) -> bool {
-        self.layers
-            .stacks
-            .get_mut(address)
-            .is_some_and(UndoStack::clear_redo)
     }
 
     /// Undo or redo one canonical layer step through guarded Project restoration.

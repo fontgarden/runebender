@@ -14,7 +14,7 @@
 use crate::application::editor::session::{PointView, Session};
 use crate::application::font_model::FontModel;
 use crate::application::platform::host;
-use crate::application::workspace::{MetadataEdit, Tab, TextContext, Workspace};
+use crate::application::workspace::{Tab, TextContext, Workspace};
 use std::sync::Arc;
 
 use masonry::kurbo::{Affine, BezPath, Line, Point, Vec2};
@@ -465,15 +465,15 @@ impl Workspace {
 
     /// Before undo or redo, move into the part of the composite whose glyph the next step
     /// changes, so the history replays in order across the composite and its components.
-    pub(crate) fn follow_history_into_part(&mut self, redo: bool) {
-        let next = if redo {
-            self.metadata_redo.last()
-        } else {
-            self.metadata_undo.last()
-        };
-        let Some(MetadataEdit::DocumentLayer { glyph, .. }) = next else {
+    pub(crate) fn follow_history_into_part(
+        &mut self,
+        group: runebender::font::project::EditHistoryGroupId,
+    ) {
+        let addresses = self.font.project.document_history_group_layers(group);
+        let Some(target) = addresses.first() else {
             return;
         };
+        let glyph = &target.glyph;
         if *glyph == self.session.glyph_name {
             return;
         }

@@ -671,6 +671,26 @@ pub(in crate::font) fn rename_layer(preserved: &mut LayerPreservation, new_name:
     true
 }
 
+/// Whether renaming this glyph would change a component or metrics key on the layer.
+pub(in crate::font) fn references_glyph(
+    layer: &Layer,
+    preserved: &LayerPreservation,
+    name: &str,
+) -> bool {
+    layer
+        .components()
+        .any(|component| component.reference == name)
+        || [&preserved.left_metrics_key, &preserved.right_metrics_key]
+            .into_iter()
+            .any(|value| {
+                value
+                    .as_ref()
+                    .and_then(plist::Value::as_string)
+                    .and_then(parse_metrics_key)
+                    .is_some_and(|formula| formula.referenced_glyph() == Some(name))
+            })
+}
+
 /// Rename component and metrics-formula references inside one canonical layer.
 pub(in crate::font) fn rename_references(
     layer: &mut Layer,

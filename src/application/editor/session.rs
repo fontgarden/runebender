@@ -16,7 +16,7 @@ use crate::application::font_model::FontModel;
 use crate::application::platform::host;
 use crate::application::view::canvas::grid::cells_of;
 use crate::application::view::panels::sections::metric_bufs;
-use crate::application::workspace::{MetadataEdit, Mode, Tab, TextContext, Tool, Workspace};
+use crate::application::workspace::{Mode, Tab, TextContext, Tool, Workspace};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -3190,58 +3190,48 @@ impl Workspace {
         if session.sync_rejected {
             return SessionSyncOutcome::Rejected;
         }
-        let name = session.glyph_name.clone();
         let mut outcome = SessionSyncOutcome::Unchanged;
         let mut retain_session = true;
-        if let Some(mut transaction) = session.pending_canonical.take() {
+        if let Some(transaction) = session.pending_canonical.take() {
             let label = session
                 .pending_canonical_label
                 .take()
                 .unwrap_or("canonical editor edit");
             let address = transaction.address().clone();
-            let alignment = if moves_anchors(label) {
-                let layer = address.layer.clone();
-                let project = &self.font.project;
-                runebender::font::composites::realign_document_layer(
-                    transaction.draft_mut(),
-                    |glyph| project.document_layer(glyph, &layer),
-                    true,
-                )
+            let commit = if moves_anchors(label) {
+                self.font
+                    .project
+                    .commit_document_anchor_edit(label, transaction)
+                    .map(|result| {
+                        let revision = self.font.project.document_revision();
+                        match result {
+                            Some((_, change)) => {
+                                runebender::font::project::DocumentEditOutcome::Changed {
+                                    revision,
+                                    change,
+                                }
+                            }
+                            None => runebender::font::project::DocumentEditOutcome::Unchanged {
+                                revision,
+                            },
+                        }
+                    })
             } else {
-                Ok(false)
-            };
-            let commit = alignment.map_err(|error| error.to_string()).and_then(|_| {
                 self.font
                     .project
                     .commit_document_layer_transaction(transaction)
                     .map_err(|error| error.to_string())
-            });
+            };
             match commit {
                 Ok(runebender::font::project::DocumentEditOutcome::Changed { change, .. }) => {
                     outcome = SessionSyncOutcome::Changed;
                     // The grid, rail, previews and text inputs read cached glyph entries,
                     // not the project, so refresh this glyph and the composites using it.
                     self.refresh_changed_glyphs(&change);
-                    if moves_anchors(label) {
-                        self.realign_composites_using(&change);
-                    }
-                    let layer_history_depth = self.font.project.document_layer_history_depth(
-                        &address,
-                        runebender::font::history::HistoryDirection::Undo,
+                    self.remember_layer_selection(
+                        label,
+                        (self.session.selected_component, session.selected_component),
                     );
-                    self.metadata_undo.push(MetadataEdit::DocumentLayer {
-                        revision: self.font.project.document_revision(),
-                        glyph: name.clone(),
-                        address: address.clone(),
-                        label: label.into(),
-                        layer_history_depth,
-                        component_selection: (
-                            self.session.selected_component,
-                            session.selected_component,
-                        ),
-                    });
-                    self.metadata_redo.clear();
-                    self.overview_redo.clear();
                     if !session.reload_from_project(&self.font.project, &address) {
                         self.note = "The committed glyph layer could not be reloaded".into();
                         session.sync_rejected = true;
@@ -3284,39 +3274,6 @@ impl Workspace {
         outcome
     }
 
-    /// Realign the anchor-locked components of the composites that place a glyph whose anchors
-    /// just moved, as Glyphs keeps them aligned.
-    ///
-    /// Each composite that moves commits as its own step in its layer's history. Undoing the
-    /// anchor edit realigns them again, back to where the anchors are now.
-    pub(crate) fn realign_composites_using(
-        &mut self,
-        change: &runebender::font::project::DocumentChange,
-    ) {
-        for address in change.dependent_layers() {
-            let Ok(mut transaction) = self.font.project.begin_document_layer_transaction(address)
-            else {
-                continue;
-            };
-            let project = &self.font.project;
-            let realigned = runebender::font::composites::realign_document_layer(
-                transaction.draft_mut(),
-                |name| project.document_layer(name, &address.layer),
-                true,
-            );
-            if realigned != Ok(true) {
-                continue;
-            }
-            if let Ok(runebender::font::project::DocumentEditOutcome::Changed { change, .. }) = self
-                .font
-                .project
-                .commit_document_layer_transaction(transaction)
-            {
-                self.refresh_changed_glyphs(&change);
-            }
-        }
-    }
-
     /// Rebase the open transitional session after a canonical layer commit or replay.
     pub(crate) fn reload_canonical_layer(
         &mut self,
@@ -3342,272 +3299,6 @@ impl Workspace {
         self.refresh_coord_bufs();
         self.modified = true;
         true
-    }
-
-    /// Undo or redo the open glyph through Project-owned history, then reload the canonical
-    /// session.
-    pub(crate) fn undo_open_glyph(&mut self, redo: bool) {
-        let Mode::Editor(_) = self.mode else {
-            return;
-        };
-        if self.cancel_interpolation_draft() {
-            return;
-        }
-        self.follow_history_into_part(redo);
-        if !self.overview_metadata_is_next(redo)
-            && let Some(index) = self.overview_history_index(redo)
-        {
-            self.replay_overview_history(index, redo);
-            return;
-        }
-        if self.metadata_history_step(redo) {
-            return;
-        }
-        let Some(address) = self.font.active_layer_address(&self.session.glyph_name) else {
-            return;
-        };
-        let direction = if redo {
-            runebender::font::history::HistoryDirection::Redo
-        } else {
-            runebender::font::history::HistoryDirection::Undo
-        };
-        let Ok(runebender::font::project::DocumentHistoryReplayOutcome::Changed { change, .. }) =
-            self.font
-                .project
-                .replay_document_layer_history(&address, direction)
-        else {
-            self.note = if redo {
-                "Nothing to redo"
-            } else {
-                "Nothing to undo"
-            }
-            .into();
-            return;
-        };
-        self.refresh_changed_glyphs(&change);
-        let mut session = (*self.session).clone();
-        if !session.reload_from_project(&self.font.project, &address) {
-            return;
-        }
-        self.session = Arc::new(session);
-        if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-            tab.session = self.session.clone();
-        }
-        self.refresh_cells_if_reshaped();
-        self.refresh_metric_bufs();
-        self.refresh_coord_bufs();
-        self.modified = true;
-        self.note.clear();
-    }
-
-    fn overview_history_index(&self, redo: bool) -> Option<usize> {
-        let entries = if redo {
-            &self.overview_redo
-        } else {
-            &self.overview_undo
-        };
-        entries.iter().rposition(|batch| {
-            !matches!(self.mode, Mode::Editor(_))
-                || (Some(batch.source) == self.font.project.source_id(self.font.active())
-                    && batch.glyphs.contains(&self.session.glyph_name))
-        })
-    }
-
-    /// Editor availability follows the same applicable overview and metadata action as dispatch.
-    pub(crate) fn can_editor_history_step(&self, redo: bool) -> bool {
-        if !self.overview_metadata_is_next(redo) {
-            return self.can_overview_history_step(redo);
-        }
-        let metadata = self.metadata_history_index(redo).map(|index| {
-            if redo {
-                &self.metadata_redo[index]
-            } else {
-                &self.metadata_undo[index]
-            }
-        });
-        if matches!(metadata, Some(MetadataEdit::DocumentGroup { .. })) {
-            return self.can_metadata_history_step(redo);
-        }
-        self.can_metadata_history_step(redo)
-            || self.font.can_replay_history(
-                &self.session.glyph_name,
-                if redo {
-                    runebender::font::history::HistoryDirection::Redo
-                } else {
-                    runebender::font::history::HistoryDirection::Undo
-                },
-            )
-    }
-
-    fn overview_metadata_is_next(&self, redo: bool) -> bool {
-        let batch = self.overview_history_index(redo).map(|index| {
-            if redo {
-                &self.overview_redo[index]
-            } else {
-                &self.overview_undo[index]
-            }
-        });
-        let metadata = self.metadata_history_index(redo).map(|index| {
-            if redo {
-                &self.metadata_redo[index]
-            } else {
-                &self.metadata_undo[index]
-            }
-        });
-        match (batch, metadata) {
-            (None, _) => true,
-            (Some(_), None) => false,
-            (Some(batch), Some(metadata)) => {
-                if redo {
-                    metadata.revision() < batch.revision
-                } else {
-                    metadata.revision() > batch.revision
-                }
-            }
-        }
-    }
-
-    /// Availability for the same chronological document action used by overview and graph Undo.
-    pub(crate) fn can_overview_history_step(&self, redo: bool) -> bool {
-        if self.overview_metadata_is_next(redo) {
-            return self.can_metadata_history_step(redo);
-        }
-        let Some(index) = self.overview_history_index(redo) else {
-            return false;
-        };
-        let batch = if redo {
-            &self.overview_redo[index]
-        } else {
-            &self.overview_undo[index]
-        };
-        let Some(source) = self.font.project.document_source(batch.source) else {
-            return false;
-        };
-        let layer = source.default_layer();
-        let direction = if redo {
-            runebender::font::history::HistoryDirection::Redo
-        } else {
-            runebender::font::history::HistoryDirection::Undo
-        };
-        batch.glyphs.iter().all(|glyph| {
-            self.font.project.can_replay_document_layer_history(
-                &runebender::font::variable::GlyphLayerAddress {
-                    glyph: glyph.clone(),
-                    layer: layer.clone(),
-                },
-                direction,
-            )
-        })
-    }
-
-    /// Undo in the active editing context. Overview actions may change a
-    /// multi-selection, so their per-glyph engine snapshots travel as one batch.
-    pub(crate) fn undo_active_edit(&mut self, redo: bool) {
-        // The graph's own history is handled by the command dispatcher. Its document fallback
-        // shares the overview's chronological history, independent of the highlighted glyph.
-        if matches!(self.mode, Mode::Editor(_)) {
-            self.undo_open_glyph(redo);
-            return;
-        }
-        if !matches!(self.mode, Mode::Overview | Mode::Graph) {
-            return;
-        }
-        let metadata_next = self.overview_metadata_is_next(redo);
-        if metadata_next {
-            // Do not fall through to an older layer edit when the next metadata action is stale.
-            self.metadata_history_step(redo);
-            return;
-        }
-        if let Some(index) = self.overview_history_index(redo) {
-            self.replay_overview_history(index, redo);
-        }
-    }
-
-    fn replay_overview_history(&mut self, index: usize, redo: bool) {
-        let batch = if redo {
-            self.overview_redo.remove(index)
-        } else {
-            self.overview_undo.remove(index)
-        };
-        let Some(layer) = self
-            .font
-            .project
-            .document_source(batch.source)
-            .map(|source| source.default_layer())
-        else {
-            self.note = "Restore the removed source before undoing its glyph edits".into();
-            if redo {
-                self.overview_redo.insert(index, batch);
-            } else {
-                self.overview_undo.insert(index, batch);
-            }
-            return;
-        };
-        let direction = if redo {
-            runebender::font::history::HistoryDirection::Redo
-        } else {
-            runebender::font::history::HistoryDirection::Undo
-        };
-        let addresses = batch
-            .glyphs
-            .iter()
-            .map(|glyph| runebender::font::variable::GlyphLayerAddress {
-                glyph: glyph.clone(),
-                layer: layer.clone(),
-            })
-            .collect::<Vec<_>>();
-        if !addresses.iter().all(|address| {
-            self.font
-                .project
-                .can_replay_document_layer_history(address, direction)
-        }) {
-            self.note = "The overview edit changed before history replay".into();
-            if redo {
-                self.overview_redo.insert(index, batch);
-            } else {
-                self.overview_undo.insert(index, batch);
-            }
-            return;
-        }
-        for address in &addresses {
-            if self
-                .font
-                .project
-                .replay_document_layer_history(address, direction)
-                .is_err()
-            {
-                self.note = "The overview edit changed before history replay".into();
-                if redo {
-                    self.overview_redo.insert(index, batch);
-                } else {
-                    self.overview_undo.insert(index, batch);
-                }
-                return;
-            }
-        }
-        if Some(batch.source) == self.font.project.source_id(self.font.active()) {
-            self.font.rebuild_cache();
-            if batch.glyphs.contains(&self.session.glyph_name)
-                && let Some(address) = self.font.active_layer_address(&self.session.glyph_name)
-            {
-                let _ = self.reload_canonical_layer(&address);
-            }
-        }
-        let entries = if redo {
-            &mut self.overview_undo
-        } else {
-            &mut self.overview_redo
-        };
-        let position = entries.partition_point(|candidate| {
-            if redo {
-                candidate.revision < batch.revision
-            } else {
-                candidate.revision > batch.revision
-            }
-        });
-        entries.insert(position, batch);
-        self.cells = Arc::new(cells_of(&self.font, &self.palette));
-        self.modified = true;
     }
 
     pub(crate) fn set_master(&mut self, index: usize) {
@@ -4127,7 +3818,7 @@ mod tests {
         assert_eq!(glyph.contours.len(), 1);
         assert_eq!(glyph.contours[0].points.len(), 7);
         assert_ne!(glyph.contours[0].points[0].typ, norad::PointType::Move);
-        assert_eq!(workspace.metadata_undo.len(), 4);
+        assert_eq!(workspace.history_step_count(false), 4);
 
         std::fs::remove_dir_all(path).expect("the fixture is removed");
     }

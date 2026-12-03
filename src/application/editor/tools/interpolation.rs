@@ -7,12 +7,11 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kurbo::{BezPath, CubicBez, Point, Rect, Shape, Vec2};
-use runebender::font::history::HistoryDirection;
 use runebender::font::hoi::HoiInterval;
 use runebender::font::model::hoi_trajectories::{HoiEasing, HoiTrajectory};
 use runebender::font::variable::GlyphLayerAddress;
 
-use crate::application::workspace::{MetadataEdit, Tool, Workspace};
+use crate::application::workspace::{Tool, Workspace};
 
 #[derive(Clone, Debug)]
 pub(crate) struct InterpolationState {
@@ -275,16 +274,7 @@ impl Workspace {
     }
 
     fn install_interpolation(&mut self, records: &[HoiTrajectory]) -> Result<(), String> {
-        let glyph = self.session.glyph_name.clone();
-        let undo_depth = self.font.history_depth(&glyph, HistoryDirection::Undo);
         if self.font.project.set_hoi_trajectories(records)? {
-            self.metadata_undo.push(MetadataEdit::Interpolation {
-                glyph,
-                undo_depth,
-                revision: self.font.project.document_revision(),
-            });
-            self.metadata_redo.clear();
-            self.overview_redo.clear();
             self.modified = true;
             self.note = "Interpolation updated".into();
         }
@@ -561,7 +551,7 @@ mod tests {
         );
         assert_eq!(app.font.project.document_revision(), revision);
         assert!(!app.modified);
-        assert!(app.metadata_undo.is_empty());
+        assert!(app.history_step_count(false) == 0);
         app.interpolation_event(InterpolationEvent::Cancel);
         assert_eq!(
             app.interpolation_canvas().unwrap().preview,
@@ -571,7 +561,7 @@ mod tests {
         let draft = app.interpolation_canvas().unwrap();
         app.interpolation_event(InterpolationEvent::Finish);
         assert_eq!(app.interpolation_canvas().unwrap().preview, draft.preview);
-        assert_eq!(app.metadata_undo.len(), 1);
+        assert_eq!(app.history_step_count(false), 1);
         assert_eq!(app.font.project.hoi_trajectories().unwrap().len(), 2);
         assert_eq!(
             app.interpolation_canvas().unwrap().endpoints,
@@ -633,7 +623,7 @@ mod tests {
         app.interpolation_event(InterpolationEvent::Finish);
         let records = app.font.project.hoi_trajectories().unwrap();
         let revision = app.font.project.document_revision();
-        let history = app.metadata_undo.len();
+        let history = app.history_step_count(false);
         let selected = app.interpolation.selected.clone();
         bend(&mut app, &[0], 80.0);
         app.set_interpolation_preview(1);
@@ -659,7 +649,7 @@ mod tests {
         app.interpolation_event(InterpolationEvent::Begin(vec![1]));
         assert_eq!(app.font.project.hoi_trajectories().unwrap(), records);
         assert_eq!(app.font.project.document_revision(), revision);
-        assert_eq!(app.metadata_undo.len(), history);
+        assert_eq!(app.history_step_count(false), history);
         assert_eq!(app.interpolation.selected, selected);
         app.set_interpolation_preview(0);
         assert!(!app.interpolation_canvas().unwrap().preview_only);
@@ -676,16 +666,16 @@ mod tests {
             original.connections[0].record.controls,
         )]));
         app.interpolation_event(InterpolationEvent::Finish);
-        assert!(app.metadata_undo.is_empty());
+        assert!(app.history_step_count(false) == 0);
         assert!(app.font.project.hoi_trajectories().unwrap().is_empty());
         bend(&mut app, &[0], 50.0);
         app.set_interpolation_interval(1);
         app.interpolation_event(InterpolationEvent::Finish);
-        assert!(app.metadata_undo.is_empty());
+        assert!(app.history_step_count(false) == 0);
         bend(&mut app, &[0], 50.0);
         app.select_tool(Tool::Select);
         app.interpolation_event(InterpolationEvent::Finish);
-        assert!(app.metadata_undo.is_empty());
+        assert!(app.history_step_count(false) == 0);
     }
 
     #[test]

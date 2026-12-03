@@ -12,7 +12,7 @@ use runebender::font::project::{
 };
 
 use crate::application::view::canvas::grid::cells_of;
-use crate::application::workspace::{DocumentGroupScope, MetadataEdit, Mode, Workspace};
+use crate::application::workspace::{DocumentGroupScope, HistoryView, Mode, Workspace};
 
 impl Workspace {
     pub(crate) fn record_document_group(
@@ -21,22 +21,9 @@ impl Workspace {
         change: &DocumentChange,
         scope: DocumentGroupScope,
     ) {
-        self.metadata_undo.retain(|edit| match edit {
-            MetadataEdit::DocumentGroup { group, .. } => self
-                .font
-                .project
-                .document_edit_history_group_state(*group)
-                .is_some(),
-            _ => true,
-        });
-        self.metadata_undo.push(MetadataEdit::DocumentGroup {
-            group,
-            addresses: change.affected_layers().to_vec(),
-            revision: self.font.project.document_revision(),
-            scope,
-        });
-        self.metadata_redo.clear();
-        self.overview_redo.clear();
+        if scope == DocumentGroupScope::Contextual {
+            self.remember_history_view(group, HistoryView::Contextual);
+        }
         self.refresh_document_group_change(change);
     }
 
@@ -121,64 +108,108 @@ impl Workspace {
         self.modified |= self.font.project.is_modified();
     }
 
-    pub(crate) fn document_group_in_context(&self, edit: &MetadataEdit) -> bool {
-        let MetadataEdit::DocumentGroup {
-            addresses, scope, ..
-        } = edit
-        else {
-            return false;
-        };
-        if *scope == DocumentGroupScope::Document || matches!(self.mode, Mode::Graph) {
-            return true;
-        }
-        let glyph = match self.mode {
-            Mode::Editor(_) => Some(self.session.glyph_name.as_str()),
-            Mode::Overview => self
-                .selected
-                .and_then(|index| self.font.glyphs.get(index))
-                .map(|glyph| glyph.name.as_str()),
-            Mode::Graph => None,
-        };
-        let Some(address) = glyph.and_then(|glyph| self.font.active_layer_address(glyph)) else {
-            return false;
-        };
-        addresses.iter().any(|target| {
-            target.glyph == address.glyph && target.layer.source == address.layer.source
-        })
+    fn remember_history_view(&mut self, group: EditHistoryGroupId, view: HistoryView) {
+        let project = &self.font.project;
+        self.history_views
+            .retain(|id, _| project.document_edit_history_group_state(*id).is_some());
+        self.history_views.insert(group, view);
     }
 
-    pub(crate) fn can_document_group_step(&self, edit: &MetadataEdit, redo: bool) -> bool {
-        let MetadataEdit::DocumentGroup { group, .. } = edit else {
-            return false;
-        };
+    pub(crate) fn remember_layer_selection(
+        &mut self,
+        label: &str,
+        selection: (
+            Option<runebender::font::ComponentId>,
+            Option<runebender::font::ComponentId>,
+        ),
+    ) {
+        self.font.project.name_latest_document_history_group(label);
+        if let Some(group) = self
+            .font
+            .project
+            .next_document_history_group(HistoryDirection::Undo)
+        {
+            self.remember_history_view(group, HistoryView::Selection(selection.0, selection.1));
+        }
+    }
+
+    pub(super) fn next_history_group(&self, redo: bool) -> Option<EditHistoryGroupId> {
+        self.font
+            .project
+            .document_history_groups(direction(redo))
+            .find(|group| {
+                if !matches!(self.history_views.get(group), Some(HistoryView::Contextual))
+                    || matches!(self.mode, Mode::Graph)
+                {
+                    return true;
+                }
+                let glyph = match self.mode {
+                    Mode::Editor(_) => Some(self.session.glyph_name.as_str()),
+                    Mode::Overview => self
+                        .selected
+                        .and_then(|index| self.font.glyphs.get(index))
+                        .map(|glyph| glyph.name.as_str()),
+                    Mode::Graph => None,
+                };
+                glyph
+                    .and_then(|glyph| self.font.active_layer_address(glyph))
+                    .is_some_and(|address| {
+                        self.font
+                            .project
+                            .document_history_group_layers(*group)
+                            .iter()
+                            .any(|target| {
+                                target.glyph == address.glyph
+                                    && target.layer.source == address.layer.source
+                            })
+                    })
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn history_step_count(&self, redo: bool) -> usize {
+        self.font
+            .project
+            .document_history_groups(direction(redo))
+            .count()
+    }
+
+    pub(crate) fn can_editor_history_step(&self, redo: bool) -> bool {
         !self.session.gesture_in_progress()
-            && self.document_group_in_context(edit)
-            && self
-                .font
-                .project
-                .check_document_edit_history_group(*group, direction(redo))
-                .is_ok()
+            && self.next_history_group(redo).is_some_and(|group| {
+                self.font
+                    .project
+                    .check_document_edit_history_group(group, direction(redo))
+                    .is_ok()
+            })
     }
 
-    pub(crate) fn document_group_step(&mut self, edit: &MetadataEdit, redo: bool) -> bool {
-        if !self.document_group_in_context(edit) {
-            return false;
+    pub(crate) fn can_overview_history_step(&self, redo: bool) -> bool {
+        self.can_editor_history_step(redo)
+    }
+
+    pub(crate) fn undo_open_glyph(&mut self, redo: bool) {
+        if matches!(self.mode, Mode::Editor(_)) {
+            self.undo_active_edit(redo);
         }
-        if self.session.gesture_in_progress() {
-            self.note = "Finish the canvas gesture before history replay".into();
-            return true;
+    }
+
+    pub(crate) fn undo_active_edit(&mut self, redo: bool) {
+        if matches!(self.mode, Mode::Editor(_)) && self.cancel_interpolation_draft() {
+            return;
         }
-        let MetadataEdit::DocumentGroup { group, .. } = edit else {
-            return false;
+        let Some(group) = self.next_history_group(redo) else {
+            return;
         };
-        if let Err(error) = self.replay_document_group(*group, direction(redo)) {
+        if matches!(self.mode, Mode::Editor(_)) {
+            self.follow_history_into_part(group);
+        }
+        if let Err(error) = self.replay_document_group(group, direction(redo)) {
             self.note = error;
         }
-        // A stale newest group must never fall through to an older per-layer edit.
-        true
     }
 
-    /// Targeted and ordinary history both move this same entry after one guarded engine replay.
+    /// Targeted and ordinary commands replay the same guarded Project transaction.
     pub(crate) fn replay_document_group(
         &mut self,
         group: EditHistoryGroupId,
@@ -188,40 +219,73 @@ impl Workspace {
             return Err("finish the canvas gesture before history replay".into());
         }
         let redo = direction == HistoryDirection::Redo;
-        let entries = if redo {
-            &self.metadata_redo
-        } else {
-            &self.metadata_undo
-        };
-        let position = entries.iter().position(|edit| matches!(edit, MetadataEdit::DocumentGroup { group: candidate, .. } if *candidate == group))
-            .ok_or("group has no application history entry in this direction; inspect its current state")?;
         let result = self
             .font
             .project
             .replay_document_edit_history_group(group, direction)
             .map_err(|error| error.to_string())?;
-        let edit = if redo {
-            self.metadata_redo.remove(position)
+        if self.font.project.document_history_changes_structure(group) {
+            let rename = self
+                .font
+                .project
+                .document_history_renamed_glyph(group)
+                .map(|(a, b)| (a.to_owned(), b.to_owned()));
+            self.font.rebuild_cache();
+            if let Some((old, new)) = rename {
+                let (old, new) = if redo { (&old, &new) } else { (&new, &old) };
+                self.refresh_renamed_glyph(old, new);
+            }
+            let project = &self.font.project;
+            self.visible_layers.retain(|address| {
+                project
+                    .document_layer(&address.glyph, &address.layer)
+                    .is_some()
+            });
+            self.refresh_source_views();
         } else {
-            self.metadata_undo.remove(position)
-        };
-        let entries = if redo {
-            &mut self.metadata_undo
-        } else {
-            &mut self.metadata_redo
-        };
-        let position = if redo {
-            entries.partition_point(|candidate| candidate.revision() < edit.revision())
-        } else {
-            entries.partition_point(|candidate| candidate.revision() > edit.revision())
-        };
-        entries.insert(position, edit);
-        self.refresh_document_group_change(&result.change);
+            self.refresh_document_group_change(&result.change);
+            if !result.change.source_metadata().is_empty() {
+                self.features_buf = self.font.feature_text().to_owned();
+                self.features_edited = false;
+                self.refresh_metric_bufs();
+            }
+            if let Some(HistoryView::Selection(before, after)) = self.history_views.get(&group)
+                && self
+                    .session
+                    .canonical_address()
+                    .is_some_and(|address| result.change.affected_layers().contains(address))
+            {
+                let selected = if redo { *after } else { *before };
+                let session = Arc::make_mut(&mut self.session);
+                session.selected_component = None;
+                if let Some(id) = selected {
+                    session.select_component_id(id);
+                }
+                if let Some(tab) = self.tabs.get_mut(self.active_tab) {
+                    tab.session = self.session.clone();
+                }
+                self.refresh_coord_bufs();
+            }
+            if result.change.metadata_changed()
+                && result
+                    .change
+                    .affected_layers()
+                    .iter()
+                    .any(|address| self.session.canonical_address() == Some(address))
+            {
+                self.unicode_buf = self
+                    .session
+                    .codepoint()
+                    .map(|value| format!("{:04X}", value as u32))
+                    .unwrap_or_default();
+            }
+        }
+        self.modified = true;
         let label = self
             .font
             .project
             .document_edit_history_group_name(group)
-            .unwrap_or("agent edit");
+            .unwrap_or("edit");
         self.note = format!("{} {label}", if redo { "Redid" } else { "Undid" });
         Ok(result)
     }

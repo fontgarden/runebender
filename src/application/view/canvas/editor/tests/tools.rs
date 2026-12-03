@@ -270,7 +270,7 @@ fn brush_pointer_event_changes_only_session_ink() {
     workspace.open_glyph(0);
     let original = projected_glyph(&workspace.session);
     let revision = workspace.font.project.document_revision();
-    let undo_depth = workspace.metadata_undo.len();
+    let undo_depth = workspace.history_step_count(false);
     let mut editor = widget();
     editor.session = (*workspace.session).clone();
     editor.tool = Tool::Sketch;
@@ -308,7 +308,7 @@ fn brush_pointer_event_changes_only_session_ink() {
     assert!(workspace.sketch.lock().unwrap().has_ink());
     assert_eq!(projected_glyph(&workspace.session), original);
     assert_eq!(workspace.font.project.document_revision(), revision);
-    assert_eq!(workspace.metadata_undo.len(), undo_depth);
+    assert_eq!(workspace.history_step_count(false), undo_depth);
     assert!(!workspace.modified);
     std::fs::remove_dir_all(path).expect("the fixture is removed");
 }
@@ -330,8 +330,8 @@ fn check_metaball_drag_preview(cancel: bool) {
     workspace.open_glyph(0);
     let original = workspace.session.outline_arc();
     let revision = workspace.font.project.document_revision();
-    let undo_depth = workspace.metadata_undo.len();
-    let redo_depth = workspace.metadata_redo.len();
+    let undo_depth = workspace.history_step_count(false);
+    let redo_depth = workspace.history_step_count(true);
     let mut editor = widget();
     editor.session = (*workspace.session).clone();
     editor.tool = Tool::Metaball;
@@ -372,8 +372,8 @@ fn check_metaball_drag_preview(cancel: bool) {
             assert!(root.widget.session.pending_canonical.is_none());
         });
         assert_eq!(workspace.font.project.document_revision(), revision);
-        assert_eq!(workspace.metadata_undo.len(), undo_depth);
-        assert_eq!(workspace.metadata_redo.len(), redo_depth);
+        assert_eq!(workspace.history_step_count(false), undo_depth);
+        assert_eq!(workspace.history_step_count(true), redo_depth);
         assert!(!workspace.modified);
         previous = proof;
     }
@@ -383,15 +383,15 @@ fn check_metaball_drag_preview(cancel: bool) {
         assert_eq!(dispatch(&mut harness, &mut workspace), 0);
         assert_eq!(workspace.session.outline_arc(), original);
         assert_eq!(workspace.font.project.document_revision(), revision);
-        assert_eq!(workspace.metadata_undo.len(), undo_depth);
-        assert_eq!(workspace.metadata_redo.len(), redo_depth);
+        assert_eq!(workspace.history_step_count(false), undo_depth);
+        assert_eq!(workspace.history_step_count(true), redo_depth);
         assert!(!workspace.modified);
     } else {
         harness.mouse_button_release(Some(PointerButton::Primary));
         assert_eq!(dispatch(&mut harness, &mut workspace), 1);
         assert_eq!(workspace.session.outline_arc(), previous);
         assert_eq!(workspace.font.project.document_revision(), revision + 1);
-        assert_eq!(workspace.metadata_undo.len(), undo_depth + 1);
+        assert_eq!(workspace.history_step_count(false), undo_depth + 1);
         workspace.undo_open_glyph(false);
         assert_eq!(workspace.session.outline_arc(), original);
     }
@@ -527,7 +527,7 @@ fn hoi_pointer_drag_control_cancel_and_undo_preserve_the_master() {
     );
     harness.mouse_button_release(Some(PointerButton::Primary));
     dispatch(&mut harness, &mut app);
-    assert_eq!(app.metadata_undo.len(), 1);
+    assert_eq!(app.history_step_count(false), 1);
     let committed = app.font.project.hoi_trajectories().unwrap();
     assert_eq!(committed.len(), 1);
     assert_eq!(app.session.projected_glyph().unwrap(), original);
@@ -551,7 +551,7 @@ fn hoi_pointer_drag_control_cancel_and_undo_preserve_the_master() {
     harness.mouse_button_release(Some(PointerButton::Primary));
     dispatch(&mut harness, &mut app);
     assert_eq!(app.font.project.hoi_trajectories().unwrap(), committed);
-    assert_eq!(app.metadata_undo.len(), 1);
+    assert_eq!(app.history_step_count(false), 1);
 
     harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
         state: KeyState::Down,

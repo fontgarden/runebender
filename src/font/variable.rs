@@ -434,7 +434,12 @@ impl VariableData {
     /// Materialize the compiler transport only at the compiler or interchange boundary.
     pub(super) fn compiler_font(&self) -> babelfont::Font {
         let mut font = self.font.clone();
-        font.glyphs.0 = self.geometry.0.iter().map(|glyph|glyph.as_ref().clone()).collect();
+        font.glyphs.0 = self
+            .geometry
+            .0
+            .iter()
+            .map(|glyph| glyph.as_ref().clone())
+            .collect();
         font
     }
 
@@ -456,14 +461,16 @@ impl VariableData {
     /// One glyph's Babelfont geometry, found without scanning the glyph list.
     pub(super) fn geometry(&self, name: &str) -> Option<&babelfont::Glyph> {
         self.geometry_position(name)
-            .and_then(|index| self.geometry.0.get(index)).map(AsRef::as_ref)
+            .and_then(|index| self.geometry.0.get(index))
+            .map(AsRef::as_ref)
     }
 
     /// One glyph's Babelfont geometry for editing its layers.
     /// Do not rename the glyph through this reference.
     pub(super) fn geometry_mut(&mut self, name: &str) -> Option<&mut babelfont::Glyph> {
         self.geometry_position(name)
-            .and_then(|index| self.geometry.0.get_mut(index)).map(std::ops::DerefMut::deref_mut)
+            .and_then(|index| self.geometry.0.get_mut(index))
+            .map(std::ops::DerefMut::deref_mut)
     }
 
     /// Append a glyph's geometry and index it.
@@ -489,7 +496,7 @@ impl Clone for VariableData {
     fn clone(&self) -> Self {
         Self {
             font: self.font.clone(),
-            geometry:self.geometry.clone(),
+            geometry: self.geometry.clone(),
             revision: self.revision,
             compiled: std::sync::Mutex::default(),
             layout_revision: self.layout_revision,
@@ -1086,6 +1093,36 @@ mod tests {
     use norad::{Font, Glyph};
 
     use super::*;
+
+    #[test]
+    fn structural_edit_shares_unchanged_payloads_in_a_large_font() {
+        let mut font = Font::new();
+        for index in 0..2048 {
+            font.default_layer_mut()
+                .insert_glyph(Glyph::new(&format!("glyph{index:04}")));
+        }
+        let data = crate::font::persistence::ufo_codec::decode_source(&font).unwrap();
+        let before = data.source_structure_snapshot();
+        let mut after = before.clone();
+        assert!(std::ptr::eq(
+            &*before.glyph_geometry.0,
+            &*after.glyph_geometry.0
+        ));
+        after.add_empty_glyph("additional", 500.0, None).unwrap();
+        for (old, new) in before
+            .glyph_geometry
+            .0
+            .iter()
+            .zip(after.glyph_geometry.0.iter())
+        {
+            assert!(std::ptr::eq(old.as_ref(), new.as_ref()));
+            let old = &before.glyphs[old.name.as_str()];
+            let new = &after.glyphs[new.name.as_str()];
+            assert!(std::ptr::eq(&*old.layers, &*new.layers));
+        }
+        assert_eq!(before.glyph_geometry.0.len(), 2048);
+        assert_eq!(after.glyph_geometry.0.len(), 2049);
+    }
 
     #[test]
     fn component_dependents_are_direct_unique_layers_in_canonical_order() {

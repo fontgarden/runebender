@@ -346,10 +346,7 @@ impl Workspace {
             mode,
             selected: open.or(first),
             multi_selected: Arc::new(std::collections::HashSet::new()),
-            overview_undo: Vec::new(),
-            overview_redo: Vec::new(),
-            metadata_undo: Vec::new(),
-            metadata_redo: Vec::new(),
+            history_views: Default::default(),
             filter: String::new(),
             detail: false,
             list: options.list,
@@ -1237,18 +1234,9 @@ mod tests {
         app.refresh_source_views();
         assert!(app.font.project.source_index(source).is_none());
         app.undo_active_edit(false);
-        assert_eq!(
-            app.overview_undo.len(),
-            1,
-            "missing-source undo must retain its transaction"
-        );
-        app.font
-            .project
-            .undo_sources(runebender::font::history::HistoryDirection::Undo)
-            .unwrap();
-        app.font.rebuild_cache();
-        app.refresh_source_views();
         assert_eq!(app.font.project.source_index(source), Some(0));
+        app.undo_active_edit(false);
+        assert_eq!(app.font.project.source_index(source), Some(1));
         app.mode = Mode::Overview;
         app.undo_active_edit(false);
         assert_eq!(
@@ -2220,8 +2208,11 @@ mod tests {
         font.features = "include(includes/shared.fea);".into();
         font.save(&original).expect("the original UFO saves");
         std::fs::create_dir(original.join("includes")).unwrap();
-        std::fs::write(original.join("includes/shared.fea"), "# shared Save As include\n")
-            .expect("the shared feature include is written");
+        std::fs::write(
+            original.join("includes/shared.fea"),
+            "# shared Save As include\n",
+        )
+        .expect("the shared feature include is written");
         let mut workspace = Workspace::open(&original).expect("the original UFO opens");
         workspace.filter = "A".into();
         workspace.new_glyph();
@@ -2244,7 +2235,10 @@ mod tests {
             reopened.font.font_snapshot().get_glyph("A").unwrap().width,
             543.0
         );
-        assert_eq!(reopened.font.feature_text(), "include(includes/shared.fea);");
+        assert_eq!(
+            reopened.font.feature_text(),
+            "include(includes/shared.fea);"
+        );
         assert_eq!(
             std::fs::read_to_string(target.join("includes/shared.fea")).unwrap(),
             "# shared Save As include\n"
@@ -2437,11 +2431,11 @@ mod tests {
         workspace.component_base_buf = "missing".into();
         workspace.command_add_component();
         assert!(projected_glyph(&workspace.session).components.is_empty());
-        assert!(workspace.metadata_undo.is_empty());
+        assert!(workspace.history_step_count(false) == 0);
         workspace.component_base_buf = "target".into();
         workspace.command_add_component();
         assert!(projected_glyph(&workspace.session).components.is_empty());
-        assert!(workspace.metadata_undo.is_empty());
+        assert!(workspace.history_step_count(false) == 0);
         workspace.component_base_buf = "base".into();
         workspace.command_add_component();
         assert_eq!(projected_glyph(&workspace.session).components.len(), 1);
