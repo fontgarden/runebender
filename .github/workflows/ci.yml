@@ -140,6 +140,9 @@ jobs:
             --target wasm32-unknown-unknown --no-deps -- -D warnings
       - name: doc
         run: cargo doc --workspace --no-deps --locked
+      - name: Check fuzz harnesses
+        if: runner.os == 'Linux'
+        run: cargo check --manifest-path fuzz/Cargo.toml --locked
       - name: Install pinned proof renderer
         run: >-
           cargo install --locked --git https://github.com/eliheuer/designbot
