@@ -85,16 +85,7 @@ impl ProcessTree {
             return Ok(());
         }
         #[cfg(unix)]
-        {
-            use rustix::process::{Signal, kill_process_group};
-            match kill_process_group(self.group, Signal::KILL) {
-                Ok(()) | Err(rustix::io::Errno::SRCH) => {}
-                // Darwin counts an already exited group leader but cannot signal it.
-                #[cfg(target_os = "macos")]
-                Err(rustix::io::Errno::PERM) if root_exited(self.group)? => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
+        kill_group(self.group)?;
         #[cfg(windows)]
         self.child.start_kill()?;
         #[cfg(not(any(unix, windows)))]
@@ -112,6 +103,35 @@ impl ProcessTree {
     }
 }
 
+#[cfg(unix)]
+fn kill_group(group: rustix::process::Pid) -> io::Result<()> {
+    use rustix::process::{Signal, kill_process_group};
+
+    #[cfg(target_os = "macos")]
+    let started = std::time::Instant::now();
+    let result = kill_process_group(group, Signal::KILL);
+    // Darwin can reject a signal once the leader starts exiting, before waitid
+    // makes its status available. Keep the leader unreaped while retrying the group.
+    #[cfg(target_os = "macos")]
+    let result = {
+        let mut result = result;
+        while result == Err(rustix::io::Errno::PERM) {
+            if root_exited(group)? {
+                return Ok(());
+            }
+            if started.elapsed() >= std::time::Duration::from_millis(100) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            result = kill_process_group(group, Signal::KILL);
+        }
+        result
+    };
+    match result {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn root_exited(group: rustix::process::Pid) -> io::Result<bool> {
     use rustix::process::{WaitId, WaitIdOptions, waitid};
