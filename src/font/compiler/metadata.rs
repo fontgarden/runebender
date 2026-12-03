@@ -397,14 +397,7 @@ pub(super) fn rules(
                 .iter()
                 .map(|sub| (sub.name.as_str(), sub.replacement.as_str()))
                 .collect();
-            for current in substitutions.values_mut() {
-                if let Some(next) = step.get(current) {
-                    *current = *next;
-                }
-            }
-            for (from, to) in step {
-                substitutions.entry(from).or_insert(to);
-            }
+            compose_rule_substitutions(&mut substitutions, step);
         }
         substitutions.retain(|from, to| from != to);
         if substitutions.is_empty() {
@@ -435,10 +428,7 @@ pub(super) fn rules(
             .collect::<Result<_, String>>()?;
         grouped.entry(substitutions).or_default().push(conditions);
     }
-    let feature = match structure.rule_processing {
-        super::super::model::designspace::RuleProcessing::First => babelfont::Tag::new(b"rvrn"),
-        super::super::model::designspace::RuleProcessing::Last => babelfont::Tag::new(b"rclt"),
-    };
+    let feature = rule_feature(structure.rule_processing);
     let variations = VariableFeature {
         features: vec![feature],
         rules: grouped
@@ -460,6 +450,104 @@ pub(super) fn rules(
         serde_json::to_value(variations).map_err(|error| error.to_string())?,
     );
     Ok(())
+}
+
+pub(super) fn static_rules(
+    designspace: &crate::font::model::designspace::CanonicalDesignspace,
+    normalized: &crate::font::var_model::Location,
+    authored: Option<&crate::font::model::designspace::CanonicalLocation>,
+    font: &mut babelfont::Font,
+) -> Result<(), String> {
+    use fontdrasil::types::GlyphName;
+    use fontir::ir::{Rule, Substitution, VariableFeature};
+    use std::collections::BTreeMap;
+
+    let coordinates: BTreeMap<_, _> = designspace
+        .axes()
+        .iter()
+        .map(|axis| {
+            let value = authored.map_or_else(
+                || {
+                    crate::font::var_model::denormalize_value(
+                        normalized
+                            .get(&axis.coordinates.name)
+                            .copied()
+                            .unwrap_or_default(),
+                        axis.design_minimum(),
+                        axis.design_default(),
+                        axis.design_maximum(),
+                    )
+                },
+                |location| location.design(axis),
+            );
+            (axis.id(), value)
+        })
+        .collect();
+    let mut substitutions = BTreeMap::new();
+    for rule in designspace.rules() {
+        let active = rule.condition_sets.iter().any(|set| {
+            set.conditions.iter().all(|condition| {
+                coordinates.get(&condition.axis).is_some_and(|value| {
+                    condition.minimum.is_none_or(|min| *value >= min)
+                        && condition.maximum.is_none_or(|max| *value <= max)
+                })
+            })
+        });
+        if !active {
+            continue;
+        }
+        let mut step = BTreeMap::new();
+        for sub in &rule.substitutions {
+            step.entry(sub.name.as_str())
+                .or_insert(sub.replacement.as_str());
+        }
+        compose_rule_substitutions(&mut substitutions, step);
+    }
+    substitutions.retain(|from, to| from != to);
+    if substitutions.is_empty() {
+        return Ok(());
+    }
+    let rules = VariableFeature {
+        features: vec![rule_feature(designspace.rule_processing())],
+        rules: vec![Rule {
+            conditions: vec![std::iter::empty().collect()],
+            substitutions: substitutions
+                .into_iter()
+                .map(|(from, to)| Substitution {
+                    replace: GlyphName::new(from),
+                    with: GlyphName::new(to),
+                })
+                .collect(),
+        }],
+    };
+    font.format_specific.insert(
+        super::source::STATIC_RULES_KEY.into(),
+        serde_json::to_value(rules).map_err(|error| error.to_string())?,
+    );
+    Ok(())
+}
+
+fn rule_feature(processing: crate::font::model::designspace::RuleProcessing) -> babelfont::Tag {
+    use crate::font::model::designspace::RuleProcessing;
+
+    match processing {
+        RuleProcessing::First => babelfont::Tag::new(b"rvrn"),
+        RuleProcessing::Last => babelfont::Tag::new(b"rclt"),
+    }
+}
+
+fn compose_rule_substitutions<'a>(
+    substitutions: &mut std::collections::BTreeMap<&'a str, &'a str>,
+    step: std::collections::BTreeMap<&'a str, &'a str>,
+) {
+    for current in substitutions.values_mut() {
+        if let Some(next) = step.get(current) {
+            *current = *next;
+        }
+    }
+    for (from, to) in step {
+        substitutions.entry(from).or_insert(to);
+    }
 }
 
 #[cfg(test)]

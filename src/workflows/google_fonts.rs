@@ -254,7 +254,7 @@ pub fn export_family(
                 })?;
             for instance in instances {
                 let mut snapshot = project
-                    .named_instance_snapshot(instance.display_name())
+                    .named_instance_snapshot_by_id(instance.id())
                     .map_err(fail)?;
                 if let Some(family) = &config.family_name {
                     snapshot.names.family_name = family.as_str().into();

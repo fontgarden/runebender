@@ -8,8 +8,11 @@ use std::collections::{BTreeSet, HashMap};
 use babelfont::LayerType;
 use fontdrasil::coords::{DesignCoord, DesignLocation};
 
-use super::{CompiledFont, metadata};
+use super::{CompiledFont, metadata, source};
 use crate::font::hoi::curvature_bound;
+use crate::font::model::designspace::{
+    CanonicalDesignspace, CanonicalInstance, CanonicalLocation, CoordinateValue, InstanceId,
+};
 use crate::font::model::kerning::group_fallback;
 use crate::font::project::Project;
 use crate::font::var_model::{Location, VariationModel, normalize_value};
@@ -52,7 +55,7 @@ impl Project {
         &self,
         options: HoiBakeOptions,
     ) -> Result<(babelfont::Font, HoiBakeReport), String> {
-        let mut font = self.source_snapshot_with_features(None)?;
+        let mut font = self.source_snapshot_with_features(None, true)?;
         self.propagate_component_anchors(&mut font);
         let report = self.bake_hoi_snapshot(&mut font, options)?;
         Ok((font, report))
@@ -200,23 +203,25 @@ impl Project {
     ///
     /// Metrics interpolate across the full sources.
     /// Kerning uses the default source and each other full source that supplies kerning.
-    /// Static snapshots keep default-source naming and reject Designspace rules
-    /// and cross-axis mappings.
+    /// Static snapshots keep default-source naming and reject cross-axis mappings.
     /// It does not use the variable-font sampler.
     pub fn static_babelfont_snapshot(
         &self,
         location: &Location,
     ) -> Result<babelfont::Font, String> {
+        self.static_snapshot_at(location, None)
+    }
+
+    fn static_snapshot_at(
+        &self,
+        location: &Location,
+        authored: Option<&CanonicalLocation>,
+    ) -> Result<babelfont::Font, String> {
         self.require_evaluable_hoi(None)?;
-        let mut font = self.source_snapshot_with_features(None)?;
-        if self
-            .document_designspace()
-            .is_some_and(|ds| !ds.rules().is_empty())
-            || !font.cross_axis_mappings.is_empty()
-        {
+        let mut font = self.source_snapshot_with_features(None, false)?;
+        if !font.cross_axis_mappings.is_empty() {
             return Err(
-                "static snapshots do not yet flatten Designspace rules or cross-axis mappings"
-                    .into(),
+                "static snapshots do not yet flatten Designspace cross-axis mappings".into(),
             );
         }
         let axes = self
@@ -251,36 +256,8 @@ impl Project {
             .get(default)
             .ok_or("static default master is missing")?
             .clone();
-        if font
-            .masters
-            .iter()
-            .any(|source| source.custom_ot_values != master.custom_ot_values)
-        {
-            return Err(
-                "static snapshots cannot interpolate differing custom OpenType values".into(),
-            );
-        }
-        // Missing source metrics have compiler-specific fallbacks; never invent those here.
-        if font.masters.iter().any(|source| {
-            source.metrics.len() != master.metrics.len()
-                || source
-                    .metrics
-                    .keys()
-                    .any(|key| !master.metrics.contains_key(key))
-        }) {
-            return Err("static snapshots need the same explicit metrics in every source".into());
-        }
-        for (key, value) in &mut master.metrics {
-            let values = font
-                .masters
-                .iter()
-                .map(|source| vec![f64::from(source.metrics[key])])
-                .collect::<Vec<_>>();
-            *value = metadata::metric(
-                &format!("{key:?}"),
-                model.interpolate(&values, location)?[0],
-            )?;
-        }
+        // Non-interpolable OpenType values are inherited from the default source.
+        interpolate_static_metrics(&font, &model, location, &mut master)?;
         interpolate_static_kerning(&font, &locations, default, location, &mut master)?;
         master.location = DesignLocation::default();
         for glyph in font.glyphs.0.iter_mut().filter(|glyph| glyph.exported) {
@@ -290,6 +267,9 @@ impl Project {
             glyph.layers = vec![layer];
         }
         font.masters = vec![master];
+        if let Some(designspace) = self.document_designspace() {
+            metadata::static_rules(designspace, location, authored, &mut font)?;
+        }
         font.axes.clear();
         font.instances.clear();
         Ok(font)
@@ -320,8 +300,32 @@ impl Project {
         if matches.next().is_some() {
             return Err(format!("ambiguous named instance {name:?}").into());
         }
+        self.snapshot_for_instance(designspace, instance)
+    }
+
+    /// Capture a named instance by its stable identity, even when display names repeat.
+    pub fn named_instance_snapshot_by_id(
+        &self,
+        id: InstanceId,
+    ) -> Result<babelfont::Font, super::CompileError> {
+        let designspace = self.document_designspace().ok_or_else(|| {
+            super::CompileError::Input("the project has no named instances".into())
+        })?;
+        let instance = designspace
+            .instances()
+            .iter()
+            .find(|instance| instance.id() == id)
+            .ok_or("unknown named instance".to_owned())?;
+        self.snapshot_for_instance(designspace, instance)
+    }
+
+    fn snapshot_for_instance(
+        &self,
+        designspace: &CanonicalDesignspace,
+        instance: &CanonicalInstance,
+    ) -> Result<babelfont::Font, super::CompileError> {
         let location = instance.location.to_normalized(designspace.axes())?;
-        let mut font = self.static_babelfont_snapshot(&location)?;
+        let mut font = self.static_snapshot_at(&location, Some(&instance.location))?;
         if let Some(family) = &instance.family_name {
             font.names.family_name = family.as_str().into();
             font.names.typographic_family = family.as_str().into();
@@ -338,8 +342,215 @@ impl Project {
             .postscript_name
             .as_deref()
             .map_or_else(babelfont::I18NDictionary::default, Into::into);
+        font.masters[0].name = style.into();
+        let styling = instance_styling(&font, designspace, instance, style)?;
+        font.format_specific.insert(
+            source::INSTANCE_STYLE_KEY.into(),
+            serde_json::to_value(styling).map_err(|error| error.to_string())?,
+        );
         Ok(font)
     }
+}
+
+fn interpolate_static_metrics(
+    font: &babelfont::Font,
+    model: &VariationModel,
+    location: &Location,
+    instance: &mut babelfont::Master,
+) -> Result<(), String> {
+    use babelfont::MetricType;
+    use fontir::ir::GlobalMetric;
+
+    let keys: std::collections::HashSet<_> = font
+        .masters
+        .iter()
+        .flat_map(|master| master.metrics.keys())
+        .collect();
+    let sparse = keys.iter().any(|key| {
+        **key != MetricType::ItalicAngle
+            && font
+                .masters
+                .iter()
+                .any(|source| !source.metrics.contains_key(*key))
+    });
+    let metrics = sparse
+        .then(|| source::global_metrics_at(font, location))
+        .transpose()?;
+    for key in keys {
+        let global = match key {
+            MetricType::Ascender => Some(GlobalMetric::Ascender),
+            MetricType::Descender => Some(GlobalMetric::Descender),
+            MetricType::CapHeight => Some(GlobalMetric::CapHeight),
+            MetricType::XHeight => Some(GlobalMetric::XHeight),
+            MetricType::HheaAscender => Some(GlobalMetric::HheaAscender),
+            MetricType::HheaDescender => Some(GlobalMetric::HheaDescender),
+            MetricType::HheaLineGap => Some(GlobalMetric::HheaLineGap),
+            MetricType::HheaCaretSlopeRise => Some(GlobalMetric::CaretSlopeRise),
+            MetricType::HheaCaretSlopeRun => Some(GlobalMetric::CaretSlopeRun),
+            MetricType::HheaCaretOffset => Some(GlobalMetric::CaretOffset),
+            MetricType::TypoAscender => Some(GlobalMetric::Os2TypoAscender),
+            MetricType::TypoDescender => Some(GlobalMetric::Os2TypoDescender),
+            MetricType::TypoLineGap => Some(GlobalMetric::Os2TypoLineGap),
+            MetricType::WinAscent => Some(GlobalMetric::Os2WinAscent),
+            MetricType::WinDescent => Some(GlobalMetric::Os2WinDescent),
+            MetricType::SubscriptXSize => Some(GlobalMetric::SubscriptXSize),
+            MetricType::SubscriptYSize => Some(GlobalMetric::SubscriptYSize),
+            MetricType::SubscriptXOffset => Some(GlobalMetric::SubscriptXOffset),
+            MetricType::SubscriptYOffset => Some(GlobalMetric::SubscriptYOffset),
+            MetricType::SuperscriptXSize => Some(GlobalMetric::SuperscriptXSize),
+            MetricType::SuperscriptYSize => Some(GlobalMetric::SuperscriptYSize),
+            MetricType::SuperscriptXOffset => Some(GlobalMetric::SuperscriptXOffset),
+            MetricType::SuperscriptYOffset => Some(GlobalMetric::SuperscriptYOffset),
+            MetricType::StrikeoutSize => Some(GlobalMetric::StrikeoutSize),
+            MetricType::StrikeoutPosition => Some(GlobalMetric::StrikeoutPosition),
+            MetricType::UnderlineThickness => Some(GlobalMetric::UnderlineThickness),
+            MetricType::UnderlinePosition => Some(GlobalMetric::UnderlinePosition),
+            _ => None,
+        };
+        let value = if font
+            .masters
+            .iter()
+            .all(|source| source.metrics.contains_key(key))
+            || *key == MetricType::ItalicAngle
+        {
+            let values = font
+                .masters
+                .iter()
+                .map(|source| vec![f64::from(source.metrics.get(key).copied().unwrap_or(0))])
+                .collect::<Vec<_>>();
+            model.interpolate(&values, location)?[0]
+        } else if let Some((global, (metrics, position))) = global.zip(metrics.as_ref()) {
+            // Reuse variable compilation's metric fallback when some sources omit a value.
+            metrics.get(global, position).into_inner()
+        } else {
+            continue;
+        };
+        instance
+            .metrics
+            .insert(key.clone(), metadata::metric(&format!("{key:?}"), value)?);
+    }
+    Ok(())
+}
+
+fn instance_styling(
+    font: &babelfont::Font,
+    designspace: &CanonicalDesignspace,
+    instance: &CanonicalInstance,
+    style: &str,
+) -> Result<source::InstanceStyle, String> {
+    use write_fonts::tables::os2::SelectionFlags;
+
+    let user = |tag| {
+        let axis = designspace
+            .axes()
+            .iter()
+            .find(|axis| axis.coordinates.tag == tag)?;
+        Some(
+            match instance
+                .location
+                .coordinates()
+                .iter()
+                .find(|(id, _)| *id == axis.id())
+            {
+                Some((_, CoordinateValue::User(value))) => *value,
+                Some((_, CoordinateValue::Design(value))) => {
+                    axis.coordinates.design_to_user(*value)
+                }
+                None => axis.coordinates.default,
+            },
+        )
+    };
+    let mut words = style.split_whitespace().collect::<Vec<_>>();
+    let named_italic = words
+        .last()
+        .is_some_and(|word| word.eq_ignore_ascii_case("italic"));
+    if named_italic {
+        words.pop();
+    }
+    let named_bold = words
+        .last()
+        .is_some_and(|word| word.eq_ignore_ascii_case("bold"))
+        && !words.iter().rev().nth(1).is_some_and(|word| {
+            ["extra", "ultra", "semi", "demi"]
+                .iter()
+                .any(|part| word.eq_ignore_ascii_case(part))
+        });
+    if named_bold
+        || words
+            .last()
+            .is_some_and(|word| word.eq_ignore_ascii_case("regular"))
+    {
+        words.pop();
+    }
+    let italic = named_italic
+        || user("ital").is_some_and(|value| value >= 0.5)
+        || font.masters[0]
+            .metrics
+            .get(&babelfont::MetricType::ItalicAngle)
+            .is_some_and(|angle| *angle != 0);
+    let (linked_style, flags) = match instance
+        .style_map_style_name
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("regular") => ("Regular", SelectionFlags::REGULAR),
+        Some("bold") => ("Bold", SelectionFlags::BOLD),
+        Some("italic") => ("Italic", SelectionFlags::ITALIC),
+        Some("bold italic") => ("Bold Italic", SelectionFlags::BOLD | SelectionFlags::ITALIC),
+        Some(value) => return Err(format!("invalid named instance style-map style {value:?}")),
+        None => match (named_bold, italic) {
+            (true, true) => ("Bold Italic", SelectionFlags::BOLD | SelectionFlags::ITALIC),
+            (true, false) => ("Bold", SelectionFlags::BOLD),
+            (false, true) => ("Italic", SelectionFlags::ITALIC),
+            (false, false) => ("Regular", SelectionFlags::REGULAR),
+        },
+    };
+    let weight = if let Some(value) = user("wght") {
+        let value = value.round();
+        if !(1.0..=1000.0).contains(&value) {
+            return Err(format!(
+                "named instance weight {value} is outside OpenType range 1..1000"
+            ));
+        }
+        Some(
+            u16::try_from(metadata::metric("named instance weight", value)?)
+                .expect("validated OpenType weight is positive"),
+        )
+    } else {
+        font.custom_ot_values.os2_us_weight_class
+    };
+    let width = user("wdth").map_or(font.custom_ot_values.os2_us_width_class, |width| {
+        const WIDTH_CLASSES: [(u16, f64); 9] = [
+            (1, 50.0),
+            (2, 62.5),
+            (3, 75.0),
+            (4, 87.5),
+            (5, 100.0),
+            (6, 112.5),
+            (7, 125.0),
+            (8, 150.0),
+            (9, 200.0),
+        ];
+        WIDTH_CLASSES
+            .into_iter()
+            .min_by(|(_, left), (_, right)| (left - width).abs().total_cmp(&(right - width).abs()))
+            .map(|(class, _)| class)
+    });
+    let style_bits = SelectionFlags::BOLD
+        | SelectionFlags::ITALIC
+        | SelectionFlags::REGULAR
+        | SelectionFlags::OBLIQUE;
+    let inherited = font.custom_ot_values.os2_fs_selection.unwrap_or(0) & !style_bits.bits();
+    Ok(source::InstanceStyle {
+        family_suffix: words.join(" "),
+        linked_family: instance.style_map_family_name.clone(),
+        linked_style: linked_style.to_owned(),
+        typographic_style: style.to_owned(),
+        weight,
+        width,
+        selection: inherited | flags.bits(),
+    })
 }
 
 fn interpolate_static_kerning(

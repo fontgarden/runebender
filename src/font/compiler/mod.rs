@@ -537,8 +537,14 @@ impl CompiledFont {
         let varc = variable_components
             .then(|| varc::Plan::take(&mut font))
             .transpose()?;
+        let static_rules = font.format_specific.contains_key(source::STATIC_RULES_KEY);
         let source = source::CompilerSource::from_snapshot(font, options)?;
         let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())?;
+        let bytes = if static_rules {
+            source::materialize_static_rules(&bytes)?
+        } else {
+            bytes
+        };
         let bytes = match varc {
             Some(plan) => plan.finish(bytes)?,
             None => bytes,
@@ -729,7 +735,7 @@ impl Project {
         &self,
         feature_text: Option<&str>,
     ) -> Result<babelfont::Font, String> {
-        let mut font = self.source_snapshot_with_features(feature_text)?;
+        let mut font = self.source_snapshot_with_features(feature_text, true)?;
         self.propagate_component_anchors(&mut font);
         self.bake_hoi_snapshot(&mut font, HoiBakeOptions::default())?;
         Ok(font)
@@ -780,6 +786,7 @@ impl Project {
     fn source_snapshot_with_features(
         &self,
         feature_text: Option<&str>,
+        variable_rules: bool,
     ) -> Result<babelfont::Font, String> {
         let mut font = self.variable_font();
         let structure = self.compiler_structure();
@@ -865,7 +872,9 @@ impl Project {
         let captured = self.capture_features(&default_source.path, &features)?;
         font.features = babelfont::Features::from_fea(&captured.text);
         metadata::apply(&mut font, info)?;
-        metadata::rules(structure.as_ref(), &mut font)?;
+        if variable_rules {
+            metadata::rules(structure.as_ref(), &mut font)?;
+        }
         font.source = None;
         font.masters.clear();
         let default_metadata = self

@@ -217,6 +217,7 @@ fn compiles_a_named_static_instance_as_woff2() {
     let bytes = wuff::decompress_woff2(&std::fs::read(path).unwrap()).unwrap();
     let font = skrifa::FontRef::new(&bytes).unwrap();
     assert!(font.fvar().is_err());
+    assert_eq!(font.os2().unwrap().us_weight_class(), 500);
     assert_eq!(
         font.localized_strings(skrifa::string::StringId::TYPOGRAPHIC_SUBFAMILY_NAME)
             .english_or_first()
@@ -224,6 +225,38 @@ fn compiles_a_named_static_instance_as_woff2() {
             .as_deref(),
         Some("Medium"),
     );
+}
+
+#[test]
+fn exports_duplicate_display_names_with_distinct_postscript_names() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
+    let (scratch, sources) = scratch_copy(&source);
+    let designspace = sources.join("Core.designspace");
+    let contents = std::fs::read_to_string(&designspace)
+        .unwrap()
+        .replace(
+            r#"name="Medium" stylename="Medium""#,
+            r#"name="Medium" stylename="Shared" postscriptfontname="Core-Medium""#,
+        )
+        .replace(
+            r#"name="Semibold" stylename="Semibold""#,
+            r#"name="Semibold" stylename="Shared" postscriptfontname="Core-Semibold""#,
+        );
+    std::fs::write(designspace, contents).unwrap();
+    let config = sources.join("config.yaml");
+    std::fs::write(&config, "sources: [Core.designspace]\nbuildVariable: false\nbuildOTF: false\nbuildWebfont: false\nautohintTTF: false\n").unwrap();
+    let output = scratch.path().join("StaticFamily");
+    let (code, result) = run(&[
+        "export",
+        "--config",
+        config.to_str().unwrap(),
+        "--out",
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{result}");
+    for name in ["Core-Medium", "Core-Semibold"] {
+        assert!(output.join(format!("ttf/{name}.ttf")).is_file(), "{result}");
+    }
 }
 
 #[test]

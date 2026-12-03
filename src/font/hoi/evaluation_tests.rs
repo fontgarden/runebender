@@ -815,6 +815,77 @@ fn static_kerning_keeps_an_empty_default_and_skips_empty_nondefault_masters() {
     }
 }
 
+#[test]
+fn named_static_compiles_linked_names_sparse_metrics_and_ordered_rules() {
+    use crate::text::shape::ShapingFont;
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _, string::StringId};
+
+    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
+    for (processing, first_glyph) in [("first", "V"), ("last", "H")] {
+        let mut input = files(&core);
+        let contents = String::from_utf8(input["Core.designspace"].clone())
+            .unwrap()
+            .replace(
+                "</axes>",
+                r#"<axis name="Width" tag="wdth" minimum="75" default="100" maximum="100"/></axes>"#,
+            )
+            .replace(
+                r#"name="Bold" stylename="Bold""#,
+                r#"name="Bold" stylename="Condensed Bold" stylemapfamilyname="Linked Core" stylemapstylename="bold""#,
+            )
+            .replace(
+                r#"<dimension name="Weight" xvalue="700"/>"#,
+                r#"<dimension name="Weight" xvalue="700"/><dimension name="Width" xvalue="75"/>"#,
+            )
+            .replace(
+                "<sources>",
+                &format!(r#"<rules processing="{processing}">
+                  <rule name="early"><conditionset><condition name="Weight" minimum="700"/></conditionset><sub name="A" with="O"/></rule>
+                  <rule name="chained"><conditionset><condition name="Weight" minimum="700"/></conditionset><sub name="O" with="V"/></rule>
+                </rules><sources>"#),
+            );
+        input.insert("Core.designspace".into(), contents.into_bytes());
+        input.insert(
+            "Core-Regular.ufo/features.fea".into(),
+            b"languagesystem DFLT dflt; feature liga { sub A by H; } liga;\n".to_vec(),
+        );
+        let key = "Core-Bold.ufo/fontinfo.plist";
+        let info = String::from_utf8(input[key].clone()).unwrap().replace(
+            "</dict>",
+            "<key>openTypeHheaAscender</key><integer>912</integer></dict>",
+        );
+        input.insert(key.into(), info.into_bytes());
+        let project = open(&input).project;
+        let snapshot = project.named_instance_snapshot("Bold").unwrap();
+        let compiled = CompiledFont::export(snapshot, Default::default()).unwrap();
+        let font = skrifa::FontRef::new(&compiled.bytes).unwrap();
+        let os2 = font.os2().unwrap();
+        assert_eq!(os2.us_weight_class(), 700);
+        assert_eq!(os2.us_width_class(), 3);
+        assert_eq!(os2.fs_selection().bits() & (1 | 32 | 64), 32);
+        assert_eq!(font.hhea().unwrap().ascender().to_i16(), 912);
+        assert!(font.fvar().is_err());
+        assert!(font.gsub().unwrap().feature_variations().is_none());
+        for (id, expected) in [
+            (StringId::FAMILY_NAME, "Linked Core"),
+            (StringId::SUBFAMILY_NAME, "Bold"),
+            (StringId::TYPOGRAPHIC_FAMILY_NAME, "Runebender Core Fixture"),
+            (StringId::TYPOGRAPHIC_SUBFAMILY_NAME, "Condensed Bold"),
+        ] {
+            assert_eq!(
+                font.localized_strings(id)
+                    .english_or_first()
+                    .unwrap()
+                    .to_string(),
+                expected,
+            );
+        }
+        let shaper = ShapingFont::from_bytes((*compiled.bytes).clone()).unwrap();
+        let run = shaper.shape("A", false).unwrap();
+        assert_eq!(shaper.glyph_name(run[0].glyph_id), Some(first_glyph));
+    }
+}
+
 fn assert_compiled_kerning(project: &Project, pairs: &[(&str, [f64; 3])]) {
     use crate::text::shape::ShapingFont;
 
