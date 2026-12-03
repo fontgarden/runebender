@@ -176,6 +176,27 @@ fn a_font_that_does_not_compile_is_a_failure() {
     assert_eq!(code, 2);
 }
 
+#[cfg(unix)]
+#[test]
+fn compiled_font_uses_the_process_umask() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (dir, ufo) = scratch_ufo();
+    let out = dir.path().join("Font.ttf");
+    let result = Command::new("sh")
+        .args(["-c", "umask 027\nexec \"$@\"", "sh"])
+        .arg(env!("CARGO_BIN_EXE_runebender"))
+        .arg("compile")
+        .arg(&ufo)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    let mode = std::fs::metadata(out).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+}
+
 #[test]
 fn spacing_scan_writes_one_review_page_without_replacing_existing_work() {
     let (dir, font) = scratch_ufo();

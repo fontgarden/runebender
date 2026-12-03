@@ -34,6 +34,10 @@ pub const FILE_VERSION: u32 = 1;
 /// The file extension, after the name.
 pub const EXTENSION: &str = "graph.json";
 
+/// Revision of the exact bytes read from or written to a graph file.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FileRevision(String);
+
 /// What a port carries. A link connects equal kinds only.
 ///
 /// The names match `font-ml`'s task kinds, so a tool's spec maps onto
@@ -815,21 +819,27 @@ fn value_fits(value: &Value, kind: Kind) -> bool {
 }
 
 impl NodeGraph {
-    /// Reads a file.
-    pub fn load(path: &Path) -> Result<Self, String> {
+    /// Read a graph and capture the revision of the bytes it came from.
+    pub fn load(path: &Path) -> Result<(Self, FileRevision), String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+        let graph = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        Ok((
+            graph,
+            FileRevision(super::guarded_file::revision(text.as_bytes())),
+        ))
     }
 
-    /// Writes a file, pretty, one link per line.
-    pub fn save(&self, path: &Path) -> Result<(), String> {
+    /// Write a graph and return its new revision.
+    ///
+    /// Pass the revision returned by a previous load or save to replace a file.
+    /// Pass `None` to create a new file at a path that does not yet exist.
+    pub fn save(
+        &self,
+        path: &Path,
+        expected_revision: Option<&FileRevision>,
+    ) -> Result<FileRevision, String> {
         use super::guarded_file::{self, GuardedFileError};
         let text = self.to_json()?;
-        let old = match guarded_file::read_regular(path, usize::MAX) {
-            Ok((bytes, _)) => Some(guarded_file::revision(&bytes)),
-            Err(GuardedFileError::NotFound) => None,
-            Err(error) => return Err(format!("{}: {error:?}", path.display())),
-        };
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -838,11 +848,21 @@ impl NodeGraph {
             parent,
             path,
             text.as_bytes(),
-            old.as_deref(),
+            expected_revision.map(|revision| revision.0.as_str()),
             usize::MAX,
             ".runebender-graph",
+            guarded_file::FileMode::Normal,
         )
-        .map_err(|error| format!("{}: {error:?}", path.display()))
+        .map_err(|error| match error {
+            GuardedFileError::Conflict { .. } | GuardedFileError::NotFound => {
+                format!(
+                    "{}: graph changed on disk; reopen it before saving",
+                    path.display()
+                )
+            }
+            error => format!("{}: {error:?}", path.display()),
+        })?;
+        Ok(FileRevision(guarded_file::revision(text.as_bytes())))
     }
 
     /// The file's text.
@@ -1389,11 +1409,26 @@ mod tests {
         let temp = crate::helper_process::TemporaryDirectory::new("rb-graph-save").unwrap();
         let path = temp.path().join("layout.json");
         let mut graph = demo();
-        graph.save(&path).unwrap();
+        let revision = graph.save(&path, None).unwrap();
         let before = std::fs::read(&path).unwrap();
         graph.nodes[0].pos[0] = f32::NAN;
-        assert!(graph.save(&path).is_err());
+        assert!(graph.save(&path, Some(&revision)).is_err());
         assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn graph_save_rejects_a_disk_edit_after_load() {
+        let temp = crate::helper_process::TemporaryDirectory::new("rb-graph-revision").unwrap();
+        let path = temp.path().join("layout.graph.json");
+        demo().save(&path, None).unwrap();
+        let (mut graph, revision) = NodeGraph::load(&path).unwrap();
+        let external_edit = format!("{}\n", graph.to_json().unwrap());
+        std::fs::write(&path, &external_edit).unwrap();
+        graph.nodes[0].pos[0] += 1.0;
+
+        let error = graph.save(&path, Some(&revision)).unwrap_err();
+        assert!(error.contains("graph changed on disk"), "{error}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), external_edit);
     }
 
     #[test]

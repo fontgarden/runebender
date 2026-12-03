@@ -18,6 +18,15 @@ use super::digest;
 
 static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Creation permissions for a guarded write on Unix.
+#[derive(Clone, Copy, Debug)]
+pub enum FileMode {
+    /// Allow only the owner to read or write the new file.
+    Secret,
+    /// Allow ordinary read and write access subject to the process umask.
+    Normal,
+}
+
 /// Failure of a bounded read or a guarded write.
 #[derive(Debug)]
 pub enum GuardedFileError {
@@ -118,9 +127,10 @@ pub fn write_guarded(
     expected_revision: Option<&str>,
     limit: usize,
     temporary_prefix: &str,
+    mode: FileMode,
 ) -> Result<(), GuardedFileError> {
     check_expected(path, expected_revision, limit)?;
-    let (temporary, mut file) = create_temporary(parent, temporary_prefix)?;
+    let (temporary, mut file) = create_temporary(parent, temporary_prefix, mode)?;
     let staged = (|| -> Result<(), GuardedFileError> {
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -129,9 +139,13 @@ pub fn write_guarded(
         if expected_revision.is_some() {
             fs::rename(&temporary, path)?;
         } else {
-            // Linking a new name is atomic and fails if another writer has created it.
-            fs::hard_link(&temporary, path)?;
-            fs::remove_file(&temporary)?;
+            publish_new(&temporary, path).map_err(|error| {
+                if error.kind() == io::ErrorKind::AlreadyExists {
+                    GuardedFileError::AlreadyExists
+                } else {
+                    GuardedFileError::Io(error)
+                }
+            })?;
         }
         sync_directory(parent)?;
         Ok(())
@@ -140,6 +154,22 @@ pub fn write_guarded(
         let _ = fs::remove_file(&temporary);
     }
     staged
+}
+
+fn publish_new(temporary: &Path, destination: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_vendor = "apple", target_os = "redox"))]
+    {
+        use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+        renameat_with(CWD, temporary, CWD, destination, RenameFlags::NOREPLACE)?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "linux", target_vendor = "apple", target_os = "redox")))]
+    {
+        // Linking the new name preserves atomic no-replace semantics on these targets.
+        fs::hard_link(temporary, destination)?;
+        fs::remove_file(temporary)
+    }
 }
 
 /// Flush a directory entry change where the platform supports it.
@@ -152,7 +182,13 @@ pub fn sync_directory(path: &Path) -> Result<(), GuardedFileError> {
     Ok(())
 }
 
-fn create_temporary(parent: &Path, prefix: &str) -> Result<(PathBuf, File), GuardedFileError> {
+fn create_temporary(
+    parent: &Path,
+    prefix: &str,
+    mode: FileMode,
+) -> Result<(PathBuf, File), GuardedFileError> {
+    #[cfg(not(unix))]
+    let _ = mode;
     for _ in 0..32 {
         let sequence = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
         let name = format!("{prefix}-{}-{sequence}.tmp", std::process::id());
@@ -162,7 +198,10 @@ fn create_temporary(parent: &Path, prefix: &str) -> Result<(PathBuf, File), Guar
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600);
+            options.mode(match mode {
+                FileMode::Secret => 0o600,
+                FileMode::Normal => 0o666,
+            });
         }
         match options.open(&path) {
             Ok(file) => return Ok((path, file)),

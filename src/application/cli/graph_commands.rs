@@ -144,7 +144,7 @@ fn graph_types(tool: Option<&Path>) -> CommandResult {
 
 /// Problems are printed on standard error, and a file with problems exits with a usage code.
 fn graph_check(file: &Path, tool: Option<&Path>) -> CommandResult {
-    let graph = graph::NodeGraph::load(file).map_err(CliError::usage)?;
+    let (graph, _) = graph::NodeGraph::load(file).map_err(CliError::usage)?;
     let (registry, font_ml) = node_registry(tool);
     let problems = graph.validate(&registry);
     let order = graph.order().ok();
@@ -220,7 +220,7 @@ pub(super) fn graph_run(
     on_event: &mut dyn FnMut(graph_run::Event),
 ) -> CommandResult {
     let (file, font) = (&args.file, &args.font);
-    let graph = graph::NodeGraph::load(file).map_err(CliError::usage)?;
+    let (graph, _) = graph::NodeGraph::load(file).map_err(CliError::usage)?;
     if !font.exists() {
         return Err(CliError::usage(format!("{}: not found", font.display())));
     }

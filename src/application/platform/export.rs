@@ -43,6 +43,7 @@ fn run(
         expected.as_deref(),
         usize::MAX,
         ".runebender-export",
+        guarded_file::FileMode::Normal,
     )
     .map_err(|error| format!("{}: {error:?}", path.display()))?;
     Ok(format!("Exported {}", path.display()))

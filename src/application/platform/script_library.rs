@@ -183,6 +183,7 @@ impl ScriptLibrary {
             expected_revision,
             MAX_SCRIPT_BYTES,
             ".runebender-script",
+            guarded_file::FileMode::Secret,
         )?;
         self.load(name)
     }

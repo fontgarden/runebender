@@ -140,6 +140,7 @@ pub(crate) fn install(
                 expected.as_deref(),
                 usize::MAX,
                 ".runebender-mcp",
+                guarded_file::FileMode::Secret,
             )
             .map_err(|error| format!("write {}: {error:?}", path.display()))?;
         }

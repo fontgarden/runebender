@@ -827,6 +827,7 @@ impl Workspace {
         }
         match self.font.save() {
             Ok(()) => {
+                self.source_roots = source_roots(&self.font);
                 self.source_fingerprint = source_fingerprint(&self.source_roots);
                 self.modified = false;
                 let source = self.font.source();

@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex};
 
 use runebender::font::proposal;
 use runebender::ui::graph::ImmutablePng;
-use runebender::workflows::graph::{NodeGraph, Problem, Registry};
+use runebender::workflows::graph::{FileRevision, NodeGraph, Problem, Registry};
 use runebender::workflows::graph_run::{self, Event, RunReport, Status};
 use runebender::workflows::process::{self, ProcessCancellation, ProcessLimits, ProcessOutcome};
 
@@ -47,6 +47,8 @@ pub(crate) enum RowState {
 pub(crate) struct OpenGraph {
     /// The file.
     pub(crate) path: PathBuf,
+    /// Revision of the last read or written bytes, if the graph has a file.
+    revision: Option<FileRevision>,
     /// Its contents. Shared with the canvas, which draws the arc it
     /// was given and sends a new graph back on an edit.
     pub(crate) graph: Arc<NodeGraph>,
@@ -299,6 +301,7 @@ impl Workspace {
             .collect();
         self.graph.open = Some(OpenGraph {
             path: PathBuf::from("graph-content-fixture.graph.json"),
+            revision: None,
             graph: Arc::new(graph),
             registry: Arc::new(registry),
             order,
@@ -351,7 +354,7 @@ impl Workspace {
     /// its problems listed, so it can be fixed.
     pub(crate) fn open_graph_file(&mut self, path: &Path) {
         match NodeGraph::load(path) {
-            Ok(graph) => {
+            Ok((graph, revision)) => {
                 self.graph.cancel_disk_run();
                 let registry = self.node_registry();
                 let problems = graph.validate(&registry);
@@ -364,6 +367,7 @@ impl Workspace {
                 let n = problems.len();
                 self.graph.open = Some(OpenGraph {
                     path: path.to_path_buf(),
+                    revision: Some(revision),
                     graph: Arc::new(graph),
                     registry: Arc::new(registry),
                     order,
@@ -396,6 +400,7 @@ impl Workspace {
         }
         self.graph.open = Some(OpenGraph {
             path,
+            revision: None,
             graph: Arc::new(NodeGraph::default()),
             registry: Arc::new(self.node_registry()),
             order: Vec::new(),
@@ -436,14 +441,17 @@ impl Workspace {
 
     /// Writes the open file.
     pub(crate) fn save_graph_file(&mut self) {
-        let Some(state) = self.graph.open.as_ref() else {
+        let Some(state) = self.graph.open.as_mut() else {
             return;
         };
         if let Some(dir) = state.path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        self.note = match state.graph.save(&state.path) {
-            Ok(()) => format!("Saved {}", file_label(&state.path)),
+        self.note = match state.graph.save(&state.path, state.revision.as_ref()) {
+            Ok(revision) => {
+                state.revision = Some(revision);
+                format!("Saved {}", file_label(&state.path))
+            }
             Err(e) => e,
         };
         self.scan_graph_files();
@@ -919,8 +927,8 @@ mod tests {
         let first = root.join("first.graph.json");
         let second = root.join("second.graph.json");
         let graph = app.graph.open.as_ref().unwrap().graph.clone();
-        graph.save(&first).unwrap();
-        graph.save(&second).unwrap();
+        graph.save(&first, None).unwrap();
+        graph.save(&second, None).unwrap();
         for replacement in [&first, &second] {
             app.open_graph_file(&first);
             let job = disk_job(&app);
@@ -1396,7 +1404,7 @@ mod tests {
         );
         workspace.graph_set_value(3, "strength", serde_json::json!(1.0));
         workspace.save_graph_file();
-        let saved = NodeGraph::load(&graph_path).expect("the edited graph reopens");
+        let (saved, _) = NodeGraph::load(&graph_path).expect("the edited graph reopens");
         assert_eq!(
             saved.node(3).and_then(|node| node.values.get("strength")),
             Some(&serde_json::json!(1.0))

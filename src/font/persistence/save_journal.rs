@@ -1,13 +1,13 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Forward recovery of a native Designspace publication.
+//! Forward recovery of a native UFO or Designspace publication.
 //!
 //! Each exchange is individually atomic and leaves the displaced target at the stage path.
 //! Once the journal is durable, recovery only publishes the exact staged entries it recorded.
 
 use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -37,7 +37,9 @@ struct Identity {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Entry {
+    #[serde(with = "journal_path")]
     destination: PathBuf,
+    #[serde(with = "journal_path")]
     stage: PathBuf,
     previous: Option<Identity>,
     replacement: Identity,
@@ -50,24 +52,56 @@ struct Journal {
     entries: Vec<Entry>,
 }
 
+mod journal_path {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
+        match path.to_str() {
+            Some(path) => serializer.serialize_str(path),
+            None => serializer.serialize_bytes(path.as_os_str().as_bytes()),
+        }
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<PathBuf, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum PathEncoding {
+            Text(String),
+            Bytes(Vec<u8>),
+        }
+
+        Ok(match PathEncoding::deserialize(deserializer)? {
+            PathEncoding::Text(text) => PathBuf::from(text),
+            PathEncoding::Bytes(bytes) => PathBuf::from(OsString::from_vec(bytes)),
+        })
+    }
+}
+
 /// The directory lock lasts through the save or import, including recovery and validation.
 pub(super) struct Recovery {
     root_directory: File,
     root: PathBuf,
-    designspace: PathBuf,
+    document: PathBuf,
+    is_designspace: bool,
     journal: PathBuf,
 }
 
 impl Recovery {
-    /// A converted family may be saving to its working directory for the first time.
-    pub(super) fn for_save(designspace: &Path) -> Result<Self, String> {
-        let directory = parent_directory(designspace);
+    /// A new working source may be saving to its working directory for the first time.
+    pub(super) fn for_save(document: &Path) -> Result<Self, String> {
+        let directory = parent_directory(document);
         fs::create_dir_all(directory).map_err(|error| at(directory, error))?;
-        Self::open(designspace)
+        Self::open(document)
     }
 
-    pub(super) fn open(designspace: &Path) -> Result<Self, String> {
-        let directory = parent_directory(designspace);
+    pub(super) fn open(document: &Path) -> Result<Self, String> {
+        let directory = parent_directory(document);
         let root = fs::canonicalize(directory).map_err(|error| at(directory, error))?;
         let lock = open(
             &root,
@@ -82,17 +116,19 @@ impl Recovery {
                 root.display()
             )
         })?;
-        let filename = designspace
+        let filename = document
             .file_name()
-            .ok_or("Designspace filename is missing")?;
-        let journal = root.join(format!(
-            ".{}.runebender-save.json",
-            filename.to_string_lossy()
-        ));
+            .ok_or("save document filename is missing")?;
+        let mut journal_name = OsString::from(".");
+        journal_name.push(filename);
+        journal_name.push(".runebender-save.json");
         let recovery = Self {
             root_directory: lock,
-            designspace: PathBuf::from(filename),
-            journal,
+            document: PathBuf::from(filename),
+            is_designspace: document
+                .extension()
+                .is_some_and(|extension| extension == "designspace"),
+            journal: root.join(journal_name),
             root,
         };
         if let Some(journal) = recovery.read_journal()? {
@@ -100,6 +136,10 @@ impl Recovery {
             recovery.resume(&journal, || Ok(()))?;
         }
         Ok(recovery)
+    }
+
+    fn is_designspace_entry(&self, destination: &Path) -> bool {
+        self.is_designspace && destination == self.document
     }
 
     pub(super) fn publish(&self, staged: Vec<StagedArtifact>) -> Result<(), String> {
@@ -134,7 +174,7 @@ impl Recovery {
                     .ok_or("save artifact filename is missing")?;
                 let relative = parent.strip_prefix(&self.root).map_err(|_| {
                     format!(
-                        "save destination {} is outside the Designspace directory",
+                        "save destination {} is outside the project directory",
                         path.display()
                     )
                 })?;
@@ -142,7 +182,7 @@ impl Recovery {
             };
             let destination = relative(&artifact.destination)?;
             let stage = relative(&artifact.stage)?;
-            let is_designspace = destination == self.designspace;
+            let is_designspace = self.is_designspace_entry(&destination);
             let previous = identity(&artifact.destination, is_designspace)?;
             let replacement = identity(&artifact.stage, is_designspace)?.ok_or_else(|| {
                 format!("staged artifact is missing: {}", artifact.stage.display())
@@ -165,7 +205,7 @@ impl Recovery {
         if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_JOURNAL_BYTES {
             return Err(at(&self.journal, "save journal exceeds size limit"));
         }
-        let temporary = fresh_sibling(&self.journal, "journal")?;
+        let temporary = fresh_sibling(&self.root.join(&self.document), "journal")?;
         let mut file = OpenOptions::new()
             .mode(0o600)
             .write(true)
@@ -227,9 +267,11 @@ impl Recovery {
         let mut paths = Vec::new();
         let mut identities = HashSet::new();
         let mut designspaces = Vec::new();
-        let live_designspace = self.root.join(&self.designspace);
-        if identity(&live_designspace, true)?.is_some() {
-            designspaces.push(live_designspace);
+        if self.is_designspace {
+            let live_designspace = self.root.join(&self.document);
+            if identity(&live_designspace, true)?.is_some() {
+                designspaces.push(live_designspace);
+            }
         }
         for entry in &journal.entries {
             for path in [&entry.destination, &entry.stage] {
@@ -253,16 +295,17 @@ impl Recovery {
             if entry.stage.parent() != entry.destination.parent() || !valid_stage_name(entry) {
                 return Err(at(&entry.stage, "invalid save journal stage path"));
             }
-            let is_designspace = entry.destination == self.designspace;
-            if !is_designspace
-                && !entry
-                    .destination
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("ufo"))
+            let is_designspace = self.is_designspace_entry(&entry.destination);
+            if !(entry.destination == self.document
+                || self.is_designspace
+                    && entry
+                        .destination
+                        .extension()
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("ufo")))
             {
                 return Err(at(
                     &entry.destination,
-                    "save journal can only replace its Designspace and UFOs",
+                    "save journal can only replace its own document and Designspace masters",
                 ));
             }
             for identity in entry.previous.into_iter().chain([entry.replacement]) {
@@ -295,7 +338,7 @@ impl Recovery {
             }
         }
         for entry in &journal.entries {
-            if entry.destination != self.designspace
+            if entry.destination != self.document
                 && !permitted.contains(&self.root.join(&entry.destination))
             {
                 return Err(at(
@@ -331,7 +374,7 @@ impl Recovery {
     }
 
     fn entry_state_at(&self, directory: &File, entry: &Entry) -> Result<bool, String> {
-        let is_designspace = entry.destination == self.designspace;
+        let is_designspace = self.is_designspace_entry(&entry.destination);
         let live = identity_at(directory, leaf(&entry.destination)?, is_designspace)
             .map_err(|error| at(&entry.destination, error))?;
         let staged = identity_at(directory, leaf(&entry.stage)?, is_designspace)
@@ -378,7 +421,7 @@ impl Recovery {
         for entry in &journal.entries {
             let directory = self.open_entry_parent(entry)?;
             let stage = leaf(&entry.stage)?;
-            let is_designspace = entry.destination == self.designspace;
+            let is_designspace = self.is_designspace_entry(&entry.destination);
             if identity_at(&directory, stage, is_designspace)
                 .map_err(|error| at(&entry.stage, error))?
                 .is_some()
@@ -461,14 +504,17 @@ fn remove_directory(parent: &File, name: &OsStr) -> rustix::io::Result<()> {
 }
 
 fn valid_stage_name(entry: &Entry) -> bool {
-    let Some(destination) = entry.destination.file_name().and_then(|name| name.to_str()) else {
+    let Some(destination) = entry.destination.file_name() else {
         return false;
     };
     let Some(stage) = entry.stage.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
     stage
-        .strip_prefix(&format!(".{destination}.runebender-stage-"))
+        .strip_prefix(&format!(
+            ".{}.runebender-stage-",
+            destination.to_string_lossy()
+        ))
         .and_then(|suffix| suffix.split_once('-'))
         .is_some_and(|(process, counter)| {
             process.parse::<u32>().is_ok() && counter.parse::<u64>().is_ok()
@@ -597,6 +643,47 @@ mod tests {
             );
             assert!(!journal.exists());
             assert!(stages.iter().all(|stage| !stage.exists()));
+        }
+    }
+
+    #[test]
+    fn native_recovery_finishes_a_single_interrupted_ufo_replacement() {
+        for family in [false, true] {
+            let scratch = Scratch::new();
+            let regular = entry(&scratch.0.join("Regular.ufo"));
+            write_ufo(&regular.destination, 400.0);
+            write_ufo(&regular.stage, 500.0);
+            let destination = regular.destination.clone();
+            let stage = regular.stage.clone();
+            let document = if family {
+                write_ufo(&scratch.0.join("Bold.ufo"), 600.0);
+                let designspace = scratch.0.join("Family.designspace");
+                write_designspace(&designspace, "Regular");
+                designspace
+            } else {
+                destination.clone()
+            };
+            let recovery = Recovery::open(&document).unwrap();
+            let journal = recovery.journal.clone();
+            let error = recovery
+                .publish_with(vec![regular], || {
+                    Err("simulated process interruption".into())
+                })
+                .unwrap_err();
+            assert_eq!(error, "simulated process interruption");
+            assert!(journal.exists());
+            assert!(stage.exists());
+            assert!(destination.exists());
+            drop(recovery);
+
+            let project = Project::load(&document).unwrap();
+            let layer = project
+                .document_source(SourceId(0))
+                .unwrap()
+                .default_layer();
+            assert_eq!(project.document_layer("A", &layer).unwrap().width(), 500.0);
+            assert!(!journal.exists());
+            assert!(!stage.exists());
         }
     }
 

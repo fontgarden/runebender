@@ -195,13 +195,13 @@ impl ImportPlan {
             format = path.extension().and_then(|ext| ext.to_str())
         )
         .entered();
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let _recovery =
+            save_journal::Recovery::open(path).map_err(|reason| SourceError::open(path, reason))?;
         if path
             .extension()
             .is_some_and(|extension| extension == "designspace")
         {
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let _recovery = save_journal::Recovery::open(path)
-                .map_err(|reason| SourceError::open(path, reason))?;
             let document = crate::formats::designspace::load(path)?;
             let directory = path
                 .parent()
@@ -438,12 +438,20 @@ impl ExportPlan {
         )
         .entered();
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let recovery = self
-            .recovery_path
-            .as_deref()
-            .filter(|_| self.replace_existing)
-            .map(save_journal::Recovery::for_save)
-            .transpose()?;
+        let recovery = if self.replace_existing {
+            self.recovery_path
+                .as_deref()
+                .or_else(|| match self.sources.as_slice() {
+                    [source] if self.designspace.is_none() && self.files.is_empty() => {
+                        Some(source.destination.as_path())
+                    }
+                    _ => None,
+                })
+                .map(save_journal::Recovery::for_save)
+                .transpose()?
+        } else {
+            None
+        };
         // Each source is staged in its own directory, so the sources are staged in parallel.
         // A `StagedArtifact` removes its directory when dropped, which also cleans up after
         // a failure in another source.
@@ -548,9 +556,7 @@ impl ExportPlan {
             staged.push(artifact);
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if let Some(recovery) = &recovery
-            && staged.len() > 1
-        {
+        if let Some(recovery) = &recovery {
             return recovery.publish(staged);
         }
         publish(staged, self.replace_existing)

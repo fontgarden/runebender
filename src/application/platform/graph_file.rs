@@ -150,6 +150,7 @@ pub(crate) fn save(
         expected_revision,
         MAX_GRAPH_BYTES,
         ".runebender-graph",
+        guarded_file::FileMode::Normal,
     )?;
     let written_revision = guarded_file::revision(&bytes);
     let actual_bytes = read_path(path)?;

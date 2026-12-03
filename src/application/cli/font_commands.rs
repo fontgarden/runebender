@@ -153,6 +153,7 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
         None,
         usize::MAX,
         ".runebender-export",
+        guarded_file::FileMode::Normal,
     )
     .map_err(|error| match error {
         GuardedFileError::AlreadyExists => {

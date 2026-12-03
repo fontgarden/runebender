@@ -158,6 +158,7 @@ pub(in crate::application::cli) fn config(args: &GfConfigArgs) -> CommandResult 
             None,
             256 * 1024,
             ".runebender-gf-config",
+            guarded_file::FileMode::Secret,
         )
         .map_err(|error| CliError::failed(format!("{}: {error:?}", destination.display())))?;
     }
