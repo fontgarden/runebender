@@ -1155,6 +1155,7 @@ mod tests {
             500.0
         );
         let destination = directory.join("Copy");
+        std::fs::create_dir(&destination).expect("the Save As folder is selected before saving");
         let mut snapshot = workspace.font.project.snapshot_for_worker();
         let revision = snapshot.document_revision();
         snapshot.save_as(&destination).unwrap();
