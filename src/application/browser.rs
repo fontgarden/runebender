@@ -3,9 +3,15 @@
 
 //! Live browser host for the same desktop Xilem/Masonry widget tree.
 //! DOM input is delivered to Masonry; every frame comes from its retained scene.
+mod access;
+#[cfg(feature = "gpu")]
+mod gpu;
+
+use crate::application::design::theme::Palette;
 use crate::application::font_model::FontModel;
+use crate::application::platform::font_worker;
+use crate::application::view::UI_FONT;
 use crate::application::view::render::root_logic;
-use crate::application::view::{UI_FONT, default_property_set};
 use crate::application::workspace::{AppState, Mode, Workspace};
 use masonry::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
@@ -14,20 +20,22 @@ use masonry::core::{Ime, ScrollDelta};
 use masonry::core::{TextEvent, WindowEvent};
 use masonry::dpi::{PhysicalPosition, PhysicalSize};
 use masonry::imaging::{
-    Painter,
+    Painter, RgbaImage,
     record::{Scene, replay_transformed},
-    render::ImageRenderer,
+    render::{ImageBufferTarget, ImageRenderer},
 };
 use masonry::ui_events::{
     keyboard::{Code, Key, KeyState, KeyboardEvent, Modifiers, NamedKey},
     pointer::*,
 };
 use runebender::font::persistence::memory::{
-    MemoryBookkeeping, memory_save_files, open_memory_project,
+    MemoryBookkeeping, MemoryRecovery, MemorySave, memory_save_as_files, memory_save_files,
+    open_memory_project,
 };
 use runebender::font::project::Project;
 use std::{
     cell::{Cell, RefCell},
+    io::{Cursor, Write},
     rc::Rc,
     sync::Arc,
 };
@@ -38,11 +46,14 @@ thread_local! {
     static HOST_REQUEST: Cell<Option<&'static str>> = const { Cell::new(None) };
 }
 
-#[wasm_bindgen(
-    inline_js = "export function download_font(name, data) { const url = URL.createObjectURL(new Blob([data], {type:'font/ttf'})); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); }"
-)]
-extern "C" {
-    pub(crate) fn download_font(name: &str, data: &[u8]);
+/// Compile the immutable font snapshot in a dedicated browser worker.
+#[wasm_bindgen]
+#[expect(unreachable_pub, reason = "exported to JavaScript by wasm-bindgen")]
+pub fn compile_export(snapshot: &[u8]) -> Result<Vec<u8>, JsError> {
+    let font = serde_json::from_slice(snapshot)?;
+    let compiled = runebender::font::compiler::CompiledFont::build(font)
+        .map_err(|error| JsError::new(&error))?;
+    Ok(Arc::unwrap_or_clone(compiled.bytes))
 }
 use xilem::WidgetView;
 use xilem::core::ViewPathTracker;
@@ -60,51 +71,55 @@ impl RawProxy for BrowserProxy {
     }
 }
 
-fn demo_state() -> AppState {
-    let project = runebender::font::persistence::memory::project_from_embedded_glif_json(
-        "VirtuaGrotesk-Regular.ufo".into(),
-        include_str!("../../web/demo-font.json"),
-    )
-    .expect("the embedded browser demo font is valid");
-    let mut workspace = Workspace::from_model(FontModel::from_project(project)).unwrap();
+fn start_preview(snapshot: Vec<u8>, job: runebender::font::compiler::PreviewJob) {
+    wasm_bindgen_futures::spawn_local(async move {
+        job.finish_worker(font_worker::compile_specimen(snapshot).await);
+        font_worker::preview_finished();
+    });
+}
+
+fn demo_state() -> (AppState, MemoryBookkeeping) {
+    let files = parse_bundle(include_bytes!("../../web/target/demo.bundle"))
+        .expect("the bundled Virtua Grotesk sources have a valid manifest");
+    let opened =
+        open_memory_project(None, &files).expect("the bundled Virtua Grotesk project opens");
+    opened.project.set_preview_worker(start_preview);
+    let mut workspace = Workspace::from_model(FontModel::from_project(opened.project)).unwrap();
     // Open a real, editable graph in memory so Graph is useful on first visit.
     workspace.new_graph_file();
     let graph = serde_json::from_str(include_str!("../../web/demo.graph.json")).unwrap();
     workspace.graph_changed(graph);
     workspace.graph.open.as_mut().unwrap().path = "example.graph.json".into();
     workspace.mode = Mode::Overview;
-    workspace.note = "Browser session — edits stay in this tab".into();
-    AppState {
-        palette: workspace.palette.clone(),
-        theme_id: workspace.theme_id,
+    workspace.note = "Browser session — Save As to keep an editable copy".into();
+    let app = AppState {
+        welcome_palette: workspace.palette.clone(),
         workspace: Some(workspace),
         notice: None,
         running: true,
-    }
+    };
+    (app, opened.bookkeeping)
 }
 
 trait BrowserApp {
-    fn pointer(
-        &mut self,
-        kind: u8,
-        x: f64,
-        y: f64,
-        button: i16,
-        buttons: u16,
-        count: u8,
-        modifiers: u8,
-        dx: f64,
-        dy: f64,
-    );
+    fn pointer(&mut self, event: PointerEvent);
     fn key(&mut self, down: bool, key: &str, code: &str, modifiers: u8, repeat: bool);
     fn resize(&mut self, width: u32, height: u32, scale: f64);
-    fn frame(&mut self, elapsed_ms: f64) -> Vec<u8>;
+    fn advance_animation(&mut self, elapsed_ms: f64) -> bool;
+    fn scene(&mut self, elapsed_ms: f64) -> Scene;
+    fn dimensions(&self) -> (u32, u32);
     fn state(&self) -> String;
     fn feedback(&mut self) -> String;
+    fn access_action(&mut self, id: &str, kind: &str, anchor: usize, focus: usize);
     fn text(&mut self, kind: u8, text: String);
     fn focus(&mut self, focused: bool);
     fn open_bundle(&mut self, ufo_name: Option<String>, bundle: &[u8]) -> String;
     fn save_bundle(&mut self, into_new_folder: bool) -> Vec<u8>;
+    fn source_zip(&mut self) -> Vec<u8>;
+    fn recovery_bundle(&mut self) -> Result<Vec<u8>, String>;
+    fn recovery_revision(&self) -> Option<u64>;
+    fn recovery_delta(&self, since: u64) -> Result<Option<Vec<u8>>, String>;
+    fn restore_draft(&mut self, master: usize, features: Option<String>);
     fn host_result(&mut self, kind: &str, ok: bool, message: &str);
 }
 
@@ -153,6 +168,25 @@ fn build_bundle(files: &[(String, Vec<u8>)], prune: &[String]) -> Vec<u8> {
     bundle
 }
 
+/// Archive the same full source tree that Save As writes to a directory.
+fn zip_sources(save: MemorySave) -> zip::result::ZipResult<Vec<u8>> {
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(1));
+    for (path, bytes) in save.files {
+        archive.start_file(path, options)?;
+        archive.write_all(&bytes)?;
+    }
+    Ok(archive.finish()?.into_inner())
+}
+
+/// The snapshot the page is writing. Only a completed write establishes its destination.
+struct PendingSave {
+    revision: u64,
+    full_copy: bool,
+}
+
 struct Host<V: WidgetView<AppState, Widget: Sized>, F> {
     app: AppState,
     view: V,
@@ -161,19 +195,21 @@ struct Host<V: WidgetView<AppState, Widget: Sized>, F> {
     logic: F,
     root: RenderRoot,
     signals: Rc<RefCell<Vec<RenderRootSignal>>>,
-    renderer: imaging_vello_cpu::VelloCpuRenderer,
     width: u32,
     height: u32,
     scale: f64,
     dirty: bool,
+    accessibility: access::Accessibility,
     ime_active: bool,
     ime_position: [f64; 2],
     clipboard: Option<String>,
-    painted_theme: &'static str,
-    /// Save bookkeeping for a font opened from the page's folder; none for the demo font.
-    bookkeeping: Option<MemoryBookkeeping>,
+    painted_palette: Arc<Palette>,
+    /// Original source files and paths for editable copies and subsequent saves.
+    bookkeeping: MemoryBookkeeping,
+    recovery: MemoryRecovery,
     /// The folder's own name when the user opened a UFO directory itself.
     ufo_root: Option<String>,
+    pending_save: Option<PendingSave>,
 }
 impl<V, F> Host<V, F>
 where
@@ -181,16 +217,22 @@ where
     F: Fn(&mut AppState) -> V + 'static,
 {
     /// Replace the workspace with `project`, keeping the chosen theme.
-    fn install_project(&mut self, project: Project, label: &str) -> Result<(), String> {
+    fn install_project(
+        &mut self,
+        project: Project,
+        label: &str,
+        project_files: &[(String, Vec<u8>)],
+    ) -> Result<(), String> {
+        project.set_preview_worker(start_preview);
         let mut workspace = Workspace::from_model(FontModel::from_project(project))?;
-        if workspace.theme_id != self.app.theme_id {
-            workspace.set_theme(self.app.theme_id);
-        }
+        workspace
+            .review
+            .reading
+            .references
+            .load_project_files(project_files);
+        workspace.proof_samples.load_project_files(project_files);
         workspace.note = format!("Opened {label}");
-        self.app.theme_id = workspace.theme_id;
-        self.app.palette = workspace.palette.clone();
-        self.app.workspace = Some(workspace);
-        self.app.notice = None;
+        self.app.install_workspace(workspace);
         self.rebuild();
         self.dirty = true;
         Ok(())
@@ -201,6 +243,37 @@ where
         }
         self.rebuild();
         self.dirty = true;
+    }
+    fn encode_save(&self, full_copy: bool) -> Result<MemorySave, String> {
+        let workspace = self.app.workspace.as_ref().ok_or("no open font")?;
+        if full_copy {
+            memory_save_as_files(&workspace.font.project, &self.bookkeeping)
+        } else {
+            memory_save_files(&workspace.font.project, &self.bookkeeping)
+        }
+    }
+
+    fn begin_save(&mut self, full_copy: bool) -> Option<MemorySave> {
+        self.pending_save = None;
+        let workspace = self.app.workspace.as_ref()?;
+        if workspace.features_edited {
+            self.set_note("Apply or Revert feature edits before saving".into());
+            return None;
+        }
+        let revision = workspace.font.project.document_revision();
+        match self.encode_save(full_copy) {
+            Ok(save) => {
+                self.pending_save = Some(PendingSave {
+                    revision,
+                    full_copy,
+                });
+                Some(save)
+            }
+            Err(error) => {
+                self.set_note(format!("Save failed: {error}"));
+                None
+            }
+        }
     }
     fn rebuild(&mut self) {
         let next = (self.logic)(&mut self.app);
@@ -304,61 +377,7 @@ where
     V: WidgetView<AppState, Widget: Sized> + 'static,
     F: Fn(&mut AppState) -> V + 'static,
 {
-    fn pointer(
-        &mut self,
-        kind: u8,
-        x: f64,
-        y: f64,
-        button: i16,
-        buttons: u16,
-        count: u8,
-        mods: u8,
-        dx: f64,
-        dy: f64,
-    ) {
-        let mut state = PointerState {
-            position: PhysicalPosition::new(x, y),
-            modifiers: modifiers(mods),
-            count,
-            ..Default::default()
-        };
-        for (bit, b) in [
-            (1, PointerButton::Primary),
-            (2, PointerButton::Secondary),
-            (4, PointerButton::Auxiliary),
-        ] {
-            if buttons & bit != 0 {
-                state.buttons.insert(b);
-            }
-        }
-        let button = Some(match button {
-            1 => PointerButton::Auxiliary,
-            2 => PointerButton::Secondary,
-            _ => PointerButton::Primary,
-        });
-        let event = match kind {
-            1 => PointerEvent::Down(PointerButtonEvent {
-                pointer: MOUSE,
-                button,
-                state,
-            }),
-            2 => PointerEvent::Up(PointerButtonEvent {
-                pointer: MOUSE,
-                button,
-                state,
-            }),
-            3 => PointerEvent::Scroll(PointerScrollEvent {
-                pointer: MOUSE,
-                delta: ScrollDelta::PixelDelta(PhysicalPosition::new(dx, dy)),
-                state,
-            }),
-            _ => PointerEvent::Move(PointerUpdate {
-                pointer: MOUSE,
-                current: state,
-                coalesced: vec![],
-                predicted: vec![],
-            }),
-        };
+    fn pointer(&mut self, event: PointerEvent) {
         self.root.handle_pointer_event(event);
         self.drain();
     }
@@ -386,22 +405,36 @@ where
             .handle_window_event(WindowEvent::Resize(PhysicalSize::new(width, height)));
         self.drain();
     }
-    fn frame(&mut self, elapsed_ms: f64) -> Vec<u8> {
-        if self.painted_theme != self.app.theme_id {
-            // Theme changes must invalidate cached widget paint as well as view state.
-            // Reapplying the unchanged logical scale requests a complete repaint.
-            self.root
-                .handle_window_event(WindowEvent::Rescale(self.scale));
-            self.painted_theme = self.app.theme_id;
-        }
-        if self.root.needs_anim() {
+    fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    fn advance_animation(&mut self, elapsed_ms: f64) -> bool {
+        if elapsed_ms > 0.0 && self.root.needs_anim() {
             self.root.handle_window_event(WindowEvent::AnimFrame(
                 std::time::Duration::from_secs_f64(elapsed_ms.clamp(0., 100.) / 1000.),
             ));
         }
         self.drain();
+        self.dirty
+    }
+
+    fn scene(&mut self, elapsed_ms: f64) -> Scene {
+        let palette = self.app.active_palette();
+        if !Arc::ptr_eq(&self.painted_palette, palette) {
+            self.root
+                .set_default_properties(palette.widget_properties());
+            // Canvas scene caches can also contain palette colors drawn directly by views.
+            self.root
+                .handle_window_event(WindowEvent::Rescale(self.scale));
+            self.painted_palette = palette.clone();
+        }
+        self.advance_animation(elapsed_ms);
         self.dirty = false;
-        let (layers, _) = self.root.redraw();
+        let (layers, update) = self.root.redraw();
+        if let Some(update) = update {
+            self.accessibility.update(update);
+        }
         let mut scene = Scene::new();
         Painter::new(&mut scene).fill_rect(
             kurbo::Rect::new(0., 0., self.width as f64, self.height as f64),
@@ -416,14 +449,26 @@ where
                 );
             }
         }
-        self.renderer
-            .render_source(&mut scene, self.width, self.height)
-            .unwrap()
-            .data
+        scene
+    }
+    fn access_action(&mut self, id: &str, kind: &str, anchor: usize, focus: usize) {
+        if let Some(request) = self.accessibility.request(id, kind, anchor, focus) {
+            self.root.handle_access_event(request);
+            self.drain();
+            self.dirty = true;
+        }
     }
     fn feedback(&mut self) -> String {
+        let workspace = self.app.workspace.as_ref();
         serde_json::json!({"cursor": self.root.cursor_icon().to_string(),
+            "access": self.accessibility.take(self.scale),
             "dirty": self.dirty, "animate": self.root.needs_anim(),
+            "previewWaiting": workspace.is_some_and(|w| w.font.project.preview_pending()
+                && w.font.project.preview_job().is_none()
+                && !w.font.project.preview_hold().load(std::sync::atomic::Ordering::Relaxed)),
+            "revision": workspace.filter(|w| w.modified).map(|w| w.font.project.document_revision()),
+            "featureDraft": workspace.filter(|w| w.features_edited).map(|w| &w.features_buf),
+            "master": workspace.map(|w| w.font.active()),
             "ime": self.ime_active, "imePosition": self.ime_position,
             "clipboard": self.clipboard.take(),
             "request": HOST_REQUEST.take()})
@@ -446,10 +491,12 @@ where
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| "font".into());
-        match self.install_project(opened.project, &label) {
+        match self.install_project(opened.project, &label, opened.bookkeeping.project_files()) {
             Ok(()) => {
-                self.bookkeeping = Some(opened.bookkeeping);
+                self.bookkeeping = opened.bookkeeping;
+                self.recovery = MemoryRecovery::default();
                 self.ufo_root = ufo_name;
+                self.pending_save = None;
                 String::new()
             }
             Err(error) => {
@@ -459,30 +506,12 @@ where
         }
     }
     fn save_bundle(&mut self, into_new_folder: bool) -> Vec<u8> {
-        let Some(workspace) = self.app.workspace.as_ref() else {
+        let Some(save) = self.begin_save(into_new_folder) else {
             return Vec::new();
         };
-        if workspace.features_edited {
-            self.set_note("Apply or Revert feature edits before saving".into());
-            return Vec::new();
-        }
-        let bookkeeping = self
-            .bookkeeping
-            .get_or_insert_with(MemoryBookkeeping::default);
-        let save = match memory_save_files(&workspace.font.project, bookkeeping) {
-            Ok(save) => save,
-            Err(error) => {
-                self.set_note(format!("Save failed: {error}"));
-                return Vec::new();
-            }
-        };
-        if into_new_folder {
-            // The page writes into a folder the user just chose: the UFO sits inside it.
-            self.ufo_root = None;
-        }
         let mut files = save.files;
         let mut prune = save.glif_directories;
-        if let Some(root) = &self.ufo_root {
+        if !into_new_folder && let Some(root) = &self.ufo_root {
             let prefix = format!("{root}/");
             let strip = |path: &mut String| {
                 if let Some(rest) = path.strip_prefix(&prefix) {
@@ -494,28 +523,126 @@ where
         }
         build_bundle(&files, &prune)
     }
+    fn source_zip(&mut self) -> Vec<u8> {
+        let Some(save) = self.begin_save(true) else {
+            return Vec::new();
+        };
+        match zip_sources(save) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                self.pending_save = None;
+                self.set_note(format!("Could not create editable ZIP: {error}"));
+                Vec::new()
+            }
+        }
+    }
     fn host_result(&mut self, kind: &str, ok: bool, message: &str) {
         let note = match (kind, ok) {
-            ("save", true) => {
+            ("poll-preview", _) => {
+                let Some(w) = &self.app.workspace else {
+                    return;
+                };
+                if w.font.project.preview_pending() {
+                    let _ = w.font.project.request_preview();
+                }
+                // A pinned reading specimen can finish independently of the working font.
+                self.rebuild();
+                self.dirty = true;
+                return;
+            }
+            ("export-finished", _) => {
+                if let Some(workspace) = self.app.workspace.as_mut() {
+                    workspace.export_pump();
+                }
+                self.rebuild();
+                self.dirty = true;
+                return;
+            }
+            ("recovery", false) => {
+                format!("Local recovery unavailable: {message}. Save a source copy.")
+            }
+            ("download-denied", true) => {
+                self.pending_save = None;
+                format!("Folder write denied. Download started for {message}.")
+            }
+            ("download-copy", true) => {
+                self.pending_save = None;
+                format!("Download started for {message}")
+            }
+            ("save" | "download", true) => {
+                let Some(pending) = self.pending_save.take() else {
+                    return;
+                };
                 let Some(workspace) = self.app.workspace.as_mut() else {
                     return;
                 };
-                workspace.font.project.mark_saved();
-                workspace.modified = false;
+                if kind == "save" && pending.full_copy {
+                    // The new handle is the parent of the UFO written by Save As.
+                    self.ufo_root = None;
+                }
+                if pending.revision == workspace.font.project.document_revision() {
+                    workspace.font.project.mark_saved();
+                    workspace.modified = workspace.features_edited;
+                }
                 let source = workspace.font.document_source();
                 let label = source
                     .file_name()
                     .map(|name| name.to_string_lossy().into_owned())
                     .unwrap_or_else(|| source.display().to_string());
-                format!("Saved {label}")
+                if kind == "download" && workspace.modified {
+                    format!("Download started for {message}. Newer edits still need saving.")
+                } else if kind == "download" {
+                    format!("Download started for {message}")
+                } else if workspace.modified {
+                    format!("Saved an earlier version of {label}. Newer edits still need saving.")
+                } else {
+                    format!("Saved {label}")
+                }
             }
-            ("save", false) if message.is_empty() => "Save cancelled".into(),
-            ("save", false) => format!("Save failed: {message}"),
+            ("save", false) => {
+                self.pending_save = None;
+                if message.is_empty() {
+                    "Save cancelled".into()
+                } else {
+                    format!("Save failed: {message}")
+                }
+            }
             (_, false) if message.is_empty() => "Open cancelled".into(),
             (_, false) => format!("Open failed: {message}"),
             _ => return,
         };
         self.set_note(note);
+    }
+    fn recovery_bundle(&mut self) -> Result<Vec<u8>, String> {
+        let workspace = self.app.workspace.as_ref().ok_or("no open font")?;
+        let save = self
+            .recovery
+            .full(&workspace.font.project, &self.bookkeeping)?;
+        Ok(build_bundle(&save.files, &save.glif_directories))
+    }
+    fn recovery_revision(&self) -> Option<u64> {
+        self.app
+            .workspace
+            .as_ref()
+            .map(|workspace| workspace.font.project.document_revision())
+    }
+    fn recovery_delta(&self, since: u64) -> Result<Option<Vec<u8>>, String> {
+        let workspace = self.app.workspace.as_ref().ok_or("no open font")?;
+        Ok(self
+            .recovery
+            .delta(&workspace.font.project, &self.bookkeeping, since)?
+            .map(|patch| build_bundle(&patch.files, &[])))
+    }
+    fn restore_draft(&mut self, master: usize, features: Option<String>) {
+        if let Some(workspace) = self.app.workspace.as_mut() {
+            workspace.set_master(master);
+            if let Some(features) = features {
+                workspace.edit_features(features);
+            }
+            workspace.font.project.mark_sources_unsaved();
+            workspace.modified = true;
+        }
+        self.set_note("Recovered a local checkpoint. Save to download editable sources.".into());
     }
     fn text(&mut self, kind: u8, text: String) {
         match kind {
@@ -550,7 +677,7 @@ where
     }
 }
 fn create<V, F>(
-    mut app: AppState,
+    (mut app, bookkeeping): (AppState, MemoryBookkeeping),
     logic: F,
     width: u32,
     height: u32,
@@ -574,7 +701,7 @@ where
         pod.new_widget.erased(),
         move |s| sink.borrow_mut().push(s),
         RenderRootOptions {
-            default_properties: Arc::new(default_property_set()),
+            default_properties: app.active_palette().widget_properties(),
             use_system_fonts: false,
             size_policy: WindowSizePolicy::User,
             size: PhysicalSize::new(width, height),
@@ -582,16 +709,20 @@ where
             test_font: Some(xilem::Blob::new(Arc::new(UI_FONT))),
         },
     );
+    root.handle_window_event(WindowEvent::EnableAccessTree);
     root.register_fonts(xilem::Blob::new(Arc::new(UI_FONT)));
     let mut host = Host {
         scale,
         dirty: true,
+        accessibility: access::Accessibility::default(),
         ime_active: false,
         ime_position: [0., 0.],
         clipboard: None,
-        painted_theme: app.theme_id,
-        bookkeeping: None,
+        painted_palette: app.active_palette().clone(),
+        bookkeeping,
+        recovery: MemoryRecovery::default(),
         ufo_root: None,
+        pending_save: None,
         app,
         view,
         view_state,
@@ -599,7 +730,6 @@ where
         logic,
         root,
         signals,
-        renderer: imaging_vello_cpu::VelloCpuRenderer::new(1, 1),
         width,
         height,
     };
@@ -615,6 +745,8 @@ where
     reason = "this opaque handle is exported to JavaScript rather than as a Rust API"
 )]
 pub struct BrowserEditor {
+    software: imaging_vello_cpu::VelloCpuRenderer,
+    software_pixels: Option<RgbaImage>,
     host: Box<dyn BrowserApp>,
 }
 #[wasm_bindgen]
@@ -623,6 +755,8 @@ impl BrowserEditor {
     pub fn new(width: u32, height: u32, scale: f64) -> Self {
         console_error_panic_hook::set_once();
         Self {
+            software: imaging_vello_cpu::VelloCpuRenderer::new(1, 1),
+            software_pixels: None,
             host: create(
                 demo_state(),
                 |app| sized_box(root_logic(app)),
@@ -632,29 +766,97 @@ impl BrowserEditor {
             ),
         }
     }
-    pub fn pointer(
-        &mut self,
-        kind: u8,
-        x: f64,
-        y: f64,
-        button: i16,
-        buttons: u16,
-        count: u8,
-        mods: u8,
-        dx: f64,
-        dy: f64,
-    ) {
+    pub fn pointer(&mut self, event: &web_sys::PointerEvent, kind: &str, count: u8, scale: f64) {
+        use ui_events_web::pointer as dom;
+        let mut event = match kind {
+            "down" => dom::down_from_pointer_event(event, scale),
+            "up" => dom::up_from_pointer_event(event, scale),
+            "cancel" => dom::cancel_from_pointer_event(event),
+            "leave" => dom::leave_from_pointer_event(event),
+            _ => dom::move_from_pointer_event(
+                event,
+                &dom::Options {
+                    scale_factor: scale,
+                    collect_coalesced: true,
+                    collect_predicted: false,
+                },
+            ),
+        };
+        if let PointerEvent::Down(button) | PointerEvent::Up(button) = &mut event {
+            button.state.count = count;
+        }
+        self.host.pointer(event);
+    }
+    pub fn scroll(&mut self, x: f64, y: f64, dx: f64, dy: f64, mods: u8) {
+        self.host.pointer(PointerEvent::Scroll(PointerScrollEvent {
+            pointer: MOUSE,
+            state: PointerState {
+                position: PhysicalPosition::new(x, y),
+                modifiers: modifiers(mods),
+                ..Default::default()
+            },
+            delta: ScrollDelta::PixelDelta(PhysicalPosition::new(dx, dy)),
+        }));
+    }
+    pub fn pinch(&mut self, x: f64, y: f64, delta: f32) {
         self.host
-            .pointer(kind, x, y, button, buttons, count, mods, dx, dy);
+            .pointer(PointerEvent::Gesture(PointerGestureEvent {
+                pointer: PointerInfo {
+                    pointer_type: PointerType::Touch,
+                    ..MOUSE
+                },
+                state: PointerState {
+                    position: PhysicalPosition::new(x, y),
+                    ..Default::default()
+                },
+                gesture: PointerGesture::Pinch(delta),
+            }));
     }
     pub fn key(&mut self, down: bool, key: &str, code: &str, mods: u8, repeat: bool) {
         self.host.key(down, key, code, mods, repeat);
     }
     pub fn resize(&mut self, width: u32, height: u32, scale: f64) {
+        if (width, height) != self.host.dimensions() {
+            self.software_pixels = None;
+        }
         self.host.resize(width, height, scale);
     }
+    /// Advance widget timers and report whether painting or accessibility needs a new frame.
+    pub fn advance_animation(&mut self, elapsed_ms: f64) -> bool {
+        self.host.advance_animation(elapsed_ms)
+    }
+
+    /// Paint a CPU frame into the canvas while its pixels are borrowed from Wasm memory.
+    pub fn paint_cpu(
+        &mut self,
+        context: &web_sys::CanvasRenderingContext2d,
+        elapsed_ms: f64,
+    ) -> Result<(), JsValue> {
+        let (width, height) = self.host.dimensions();
+        let mut scene = self.host.scene(elapsed_ms);
+        let pixels = self
+            .software_pixels
+            .get_or_insert_with(|| RgbaImage::new(width, height));
+        self.software
+            .render_source_into(&mut scene, ImageBufferTarget::from_rgba_image(pixels))
+            .map_err(|error| JsError::new(&error.to_string()))?;
+        let image = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+            wasm_bindgen::Clamped(&pixels.data),
+            width,
+            height,
+        )?;
+        context.put_image_data(&image, 0., 0.)
+    }
     pub fn frame(&mut self, elapsed_ms: f64) -> Vec<u8> {
-        self.host.frame(elapsed_ms)
+        let (width, height) = self.host.dimensions();
+        let mut scene = self.host.scene(elapsed_ms);
+        self.software
+            .render_source(&mut scene, width, height)
+            .unwrap()
+            .data
+    }
+    pub fn access_action(&mut self, id: &str, kind: &str, anchor: usize, focus: usize) {
+        self.host.access_action(id, kind, anchor, focus);
     }
     pub fn feedback(&mut self) -> String {
         self.host.feedback()
@@ -676,6 +878,34 @@ impl BrowserEditor {
     /// The files the page must write to save the font; empty when nothing can be saved.
     pub fn save_bundle(&mut self, into_new_folder: bool) -> Vec<u8> {
         self.host.save_bundle(into_new_folder)
+    }
+    /// Build a downloadable ZIP of the editable project, including unchanged files.
+    pub fn source_zip(&mut self) -> Vec<u8> {
+        self.host.source_zip()
+    }
+    /// Capture editable sources without acknowledging an explicit save or changing its destination.
+    pub fn recovery_bundle(&mut self) -> Result<Vec<u8>, String> {
+        self.host.recovery_bundle()
+    }
+    /// Current document revision as an exact JavaScript integer, including for a clean document.
+    pub fn recovery_revision(&self) -> Option<f64> {
+        let revision = self.host.recovery_revision()?;
+        (revision < 1 << 53).then_some(revision as f64)
+    }
+    /// Capture changed GLIFs since this document's checkpoint, or request a full replacement.
+    pub fn recovery_delta(&self, since: f64) -> Result<Option<Vec<u8>>, String> {
+        if !(0.0..(1_u64 << 53) as f64).contains(&since) || since.fract() != 0.0 {
+            return Ok(None);
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "verified exact JavaScript integer"
+        )]
+        self.host.recovery_delta(since as u64)
+    }
+    /// Restore the feature buffer and mark a reopened checkpoint as awaiting an explicit save.
+    pub fn restore_draft(&mut self, master: usize, features: Option<String>) {
+        self.host.restore_draft(master, features);
     }
     /// What became of an "open" or "save" request the page carried out.
     pub fn host_result(&mut self, kind: &str, ok: bool, message: &str) {
@@ -701,7 +931,8 @@ pub(crate) fn intercept(
             "Choose a UFO folder, or a folder with a designspace",
         ),
         A::Save => ("save", "Saving…"),
-        A::SaveAs => ("save-as", "Choose the folder to save into"),
+        A::SaveAs => ("save-as", "Saving an editable copy…"),
+        A::DownloadSources => ("download", "Preparing editable sources…"),
         A::NewFont | A::RevertToSaved | A::Quit => {
             return Some("Use the desktop app for this command".into());
         }

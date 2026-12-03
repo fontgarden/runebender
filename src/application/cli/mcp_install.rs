@@ -6,8 +6,8 @@
 //!
 //! Each client reads one file. The entry names this binary by absolute
 //! path, so a stale `runebender` on PATH can never answer for the
-//! editor the person installed. Existing entries are replaced; every
-//! other key in the file is kept.
+//! editor the person installed. Other servers and top-level settings
+//! are kept. Antigravity also retains its per-server tool settings.
 
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -15,8 +15,6 @@ use std::path::{Path, PathBuf};
 /// A client that reads an MCP server list from a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum McpClient {
-    /// `~/.gemini/config/mcp_config.json`.
-    Antigravity,
     /// `~/.claude.json`, the user scope of Claude Code.
     ClaudeCode,
     /// `~/.codex/config.toml`.
@@ -25,35 +23,37 @@ pub(crate) enum McpClient {
     ClaudeDesktop,
     /// `~/.cursor/mcp.json`.
     Cursor,
+    /// The shared user MCP configuration for Google Antigravity and its CLI.
+    Antigravity,
 }
 
 impl McpClient {
     const ALL: [Self; 5] = [
-        Self::Antigravity,
         Self::ClaudeCode,
         Self::Codex,
         Self::ClaudeDesktop,
         Self::Cursor,
+        Self::Antigravity,
     ];
 
     fn name(self) -> &'static str {
         match self {
-            Self::Antigravity => "antigravity",
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
             Self::ClaudeDesktop => "claude-desktop",
             Self::Cursor => "cursor",
+            Self::Antigravity => "antigravity",
         }
     }
 
     /// The configuration file, under the given home directory.
     fn config_path(self, home: &Path) -> PathBuf {
         match self {
-            Self::Antigravity => home.join(".gemini").join("config").join("mcp_config.json"),
             Self::ClaudeCode => home.join(".claude.json"),
             Self::Codex => home.join(".codex").join("config.toml"),
             Self::ClaudeDesktop => claude_desktop_config(home),
             Self::Cursor => home.join(".cursor").join("mcp.json"),
+            Self::Antigravity => home.join(".gemini").join("config").join("mcp_config.json"),
         }
     }
 }
@@ -122,7 +122,7 @@ pub(crate) fn install(
         };
         let after = match client {
             McpClient::Codex => with_toml_entry(&before, &entry),
-            _ => with_json_entry(&before, &entry)
+            _ => with_json_entry(*client, &before, &entry)
                 .map_err(|error| format!("{}: {error}", path.display()))?,
         };
         let changed = after != before;
@@ -146,7 +146,7 @@ pub(crate) fn install(
 }
 
 /// The file with `mcpServers.runebender` set, every other key kept.
-fn with_json_entry(before: &str, entry: &Value) -> Result<String, String> {
+fn with_json_entry(client: McpClient, before: &str, entry: &Value) -> Result<String, String> {
     let mut root = if before.trim().is_empty() {
         json!({})
     } else {
@@ -157,9 +157,32 @@ fn with_json_entry(before: &str, entry: &Value) -> Result<String, String> {
     };
     let servers = object.entry("mcpServers").or_insert_with(|| json!({}));
     if !servers.is_object() {
+        if client == McpClient::Antigravity {
+            return Err("mcpServers must be an object".into());
+        }
         *servers = json!({});
     }
-    servers["runebender"] = entry.clone();
+    let server = &mut servers["runebender"];
+    if client == McpClient::Antigravity
+        && let Some(options) = server.as_object_mut()
+    {
+        // Retain settings such as disabled and enabledTools when updating the command.
+        // Remove remote transport settings when switching an existing entry to stdio.
+        for key in [
+            "serverUrl",
+            "url",
+            "httpUrl",
+            "headers",
+            "authProviderType",
+            "oauth",
+        ] {
+            options.remove(key);
+        }
+        options.insert("command".into(), entry["command"].clone());
+        options.insert("args".into(), entry["args"].clone());
+    } else {
+        *server = entry.clone();
+    }
     let mut text = serde_json::to_string_pretty(&root).map_err(|error| error.to_string())?;
     text.push('\n');
     Ok(text)
@@ -219,14 +242,52 @@ mod tests {
     #[test]
     fn json_entry_keeps_other_keys_and_servers() {
         let before = r#"{"theme":"dark","mcpServers":{"other":{"command":"x"}}}"#;
-        let after = with_json_entry(before, &server_entry(Path::new("/opt/rb"))).unwrap();
+        let entry = server_entry(Path::new("/opt/rb"));
+        let after = with_json_entry(McpClient::Cursor, before, &entry).unwrap();
         let value: Value = serde_json::from_str(&after).unwrap();
         assert_eq!(value["theme"], "dark");
         assert_eq!(value["mcpServers"]["other"]["command"], "x");
         assert_eq!(value["mcpServers"]["runebender"]["command"], "/opt/rb");
         assert_eq!(value["mcpServers"]["runebender"]["args"][1], "--live");
-        assert!(with_json_entry("[]", &json!({})).is_err());
-        assert!(with_json_entry("not json", &json!({})).is_err());
+        assert!(with_json_entry(McpClient::Cursor, "[]", &entry).is_err());
+        assert!(with_json_entry(McpClient::Cursor, "not json", &entry).is_err());
+        assert_eq!(
+            with_json_entry(
+                McpClient::Antigravity,
+                r#"{"mcpServers":["existing"]}"#,
+                &entry
+            )
+            .unwrap_err(),
+            "mcpServers must be an object"
+        );
+    }
+
+    #[test]
+    fn antigravity_keeps_user_tool_settings_when_replacing_the_transport() {
+        let before = json!({"mcpServers": {
+            "runebender": {
+                "serverUrl": "https://example.com/mcp",
+                "headers": {"X-Example": "old"},
+                "disabled": true,
+                "enabledTools": ["read_glyph"]
+            },
+            "other": {"command": "tool"}
+        }});
+        let entry = server_entry(Path::new("/opt/rb"));
+        let after = with_json_entry(McpClient::Antigravity, &before.to_string(), &entry).unwrap();
+        let value: Value = serde_json::from_str(&after).unwrap();
+        assert_eq!(
+            value["mcpServers"]["runebender"],
+            json!({
+                "command": "/opt/rb", "args": ["mcp", "--live"],
+                "disabled": true, "enabledTools": ["read_glyph"]
+            })
+        );
+        assert_eq!(value["mcpServers"]["other"], before["mcpServers"]["other"]);
+        assert_eq!(
+            with_json_entry(McpClient::Antigravity, &after, &entry).unwrap(),
+            after
+        );
     }
 
     #[test]
@@ -266,9 +327,6 @@ mod tests {
         assert!(second.iter().all(|report| !report.changed));
         let codex = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
         assert!(codex.contains("command = \"/opt/rb\""));
-        let antigravity =
-            std::fs::read_to_string(home.join(".gemini/config/mcp_config.json")).unwrap();
-        assert!(antigravity.contains("\"command\": \"/opt/rb\""));
         let _ = std::fs::remove_dir_all(&home);
     }
 }

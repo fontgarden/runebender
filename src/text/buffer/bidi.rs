@@ -73,8 +73,8 @@ impl TextBuffer {
     /// themselves and where the line breaks fall.
     pub(super) fn bidi_fingerprint(&self, start: usize, end: usize) -> u64 {
         let mut hasher = DefaultHasher::new();
-        for index in start..end.min(self.sorts.len()) {
-            match &self.sorts[index].kind {
+        for sort in self.sorts.iter().take(end).skip(start) {
+            match &sort.kind {
                 TextSortKind::Glyph { codepoint, .. } => codepoint.hash(&mut hasher),
                 TextSortKind::LineBreak => u32::MAX.hash(&mut hasher),
             }
@@ -111,7 +111,11 @@ impl TextBuffer {
 
         let base_level = if base_rtl { Level::rtl() } else { Level::ltr() };
 
-        let info = BidiInfo::new(&text, Some(base_level));
+        let info = BidiInfo::new_with_data_source(
+            &CodePointMapData::<BidiClass>::new(),
+            &text,
+            Some(base_level),
+        );
         let Some(paragraph) = info.paragraphs.first() else {
             return Vec::new();
         };

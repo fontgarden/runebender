@@ -1,16 +1,10 @@
 # Architecture
 
-This document is the module map of the root `runebender` package.
-It states the layers, the rules between them, and the file where each type of change starts.
-`tests/architecture_map.rs` checks the document against the source tree.
-If a path in backticks does not exist, the test fails.
-If a directory under `src` has no row in this document, the test also fails.
-When an item name in backticks comes before "in" and a source path, the test also checks that the path declares the item.
-If you add, move or remove a file that this document names, update the document in the same commit.
+Use [Where to start a change](#where-to-start-a-change) to find the relevant module.
+The [architecture guide](https://runebender.org/docs/architecture.html) explains the design decisions.
 
-The [architecture guide](https://runebender.org/docs/architecture.html) on the website gives a longer explanation.
-When the two disagree, follow this document.
-A test checks this document against the code, and no test checks the website.
+Update this map in the same commit when a named source path changes.
+`tests/architecture_map.rs` checks paths, source directory coverage, and declarations named at specific locations.
 
 ## Layers
 
@@ -59,7 +53,7 @@ Library order: `ui`, `outline`, `font`, `text`, `formats`, `analysis`, `workflow
 | 3 | `src/font` | The open document: `Project`, glyph layers, sources, the designspace, interpolation, undo records, proposals, persistence and compilation. | `ui`, `outline` |
 | 4 | `src/text` | Shaping with the feature code of the font, mark features from anchors, Arabic joining, and the text buffer of the Text tool. | `ui`, `outline`, `font` |
 | 5 | `src/formats` | UFO lib keys and complete file formats: UFO, Designspace, Glyphs, Fontra, Babelfont, OpenType binaries, SVG and traced images. | `ui`, `outline`, `font`, `text` |
-| 6 | `src/analysis` | Read-only measurement: curvature, dimensions, thickness, Unicode categories, weight debt and reports. | `ui`, `outline`, `font`, `text`, `formats` |
+| 6 | `src/analysis` | Read-only measurement: curvature, dimensions, thickness, Unicode categories, weight debt, collisions in a shaped line and reports. | `ui`, `outline`, `font`, `text`, `formats` |
 | 7 | `src/workflows` | Saved and live node graphs, the bounded process supervisor, and the local model servers. | All modules before it. |
 | 8 | `src/automation` | The agent tool contracts: disk tools, live tools, typed edit, graph and proof requests, prompts, design context, and the Unix socket mailbox. | All modules before it. |
 
@@ -84,13 +78,13 @@ Application order: `design`, `app_action`, `widgets`, `design::recipes`, `local_
 | 7 | `font_model` | `src/application/font_model.rs` | `FontModel`: the `Project` and the glyph cache that the grid paints from. |
 | 8 | `workspace` | `src/application/workspace.rs` | `Workspace` and `AppState`: the state of one open document and of the window. |
 | 9 | `actions` | `src/application/actions.rs` | The `ACTIONS` table for the menus and the keymap, and the native menu bar. |
-| 10 | `platform` | `src/application/platform` | Files, dialogs, file watching, export, configuration, themes, updates, headless capture, script jobs, and the live editor host. |
+| 10 | `platform` | `src/application/platform` | Files, dialogs, file watching, export, browser font worker bindings, configuration, themes, updates, headless capture, script jobs, and the live editor host. |
 | 11 | `editor` | `src/application/editor` | Commands, edit sessions, the inspector fields, history, and the tools. |
 | 12 | `view` | `src/application/view` | The canvases, the panels, the window chrome and the render tree. |
 | 13 | `launch_options` | `src/application/launch_options.rs` | `LaunchOptions`: the `RUNEBENDER_*` capture and scene variables, read once, and the steps that apply them to a new workspace. |
 | 14 | `cli` | `src/application/cli.rs` | Argument parsing and the headless subcommands. |
 | 15 | `launch` | `src/application/launch.rs` | The event loop, the window and the first frame. |
-| 16 | `browser` | `src/application/browser.rs` | The browser host. It compiles only for `wasm32`. |
+| 16 | `browser` | `src/application/browser.rs` | The Wasm host presents the shared widget scene, exposes its AccessKit tree, and registers the preview worker for each opened document. The surface and accessibility adapters live in `src/application/browser`. |
 
 `local_models`, `pieces`, `font_model`, `workspace` and `actions` are the state layer.
 `cli`, `launch` and `browser` are the entry layer.
@@ -107,6 +101,7 @@ To list the files and paths behind each pair, run `cargo test --locked --test mo
 
 These are the counts at the start, measured at commit `a8d0682`.
 The test holds the current counts.
+Browser font compilation now uses `platform::font_worker` for preview and export, eliminating the historical `platform` to `browser` dependency shown below.
 
 Library: 9 pairs, 90 references.
 
@@ -132,7 +127,7 @@ Application: 24 pairs, 141 references.
 | `workspace` | `editor` | 13 |
 | `widgets` | `view` | 12 |
 | `design::recipes` | `view` | 10 |
-| `platform` | `view` | 9 |
+| `platform` | `view` | 8 |
 | `workspace` | `platform` | 8 |
 | `widgets` | `actions` | 7 |
 | `actions` | `platform` | 4 |
@@ -161,6 +156,7 @@ Each directory under `src` has one row.
 | `src/application` | The executable. `src/application/mod.rs` lists the modules. |
 | `src/application/cli` | One file for each group of subcommands: agent tools, font commands, graph commands, the MCP host, the MCP installer and themes. |
 | `src/application/cli/font_commands` | The font subcommands: features, inspection, outlines and proposals. |
+| `src/application/cli/proof_check` | HarfBuzz lookup traces for a named proof case in the compiled font. |
 | `src/application/design` | The design system. Read `src/application/design/mod.rs` first. |
 | `src/application/design/controls` | The pressable control widget and the icon button. |
 | `src/application/design/recipes` | The `Row` vocabulary in `src/application/design/recipes/rows.rs`, the section recipes and the proof page recipes. |
@@ -181,7 +177,7 @@ Each directory under `src` has one row.
 | `src/automation/agent_graph` | The result types of the live graph tools. |
 | `src/font` | The document model and its services. `src/font/mod.rs` describes the main child modules. |
 | `src/font/babelfont` | The layer adapter: read-only views, the `LayerEditDraft` edit modules, glyph transactions, handle cleanup, curve conversion and the UFO projection. |
-| `src/font/compiler` | In-memory OpenType compilation, proof inputs and the proof job queue. |
+| `src/font/compiler` | In-memory OpenType compilation, the tolerant preview snapshot, proof inputs and the proof job queue. |
 | `src/font/hoi` | Authoring and evaluation of higher-order interpolation. |
 | `src/font/model` | Value types: font info, glyph metadata, designspace data, kerning lookup, entity ids, HOI data and smart components. |
 | `src/font/persistence` | UFO and Designspace import, staged save, the in-memory codec, and source-format preservation. |
@@ -193,8 +189,8 @@ Each directory under `src` has one row.
 | `src/outline` | One file for each group of geometry operations. |
 | `src/outline/metaballs` | The fit of metaball boundaries to cubic contours. |
 | `src/outline/path` | The bezier and hyperbezier path types, their points and their segments. |
-| `src/testing` | Fixture font paths for the unit tests of the library. |
-| `src/text` | Shaping, feature code, joining rules and proof samples. |
+| `src/testing` | Fixture font paths for the unit tests of the library: `tests/fixtures/core` and `tests/fixtures/arabic`. |
+| `src/text` | Shaping, feature code, layout tables and their variable feature values, joining rules, proof samples and joining context strings. |
 | `src/text/buffer` | The text buffer: bidirectional runs, kerning, layout and shaping. |
 | `src/ui` | One file for each type of interface data. |
 | `src/ui/editing` | The viewport. |
@@ -211,11 +207,11 @@ The other files in the row are the next ones that the change touches.
 | An outline edit | The methods of `LayerEditDraft` in `src/font/babelfont` | `src/outline` for the geometry, and `Session` in `src/application/editor/session.rs`, which holds the layer transaction that editor commands and drags change. |
 | Open and save | `Project::load` and `Project::save` in `src/font/project.rs` | `ImportPlan` and `ExportPlan` in `src/font/persistence/mod.rs` for the staged file work, `src/font/project/save_as.rs`, and `src/application/platform/host.rs` for the open and save commands of the editor. |
 | A file format | The file of the format in `src/formats` | `load_inner` in `src/font/project.rs`, which selects the importer, and `src/formats/foreign.rs` for the write-back to Glyphs and Fontra sources. |
-| Compile and export | `src/font/compiler/mod.rs` | `src/application/platform/export.rs` for the Export command, `preview_font` in `src/application/font_model.rs` for the preview compile. |
+| Compile and export | `src/font/compiler/mod.rs` | `src/application/platform/export.rs` for the Export command, `preview_font` in `src/application/font_model.rs` for the preview compile. Text is not shaped by a compiled font: see `live_layout` there and `src/text/layout_tables.rs`. |
 | Undo | `src/font/history.rs` for the undo stores | `undo_active_edit` in `src/application/editor/session.rs`, which selects the store for one Undo command, `src/font/sources.rs` for source history, `src/application/editor/inspector.rs` for metadata steps, `src/application/editor/agent_history.rs` for edit groups. |
 | Application state | `src/application/workspace.rs` | `src/application/editor/session.rs` for one glyph tab, `src/application/font_model.rs` for caches of the font. |
 | A menu item | `ACTIONS` in `src/application/actions.rs` | `AppAction` in `src/application/app_action.rs`, `dispatch` in `src/application/editor/commands.rs`, and the command method that it calls. |
-| Canvas interaction | `src/application/view/canvas/editor/pointer.rs` | `src/application/view/canvas/editor/tools` for each tool, `src/application/view/canvas/editor/keyboard.rs`, `src/application/view/canvas/editor/paint.rs`, and `src/application/editor/session.rs` for the edit. |
+| Canvas interaction | `src/application/view/canvas/editor/pointer.rs` | `src/application/view/canvas/editor/tools` for each tool, `src/application/view/canvas/editor/keyboard.rs`, `src/application/view/canvas/editor/paint.rs`, `src/application/view/canvas/editor/text_line.rs` for the text line during a gesture, and `src/application/editor/session.rs` for the edit. |
 | A panel section | `src/application/design/recipes/rows.rs` and `docs/UI-DESIGN.md` | The panel file in `src/application/view/panels`. `src/application/view/panels/info.rs` selects the sections of the info panel. |
 | Colors and sizes | The theme files in `assets/themes/default` | `src/ui/theme.rs` for the parser, `src/application/design/theme.rs` for the `Palette`, `src/application/design/tokens.rs` for the scales, `src/application/design/areas.rs` for an exception. |
 | A background job | `poll` in `src/application/view/render.rs` | `src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/platform/script_jobs.rs`, and `src/workflows/process.rs` for a subprocess. |
@@ -224,4 +220,10 @@ The other files in the row are the next ones that the change touches.
 | A CLI subcommand | The `Command` enum in `src/application/cli.rs` | The file of the command group in `src/application/cli`. |
 | The node graph | `src/workflows/graph.rs` for the model | `src/workflows/graph_run.rs` for the disk runner, `src/workflows/graph_session.rs` and `src/application/editor/tools/graph` for the live graph, `src/ui/graph.rs` for layout, `src/application/view/canvas/graph.rs` for the canvas. |
 | Text | `src/text/buffer/mod.rs` for the buffer, `src/text/shape.rs` for shaping | `src/application/editor/tools/text.rs` for the Text tool. |
+| Kerning direction | `src/text/kern_direction.rs` for the rules of the kerning writer of fontc | `src/text/buffer/kerning.rs` for the pair of a kerning drag, `src/application/view/canvas/editor/metrics_card.rs` for the warning on the metrics card. |
+| Arabic feature generators | `src/text/arabic_features.rs` | `assets/data/arabic-skeletons.toml` for the skeletons and marks of the letters, `generate_joining_features` in `src/application/editor/inspector.rs` for the feature draft of the panel, and `src/application/cli/font_commands/features.rs` for `runebender features --joining`. |
+| Mark and dot collisions | `find_collisions` in `src/analysis/collisions.rs` | `CollisionCache` there for a line that changes during a drag, and `benches/collisions.rs` for the cost of one line. |
+| Agent spacing review | `scan_page` in `src/analysis/spacing.rs` | `src/analysis/spacing_sheet.rs` renders the same rows for the CLI and live MCP. |
+| Ligature anchors | `propose_ligature_anchors` in `src/font/ligature_anchors.rs` | `classify_anchor` there for the rule of anchor names, `ligature_input_names` in `src/text/arabic_features.rs` for the components, and `write_anchor_proposal_project` in `src/font/proposal.rs` for the proposal layer. |
+| Proof samples and joining contexts | `src/text/proof_samples.rs` and `assets/data/proof-samples.toml` | `src/text/contexts.rs` for the joining context strings, `src/text/joining_data.rs` for their joining table, and `glyph_proof_samples` in `src/application/editor/tools/review_reading.rs` for the samples of the open glyph. |
 | Headless capture | `src/application/platform/screenshot.rs` | `src/application/launch_options.rs`, which reads the `RUNEBENDER_*` variables, and the list of variables in `docs/UI-DESIGN.md`. |

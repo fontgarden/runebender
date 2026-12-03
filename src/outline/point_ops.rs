@@ -131,9 +131,11 @@ pub(crate) fn affected_indices(
     closed: bool,
     independent: bool,
 ) -> Vec<usize> {
-    let mut affected = Vec::new();
-    let push = |affected: &mut Vec<usize>, index| {
-        if !affected.contains(&index) {
+    let mut affected = Vec::with_capacity(selected.len());
+    let mut seen = vec![false; points.len()];
+    let mut push = |index: usize| {
+        if !seen[index] {
+            seen[index] = true;
             affected.push(index);
         }
     };
@@ -141,13 +143,13 @@ pub(crate) fn affected_indices(
         if !selected.contains(&index) {
             continue;
         }
-        push(&mut affected, index);
+        push(index);
         if !independent && !points[index].off_curve {
             for direction in [-1_isize, 1] {
                 if let Some(neighbor) = step_index(index, points.len(), closed, direction)
                     && points[neighbor].off_curve
                 {
-                    push(&mut affected, neighbor);
+                    push(neighbor);
                 }
             }
         }
@@ -165,7 +167,7 @@ pub(crate) fn affected_indices(
                 continue;
             };
             if !selected.contains(&opposite) && points[opposite].off_curve {
-                push(&mut affected, opposite);
+                push(opposite);
             }
         }
     }
@@ -301,6 +303,16 @@ mod tests {
 
     fn at(points: &[PointState], index: usize) -> (f64, f64) {
         (points[index].position.x, points[index].position.y)
+    }
+
+    #[test]
+    fn affected_points_keep_first_visit_order_across_the_contour_start() {
+        let points = curve_points();
+        let selected = HashSet::from([0, 1, 3, 8]);
+        assert_eq!(
+            affected_indices(&points, &selected, true, false),
+            [0, 8, 1, 3, 2, 4]
+        );
     }
 
     fn selection(indices: &[usize]) -> HashSet<usize> {

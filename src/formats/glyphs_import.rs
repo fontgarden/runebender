@@ -13,9 +13,23 @@
 //!
 //! Scope: outlines, components (position/rotation/scale), anchors,
 //! widths, unicodes, per-master vertical metrics, kerning + kerning
-//! groups. Conversion choices follow glyphsLib where a convention
-//! exists: closed-contour node rotation, kern-group naming,
-//! italic-angle sign.
+//! groups, left-to-right and right-to-left. Conversion choices follow glyphsLib where a
+//! convention exists: closed-contour node rotation, kern-group naming,
+//! italic-angle sign, and the right-to-left kerning of Glyphs 3.
+//!
+//! # Right-to-left kerning
+//!
+//! Glyphs 3 stores right-to-left pairs in `kerningRTL`, in logical order, with the first
+//! side as `@MMK_R_` and the second as `@MMK_L_`.
+//! UFO kerning has one table in logical order, so the import merges both, as glyphsLib 6
+//! does: `@MMK_R_x` first becomes `public.kern1.x` and `@MMK_L_y` second becomes
+//! `public.kern2.y`, and a right-to-left pair wins over a left-to-right pair with the same
+//! sides.
+//! A glyph that `kerningRTL` names, directly or through a group, is a right-to-left glyph:
+//! its left group (`kernLeft`) becomes its `public.kern1` group and its right group its
+//! `public.kern2` group, the opposite of a left-to-right glyph.
+//! As in glyphsLib, a glyph therefore cannot be kerned through its groups in both
+//! directions.
 //!
 //! # Known gaps
 //!
@@ -23,14 +37,13 @@
 //!   background of a layer.
 //! - Not read: brace and bracket layers, smart components, OpenType
 //!   features, classes and prefixes, color labels, hints, guides,
-//!   instances, right-to-left and vertical kerning, and most custom
+//!   instances, vertical kerning, and most custom
 //!   parameters. Write-back leaves them in the file untouched.
 //! - Not reading features means the compiled preview has no Glyphs
 //!   features, and feature edits made in Runebender stay in the UFO
 //!   working copy.
-//! - Only a glyph that fails to convert is reported as a warning. The
-//!   skipped data above is dropped silently on open; it should be
-//!   listed as warnings, as the Fontra import does.
+//! - Open reports skipped layout code, instances, special layers, smart component data,
+//!   hints, guides, backgrounds, vertical kerning, custom parameters and failed glyphs.
 //! - Masters map to UFOs by file name (`master_ufo_name`), so two
 //!   masters with the same name collide.
 
@@ -96,7 +109,7 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
     }
 
     let mut files = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings = import_warnings(font);
     let family = font.family_name.trim();
     let family = if family.is_empty() {
         "Untitled"
@@ -235,15 +248,15 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
             text: plist_doc(&format!("<array>\n{layer_rows}</array>")),
         });
 
-        // Kerning groups + per-master kerning (LTR only for now).
+        // Kerning groups + per-master kerning, both directions in one table.
         files.push(ConvertedFile {
             path: format!("{ufo_dir}/groups.plist"),
             text: groups_plist(font),
         });
-        if let Some(kerning) = font.kerning.get(&master.id) {
+        if let Some(kerning) = ufo_kerning(font, &master.id) {
             files.push(ConvertedFile {
                 path: format!("{ufo_dir}/kerning.plist"),
-                text: kerning_plist(kerning),
+                text: kerning_plist(&kerning),
             });
         }
     }
@@ -261,6 +274,90 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
         files,
         warnings,
     })
+}
+
+/// Inventory source data whose omission changes what the working copy can show or export.
+fn import_warnings(font: &Glyphs3) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if !font.features.is_empty() || !font.classes.is_empty() || !font.feature_prefixes.is_empty() {
+        warnings.push(format!(
+            "The working copy omits Glyphs layout code (features {}, classes {}, prefixes {}). Preview and export use the working copy. The original retains this code.",
+            font.features.len(), font.classes.len(), font.feature_prefixes.len()
+        ));
+    }
+    let mut counts = BTreeMap::from([
+        ("named instances", font.instances.len()),
+        (
+            "vertical kerning pairs",
+            font.kerning_vertical
+                .values()
+                .flat_map(|master| master.values())
+                .map(BTreeMap::len)
+                .sum(),
+        ),
+        (
+            "guides",
+            font.masters.iter().map(|master| master.guides.len()).sum(),
+        ),
+        (
+            "custom parameters",
+            font.custom_parameters
+                .iter()
+                .filter(|p| {
+                    !matches!(
+                        p.name.as_str(),
+                        "Variable Font Origin" | "Variation Font Origin"
+                    )
+                })
+                .count()
+                + font
+                    .masters
+                    .iter()
+                    .map(|m| m.custom_parameters.len())
+                    .sum::<usize>(),
+        ),
+    ]);
+    for glyph in &font.glyphs {
+        *counts.entry("smart component axes").or_default() += glyph.smart_component_settings.len();
+        for layer in &glyph.layers {
+            *counts.entry("hints").or_default() += layer.hints.len();
+            *counts.entry("guides").or_default() += layer.guides.len();
+            *counts.entry("backgrounds").or_default() += usize::from(layer.background.is_some());
+            *counts.entry("smart component placements").or_default() += layer
+                .shapes
+                .iter()
+                .filter(
+                    |s| matches!(s, Shape::Component(c) if !c.smart_component_location.is_empty()),
+                )
+                .count();
+            if let Some(master) = &layer.associated_master_id
+                && master != &layer.layer_id
+                && !is_backup_layer(layer, master)
+            {
+                let name = layer.name.as_deref().unwrap_or_default().trim();
+                let kind = if layer.attr.contains_key("coordinates") || name.starts_with('{') {
+                    "brace layers"
+                } else if layer.attr.contains_key("axisRules") || name.starts_with(['[', ']']) {
+                    "bracket layers"
+                } else {
+                    "other special layers"
+                };
+                *counts.entry(kind).or_default() += 1;
+            }
+        }
+    }
+    let omitted = counts
+        .into_iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(kind, count)| format!("{kind} ({count})"))
+        .collect::<Vec<_>>();
+    if !omitted.is_empty() {
+        warnings.push(format!(
+            "Glyphs data omitted from the working copy: {}.",
+            omitted.join(", ")
+        ));
+    }
+    warnings
 }
 
 /// The working-copy UFO a Glyphs master converts to, such as `Family-Regular.ufo`.
@@ -370,7 +467,7 @@ pub(crate) fn is_backup_layer(layer: &glyphslib::glyphs3::Layer, master: &str) -
         && layer.attr.is_empty()
         && layer.name.as_deref().is_some_and(|name| {
             let name = name.trim();
-            !name.is_empty() && !name.starts_with('{') && !name.starts_with('[')
+            !name.is_empty() && !name.starts_with(['{', '[', ']'])
         })
 }
 
@@ -535,18 +632,105 @@ pub(crate) fn kern_name(raw: &str, first_side: bool) -> String {
     raw.to_string()
 }
 
+/// The UFO name of one side of a right-to-left pair of Glyphs 3: `@MMK_R_x` first is
+/// `public.kern1.x`, `@MMK_L_y` second is `public.kern2.y`, as glyphsLib converts them.
+pub(crate) fn rtl_kern_name(raw: &str, first_side: bool) -> String {
+    let (prefix, group) = if first_side {
+        ("@MMK_R_", "public.kern1.")
+    } else {
+        ("@MMK_L_", "public.kern2.")
+    };
+    match raw.strip_prefix(prefix) {
+        Some(rest) => format!("{group}{rest}"),
+        None => raw.to_owned(),
+    }
+}
+
+/// The glyphs that the right-to-left kerning of the font names, directly or through a
+/// kerning group, as glyphsLib finds them.
+pub(crate) fn rtl_kerning_glyphs(font: &Glyphs3) -> HashSet<String> {
+    let mut glyphs = HashSet::new();
+    // A first side `@MMK_R_x` names the glyphs whose left group is x, a second side `@MMK_L_y`
+    // the glyphs whose right group is y.
+    let mut left_groups = HashSet::new();
+    let mut right_groups = HashSet::new();
+    for table in font.kerning_rtl.values() {
+        for (first, pairs) in table {
+            match first.strip_prefix("@MMK_R_") {
+                Some(group) => left_groups.insert(group),
+                None => glyphs.insert(first.clone()),
+            };
+            for second in pairs.keys() {
+                match second.strip_prefix("@MMK_L_") {
+                    Some(group) => right_groups.insert(group),
+                    None => glyphs.insert(second.clone()),
+                };
+            }
+        }
+    }
+    for glyph in &font.glyphs {
+        if glyph
+            .kern_left
+            .as_deref()
+            .is_some_and(|group| left_groups.contains(group))
+            || glyph
+                .kern_right
+                .as_deref()
+                .is_some_and(|group| right_groups.contains(group))
+        {
+            glyphs.insert(glyph.name.clone());
+        }
+    }
+    glyphs
+}
+
+/// The UFO kerning of one master: the left-to-right pairs and the right-to-left pairs in one
+/// table in logical order, the right-to-left value winning.
+/// `None` when the master has neither.
+pub(crate) fn ufo_kerning(
+    font: &Glyphs3,
+    master: &str,
+) -> Option<BTreeMap<String, BTreeMap<String, f32>>> {
+    let ltr = font.kerning.get(master);
+    let rtl = font.kerning_rtl.get(master);
+    if ltr.is_none() && rtl.is_none() {
+        return None;
+    }
+    let mut kerning: BTreeMap<String, BTreeMap<String, f32>> = BTreeMap::new();
+    for (first, pairs) in ltr.into_iter().flatten() {
+        let row = kerning.entry(kern_name(first, true)).or_default();
+        for (second, value) in pairs {
+            row.insert(kern_name(second, false), *value);
+        }
+    }
+    for (first, pairs) in rtl.into_iter().flatten() {
+        let row = kerning.entry(rtl_kern_name(first, true)).or_default();
+        for (second, value) in pairs {
+            row.insert(rtl_kern_name(second, false), *value);
+        }
+    }
+    Some(kerning)
+}
+
 fn groups_plist(font: &Glyphs3) -> String {
+    let rtl = rtl_kerning_glyphs(font);
     let mut groups: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for glyph in &font.glyphs {
         // A glyph's RIGHT group forms the FIRST member of kern pairs
         // (public.kern1), its LEFT group the second — same as glyphsLib.
-        if let Some(group) = &glyph.kern_right {
+        // A right-to-left glyph is the other way round.
+        let (first, second) = if rtl.contains(&glyph.name) {
+            (&glyph.kern_left, &glyph.kern_right)
+        } else {
+            (&glyph.kern_right, &glyph.kern_left)
+        };
+        if let Some(group) = first {
             groups
                 .entry(format!("public.kern1.{group}"))
                 .or_default()
                 .push(&glyph.name);
         }
-        if let Some(group) = &glyph.kern_left {
+        if let Some(group) = second {
             groups
                 .entry(format!("public.kern2.{group}"))
                 .or_default()
@@ -565,17 +749,15 @@ fn groups_plist(font: &Glyphs3) -> String {
     plist_doc(&body)
 }
 
+/// The kerning plist of one master, from UFO names.
 fn kerning_plist(kerning: &BTreeMap<String, BTreeMap<String, f32>>) -> String {
     let mut body = String::from("<dict>\n");
     for (first, pairs) in kerning {
-        body.push_str(&format!(
-            "  <key>{}</key>\n  <dict>\n",
-            xml_escape(&kern_name(first, true))
-        ));
+        body.push_str(&format!("  <key>{}</key>\n  <dict>\n", xml_escape(first)));
         for (second, value) in pairs {
             body.push_str(&format!(
                 "    <key>{}</key>\n    <real>{}</real>\n",
-                xml_escape(&kern_name(second, false)),
+                xml_escape(second),
                 fmt_f32(*value)
             ));
         }
@@ -684,6 +866,22 @@ mod tests {
     /// split across files, so it must land on the same UFO set the
     /// single-file path produces.
     #[test]
+    fn lists_the_present_variation_data_excluded_from_the_working_copy() {
+        let text = MINIMAL_GLYPHS3
+            .replace("glyphs = (", "instances = ({ name = Medium; axesValues = (500); });\nglyphs = (")
+            .replacen("layers = (", r#"layers = (
+                {layerId = intermediate; associatedMasterId = m01; attr = {coordinates = (500);};},
+                {layerId = conditional; associatedMasterId = m01; attr = {axisRules = ({min = 600;});};},"#, 1);
+        let result = glyphs_to_ufo_files(&text).unwrap();
+        assert_eq!(
+            result.warnings,
+            [
+                "Glyphs data omitted from the working copy: brace layers (1), bracket layers (1), named instances (1)."
+            ]
+        );
+    }
+
+    #[test]
     fn package_matches_single_file() {
         let from_file = glyphs_to_ufo_files(MINIMAL_GLYPHS3).unwrap();
 
@@ -776,6 +974,19 @@ glyphs = (
 );
 kerningLTR = { m01 = { "@MMK_L_A" = { "@MMK_R_A" = -20; }; }; };
 }"#;
+
+    #[test]
+    fn warns_when_glyphs_feature_code_is_absent_from_the_working_copy() {
+        let text = MINIMAL_GLYPHS3.replace(
+            "glyphs = (",
+            r#"features = ({ tag = liga; code = "sub A A by Aacute;"; });
+classes = ({ name = Upper; code = "A Aacute"; });
+glyphs = ("#,
+        );
+        let result = glyphs_to_ufo_files(&text).unwrap();
+        assert_eq!(result.warnings.len(), 1);
+        assert!(result.warnings[0].contains("features 1, classes 1, prefixes 0"));
+    }
 
     #[test]
     fn converts_minimal_glyphs3() {

@@ -11,7 +11,7 @@ exclude = ["compat", "target/xilem_masonry"]
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# LINEBENDER LINT SET - Cargo.toml - v8
+# LINEBENDER LINT SET - Cargo.toml - v9
 # See https://linebender.org/wiki/canonical-lints/
 keyword_idents_2024 = "forbid"
 non_ascii_idents = "forbid"
@@ -29,11 +29,16 @@ unused_lifetimes = "warn"
 unused_macro_rules = "warn"
 unused_qualifications = "warn"
 
+[workspace.lints.cargo]
+non_snake_case_features = "warn"
+# Preserve the existing browser package name used by Cargo commands.
+non_snake_case_packages = "allow"
+manual_readme = "warn"
+
 [workspace.lints.clippy]
 too_many_arguments = "allow"
-
+cast_possible_truncation = "allow"
 allow_attributes_without_reason = "warn"
-cast_possible_truncation = "warn"
 cast_possible_wrap = "warn"
 collection_is_never_read = "warn"
 default_trait_access = "warn"
@@ -65,7 +70,17 @@ workspace = true
 [lib]
 path = "../src/main.rs"
 crate-type = ["cdylib"]
+[features]
+gpu = ["dep:imaging_vello_hybrid", "dep:vello_hybrid", "dep:wgpu"]
+
 [dependencies]
+accesskit_consumer = "=0.38.0"
+imaging_vello_hybrid = { version = "=0.0.1", optional = true }
+vello_hybrid = { version = "=0.0.7", default-features = false, optional = true }
+wgpu = { version = "28", default-features = false, features = ["webgpu", "webgl", "wgsl"], optional = true }
+ui-events-web = "=0.3.0"
+web-sys = { version = "0.3", features = ["CanvasRenderingContext2d", "HtmlCanvasElement", "ImageData", "PointerEvent"] }
+wasm-bindgen-futures = "0.4"
 xilem = { package = "runebender-xilem-browser", path = "compat" }
 masonry = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf", default-features = false }
 wasm-bindgen = "=0.2.127"
@@ -75,6 +90,8 @@ norad = "0.18"
 regex = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
+# Editable source downloads use the same pure-Rust DEFLATE backend as PNG.
+zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
 # Shared chat proof-image decoding uses the same codec as the native editor.
 base64 = "0.22.1"
 # Review proof drawings are keyed by the same digest as the native editor.

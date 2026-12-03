@@ -96,9 +96,11 @@ pub fn tools() -> Vec<agent::Tool> {
     });
     result.push(agent::Tool {
         name: "editor_review".into(),
-        description: "Control the native Agent Proof view for the active editable glyph: edit, compare, toggle, before, after, or pin_before. Requires a fresh editor_context revision; rejects active gestures. pin_before explicitly replaces the baseline. Never edits or saves font data. Use review_proof to inspect the same comparison and reference drawings.".into(),
+        description: "Control the native Agent Proof view for the active editable glyph: edit, compare, toggle, before, after, pin_before, or spacing. For spacing, supply the pending proposal task and sample words for a before/after reading proof. Requires a fresh editor_context revision; rejects active gestures. pin_before explicitly replaces the baseline. Never edits or saves font data. Use review_proof to inspect the same comparison and reference drawings.".into(),
         parameters: json!({"type":"object","properties":{
-            "action":{"type":"string","enum":["edit","compare","toggle","before","after","pin_before"]},
+            "action":{"type":"string","enum":["edit","compare","toggle","before","after","pin_before","spacing"]},
+            "task":{"type":"string","minLength":1,"description":"Pending proposal task for spacing only."},
+            "words":{"type":"array","minItems":1,"maxItems":8,"items":{"type":"string","minLength":1,"maxLength":48},"description":"Sample words for spacing only."},
             "expected_context_revision":{"type":"string"}
         },"required":["action","expected_context_revision"],"additionalProperties":false}),
     });
@@ -197,6 +199,12 @@ pub fn tools() -> Vec<agent::Tool> {
             json!([]),
         ),
         (
+            "spacing_scan",
+            "Rank source spacing candidates for visual review. Use offset to continue by rank and include_sheet to receive the matching SVG.",
+            json!({"limit":{"type":"integer","minimum":1,"maximum":100},"offset":{"type":"integer","minimum":0},"include_sheet":{"type":"boolean"}}),
+            json!([]),
+        ),
+        (
             "read_kerning",
             "Read the complete kerning table, group membership and revision for a source or experiment.",
             json!({}),
@@ -217,6 +225,12 @@ pub fn tools() -> Vec<agent::Tool> {
             "type":"string",
             "description":"Optional endpoint lifetime guard from a previous response; mismatch rejects before dispatch."
         });
+        if matches!(tool.name.as_str(), "proposal_install" | "proposal_discard") {
+            tool.parameters["properties"]["expected_document_revision"] = json!({
+                "type":"integer","minimum":0,
+                "description":"Guard a root proposal decision with the document revision from its review."
+            });
+        }
         if matches!(
             tool.name.as_str(),
             "proposal_install" | "experiment_apply" | "experiment_undo_apply"
@@ -245,7 +259,7 @@ pub fn tools() -> Vec<agent::Tool> {
                 | "experiment_undo_apply"
         ) {
             tool.parameters["properties"]["source"] = json!({"type":"integer","minimum":0});
-            if tool.name != "experiment_fork" {
+            if !matches!(tool.name.as_str(), "experiment_fork" | "spacing_scan") {
                 tool.parameters["properties"]["branch"] = json!({"type":"string","description":"Named experiment; omit to address the root."});
             }
         }
@@ -453,6 +467,20 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                 .into(),
         );
     }
+    if matches!(name, "proposal_install" | "proposal_discard")
+        && let Some(expected) = object.get("expected_document_revision")
+    {
+        let revision = expected
+            .as_u64()
+            .ok_or("expected_document_revision must be an unsigned integer")?;
+        if object.contains_key("branch") {
+            return Err("expected_document_revision guards root proposals only".into());
+        }
+        if project.document_revision() != revision {
+            return Ok(json!({"ok":false,"error_code":"stale_revision",
+                "error":"The document has changed since review. Review the current proposal."}));
+        }
+    }
     if name == "project_info" {
         let active_source = project.source_id(project.active).map(|source| source.0);
         return Ok(
@@ -611,6 +639,35 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                 None => crate::formats::designbot::specimen_project(project, source, text)?,
             };
             json!({"ok":true,"scene":scene,"text":text,"kerning_revision":experiments::kerning_revision(metadata)?})
+        }
+        "spacing_scan" => {
+            if branch.is_some() {
+                return Err("spacing_scan requires a root source".into());
+            }
+            let count = |key: &str, default: usize| -> Result<usize, String> {
+                object.get(key).map_or(Ok(default), |v| {
+                    v.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .ok_or_else(|| format!("{key} must be a nonnegative integer"))
+                })
+            };
+            let include_sheet = object.get("include_sheet").map_or(Ok(false), |v| {
+                v.as_bool().ok_or("include_sheet must be a boolean")
+            })?;
+            let report = crate::analysis::spacing::scan_page(
+                project,
+                source,
+                count("limit", 20)?,
+                count("offset", 0)?,
+            )?;
+            let mut response = json!({"ok":true});
+            if include_sheet {
+                response["proof_svg"] = json!(crate::analysis::spacing_sheet::render(
+                    project, source, &report
+                )?);
+            }
+            response["report"] = report;
+            response
         }
         "read_kerning" => {
             let metadata = match branch {
@@ -1126,6 +1183,28 @@ mod tests {
     use crate::font::variable;
 
     #[test]
+    fn spacing_scan_returns_the_requested_page_and_optional_sheet() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core-Regular.ufo");
+        let mut project = Project::load(&path).unwrap();
+        let source = project.source_id(0).unwrap();
+        let expected = crate::analysis::spacing::scan_page(&project, source, 1, 1).unwrap();
+        let args = json!({"source": source.0, "limit": 1, "offset": 1});
+        let result = call(&mut project, "spacing_scan", &args);
+        assert_eq!(result["report"], expected);
+        assert!(result.get("proof_svg").is_none());
+        let mut args = args;
+        args["include_sheet"] = json!(true);
+        let result = call(&mut project, "spacing_scan", &args);
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["report"], expected);
+        assert_eq!(
+            result["proof_svg"],
+            crate::analysis::spacing_sheet::render(&project, source, &expected).unwrap()
+        );
+    }
+
+    #[test]
     fn experiment_specimen_reports_the_snapshot_kerning_revision() {
         let mut project = Project::new_font("never-saved.ufo".into());
         let source = project.source_id(0).unwrap();
@@ -1194,10 +1273,23 @@ mod tests {
             512.0
         );
         assert_eq!(call(&mut project, "propose_edits", &batch)["ok"], false);
+        let reviewed_revision = project.document_revision();
+        for decision in ["proposal_install", "proposal_discard"] {
+            let rejected = call(
+                &mut project,
+                decision,
+                &json!({"task":"spacing",
+                "keep_structure":true,"authorization":"user-approved",
+                "expected_document_revision":reviewed_revision - 1}),
+            );
+            assert_eq!(rejected["error_code"], "stale_revision");
+            assert_eq!(project.document_revision(), reviewed_revision);
+        }
         let installed = call(
             &mut project,
             "proposal_install",
-            &json!({"task":"spacing","keep_structure":true,"authorization":"user-approved"}),
+            &json!({"task":"spacing","keep_structure":true,"authorization":"user-approved",
+                "expected_document_revision":reviewed_revision}),
         );
         assert_eq!(installed["installed"]["installed"], json!(["live_test"]));
         let address = variable::GlyphLayerAddress {

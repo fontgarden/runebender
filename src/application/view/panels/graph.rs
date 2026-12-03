@@ -693,7 +693,7 @@ pub(crate) fn graph_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
             Dim::Fixed(Length::px(design::RAIL_TAB_HEIGHT)),
         ))
         .background_color(pal.panel),
-        pal.outline,
+        pal.divider,
     );
     let choices = (!live).then(|| graph_choices(app)).flatten();
     let scope = (live && has_python).then(|| {

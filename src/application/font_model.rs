@@ -74,9 +74,16 @@ pub(crate) struct FontModel {
     /// The text inputs last read from this model, reused while nothing they read has changed.
     pub(crate) text_inputs:
         std::sync::Mutex<Option<crate::application::editor::tools::text::CachedTextInputs>>,
-    /// The compiled preview's outlines and advances at the location last asked for.
-    pub(crate) text_location:
-        std::sync::Mutex<Option<crate::application::editor::tools::text::CachedTextLocation>>,
+    /// The interpolated advances and outlines of the text between masters, at the location last
+    /// asked for.
+    pub(crate) interpolated_text:
+        std::sync::Mutex<Option<crate::application::editor::tools::text::CachedInterpolatedText>>,
+    /// The layout tables at the location last asked for, built from live values; see
+    /// [`Self::live_layout`].
+    live_layout: std::sync::Mutex<LiveLayoutCache>,
+    /// The outlines of masters that are not active, by master index, with the document
+    /// revision they were read at; see [`Self::master_outlines`].
+    master_outlines: std::sync::Mutex<HashMap<usize, (u64, MasterOutlines)>>,
     /// Inspector readouts that walk the whole font, kept until the document changes.
     readouts: std::sync::Mutex<Readouts>,
     /// Whether [`Self::preview_font`] compiles on the calling thread or on a worker thread.
@@ -221,6 +228,197 @@ impl FontModel {
             CompileMode::Background => self.project.request_preview(),
         }
     }
+
+    /// Normalized coordinates, in axis order, of these user-space axis values.
+    pub(crate) fn normalized_values(&self, values: &[f64]) -> Vec<f64> {
+        self.axes
+            .iter()
+            .enumerate()
+            .map(|(index, axis)| {
+                axis.user_to_normalized(values.get(index).copied().unwrap_or(axis.default))
+            })
+            .collect()
+    }
+
+    /// The normalized designspace location, by axis name, of these user-space axis values.
+    pub(crate) fn normalized_location(
+        &self,
+        values: &[f64],
+    ) -> runebender::font::var_model::Location {
+        self.axes
+            .iter()
+            .zip(self.normalized_values(values))
+            .map(|(axis, value)| (axis.name.clone(), value))
+            .collect()
+    }
+
+    /// The shaping font at these user-space axis values, built on the calling thread from live
+    /// values.
+    ///
+    /// The tables are a function of the feature code of the active master and of the
+    /// advances, anchors, kerning and groups at the location, so the same font state always
+    /// gives the same layout, with no background compile.
+    /// At a master the values are those of the master; between masters each glyph is
+    /// interpolated alone, and a value that cannot be interpolated comes from the nearest
+    /// master and is listed in `diagnostics`.
+    /// The tables are rebuilt only when the layout revision, the active master or the location
+    /// changes; moving contour points changes none of them.
+    /// When the feature code does not compile, `font` is built from the last feature code that
+    /// compiled with the current values, and `error` says why on one line; see
+    /// `docs/ARABIC-TEXT-LAYOUT-PLAN.md`.
+    /// `source` lets the edit canvas build the same font with the values of a gesture that is
+    /// not committed yet; see [`LiveLayoutSource`].
+    pub(crate) fn live_layout(&self, values: &[f64]) -> LiveLayout {
+        let normalized = self.normalized_values(values);
+        let key = (
+            self.project.layout_revision(),
+            self.active(),
+            normalized.iter().map(|value| value.to_bits()).collect(),
+        );
+        let mut cache = self
+            .live_layout
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if cache.key.as_ref() != Some(&key) {
+            cache.key = Some(key);
+            let source = self
+                .project
+                .source_id(self.active())
+                .ok_or_else(|| "the active source is not loaded".to_string());
+            cache.layer = source
+                .clone()
+                .ok()
+                .and_then(|source| self.project.document_source(source))
+                .map(|source| source.default_layer());
+            let read = source.and_then(|source| {
+                use runebender::text::layout_tables::{LayoutInputs, OverrideBasis};
+                if self.at_active_master(values) {
+                    LayoutInputs::from_project(&self.project, source).map(|inputs| {
+                        let basis = OverrideBasis::at_master(&self.project, source);
+                        (inputs, Vec::new(), basis)
+                    })
+                } else {
+                    let location = self.normalized_location(values);
+                    let (inputs, diagnostics) =
+                        LayoutInputs::at_location(&self.project, &location, source)?;
+                    let basis = OverrideBasis::at_location(&self.project, &location, source)?;
+                    Ok((inputs, diagnostics, basis))
+                }
+            });
+            match read {
+                Ok((inputs, diagnostics, basis)) => {
+                    cache.basis = Arc::new(basis);
+                    cache.diagnostics = Arc::new(diagnostics);
+                    cache.advances = Arc::new(
+                        inputs
+                            .glyphs
+                            .iter()
+                            .map(|glyph| (glyph.name.clone(), glyph.advance))
+                            .collect(),
+                    );
+                    let inputs = Arc::new(inputs);
+                    let built = lock_tables(&cache.tables).build_live(
+                        &inputs,
+                        &runebender::text::layout_tables::LayoutOverrides::default(),
+                    );
+                    match built {
+                        Ok(built) => {
+                            cache.font = Some(Arc::new(built.font.into_bytes()));
+                            cache.layout_options = Arc::default();
+                            cache.error = built.feature_error;
+                            cache.inputs = Some(inputs);
+                        }
+                        Err(error) => {
+                            cache.error = Some(error);
+                            cache.inputs = None;
+                        }
+                    }
+                }
+                Err(error) => {
+                    cache.error = Some(error);
+                    cache.inputs = None;
+                }
+            }
+        }
+        let source = cache
+            .inputs
+            .clone()
+            .zip(cache.layer.clone())
+            .map(|(inputs, layer)| LiveLayoutSource {
+                inputs,
+                basis: cache.basis.clone(),
+                tables: cache.tables.clone(),
+                layer,
+            });
+        LiveLayout {
+            font: cache.font.clone(),
+            layout_options: cache.layout_options.clone(),
+            error: cache.error.clone(),
+            diagnostics: cache.diagnostics.clone(),
+            advances: cache.advances.clone(),
+            source,
+        }
+    }
+
+    /// Whether these user-space axis values are the location of the active master.
+    pub(crate) fn at_active_master(&self, values: &[f64]) -> bool {
+        match self.project.master_locations().get(self.active()) {
+            Some(master) => self.axes.iter().enumerate().all(|(index, axis)| {
+                // Axis values are user coordinates; the engine stores normalized locations.
+                let current =
+                    axis.user_to_normalized(values.get(index).copied().unwrap_or(axis.default));
+                let at = master.get(&axis.name).copied().unwrap_or(0.0);
+                (current - at).abs() < 1e-6
+            }),
+            None => true,
+        }
+    }
+
+    /// The drawn outlines of one master that is not active, by glyph name.
+    ///
+    /// Reading them draws every glyph of the master, so they are kept and read again only
+    /// after an edit to a layer of that master, or one that the layer journal cannot follow.
+    /// Edits of the active master, which is where the designer draws, keep them.
+    pub(crate) fn master_outlines(&self, index: usize) -> Option<MasterOutlines> {
+        let source = self.project.source_id(index)?;
+        let revision = self.project.document_revision();
+        let mut cache = self
+            .master_outlines
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some((built_at, outlines)) = cache.get_mut(&index) {
+            let current = *built_at == revision
+                || self
+                    .project
+                    .layer_changes_since(*built_at)
+                    .is_some_and(|changes| {
+                        changes.iter().all(|change| change.layer.source != source)
+                    });
+            if current {
+                *built_at = revision;
+                return Some(outlines.clone());
+            }
+        }
+        let outlines: MasterOutlines = match self.parked_entries.get(&index) {
+            Some((built_at, glyphs, _)) if *built_at == revision => Arc::new(
+                glyphs
+                    .iter()
+                    .map(|glyph| (glyph.name.clone(), glyph.outline.clone()))
+                    .collect(),
+            ),
+            _ => Arc::new(
+                self.project
+                    .document_source_glyph_entries(source)
+                    .ok()?
+                    .iter()
+                    .map(|entry| (entry.name().to_owned(), entry.outline().clone()))
+                    .collect(),
+            ),
+        };
+        cache.insert(index, (revision, outlines.clone()));
+        Some(outlines)
+    }
+
     pub(crate) fn open(path: &FsPath) -> Result<Self, String> {
         let project = Project::load(path)?;
         Ok(Self::from_project(project))
@@ -236,7 +434,9 @@ impl FontModel {
             axes,
             edit_layers: HashMap::new(),
             text_inputs: std::sync::Mutex::new(None),
-            text_location: std::sync::Mutex::new(None),
+            interpolated_text: std::sync::Mutex::new(None),
+            live_layout: std::sync::Mutex::default(),
+            master_outlines: std::sync::Mutex::default(),
             readouts: std::sync::Mutex::new(Readouts::default()),
             preview_mode: CompileMode::current(),
         };
@@ -756,13 +956,36 @@ impl FontModel {
 
     /// Count the engine's cached compatibility results without interpolating during view rebuilds.
     pub(crate) fn incompatible_count(&self) -> usize {
-        if self.project.document_sources().count() < 2 {
-            return 0;
-        }
+        self.incompatible_names().count()
+    }
+
+    /// Glyphs with failed interpolation, in grid order.
+    pub(crate) fn incompatible_names(&self) -> impl Iterator<Item = &str> {
+        let variable = self.master_count() >= 2;
         self.glyphs
             .iter()
-            .filter(|entry| self.project.compat.get(&entry.name) == Some(&false))
-            .count()
+            .filter(move |entry| variable && self.project.compat.get(&entry.name) == Some(&false))
+            .map(|entry| entry.name.as_str())
+    }
+
+    /// Describe the first mismatched pair of default layers, or the engine's sparse-source error.
+    pub(crate) fn incompatibility_detail(&self, glyph: &str) -> Option<String> {
+        if self.project.compat.get(glyph) != Some(&false) {
+            return None;
+        }
+        let mut layers = self.project.document_sources().filter_map(|source| {
+            self.project
+                .document_layer(glyph, &source.default_layer())
+                .map(|layer| (source.name(), layer))
+        });
+        if let Some((base, first)) = layers.next() {
+            for (other, second) in layers {
+                if let Err(reason) = runebender::analysis::report::compatibility(first, second) {
+                    return Some(format!("{base} / {other} · {reason}"));
+                }
+            }
+        }
+        self.project.compat_detail(glyph)
     }
 
     /// Compare one source's default-layer coverage and advances with the active source.
@@ -1019,6 +1242,96 @@ mod tests {
     use runebender::font::canonical_metadata::KerningParticipant;
     use runebender::font::project::SourceInput;
 
+    /// Glyph name, advance and offsets of each shaped glyph of `text`, right to left.
+    fn live_rows(font: &FontModel, text: &str) -> Vec<(String, f64, f64, f64)> {
+        let bytes = font.live_layout(&[]).font.expect("a live layout font");
+        let shaping = runebender::text::shape::ShapingFont::from_bytes((*bytes).clone())
+            .expect("the live layout font loads");
+        shaping
+            .shape(text, true)
+            .expect("the text shapes")
+            .iter()
+            .map(|glyph| {
+                (
+                    shaping
+                        .glyph_name(glyph.glyph_id)
+                        .unwrap_or("?")
+                        .to_string(),
+                    glyph.x_advance,
+                    glyph.x_offset,
+                    glyph.y_offset,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_feature_error_keeps_the_last_features_with_the_live_values() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/arabic/Arabic-Regular.ufo");
+        let mut font = FontModel::open(&path).expect("the fixture opens");
+        assert!(font.live_layout(&[]).error.is_none());
+        assert_eq!(live_rows(&font, "لا")[0].0, "lam_alef-ar");
+        let kasra_before = live_rows(&font, "بِ");
+
+        let good = font.feature_text().to_string();
+        let mut lines: Vec<&str> = good.lines().collect();
+        lines.insert(2, "feature broken { sub ; } broken;");
+        assert!(font.project.set_feature_text(lines.join("\n")));
+        let error = font.live_layout(&[]).error.expect("the error is reported");
+        assert!(error.starts_with("features.fea line 3:"), "{error}");
+
+        // An advance and an anchor edit still reach the line.
+        let layer = font
+            .project
+            .document_sources()
+            .next()
+            .expect("a source")
+            .default_layer();
+        font.project
+            .edit_document_layer("beh-ar", &layer, |draft| {
+                let width = draft.view().width();
+                draft.set_width(width + 30.0)?;
+                let bottom = draft
+                    .view()
+                    .anchors()
+                    .find(|anchor| anchor.name() == "bottom")
+                    .expect("beh has a bottom anchor");
+                let to = bottom.position() + kurbo::Vec2::new(25.0, -15.0);
+                draft.set_anchor_position(bottom.id(), to)?;
+                Ok(())
+            })
+            .expect("the edit commits");
+        let live = font.live_layout(&[]);
+        assert_eq!(live.error.as_deref(), Some(error.as_str()));
+        assert_eq!(
+            live_rows(&font, "لا")[0].0,
+            "lam_alef-ar",
+            "substitutions are those of the last features that compiled"
+        );
+        let kasra_after = live_rows(&font, "بِ");
+        let beh = |rows: &[(String, f64, f64, f64)]| {
+            rows.iter()
+                .find(|row| row.0 == "beh-ar")
+                .cloned()
+                .expect("beh")
+        };
+        let kasra = |rows: &[(String, f64, f64, f64)]| {
+            rows.iter()
+                .find(|row| row.0 == "kasra-ar")
+                .cloned()
+                .expect("kasra")
+        };
+        assert_eq!(beh(&kasra_after).1, beh(&kasra_before).1 + 30.0);
+        assert_eq!(kasra(&kasra_after).3, kasra(&kasra_before).3 - 15.0);
+
+        assert!(font.project.set_feature_text(good));
+        assert!(
+            font.live_layout(&[]).error.is_none(),
+            "fixing the text clears it"
+        );
+    }
+
     fn two_master_model() -> (PathBuf, FontModel) {
         let dir = std::env::temp_dir().join(format!(
             "runebender-xilem-glyph-commands-{}-{}",
@@ -1274,6 +1587,11 @@ mod tests {
             .expect("A is deliberately incompatible");
         assert!(detail.contains("Regular 0c"));
         assert!(detail.contains("Bold 1c"));
+        assert_eq!(model.incompatible_names().collect::<Vec<_>>(), ["A"]);
+        assert_eq!(
+            model.incompatibility_detail("A").as_deref(),
+            Some("Regular / Bold · 0 shapes against 1")
+        );
     }
 
     #[test]
@@ -1334,4 +1652,128 @@ mod tests {
 
         std::fs::remove_dir_all(dir).expect("the fixture is removed");
     }
+}
+
+/// The drawn outlines of one master by glyph name; see [`FontModel::master_outlines`].
+pub(crate) type MasterOutlines = Arc<HashMap<String, Arc<BezPath>>>;
+
+/// What [`FontModel::live_layout`] returns.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LiveLayout {
+    /// The shaping font, or the last one that could be built.
+    pub(crate) font: Option<Arc<Vec<u8>>>,
+    layout_options: Arc<std::sync::OnceLock<runebender::text::layout_options::LayoutOptions>>,
+    /// Why the current font state could not be built.
+    pub(crate) error: Option<String>,
+    /// The values at the location that came from the nearest master instead of the
+    /// interpolation; empty at a master.
+    pub(crate) diagnostics: Arc<Vec<runebender::text::layout_tables::LayoutDiagnostic>>,
+    /// The advance of each glyph at the location.
+    pub(crate) advances: Arc<HashMap<String, f64>>,
+    /// The committed inputs of `font` and its builder, when `font` was built from them.
+    pub(crate) source: Option<LiveLayoutSource>,
+}
+
+impl LiveLayout {
+    /// Read GSUB and GPOS tags once for the active table bytes, on the inspector's first request.
+    pub(crate) fn options(&self) -> &runebender::text::layout_options::LayoutOptions {
+        self.layout_options.get_or_init(|| {
+            self.font
+                .as_ref()
+                .map(|bytes| runebender::text::layout_options::LayoutOptions::from_font(bytes))
+                .unwrap_or_default()
+        })
+    }
+}
+
+/// The committed layout inputs at the displayed location, what moves the values of a gesture
+/// on the active master there, and the builder that turned the inputs into the live layout
+/// font.
+///
+/// The edit canvas keeps this with its text line.
+/// During a gesture it builds the shaping font from these inputs with the values of the
+/// gesture in place, through the same [`LayoutTables::build_live`] call that the commit takes,
+/// and with the same caches, so a drag step rebuilds only the lookups whose values changed.
+///
+/// [`LayoutTables::build_live`]: runebender::text::layout_tables::LayoutTables::build_live
+#[derive(Clone, Debug)]
+pub(crate) struct LiveLayoutSource {
+    /// The committed inputs at the displayed location.
+    inputs: Arc<runebender::text::layout_tables::LayoutInputs>,
+    /// How the values of a gesture on `layer` reach `inputs`.
+    basis: Arc<runebender::text::layout_tables::OverrideBasis>,
+    tables: Arc<std::sync::Mutex<runebender::text::layout_tables::LayoutTables>>,
+    /// The layer that a gesture edits: the default layer of the active master.
+    layer: runebender::font::variable::LayerId,
+}
+
+impl PartialEq for LiveLayoutSource {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inputs, &other.inputs) && Arc::ptr_eq(&self.tables, &other.tables)
+    }
+}
+
+impl LiveLayoutSource {
+    /// Whether an edit of `layer` changes the values that these inputs hold.
+    pub(crate) fn reads_layer(&self, layer: &runebender::font::variable::LayerId) -> bool {
+        self.layer == *layer
+    }
+
+    /// Values of the edited master as the overrides of the inputs at the location that change
+    /// a committed value; see
+    /// [`OverrideBasis::locate`](runebender::text::layout_tables::OverrideBasis::locate).
+    pub(crate) fn locate(
+        &self,
+        overrides: &runebender::text::layout_tables::LayoutOverrides,
+    ) -> runebender::text::layout_tables::LayoutOverrides {
+        self.basis.locate(&self.inputs, overrides)
+    }
+
+    /// The shaping font of the committed values with `overrides` in place, as bytes.
+    pub(crate) fn build(
+        &self,
+        overrides: &runebender::text::layout_tables::LayoutOverrides,
+    ) -> Option<Arc<Vec<u8>>> {
+        match lock_tables(&self.tables).build_live(&self.inputs, overrides) {
+            Ok(built) => Some(Arc::new(built.font.into_bytes())),
+            Err(error) => {
+                runebender::text::shape::log_shaping_failure(&error);
+                None
+            }
+        }
+    }
+
+    /// How many times each step of the shared builder has run.
+    #[cfg(test)]
+    pub(crate) fn build_counts(&self) -> runebender::text::layout_tables::LayoutBuildCounts {
+        lock_tables(&self.tables).build_counts()
+    }
+}
+
+fn lock_tables(
+    tables: &std::sync::Mutex<runebender::text::layout_tables::LayoutTables>,
+) -> std::sync::MutexGuard<'_, runebender::text::layout_tables::LayoutTables> {
+    tables.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// The layout revision, the active master and the bits of the normalized location of a build.
+type LiveLayoutKey = (u64, usize, Vec<u64>);
+
+/// The last build of the live layout and the state it was built from.
+#[derive(Debug, Default)]
+struct LiveLayoutCache {
+    /// The state of the last build attempt.
+    key: Option<LiveLayoutKey>,
+    tables: Arc<std::sync::Mutex<runebender::text::layout_tables::LayoutTables>>,
+    /// The committed inputs of `font`, when the last build attempt succeeded.
+    inputs: Option<Arc<runebender::text::layout_tables::LayoutInputs>>,
+    /// The layer that `inputs` were read from.
+    layer: Option<runebender::font::variable::LayerId>,
+    /// How a gesture on that layer reaches `inputs`.
+    basis: Arc<runebender::text::layout_tables::OverrideBasis>,
+    font: Option<Arc<Vec<u8>>>,
+    layout_options: Arc<std::sync::OnceLock<runebender::text::layout_options::LayoutOptions>>,
+    error: Option<String>,
+    diagnostics: Arc<Vec<runebender::text::layout_tables::LayoutDiagnostic>>,
+    advances: Arc<HashMap<String, f64>>,
 }

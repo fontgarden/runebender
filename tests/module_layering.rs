@@ -71,7 +71,7 @@ const APPLICATION_ORDER: &[&str] = &[
 /// module that it names, and the number of references.
 const LIBRARY_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("outline", "font", 38),
-    ("font", "formats", 29),
+    ("font", "formats", 24),
     ("ui", "workflows", 5),
     ("font", "analysis", 4),
     ("font", "text", 4),
@@ -90,7 +90,7 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("workspace", "editor", 13),
     ("widgets", "view", 12),
     ("design::recipes", "view", 10),
-    ("platform", "view", 9),
+    ("platform", "view", 8),
     ("workspace", "platform", 8),
     ("widgets", "actions", 7),
     ("actions", "platform", 4),
@@ -109,12 +109,11 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("editor", "browser", 1),
     ("font_model", "launch_options", 1),
     ("pieces", "workspace", 1),
-    ("platform", "browser", 1),
     ("platform", "launch_options", 1),
     ("widgets", "design::recipes", 1),
     ("widgets", "platform", 1),
     ("workspace", "browser", 1),
-    // 30 pairs, 149 references
+    // 29 pairs, 147 references
 ];
 
 /// The document that states the two orders for readers.

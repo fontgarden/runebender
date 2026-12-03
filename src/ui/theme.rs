@@ -462,6 +462,16 @@ const REQUIRED_SURFACES: &[&str] = &[
     "floatingPaneHeader",
     "sliderTrack",
 ];
+// Each optional key here inherits a required color in the same group when omitted.
+const SURFACE_FALLBACKS: &[(&str, &str)] = &[
+    ("panelShadow", "outline"),
+    ("backdropTint", "app"),
+    ("glyphPreview", "canvas"),
+    ("panelTint", "panel"),
+    ("proofStrip", "panel"),
+    ("sliderThumb", "button"),
+    ("sliderThumbActive", "buttonHover"),
+];
 const REQUIRED_TEXT: &[&str] = &[
     "primary",
     "secondary",
@@ -471,6 +481,13 @@ const REQUIRED_TEXT: &[&str] = &[
     "glyph",
     "headerInk",
 ];
+const TEXT_FALLBACKS: &[(&str, &str)] = &[
+    ("appInk", "primary"),
+    ("activeTabInk", "primary"),
+    ("controlInk", "muted"),
+];
+// These omissions are meaningful to the application, which derives their inks using opacity.
+const OPTIONAL_TEXT: &[&str] = &["headerMutedInk", "inactiveTabInk"];
 const REQUIRED_ROLES: &[&str] = &[
     "gridSelected",
     "cellSelectedFill",
@@ -514,6 +531,7 @@ const REQUIRED_ROLES: &[&str] = &[
     "popcount3",
     "popcount4",
 ];
+const ROLE_FALLBACKS: &[(&str, &str)] = &[("pathSelected", "pointSelected")];
 const OPTIONAL_ROLES: &[&str] = &[
     "proofDarkBackground",
     "proofInk",
@@ -589,32 +607,41 @@ fn resolve_token(file: &ThemeFile, token: &str) -> Option<ColorRgba> {
     }
 }
 
+/// Resolve authored colors once, then fill missing keys that inherit a required color.
 fn resolve_map(
     file: &ThemeFile,
-    theme_id: &str,
     group: &str,
     map: &HashMap<String, String>,
     required: &[&str],
+    optional: &[&str],
+    fallbacks: &[(&str, &str)],
 ) -> Result<HashMap<String, ColorRgba>, String> {
+    let theme_id = &file.id;
     for name in required {
         if !map.contains_key(*name) {
             return Err(format!("theme '{theme_id}' is missing {group}.{name}"));
         }
     }
-    for name in map.keys() {
-        if !required.contains(&name.as_str()) {
+    let mut colors = HashMap::new();
+    for (name, token) in map {
+        if !required.contains(&name.as_str())
+            && !optional.contains(&name.as_str())
+            && !fallbacks.iter().any(|(key, _)| name.as_str() == *key)
+        {
             return Err(format!("theme '{theme_id}' has unknown {group}.{name}"));
         }
+        let color = resolve_token(file, token).ok_or_else(|| {
+            format!("theme '{theme_id}' {group}.{name} has unknown color '{token}'")
+        })?;
+        colors.insert(name.clone(), color);
     }
-    map.iter()
-        .map(|(name, token)| {
-            resolve_token(file, token)
-                .map(|color| (name.clone(), color))
-                .ok_or_else(|| {
-                    format!("theme '{theme_id}' {group}.{name} has unknown color '{token}'")
-                })
-        })
-        .collect()
+    for &(name, fallback) in fallbacks {
+        if !colors.contains_key(name) {
+            let inherited = colors[fallback];
+            colors.insert(name.to_owned(), inherited);
+        }
+    }
+    Ok(colors)
 }
 
 fn resolve_optional(
@@ -657,9 +684,6 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
             file.id, file.format_version
         ));
     }
-    if file.id != theme_id {
-        return Err(format!("expected theme '{theme_id}', found '{}'", file.id));
-    }
     if file.name.trim().is_empty()
         || file.name.len() > 80
         || file.name.chars().any(char::is_control)
@@ -693,92 +717,30 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
             ));
         }
     }
-    let mut surface_tokens = file.surfaces.clone();
-    let panel_shadow = surface_tokens.remove("panelShadow");
-    let backdrop_tint = surface_tokens.remove("backdropTint");
-    let glyph_preview = surface_tokens.remove("glyphPreview");
-    let panel_tint = surface_tokens.remove("panelTint");
-    let proof_strip = surface_tokens.remove("proofStrip");
-    let slider_thumb = surface_tokens.remove("sliderThumb");
-    let slider_thumb_active = surface_tokens.remove("sliderThumbActive");
-    let mut surfaces = resolve_map(
+    let surfaces = resolve_map(
         &file,
-        theme_id,
         "surfaces",
-        &surface_tokens,
+        &file.surfaces,
         REQUIRED_SURFACES,
+        &[],
+        SURFACE_FALLBACKS,
     )?;
-    let panel_shadow = resolve_optional(
+    let text = resolve_map(
         &file,
-        theme_id,
-        "surfaces.panelShadow",
-        panel_shadow.as_deref(),
-    )?
-    .unwrap_or_else(|| surfaces["outline"]);
-    surfaces.insert("panelShadow".into(), panel_shadow);
-    for (name, token, fallback) in [
-        ("backdropTint", backdrop_tint, "app"),
-        ("glyphPreview", glyph_preview, "canvas"),
-        ("panelTint", panel_tint, "panel"),
-        ("proofStrip", proof_strip, "panel"),
-        ("sliderThumb", slider_thumb, "button"),
-        ("sliderThumbActive", slider_thumb_active, "buttonHover"),
-    ] {
-        let value = resolve_optional(&file, theme_id, name, token.as_deref())?
-            .unwrap_or(surfaces[fallback]);
-        surfaces.insert(name.into(), value);
-    }
-    let mut text_tokens = file.text.clone();
-    let app_ink = text_tokens.remove("appInk");
-    let header_muted_ink = text_tokens.remove("headerMutedInk");
-    let inactive_tab_ink = text_tokens.remove("inactiveTabInk");
-    let active_tab_ink = text_tokens.remove("activeTabInk");
-    let control_ink = text_tokens.remove("controlInk");
-    let mut text = resolve_map(&file, theme_id, "text", &text_tokens, REQUIRED_TEXT)?;
-    let app_ink = resolve_optional(&file, theme_id, "text.appInk", app_ink.as_deref())?
-        .unwrap_or_else(|| text["primary"]);
-    text.insert("appInk".into(), app_ink);
-    if let Some(ink) = resolve_optional(
+        "text",
+        &file.text,
+        REQUIRED_TEXT,
+        OPTIONAL_TEXT,
+        TEXT_FALLBACKS,
+    )?;
+    let roles = resolve_map(
         &file,
-        theme_id,
-        "text.headerMutedInk",
-        header_muted_ink.as_deref(),
-    )? {
-        text.insert("headerMutedInk".into(), ink);
-    }
-    if let Some(ink) = resolve_optional(
-        &file,
-        theme_id,
-        "text.inactiveTabInk",
-        inactive_tab_ink.as_deref(),
-    )? {
-        text.insert("inactiveTabInk".into(), ink);
-    }
-    let active_tab_ink = resolve_optional(
-        &file,
-        theme_id,
-        "text.activeTabInk",
-        active_tab_ink.as_deref(),
-    )?
-    .unwrap_or_else(|| text["primary"]);
-    text.insert("activeTabInk".into(), active_tab_ink);
-    let control_ink = resolve_optional(&file, theme_id, "text.controlInk", control_ink.as_deref())?
-        .unwrap_or_else(|| text["muted"]);
-    text.insert("controlInk".into(), control_ink);
-    let mut role_tokens = file.roles.clone();
-    let mut optional_roles = Vec::new();
-    for &name in OPTIONAL_ROLES {
-        if let Some(token) = role_tokens.remove(name) {
-            optional_roles.push((name, token));
-        }
-    }
-    let mut roles = resolve_map(&file, theme_id, "roles", &role_tokens, REQUIRED_ROLES)?;
-    for (name, token) in optional_roles {
-        let key = format!("roles.{name}");
-        if let Some(value) = resolve_optional(&file, theme_id, &key, Some(&token))? {
-            roles.insert(name.into(), value);
-        }
-    }
+        "roles",
+        &file.roles,
+        REQUIRED_ROLES,
+        OPTIONAL_ROLES,
+        ROLE_FALLBACKS,
+    )?;
     let mark_step = file.drawing.mark_step.as_deref().unwrap_or("base");
     let marks_at = |step: &str| {
         file.rainbow
@@ -1113,6 +1075,42 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn optional_control_colors_inherit_required_values_and_report_the_authored_key() {
+        let mut file: toml::Value =
+            toml::from_str(builtin_theme_source("gray").expect("Gray source")).expect("theme TOML");
+        let surfaces = file["surfaces"].as_table_mut().expect("surfaces table");
+        surfaces.remove("sliderThumbActive");
+        surfaces.insert("buttonHover".into(), "#214365".into());
+        let text = file["text"].as_table_mut().expect("text table");
+        text.remove("inactiveTabInk");
+        text.remove("controlInk");
+        text.insert("muted".into(), "#765432".into());
+
+        let legacy = parse_theme(&toml::to_string(&file).unwrap()).expect("legacy theme");
+        assert_eq!(
+            legacy.surface("sliderThumbActive"),
+            ColorRgba::rgb(0x21, 0x43, 0x65)
+        );
+        assert_eq!(legacy.text("controlInk"), ColorRgba::rgb(0x76, 0x54, 0x32));
+        assert!(!legacy.text.contains_key("inactiveTabInk"));
+
+        for (group, key) in [
+            ("surfaces", "sliderThumbActive"),
+            ("text", "inactiveTabInk"),
+        ] {
+            file[group]
+                .as_table_mut()
+                .unwrap()
+                .insert(key.to_owned(), "baseUi.missing".into());
+            assert_eq!(
+                parse_theme(&toml::to_string(&file).unwrap()).unwrap_err(),
+                format!("theme 'gray' {group}.{key} has unknown color 'baseUi.missing'")
+            );
+            file[group].as_table_mut().unwrap().remove(key);
         }
     }
 
@@ -1899,6 +1897,21 @@ mod ui_contrast {
                 }
             }
         }
+    }
+
+    #[test]
+    fn selected_contours_read_on_gray_and_inherit_the_point_ink_in_legacy_themes() {
+        let source = builtin_theme_source("gray").expect("Gray source");
+        let mut file: toml::Value = toml::from_str(source).expect("Gray TOML");
+        let gray = parse_theme(source).expect("Gray theme");
+        let edge = gray.role("pathSelected");
+        assert!(contrast(edge, gray.surface("canvas")) >= 3.0);
+        assert_eq!(gray.role("pointSelected"), gray.mark("yellow").unwrap());
+
+        file["roles"].as_table_mut().unwrap().remove("pathSelected");
+        file["roles"]["pointSelected"] = "#2468AC".into();
+        let legacy = parse_theme(&toml::to_string(&file).unwrap()).expect("legacy theme");
+        assert_eq!(legacy.role("pathSelected"), legacy.role("pointSelected"));
     }
 
     /// Point colours are drawn on the canvas, not the panel. Checking

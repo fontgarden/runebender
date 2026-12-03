@@ -22,7 +22,7 @@ env:
   CARGO_BUILD_JOBS: 2
   CARGO_TERM_COLOR: always
   # Keep this aligned with rust-toolchain.toml and package.rust-version.
-  RUST_MIN_VER: "1.96"
+  RUST_MIN_VER: "1.100.1"
 
 jobs:
   quality:
@@ -43,9 +43,9 @@ jobs:
         with:
           tool: taplo@0.10.0,typos-cli@1.52.1
       - name: TOML formatting
-        run: taplo fmt --check
+        run: taplo fmt --config .github/taplo.toml --check
       - name: Spelling in source and documentation
-        run: typos
+        run: typos --config .github/typos.toml
       - name: Release publication gates
         run: |
           python3 scripts/test_release.py
@@ -128,9 +128,14 @@ jobs:
           # RUSTFLAGS replaces target-specific flags, so the SIMD feature that web/build.sh
           # ships must be repeated here beside the job's warning policy.
           RUSTFLAGS: -D warnings -C target-feature=+simd128
-        run: >-
-          cargo clippy --manifest-path web/Cargo.toml --locked
-          --target wasm32-unknown-unknown --no-deps -- -D warnings
+        # On a partial cache match, rust-cache removes every entry of web/target that is not
+        # a build profile, including the prepared adapter, so the adapter is prepared again.
+        run: |
+          python3 web/prepare.py
+          cargo clippy --manifest-path web/Cargo.toml --locked \
+            --target wasm32-unknown-unknown --no-deps -- -D warnings
+          cargo clippy --manifest-path web/Cargo.toml --locked --features gpu \
+            --target wasm32-unknown-unknown --no-deps -- -D warnings
       - name: doc
         run: cargo doc --workspace --no-deps --locked
       - name: Install pinned proof renderer
@@ -138,6 +143,17 @@ jobs:
           cargo install --locked --git https://github.com/eliheuer/designbot
           --rev d723b6b891c9a9c7e5d79790738134bc2d0ce765
           --bin designbot designbot-cli
+      - name: Compare the exported Arabic word with the project proof
+        if: runner.os == 'Linux'
+        run: >-
+          cargo run --locked -- check-proof tests/fixtures/arabic/Arabic-Regular.ufo
+          tests/fixtures/arabic/proofs.json --images "${{ runner.temp }}/arabic-proof"
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        with:
+          name: compiled-arabic-proof
+          path: ${{ runner.temp }}/arabic-proof
+          if-no-files-found: ignore
       - name: Self-contained engine unit tests without application features
         run: env -u RUNEBENDER_TEST_FONTS cargo test --lib --no-default-features --locked -- --test-threads=1
       - name: Tests including pinned external font fixtures
@@ -210,11 +226,11 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - name: Build the browser editor
         run: ./web/build.sh
-      - name: Install pinned Playwright and Chromium
+      - name: Install pinned Playwright browsers
         working-directory: web
         run: |
           npm ci --no-audit --no-fund
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox webkit
       - name: Browser checks
         env:
           RUNEBENDER_TEST_FONTS: ${{ github.workspace }}/test-fonts/sources
@@ -226,9 +242,13 @@ jobs:
             sleep 1
           done
           node web/quality.cjs
+          node web/accessibility.cjs
+          node web/pointer-input.cjs
           node web/folder.cjs
           node web/hoi-editing.cjs
           node web/hoi-preservation.cjs
+          node web/portable-source.cjs
+          node web/recovery.cjs
           node web/menu-appearance.cjs
       - uses: actions/upload-artifact@v4
         if: always()

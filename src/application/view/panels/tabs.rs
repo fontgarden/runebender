@@ -254,8 +254,8 @@ fn rail_tabs(app: &Workspace, editing: bool) -> impl WidgetView<Workspace> + use
     sized_box(xilem::view::zstack((
         sized_box({
             let background = pal.tab_rail.with_alpha(pal.side_panel_alpha());
-            let outline = pal.outline;
-            keyed_canvas((background, outline), move |_, scene, size| {
+            let divider = pal.divider;
+            keyed_canvas((background, divider), move |_, scene, size| {
                 use masonry::imaging::Painter;
                 use masonry::kurbo::Rect;
                 let mut painter = Painter::new(scene);
@@ -268,7 +268,7 @@ fn rail_tabs(app: &Workspace, editing: bool) -> impl WidgetView<Workspace> + use
                 painter
                     .fill(
                         Rect::new(0.0, size.height - stroke, size.width, size.height),
-                        outline,
+                        divider,
                     )
                     .draw();
             })
@@ -338,7 +338,7 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 Dim::Stretch,
                 Dim::from(ControlSize::Control),
             )),
-            app.palette.outline,
+            app.palette.divider,
         ),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -437,6 +437,7 @@ where
 /// A title-bar tab with the theme's active ink and keyline.
 fn header_tab_chip<F>(
     pal: &Palette,
+    ground: Ground,
     text: String,
     active: bool,
     on_click: F,
@@ -445,7 +446,7 @@ where
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
     let style = ControlStyle::new(pal, ControlKind::Toggle)
-        .on(pal, Ground::Header)
+        .on(pal, ground)
         .selected(pal, active)
         .with_radius(design::HEADER_TAB_HEIGHT * 0.5);
     sized_box(
@@ -469,6 +470,7 @@ where
 /// A compact title-bar button whose visible symbol comes from `icons.ufo`.
 fn header_icon_chip<F>(
     pal: &Palette,
+    ground: Ground,
     icon: &'static str,
     label: &'static str,
     on_click: F,
@@ -477,7 +479,7 @@ where
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
     let style = ControlStyle::new(pal, ControlKind::Secondary)
-        .on(pal, Ground::Header)
+        .on(pal, ground)
         .with_radius(design::HEADER_TAB_HEIGHT * 0.5);
     sized_box(
         button(
@@ -493,7 +495,25 @@ where
     ))
 }
 
-pub(crate) fn tab_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+/// The longest tab label in characters, before the ellipsis.
+const TAB_LABEL_CHARS: usize = 24;
+
+/// A one-line tab label: the first line of the text, or the glyph name when there is no text.
+/// A label with a line break would make the chip two rows high in the title bar.
+fn tab_label(text: &str, glyph_name: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return glyph_name.to_string();
+    };
+    let more = lines.next().is_some();
+    let mut label: String = first.chars().take(TAB_LABEL_CHARS).collect();
+    if more || first.chars().count() > TAB_LABEL_CHARS {
+        label.push('…');
+    }
+    label
+}
+
+pub(crate) fn tab_strip(app: &Workspace, ground: Ground) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
     let editing = matches!(app.mode, Mode::Editor(_));
     let active = app.active_tab;
@@ -503,26 +523,27 @@ pub(crate) fn tab_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         .iter()
         .enumerate()
         .map(|(index, tab)| {
-            let mut label = tab.text_context.editor_text.clone();
-            if label.is_empty() {
-                label = tab.session.glyph_name.clone();
-            } else if label.chars().count() > 24 {
-                label = label.chars().take(24).collect();
-                label.push('…');
-            }
+            let label = tab_label(&tab.text_context.editor_text, &tab.session.glyph_name);
             xrow(
                 Region::Inline,
                 (
                     header_tab_chip(
                         pal,
+                        ground,
                         label,
                         editing && index == active,
                         move |app: &mut Workspace| app.activate_tab(index),
                     ),
                     closable.then(|| {
-                        header_icon_chip(pal, "close", "Close tab", move |app: &mut Workspace| {
-                            app.close_tab(index);
-                        })
+                        header_icon_chip(
+                            pal,
+                            ground,
+                            "close",
+                            "Close tab",
+                            move |app: &mut Workspace| {
+                                app.close_tab(index);
+                            },
+                        )
                     }),
                 ),
             )
@@ -536,6 +557,7 @@ pub(crate) fn tab_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             // tab, not pressing a back button.
             header_tab_chip(
                 pal,
+                ground,
                 "Font".into(),
                 matches!(app.mode, Mode::Overview),
                 |app: &mut Workspace| app.back_to_overview(),
@@ -544,12 +566,13 @@ pub(crate) fn tab_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             // boxes and wires.
             header_tab_chip(
                 pal,
+                ground,
                 "Graph".into(),
                 matches!(app.mode, Mode::Graph),
                 |app: &mut Workspace| app.enter_graph_mode(),
             ),
             xrow(Region::Inline, tabs),
-            header_icon_chip(pal, "plus", "New tab", |app: &mut Workspace| {
+            header_icon_chip(pal, ground, "plus", "New tab", |app: &mut Workspace| {
                 app.new_tab();
             }),
         ),
@@ -789,4 +812,19 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     ))
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
     .gap(Space::None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_label;
+
+    #[test]
+    fn a_tab_label_is_one_line() {
+        assert_eq!(tab_label("", "reh-ar.fina"), "reh-ar.fina");
+        assert_eq!(tab_label("Hamburg", "a"), "Hamburg");
+        assert_eq!(tab_label("וירטואה\nفيرتوا", "a"), "וירטואה…");
+        assert_eq!(tab_label("\n  \nHamburg", "a"), "Hamburg");
+        let long = "a".repeat(30);
+        assert_eq!(tab_label(&long, "a"), format!("{}…", "a".repeat(24)));
+    }
 }

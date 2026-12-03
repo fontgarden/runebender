@@ -1,9 +1,8 @@
 # Temporary AI architecture checklist
 
-This task coordinates the implementation of the September 2026 architecture review.
-The goal is a reliable foundation for agent editing, reusable tools, and node workflows that can use local or cloud model workers.
-Every completed item needs integrated code, focused regression coverage, and recorded verification.
-This file is temporary working state; retire it after the final acceptance review and move enduring guidance into the maintained documentation.
+The September 2026 campaign stopped after its implementation was promoted to main.
+The checkboxes, worktree paths, and coordinator instructions below describe that campaign.
+For current features and setup, see the [local AI reference](LOCAL-AI.md).
 
 ## Current status: stopped at the user's request
 

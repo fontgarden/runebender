@@ -99,7 +99,7 @@ field = "baseUi.08"
 outline = "baseUi.00"
 # Text field outline.
 fieldOutline = "baseUi.00"
-# Shared divider color; native panel rules currently use outline.
+# Rules between panel sections, groups, and bars.
 divider = "baseUi.00"
 # Editing canvas background inside its floating panel.
 canvas = "baseUi.07"
@@ -237,6 +237,8 @@ kernActive = "rainbow.blue.deep"
 kernPrevious = "rainbow.orange.base"
 # Glyph outline path color.
 pathStroke = "baseUi.00"
+# Gold edge on a selected segment; its nodes keep the brighter pointSelected fill.
+pathSelected = "oklch(0.36 0.073 96)"
 # Filled proof glyphs and compact editor marks.
 previewFill = "baseUi.02"
 # Background-layer geometry color; this is not the window background (surfaces.app).

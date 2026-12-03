@@ -21,24 +21,109 @@
 //! runner uses. It is a little more code, and it renders what the
 //! application renders.
 
+use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use std::{cell::RefCell, rc::Rc};
 
-use crate::application::view::default_property_set;
+use crate::application::design::controls::icon_button::IconWidget;
+use crate::application::design::theme::Palette;
+use masonry::accesskit::{Role, Toggled, TreeUpdate};
 use masonry::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
 };
-use masonry::core::WindowEvent;
+use masonry::core::{DefaultProperties, Widget, WidgetRef, WindowEvent};
 use masonry::dpi::PhysicalSize;
 use masonry::imaging::Painter;
 use masonry::imaging::record::{Scene, replay_transformed};
 use masonry::imaging::render::ImageRenderer as _;
 use masonry::kurbo::{Affine, Rect};
+use serde_json::{Value, json};
 use xilem::core::{ProxyError, RawProxy, SendMessage, ViewId};
 use xilem::{ViewCtx, WidgetView};
 
 use xilem::Color;
+
+/// Collect command hit targets from the same laid-out widgets that paint the capture.
+fn collect_command_layout(
+    widget: WidgetRef<'_, dyn Widget>,
+    commands: &mut BTreeMap<String, Vec<Value>>,
+) {
+    let ctx = widget.ctx();
+    if ctx.is_stashed() {
+        return;
+    }
+    if let Some(icon) = widget.downcast::<IconWidget>()
+        && let Some(title) = icon.command_title()
+    {
+        let rect = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+        commands.entry(title.to_owned()).or_default().push(json!({
+            "x": rect.x0, "y": rect.y0, "width": rect.width(), "height": rect.height(),
+            "disabled": ctx.is_disabled(),
+        }));
+    }
+    for child in widget.children() {
+        collect_command_layout(child, commands);
+    }
+}
+
+fn logical_bounds(rect: masonry::accesskit::Rect, scale: f64) -> Value {
+    json!({
+        "x": rect.x0 / scale, "y": rect.y0 / scale,
+        "width": rect.width() / scale, "height": rect.height() / scale,
+    })
+}
+
+/// The semantic bounds of named inputs and choices, including any nested scroll transforms.
+/// Leave input contents out of the layout report.
+fn collect_form_layout(
+    node: &accesskit_consumer::Node<'_>,
+    scale: f64,
+    fields: &mut BTreeMap<String, Vec<Value>>,
+    choices: &mut BTreeMap<String, Vec<Value>>,
+) {
+    if node.is_hidden() {
+        return;
+    }
+    let toggled = node.toggled();
+    if (node.is_text_input() || toggled.is_some())
+        && let Some(label) = node
+            .label()
+            .or_else(|| node.data().placeholder().map(str::to_owned))
+        && !label.is_empty()
+        && let Some(rect) = node.bounding_box()
+    {
+        let mut target = logical_bounds(rect, scale);
+        target["disabled"] = json!(node.is_disabled());
+        if let Some(state) = toggled {
+            target["toggled"] = match state {
+                Toggled::True => json!(true),
+                Toggled::False => json!(false),
+                Toggled::Mixed => json!("mixed"),
+            };
+            choices.entry(label).or_default().push(target);
+        } else {
+            // A named field group encloses the stock editor and its painted border.
+            // With no such group only the editable text region is known.
+            let group = std::iter::successors(node.parent(), |parent| parent.parent())
+                .find(|parent| parent.role() != Role::GenericContainer);
+            if let Some(group) = group
+                && group.role() == Role::Group
+                && group.label().as_deref() == Some(label.as_str())
+                && let Some(control) = group.bounding_box()
+            {
+                target["controlBounds"] = logical_bounds(control, scale);
+            }
+            fields.entry(label).or_default().push(target);
+        }
+    }
+    if !node.is_text_input() {
+        for child in node.children() {
+            collect_form_layout(&child, scale, fields, choices);
+        }
+    }
+}
 
 /// A proxy that drops messages: nothing can arrive in one frame.
 #[derive(Debug)]
@@ -99,12 +184,13 @@ pub(crate) struct Headless<State: 'static, V: WidgetView<State>> {
     view: V,
     view_state: V::ViewState,
     root: RenderRoot,
+    properties: Arc<DefaultProperties>,
     signals: Rc<RefCell<Vec<RenderRootSignal>>>,
     scale: f64,
     physical_size: PhysicalSize<u32>,
 }
 
-impl<State: 'static, V> Headless<State, V>
+impl<State: AsRef<Palette> + 'static, V> Headless<State, V>
 where
     V: WidgetView<State>,
     V::Widget: Sized,
@@ -144,11 +230,12 @@ where
             }
         };
         let physical_size = PhysicalSize::new(physical(size.0), physical(size.1));
+        let properties = app.as_ref().widget_properties();
         let mut root = RenderRoot::new(
             pod.new_widget.erased(),
             move |signal| signal_sink.borrow_mut().push(signal),
             RenderRootOptions {
-                default_properties: Arc::new(default_property_set()),
+                default_properties: properties.clone(),
                 // The setting this file exists for.
                 use_system_fonts: true,
                 size_policy: WindowSizePolicy::User,
@@ -168,6 +255,7 @@ where
             view,
             view_state,
             root,
+            properties,
             signals,
             scale,
             physical_size,
@@ -179,6 +267,13 @@ where
     /// Returns whether the rebuild made the widget tree ask for a new frame.
     pub(crate) fn rebuild(&mut self, logic: impl Fn(&mut State) -> V) -> bool {
         let again = logic(&mut self.app);
+        let properties = self.app.as_ref().widget_properties();
+        if !Arc::ptr_eq(&properties, &self.properties) {
+            self.root.set_default_properties(properties.clone());
+            self.root
+                .handle_window_event(WindowEvent::Rescale(self.scale));
+            self.properties = properties;
+        }
         let Self {
             ctx,
             view,
@@ -217,12 +312,12 @@ where
 
     #[cfg(test)]
     /// The first widget of type `W` in the base layer, depth first.
-    pub(crate) fn find_widget<W: masonry::core::Widget + masonry::core::FromDynWidget + ?Sized>(
+    pub(crate) fn find_widget<W: Widget + masonry::core::FromDynWidget + ?Sized>(
         &self,
-    ) -> Option<masonry::core::WidgetRef<'_, W>> {
-        fn walk<'w, W: masonry::core::Widget + masonry::core::FromDynWidget + ?Sized>(
-            widget: masonry::core::WidgetRef<'w, dyn masonry::core::Widget>,
-        ) -> Option<masonry::core::WidgetRef<'w, W>> {
+    ) -> Option<WidgetRef<'_, W>> {
+        fn walk<'w, W: Widget + masonry::core::FromDynWidget + ?Sized>(
+            widget: WidgetRef<'w, dyn Widget>,
+        ) -> Option<WidgetRef<'w, W>> {
             if let Some(found) = widget.downcast::<W>() {
                 return Some(found);
             }
@@ -231,9 +326,9 @@ where
         walk::<W>(self.root.get_layer_root(0))
     }
 
-    /// Rasterize the current frame over `background` and write it to `path`.
-    pub(crate) fn write_png(&mut self, background: Color, path: &str) {
-        let (layers, _tree) = self.root.redraw();
+    /// Rasterize the current frame over `background` with its matching accessibility update.
+    fn render_image(&mut self, background: Color) -> (image::RgbaImage, Option<TreeUpdate>) {
+        let (layers, tree) = self.root.redraw();
         let physical_size = self.physical_size;
         let mut scene = Scene::new();
         {
@@ -264,10 +359,7 @@ where
             .expect("screenshot: render failed");
         let image = image::RgbaImage::from_vec(rendered.width, rendered.height, rendered.data)
             .expect("screenshot: bad image buffer");
-        image
-            .save(path)
-            .unwrap_or_else(|e| panic!("screenshot: could not write {path}: {e}"));
-        eprintln!("wrote {path}");
+        (image, tree)
     }
 }
 
@@ -284,9 +376,10 @@ pub(crate) fn render_to<State, V, F>(
     size: (u32, u32),
     scale: f64,
     path: &str,
+    panel_layout: bool,
 ) -> State
 where
-    State: 'static,
+    State: AsRef<Palette> + 'static,
     V: WidgetView<State>,
     V::Widget: Sized,
     F: Fn(&mut State) -> V,
@@ -300,6 +393,99 @@ where
     // auto-hiding portal scrollbars do not get frozen visible in every
     // screenshot solely because this renderer exits after its first paint.
     headless.anim_frame(Duration::from_millis(500));
-    headless.write_png(background, path);
+    if panel_layout {
+        headless
+            .root
+            .handle_window_event(WindowEvent::EnableAccessTree);
+    }
+    let (image, update) = headless.render_image(background);
+    image
+        .save(path)
+        .unwrap_or_else(|e| panic!("screenshot: could not write {path}: {e}"));
+    eprintln!("wrote {path}");
+    if panel_layout {
+        let update = update.expect("the capture requested an accessibility tree for this frame");
+        let tree = accesskit_consumer::Tree::new(update, true);
+        let mut fields = BTreeMap::new();
+        let mut choices = BTreeMap::new();
+        collect_form_layout(&tree.state().root(), scale, &mut fields, &mut choices);
+        let mut commands = BTreeMap::new();
+        collect_command_layout(headless.root.get_layer_root(0), &mut commands);
+        let layout = json!({
+            "theme": headless.app.as_ref().id,
+            "viewport": { "width": size.0, "height": size.1, "scale": scale },
+            "commands": commands,
+            "fields": fields,
+            "choices": choices,
+        });
+        let output = Path::new(path).with_extension("json");
+        let json = serde_json::to_string_pretty(&layout).expect("command layout is JSON data");
+        std::fs::write(&output, json)
+            .unwrap_or_else(|e| panic!("screenshot: could not write {}: {e}", output.display()));
+        eprintln!("wrote {}", output.display());
+    }
     headless.app
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::view::panels::sections::coordinates_section;
+    use crate::application::view::render::panel_resize_tests_support::workspace_for_layout;
+    use xilem::view::sized_box;
+
+    #[test]
+    fn a_headless_stock_field_paints_the_active_palette_on_open_and_rebuild() {
+        let light = Arc::new(Palette::load("light"));
+        let gray = Arc::new(Palette::load("gray"));
+        let field = |_: &mut Arc<Palette>| {
+            sized_box(crate::application::view::text_input(
+                String::new(),
+                |_, _| (),
+            ))
+        };
+        let mut host = Headless::new(light.clone(), field, (100, 28), 1.0);
+        let check_fill = |host: &mut Headless<_, _>, palette: &Palette| {
+            let (image, _) = host.render_image(Color::TRANSPARENT);
+            let rgba = palette.field().to_rgba8();
+            assert_eq!(image.get_pixel(50, 14).0, [rgba.r, rgba.g, rgba.b, rgba.a]);
+        };
+        assert_ne!(light.field(), gray.field());
+        check_fill(&mut host, &light);
+        for palette in [gray, light] {
+            host.app = palette.clone();
+            host.rebuild(field);
+            check_fill(&mut host, &palette);
+        }
+    }
+
+    #[test]
+    fn form_layout_reports_logical_text_and_control_bounds_at_both_scales() {
+        let snapshot = |scale| {
+            let mut app = workspace_for_layout();
+            app.collapsed.remove("Coordinates");
+            let mut headless = Headless::new(
+                app,
+                |app| sized_box(coordinates_section(app)),
+                (246, 160),
+                scale,
+            );
+            headless
+                .root
+                .handle_window_event(WindowEvent::EnableAccessTree);
+            let update = headless.root.redraw().1.expect("capture tree");
+            let tree = accesskit_consumer::Tree::new(update, true);
+            let mut fields = BTreeMap::new();
+            let mut choices = BTreeMap::new();
+            collect_form_layout(&tree.state().root(), scale, &mut fields, &mut choices);
+            (fields, choices)
+        };
+        let (fields, choices) = snapshot(1.0);
+        let x = &fields["X position"][0];
+        assert_eq!(x["controlBounds"]["height"], 28.0);
+        assert!(x["height"].as_f64().unwrap() < 28.0);
+        assert!(x.get("value").is_none());
+        assert_eq!(choices["Center reference"][0]["toggled"], true);
+        assert_eq!(snapshot(2.0), (fields, choices));
+    }
 }

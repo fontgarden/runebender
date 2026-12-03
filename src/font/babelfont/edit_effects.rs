@@ -82,10 +82,7 @@ impl LayerEditDraft {
             .layer
             .shapes
             .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
+            .filter_map(Shape::as_path_mut)
             .flat_map(|path| &mut path.nodes)
         {
             if !selected.is_empty()
@@ -113,10 +110,7 @@ impl LayerEditDraft {
             .layer
             .shapes
             .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
+            .filter_map(Shape::as_path_mut)
             .flat_map(|path| &mut path.nodes)
         {
             let rounded = (node.x.round(), node.y.round());
@@ -269,10 +263,7 @@ impl LayerEditDraft {
             .layer
             .shapes
             .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
+            .filter_map(Shape::as_path_mut)
             .flat_map(|path| &mut path.nodes)
         {
             let id = read_id(&node.format_specific).expect("canonical point identity");
@@ -434,7 +425,7 @@ impl LayerEditDraft {
         self.paste_contours(resolved)?;
         self.layer
             .shapes
-            .retain(|shape| matches!(shape, Shape::Path(_)));
+            .retain(|shape| !matches!(shape, Shape::Component(_)));
         self.preserved.components.clear();
         self.preserved.smart_component_values = None;
         Ok(true)
@@ -451,10 +442,7 @@ impl LayerEditDraft {
             .layer
             .shapes
             .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
+            .filter_map(Shape::as_path_mut)
             .flat_map(|path| &mut path.nodes)
         {
             let id = read_id(&node.format_specific).expect("canonical point identity");

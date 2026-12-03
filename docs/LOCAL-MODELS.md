@@ -2,7 +2,8 @@
 
 The native Brush panel can discover compatible local checkpoints, select one, and run **Draft with Virtua** without overwriting the source glyph.
 Use **Open folder** to reveal the library and **Refresh** after adding a package.
-The default library is `~/runebender/models`; `RUNEBENDER_MODELS_DIR` can override it.
+The Brush library defaults to `~/runebender/models` and the graph and chat model root defaults to `~/Runebender/models`.
+To share a directory on a case-sensitive filesystem, set both `RUNEBENDER_MODELS_DIR` (Brush) and `RUNEBENDER_MODELS` (graph and chat) to that path.
 
 ## A model package
 

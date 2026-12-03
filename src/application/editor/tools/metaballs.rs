@@ -561,7 +561,7 @@ mod tests {
         if let Ok(dir) = std::env::var("RUNEBENDER_METABALL_PROOF_DIR") {
             std::fs::create_dir_all(&dir).unwrap();
             for theme in ["gray", "light"] {
-                app.palette = Arc::new(crate::application::design::theme::Palette::load(theme));
+                app.set_theme(theme);
                 let background = app.palette.panel;
                 app = crate::application::platform::screenshot::render_to(
                     app,
@@ -574,6 +574,7 @@ mod tests {
                     (246, 620),
                     1.0,
                     &format!("{dir}/metaball-sliders-{theme}.png"),
+                    false,
                 );
             }
         }

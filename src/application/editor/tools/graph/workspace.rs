@@ -131,18 +131,8 @@ impl Workspace {
             if selection.normalized_location.len() != self.font.project.axes.len() {
                 return Err("text proof location no longer matches the document axes".into());
             }
-            let disabled: std::collections::HashSet<_> = selection
-                .features
-                .iter()
-                .filter_map(|(tag, enabled)| (!enabled).then_some(tag.as_str()))
-                .collect();
-            if disabled.len() != selection.features.len()
-                || disabled
-                    != self
-                        .text_features_disabled
-                        .iter()
-                        .map(String::as_str)
-                        .collect()
+            let overrides: BTreeMap<_, _> = selection.features.iter().cloned().collect();
+            if overrides != self.text_feature_overrides
                 || selection.script != self.text_script
                 || selection.language != self.text_language
                 || self.text_dir.is_some_and(|direction| {
@@ -1397,9 +1387,7 @@ mod tests {
         let Some(directory) = std::env::var_os("RUNEBENDER_NODES_PROOFS") else {
             return app;
         };
-        use crate::application::design::theme::Palette;
         use crate::application::workspace::Mode;
-        use std::sync::Arc;
         use xilem::WidgetView as _;
 
         let directory = std::path::PathBuf::from(directory);
@@ -1409,8 +1397,7 @@ mod tests {
         app.graph.live_scope = "A".into();
         app.sync_live_graph_presentation();
         for theme in ["gray", "light"] {
-            app.theme_id = theme;
-            app.palette = Arc::new(Palette::load(theme));
+            app.set_theme(theme);
             let background = app.palette.app;
             app = crate::application::platform::screenshot::render_to(
                 app,
@@ -1426,6 +1413,7 @@ mod tests {
                     .join(format!("graph-{theme}.png"))
                     .to_str()
                     .unwrap(),
+                false,
             );
         }
         app.mode = mode;

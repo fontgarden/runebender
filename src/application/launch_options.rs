@@ -51,6 +51,16 @@ pub(crate) const VARIABLES: &[Variable] = &[
         "Render one frame to this PNG file and exit without a window.",
     ),
     variable(
+        "RUNEBENDER_PANEL_LAYOUT",
+        "1",
+        "In a capture, write the measured commands, text fields and choices to a sibling JSON file.",
+    ),
+    variable(
+        "RUNEBENDER_COMMAND_LAYOUT",
+        "1",
+        "Older spelling of RUNEBENDER_PANEL_LAYOUT.",
+    ),
+    variable(
         "RUNEBENDER_SIZE",
         "1100x720",
         "Logical size of the capture; the default is 1100 by 720.",
@@ -316,6 +326,8 @@ pub(crate) const VARIABLES: &[Variable] = &[
 pub(crate) struct CaptureOptions {
     /// The PNG file to write.
     pub(crate) path: String,
+    /// Write the rendered panel controls' geometry beside the PNG.
+    pub(crate) panel_layout: bool,
     /// The logical size of the frame.
     pub(crate) size: (u32, u32),
     /// The device-pixel scale at that logical size.
@@ -551,6 +563,11 @@ impl LaunchOptions {
             .text("RUNEBENDER_SCREENSHOT")
             .map(|path| CaptureOptions {
                 path,
+                panel_layout: variables
+                    .text("RUNEBENDER_PANEL_LAYOUT")
+                    .or(variables.text("RUNEBENDER_COMMAND_LAYOUT"))
+                    .as_deref()
+                    == Some("1"),
                 size: variables
                     .text("RUNEBENDER_SIZE")
                     .and_then(|spec| {
@@ -833,7 +850,13 @@ impl LaunchOptions {
         {
             workspace.open_glyph(index);
             if workspace.proof_view {
+                // Pinning Before normally switches back to the working drawing. Restore the
+                // explicit launch selection after the requested glyph has its baseline.
+                let proposal = workspace.ai.preview_task.clone();
                 workspace.pin_review_before();
+                if proposal.is_some() {
+                    workspace.select_review_proposal(proposal);
+                }
             }
             #[cfg(unix)]
             if self.proof_sample {
@@ -1186,6 +1209,7 @@ mod tests {
             capture,
             Some(CaptureOptions {
                 path: "/tmp/frame.png".into(),
+                panel_layout: false,
                 size: (1100, 720),
                 scale: 1.0,
             })
@@ -1194,11 +1218,18 @@ mod tests {
             ("RUNEBENDER_SCREENSHOT", "/tmp/frame.png"),
             ("RUNEBENDER_SIZE", " 1500 x 2200 "),
             ("RUNEBENDER_SCALE", "2"),
+            ("RUNEBENDER_COMMAND_LAYOUT", "1"),
         ])
         .capture
         .expect("the capture path is set");
         assert_eq!(capture.size, (1500, 2200));
         assert_eq!(capture.scale, 2.0);
+        assert!(capture.panel_layout);
+        let canonical = options(&[
+            ("RUNEBENDER_SCREENSHOT", "/tmp/frame.png"),
+            ("RUNEBENDER_PANEL_LAYOUT", "1"),
+        ]);
+        assert!(canonical.capture.unwrap().panel_layout);
         // A size or scale that does not parse falls back to the default.
         let capture = options(&[
             ("RUNEBENDER_SCREENSHOT", "/tmp/frame.png"),
@@ -1236,6 +1267,33 @@ mod tests {
         assert_eq!(view("text"), Some(ProofView::Text));
         assert_eq!(view("yes"), None);
         assert_eq!(options(&[]).proof_view, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn launch_glyph_keeps_the_explicit_proposal_in_the_text_proof() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core/Core-Regular.ufo");
+        let font = crate::application::font_model::FontModel::open(&fixture).unwrap();
+        let mut app = Workspace::from_model(font).unwrap();
+        app.open_glyph(app.font.index_of("A").unwrap());
+        proof_sample(&mut app);
+        app.open_glyph(app.font.index_of("B").unwrap());
+        app.proof_view = true;
+        let launch = options(&[
+            ("RUNEBENDER_GLYPH", "A"),
+            ("RUNEBENDER_PROPOSAL_PREVIEW", "wider-sample"),
+            ("RUNEBENDER_PROOF_VIEW", "text"),
+            ("RUNEBENDER_PROOF_TEXT", "Atlas Avenue"),
+        ]);
+        launch.apply_to_document(&mut app);
+        launch.apply(&mut app);
+        assert_eq!(app.review.mode, ReviewMode::Text);
+        assert_eq!(app.review_sample_text(), "Atlas Avenue");
+        assert_eq!(
+            app.review_comparison().proposal_task.as_deref(),
+            Some("wider-sample")
+        );
     }
 
     #[test]

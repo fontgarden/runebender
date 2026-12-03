@@ -9,6 +9,17 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 
 ### Added
 
+- The browser demo opens the full Virtua Grotesk designspace, including Regular, Bold, OpenType features, and the source license.
+- The browser renderer can switch from WebGPU to WebGL2 after an edit and preserve the selection and undo history.
+  Canvas2D provides a further fallback.
+- In the glyph editor, Layers can overlay another master’s outline and anchors, and the Text tool highlights the shaped glyph under the pointer and displays its name.
+- The native `check-proof` command checks a project's words at chosen axis locations and compares their glyphs, positions, and optional reference images.
+  Pass `--trace-case` to inspect the OpenType lookups that shaped one case using HarfBuzz.
+- The Shaping panel lists the scripts, language systems and features in the font and can enable discretionary features.
+- Compare opens an incompatible glyph with its master overlays.
+  The Axes panel identifies the mismatch and offers a start-point repair when the selected point has the required sequence of point types.
+- Selecting one anchor exposes its name in the inspector.
+  Renaming the anchor and updating attached components share an undo step.
 - Review queue on the proof page: `1` to `4` grade the open glyph red, orange, yellow or green and open the next purple draft of the active master; `[` and `]` step through the drafts without a grade. The status line gives the number of drafts left. The same commands are in the Glyph menu.
 - A font's own context file can be named `CONTEXT.md`: the plain name `context.md` is read in any case.
 - Thickness overlay in the Curves section: the local thickness field of the ink (Hildebrand and Rüegsegger), filled as a smooth gradient on the warm end of the theme's mark ramp around the glyph's median thickness.
@@ -17,9 +28,58 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
 - Proof samples from the project: the proof view reads the `sample` tables of `sources/proof-samples.toml`, the file of the Font.Garden web proof, and offers the samples for the script of the glyph.
   The default samples cover Latin, Hebrew, and Arabic, each with a spacing sample of the glyph in its own script.
 - A Proof section in the editor panel shows the open glyph in a sample of its script, shaped from the live outline as you edit.
+- Generate Joining in the Features section writes the Arabic `isol`, `fina`, `medi`, `init` and `rlig` features from the glyph names, such as `beh-ar.init` and `lam_alef-ar.fina`, into the feature draft for review.
+  The code goes in one delimited block of `features.fea`, which a second run replaces; a feature that the file already defines is kept and named in the status line.
+  `runebender features --joining` does the same from the command line.
+- The same block holds `ccmp` decompositions for Arabic letters whose glyph is empty while the font has their skeleton and marks, such as `teh-ar` from `behDotless-ar` and `twodotshorizontalabove-ar`.
+  The parts come from the `com.runebender.compose` recipe of the glyph, or from a table of the Arabic, Persian and Urdu letters in `assets/data/arabic-skeletons.toml`, and the marks attach through the anchors of the font.
+- Quranic and Arabic proof samples: the basmala, the pause marks, end of ayah with Arabic-Indic and Extended Arabic-Indic digits, ornate parentheses, rub el hizb and sajdah, the small high and low letters, alef wasla, hamza and madda in precomposed and decomposed spellings, tanween and open tanween with iqlab, stacked marks in both input orders, the Allah and lam-alef ligatures, the marks of U+08D3 to U+08FF, and tatweel with marks.
+  Samples for Persian, Urdu and Kurdish letters follow them.
+  The optional `covers` and `carriers` keys of a sample list the code points that it tests and the other code points that it uses.
+- Joining contexts: for an Arabic letter or mark, the proof samples end with "Joining contexts", which shows the letter isolated, initial, medial and final, then with one mark of each anchor class of the font and with shadda stacks, and "Joining pairs", which joins it to each basic letter.
+  A right-joining letter shows only its isolated and final forms.
+  View > Joining Contexts shows the contexts in the Proof section and the reading proof.
 
 ### Changed
 
+- Glyph categories, mark detection, and bidirectional character classes now use the same Unicode 17 property data as the Google Fonts compiler.
+- Source builds require Rust 1.100.1, and Cargo applies a seven-day cooldown when selecting new registry dependency versions.
+- Register a checkout’s live MCP server with `runebender mcp --install` or `runebender mcp --install codex` after installing the CLI.
+- Large glyph lists render the visible rows, and the browser redraws on animation frames when a widget requests a redraw.
+
+- An ordinary browser Save preserves untouched empty UFO tables and checks for conflicting edits before replacing a file.
+- Saving back to Glyphs preserves unrelated drawing metadata and extra package files, and reports when another editor has changed the original.
+- Changing a Fontra advance or moving a named anchor preserves the original contour data and unrelated native fields in the glyph.
+
+- A kerning drag in the Text tool skips marks: a drag on the alef of `رَا` edits the pair of reh and alef, in their kerning groups, and the fatha moves with reh.
+  The pairs of the metrics card skip marks in the same way.
+- The metrics card says "not exported" or "partly exported" for a kerning pair that the font compiler leaves out because its glyphs have mixed direction, such as reh and an Arabic-Indic digit, or reh and a Latin letter.
+- Glyphs 3 right-to-left kerning (`kerningRTL`) is read, with the groups of its glyphs as glyphsLib reads them, and edited pairs are written back to it.
+  Before, the import dropped it.
+- The text line keeps every glyph that shaping gives one character, such as a letter that `ccmp` decomposes into a skeleton and its dots, or a hamza that `ccmp` separates before a lam-alef ligature.
+  Before, only the last glyph of such a cluster was drawn.
+  A click on the ink of one of the glyphs makes that glyph the one being edited, at its place in the line, and the caret and the selection treat the cluster as one character.
+- Every character of the Arabic blocks, and every character that Unicode gives the Arabic script, is shaped in the Arabic run, with the joining type of the Unicode data.
+  Arabic-Indic digits inside an Arabic line are shaped left to right with the Arabic script, so their kerning applies as in the exported font.
+- A click in an Arabic line with automatic direction places the caret at the nearest edge in right-to-left order.
+- The background preview compile no longer fails for the whole font because of one unfinished glyph.
+  It removes the contours of a glyph that does not interpolate and an anchor that the default master lacks, and records each change; export still reports the error.
+- At a master, text is shaped with layout tables built from the live advances, anchors, kerning and feature code of that master, in the same step as the edit.
+  The kerning, mark and cursive attachment lookups come from the feature writers of fontc and go at the `# Automatic Code` comments of the feature file, so their order is that of the exported font.
+  No background compile takes part, and a glyph that does not interpolate, or an anchor that one master lacks, does not affect the text.
+- The text line follows a drag in the same frame, at a master and between masters: marks follow a dragged anchor on every base in the line, including composites that take the anchor from the dragged glyph, the line follows a dragged advance or sidebearing, and kerning follows a kerning drag.
+  The drag and the commit build the layout with the same function, so the line does not move when the pointer is released.
+- When an edit moves the glyph being edited in the text line, the canvas moves with it, so the glyph stays at the same place on the screen in left-to-right and right-to-left lines.
+- Variable values in the feature code, such as `<anchor (wght=400:360 wght=700:400) 384>`, are read at the displayed location, so a feature file with them no longer stops the layout of the text.
+- When the feature code does not compile, text keeps the substitutions of the last feature code that compiled, and advances, anchors and kerning still update.
+  The status bar shows the error on one line with its line number.
+- A composite glyph without anchors takes the anchors of its components in the compiled font too, not only in the editor.
+  Before, an exported font did not attach marks to such a glyph, for example a kasra under a beh built from a dotless beh and a dot.
+- Between masters, text is shaped the same way, with advances, anchors and kerning interpolated from the live masters, each glyph and each anchor alone.
+  The text outlines are interpolated from the live masters too, and only for the glyphs the text shows.
+  A value that cannot be interpolated, such as an anchor that one master lacks, comes from the nearest master, and the status bar names the glyph and the anchor.
+  No compiled font supplies positions or outlines to the text line, so moving or deleting points does not move it, and a glyph whose contours do not interpolate changes only that glyph.
+  When the feature file does not compile, text keeps the last feature code that compiled, with live values, and the status bar shows the error.
 - Purple marks a machine draft that the designer has not reviewed, as in the Font.Garden source repositories.
   The Weight debt block marks installed drafts purple instead of orange, only green glyphs are frozen references, and `flag_glyph` refuses a purple draft.
 - The macOS renderer uses a [revision-pinned `block` compatibility fix](https://github.com/vaimeai/rust-block/commit/b88ec0fad1ed2a675bef651e8e23d49b649ba0be) instead of the crates.io 0.1.6 source.

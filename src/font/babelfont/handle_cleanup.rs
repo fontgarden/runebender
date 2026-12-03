@@ -59,8 +59,8 @@ impl LayerEditDraft {
         let mut next_selection = Vec::new();
         let mut changed = false;
 
-        for shape_index in 0..staged.layer.shapes.len() {
-            let Shape::Path(path) = &staged.layer.shapes[shape_index] else {
+        for shape in &mut staged.layer.shapes {
+            let Shape::Path(path) = shape else {
                 continue;
             };
             let contour_id = read_id(&path.format_specific).expect("canonical contour identity");
@@ -73,10 +73,7 @@ impl LayerEditDraft {
             if staged.preserved.contours[preserved_index].hyper {
                 continue;
             }
-            let (path, preserved) = match &mut staged.layer.shapes[shape_index] {
-                Shape::Path(path) => (path, &mut staged.preserved.contours[preserved_index]),
-                Shape::Component(_) => unreachable!("shape kind was checked above"),
-            };
+            let preserved = &mut staged.preserved.contours[preserved_index];
             let Some(replacement) =
                 round_contour(path, preserved, &selected, offset_profile, handle_ratio)?
             else {

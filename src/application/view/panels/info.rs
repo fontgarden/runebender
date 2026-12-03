@@ -19,6 +19,17 @@ use crate::application::workspace::{Mode, Tool, Workspace};
 use runebender::outline::glyph_paths::round_units;
 use xilem::WidgetView;
 
+fn pen_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    use recipes::rows::{Group, Row, section_of};
+
+    let mode = Row::Choice {
+        options: vec!["Cubic".into(), "Quadratic".into()],
+        chosen: usize::from(app.view.quadratic_pen),
+        on_pick: std::sync::Arc::new(|app, index| app.view.quadratic_pen = index == 1),
+    };
+    section_of(app, "Pen", "Pen", vec![Group::new("", vec![mode])])
+}
+
 pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use xilem::core::one_of::Either;
     if app.interpolation_is_active() && matches!(app.mode, Mode::Editor(_)) {
@@ -205,10 +216,18 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         },
     );
     Either::B(recipes::panel_stack((
+        editing.then(|| {
+            recipes::panel_stack((
+                layers_section(app).map(|body| recipes::panel_group(pal, body)),
+                axes_section(app, "Editor Axes").map(|body| recipes::panel_group(pal, body)),
+            ))
+        }),
         // GPUI leads edit mode with selection geometry and its tools;
         // the overview still begins with glyph identity because these
         // optional edit groups disappear there.
         recipes::panel_stack((
+            (editing && app.tool == Tool::Pen).then(|| pen_section(app)),
+            editing.then(|| anchor_section(app)).flatten(),
             // The picture's properties belong to the picture: they show while it is selected.
             (editing && app.session.image_selected && app.image_frame().is_some())
                 .then(|| recipes::panel_group(pal, super::image::panel(app))),
@@ -229,12 +248,12 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 .then(|| recipes::panel_group(pal, super::metaballs::panel(app))),
             (editing && app.tool == Tool::Sketch)
                 .then(|| recipes::panel_group(pal, super::sketch::panel(app))),
-            editing.then(|| recipes::panel_group(pal, coordinates_section(app))),
+            editing.then(|| coordinates_section(app)),
             editing.then(|| recipes::panel_group(pal, curves_section(app))),
             (editing && !app.font.project.is_neural())
                 .then(|| recipes::panel_group(pal, super::live_proof::section(app))),
         )),
-        editing.then(|| recipes::panel_group(pal, transformations_section(app))),
+        editing.then(|| transformations_section(app)),
         editing.then(|| recipes::panel_group(pal, path_operations_section(app))),
         recipes::panel_group(pal, glyph_section),
         editing.then(|| recipes::panel_group(pal, background_section(app))),
@@ -260,11 +279,39 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         (!editing).then(|| recipes::panel_group(pal, groups_section(app))),
         (!editing).then(|| recipes::panel_group(pal, compare_section(app))),
         (!editing).then(|| recipes::panel_group(pal, features_section(app))),
-        layers_section(app).map(|body| recipes::panel_group(pal, body)),
-        editing
-            .then(|| axes_section(app, "Editor Axes"))
+        (!editing)
+            .then(|| layers_section(app))
             .flatten()
             .map(|body| recipes::panel_group(pal, body)),
         editing.then(|| recipes::panel_group(pal, measure_section(app))),
     )))
+}
+
+fn anchor_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    let id = app.session.selected_anchor()?;
+    let anchor = app
+        .session
+        .current_layer()?
+        .anchors()
+        .find(|anchor| anchor.id() == id)?;
+    let name = app
+        .anchor_name_draft
+        .as_ref()
+        .filter(|(draft, _)| *draft == id)
+        .map_or_else(|| anchor.name().to_owned(), |(_, text)| text.clone());
+    let field = recipes::Row::Field {
+        caption: "Name",
+        placeholder: "Unnamed",
+        value: name,
+        on_change: std::sync::Arc::new(move |app, value| {
+            app.anchor_name_draft = Some((id, value));
+        }),
+        on_enter: std::sync::Arc::new(move |app, value| app.rename_anchor(id, &value)),
+    };
+    Some(recipes::section_of(
+        app,
+        "Anchor",
+        "Anchor",
+        vec![recipes::Group::new("", vec![field])],
+    ))
 }

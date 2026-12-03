@@ -195,34 +195,39 @@ impl<'a> LayerView<'a> {
 
     /// Canonical contours and components in their stored paint order.
     pub fn shapes(self) -> impl DoubleEndedIterator<Item = LayerShapeView<'a>> + 'a {
-        self.layer.shapes.iter().map(move |shape| match shape {
-            Shape::Path(path) => {
-                let id =
-                    ContourId(read_id(&path.format_specific).expect("canonical contour identity"));
-                let preserved = self
-                    .preserved
-                    .contours
-                    .iter()
-                    .find(|candidate| candidate.id == id)
-                    .expect("contour preservation identity");
-                LayerShapeView::Contour(ContourView { path, preserved })
-            }
-            Shape::Component(component) => {
-                let id = ComponentId(
-                    read_id(&component.format_specific).expect("canonical component identity"),
-                );
-                let preserved = self
-                    .preserved
-                    .components
-                    .iter()
-                    .find(|candidate| candidate.id == id)
-                    .expect("component preservation identity");
-                LayerShapeView::Component(ComponentView {
-                    component,
-                    preserved,
-                })
-            }
-        })
+        self.layer
+            .shapes
+            .iter()
+            .filter_map(move |shape| match shape {
+                Shape::FormatSpecific(_) => None,
+                Shape::Path(path) => {
+                    let id = ContourId(
+                        read_id(&path.format_specific).expect("canonical contour identity"),
+                    );
+                    let preserved = self
+                        .preserved
+                        .contours
+                        .iter()
+                        .find(|candidate| candidate.id == id)
+                        .expect("contour preservation identity");
+                    Some(LayerShapeView::Contour(ContourView { path, preserved }))
+                }
+                Shape::Component(component) => {
+                    let id = ComponentId(
+                        read_id(&component.format_specific).expect("canonical component identity"),
+                    );
+                    let preserved = self
+                        .preserved
+                        .components
+                        .iter()
+                        .find(|candidate| candidate.id == id)
+                        .expect("component preservation identity");
+                    Some(LayerShapeView::Component(ComponentView {
+                        component,
+                        preserved,
+                    }))
+                }
+            })
     }
 
     /// Copy every contour containing a selected point, or every contour for an empty selection.
@@ -230,23 +235,24 @@ impl<'a> LayerView<'a> {
         self,
         selected: &[PointId],
     ) -> Result<Vec<CopiedContour>, DocumentEditError> {
-        for id in selected {
-            if !self.layer.paths().flat_map(|path| &path.nodes).any(|node| {
-                read_id(&node.format_specific).is_some_and(|candidate| candidate == id.0)
-            }) {
-                return Err(DocumentEditError::MissingPoint(*id));
-            }
+        if selected.is_empty() {
+            return Ok(self.contours().map(ContourView::copied).collect());
         }
-        let selected: HashSet<_> = selected.iter().map(|id| id.0).collect();
-        let copy_all = selected.is_empty();
-        Ok(self
+        let mut missing: HashSet<_> = selected.iter().copied().collect();
+        let copied = self
             .layer
             .paths()
             .filter(|path| {
-                copy_all
-                    || path.nodes.iter().any(|node| {
-                        read_id(&node.format_specific).is_some_and(|id| selected.contains(&id))
-                    })
+                let before = missing.len();
+                for node in &path.nodes {
+                    if missing.is_empty() {
+                        break;
+                    }
+                    if let Some(id) = read_id(&node.format_specific) {
+                        missing.remove(&PointId(id));
+                    }
+                }
+                missing.len() < before
             })
             .map(|path| {
                 let contour_id =
@@ -262,7 +268,9 @@ impl<'a> LayerView<'a> {
                     preserved: preserved.clone(),
                 }
             })
-            .collect())
+            .collect();
+        check_missing_points(selected, &missing)?;
+        Ok(copied)
     }
 
     /// Capture every canonical point position needed for a persistent drag.
@@ -274,16 +282,12 @@ impl<'a> LayerView<'a> {
         selected: &[PointId],
         independent: bool,
     ) -> Result<Vec<(PointId, kurbo::Point)>, DocumentEditError> {
-        for id in selected {
-            if !self.layer.paths().flat_map(|path| &path.nodes).any(|node| {
-                read_id(&node.format_specific).is_some_and(|candidate| candidate == id.0)
-            }) {
-                return Err(DocumentEditError::MissingPoint(*id));
-            }
-        }
-        let selected: HashSet<_> = selected.iter().copied().collect();
+        let mut missing: HashSet<_> = selected.iter().copied().collect();
         let mut origins = Vec::new();
         for path in self.layer.paths() {
+            if missing.is_empty() {
+                break;
+            }
             let ids: Vec<_> = path
                 .nodes
                 .iter()
@@ -294,7 +298,7 @@ impl<'a> LayerView<'a> {
             let selected_indices: HashSet<_> = ids
                 .iter()
                 .enumerate()
-                .filter_map(|(index, id)| selected.contains(id).then_some(index))
+                .filter_map(|(index, id)| missing.remove(id).then_some(index))
                 .collect();
             if selected_indices.is_empty() {
                 continue;
@@ -317,8 +321,24 @@ impl<'a> LayerView<'a> {
                 origins.push((ids[index], states[index].position));
             }
         }
+        check_missing_points(selected, &missing)?;
         Ok(origins)
     }
+}
+
+/// Report the first requested point absent from the canonical layer, in caller order.
+fn check_missing_points(
+    selected: &[PointId],
+    missing: &HashSet<PointId>,
+) -> Result<(), DocumentEditError> {
+    if !missing.is_empty() {
+        let first = selected
+            .iter()
+            .find(|id| missing.contains(id))
+            .expect("unmatched points came from the selection");
+        return Err(DocumentEditError::MissingPoint(*first));
+    }
+    Ok(())
 }
 
 /// Read-only access to one canonical contour.
@@ -424,6 +444,9 @@ impl<'a> PointView<'a> {
             NodeType::OffCurve => LayerPointType::OffCurve,
             NodeType::Curve => LayerPointType::Curve,
             NodeType::QCurve => LayerPointType::QCurve,
+            NodeType::Quartic | NodeType::Hobby | NodeType::Spiro | NodeType::RaphNewSpiral => {
+                unreachable!("canonical layers contain only UFO point types")
+            }
         }
     }
 

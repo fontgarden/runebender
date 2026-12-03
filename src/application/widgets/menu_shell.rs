@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use masonry::accesskit::{Node, Role, Toggled};
+use masonry::accesskit::{Node, NodeId, Role, Toggled};
 use masonry::core::WidgetMut;
 use masonry::core::keyboard::{Key, KeyState, NamedKey};
 use masonry::core::{
@@ -159,6 +159,7 @@ pub(crate) struct MenuShell {
     inner: WidgetPod<dyn Widget>,
     integrated_header: bool,
     accessible_titles: Vec<WidgetPod<AccessibleMenuTitle>>,
+    menu_bar_id: NodeId,
     palette: Arc<Palette>,
     states: Arc<Vec<EntryState>>,
     open: Option<WidgetId>,
@@ -179,6 +180,7 @@ impl MenuShell {
         Self {
             inner: child.erased().to_pod(),
             integrated_header: false,
+            menu_bar_id: AccessCtx::next_node_id(),
             accessible_titles: MENUS
                 .iter()
                 .map(|label| NewWidget::new(AccessibleMenuTitle { label }).to_pod())
@@ -362,7 +364,7 @@ impl Widget for MenuShell {
         painter
             .fill(
                 Rect::new(0.0, BAR_HEIGHT - 1.0, self.size.width, BAR_HEIGHT),
-                pal.outline,
+                pal.divider,
             )
             .draw();
         for (index, title) in MENUS.iter().enumerate() {
@@ -542,16 +544,27 @@ impl Widget for MenuShell {
     }
 
     fn accessibility_role(&self) -> Role {
-        Role::MenuBar
+        Role::GenericContainer
     }
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
+        ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
         node: &mut Node,
     ) {
-        node.set_label("Application menu");
+        // The shell wraps the entire window to handle shortcuts. Only its titles
+        // belong to the menu bar in the accessibility tree.
+        let mut bar = Node::new(Role::MenuBar);
+        bar.set_label("Application menu");
+        bar.set_children(
+            self.accessible_titles
+                .iter()
+                .map(|title| title.id().into())
+                .collect::<Vec<_>>(),
+        );
+        ctx.tree_update().nodes.push((self.menu_bar_id, bar));
+        node.set_children(vec![self.menu_bar_id, self.inner.id().into()]);
     }
 
     fn children_ids(&self) -> ChildrenIds {
@@ -953,7 +966,7 @@ impl Widget for MenuPopup {
                     .stroke(
                         Line::new(Point::new(6.0, top), Point::new(POPUP_WIDTH - 6.0, top)),
                         &Stroke::new(pal.stroke),
-                        pal.outline,
+                        pal.divider,
                     )
                     .draw();
             }
@@ -1345,7 +1358,7 @@ mod tests {
 
         harness.process_text_event(key(Key::Named(NamedKey::F10)));
         harness.process_text_event(key(Key::Named(NamedKey::ArrowLeft)));
-        for _ in 0..10 {
+        for _ in 0..11 {
             harness.process_text_event(key(Key::Named(NamedKey::ArrowDown)));
         }
         harness.process_text_event(key(Key::Named(NamedKey::ArrowRight)));
@@ -1426,7 +1439,7 @@ mod tests {
         harness.mouse_button_press(Some(PointerButton::Primary));
         harness.mouse_button_release(Some(PointerButton::Primary));
 
-        let theme_row = 10.0;
+        let theme_row = 11.0;
         harness.mouse_move(Point::new(
             title_rect(view).x0 + 40.0,
             BAR_HEIGHT + POPUP_PAD + (theme_row + 0.5) * ROW_HEIGHT,

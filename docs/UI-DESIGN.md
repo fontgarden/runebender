@@ -1,8 +1,8 @@
 # Panel language
 
-A panel section is built from `recipes::Row` values grouped under captions.
-There is no other way to put content in a section.
-The vocabulary, its rules, and every measurement live in [`src/application/design/recipes/rows.rs`](../src/application/design/recipes/rows.rs); this page is the summary.
+A new panel section is built from `recipes::Row` values grouped under captions.
+Choose the row in [the panel vocabulary](../src/application/design/recipes/rows.rs).
+Its renderer applies the [shared measurements](../src/application/design/tokens.rs) and the active theme.
 `tests/panel_vocabulary.rs` counts the lines in each panel module that reach past the vocabulary to a bare label, column, or button, and fails the build when a count rises above its budget.
 
 ## The design system
@@ -23,7 +23,10 @@ That test counts the older exceptions, and each count can only go down.
 ## Four rules
 
 1. A section is one question. Its title is a short noun phrase in title case. It holds groups, and each group answers one part of the question.
-2. A group is a caption and its rows. Rows sit 4 pixels apart. Groups are separated by a hairline that stops at the section margin, with 12 pixels above and below. Sections are separated by the full-width rule. Three spacings, two dividers, no others.
+2. A group contains a caption and its rows.
+   The renderer places `PANEL_GROUP_ROW_GAP` (8 logical pixels) between them.
+   A hairline separates groups, with 12 pixels above and below, and stops at the section margin.
+   Sections share a full-width divider.
 3. Prose is state, not instruction. A section never explains itself at the top. `Row::Meta` is one muted line under the thing it describes. Instructions live where the action is.
 4. One `Row::Primary` per section. Everything else is `Row::Secondary` or `Row::Quiet`. Facts go behind `Row::Details`.
 
@@ -36,7 +39,7 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `Meta` | One muted line | What the row above is: "14 words, 2 spare" |
 | `Prose` | One line in body ink | A note or a result |
 | `Field` | Caption over an input | A value you type |
-| `Picker` | The current choice with a chevron | One of several models or files; never a stack of toggles |
+| `Picker` | A visible list with the current choice highlighted | A short list of models or files that should stay visible |
 | `Chips` | Small outlined pills over as many lines as needed | A set of words or tags |
 | `Dropdown` | A caption and the chosen name in one row; the list opens under it and closes on a pick | One of many, where the list is too long to keep on screen |
 | `Choice` | Segmented control | Two or three exclusive options |
@@ -45,6 +48,8 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `Quiet` | Muted text button | Rare or reversible: Stop, Cancel, Undo |
 | `Status` | One sentence and a thin bar | Something in progress |
 | `Tiles` | Squares with a caption each | Samples, layers, masters |
+| `CommandGrid` | Five equal-width slots per row, with a named icon for each command | A compact set of related editor commands, such as Transformations |
+| `Bounds` | Nine reference points beside X, Y, width and height fields | Moving or resizing rectangular bounds about a chosen point |
 | `Specimen` | Shaped font proof lines | Sidebar spacing, waterfall, and script previews |
 | `KeyValue` | Name left, value right | Facts: steps, loss, folder |
 | `Details` | Disclosure, closed by default | Rows nobody needs every day |
@@ -76,16 +81,47 @@ fn width_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 ```
 
 `recipes::section_of` owns the header, collapse state, inset, group dividers, and the full-width rule.
+Use an empty group caption when a single group is already named by its section title.
+Mount an editor inspector section in the appropriate mode of [the inspector](../src/application/view/panels/info.rs), alongside Coordinates or Transformations.
+Insert the result of `section_of` directly so the dock applies the section inset once.
 `recipes::section_with_details` adds a Details strip under the section rule.
 `recipes::panel_stack` stacks sections.
 The reference section is `src/application/view/panels/ai_shapes.rs`; the Local AI rail in `panels/local_ai.rs` is the second.
 Views read workspace state and forward edits to existing workspace intents; font mutations and undo stay in the commands and font engine.
 
+For a section of icon commands, use [Transformations](../src/application/view/panels/sections.rs) as the working example.
+Pass the action IDs and icon names to [`menu_command_grid`](../src/application/view/panels/mod.rs) in reading order.
+The helper resolves each action's label, keyboard shortcut and availability from the [menu action table](../src/application/actions.rs).
+The grid owns the slot sizes, gaps and pointer targets and leaves unused slots empty.
+Keep a command in place when it becomes unavailable so the other targets stay under the pointer.
+Review the section beside its neighbors at the minimum and a wider dock width, and check the same edit with the keyboard and Undo.
+
+For a selection's position and size, use [Coordinates](../src/application/view/panels/sections.rs) as the working example.
+Give [`BoundsEditor`](../src/application/design/recipes/bounds.rs) the reference point and four fields with their current values, edit callbacks and availability.
+The recipe owns field order, target sizes, labels and the spacing between them.
+Leave the reference picker available with an empty selection so a designer can set the origin for the next edit.
+Keep the four fields in place and disable them until the selection provides bounds.
+One selected point has an editable X and Y.
+Keep a zero width or height visible and disable that dimension until it can be scaled.
+
+### Changing the theme of a field
+
+An inspector field uses the stock input's fill, outline, corner radius, text and focus states.
+Start a change to those states in [stock widget properties](../src/application/design/stock.rs).
+The theme supplies the color and stroke roles, and the recipe owns field height, alignment and gaps.
+An unavailable field uses the neutral control surface and a subdued field outline, so an empty field can still communicate whether it accepts input.
+The reference dots use control ink for both hollow and filled marks, while the lines joining them use the quieter outline color.
+If a theme assigns the same color to its field outline and focus ring, the stock input uses a heavier stroke inside the field on focus and compensates its padding to keep the caret in place.
+The native and browser hosts apply the active palette to open controls when the theme changes.
+Check an existing field through a theme switch as well as at startup.
+
 ## Older sections
 
 Sections written before the vocabulary use `recipes::panel_section`, `recipes::section`, `recipes::panel_group`, `recipes::field`, and `design::column` and `design::row` with a `Region` directly.
 Each has a count of raw view calls in `tests/panel_vocabulary.rs`, and the count may only go down.
-Until then: `panel_group` owns an 8-pixel inset and the full-width divider; `section` owns the header and a 4-pixel gap; section bodies add no outer padding.
+`panel_group` owns the section inset and full-width divider.
+`section` owns the header and uses `PANEL_SECTION_BODY_GAP` before the body.
+The body takes its outer padding from its parent.
 Read colors from `design::theme::Palette` and measurements from `design` instead of assigning local colors, radii, or pixel values.
 Let the dock own its width; section contents fit the available width.
 
@@ -107,7 +143,7 @@ The built-in Rainbow palette contains the seven mark-picker hues: red, orange, y
 The `[drawing]` section follows the palettes and controls how their colors appear on glyph tiles and outline points.
 It contains `markStep`, `markStyle`, `markOutline`, `markInk`, `pointStyle`, `pointOutline`, and `pointHalo`.
 Glyph tiles, the metrics card header, the mark picker and points all use the same Rainbow colors, so a mark has one color everywhere.
-Existing custom themes can keep these settings at the top level, but must not also define the same setting in `[drawing]`.
+Use the `[drawing]` table for these settings in a v1 TOML theme.
 Dark, Dark Gray, Gray, Light Gray, Light, Strawberry, and Campfire explicitly define panel, tile, and control rounding, slider states, header ink, backdrop tint, and panel shadows.
 Gray uses 6-pixel tile corners; the other built-ins use 8-pixel tile corners.
 All built-ins use 10-pixel panel corners and 4-pixel control corners while keeping their own palettes and point styles.
@@ -118,6 +154,10 @@ The open tab takes the side panel's face, and the other tabs keep the `inactiveT
 No tab changes size or position when it opens.
 Icons that are inset in their frame draw at 14 pixels and icons that fill their frame draw at 12, so all tab icons look the same size.
 Optional `text.inactiveTabInk` supplies solid inactive icon ink; older themes retain their previous opacity treatment.
+Use `surfaces.divider` for the rules that separate panel sections and groups, `surfaces.outline` for the perimeter of a floating panel or glyph tile, and `surfaces.fieldOutline` for the edge of an input.
+These keys already belong to `formatVersion = 1`, so an existing theme can assign a quieter color to its dividers without changing its outlines.
+To test a custom theme from this checkout, validate the file with `cargo run --locked -- theme validate my-theme.theme.toml`.
+To capture it, add `RUNEBENDER_THEME_PATH="$PWD/my-theme.theme.toml"` and `RUNEBENDER_THEME=my-theme` to the [screenshot command](#headless-screenshots), substituting the file's `id` for `my-theme`.
 Panel outlines sit outside the content clip, with matching concentric radii and paint bounds that include the full stroke.
 Selected glyph and sidebar labels use the theme's yellow mark; other selected controls use `controlSelectedInk`.
 Both inks must remain readable against `controlSelected`, including in Dark.
@@ -125,10 +165,13 @@ Dark uses charcoal glyph tiles with colored outlines and matching glyph/caption 
 The native grid must honor `[drawing] markStyle` rather than assuming a filled mark.
 The floating metrics card follows the same mark treatment.
 The inspector outline preview uses `surfaces.glyphPreview`, falling back to `surfaces.canvas` in existing custom themes.
-Gray uses `baseUi.08` for that preview while its main drawing canvas stays `baseUi.07`.
+Gray assigns `baseUi.07` to both surfaces.
 The preview boundary owns a full-strength section keyline inside the scroll viewport.
 Inspector preview markers use 75% of the main editor point radius.
 Optional `roles.proofInk` separates proof-strip type from neutral `previewFill` in the editing canvas.
+Use `roles.pathSelected` for a selected contour segment and `roles.pointSelected` for its nodes.
+Omitting the segment color inherits the node color.
+Gray gives the segment a darker gold so a thin selected edge stays visible against the canvas while the nodes keep their yellow centers.
 Optional `roles.headerActiveInk` colors active title-bar tools and tabs without changing the document title.
 Optional `roles.controlSelectedOutline` colors selected control keylines.
 Optional `roles.savedInk` and `roles.unsavedInk` keep save-state text readable without changing glyph mark colors.
@@ -153,12 +196,14 @@ Headless proofs cover solid-mode layout and colors; wallpaper blur still needs n
 ## Window backdrops
 
 All built-ins enable the optional macOS `[window] blurBackground` setting.
-Keep it `false` or omit it for the supported solid background; Gray uses `surfaces.app` and `surfaces.header`, both `baseUi.02`.
+Keep it `false` or omit it to inspect a theme's solid window colors.
+In solid mode, `surfaces.app` paints the window ground, `surfaces.titlebar` paints the application-drawn macOS title row, and `surfaces.header` paints the in-window menu bar and its menus.
+Gray assigns `baseUi.02` to all three.
 View > Translucent Window flips the setting while the application runs, for comparing the two; the theme's own value applies again at the next start.
 Linux, browser, and headless hosts always use flat colors.
 The native experiment places an AppKit behind-window effect below the GPU view and adds a `surfaces.backdropTint` overlay.
 That optional color defaults to `surfaces.app` in older themes.
-Dark uses the approved `#404040` tint; Dark Gray uses `#505050`; Gray uses `#808080` at 50% opacity to keep the window ground lighter over dark wallpaper.
+Dark uses a `#404040` tint, Dark Gray uses `#505050`, and Gray uses `#606060` at 50% opacity.
 Dark and Dark Gray use 25% opacity; Light uses a `#F0F0F0` tint at 65% to stay light over dark wallpaper.
 Light Gray uses `#E5E5E5` at 65%, Strawberry uses `#F3B8C4` at 75%, and Campfire uses `#774D2F` at 38%.
 Unsupported hosts keep their opaque theme colors.
@@ -213,20 +258,53 @@ Open a base glyph in its own tab from the context menu when it needs its own tex
 
 ## Check a new section
 
-Check the expanded and collapsed section, including its last control and the next divider, in a headless screenshot using the default Gray theme.
-Check its narrowest supported dock width and any other mode that reuses the same contents.
-Run focused tests for changed interaction or layout behavior and the repository formatting checks.
-Reuse shared recipe tests for common spacing instead of adding identical tests to every section.
-Headless screenshots do not verify native pointer, input method, accessibility, or GPU behavior; validate those separately when the change requires it.
-See [`AGENTS.md`](../AGENTS.md) for the full validation guidance and the [design principles](https://runebender.org/docs/design-principles.html) for the broader visual rules.
+- Capture the expanded and collapsed section in Gray after idle controls hide.
+- Inspect the section beside its neighbors at the narrowest supported dock width, with and without a selection.
+- Check hierarchy in the full window, then inspect label placement, focus rings, and the final divider at rendered size.
+- Record a specific visual finding or a before-and-after pair alongside the geometry check.
+- Run focused interaction and layout tests and reuse existing recipe tests for shared spacing.
+- Verify native pointer, IME, accessibility, or GPU behavior separately when the change depends on it.
+
+To try the current checkout in a browser, build from the repository root and serve its `web/` directory.
+The [browser build guide](../web/README.md#build) lists the prerequisites.
+
+```sh
+CARGO_BUILD_JOBS=2 ./web/build.sh
+python3 -m http.server 4326 --bind 127.0.0.1 --directory web
+```
+
+Open [the local editor](http://127.0.0.1:4326/) and use its bundled Virtua Grotesk demo.
+
+1. Double-click an outline glyph such as **B** in the grid and expand **Coordinates** if needed.
+   With no points selected, the four fields are disabled and the nine reference points still work.
+2. Choose the top-left reference point, then **Edit → Select All**.
+   Select the X value, paste a value 10 units higher, and check that the outline moves right while its width stays fixed.
+3. For a theme change, choose **View → Theme → Light** with the section still open.
+   The fields and canvas should change color together and keep the same alignment, X value and reference point.
+4. Choose **Edit → Undo** and confirm that the outline and X return to their starting positions.
 
 ## Headless screenshots
 
-Set `RUNEBENDER_SCREENSHOT` to a PNG path to render one frame of the editor and exit without a window:
+Set `RUNEBENDER_SCREENSHOT` to a PNG path to render one frame of the editor and exit without a window.
+For example, use the core fixture's `zero` glyph to check the Coordinates panel with its points selected.
 
 ```sh
-RUNEBENDER_SCREENSHOT=/tmp/shot.png cargo run --release -- path/to/Font.designspace
+RUNEBENDER_SCREENSHOT=/tmp/coordinates.png RUNEBENDER_PANEL_LAYOUT=1 \
+  RUNEBENDER_GLYPH=zero RUNEBENDER_EXPAND=Coordinates RUNEBENDER_SELECTALL=1 \
+  cargo run --locked -- tests/fixtures/core/Core.designspace
 ```
+
+Omit `RUNEBENDER_SELECTALL` for the empty selection state, and use `RUNEBENDER_EXPAND=Transformations` to expand the icon commands.
+With `RUNEBENDER_PANEL_LAYOUT=1`, the sibling JSON file includes the resolved `theme` ID, the viewport’s logical width, height and scale, and a `commands` object keyed by accessible command title.
+Check that ID when reviewing a custom theme because the editor falls back to Gray if it cannot load the requested theme.
+Each title lists its widget instances, with `x`, `y`, `width`, `height` in logical pixels from the window’s top-left corner and a `disabled` flag.
+The JSON also lists named editable text regions under `fields` and controls with a toggle state under `choices`.
+Text bounds describe the editable region inside the painted field border.
+Named field groups, including all four Coordinates fields, also expose the outer `controlBounds` for checking panel margins and target sizes.
+Choices report `toggled` as a boolean or `"mixed"` for a three-state control.
+The snapshots omit typed text.
+Run `cargo test --locked --bin runebender coordinates_ -- --test-threads=1` for the picker, field layout and selection edits.
+Run `cargo test --locked --bin runebender transformations_ -- --test-threads=1` to check the shared command names, target sizes and alignment at 246 and 384 pixels, plus keyboard activation and Undo.
 
 The capture uses the same text and font settings as the window.
 The next two sections list every `RUNEBENDER_*` variable that the code reads.
@@ -240,6 +318,8 @@ Most of them exist for captures, but each one also applies to a window unless it
 | Variable | Effect |
 | --- | --- |
 | `RUNEBENDER_SCREENSHOT=<path>` | Render one frame to this PNG file and exit without a window. |
+| `RUNEBENDER_PANEL_LAYOUT=1` | In a capture, write the measured commands, text fields and choices to a sibling JSON file. |
+| `RUNEBENDER_COMMAND_LAYOUT=1` | Older spelling of RUNEBENDER_PANEL_LAYOUT. |
 | `RUNEBENDER_SIZE=1100x720` | Logical size of the capture; the default is 1100 by 720. |
 | `RUNEBENDER_SCALE=2` | Device-pixel scale of the capture at the same logical layout. |
 | `RUNEBENDER_GLYPH=<name>` | Open this glyph in the editor. |
@@ -325,7 +405,8 @@ A test checks that this section and the previous one name every `RUNEBENDER_*` v
 | `RUNEBENDER_LLAMA_SERVER=<path>` | The `llama-server` executable. |
 | `RUNEBENDER_WHISPER_SERVER=<path>` | The `whisper-server` executable. |
 | `RUNEBENDER_WHISPER_MODEL=<file>` | The speech model for voice input. |
-| `RUNEBENDER_TEST_FONTS=<dir>` | Tests: the Virtua Grotesk `sources` folder for the full-font tests. |
+| `RUNEBENDER_TEST_FONTS=<dir>` | Tests: the Virtua Grotesk `sources` folder for the full-font tests and the `layout_tables` benchmark. |
+| `RUNEBENDER_AMIRI_DESIGNSPACE=<file>` | Tests: a designspace of Amiri for the ignored timing test and the benchmark of the layout tables. |
 | `RUNEBENDER_BENCH_FONT=<path>` | Frame probe: the designspace or UFO to measure. |
 | `RUNEBENDER_BENCH_GLYPH=<name>` | Frame probe: the glyph to open; the default is `a`. |
 | `RUNEBENDER_BENCH_OVERVIEW=1` | Frame probe: measure the overview grid instead of a point drag. |

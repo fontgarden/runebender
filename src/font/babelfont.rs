@@ -578,6 +578,10 @@ pub(super) struct LayerDelta {
     /// The anchors or components changed: the inputs of generated mark features.
     /// Also counted in `geometry` or `metadata`.
     pub(super) mark_inputs: bool,
+    /// Something text layout reads changed: the advance, code points, anchors, components,
+    /// the glyph name or the glyph lib, where a category can be set.
+    /// Contours, notes, guidelines, images and colors are not layout.
+    pub(super) layout: bool,
 }
 
 impl LayerDelta {
@@ -621,6 +625,10 @@ pub enum DocumentEditError {
     MissingComponent(ComponentId),
     /// The requested anchor identity does not exist in the layer.
     MissingAnchor(AnchorId),
+    /// A proposed anchor name contains a control character forbidden by UFO.
+    InvalidAnchorName,
+    /// Renaming would give two anchors the same nonempty attachment name.
+    DuplicateAnchorName,
     /// A numeric edit contained NaN or infinity.
     NonFinite,
     /// The edit closure rejected its owned draft.
@@ -666,6 +674,12 @@ impl std::fmt::Display for DocumentEditError {
             }
             Self::MissingComponent(id) => write!(formatter, "component {id:?} does not exist"),
             Self::MissingAnchor(id) => write!(formatter, "anchor {id:?} does not exist"),
+            Self::InvalidAnchorName => {
+                formatter.write_str("anchor names cannot contain control characters")
+            }
+            Self::DuplicateAnchorName => {
+                formatter.write_str("another anchor in this layer already has that name")
+            }
             Self::NonFinite => {
                 formatter.write_str("document coordinates and metrics must be finite")
             }

@@ -27,7 +27,7 @@ use masonry::widgets::{
 
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    Alpha, INPUT_BASELINE_OFFSET, INPUT_HORIZONTAL_INSET, INPUT_INSET,
+    Alpha, INPUT_BASELINE_OFFSET, INPUT_HORIZONTAL_INSET, INPUT_INSET, Stroke,
 };
 
 /// The stock widget properties for `pal`.
@@ -84,12 +84,13 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         properties.insert_stack::<Button>(stack);
     }
 
-    properties.insert::<TextInput, _>(Padding {
-        left: Length::px(INPUT_HORIZONTAL_INSET),
-        right: Length::px(INPUT_HORIZONTAL_INSET),
-        top: Length::px(INPUT_INSET + INPUT_BASELINE_OFFSET),
-        bottom: Length::px(INPUT_INSET - INPUT_BASELINE_OFFSET),
-    });
+    let input_padding = |extra_stroke| Padding {
+        left: Length::px(INPUT_HORIZONTAL_INSET - extra_stroke),
+        right: Length::px(INPUT_HORIZONTAL_INSET - extra_stroke),
+        top: Length::px(INPUT_INSET + INPUT_BASELINE_OFFSET - extra_stroke),
+        bottom: Length::px(INPUT_INSET - INPUT_BASELINE_OFFSET - extra_stroke),
+    };
+    properties.insert::<TextInput, _>(input_padding(0.0));
     properties.insert::<TextInput, _>(Background::Color(pal.field()));
     properties.insert::<TextInput, _>(BorderColor {
         color: pal.field_outline,
@@ -101,7 +102,36 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     properties.insert::<TextInput, _>(text_selection);
     {
         let mut stack = PropertyStack::new();
-        stack.push_layer(Selector::new().with_focused(true), focus);
+        let focused = Selector::new().with_focused(true);
+        stack.push_layer(focused.clone(), focus);
+        if pal.field_outline == pal.focus_ring {
+            // Gray uses the same ink for both rings. Spend existing padding on the
+            // emphasized stroke so focus is visible without moving the text or caret.
+            let extra = (pal.stroke_emphasis - pal.stroke).clamp(
+                Stroke::Hairline.px(),
+                INPUT_HORIZONTAL_INSET.min(INPUT_INSET - INPUT_BASELINE_OFFSET),
+            );
+            stack.push_layer(
+                focused,
+                (
+                    BorderWidth {
+                        width: Length::px(pal.stroke + extra),
+                    },
+                    input_padding(extra),
+                ),
+            );
+        }
+        // An empty field has no text to dim. Use the neutral control surface and
+        // the same subdued edge as other disabled controls.
+        stack.push_layer(
+            Selector::new().with_disabled(true),
+            (
+                Background::Color(pal.control),
+                BorderColor {
+                    color: pal.field_outline.multiply_alpha(Alpha::Disabled.value()),
+                },
+            ),
+        );
         properties.insert_stack::<TextInput>(stack);
     }
     for_text_areas(&mut properties, pal, text_selection, disabled_ink);
@@ -150,7 +180,7 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     });
     properties.insert::<ProgressBar, _>(stroke);
     properties.insert::<ProgressBar, _>(BarColor(pal.role("accent")));
-    properties.insert::<Divider, _>(ContentColor::new(pal.outline));
+    properties.insert::<Divider, _>(ContentColor::new(pal.divider));
 
     properties
 }
@@ -203,5 +233,70 @@ mod tests {
         assert_ne!(rest, hover, "hover");
         assert_ne!(hover, pressed, "pressed");
         let _ = Button::new(Label::new("").prepare()).accepts_focus();
+    }
+
+    #[test]
+    fn a_stock_divider_uses_the_same_surface_as_section_rules() {
+        let palette = Palette::load("light");
+        let harness = TestHarness::create_with_size(
+            widget_properties(&palette),
+            NewWidget::new(Divider::horizontal()),
+            (120, 8),
+        );
+        assert_eq!(
+            harness.root_widget().get_prop::<ContentColor>().color,
+            palette.divider
+        );
+    }
+
+    #[test]
+    fn field_focus_is_visible_and_preserves_the_editable_bounds() {
+        for theme in ["gray", "light"] {
+            let pal = Palette::load(theme);
+            let input = TextInput::new("320");
+            let text_id = input.area_pod().id();
+            let mut harness = TestHarness::create_with_size(
+                widget_properties(&pal),
+                NewWidget::new(input),
+                (120, 28),
+            );
+            let geometry = |harness: &TestHarness<TextInput>| {
+                let text = harness.get_widget_with_id(text_id);
+                text.ctx()
+                    .window_transform()
+                    .transform_rect_bbox(text.ctx().border_box())
+            };
+            let outline = |harness: &TestHarness<TextInput>| {
+                let field = harness.root_widget();
+                (
+                    field.get_prop::<BorderColor>().color,
+                    field.get_prop::<BorderWidth>().width,
+                )
+            };
+            let rest = outline(&harness);
+            let bounds = geometry(&harness);
+            harness.focus_on(Some(text_id));
+            assert_ne!(outline(&harness), rest, "{theme} field needs visible focus");
+            assert_eq!(geometry(&harness), bounds, "{theme} text moved on focus");
+            harness.focus_on(None);
+            assert_eq!(outline(&harness), rest, "{theme} field kept its focus ring");
+        }
+    }
+
+    #[test]
+    fn an_empty_field_repaints_when_its_availability_changes() {
+        for theme in ["gray", "light"] {
+            let pal = Palette::load(theme);
+            let mut harness = TestHarness::create_with_size(
+                widget_properties(&pal),
+                NewWidget::new(TextInput::new("")),
+                (120, 28),
+            );
+            let enabled = harness.render();
+            harness.edit_root_widget(|mut input| input.ctx.set_disabled(true));
+            assert_ne!(harness.render(), enabled, "{theme} disabled field");
+            harness.edit_root_widget(|mut input| input.ctx.set_disabled(false));
+            assert_eq!(harness.render(), enabled, "{theme} editable field");
+        }
     }
 }

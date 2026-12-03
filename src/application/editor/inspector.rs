@@ -10,13 +10,25 @@ use crate::application::view::canvas::grid::cells_of;
 use crate::application::view::panels::sections::metric_bufs;
 #[cfg(unix)]
 use crate::application::workspace::Tool;
-use crate::application::workspace::{MetadataEdit, Mode, OverviewEditBatch, Workspace};
+use crate::application::workspace::{
+    DocumentGroupScope, MetadataEdit, Mode, OverviewEditBatch, Workspace,
+};
+use runebender::font::AnchorId;
 use runebender::font::CanonicalSourceMetadataSnapshot;
 use runebender::font::canonical_metadata::{KerningParticipant, KerningSide};
 use runebender::font::history::HistoryDirection;
 use runebender::font::project::DocumentHistoryReplayOutcome;
 use runebender::outline::glyph_paths::round_units;
 use std::sync::Arc;
+
+fn resizable_extent(bounds: kurbo::Rect, width: bool) -> Option<f64> {
+    let extent = if width {
+        bounds.width()
+    } else {
+        bounds.height()
+    };
+    (extent.is_finite() && extent >= 1e-9).then_some(extent)
+}
 
 fn kerning_participant(raw: &str, side: KerningSide) -> Option<KerningParticipant> {
     if raw.starts_with(side.prefix()) {
@@ -154,6 +166,21 @@ impl Workspace {
         canvas::editor::Underlay {
             background,
             reference,
+            comparison_anchors: self
+                .font
+                .project
+                .document_sources()
+                .enumerate()
+                .filter(|(index, _)| {
+                    *index != self.font.active() && self.reference_layers.contains(index)
+                })
+                .filter_map(|(_, source)| {
+                    self.font
+                        .project
+                        .document_layer(&self.session.glyph_name, &source.default_layer())
+                })
+                .flat_map(|layer| layer.anchors().map(|anchor| anchor.position()))
+                .collect(),
             mark_cloud,
             proposal,
             brush_candidate,
@@ -161,7 +188,6 @@ impl Workspace {
         }
     }
 
-    /// Recompute the LSB/RSB/advance text buffers from the current session.
     /// The selection's reference point, at the picked corner.
     pub(crate) fn coord_point(&self) -> Option<kurbo::Point> {
         let bounds = self.session.selection_bounds()?;
@@ -170,22 +196,74 @@ impl Workspace {
 
     /// Refill the Coordinates fields from the selection.
     pub(crate) fn refresh_coord_bufs(&mut self) {
-        if let Some(bounds) = self.session.selection_bounds() {
+        self.anchor_name_draft = None;
+        self.show_coord_bounds(self.session.selection_bounds());
+    }
+
+    /// Keep in-progress inspector text when a command leaves its geometry and anchor unchanged.
+    pub(super) fn refresh_command_coordinates(&mut self) {
+        if let Some((id, _)) = &self.anchor_name_draft
+            && self.session.selected_anchor() != Some(*id)
+        {
+            self.anchor_name_draft = None;
+        }
+        let bounds = self.session.selection_bounds();
+        if bounds != self.coord_bounds {
+            self.show_coord_bounds(bounds);
+        }
+    }
+
+    /// Pick a reference without modifying the selection or its drawing.
+    pub(crate) fn set_coord_reference(&mut self, reference: runebender::outline::path::Quadrant) {
+        self.coord_quadrant = reference;
+        self.show_coord_bounds(self.coord_bounds);
+    }
+
+    /// Whether the selected dimension can scale about the chosen reference.
+    pub(crate) fn can_resize_coords(&self, width: bool) -> bool {
+        self.coord_bounds
+            .and_then(|bounds| resizable_extent(bounds, width))
+            .is_some()
+    }
+
+    fn show_coord_bounds(&mut self, bounds: Option<kurbo::Rect>) {
+        self.coord_bounds = bounds;
+        if let Some(bounds) = bounds {
+            let p = self.coord_quadrant.point_in_dspace_rect(bounds);
+            self.coord_x_buf = format!("{}", round_units(p.x));
+            self.coord_y_buf = format!("{}", round_units(p.y));
             self.coord_w_buf = format!("{}", round_units(bounds.width()));
             self.coord_h_buf = format!("{}", round_units(bounds.height()));
         } else {
+            self.coord_x_buf.clear();
+            self.coord_y_buf.clear();
             self.coord_w_buf.clear();
             self.coord_h_buf.clear();
         }
-        match self.coord_point() {
-            Some(p) => {
-                self.coord_x_buf = format!("{}", round_units(p.x));
-                self.coord_y_buf = format!("{}", round_units(p.y));
+    }
+
+    /// Commit the inspector's name to its selected anchor on the active layer.
+    pub(crate) fn rename_anchor(&mut self, anchor: AnchorId, name: &str) {
+        if !matches!(self.mode, Mode::Editor(_)) || self.session.selected_anchor() != Some(anchor) {
+            return;
+        }
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        match self
+            .font
+            .project
+            .rename_document_anchor(&address, anchor, name)
+        {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.note.clear();
             }
-            None => {
-                self.coord_x_buf.clear();
-                self.coord_y_buf.clear();
+            Ok(None) => {
+                self.anchor_name_draft = None;
+                self.note.clear();
             }
+            Err(error) => self.note = format!("Rename anchor: {error}"),
         }
     }
 
@@ -204,11 +282,10 @@ impl Workspace {
         } else {
             (0.0, target - now.y)
         };
-        if dx == 0.0 && dy == 0.0 {
+        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
             return;
         }
-        self.apply_op(|s| s.nudge(dx, dy));
-        self.refresh_coord_bufs();
+        self.apply_coordinate_edit(|s| s.nudge(dx, dy));
     }
 
     /// Resize selected points about the chosen reference, through the undoable transform path.
@@ -223,14 +300,12 @@ impl Workspace {
         else {
             return;
         };
-        let current = if width {
-            bounds.width()
-        } else {
-            bounds.height()
-        };
-        if !target.is_finite() || target <= 0.0 || current.abs() < 1e-9 {
+        if !target.is_finite() || target <= 0.0 {
             return;
         }
+        let Some(current) = resizable_extent(bounds, width) else {
+            return;
+        };
         let scale = target / current;
         if !scale.is_finite() || (scale - 1.0).abs() < 1e-9 {
             return;
@@ -241,8 +316,16 @@ impl Workspace {
         let transform = kurbo::Affine::translate(-reference)
             .then_scale_non_uniform(sx, sy)
             .then_translate(reference);
-        self.apply_op(|session| session.transform(transform));
-        self.refresh_coord_bufs();
+        self.apply_coordinate_edit(|session| session.transform(transform));
+    }
+
+    fn apply_coordinate_edit(&mut self, edit: impl FnOnce(&mut Session) -> bool) {
+        let before = self.coord_bounds;
+        self.apply_op(edit);
+        if self.coord_bounds == before {
+            // A valid request can snap back to its original position or size.
+            self.show_coord_bounds(before);
+        }
     }
 
     pub(crate) fn refresh_metric_bufs(&mut self) {
@@ -1238,6 +1321,32 @@ impl Workspace {
         self.features_status = Some("Generated mark and mkmk · review and Apply".into());
     }
 
+    /// Put the Arabic joining and ligature features of the glyph names, and the `ccmp`
+    /// decompositions of empty letters, in the feature draft for review, in the delimited
+    /// block that the generator owns.
+    pub(crate) fn generate_joining_features(&mut self) {
+        use runebender::text::arabic_features;
+        let Some(source) = self.font.project.source_id(self.font.active()) else {
+            self.features_status = Some("The active source is unavailable".into());
+            return;
+        };
+        let block =
+            arabic_features::generate_project(&self.font.project, source, &self.features_buf);
+        let fea = match block.apply_to(&self.features_buf) {
+            Ok(fea) => fea,
+            Err(error) => {
+                self.features_status = Some(format!("Cannot place the generated block: {error}"));
+                return;
+            }
+        };
+        if fea == self.features_buf {
+            self.features_status = Some(format!("{} · no change", block.summary()));
+            return;
+        }
+        self.edit_features(fea);
+        self.features_status = Some(format!("{} · review and Apply", block.summary()));
+    }
+
     fn feature_compile_verdict(&self, features: &str) -> Result<(), String> {
         self.font.project.check_features(features)
     }
@@ -1540,6 +1649,11 @@ mod size_tests {
             app.set_coord_size(true, invalid.into());
             assert_eq!(projected_glyph(&app.session), before);
         }
+        for invalid in ["-", "NaN", "inf", "-inf"] {
+            app.set_coord(0, invalid.into());
+            app.set_coord(1, invalid.into());
+            assert_eq!(projected_glyph(&app.session), before);
+        }
         app.undo_open_glyph(false);
         let glyph = projected_glyph(&app.session);
         let points = &glyph.contours[0].points;
@@ -1727,6 +1841,136 @@ mod size_tests {
         assert!(!app.features_edited);
         assert!(!app.modified);
         std::fs::remove_dir_all(path).expect("remove disposable font");
+    }
+
+    #[test]
+    fn generated_joining_features_are_a_reviewed_draft() {
+        use runebender::text::arabic_features::BLOCK_BEGIN;
+
+        let path = disposable_font("joining-draft");
+        let mut font = norad::Font::new();
+        let mut beh = norad::Glyph::new("beh-ar");
+        beh.codepoints.insert('\u{0628}');
+        font.default_layer_mut().insert_glyph(beh);
+        font.default_layer_mut()
+            .insert_glyph(norad::Glyph::new("beh-ar.init"));
+        font.features = "languagesystem DFLT dflt;\nlanguagesystem arab dflt;\n".into();
+        font.save(&path).expect("save disposable test font");
+        let mut app = Workspace::open(&path).expect("open test font");
+
+        app.generate_joining_features();
+        let generated = app.features_buf.clone();
+        assert!(generated.contains(BLOCK_BEGIN), "{generated}");
+        assert!(generated.contains("sub beh-ar by beh-ar.init;"));
+        assert!(app.features_edited);
+        assert_eq!(app.font.feature_text(), font.features);
+        // A second run on the draft changes nothing.
+        app.generate_joining_features();
+        assert_eq!(app.features_buf, generated);
+        app.revert_features();
+        assert_eq!(app.features_buf, font.features);
+        app.generate_joining_features();
+        app.apply_features();
+        assert_eq!(app.font.feature_text(), generated);
+        assert!(
+            app.features_status
+                .as_deref()
+                .is_some_and(|status| status.contains("compiled clean")),
+            "{:?}",
+            app.features_status
+        );
+        std::fs::remove_dir_all(path).expect("remove disposable font");
+    }
+
+    #[test]
+    fn rename_anchor_preserves_its_identity_and_undoes_new_attachments() {
+        let path = disposable_font("rename-anchor");
+        let mut font = norad::Font::new();
+        let mut base = norad::Glyph::new("A");
+        let identifier = norad::Identifier::new("base-attachment").unwrap();
+        for (name, id) in [("anchor.0", Some(identifier.clone())), ("bottom", None)] {
+            base.anchors.push(norad::Anchor::new(
+                300.0,
+                700.0,
+                Some(norad::Name::new(name).unwrap()),
+                None,
+                id,
+            ));
+        }
+        let mut mark = norad::Glyph::new("acutecomb");
+        mark.anchors.push(norad::Anchor::new(
+            0.0,
+            0.0,
+            Some(norad::Name::new("_top").unwrap()),
+            None,
+            None,
+        ));
+        let mut composed = norad::Glyph::new("Aacute");
+        for (name, x) in [("A", 0.0), ("acutecomb", 17.0)] {
+            composed.components.push(norad::Component::new(
+                norad::Name::new(name).unwrap(),
+                norad::AffineTransform {
+                    x_offset: x,
+                    ..Default::default()
+                },
+                None,
+            ));
+        }
+        for glyph in [base, mark, composed] {
+            font.default_layer_mut().insert_glyph(glyph);
+        }
+        font.save(&path).unwrap();
+        let mut app = Workspace::open(&path).unwrap();
+        app.open_glyph(app.font.index_of("A").unwrap());
+        let anchor = app.session.anchor_id_at(0).unwrap();
+        Arc::make_mut(&mut app.session)
+            .selected_anchors
+            .insert(anchor);
+        let before = app.font.project.document_snapshot();
+        let mut draft = app
+            .font
+            .project
+            .begin_document_layer_transaction(app.session.canonical_address().unwrap())
+            .unwrap();
+        assert_eq!(
+            draft
+                .draft_mut()
+                .add_anchor("bad\nname".into(), kurbo::Point::ZERO),
+            Err(runebender::font::DocumentEditError::InvalidAnchorName)
+        );
+        app.rename_anchor(anchor, "bottom");
+        assert!(app.note.contains("already has that name"));
+        app.rename_anchor(anchor, "bad\nname");
+        assert!(app.note.contains("control characters"));
+        app.rename_anchor(anchor, "anchor.0");
+        assert_eq!(app.font.project.document_snapshot(), before);
+        assert!(app.metadata_undo.is_empty());
+
+        app.rename_anchor(anchor, "top");
+        assert_eq!(app.session.selected_anchor(), Some(anchor));
+        let layer = app.session.canonical_address().unwrap().layer.clone();
+        let moved = app
+            .font
+            .project
+            .document_layer("Aacute", &layer)
+            .unwrap()
+            .components()
+            .nth(1)
+            .unwrap()
+            .transform();
+        assert_eq!(moved.as_coeffs(), [1.0, 0.0, 0.0, 1.0, 300.0, 700.0]);
+        let after = app.font.project.document_snapshot();
+        assert_eq!(app.metadata_undo.len(), 1);
+        app.undo_active_edit(false);
+        assert_eq!(app.font.project.document_snapshot(), before);
+        app.undo_active_edit(true);
+        assert_eq!(app.font.project.document_snapshot(), after);
+        assert!(app.save());
+        let reopened = norad::Font::load(&path).unwrap();
+        let saved = &reopened.get_glyph("A").unwrap().anchors[0];
+        assert_eq!(saved.name.as_deref(), Some("top"));
+        assert_eq!(saved.identifier(), Some(&identifier));
+        std::fs::remove_dir_all(path).unwrap();
     }
 
     #[test]

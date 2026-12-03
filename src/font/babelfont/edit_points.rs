@@ -157,10 +157,7 @@ impl LayerEditDraft {
             .layer
             .shapes
             .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
+            .filter_map(Shape::as_path_mut)
             .flat_map(|path| &mut path.nodes)
         {
             let id = read_id(&node.format_specific).expect("canonical point identity");
@@ -232,10 +229,7 @@ impl LayerEditDraft {
             .layer
             .shapes
             .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
+            .filter_map(Shape::as_path_mut)
             .flat_map(|path| &mut path.nodes)
         {
             let id = read_id(&node.format_specific).expect("canonical point identity");
@@ -318,10 +312,7 @@ impl LayerEditDraft {
             .layer
             .shapes
             .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
+            .filter_map(Shape::as_path_mut)
             .flat_map(|path| &mut path.nodes)
         {
             let id = read_id(&node.format_specific).expect("canonical point identity");
@@ -331,15 +322,7 @@ impl LayerEditDraft {
             }
         }
         // A point made smooth also gets collinear handles, so the curve really is smooth there.
-        for path in self
-            .layer
-            .shapes
-            .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
-        {
+        for path in self.layer.shapes.iter_mut().filter_map(Shape::as_path_mut) {
             for index in 0..path.nodes.len() {
                 let node = &path.nodes[index];
                 let id = read_id(&node.format_specific).expect("canonical point identity");
@@ -804,10 +787,7 @@ impl LayerEditDraft {
             .layer
             .shapes
             .iter_mut()
-            .filter_map(|shape| match shape {
-                Shape::Path(path) => Some(path),
-                Shape::Component(_) => None,
-            })
+            .filter_map(Shape::as_path_mut)
             .flat_map(|path| &mut path.nodes)
         {
             node.x += delta;

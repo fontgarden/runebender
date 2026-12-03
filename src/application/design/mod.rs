@@ -45,3 +45,6 @@ mod tokens;
 
 pub(crate) use states::{ControlKind, ControlStyle, Ground};
 pub(crate) use tokens::*;
+
+/// The family name of the interface font bundled with the editor.
+pub(crate) const UI_FONT_FAMILY: &str = "Virtua Grotesk";

@@ -100,10 +100,7 @@ impl LayerEditDraft {
                     .layer
                     .shapes
                     .iter()
-                    .filter_map(|shape| match shape {
-                        Shape::Path(path) => Some(path),
-                        Shape::Component(_) => None,
-                    })
+                    .filter_map(Shape::as_path)
                     .find(|path| read_id(&path.format_specific) == Some(contour_id.0))
                     .expect("knife source canonical contour");
                 replacements.push(Shape::Path(source_path.clone()));

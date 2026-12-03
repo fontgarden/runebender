@@ -1,45 +1,33 @@
 # Runebender documentation
 
-The [main README](../README.md) introduces the project and its local build commands.
-The [contributor guide](CONTRIBUTING.md) covers setup, tests, source ownership, and review policy.
-[AGENTS.md](../AGENTS.md) records detailed engineering instructions and links to the canonical architecture and design documentation on [runebender.org](https://runebender.org).
-Commands in these guides run from the repository root unless stated otherwise.
+Start with the [editor manual](https://runebender.org/docs/) to use Runebender or the [project README](../README.md) to install it.
 
-## Releases and installation testing
+## Edit and proof fonts
 
-- [Release plan and runbook](RELEASING.md): choosing a commit, packaging, signing, notarization, publishing, website downloads, and future distribution channels.
-- [Testing a macOS DMG](TESTING-MACOS.md): the everyday build, install, upgrade, and validation workflow.
-- [Changelog](CHANGELOG.md): changes being prepared and notes for published versions.
-- [0.1.0-alpha.1 release notes](releases/0.1.0-alpha.1.md): the curated notes for the GitHub release and the update feed.
+- [Draw quadratic outlines](QUADRATIC-OUTLINES.md)
+- [Review spacing proposals in the editor](AGENT-SPACING.md#review-a-proposed-change-in-the-editor)
+- [Check a word in an exported font](PROJECT-PROOFS.md) or [choose reference fonts](PROOF-REFERENCES.md)
+- [Connect an MCP client](../README.md#mcp) or [try the Antigravity walkthrough](ANTIGRAVITY.md)
+- [Set up local models](LOCAL-MODELS.md), [try the Virtua brush](VIRTUA-REGULAR-TESTING.md), or [look up an AI feature or tool](LOCAL-AI.md)
 
-## Development and validation
+## Develop and test
 
-- [Contributing](CONTRIBUTING.md): native prerequisites, focused checks, architecture boundaries, and narrow API review.
-- [Architecture](ARCHITECTURE.md): the layers, the module order, and the file where each type of change starts, checked by `tests/architecture_map.rs`.
-- [Browser development](../web/README.md): browser preparation, locked builds, and Playwright checks.
-- [Engine benchmarks](BENCHMARKS.md): repeatable measurements and interpretation.
-- [Audit of 2026-11-09](AUDIT-2026-11-09.md): historical findings, status corrections, and the previously reported validation baseline.
-- [Cleanup plan](CLEANUP-PLAN.md): a checklist from the code review of 2026-11-17, with files, changes and verification for each item.
-- [Upstream work](upstream/README.md): changes and workarounds to propose to Xilem, Vello and `spline`, with the Linebender LLM policy rules.
+- [Contributor setup and checks](CONTRIBUTING.md) and [coding agent instructions](../AGENTS.md)
+- [Architecture and module map](ARCHITECTURE.md) and [project rationale](why-runebender.md)
+- [Interface design and screenshots](UI-DESIGN.md) and [browser development](../web/README.md)
+- [Engine benchmarks](BENCHMARKS.md) and [external worker protocol](WORKER-CONTRACT.md)
+- [Upstream contributions](upstream/README.md)
 
-## Interface and local models
+## Package and release
 
-- [Interface design and headless screenshots](UI-DESIGN.md): shared panel conventions and visual validation.
-- [Local AI reference](LOCAL-AI.md): every local AI feature, agent tool, runtime and model location, checked by `tests/local_ai_reference.rs`.
-- [Proof reference fonts](PROOF-REFERENCES.md): the project-local folder shared with Virtua's live proof in Codex.
-- [Local model packages](LOCAL-MODELS.md): package layout, runtime requirements, and installation.
-- [External workflow worker contract](WORKER-CONTRACT.md): discovery, Rows transport, cache and trust policy, and candidate review.
-- [Virtua Regular testing](VIRTUA-REGULAR-TESTING.md): scratch-font setup and manual review.
-- [Steam Deck plan](STEAM-DECK.md): feasibility, SSH setup, local models, and controller mapping for a handheld.
+- [Release runbook](RELEASING.md) and [macOS installation checklist](TESTING-MACOS.md)
+- [Changelog](CHANGELOG.md) and [alpha.1 release notes](releases/0.1.0-alpha.1.md)
 
-## Planning and review records
+## Plans and review records
 
-These checklists retain implementation decisions, unfinished work, and earlier validation limits.
-Check their dates and the current implementation before treating an item as completed or as the next task.
+These documents record decisions and test results at the revisions reviewed.
 
-- [Higher-order interpolation research and plan](HOI-RESEARCH-PLAN.md): research, accepted design decisions, the synthetic test font, and the phased implementation plan.
-- [Virtua Regular AI checklist](VIRTUA-REGULAR-AI-CHECKLIST.md)
-- [AI architecture checklist](AI-ARCHITECTURE-CHECKLIST.md)
-
-Keep repository-wide guides and checklists here, and add them to this index.
-Component-specific README files stay beside the code or assets they describe.
+- [Shared browser editor](WEB-EDITOR-PLAN.md) and [headless font jobs](HEADLESS-FONT-JOBS.md)
+- [Arabic text layout](ARABIC-TEXT-LAYOUT-PLAN.md) and [higher-order interpolation](HOI-RESEARCH-PLAN.md)
+- [AI architecture](AI-ARCHITECTURE-CHECKLIST.md) and [Virtua Regular workflow](VIRTUA-REGULAR-AI-CHECKLIST.md)
+- Engineering reviews from November include the [Nov 9 audit](AUDIT-2026-11-09.md), [Nov 17 cleanup](CLEANUP-PLAN.md), [Nov 23 review](QUALITY-REVIEW-2026-11-23.md), [Nov 25 findings](ENGINEERING-REVIEW-2026-11-25.md) and [follow-up](QUALITY-PASS-2026-11-25.md).

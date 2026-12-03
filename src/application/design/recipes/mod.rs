@@ -10,7 +10,9 @@
 //! Body layouts use `Region::Form`, `Region::Inline`, or `Region::List` without
 //! adding another outer inset. See `docs/UI-DESIGN.md` for a complete contributor example.
 
+mod bounds;
 pub(crate) mod proof;
+pub(crate) use bounds::{BoundsEditor, BoundsField};
 
 use crate::application::design::controls::control::{ControlWidget, control};
 use crate::application::widgets::icon_paint;
@@ -111,7 +113,7 @@ where
         ))
         // The center column paints the window ground, so its footer needs its own face.
         .background_color(pal.panel),
-        pal.outline,
+        pal.divider,
     )
 }
 
@@ -128,12 +130,7 @@ where
         Region::List,
         (
             sized_box(body).padding(crate::application::design::PANEL_SECTION_INSET),
-            sized_box(label(""))
-                .dims(Dimensions::new(
-                    Dim::Stretch,
-                    Dim::Fixed(Stroke::Hairline.length()),
-                ))
-                .background_color(pal.outline),
+            section_rule(pal),
         ),
     )
     .gap(Space::None)
@@ -342,6 +339,7 @@ where
         name,
         sized_box(input_typography::input_typography(
             text_input(value, move |app: &mut Workspace, v| on_change(app, v))
+                .placeholder(name)
                 .text_color(pal.text)
                 .placeholder_color(pal.placeholder_ink()),
             pal.text,
@@ -487,14 +485,25 @@ where
     .dims(Dimensions::new(Dim::Stretch, Dim::Auto))
 }
 
-/// A one-stroke rule across its container in the outline color.
+/// A divider at the theme's normal stroke width for rails and list sections.
 pub(crate) fn hairline(pal: &Palette) -> impl WidgetView<Workspace, Widget: Sized> + use<> {
+    divider(pal, Length::px(pal.stroke))
+}
+
+/// A fixed hairline spanning the content width of a panel, group, or proof section.
+pub(crate) fn section_rule<State: 'static>(
+    pal: &Palette,
+) -> impl WidgetView<State, Widget: Sized> + use<State> {
+    divider(pal, Stroke::Hairline.length())
+}
+
+fn divider<State: 'static>(
+    pal: &Palette,
+    thickness: Length,
+) -> impl WidgetView<State, Widget: Sized> + use<State> {
     sized_box(label(""))
-        .dims(Dimensions::new(
-            Dim::Stretch,
-            Dim::Fixed(Length::px(pal.stroke)),
-        ))
-        .background_color(pal.outline)
+        .dims(Dimensions::new(Dim::Stretch, Dim::Fixed(thickness)))
+        .background_color(pal.divider)
 }
 
 /// A glyph's mark as a small tile, painted the way the grid paints it:
@@ -547,7 +556,7 @@ where
     F: Fn(&mut Workspace, String) + Send + Sync + 'static,
     G: Fn(&mut Workspace, String) + Send + Sync + 'static,
 {
-    labeled_control(pal, name, field_bare(pal, "", value, on_change, on_enter))
+    labeled_control(pal, name, field_bare(pal, name, value, on_change, on_enter))
 }
 
 /// A plain filter row: label left, trailing text right, keylined when active.
@@ -753,13 +762,18 @@ pub(crate) fn mark_swatch<F>(
     pal: &Palette,
     color: xilem::Color,
     selected: bool,
-    clear: bool,
+    mark: Option<String>,
     on_click: F,
 ) -> impl WidgetView<Workspace, Widget = ControlWidget> + use<F>
 where
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
     use crate::application::design::MARK_SELECTED_RING_INSET;
+    let clear = mark.is_none();
+    let label = mark.map_or_else(
+        || "Clear glyph mark".to_owned(),
+        |name| format!("Mark {name}"),
+    );
     let outline = pal.mark_outline.unwrap_or(pal.outline);
     let selected_ring = pal.outline;
     let clear_ink = pal.editor_control_ink();
@@ -773,39 +787,42 @@ where
         clear_ink,
         line,
     );
-    let face = sized_box(keyed_canvas(key, move |_, scene, size| {
-        use masonry::imaging::Painter;
-        use masonry::kurbo::{Circle, Rect, Stroke as Pen};
-        let mut painter = Painter::new(scene);
-        let half = size.width.min(size.height) / 2.0;
-        let center = (half, half);
-        painter.fill(Circle::new(center, half), color).draw();
-        painter
-            .stroke(
-                Circle::new(center, half - line / 2.0),
-                &Pen::new(line),
-                outline,
-            )
-            .draw();
-        if selected {
+    let face = sized_box(
+        keyed_canvas(key, move |_, scene, size| {
+            use masonry::imaging::Painter;
+            use masonry::kurbo::{Circle, Rect, Stroke as Pen};
+            let mut painter = Painter::new(scene);
+            let half = size.width.min(size.height) / 2.0;
+            let center = (half, half);
+            painter.fill(Circle::new(center, half), color).draw();
             painter
                 .stroke(
-                    Circle::new(center, half - MARK_SELECTED_RING_INSET - line / 2.0),
+                    Circle::new(center, half - line / 2.0),
                     &Pen::new(line),
-                    selected_ring,
+                    outline,
                 )
                 .draw();
-        }
-        if clear {
-            let r = ControlSize::Dot.px() / 2.0;
-            icon_paint::paint(
-                &mut painter.as_dyn(),
-                "close",
-                Rect::new(half - r, half - r, half + r, half + r),
-                clear_ink,
-            );
-        }
-    }))
+            if selected {
+                painter
+                    .stroke(
+                        Circle::new(center, half - MARK_SELECTED_RING_INSET - line / 2.0),
+                        &Pen::new(line),
+                        selected_ring,
+                    )
+                    .draw();
+            }
+            if clear {
+                let r = ControlSize::Dot.px() / 2.0;
+                icon_paint::paint(
+                    &mut painter.as_dyn(),
+                    "close",
+                    Rect::new(half - r, half - r, half + r, half + r),
+                    clear_ink,
+                );
+            }
+        })
+        .alt_text(label),
+    )
     .dims(Dimensions::new(Dim::Stretch, Dim::Stretch));
     button(
         ControlStyle::new(pal, ControlKind::Swatch),

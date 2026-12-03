@@ -46,10 +46,12 @@ pub(crate) enum ControlKind {
     /// rules and edges around it; it shows no hover or press, and folding
     /// the section is its feedback.
     Disclosure,
-    /// A control whose content is its face, such as a color swatch or a
-    /// reference dot: the content covers the fill, so hover and pressed
-    /// show as a ring, and the shape is a circle.
+    /// A color swatch: the content covers the fill, so hover and pressed
+    /// show as a ring around its circular face.
     Swatch,
+    /// One choice in a reference-point picker. Both the hollow and filled marks
+    /// use control ink over an opaque face that masks the decorative grid.
+    ReferencePoint,
     /// A bare icon or word in a bar that does something: full ink, never
     /// a face. Hover and press show in the ink.
     Bare,
@@ -70,8 +72,10 @@ pub(crate) enum Ground {
     /// Panels, sidebars, and the center column's bars.
     #[default]
     Panel,
-    /// The dark window header with the document tabs and tools.
+    /// The in-window menu bar and the popups attached to it.
     Header,
+    /// The separate title bar with the document tabs and tools.
+    Titlebar,
 }
 
 /// The colors of one state.
@@ -192,25 +196,35 @@ impl ControlStyle {
                     ink: pal.selected_ink(),
                 },
             ),
-            // The header is dark in every theme: an outlined control is
-            // keylined in the header's quiet ink, and the selected one
-            // brightens its ink and keyline instead of inverting.
-            Ground::Header => (
-                Face {
-                    fill: pal.header_background(),
-                    outline: pal.header_inactive_ink(Alpha::HeaderKeyline.value()),
-                    ink: pal.header_inactive_ink(Alpha::HeaderInk.value()),
-                },
-                Face {
-                    fill: pal.header_background(),
-                    outline: pal.header_active_ink(),
-                    ink: pal.header_active_ink(),
-                },
-            ),
+            // Header controls brighten their keyline and ink when selected.
+            Ground::Header | Ground::Titlebar => {
+                let fill = if ground == Ground::Titlebar {
+                    pal.titlebar_control_background()
+                } else {
+                    pal.header
+                };
+                (
+                    Face {
+                        fill,
+                        outline: pal.header_inactive_ink(Alpha::HeaderKeyline.value()),
+                        ink: pal.header_inactive_ink(Alpha::HeaderInk.value()),
+                    },
+                    Face {
+                        fill,
+                        outline: pal.header_active_ink(),
+                        ink: pal.header_active_ink(),
+                    },
+                )
+            }
         };
         let (ground_fill, bare_ink, bare_strong) = match ground {
             Ground::Panel => (pal.panel, pal.text_subdued, pal.editor_control_ink()),
             Ground::Header => (pal.header, pal.tool_inactive_ink(), pal.tool_active_ink()),
+            Ground::Titlebar => (
+                pal.titlebar_background(),
+                pal.tool_inactive_ink(),
+                pal.tool_active_ink(),
+            ),
         };
         let bare = |ink| Face {
             fill: none,
@@ -237,6 +251,11 @@ impl ControlStyle {
                 fill: ground_fill,
                 outline: none,
                 ink: pal.text,
+            },
+            (ControlKind::ReferencePoint, _) => Face {
+                fill: ground_fill,
+                outline: none,
+                ink: bare_strong,
             },
             (ControlKind::Bare, _) => bare(bare_strong),
             (ControlKind::Tool, false) => bare(bare_ink),
@@ -297,7 +316,7 @@ impl ControlStyle {
                     ..rest
                 },
             )
-        } else if kind == ControlKind::Swatch {
+        } else if matches!(kind, ControlKind::Swatch | ControlKind::ReferencePoint) {
             // The content covers any fill, so the states draw on the edge.
             (
                 Face {
@@ -328,8 +347,8 @@ impl ControlStyle {
         };
         let (rest, hover, pressed) = if disabled {
             let quiet = |face: Face| Face {
-                ink: face.ink.with_alpha(Alpha::Disabled.value()),
-                outline: face.outline.with_alpha(Alpha::Disabled.value()),
+                ink: face.ink.multiply_alpha(Alpha::Disabled.value()),
+                outline: face.outline.multiply_alpha(Alpha::Disabled.value()),
                 ..face
             };
             // A disabled control does not answer the pointer.
@@ -341,7 +360,9 @@ impl ControlStyle {
             // Sidebar selection rows use half the control radius, as the theme documents.
             ControlKind::Row | ControlKind::Disclosure => pal.control_radius * 0.5,
             ControlKind::Chip => ControlSize::Swatch.px() / 2.0,
-            ControlKind::Swatch => ButtonShape::Circular.radius().get(),
+            ControlKind::Swatch | ControlKind::ReferencePoint => {
+                ButtonShape::Circular.radius().get()
+            }
             _ => pal.control_radius,
         };
         Self {
@@ -421,6 +442,7 @@ impl ControlStyle {
             ControlKind::Toggle
                 | ControlKind::Chip
                 | ControlKind::Row
+                | ControlKind::ReferencePoint
                 | ControlKind::Tool
                 | ControlKind::Tab
         )
@@ -441,7 +463,7 @@ fn shift(color: Color, step: f32) -> Color {
 mod tests {
     use super::*;
 
-    const KINDS: [ControlKind; 11] = [
+    const KINDS: [ControlKind; 12] = [
         ControlKind::Primary,
         ControlKind::Secondary,
         ControlKind::Quiet,
@@ -450,6 +472,7 @@ mod tests {
         ControlKind::Row,
         ControlKind::Disclosure,
         ControlKind::Swatch,
+        ControlKind::ReferencePoint,
         ControlKind::Bare,
         ControlKind::Tool,
         ControlKind::Tab,
@@ -461,7 +484,7 @@ mod tests {
             let pal = Palette::load(id);
             for kind in KINDS {
                 for selected in [false, true] {
-                    for ground in [Ground::Panel, Ground::Header] {
+                    for ground in [Ground::Panel, Ground::Header, Ground::Titlebar] {
                         let style = ControlStyle::new(&pal, kind)
                             .on(&pal, ground)
                             .selected(&pal, selected);
@@ -500,11 +523,29 @@ mod tests {
     }
 
     #[test]
+    fn reference_marks_read_on_every_bundled_panel() {
+        for &id in runebender::ui::theme::BUILTIN_THEME_IDS {
+            let pal = Palette::load(id);
+            let style = ControlStyle::new(&pal, ControlKind::ReferencePoint);
+            for selected in [false, true] {
+                let face = style.selected(&pal, selected).face(false, false);
+                let ink = face.ink.discard_alpha().relative_luminance();
+                let ground = face.fill.discard_alpha().relative_luminance();
+                let contrast = (ink.max(ground) + 0.05) / (ink.min(ground) + 0.05);
+                assert!(
+                    contrast >= 3.0,
+                    "{id} reference selected={selected}: {contrast:.2}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn bare_icons_keep_the_ground_and_move_their_ink() {
         for id in crate::application::platform::themes::catalog().ids() {
             let pal = Palette::load(id);
             for kind in [ControlKind::Bare, ControlKind::Tool] {
-                for ground in [Ground::Panel, Ground::Header] {
+                for ground in [Ground::Panel, Ground::Header, Ground::Titlebar] {
                     let style = ControlStyle::new(&pal, kind).on(&pal, ground);
                     let rest = style.face(false, false);
                     let hover = style.face(true, false);
@@ -513,6 +554,12 @@ mod tests {
                     assert_eq!(pressed.fill, Color::TRANSPARENT, "{id} {kind:?} press fill");
                     assert_ne!(hover.ink, rest.ink, "{id} {kind:?} hover ink");
                     assert_ne!(pressed.ink, hover.ink, "{id} {kind:?} press ink");
+                    let disabled = style.disabled(&pal, true).face(false, false);
+                    assert_eq!(
+                        disabled.outline, rest.outline,
+                        "{id} {kind:?} disabled outline"
+                    );
+                    assert!(disabled.ink.components[3] < rest.ink.components[3]);
                 }
             }
         }

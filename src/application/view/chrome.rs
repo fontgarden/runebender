@@ -71,8 +71,8 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             }),
             flex_row((
                 drag_region().flex(1.0),
-                editing.then(|| header_tools(app)),
-                tab_strip(app),
+                editing.then(|| header_tools(app, Ground::Titlebar)),
+                tab_strip(app, Ground::Titlebar),
             ))
             .gap(Space::Md)
             .flex(if editing { 5.0 } else { 1.0 }),
@@ -121,7 +121,7 @@ pub(crate) fn direction_chips(app: &Workspace) -> impl WidgetView<Workspace> + u
 }
 
 /// The tools as a horizontal row in the header.
-pub(crate) fn header_tools(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+pub(crate) fn header_tools(app: &Workspace, ground: Ground) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
     // Tool state is carried by icon contrast, not an inverted tile. This keeps
     // the header as quiet as the adjacent outlined tabs while making the
@@ -129,7 +129,7 @@ pub(crate) fn header_tools(app: &Workspace) -> impl WidgetView<Workspace> + use<
     let editor_focus = app.editor_focus.clone();
     let tile = move |icon: &'static str, title: &'static str, tool: Tool| {
         let style = ControlStyle::new(pal, ControlKind::Tool)
-            .on(pal, Ground::Header)
+            .on(pal, ground)
             .selected(pal, app.tool == tool);
         let button = icon_button(style, icon, title, move |app: &mut Workspace| {
             app.review.pencil = false;
@@ -186,10 +186,15 @@ pub(crate) fn marks_bar(app: &Workspace) -> impl WidgetView<Workspace, Widget: S
         .into_iter()
         .map(|(mark, color)| {
             let selected = mark == current;
-            let clear = mark.is_none();
-            recipes::mark_swatch(pal, color, selected, clear, move |app: &mut Workspace| {
-                app.set_mark(mark.clone());
-            })
+            recipes::mark_swatch(
+                pal,
+                color,
+                selected,
+                mark.clone(),
+                move |app: &mut Workspace| {
+                    app.set_mark(mark.clone());
+                },
+            )
             .dims(Dimensions::new(Dim::Stretch, Dim::Stretch))
             .flex(1.0)
         })
@@ -218,8 +223,11 @@ pub(crate) fn marks_bar(app: &Workspace) -> impl WidgetView<Workspace, Widget: S
 /// takes the readout's place while it has something to say.
 fn document_readout(app: &Workspace, note: String) -> impl WidgetView<Workspace> + use<> {
     // With `RUNEBENDER_FRAME_TIMES` set, the frame times of the last second take the idle place.
+    // The bar holds one line; a message with line breaks is joined with spaces.
     let note = if note.is_empty() {
         crate::application::platform::frame_times::readout().unwrap_or_default()
+    } else if note.contains('\n') {
+        note.split_whitespace().collect::<Vec<_>>().join(" ")
     } else {
         note
     };
@@ -326,10 +334,24 @@ pub(crate) fn status(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             .unwrap_or_default(),
     };
     let text = if (app.has_text_session || !app.preview_text.is_empty())
-        && let Some(status) = match app.font.preview_font() {
-            Ok(Some(_)) => None,
-            Ok(None) => Some("Preview compiling…".to_string()),
-            Err(error) => Some(format!("Preview unavailable: {error}")),
+        // Text is shaped by layout tables built from live values at the slider location; the
+        // complete preview has its own status under the axis sliders.
+        && let Some(status) = {
+            let live = app.font.live_layout(&app.axis_values);
+            match (live.error, live.diagnostics.first()) {
+                // One line: the error names the line of the feature text that does not compile.
+                (Some(error), _) => Some(format!(
+                    "Layout from the last features that compiled: {}",
+                    error.lines().next().unwrap_or_default()
+                )),
+                (None, Some(first)) => Some(match live.diagnostics.len() {
+                    1 => format!("Layout from the nearest master for {first}"),
+                    more => format!(
+                        "Layout from the nearest master for {more} values, first {first}"
+                    ),
+                }),
+                (None, None) => None,
+            }
         } {
         format!("{text}   {status}")
     } else if app.note.is_empty() {

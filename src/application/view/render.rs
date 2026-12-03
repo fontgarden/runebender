@@ -97,7 +97,7 @@ where
     ))
 }
 
-/// Put the shared outline token at the top of a panel.
+/// Overlay a hairline on the top edge without changing the layout.
 pub(crate) fn top_keyline<State, V>(
     content: V,
     color: Color,
@@ -109,7 +109,7 @@ where
     edge_keyline(content, KeylineEdge::Top, color)
 }
 
-/// Put the shared outline token at the bottom of a panel.
+/// Overlay a hairline on the bottom edge without changing the layout.
 pub(crate) fn bottom_keyline<State, V>(
     content: V,
     color: Color,
@@ -284,7 +284,7 @@ where
 fn proof_split<State, A, B>(
     editor: A,
     proof: B,
-    outline: Color,
+    divider: Color,
 ) -> impl WidgetView<State, Widget: Sized> + use<State, A, B>
 where
     State: 'static,
@@ -292,7 +292,7 @@ where
     B: WidgetView<State>,
 {
     let split =
-        crate::application::widgets::quiet_split::split(editor, top_keyline(proof, outline))
+        crate::application::widgets::quiet_split::split(editor, top_keyline(proof, divider))
             .split_axis(kurbo::Axis::Vertical)
             .split_point_from_end(Length::px(PROOF_STRIP_HEIGHT))
             .min_lengths(
@@ -363,7 +363,7 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         Mode::Graph => OneOf3::C(graph_pane(app)),
     };
     let body = if matches!(app.mode, Mode::Editor(_)) && app.preview_visible && !app.proof_view {
-        Either::A(proof_split(body, preview_strip(app), pal.outline))
+        Either::A(proof_split(body, preview_strip(app), pal.divider))
     } else {
         Either::B(body)
     };
@@ -383,7 +383,7 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
             portal(sized_box(info_panel(app)).dims(Dimensions::new(Dim::Stretch, Dim::Auto)))
                 .constrain_horizontal(true)
                 .boxed(),
-            pal.outline,
+            pal.divider,
         )
     };
     // Every mode lets its sections take their natural height. The preview
@@ -793,13 +793,17 @@ pub(crate) fn root_logic(app: &mut AppState) -> impl WidgetView<AppState> + use<
     actions::install(app);
     #[cfg(target_os = "macos")]
     let root = if crate::application::launch_options::LaunchOptions::current().in_window_menu {
-        OneOf2::A(menu_shell::menu_shell(content, app.palette.clone(), app))
+        OneOf2::A(menu_shell::menu_shell(
+            content,
+            app.active_palette().clone(),
+            app,
+        ))
     } else {
         OneOf2::B(shortcuts::shortcut_host(content))
     }
     .boxed();
     #[cfg(not(target_os = "macos"))]
-    let root = menu_shell::menu_shell(content, app.palette.clone(), app).boxed();
+    let root = menu_shell::menu_shell(content, app.active_palette().clone(), app).boxed();
     actions::with_menu_events(root)
 }
 
@@ -807,7 +811,7 @@ pub(crate) fn root_logic(app: &mut AppState) -> impl WidgetView<AppState> + use<
 fn welcome(app: &mut AppState) -> impl WidgetView<AppState> + use<> {
     use xilem::view::MainAxisAlignment;
 
-    let palette = &app.palette;
+    let palette = app.active_palette();
     let detail = app
         .notice
         .clone()
@@ -850,7 +854,11 @@ fn preview_pump<V: WidgetView<Workspace>>(
                     }
                 },
                 |app: &mut Workspace, ()| {
-                    let _ = app.font.project.request_preview();
+                    // Poll only the compile someone asked for; polling one that nobody
+                    // wants would start it.
+                    if app.font.project.preview_pending() {
+                        let _ = app.font.project.request_preview();
+                    }
                 },
             )
         }),
@@ -1015,7 +1023,7 @@ mod tab_tests {
         app.set_editor_text("first editor".into());
         app.preview_text = "first preview".into();
         app.text_dir = Some(TextDirection::RightToLeft);
-        app.text_features_disabled.insert("rlig".into());
+        app.text_feature_overrides.insert("rlig".into(), false);
         app.text_script = Some("arab".into());
         app.text_language = Some("ur".into());
 
@@ -1024,7 +1032,7 @@ mod tab_tests {
         app.set_editor_text("second editor".into());
         app.preview_text = "second preview".into();
         app.text_dir = Some(TextDirection::LeftToRight);
-        app.text_features_disabled.clear();
+        app.text_feature_overrides.clear();
         app.text_script = None;
         app.text_language = None;
 
@@ -1033,7 +1041,7 @@ mod tab_tests {
         assert!(app.has_text_session);
         assert_eq!(app.preview_text, "first preview");
         assert_eq!(app.text_dir, Some(TextDirection::RightToLeft));
-        assert!(app.text_features_disabled.contains("rlig"));
+        assert_eq!(app.text_feature_overrides.get("rlig"), Some(&false));
         assert_eq!(app.text_script.as_deref(), Some("arab"));
         assert_eq!(app.text_language.as_deref(), Some("ur"));
 
@@ -1042,7 +1050,7 @@ mod tab_tests {
         assert!(app.has_text_session);
         assert_eq!(app.preview_text, "second preview");
         assert_eq!(app.text_dir, Some(TextDirection::LeftToRight));
-        assert!(app.text_features_disabled.is_empty());
+        assert!(app.text_feature_overrides.is_empty());
         assert_eq!(app.text_script, None);
         assert_eq!(app.text_language, None);
     }
@@ -1377,7 +1385,8 @@ mod panel_resize_tests {
         use xilem::style::Style;
         use xilem::view::{label, sized_box};
 
-        let palette = Palette::load("gray");
+        let mut palette = Palette::load("gray");
+        palette.divider = xilem::Color::from_rgb8(255, 0, 0);
         let group = || {
             recipes::panel_group(
                 &palette,
@@ -1416,9 +1425,9 @@ mod panel_resize_tests {
                     "bottom inset"
                 );
             }
-            assert_ne!(
-                image.get_pixel(50, section_y + 36),
-                ground,
+            assert_eq!(
+                image.get_pixel(50, section_y + 36).0,
+                [255, 0, 0, 255],
                 "the divider follows the bottom inset"
             );
         }
@@ -2403,6 +2412,14 @@ pub(crate) mod panel_resize_tests_support {
 }
 
 #[cfg(test)]
+#[path = "transformations_tests.rs"]
+mod transformations_tests;
+
+#[cfg(test)]
+#[path = "coordinates_tests.rs"]
+mod coordinates_tests;
+
+#[cfg(test)]
 mod idle_tests {
     //! Count-based checks of wasted work: what a rebuild invalidates when nothing changed.
 
@@ -2451,6 +2468,16 @@ mod idle_tests {
         app.set_axis(0, middle);
         assert!(!app.on_active_master());
         assert!(app.interp_preview().is_some(), "the glyph interpolates");
+        settles(app);
+    }
+
+    /// The text line compares its inputs on every rebuild, live layout source included, so an
+    /// editor with a line and no change in state must not render again.
+    #[test]
+    fn an_idle_editor_with_a_text_line_requests_no_frame() {
+        let mut app = workspace_for_layout();
+        app.set_editor_text("AAA".into());
+        assert!(app.has_text_session);
         settles(app);
     }
 

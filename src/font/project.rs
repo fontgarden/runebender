@@ -25,6 +25,7 @@ use super::variable::{
 use crate::font::model::glyph_metadata::MarkColor;
 use crate::font::var_model::{Location, VariationModel};
 use crate::formats::binary_import::import_binary_font;
+use crate::formats::foreign::{ForeignDocument, ForeignSource};
 
 /// Resolve one glyph outline with every component, failing on a missing or cyclic component.
 ///
@@ -397,7 +398,8 @@ pub struct Project {
     pub experiments: super::experiments::Experiments,
     /// The Glyphs file or Fontra folder this project's UFOs were converted from, which Save
     /// also writes back to.
-    pub foreign_source: Option<crate::formats::foreign::ForeignSource>,
+    pub foreign_source: Option<ForeignSource>,
+    foreign_document: ForeignDocument,
     /// What the conversion from a foreign source could not read.
     pub import_warnings: Vec<String>,
 }
@@ -561,6 +563,7 @@ impl Project {
             brace: Vec::new(),
             experiments: super::experiments::Experiments::default(),
             foreign_source: None,
+            foreign_document: ForeignDocument::default(),
             import_warnings: Vec::new(),
         }
     }
@@ -581,36 +584,13 @@ impl Project {
 
     /// Loads a project by file type without filling in `export_source` or computing compatibility. Prefer [`Project::load`].
     fn load_inner(path: &Path) -> Result<Self, String> {
-        let glyphs_ext = path.extension().and_then(|e| e.to_str()).map(|e| {
-            if e.eq_ignore_ascii_case("glyphspackage") {
-                GlyphsSource::Package
-            } else if e.eq_ignore_ascii_case("glyphs") {
-                GlyphsSource::File
-            } else {
-                GlyphsSource::Neither
-            }
-        });
-        let foreign = crate::formats::foreign::ForeignFormat::of(path);
-        if let Some(format) = foreign {
-            let result = match glyphs_ext {
-                Some(GlyphsSource::Package) => {
-                    let entries = read_glyphspackage(path)?;
-                    crate::formats::glyphs_import::glyphs_package_to_ufo_files(&entries)?
-                }
-                Some(GlyphsSource::File) => {
-                    let text = std::fs::read_to_string(path).map_err(|e| format!("{e}"))?;
-                    crate::formats::glyphs_import::glyphs_to_ufo_files(&text)?
-                }
-                _ => crate::formats::fontra::to_ufo_files(path)?,
-            };
-            let warnings = result.warnings.clone();
-            let open = super::persistence::publish_converted_import(path, result)?;
+        if let Some((source, foreign, mut conversion)) = ForeignDocument::open(path)? {
+            let warnings = std::mem::take(&mut conversion.warnings);
+            let open = super::persistence::publish_converted_import(path, conversion)?;
             let mut project = Self::load_inner(&open)?;
             project.export_source = Some(open);
-            project.foreign_source = Some(crate::formats::foreign::ForeignSource {
-                path: path.to_path_buf(),
-                format,
-            });
+            project.foreign_source = Some(source);
+            project.foreign_document = foreign;
             project.import_warnings = warnings;
             return Ok(project);
         }
@@ -1566,9 +1546,11 @@ impl Project {
             .filter_map(|id| self.document_source(id))
     }
 
-    /// Whether any source or Designspace metadata has unsaved changes.
+    /// Whether any source, Designspace metadata or foreign original still needs saving.
     pub fn is_modified(&self) -> bool {
-        self.ds_dirty || self.sources.iter().any(|source| source.dirty)
+        (self.foreign_source.is_some() && self.foreign_document.needs_write_back())
+            || self.ds_dirty
+            || self.sources.iter().any(|s| s.dirty)
     }
 
     /// Whether one stable source has unsaved changes.
@@ -1710,6 +1692,14 @@ impl Project {
             self.ds_dirty = true;
         }
         Ok(changed)
+    }
+
+    /// A revision that changes only when an edit can change text layout.
+    ///
+    /// Layout reads advances, code points, anchors, components, kerning, groups, features and
+    /// the glyph set. An edit of contour points keeps the value.
+    pub fn layout_revision(&self) -> u64 {
+        self.variable.layout_revision()
     }
 
     /// Current canonical document revision used by derived compiler data.
@@ -2308,7 +2298,7 @@ impl Project {
         &self.variable
     }
 
-    /// Save every edited source from the variable project, then its Designspace metadata.
+    /// Save edited sources and Designspace metadata, then publish any pending foreign write-back.
     pub fn save(&mut self) -> Result<(), String> {
         let mut exports = Vec::with_capacity(self.sources.len());
         for index in 0..self.sources.len() {
@@ -2344,22 +2334,23 @@ impl Project {
         if self.sources.is_empty() {
             return Err("a filesystem export needs at least one UFO source".into());
         }
-        // Nothing was edited since the last save, so the files on disk are current.
-        if exports.is_empty() && designspace.is_none() {
+        let changed = !exports.is_empty() || designspace.is_some();
+        if changed {
+            super::persistence::ExportPlan::new(exports, designspace)?.execute()?;
             self.mark_saved();
-            return Ok(());
         }
-        super::persistence::ExportPlan::new(exports, designspace)?.execute()?;
-        self.mark_saved();
-        if let (Some(foreign), Some(working)) = (&self.foreign_source, &self.export_source) {
-            crate::formats::foreign::write_back(foreign, working).map_err(|error| {
-                format!(
-                    "the UFO working copy saved, but {} did not: {error}",
-                    foreign.path.display()
-                )
-            })?;
+        self.foreign_document.save(
+            self.foreign_source.as_ref(),
+            self.export_source.as_deref(),
+            changed,
+        )
+    }
+
+    /// Mark the sources from a recovery checkpoint as awaiting an explicit save.
+    pub fn mark_sources_unsaved(&mut self) {
+        for source in &mut self.sources {
+            source.dirty = true;
         }
-        Ok(())
     }
 
     /// Record that a host persisted every source and the designspace itself.

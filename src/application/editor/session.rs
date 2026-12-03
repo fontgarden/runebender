@@ -21,6 +21,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use masonry::kurbo::{self as kurbo, BezPath, Point, Rect};
+use runebender::font::DocumentSegmentEndpoint;
 use runebender::font::model::glyph_metadata::MarkColor;
 use runebender::font::project::CanonicalLayerTransaction;
 use runebender::font::{AnchorId, ComponentId, ContourId, LayerPointType, LayerView, PointId};
@@ -85,11 +86,16 @@ pub(crate) struct PointView {
 /// Where a click would split a segment; see [`Session::segment_insert_at`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SegmentInsert {
-    pub start: PointId,
-    pub end: PointId,
+    target: SegmentTarget,
     pub t: f64,
     pub point: Point,
     pub curve: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum SegmentTarget {
+    Direct(PointId, PointId),
+    ImpliedQuadratic(DocumentSegmentEndpoint, PointId, DocumentSegmentEndpoint),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -643,6 +649,52 @@ impl Session {
             })
             .or(self.pending_canonical.as_ref())
             .or(self.canonical_base.as_ref())
+    }
+
+    /// The layout values of the layer that a pointer gesture is changing, before the gesture
+    /// ends and the workspace commits them: the layer, and the glyph's advance and own
+    /// anchors (`None` when it has none of its own).
+    ///
+    /// A point, anchor, sidebearing or component drag stages its edit in a draft that only
+    /// the end of the gesture hands to the project, so the text line reads these values to
+    /// follow the drag in the same frame.
+    pub(crate) fn gesture_layout_values(
+        &self,
+    ) -> Option<(
+        &runebender::font::variable::LayerId,
+        runebender::text::layout_tables::GlyphOverride,
+    )> {
+        let transaction = self
+            .active_point_drag
+            .as_ref()
+            .map(|drag| &drag.transaction)
+            .or_else(|| {
+                self.active_metric_drag
+                    .as_ref()
+                    .map(|drag| &drag.transaction)
+            })
+            .or_else(|| {
+                self.active_component_drag
+                    .as_ref()
+                    .map(|drag| &drag.gesture.transaction)
+            })?;
+        let layer = transaction.draft().view();
+        // With no resolver this is the layer's own anchors, in the order the committed
+        // layout inputs read them.
+        let anchors: Vec<(String, f64, f64)> =
+            runebender::font::composites::effective_document_anchors(layer, |_| None)
+                .into_iter()
+                .map(|(name, at)| (name, at.x, at.y))
+                .collect();
+        let address = transaction.address();
+        Some((
+            &address.layer,
+            runebender::text::layout_tables::GlyphOverride {
+                name: address.glyph.clone(),
+                advance: layer.width(),
+                anchors: (!anchors.is_empty()).then_some(anchors),
+            },
+        ))
     }
 
     /// Stable canonical target of this session, including an in-progress edit draft.
@@ -1396,43 +1448,33 @@ impl Session {
     /// insert a point: the segment's endpoints, the parameter, the position
     /// of the new point on the grid, and whether it splits a curve.
     pub(crate) fn segment_insert_at(&self, at: Point, radius: f64) -> Option<SegmentInsert> {
-        use kurbo::{ParamCurve as _, ParamCurveNearest as _};
-        use runebender::font::DocumentSegmentEndpoint;
-        let layer = self.current_layer()?;
-        let (distance_sq, insert) =
-            runebender::outline::segment_ops::ordinary_layer_segments(layer)
-                .into_iter()
-                .filter_map(|segment| {
-                    let (
-                        DocumentSegmentEndpoint::Point(start),
-                        DocumentSegmentEndpoint::Point(end),
-                    ) = (segment.start, segment.end)
-                    else {
-                        return None;
-                    };
-                    let hit = segment.seg.nearest(at, 1e-6);
-                    Some((
-                        hit.distance_sq,
-                        SegmentInsert {
-                            start,
-                            end,
-                            t: hit.t,
-                            point: {
-                                // Snapped like the inserted point, so a preview
-                                // shows where the click lands.
-                                use runebender::outline::point_ops::snap_to_spacing;
-                                let at = segment.seg.eval(hit.t);
-                                Point::new(
-                                    snap_to_spacing(at.x, self.grid_spacing),
-                                    snap_to_spacing(at.y, self.grid_spacing),
-                                )
-                            },
-                            curve: !matches!(segment.seg, kurbo::PathSeg::Line(_)),
-                        },
-                    ))
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0))?;
-        (distance_sq <= radius * radius && (0.001..=0.999).contains(&insert.t)).then_some(insert)
+        use kurbo::ParamCurve as _;
+        use runebender::outline::point_ops::snap_to_spacing;
+        let (hit, t) = runebender::outline::segment_ops::nearest_ordinary_layer_segment_with_t(
+            self.current_layer()?,
+            at,
+            radius,
+        )?;
+        if !(0.001..=0.999).contains(&t) {
+            return None;
+        }
+        let target = match (hit.start, hit.end, hit.controls.as_slice()) {
+            (DocumentSegmentEndpoint::Point(start), DocumentSegmentEndpoint::Point(end), _) => {
+                SegmentTarget::Direct(start, end)
+            }
+            (start, end, &[control]) => SegmentTarget::ImpliedQuadratic(start, control, end),
+            _ => return None,
+        };
+        let position = hit.seg.eval(t);
+        Some(SegmentInsert {
+            target,
+            t,
+            point: Point::new(
+                snap_to_spacing(position.x, self.grid_spacing),
+                snap_to_spacing(position.y, self.grid_spacing),
+            ),
+            curve: !matches!(hit.seg, kurbo::PathSeg::Line(_)),
+        })
     }
 
     /// Split the segment under `at` with a new on-curve point and select it.
@@ -1441,12 +1483,21 @@ impl Session {
     /// each side, and keeps its shape. Returns false when no segment lies
     /// within `radius` design units.
     pub(crate) fn insert_point_at(&mut self, at: Point, radius: f64) -> bool {
-        let Some(SegmentInsert { start, end, t, .. }) = self.segment_insert_at(at, radius) else {
+        let Some(SegmentInsert { target, t, .. }) = self.segment_insert_at(at, radius) else {
             return false;
         };
         let mut inserted = None;
         let changed = self.stage_canonical_edit("insert point", |draft| {
-            inserted = Some(draft.insert_point_on_segment(start, end, t)?);
+            inserted = Some(match target {
+                SegmentTarget::Direct(start, end) => {
+                    draft.insert_point_on_segment(start, end, t)?
+                }
+                SegmentTarget::ImpliedQuadratic(start, control, end) => {
+                    draft
+                        .insert_point_on_quadratic_segment(start, control, end, t)?
+                        .point
+                }
+            });
             Ok(true)
         });
         if let (true, Some(id)) = (changed, inserted) {
@@ -1501,7 +1552,11 @@ impl Session {
     /// does in Glyphs. Returns false unless a straight or single-control segment lies
     /// within `radius` design units.
     pub(crate) fn add_segment_handles_at(&mut self, at: Point, radius: f64) -> bool {
-        let Some(SegmentInsert { start, end, .. }) = self.segment_insert_at(at, radius) else {
+        let Some(SegmentInsert {
+            target: SegmentTarget::Direct(start, end),
+            ..
+        }) = self.segment_insert_at(at, radius)
+        else {
             return false;
         };
         let mut handles = None;
@@ -1511,6 +1566,27 @@ impl Session {
         });
         if let (true, Some(ids)) = (changed, handles) {
             self.selection = HashSet::from(ids);
+        }
+        changed
+    }
+
+    /// Place a single quadratic handle halfway along a straight segment and select it.
+    pub(crate) fn add_quadratic_handle_at(&mut self, at: Point, radius: f64) -> bool {
+        let Some(SegmentInsert {
+            target: SegmentTarget::Direct(start, end),
+            curve: false,
+            ..
+        }) = self.segment_insert_at(at, radius)
+        else {
+            return false;
+        };
+        let mut handle = None;
+        let changed = self.stage_canonical_edit("add quadratic handle", |draft| {
+            handle = Some(draft.convert_line_to_quadratic(start, end)?);
+            Ok(true)
+        });
+        if let (true, Some(id)) = (changed, handle) {
+            self.selection = HashSet::from([id]);
         }
         changed
     }
@@ -1619,6 +1695,40 @@ impl Session {
             return;
         }
         self.pen.push(PenPt { point, off: false });
+    }
+
+    /// A quadratic drag can continue a corner or quadratic endpoint that has no outgoing cubic handle.
+    pub(crate) fn pen_can_append_quadratic(&self) -> bool {
+        self.active_contour.is_some() && Self::pen_outgoing(&self.pen).is_none()
+    }
+
+    /// Preview a single-control segment from the last committed endpoint.
+    pub(crate) fn pen_quadratic_drag(
+        &mut self,
+        endpoint: Point,
+        control: Point,
+        checkpoint: usize,
+    ) {
+        // The first point starts the contour. Its first control belongs to the next segment.
+        if checkpoint == 0 {
+            if self.pen.is_empty() {
+                self.pen_corner(endpoint.x, endpoint.y);
+            }
+            return;
+        }
+        let Some(contour) = self.active_contour else {
+            return;
+        };
+        if self.stage_canonical_edit("pen contour", |draft| {
+            draft.append_quadratic_segment(contour, control, endpoint)?;
+            Ok(true)
+        }) {
+            self.pen.truncate(checkpoint);
+            self.pen.push(PenPt {
+                point: endpoint,
+                off: false,
+            });
+        }
     }
 
     /// Begin a smooth point with symmetric handles at `origin`; the outgoing
@@ -1993,6 +2103,9 @@ impl Session {
 
     /// Bounding box of the selected points in design space, if any.
     pub(crate) fn selection_bounds(&self) -> Option<Rect> {
+        if self.selection.is_empty() {
+            return None;
+        }
         let mut min = (f64::INFINITY, f64::INFINITY);
         let mut max = (f64::NEG_INFINITY, f64::NEG_INFINITY);
         for point in self
@@ -2209,17 +2322,24 @@ impl Session {
         if !x.is_finite() || !y.is_finite() {
             return;
         }
-        let n = self
-            .current_layer()
-            .map(|layer| layer.anchors().count())
-            .unwrap_or_default();
         let Some(mut transaction) = self.canonical_base.clone() else {
             return;
         };
-        let Ok(anchor) = transaction
-            .draft_mut()
-            .add_anchor(format!("anchor.{n}"), Point::new(x, y))
-        else {
+        let names: HashSet<_> = transaction
+            .draft()
+            .view()
+            .anchors()
+            .map(|a| a.name())
+            .collect();
+        let mut n = names.len();
+        let name = loop {
+            let candidate = format!("anchor.{n}");
+            if !names.contains(candidate.as_str()) {
+                break candidate;
+            }
+            n += 1;
+        };
+        let Ok(anchor) = transaction.draft_mut().add_anchor(name, Point::new(x, y)) else {
             return;
         };
         self.selection.clear();
@@ -2773,13 +2893,14 @@ impl Workspace {
                 "Mark",
                 "Shaping",
                 "Related",
-                "Editor Layers",
-                "Editor Axes",
                 "Measure",
                 "Samples",
                 "Neural",
                 "Local AI Shapes",
             ]);
+            if self.font.master_count() == 1 {
+                self.collapsed.extend(["Editor Layers", "Editor Axes"]);
+            }
         }
         self.mode = Mode::Editor(index);
     }
@@ -2790,7 +2911,7 @@ impl Workspace {
             has_text_session: self.has_text_session,
             preview_text: self.preview_text.clone(),
             direction: self.text_dir,
-            features_disabled: self.text_features_disabled.clone(),
+            feature_overrides: self.text_feature_overrides.clone(),
             script: self.text_script.clone(),
             language: self.text_language.clone(),
         }
@@ -2801,7 +2922,7 @@ impl Workspace {
         self.has_text_session = context.has_text_session;
         self.preview_text = context.preview_text;
         self.text_dir = context.direction;
-        self.text_features_disabled = context.features_disabled;
+        self.text_feature_overrides = context.feature_overrides;
         self.text_script = context.script;
         self.text_language = context.language;
     }
@@ -3569,16 +3690,7 @@ impl Workspace {
 
     /// True when the sliders sit exactly on the active master's location.
     pub(crate) fn on_active_master(&self) -> bool {
-        match self.font.project.master_locations().get(self.font.active()) {
-            Some(m) => self.font.axes.iter().enumerate().all(|(i, a)| {
-                // Axis values are user coordinates; the engine stores normalized locations.
-                let cur =
-                    a.user_to_normalized(self.axis_values.get(i).copied().unwrap_or(a.default));
-                let mst = m.get(&a.name).copied().unwrap_or(0.0);
-                (cur - mst).abs() < 1e-6
-            }),
-            None => true,
-        }
+        self.font.at_active_master(&self.axis_values)
     }
 
     /// The interpolated instance outline at the current axis location, shown as

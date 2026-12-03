@@ -49,15 +49,17 @@ fn scan(folder: &Path, paths: &mut Vec<(PathBuf, u64, Option<SystemTime>)>) -> R
         let metadata = entry.metadata().map_err(|e| e.to_string())?;
         if metadata.is_dir() {
             scan(&path, paths)?;
-        } else if path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
-        {
+        } else if is_font_file(&path) {
             paths.push((path, metadata.len(), metadata.modified().ok()));
         }
     }
     Ok(())
 }
+fn is_font_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
+}
+
 /// The reference font files of a document's project now: path, length and modification time.
 /// `None` when the folder cannot be read.
 pub(crate) fn disk_signature(document: &Path) -> Option<Vec<(PathBuf, u64, Option<SystemTime>)>> {
@@ -95,26 +97,47 @@ impl References {
             self.errors.push(error);
         }
         for (path, len, _) in &signature {
-            let loaded = if *len > 32 * 1024 * 1024 {
-                Err("Font exceeds 32 MiB".into())
-            } else {
-                std::fs::read(path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|bytes| ReferenceFace::parse(Arc::new(bytes)))
-            };
-            match loaded {
-                Ok(face) => {
-                    if !self.faces.iter().any(|old| old.bytes == face.bytes) {
-                        self.faces.push(face);
-                    }
-                }
-                Err(error) => self.errors.push(format!(
-                    "{}: {error}",
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                )),
-            }
+            self.load_face(path, *len, || {
+                std::fs::read(path).map_err(|e| e.to_string())
+            });
         }
         self.signature = signature;
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn load_project_files(&mut self, files: &[(String, Vec<u8>)]) {
+        let mut fonts: Vec<_> = files
+            .iter()
+            .filter(|(path, _)| {
+                path.strip_prefix("reference-fonts/").is_some_and(|name| {
+                    !name.split('/').any(|part| part.starts_with('.'))
+                        && is_font_file(Path::new(name))
+                })
+            })
+            .collect();
+        fonts.sort_by(|a, b| a.0.cmp(&b.0));
+        for (name, bytes) in fonts {
+            self.load_face(Path::new(name), bytes.len() as u64, || Ok(bytes.clone()));
+        }
+    }
+
+    fn load_face(&mut self, path: &Path, len: u64, read: impl FnOnce() -> Result<Vec<u8>, String>) {
+        let loaded = if len > 32 * 1024 * 1024 {
+            Err("Font exceeds 32 MiB".into())
+        } else {
+            read().and_then(|bytes| ReferenceFace::parse(Arc::new(bytes)))
+        };
+        match loaded {
+            Ok(face) => {
+                if !self.faces.iter().any(|old| old.bytes == face.bytes) {
+                    self.faces.push(face);
+                }
+            }
+            Err(error) => self.errors.push(format!(
+                "{}: {error}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            )),
+        }
     }
     pub(crate) fn selected(&self, weight: f32) -> Vec<&ReferenceFace> {
         let mut groups = std::collections::BTreeMap::new();

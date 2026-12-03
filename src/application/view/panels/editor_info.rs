@@ -520,7 +520,30 @@ pub(crate) fn compare_section(app: &Workspace) -> impl WidgetView<Workspace> + u
             ))
         })
         .collect();
-    let incompatible = app.font.incompatible_count();
+    let names: Vec<_> = app.font.incompatible_names().map(str::to_owned).collect();
+    let incompatible = names.len();
+    let inspect = (!names.is_empty()).then(|| {
+        let row = if let [glyph] = names.as_slice() {
+            let glyph = glyph.clone();
+            recipes::Row::Secondary {
+                text: format!("Compare {glyph}"),
+                on_click: recipes::click(move |app| app.inspect_incompatible_glyph(&glyph)),
+            }
+        } else {
+            recipes::Row::Dropdown {
+                key: "Compare Incompatible Glyphs",
+                caption: "Compare glyph".into(),
+                choices: names.clone(),
+                chosen: None,
+                on_pick: std::sync::Arc::new(move |app, index| {
+                    if let Some(glyph) = names.get(index) {
+                        app.inspect_incompatible_glyph(glyph);
+                    }
+                }),
+            }
+        };
+        recipes::body_of(app, vec![recipes::Group::new("", vec![row])])
+    });
     section(
         app,
         "Compare",
@@ -536,13 +559,15 @@ pub(crate) fn compare_section(app: &Workspace) -> impl WidgetView<Workspace> + u
                         pal.role("warning")
                     },
                 ),
+                inspect,
             ),
         )),
     )
 }
 
-/// Features: an editable `features.fea` draft, with explicit Apply/Revert and
-/// generation of mark and mkmk lookups from anchors.
+/// Features: an editable `features.fea` draft, with explicit Apply/Revert,
+/// generation of mark and mkmk lookups from anchors, and generation of the
+/// Arabic joining features from glyph names.
 pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
     section(
@@ -555,6 +580,7 @@ pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + 
                     text_input(app.features_buf.clone(), |app: &mut Workspace, value| {
                         app.edit_features(value);
                     })
+                    .placeholder("OpenType feature code")
                     .insert_newline(masonry::widgets::InsertNewline::OnEnter)
                     .text_color(pal.text)
                     .clip(true),
@@ -566,6 +592,9 @@ pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + 
                     (
                         chip(pal, "Generate".into(), |app: &mut Workspace| {
                             app.generate_features();
+                        }),
+                        chip(pal, "Generate Joining".into(), |app: &mut Workspace| {
+                            app.generate_joining_features();
                         }),
                         chip(pal, "Apply".into(), |app: &mut Workspace| {
                             app.apply_features();

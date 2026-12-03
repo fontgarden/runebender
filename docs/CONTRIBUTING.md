@@ -39,6 +39,7 @@ cargo install --locked --git https://github.com/eliheuer/designbot \
 ```
 
 Ordinary unit tests use repository-owned synthetic fixtures and do not require a font checkout.
+`tests/fixtures/core` holds a small Latin font, and `tests/fixtures/arabic` holds an Arabic font for joining, marks, cursive attachment and right-to-left kerning; each folder has a `generate.py` that writes it.
 Tests behind `--features integration-fonts` additionally use the pinned Virtua Grotesk fixture checkout used by CI.
 Keep it outside this repository, or use an existing checkout at the same revision:
 
@@ -70,13 +71,22 @@ cargo test --workspace --features integration-fonts --locked -- --test-threads=1
 cargo doc --workspace --no-deps --locked
 ```
 
-CI also checks TOML formatting with `taplo fmt --check` and spelling with `typos`; tool versions and all platform-specific commands live in the [CI workflow](../.github/workflows/ci.yml).
+CI checks TOML formatting with `taplo fmt --config .github/taplo.toml --check` and spelling with `typos --config .github/typos.toml`.
+Tool versions and platform-specific commands are in the [CI workflow](../.github/workflows/ci.yml).
 For dependency changes, run the root and browser advisory checks described there and review both lockfiles when both workspaces are affected.
-On machines with less than 24 GiB RAM, set `CARGO_BUILD_JOBS=2` and run Cargo and browser checks sequentially, not in parallel.
+On laptops and hosts with less than 24 GiB of RAM, set `CARGO_BUILD_JOBS=2` and run Cargo and browser checks one at a time across all agents.
+Follow the [repository instructions](../AGENTS.md#build-and-test) for final cleanup.
 Shared editor changes also need the [browser build and smoke checks](../web/README.md#browser-quality-checks).
 Use [headless screenshots](UI-DESIGN.md#headless-screenshots) for visual work, but do not treat screenshots as proof of native input, accessibility, or GPU behavior.
 See [engine benchmarks](BENCHMARKS.md) for repeatable performance measurements rather than timing a debug build.
 Report the commands actually run, their results, and any missing prerequisites; never silently skip a meaningful assertion to make a check pass.
+
+## Dependency updates
+
+Run `cargo update` from the workspace whose lockfile you want to refresh.
+The pinned Cargo uses [the repository configuration](../.cargo/config.toml) to filter registry versions published within the last seven days, with an exception for versions already in the lockfile.
+When updating the Google Fonts compiler, match the editor’s ICU properties version to the [fontc workspace manifest](https://github.com/googlefonts/fontc/blob/main/Cargo.toml) and refresh both lockfiles.
+Run the locked checks after updating.
 
 ## Windows native crash evidence
 
@@ -100,24 +110,8 @@ Normal push and pull-request runs do not collect dumps.
 
 ## Architecture and source ownership
 
-Read the [canonical architecture guide](https://runebender.org/docs/architecture.html) and the relevant module header before moving code or adding a subsystem.
-These are responsibility boundaries, not a list of exclusive human maintainers:
-
-| Area | Owns |
-| --- | --- |
-| `src/font` | Canonical document and source identities, layer mutations, interpolation, history, proposals, and persistence. |
-| `src/outline`, `src/text`, `src/analysis` | Geometry, shaping and text behavior, and read-only measurements respectively. |
-| `src/formats` | Import/export adapters and format-specific metadata interpretation. |
-| `src/automation`, `src/workflows` | Guarded automation contracts and saved/live workflow execution. |
-| `src/ui` | Toolkit-independent view state and layout data. |
-| `src/application` | Commands, Xilem/Masonry views, platform services, and native/browser hosts. |
-| `web` | Browser packaging and compatibility adapter, not a second editor implementation. |
-
-`font::project::Project` owns the in-memory document.
-Use its layer/source operations for edits and its save path for open documents; keep file dialogs, widget state, and platform processes outside the font engine.
-Keep Norad, Babelfont, and fontdrasil conversions at their existing adapter boundaries rather than spreading alternate document models through callers.
-Views read workspace state, commands express intent, and the engine owns reusable font behavior.
-Interface changes follow the [design principles](https://runebender.org/docs/design-principles.html) and [panel language](UI-DESIGN.md), including existing design tokens and controls.
+Use the [module map](ARCHITECTURE.md) to find the owner of a change and read the relevant module header before editing.
+For interface changes, follow the [design principles](https://runebender.org/docs/design-principles.html) and [panel language](UI-DESIGN.md).
 
 ## Review and policy
 

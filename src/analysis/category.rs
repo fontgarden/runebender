@@ -7,7 +7,7 @@
 //! category groups). The mapping in `from_codepoint` is the same one
 //! the editor uses everywhere, so every interface filters the same way.
 
-use unicode_general_category::{GeneralCategory, get_general_category};
+use icu_properties::{CodePointMapData, props::GeneralCategory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 /// A coarse glyph bucket used by the grid-view category filter.
@@ -65,7 +65,7 @@ impl GlyphCategory {
     /// Glyphs without a codepoint, such as `.notdef`, never reach
     /// this function. The caller should assign them `Other`.
     pub fn from_codepoint(c: char) -> Self {
-        match get_general_category(c) {
+        match CodePointMapData::<GeneralCategory>::new().get(c) {
             GeneralCategory::UppercaseLetter
             | GeneralCategory::LowercaseLetter
             | GeneralCategory::TitlecaseLetter
@@ -111,6 +111,14 @@ mod tests {
         assert_eq!(GlyphCategory::from_codepoint('A'), GlyphCategory::Letter);
         assert_eq!(GlyphCategory::from_codepoint('z'), GlyphCategory::Letter);
         assert_eq!(GlyphCategory::from_codepoint('α'), GlyphCategory::Letter);
+    }
+
+    #[test]
+    fn combining_double_caron_is_a_mark() {
+        assert_eq!(
+            GlyphCategory::from_codepoint('\u{1ACF}'),
+            GlyphCategory::Mark
+        );
     }
 
     #[test]

@@ -17,7 +17,9 @@ use std::sync::Arc;
 use masonry::kurbo::{BezPath, Point};
 use runebender::text::buffer::{TextBuffer, TextDirection, TextGlyphInventory, TextKerningModel};
 
-use crate::application::font_model::FontModel;
+use crate::application::font_model::{FontModel, LiveLayoutSource};
+use runebender::text::kern_direction::{KernDirection, KernDirections};
+use runebender::text::layout_tables::LayoutOverrides;
 
 /// What the view can carry.
 ///
@@ -37,6 +39,9 @@ pub(crate) struct TextInputs {
     /// The glyph being edited and its unsaved outline, drawn in place of its entry above.
     live_outline: Option<(String, Arc<BezPath>)>,
     compiled: Option<Arc<Vec<u8>>>,
+    /// The committed inputs and builder of `compiled`, when it is the live layout of the
+    /// active master; a gesture shapes the line from them with its own values in place.
+    live_layout: Option<LiveLayoutSource>,
     normalized: Vec<f64>,
     line_height: f64,
     ascender: f64,
@@ -85,6 +90,7 @@ impl PartialEq for TextInputs {
                 (None, None) => true,
                 _ => false,
             }
+            && self.live_layout == other.live_layout
             && match (&self.live_outline, &other.live_outline) {
                 (Some((a_name, a)), Some((b_name, b))) => a_name == b_name && same(a, b),
                 (None, None) => true,
@@ -122,13 +128,113 @@ enum OutlineSource {
         index: Arc<std::collections::HashMap<String, usize>>,
         outlines: Vec<Arc<BezPath>>,
     },
-    /// A compiled font at one location. A glyph is drawn the first time text shows it;
-    /// drawing all of them after every compile took longer than the rest of a rebuild.
-    Compiled {
-        font: Arc<runebender::font::compiler::CompiledFont>,
-        normalized: Vec<f64>,
-        drawn: std::sync::Mutex<std::collections::HashMap<String, Option<Arc<BezPath>>>>,
+    /// The live masters interpolated at one location between them.
+    Interpolated(InterpolatedOutlines),
+}
+
+/// One master's drawn outlines, as the interpolated text reads them.
+enum MasterOutlineSet {
+    /// The active master: the glyph list's outlines, in its order, with its name index.
+    Model {
+        index: Arc<std::collections::HashMap<String, usize>>,
+        outlines: Vec<Arc<BezPath>>,
     },
+    /// Another master, by glyph name.
+    Listed(crate::application::font_model::MasterOutlines),
+}
+
+impl MasterOutlineSet {
+    fn get(&self, name: &str) -> Option<&Arc<BezPath>> {
+        match self {
+            Self::Model { index, outlines } => outlines.get(*index.get(name)?),
+            Self::Listed(outlines) => outlines.get(name),
+        }
+    }
+}
+
+/// The outlines of the live masters, blended at one location for each glyph alone.
+///
+/// A glyph is drawn the first time text shows it; drawing every glyph after each edit would
+/// take longer than the rest of a rebuild.
+/// A glyph whose outlines do not have the same structure in every master that has it, or that
+/// has no layer at the default location, is drawn from the master nearest to the location,
+/// as its layout values are.
+struct InterpolatedOutlines {
+    /// Each master's normalized location and outlines, in master order.
+    masters: Vec<(runebender::font::var_model::Location, MasterOutlineSet)>,
+    target: runebender::font::var_model::Location,
+    /// The active master, which wins a tie for the nearest master.
+    preferred: usize,
+    /// The weights of each set of masters, by their indexes.
+    weights: std::sync::Mutex<std::collections::HashMap<Vec<usize>, Option<Vec<f64>>>>,
+    drawn: std::sync::Mutex<std::collections::HashMap<String, Option<Arc<BezPath>>>>,
+}
+
+impl InterpolatedOutlines {
+    fn contains(&self, name: &str) -> bool {
+        self.masters
+            .iter()
+            .any(|(_, outlines)| outlines.get(name).is_some())
+    }
+
+    fn get(&self, name: &str) -> Option<Arc<BezPath>> {
+        use runebender::font::var_model::{VariationModel, locations_match, squared_distance};
+        let mut drawn = self.drawn.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(found) = drawn.get(name) {
+            return found.clone();
+        }
+        let present: Vec<(usize, &Arc<BezPath>)> = self
+            .masters
+            .iter()
+            .enumerate()
+            .filter_map(|(index, (_, outlines))| Some((index, outlines.get(name)?)))
+            .collect();
+        let outline = if present.is_empty() {
+            None
+        } else if let Some((_, exact)) = present
+            .iter()
+            .find(|(index, _)| locations_match(&self.masters[*index].0, &self.target))
+        {
+            Some((*exact).clone())
+        } else {
+            let indexes: Vec<usize> = present.iter().map(|(index, _)| *index).collect();
+            let weights = self
+                .weights
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .entry(indexes.clone())
+                .or_insert_with(|| {
+                    let locations: Vec<_> = indexes
+                        .iter()
+                        .map(|index| self.masters[*index].0.clone())
+                        .collect();
+                    VariationModel::new(&locations)
+                        .and_then(|model| model.weights(&self.target))
+                        .ok()
+                })
+                .clone();
+            let paths: Vec<&BezPath> = present.iter().map(|(_, path)| path.as_ref()).collect();
+            weights
+                .and_then(|weights| runebender::outline::glyph_paths::blend_paths(&paths, &weights))
+                .map(Arc::new)
+                .or_else(|| {
+                    // The nearest master, with the active one winning a tie.
+                    present
+                        .iter()
+                        .min_by(|(a, _), (b, _)| {
+                            let distance = |index: usize| {
+                                squared_distance(&self.masters[index].0, &self.target)
+                            };
+                            distance(*a)
+                                .total_cmp(&distance(*b))
+                                .then((*a != self.preferred).cmp(&(*b != self.preferred)))
+                        })
+                        .map(|(_, path)| (*path).clone())
+                })
+        };
+        drawn.insert(name.to_owned(), outline.clone());
+        outline
+    }
 }
 
 impl Default for GlyphOutlines {
@@ -146,19 +252,46 @@ impl PartialEq for GlyphOutlines {
 }
 
 impl GlyphOutlines {
-    fn compiled(font: Arc<runebender::font::compiler::CompiledFont>, normalized: Vec<f64>) -> Self {
-        Self(Arc::new(OutlineSource::Compiled {
-            font,
-            normalized,
-            drawn: std::sync::Mutex::default(),
-        }))
+    /// The live masters of `font`, each glyph interpolated alone at `target` when text shows it.
+    fn interpolated(font: &FontModel, target: runebender::font::var_model::Location) -> Self {
+        let active = font.active();
+        let masters = font
+            .project
+            .master_locations()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, location)| {
+                let outlines = if index == active {
+                    MasterOutlineSet::Model {
+                        index: font.name_index(),
+                        outlines: font
+                            .glyphs
+                            .iter()
+                            .map(|glyph| glyph.outline.clone())
+                            .collect(),
+                    }
+                } else {
+                    MasterOutlineSet::Listed(font.master_outlines(index)?)
+                };
+                Some((location.clone(), outlines))
+            })
+            .collect();
+        Self(Arc::new(OutlineSource::Interpolated(
+            InterpolatedOutlines {
+                masters,
+                target,
+                preferred: active,
+                weights: std::sync::Mutex::default(),
+                drawn: std::sync::Mutex::default(),
+            },
+        )))
     }
 
     fn contains(&self, name: &str) -> bool {
         match &*self.0 {
             OutlineSource::Listed(outlines) => outlines.contains_key(name),
             OutlineSource::Model { index, .. } => index.contains_key(name),
-            OutlineSource::Compiled { font, .. } => font.glyph_ids.contains_key(name),
+            OutlineSource::Interpolated(interpolated) => interpolated.contains(name),
         }
     }
 
@@ -166,39 +299,21 @@ impl GlyphOutlines {
         match &*self.0 {
             OutlineSource::Listed(outlines) => outlines.get(name).cloned(),
             OutlineSource::Model { index, outlines } => outlines.get(*index.get(name)?).cloned(),
-            OutlineSource::Compiled {
-                font,
-                normalized,
-                drawn,
-            } => {
-                let mut drawn = drawn.lock().unwrap_or_else(|error| error.into_inner());
-                if let Some(found) = drawn.get(name) {
-                    return found.clone();
-                }
-                let outline = match font.outline(name, normalized) {
-                    Ok(outline) => outline.map(Arc::new),
-                    Err(error) => {
-                        runebender::text::shape::log_shaping_failure(&error);
-                        None
-                    }
-                };
-                drawn.insert(name.to_owned(), outline.clone());
-                outline
-            }
+            OutlineSource::Interpolated(interpolated) => interpolated.get(name),
         }
     }
 }
 
-/// The compiled preview font read at one normalized location: every glyph's outline and
-/// advance, which take a pass over the whole binary to extract.
-pub(crate) struct CachedTextLocation {
-    kerning: Arc<TextKerningModel>,
-    compiled: Arc<runebender::font::compiler::CompiledFont>,
-    normalized: Vec<f64>,
+/// The text between masters at one location: the interpolated outlines, and the inventory with
+/// the interpolated advances.
+pub(crate) struct CachedInterpolatedText {
+    /// The document revision, the active master, the glyph count and the location bits.
+    key: (u64, usize, usize, Vec<u64>),
     outlines: GlyphOutlines,
-    advances: std::collections::HashMap<String, f64>,
+    /// The advances of the live layout at the location.
+    advances: Arc<std::collections::HashMap<String, f64>>,
     /// The inventory these advances were applied to, and the result. Applying them walks every
-    /// glyph, so it is done once for a compiled font and inventory, not on every rebuild.
+    /// glyph, so it is done once for an inventory and a set of advances, not on every rebuild.
     base_inventory: Arc<TextGlyphInventory>,
     inventory: Arc<TextGlyphInventory>,
 }
@@ -306,6 +421,7 @@ impl TextInputs {
             outlines: Self::model_outlines(font),
             live_outline: None,
             compiled: None,
+            live_layout: None,
             normalized: Vec::new(),
             line_height: (font.units_per_em().max(font.ascender()) - font.descender()).max(1.0),
             ascender: font.ascender(),
@@ -322,7 +438,7 @@ impl TextInputs {
 
     pub(crate) fn for_editor(app: &crate::application::workspace::Workspace) -> Self {
         let inputs = Self::for_glyph(&app.font, app.session.root_glyph());
-        inputs.located(&app.font, &app.axis_values, app.on_active_master())
+        inputs.located(&app.font, &app.axis_values)
     }
 
     /// Read a master and remember the glyph whose editor tab is open.
@@ -336,92 +452,77 @@ impl TextInputs {
         inputs
     }
 
-    /// Preview the live variable font at the sliders' user coordinates.
-    /// Advances, kerning, substitutions and outlines come from the same binary.
+    /// Preview the live font at the sliders' user coordinates.
+    ///
+    /// Advances, kerning, marks and substitutions come from layout tables built from live
+    /// values at the location; see [`FontModel::live_layout`].
+    /// Outlines come from the live source at a master, and between masters from the live
+    /// masters, each glyph interpolated alone.
+    /// No compiled font takes part, so a glyph that does not interpolate changes only itself.
     pub(crate) fn with_location(self, font: &FontModel, values: &[f64]) -> Self {
-        self.located(font, values, false)
+        self.located(font, values)
     }
 
-    fn located(mut self, font: &FontModel, values: &[f64], editing_master: bool) -> Self {
+    fn located(mut self, font: &FontModel, values: &[f64]) -> Self {
         if font.glyphs.is_empty() {
             return self;
         }
-        self.normalized = font
-            .axes
-            .iter()
-            .enumerate()
-            .map(|(index, axis)| {
-                axis.user_to_normalized(values.get(index).copied().unwrap_or(axis.default))
-            })
-            .collect();
-        // An outline nudge invalidates the compiled font. Keep shaping with
-        // the previous binary during the rebuild so neighbors keep their origins.
-        // At a master the outlines themselves always come from the live source.
-        let compiled = match font.preview_font() {
-            Ok(Some(compiled)) => Some(compiled),
-            Ok(None) if editing_master => font
-                .text_location
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .as_ref()
-                .filter(|c| c.kerning == self.kerning)
-                .map(|c| c.compiled.clone()),
-            _ => None,
-        };
-        if let Some(compiled) = compiled {
-            self.normalized = compiled
-                .axis_tags
+        self.normalized = font.normalized_values(values);
+        // The tables come from the live values at this location, built in this call.
+        // When the feature code does not compile, they are the last that did.
+        let live = font.live_layout(values);
+        if let Some(tables) = live.font.clone() {
+            self.compiled = Some(tables);
+            self.live_layout = live.source.clone();
+        }
+        // At a master the advances in the inventory and the outlines are already live.
+        if font.at_active_master(values) {
+            return self;
+        }
+        let key = (
+            font.project.document_revision(),
+            font.active(),
+            font.glyphs.len(),
+            self.normalized
                 .iter()
-                .map(|tag| {
-                    font.axes
-                        .iter()
-                        .position(|axis| axis.tag == *tag)
-                        .map(|index| self.normalized[index])
-                        .unwrap_or(0.0)
-                })
-                .collect();
-            let mut cache = font
-                .text_location
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let fresh = cache.as_ref().is_some_and(|c| {
-                Arc::ptr_eq(&c.compiled, &compiled)
-                    && c.normalized == self.normalized
-                    && Arc::ptr_eq(&c.base_inventory, &self.inventory)
-            });
-            if !fresh {
-                let outlines = GlyphOutlines::compiled(compiled.clone(), self.normalized.clone());
-                let advances: std::collections::HashMap<String, f64> = compiled
-                    .advances(&self.normalized)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
+                .map(|value| value.to_bits())
+                .collect(),
+        );
+        let mut cache = font
+            .interpolated_text
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let outlines = match cache.as_ref().filter(|cached| cached.key == key) {
+            Some(cached) => cached.outlines.clone(),
+            None => GlyphOutlines::interpolated(font, font.normalized_location(values)),
+        };
+        let inventory = match cache.as_ref().filter(|cached| {
+            Arc::ptr_eq(&cached.advances, &live.advances)
+                && Arc::ptr_eq(&cached.base_inventory, &self.inventory)
+        }) {
+            Some(cached) => cached.inventory.clone(),
+            None => {
                 let mut inventory = (*self.inventory).clone();
-                for (name, advance) in &advances {
+                for (name, advance) in live.advances.iter() {
                     inventory.set_advance(name.clone(), *advance);
                 }
-                *cache = Some(CachedTextLocation {
-                    kerning: self.kerning.clone(),
-                    compiled: compiled.clone(),
-                    normalized: self.normalized.clone(),
-                    outlines,
-                    advances,
-                    base_inventory: self.inventory.clone(),
-                    inventory: Arc::new(inventory),
-                });
+                Arc::new(inventory)
             }
-            let located = cache.as_ref().expect("the location was just read");
-            if !editing_master {
-                self.outlines = located.outlines.clone();
-            }
-            self.compiled = Some(compiled.bytes.clone());
-            if let Some((active, _, width)) = &mut self.active_glyph
-                && let Some(advance) = located.advances.get(active.as_str())
-            {
-                *width = *advance;
-            }
-            self.inventory = located.inventory.clone();
+        };
+        *cache = Some(CachedInterpolatedText {
+            key,
+            outlines: outlines.clone(),
+            advances: live.advances.clone(),
+            base_inventory: self.inventory.clone(),
+            inventory: inventory.clone(),
+        });
+        if let Some((active, _, width)) = &mut self.active_glyph
+            && let Some(advance) = live.advances.get(active.as_str())
+        {
+            *width = *advance;
         }
+        self.outlines = outlines;
+        self.inventory = inventory;
         self
     }
 
@@ -474,12 +575,14 @@ impl TextInputs {
     /// Apply preview-only OpenType feature and locale choices.
     pub(crate) fn with_shaping_options(
         mut self,
-        disabled: &std::collections::HashSet<String>,
+        overrides: &std::collections::BTreeMap<String, bool>,
         script: Option<&str>,
         language: Option<&str>,
     ) -> Self {
-        self.feature_overrides = disabled.iter().map(|tag| (tag.clone(), false)).collect();
-        self.feature_overrides.sort();
+        self.feature_overrides = overrides
+            .iter()
+            .map(|(tag, &on)| (tag.clone(), on))
+            .collect();
         self.script = script.map(str::to_string);
         self.language = language.map(str::to_string);
         self
@@ -501,6 +604,32 @@ pub(crate) struct TextState {
     /// Outlines by glyph name, so painting does not touch the font.
     outlines: GlyphOutlines,
     live_outline: Option<(String, Arc<BezPath>)>,
+    /// What the line is shaped from when no gesture is in progress.
+    committed: CommittedLayout,
+    /// The values of the gesture in progress that the line is shaped with; empty without one.
+    overrides: LayoutOverrides,
+    /// What the kerning writer of fontc does with each pair, read from the committed shaping
+    /// font when the metrics card first asks.
+    kern_directions: std::cell::OnceCell<KernDirections>,
+}
+
+/// The shaping inputs of the line as the app supplied them, from committed values.
+struct CommittedLayout {
+    compiled: Option<Arc<Vec<u8>>>,
+    normalized: Vec<f64>,
+    inventory: Arc<TextGlyphInventory>,
+    source: Option<LiveLayoutSource>,
+}
+
+impl CommittedLayout {
+    fn of(inputs: &TextInputs) -> Self {
+        Self {
+            compiled: inputs.compiled.clone(),
+            normalized: inputs.normalized.clone(),
+            inventory: inputs.inventory.clone(),
+            source: inputs.live_layout.clone(),
+        }
+    }
 }
 
 impl TextState {
@@ -531,6 +660,7 @@ impl TextState {
             outlines: GlyphOutlines::default(),
             live_outline: None,
             compiled: None,
+            live_layout: None,
             normalized: Vec::new(),
             line_height: 1000.0,
             ascender: 800.0,
@@ -560,14 +690,11 @@ impl TextState {
         // The stored text holds a line break as a line ending, so restore it as one.
         buffer.insert_text(&inputs.initial);
         if let Some((name, codepoint, advance)) = &inputs.active_glyph {
-            let existing = {
-                buffer
-                    .iter()
-                    .position(|sort| sort.glyph_name() == Some(name.as_str()))
-            };
-            match existing {
-                Some(index) => {
-                    buffer.activate_sort(index);
+            // The open glyph can also be another glyph of a sort's cluster, such as the dots
+            // that `ccmp` gives a letter.
+            match buffer.find_glyph(name) {
+                Some((index, cluster_glyph)) => {
+                    buffer.activate_cluster_glyph(index, cluster_glyph);
                 }
                 None if buffer.is_empty() => {
                     // An empty line still needs the open glyph as an edit target.
@@ -588,6 +715,9 @@ impl TextState {
             descender: inputs.descender,
             outlines: inputs.outlines.clone(),
             live_outline: inputs.live_outline.clone(),
+            committed: CommittedLayout::of(inputs),
+            overrides: LayoutOverrides::default(),
+            kern_directions: std::cell::OnceCell::new(),
         }
     }
 
@@ -626,6 +756,97 @@ impl TextState {
         self.line_height = inputs.line_height;
         self.ascender = inputs.ascender;
         self.descender = inputs.descender;
+        // New inputs hold every committed value; a gesture still in progress applies its
+        // values again through `follow`.
+        self.committed = CommittedLayout::of(inputs);
+        self.overrides = LayoutOverrides::default();
+        self.kern_directions = std::cell::OnceCell::new();
+    }
+
+    /// Whether the line is shaped by the live layout, which `follow` can rebuild with the
+    /// values of a gesture.
+    pub(crate) fn has_live_layout(&self) -> bool {
+        self.committed.source.is_some()
+    }
+
+    /// Whether an edit of `layer` changes the layout values that the line is shaped from.
+    pub(crate) fn reads_layer(&self, layer: &runebender::font::variable::LayerId) -> bool {
+        self.committed
+            .source
+            .as_ref()
+            .is_some_and(|source| source.reads_layer(layer))
+    }
+
+    /// Shape the line with the values of a gesture in progress in place of the committed ones,
+    /// at a master or between masters.
+    ///
+    /// The shaping font comes from the same builder and the same call as the committed one,
+    /// so a drag step and the commit of the same values give the same layout.
+    /// Empty overrides restore the committed font.
+    /// Overrides equal to the committed values build nothing.
+    /// Returns whether the shaping inputs changed.
+    pub(crate) fn follow(&mut self, overrides: &LayoutOverrides) -> bool {
+        let Some(source) = &self.committed.source else {
+            return false;
+        };
+        // The values of the edited master, at the displayed location, with the composites that
+        // take dragged anchors.
+        let overrides = source.locate(overrides);
+        if overrides == self.overrides {
+            return false;
+        }
+        let (compiled, inventory) = if overrides.is_empty() {
+            (
+                self.committed.compiled.clone(),
+                self.committed.inventory.clone(),
+            )
+        } else {
+            let Some(font) = source.build(&overrides) else {
+                return false;
+            };
+            // Nominal widths, and the right edge of a right-to-left line, read the inventory.
+            let mut inventory = (*self.committed.inventory).clone();
+            for glyph in &overrides.glyphs {
+                if inventory.advance(&glyph.name).is_some() {
+                    inventory.set_advance(glyph.name.clone(), glyph.advance);
+                }
+            }
+            (Some(font), Arc::new(inventory))
+        };
+        self.overrides = overrides;
+        self.buffer.set_shared_glyph_inventory(inventory);
+        self.buffer
+            .set_compiled_font(compiled, self.committed.normalized.clone());
+        self.buffer.refresh_shaping();
+        true
+    }
+
+    /// What the kerning writer of fontc does with a pair of UFO glyph or group names, by the
+    /// rules of [`KernDirections`], read from the committed shaping font of the line.
+    /// `None` when the line has no shaping font.
+    pub(crate) fn kern_direction(&self, first: &str, second: &str) -> Option<KernDirection> {
+        let bytes = self.committed.compiled.as_ref()?;
+        let directions = self.kern_directions.get_or_init(|| {
+            runebender::text::shape::ShapingFont::from_bytes((**bytes).clone())
+                .map(|font| KernDirections::from_font(&font))
+                .unwrap_or_default()
+        });
+        let side = |name: &'_ str| -> Vec<String> {
+            self.buffer
+                .group_members(name)
+                .map(<[String]>::to_vec)
+                .unwrap_or_else(|| vec![name.to_owned()])
+        };
+        let (first, second) = (side(first), side(second));
+        Some(directions.pair(
+            first.iter().map(String::as_str),
+            second.iter().map(String::as_str),
+        ))
+    }
+
+    /// The active sort and its layout origin.
+    pub(crate) fn active_placement(&self) -> Option<(usize, Point)> {
+        Some((self.buffer.active_sort()?, self.active_origin()?))
     }
 
     fn outline(&self, name: &str) -> Option<Arc<BezPath>> {
@@ -688,7 +909,9 @@ impl TextState {
             &display
         };
         let layout = buffer.layout(self.line_height);
-        let active = buffer.active_sort();
+        let active = buffer
+            .active_sort()
+            .map(|index| (index, buffer.active_cluster_glyph()));
         let selection = buffer.selection_range();
         layout
             .items
@@ -698,7 +921,8 @@ impl TextState {
                 if sort.is_absorbed() {
                     return None;
                 }
-                let name = sort.glyph_name()?;
+                // Every glyph of a cluster is drawn, each with its own outline.
+                let name = buffer.item_glyph_name(item)?;
                 let outline = self.outline(name)?;
                 let cluster_end = ((item.index + 1)..buffer.len())
                     .find(|index| !buffer.sort(*index).is_some_and(|sort| sort.is_absorbed()))
@@ -708,12 +932,13 @@ impl TextState {
                     .is_some_and(|range| range.start < cluster_end && range.end > item.index);
                 Some(PlacedSort {
                     index: item.index,
+                    cluster_glyph: item.cluster_glyph,
                     outline: outline.clone(),
                     origin: Point::new(item.x, item.y),
                     advance: item.advance_width,
                     nominal_width: item.nominal_width,
                     spacing_before: item.spacing_before,
-                    active: active == Some(item.index),
+                    active: active == Some((item.index, item.cluster_glyph)),
                     selected,
                 })
             })
@@ -740,78 +965,87 @@ impl TextState {
         Point::new(layout.cursor_x, layout.cursor_y)
     }
 
-    /// Layout origin of the sort whose glyph is open in the outline editor.
+    /// Layout origin of the glyph that is open in the outline editor: the active sort's own
+    /// glyph, or the glyph of its cluster that is being edited.
     pub(crate) fn active_origin(&self) -> Option<Point> {
         let active = self.buffer.active_sort()?;
+        let cluster_glyph = self.buffer.active_cluster_glyph();
         self.buffer
             .layout(self.line_height)
             .items
             .iter()
-            .find(|item| item.index == active)
+            .find(|item| item.index == active && item.cluster_glyph == cluster_glyph)
             .map(|item| Point::new(item.x, item.y))
     }
 
-    /// Prefer visible ink where two heavily kerned advance boxes overlap.
-    pub(crate) fn kern_hit(&self, at: Point) -> Option<usize> {
+    /// The glyph whose ink is under `at`: its sort and its place in the sort's cluster.
+    /// The glyph drawn last wins, so a mark wins over the base it sits on.
+    fn ink_hit(&self, at: Point) -> Option<(usize, Option<usize>)> {
         use masonry::kurbo::Shape;
         let layout = self.buffer.layout(self.line_height);
-        for item in layout.items.iter().rev() {
-            let Some(name) = self.buffer.sort(item.index).and_then(|s| s.glyph_name()) else {
-                continue;
-            };
-            if self
-                .outline(name)
+        layout.items.iter().rev().find_map(|item| {
+            let name = self.buffer.item_glyph_name(item)?;
+            self.outline(name)
                 .is_some_and(|p| p.winding(Point::new(at.x - item.x, at.y - item.y)) != 0)
-            {
-                return Some(item.index);
-            }
-        }
-        self.buffer
-            .hit_test(at.x, at.y, self.line_height, self.ascender, self.descender)
-            .active_sort
+                .then_some((item.index, item.cluster_glyph))
+        })
     }
 
-    /// A click: put the caret there, and report the sort under it.
-    pub(crate) fn click(&mut self, at: Point) -> Option<usize> {
-        let hit = self
-            .buffer
-            .hit_test(at.x, at.y, self.line_height, self.ascender, self.descender);
+    /// The shaped glyph targeted by the pointer, including its position within a cluster.
+    pub(crate) fn glyph_hit(&self, at: Point) -> Option<(usize, Option<usize>)> {
+        self.ink_hit(at).or_else(|| {
+            let hit =
+                self.buffer
+                    .hit_test(at.x, at.y, self.line_height, self.ascender, self.descender);
+            Some((hit.active_sort?, hit.cluster_glyph))
+        })
+    }
+
+    /// A click: put the caret there, and report the sort under it with the glyph of its
+    /// cluster.
+    /// Ink wins over a sort box, so a click on a mark, or on the dots of a letter that `ccmp`
+    /// decomposes, reports that glyph.
+    pub(crate) fn click(&mut self, at: Point) -> Option<(usize, Option<usize>)> {
+        let glyph = self.glyph_hit(at);
         self.buffer
             .place_cursor_at(at.x, at.y, self.line_height, self.ascender, self.descender);
-        hit.active_sort
+        glyph
     }
 
     /// Activate the sort box under `at` without moving the text caret.
     pub(crate) fn activate_at(&mut self, at: Point) -> Option<String> {
-        let activation = self.buffer.activate_sort_at(
+        if let Some((index, cluster_glyph)) = self.ink_hit(at) {
+            return self.activate(index, cluster_glyph);
+        }
+        self.buffer.activate_sort_at(
             at.x,
             at.y,
             self.line_height,
             self.ascender,
             self.descender,
         )?;
-        self.buffer
-            .sort(activation.index)
-            .and_then(|sort| sort.glyph_name())
-            .map(str::to_string)
+        self.buffer.active_glyph_name().map(str::to_string)
     }
 
-    /// Make a sort the one being edited, and report its glyph.
-    pub(crate) fn activate(&mut self, index: usize) -> Option<String> {
-        self.buffer.activate_sort(index).then(|| {
-            self.buffer
-                .sort(index)
-                .and_then(|sort| sort.glyph_name())
-                .map(str::to_string)
-        })?
+    /// Make a glyph of a sort's cluster the one being edited, and report its name.
+    /// `None` is the sort's own glyph.
+    pub(crate) fn activate(
+        &mut self,
+        index: usize,
+        cluster_glyph: Option<usize>,
+    ) -> Option<String> {
+        self.buffer
+            .activate_cluster_glyph(index, cluster_glyph)
+            .then(|| self.buffer.active_glyph_name().map(str::to_string))?
     }
 }
 
-/// One sort, ready to draw.
+/// One glyph of a sort, ready to draw.
 pub(crate) struct PlacedSort {
     pub nominal_width: f64,
     pub spacing_before: f64,
     pub index: usize,
+    pub cluster_glyph: Option<usize>,
     pub outline: Arc<BezPath>,
     pub origin: Point,
     pub advance: f64,
@@ -925,7 +1159,11 @@ mod tests {
 
     #[test]
     fn shaping_options_reach_the_widget_buffer() {
-        let disabled = std::collections::HashSet::from(["liga".to_string(), "kern".to_string()]);
+        let overrides = std::collections::BTreeMap::from([
+            ("liga".to_string(), false),
+            ("kern".to_string(), false),
+            ("ss01".to_string(), true),
+        ]);
         let inputs = TextInputs {
             context_id: (0, 0),
             inventory: TextGlyphInventory::default().into(),
@@ -933,6 +1171,7 @@ mod tests {
             outlines: GlyphOutlines::default(),
             live_outline: None,
             compiled: None,
+            live_layout: None,
             normalized: Vec::new(),
             line_height: 1000.0,
             ascender: 800.0,
@@ -945,13 +1184,17 @@ mod tests {
             script: None,
             language: None,
         }
-        .with_shaping_options(&disabled, Some("arab"), Some("ur"));
+        .with_shaping_options(&overrides, Some("arab"), Some("ur"));
 
         let state = TextState::new(&inputs);
 
         assert_eq!(
             state.buffer.feature_overrides(),
-            &[("kern".into(), false), ("liga".into(), false)]
+            &[
+                ("kern".into(), false),
+                ("liga".into(), false),
+                ("ss01".into(), true)
+            ]
         );
         assert_eq!(state.buffer.shaping_locale(), (Some("arab"), Some("ur")));
     }
@@ -981,6 +1224,7 @@ mod tests {
             outlines: GlyphOutlines::default(),
             live_outline: None,
             compiled: None,
+            live_layout: None,
             normalized: Vec::new(),
             line_height: 1000.0,
             ascender: 800.0,
@@ -1019,6 +1263,7 @@ mod tests {
             outlines: GlyphOutlines::default(),
             live_outline: None,
             compiled: None,
+            live_layout: None,
             normalized: Vec::new(),
             line_height: 1000.0,
             ascender: 800.0,
@@ -1072,6 +1317,84 @@ mod tests {
         );
         text.refresh(&refreshed);
         assert_eq!(positions(&text), before);
+
+        // A glyph whose contours no longer interpolate stops the complete preview, but not the
+        // live layout tables, which read no outlines.
+        let bold = app
+            .font
+            .project
+            .document_sources()
+            .nth(1)
+            .expect("a second source")
+            .default_layer();
+        app.font
+            .project
+            .edit_document_layer("tet-hb", &bold, |draft| {
+                draft.clear_contours();
+                Ok(())
+            })
+            .unwrap();
+        assert!(app.font.project.compile().is_err());
+        let layout = app.font.project.layout_revision();
+        let live_before = app.font.live_layout(&app.axis_values).font;
+        // Moving contour points does not rebuild the layout tables.
+        // Anchors are not selected: moving one changes mark positions, which is layout.
+        let nudge_contour = |app: &mut Workspace| {
+            app.apply_op(|s| {
+                let contour: Vec<_> = s
+                    .current_layer()
+                    .and_then(|layer| layer.contours().next())
+                    .map(|contour| contour.points().map(|point| point.id()).collect())
+                    .unwrap_or_default();
+                assert!(!contour.is_empty());
+                s.select_points(contour, false);
+                s.nudge(8.0, 0.0)
+            });
+        };
+        nudge_contour(&mut app);
+        assert_eq!(app.font.project.layout_revision(), layout);
+        let refreshed = TextInputs::for_editor(&app);
+        // At a master the line is shaped by the live layout tables, which the complete
+        // compile cannot stop and which a point edit does not rebuild.
+        let live = app.font.live_layout(&app.axis_values);
+        assert!(live.error.is_none());
+        assert!(Arc::ptr_eq(
+            refreshed.compiled.as_ref().expect("live layout tables"),
+            live.font.as_ref().expect("live layout tables"),
+        ));
+        assert!(Arc::ptr_eq(
+            live_before.as_ref().expect("live layout tables"),
+            live.font.as_ref().expect("live layout tables"),
+        ));
+        text.refresh(&refreshed);
+        assert_eq!(positions(&text), before);
+
+        // Between masters, with tet-hb still incompatible, the line is shaped by tables
+        // interpolated from the live masters, and a contour nudge does not move it.
+        let regular = app.font.master_axis_values(0);
+        let heavy = app.font.master_axis_values(1);
+        app.axis_values = regular
+            .iter()
+            .zip(&heavy)
+            .map(|(a, b)| (a + b) / 2.0)
+            .collect();
+        assert!(!app.font.at_active_master(&app.axis_values));
+        let between = TextInputs::for_editor(&app).with_text("فيرتوا غروتيسك");
+        assert!(between.compiled.is_some(), "a shaping font between masters");
+        let live = app.font.live_layout(&app.axis_values);
+        assert!(live.error.is_none(), "{:?}", live.error);
+        let mut text = TextState::new(&between);
+        let before = positions(&text);
+        assert!(before.len() > 4);
+        nudge_contour(&mut app);
+        assert_eq!(app.font.project.layout_revision(), layout);
+        let refreshed = TextInputs::for_editor(&app);
+        assert!(Arc::ptr_eq(
+            refreshed.compiled.as_ref().expect("live layout tables"),
+            between.compiled.as_ref().expect("live layout tables"),
+        ));
+        text.refresh(&refreshed);
+        assert_eq!(positions(&text), before);
     }
 
     #[cfg(feature = "integration-fonts")]
@@ -1102,11 +1425,11 @@ mod tests {
                 .is_some_and(|name| name.contains("kasra")),
             "the kasra remains an addressable shaped sort"
         );
-        let disabled = std::collections::HashSet::from(["rlig".to_string()]);
+        let overrides = std::collections::BTreeMap::from([("rlig".to_string(), false)]);
         let no_rlig = TextState::new(
             &TextInputs::new(&font)
                 .with_text(sample)
-                .with_shaping_options(&disabled, Some("arab"), Some("ur")),
+                .with_shaping_options(&overrides, Some("arab"), Some("ur")),
         );
         assert!(
             no_rlig
@@ -1200,7 +1523,9 @@ mod tests {
             .find(|item| item.index == 2)
             .expect("the lam-alef ligature has one visible item");
         assert_eq!(
-            state.click(Point::new(lam.x + lam.advance_width / 2.0, lam.y)),
+            state
+                .click(Point::new(lam.x + lam.advance_width / 2.0, lam.y))
+                .map(|(index, _)| index),
             Some(2),
             "pointer hit mapping resolves the visible ligature to its logical lam"
         );

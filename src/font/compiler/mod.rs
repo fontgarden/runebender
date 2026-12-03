@@ -6,9 +6,14 @@
 //! Preview and export share Babelfont's fontc source. No saved UFO, subprocess,
 //! Python environment or repository build script participates in this pipeline.
 
+#[cfg(test)]
+mod arabic_fixture_tests;
 mod hoi_export;
 mod metadata;
+mod preview_tolerance;
 pub use hoi_export::{HoiBakeOptions, HoiBakeReport};
+pub(crate) use metadata::glyph_category_from_values;
+pub use preview_tolerance::{PreviewChange, PreviewException};
 pub mod proof;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod proof_jobs;
@@ -25,20 +30,27 @@ use crate::text::shape::ShapingFont;
 
 type CompileResult = Result<Arc<CompiledFont>, String>;
 
+/// The revision and the designspace structure a compiled font was made from.
+type CompileKey = (
+    u64,
+    Option<super::model::designspace::CanonicalCompilerStructure>,
+);
+
 #[derive(Debug, Default)]
 pub(super) struct CompileCache {
-    key: Option<(
-        u64,
-        Option<super::model::designspace::CanonicalCompilerStructure>,
-    )>,
+    key: Option<CompileKey>,
     result: Option<Result<Arc<CompiledFont>, String>>,
+    /// What the snapshot of `result` changed so that it compiles; see
+    /// [`Project::preview_exceptions`].
+    exceptions: Arc<[PreviewException]>,
     pending: Option<PreviewJob>,
     /// Set while a pointer gesture is in progress; see [`Project::preview_hold`].
     hold: Arc<std::sync::atomic::AtomicBool>,
     /// When the sources last changed while a preview was wanted; the snapshot and compile
     /// wait until the edits pause.
-    #[cfg(not(target_arch = "wasm32"))]
-    wanted: Option<std::time::Instant>,
+    wanted: Option<web_time::Instant>,
+    #[cfg(target_arch = "wasm32")]
+    worker: Option<fn(Vec<u8>, PreviewJob)>,
 }
 
 /// How long the sources have to stay unchanged before a preview compile starts.
@@ -46,7 +58,6 @@ pub(super) struct CompileCache {
 /// A drag ends with a commit, and the next one often follows within a second. Compiling
 /// after every commit would take the snapshot on the UI thread each time and keep a compiler
 /// thread busy while the next drag wants the frame budget.
-#[cfg(not(target_arch = "wasm32"))]
 const PREVIEW_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(250);
 
 struct CompileSourceInput {
@@ -80,6 +91,8 @@ fn canonical_design_location(
 #[derive(Clone, Debug)]
 pub struct PreviewJob {
     finished: Arc<std::sync::Mutex<Option<CompileResult>>>,
+    /// What the snapshot of this job changed so that it compiles.
+    exceptions: Arc<[PreviewException]>,
 }
 
 impl PreviewJob {
@@ -91,10 +104,20 @@ impl PreviewJob {
             .is_some()
     }
 
+    /// Complete this particular job with the font or error returned by its worker.
+    #[cfg(target_arch = "wasm32")]
+    pub fn finish_worker(&self, result: Result<Arc<CompiledFont>, String>) {
+        *self
+            .finished
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(result);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
-    fn start(font: babelfont::Font) -> Self {
+    fn start(font: babelfont::Font, exceptions: Arc<[PreviewException]>) -> Self {
         let job = Self {
             finished: Arc::new(std::sync::Mutex::new(None)),
+            exceptions,
         };
         let output = job.finished.clone();
         std::thread::spawn(move || {
@@ -293,8 +316,12 @@ impl CompiledFont {
         font.features = features;
         let source = BabelfontIrSource::new(font, options);
         let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())
-            .map_err(|error| format!("{error:#?}"))?;
-        let bytes = stable_modified_timestamp(bytes)?;
+            .map_err(|error| one_line(&error.to_string()))?;
+        Self::from_bytes(stable_modified_timestamp(bytes)?)
+    }
+
+    /// Index the glyphs and variation axes of a compiled OpenType font for proofing.
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
         let shaping = ShapingFont::from_bytes(bytes.clone())?;
         use skrifa::MetadataProvider as _;
         let axis_tags = skrifa::FontRef::new(&bytes)
@@ -316,6 +343,98 @@ impl CompiledFont {
             glyph_ids,
         })
     }
+}
+
+/// A compiler message on one line, for a panel row or the status bar.
+///
+/// A feature-file error can span several lines; its first line names the fault,
+/// and the count of the other lines tells the reader that more text exists.
+fn one_line(message: &str) -> String {
+    let mut lines = message
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let first = lines.next().unwrap_or("the compiler failed").to_string();
+    match lines.count() {
+        0 => first,
+        more => format!("{first} (and {more} more lines)"),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_compiler_message_is_one_line() {
+    assert_eq!(
+        one_line("'tet-hb' has interpolation-incompatible paths"),
+        "'tet-hb' has interpolation-incompatible paths"
+    );
+    assert_eq!(
+        one_line("feature error\n  at line 3\n\n  at line 9\n"),
+        "feature error (and 2 more lines)"
+    );
+    assert_eq!(one_line(""), "the compiler failed");
+}
+
+#[cfg(test)]
+#[test]
+fn the_layout_revision_ignores_point_moves_and_outline_compatibility() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core/Core.designspace");
+    let mut project = Project::load(&path).unwrap();
+    let mut sources = project.document_sources();
+    let regular = sources.next().unwrap().default_layer();
+    let bold = sources.next().unwrap().default_layer();
+    drop(sources);
+    let glyph = project
+        .glyph_names()
+        .find(|name| {
+            project
+                .document_layer(name, &regular)
+                .is_some_and(|layer| layer.contours().next().is_some())
+        })
+        .expect("a glyph with contours")
+        .to_string();
+    let layout = project.layout_revision();
+    let revision = project.document_revision();
+
+    // A point move is a new document revision, but not a new layout.
+    let point = project
+        .document_layer(&glyph, &regular)
+        .unwrap()
+        .contours()
+        .next()
+        .unwrap()
+        .points()
+        .next()
+        .unwrap();
+    let (id, at) = (point.id(), point.position());
+    project
+        .edit_document_layer(&glyph, &regular, |draft| {
+            draft.set_point_position(id, at + kurbo::Vec2::new(8.0, 0.0))?;
+            Ok(())
+        })
+        .unwrap();
+    assert_ne!(project.document_revision(), revision);
+    assert_eq!(project.layout_revision(), layout);
+
+    // Contours that no longer interpolate stop the complete font, not the layout.
+    project
+        .edit_document_layer(&glyph, &bold, |draft| {
+            draft.clear_contours();
+            Ok(())
+        })
+        .unwrap();
+    assert!(project.compile().is_err());
+    assert_eq!(project.layout_revision(), layout);
+
+    // A width edit changes layout.
+    project
+        .edit_document_layer(&glyph, &regular, |draft| {
+            draft.set_width(777.0)?;
+            Ok(())
+        })
+        .unwrap();
+    assert_ne!(project.layout_revision(), layout);
 }
 
 /// Keep a compiled snapshot independent of the second when fontc finishes.
@@ -395,8 +514,46 @@ impl Project {
         feature_text: Option<&str>,
     ) -> Result<babelfont::Font, String> {
         let mut font = self.source_snapshot_with_features(feature_text)?;
+        self.propagate_component_anchors(&mut font);
         self.bake_hoi_snapshot(&mut font, HoiBakeOptions::default())?;
         Ok(font)
+    }
+
+    /// Give each composite without anchors the anchors of its components.
+    ///
+    /// fontc reads only the anchors a glyph has itself for UFO sources, so a letter built from
+    /// a base and a dot would take no marks in the compiled font.
+    /// The editor and the text line use [`effective_document_anchors`]; the compiled font
+    /// gets the same anchors here, so both attach marks in the same way.
+    ///
+    /// [`effective_document_anchors`]: super::composites::effective_document_anchors
+    fn propagate_component_anchors(&self, font: &mut babelfont::Font) {
+        for source in self.document_sources() {
+            let layer_id = source.default_layer();
+            let key = super::babelfont::layer_key(&layer_id);
+            for glyph in &mut font.glyphs.0 {
+                let Some(view) = self.document_layer(&glyph.name, &layer_id) else {
+                    continue;
+                };
+                if view.anchors().next().is_some() || view.components().next().is_none() {
+                    continue;
+                }
+                let anchors = super::composites::effective_document_anchors(view, |name| {
+                    self.document_layer(name, &layer_id)
+                });
+                if let Some(layer) = glyph.get_layer_mut(&key) {
+                    layer.anchors = anchors
+                        .into_iter()
+                        .map(|(name, point)| babelfont::Anchor {
+                            x: point.x,
+                            y: point.y,
+                            name,
+                            ..babelfont::Anchor::default()
+                        })
+                        .collect();
+                }
+            }
+        }
     }
 
     fn source_snapshot_with_features(
@@ -565,7 +722,7 @@ impl Project {
                 glyph.codepoints = layer.codepoints().map(u32::from).collect();
                 let explicit_category =
                     source_glyph_metadata.and_then(|metadata| metadata.category());
-                glyph.category = metadata::glyph_category_from_values(
+                glyph.category = glyph_category_from_values(
                     &glyph.name,
                     explicit_category,
                     layer.codepoints(),
@@ -597,124 +754,152 @@ impl Project {
         CompiledFont::build(self.babelfont_snapshot()?)
     }
 
-    /// Reuse the compiled revision when only the preview location changes.
-    fn compile_key(
-        &self,
-    ) -> (
-        u64,
-        Option<super::model::designspace::CanonicalCompilerStructure>,
-    ) {
+    /// The snapshot of the background preview compile, and what it changed so that it compiles.
+    ///
+    /// This is [`Self::babelfont_snapshot`] with the contours that do not interpolate removed,
+    /// and with each anchor that the default master lacks removed; see the module
+    /// `preview_tolerance`. One unfinished glyph then does not take interpolated outlines,
+    /// proofs and the axes panel from the whole font. Export uses the complete snapshot and
+    /// still reports the precise failure.
+    pub fn preview_snapshot(&self) -> Result<(babelfont::Font, Vec<PreviewException>), String> {
+        let mut font = self.babelfont_snapshot()?;
+        let exceptions = preview_tolerance::make_tolerant(&mut font)?;
+        Ok((font, exceptions))
+    }
+
+    /// The glyphs that the current compiled preview shows differently from their sources, in
+    /// glyph name order.
+    ///
+    /// The list belongs to the result of [`Self::compiled_preview`] or
+    /// [`Self::request_preview`], and it is empty while no preview result is ready.
+    pub fn preview_exceptions(&self) -> Arc<[PreviewException]> {
+        self.compile_cache().exceptions.clone()
+    }
+
+    fn compile_key(&self) -> CompileKey {
         (self.variable.revision, self.compiler_structure())
+    }
+
+    fn compile_cache(&self) -> std::sync::MutexGuard<'_, CompileCache> {
+        self.variable
+            .compiled
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     /// Reuse a compiled revision for headless callers and deterministic proofs.
     pub fn compiled_preview(&self) -> Result<Arc<CompiledFont>, String> {
         let key = self.compile_key();
-        let mut cache = self
-            .variable
-            .compiled
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let mut cache = self.compile_cache();
         if cache.key.as_ref() != Some(&key) || cache.result.is_none() {
-            cache.result = Some(self.compile().map(Arc::new));
+            let (result, exceptions) = match self.preview_snapshot() {
+                Ok((font, exceptions)) => {
+                    (CompiledFont::build(font).map(Arc::new), exceptions.into())
+                }
+                Err(error) => (Err(error), Arc::from([])),
+            };
+            cache.result = Some(result);
+            cache.exceptions = exceptions;
             cache.key = Some(key);
             cache.pending = None;
+            cache.wanted = None;
         }
         cache.result.as_ref().expect("compiled revision").clone()
     }
 
     /// The flag that postpones the snapshot for the preview compile.
     ///
-    /// The snapshot copies the whole font on the calling thread, which is the interface
+    /// A snapshot copies the whole font on the calling thread, which is the interface
     /// thread. The editor sets the flag while a pointer gesture is in progress, so the copy
     /// does not take frames from a drag. [`Self::request_preview`] takes the snapshot on its
     /// first call after the flag is cleared.
     pub fn preview_hold(&self) -> Arc<std::sync::atomic::AtomicBool> {
-        self.variable
-            .compiled
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .hold
-            .clone()
+        self.compile_cache().hold.clone()
     }
 
-    /// Request the latest preview without blocking the desktop event loop.
+    /// Install the browser host's asynchronous compiler for this document.
+    #[cfg(target_arch = "wasm32")]
+    pub fn set_preview_worker(&self, worker: fn(Vec<u8>, PreviewJob)) {
+        self.compile_cache().worker = Some(worker);
+    }
+
+    /// Request the latest preview, scheduling compilation on the host's worker.
     /// One compile runs at a time. Edits during a compile wait for it to end, then one
     /// snapshot of the latest sources starts the next compile; stale results never publish.
-    /// Browser hosts currently compile synchronously because Rust threads are unavailable.
     pub fn request_preview(&self) -> Result<Option<Arc<CompiledFont>>, String> {
         #[cfg(target_arch = "wasm32")]
-        {
-            self.compiled_preview().map(Some)
+        if self.compile_cache().worker.is_none() {
+            return self.compiled_preview().map(Some);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let key = self.compile_key();
-            let mut cache = self
-                .variable
-                .compiled
+        let key = self.compile_key();
+        let mut cache = self.compile_cache();
+        let hold = cache.hold.load(std::sync::atomic::Ordering::Relaxed);
+        if cache.key.as_ref() != Some(&key) {
+            cache.result = None;
+            cache.exceptions = Arc::from([]);
+            cache.key = Some(key);
+            cache.wanted = Some(web_time::Instant::now());
+        }
+        if cache.pending.as_ref().is_some_and(PreviewJob::is_finished) {
+            let job = cache.pending.take().expect("finished job");
+            let result = job
+                .finished
                 .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if cache.key.as_ref() != Some(&key) {
-                cache.result = None;
-                cache.key = Some(key);
-                cache.wanted = Some(std::time::Instant::now());
+                .unwrap_or_else(|error| error.into_inner())
+                .take()
+                .expect("finished result");
+            if cache.wanted.is_none() {
+                // A pending debounce means the key changed after this job started,
+                // so its result belongs to an older revision.
+                cache.result = Some(result);
+                cache.exceptions = job.exceptions;
             }
-            if cache.pending.as_ref().is_some_and(PreviewJob::is_finished) {
-                let job = cache.pending.take().expect("finished job");
-                let result = job
-                    .finished
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .take()
-                    .expect("finished result");
-                if cache.wanted.is_none() {
-                    // A pending debounce means the key changed after this job started,
-                    // so its result belongs to an older revision.
-                    cache.result = Some(result);
-                }
-            }
-            // The snapshot copies the whole font on this thread. Take it only when no
-            // compile is running, so one compile needs one copy, and never during a pointer
-            // gesture.
-            if cache.pending.is_none()
-                && !cache.hold.load(std::sync::atomic::Ordering::Relaxed)
-                && cache
-                    .wanted
-                    .is_some_and(|since| since.elapsed() >= PREVIEW_DEBOUNCE)
-            {
-                cache.wanted = None;
-                match self.babelfont_snapshot() {
-                    Ok(font) => cache.pending = Some(PreviewJob::start(font)),
-                    Err(error) => cache.result = Some(Err(error)),
-                }
-            }
-            cache.result.clone().transpose()
         }
+        // The snapshot copies the whole font on this thread. Take it only when no
+        // compile is running, so one compile needs one copy, and never during a pointer
+        // gesture.
+        if cache.pending.is_none()
+            && !hold
+            && cache
+                .wanted
+                .is_some_and(|since| since.elapsed() >= PREVIEW_DEBOUNCE)
+        {
+            cache.wanted = None;
+            match self.preview_snapshot() {
+                Ok((font, exceptions)) => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    {
+                        cache.pending = Some(PreviewJob::start(font, exceptions.into()));
+                    }
+                    #[cfg(target_arch = "wasm32")]
+                    match serde_json::to_vec(&font) {
+                        Ok(snapshot) => {
+                            let job = PreviewJob {
+                                finished: Arc::default(),
+                                exceptions: exceptions.into(),
+                            };
+                            cache.pending = Some(job.clone());
+                            let worker = cache.worker.expect("browser worker installed");
+                            worker(snapshot, job);
+                        }
+                        Err(error) => cache.result = Some(Err(error.to_string())),
+                    }
+                }
+                Err(error) => cache.result = Some(Err(error)),
+            }
+        }
+        cache.result.clone().transpose()
     }
 
     /// The current background job, if the UI should arrange a completion wakeup.
     pub fn preview_job(&self) -> Option<PreviewJob> {
-        self.variable
-            .compiled
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .pending
-            .clone()
+        self.compile_cache().pending.clone()
     }
 
     /// Whether a preview is still on its way: a compile is running, or edits are waiting
     /// for their pause before one starts. The UI polls [`Self::request_preview`] while true.
     pub fn preview_pending(&self) -> bool {
-        let cache = self
-            .variable
-            .compiled
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        #[cfg(not(target_arch = "wasm32"))]
-        let waiting = cache.wanted.is_some();
-        #[cfg(target_arch = "wasm32")]
-        let waiting = false;
-        cache.pending.is_some() || waiting
+        let cache = self.compile_cache();
+        cache.pending.is_some() || cache.wanted.is_some()
     }
 }

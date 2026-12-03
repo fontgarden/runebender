@@ -4,6 +4,7 @@
 //! Files: opening a project, reloading it when the sources change, saving, and a new font.
 
 use crate::application::design;
+use crate::application::design::controls::icon_button::CommandHintOwner;
 use crate::application::design::theme::Palette;
 use crate::application::editor::session::Session;
 use crate::application::editor::tools::{
@@ -214,7 +215,12 @@ impl Workspace {
             list: options.list,
             rail: Rail::Glyphs,
             text_dir: None,
-            text_features_disabled: options.text_features_disabled.iter().cloned().collect(),
+            text_feature_overrides: options
+                .text_features_disabled
+                .iter()
+                .map(|tag| (tag.clone(), false))
+                .collect(),
+            panel_shape_feature: None,
             text_script: options.text_script.clone(),
             text_language: options.text_language.clone(),
             layer_name_buf: "sketch".into(),
@@ -323,6 +329,7 @@ impl Workspace {
             // A designer's sketch supplies the form; letter identity must not replace it.
             sketch_identity: 0.0,
             editor_focus: Arc::new(std::sync::Mutex::new(None)),
+            command_hint_owner: CommandHintOwner::default(),
             modified,
             untitled: false,
             source_roots,
@@ -337,9 +344,10 @@ impl Workspace {
             rail_cell_size: design::RAIL_CELL_SIZE,
             axis_values,
             text_proof_selection: None,
-            theme_id,
             coord_quadrant: runebender::outline::path::Quadrant::Center,
+            coord_bounds: None,
             coord_x_buf: String::new(),
+            anchor_name_draft: None,
             coord_y_buf: String::new(),
             coord_w_buf: String::new(),
             coord_h_buf: String::new(),
@@ -510,7 +518,7 @@ impl Workspace {
             Ok(mut fresh) => {
                 fresh.font.set_active(active_master);
                 fresh.axis_values = fresh.font.master_axis_values(fresh.font.active());
-                fresh.set_theme(self.theme_id);
+                fresh.set_palette(self.palette.clone());
                 fresh.sel = self.sel;
                 fresh.sort = self.sort;
                 fresh.filter = self.filter.clone();
@@ -610,7 +618,7 @@ impl Workspace {
         }
         match Self::untitled() {
             Ok(mut fresh) => {
-                fresh.set_theme(self.theme_id);
+                fresh.set_palette(self.palette.clone());
                 *self = fresh;
             }
             Err(e) => self.note = e,
@@ -1067,7 +1075,9 @@ mod tests {
         workspace.preview_text = "B preview \u{0628}".into();
         workspace.preview_visible = false;
         workspace.text_dir = Some(runebender::text::buffer::TextDirection::RightToLeft);
-        workspace.text_features_disabled.insert("rlig".into());
+        workspace
+            .text_feature_overrides
+            .insert("rlig".into(), false);
         workspace.text_script = Some("arab".into());
         workspace.text_language = Some("ur".into());
         workspace.park();
@@ -1100,7 +1110,7 @@ mod tests {
             workspace.text_dir,
             Some(runebender::text::buffer::TextDirection::RightToLeft)
         );
-        assert!(workspace.text_features_disabled.contains("rlig"));
+        assert_eq!(workspace.text_feature_overrides.get("rlig"), Some(&false));
         assert_eq!(workspace.text_script.as_deref(), Some("arab"));
         assert_eq!(workspace.text_language.as_deref(), Some("ur"));
 

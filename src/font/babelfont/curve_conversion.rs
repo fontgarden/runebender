@@ -135,8 +135,8 @@ impl LayerEditDraft {
     ) -> Result<bool, DocumentEditError> {
         let mut staged = self.clone();
         let mut changed = false;
-        for shape_index in 0..staged.layer.shapes.len() {
-            let Shape::Path(path) = &staged.layer.shapes[shape_index] else {
+        for shape in &mut staged.layer.shapes {
+            let Shape::Path(path) = shape else {
                 continue;
             };
             let contour_id =
@@ -150,10 +150,7 @@ impl LayerEditDraft {
             if staged.preserved.contours[preserved_index].hyper {
                 continue;
             }
-            let (path, preserved) = match &mut staged.layer.shapes[shape_index] {
-                Shape::Path(path) => (path, &mut staged.preserved.contours[preserved_index]),
-                Shape::Component(_) => unreachable!("shape kind was checked above"),
-            };
+            let preserved = &mut staged.preserved.contours[preserved_index];
             changed |= convert_ordinary_contour(path, preserved, conversion)?;
         }
         if changed {
@@ -181,7 +178,7 @@ impl LayerEditDraft {
             .iter()
             .position(|shape| match shape {
                 Shape::Path(path) => read_id(&path.format_specific) == Some(contour_id.0),
-                Shape::Component(_) => false,
+                Shape::Component(_) | Shape::FormatSpecific(_) => false,
             })
             .expect("canonical contour shape");
         let preserved_index = self

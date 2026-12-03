@@ -4,8 +4,27 @@
 //! The floating metrics card: its field positions, key handling and painting.
 
 use super::*;
+use crate::application::design::Space;
 
-const METRIC_CAPTION: &str = "LSB Width RSB";
+/// The shaped label under each numeric field, centered on the field's own rectangle.
+pub(super) fn metric_captions(
+    fields: &[(MetricField, Rect)],
+) -> impl Iterator<Item = (&'static str, Rect)> {
+    fields.iter().filter_map(|&(field, rect)| {
+        let label = match field {
+            MetricField::Lsb => "LSB",
+            MetricField::Width => "Width",
+            MetricField::Rsb => "RSB",
+            _ => return None,
+        };
+        let center = rect.center() + kurbo::Vec2::new(0.0, rect.height() + Space::Sm.px());
+        let width = text_label::width(label, TextSize::Caption.px());
+        Some((
+            label,
+            Rect::from_center_size(center, (width, rect.height())),
+        ))
+    })
+}
 
 impl EditorWidget {
     /// The metrics panel that floats over the drawing, centered at its bottom.
@@ -42,21 +61,41 @@ impl EditorWidget {
                 fields.push((field, box_at(col)));
             }
         }
-        let down = kurbo::Vec2::new(0.0, PANEL_ROW + 4.0);
-        let center = left + PANEL_WIDTH / 2.0;
-        let caption_half = text_label::width(METRIC_CAPTION, TextSize::Body.px()) / 2.0;
+        let down = kurbo::Vec2::new(0.0, PANEL_ROW + Space::Sm.px());
         let mut group_left = box_at(-1.0) + down;
         let mut group_right = box_at(3.0) + down;
-        group_left.x1 = center - caption_half - METRICS_FIELD_GAP;
-        group_right.x0 = center + caption_half + METRICS_FIELD_GAP;
+        // The group names share the caption row and get equal room on either side.
+        let width = metric_captions(&fields)
+            .map(|(_, label)| (label.x0 - group_left.x0).min(group_right.x1 - label.x1))
+            .fold(f64::INFINITY, f64::min)
+            - METRICS_FIELD_GAP;
+        group_left.x1 = group_left.x0 + width;
+        group_right.x0 = group_right.x1 - width;
         fields.push((MetricField::GroupLeft, group_left));
         fields.push((MetricField::GroupRight, group_right));
         Some(fields)
     }
 
+    /// The warning for a kerning pair, by UFO glyph or group names, that the kerning writer of
+    /// fontc leaves out of the exported font because its glyphs have mixed or ambiguous
+    /// direction, such as reh and an Arabic-Indic digit or reh and a Latin letter.
+    pub(super) fn kern_export_warning(&self, first: &str, second: &str) -> Option<&'static str> {
+        use runebender::text::kern_direction::KernDirection;
+        match self.text.as_ref()?.kern_direction(first, second)? {
+            KernDirection::Dropped => Some("not exported"),
+            KernDirection::PartlyDropped => Some("partly exported"),
+            KernDirection::LeftToRight | KernDirection::RightToLeft => None,
+        }
+    }
+
     pub(super) fn kern_pair(&self, field: MetricField) -> Option<(&str, &str, f64)> {
         let text = self.text.as_ref()?;
-        let active = text.buffer.sort(text.buffer.active_sort()?)?.glyph_name()?;
+        // Another glyph of a cluster, such as the dots of a decomposed letter, has no pair of
+        // its own: kerning is between sorts.
+        if text.buffer.active_cluster_glyph().is_some() {
+            return None;
+        }
+        let active = text.buffer.active_glyph_name()?;
         if active != self.session.glyph_name || self.session.host.is_some() {
             return None;
         }
@@ -358,10 +397,17 @@ impl EditorWidget {
         let title = match self.field {
             Some(field @ (MetricField::KernLeft | MetricField::KernRight)) => {
                 self.kern_pair(field).map(|(a, b, _)| {
-                    if self.scope_index(MetricField::GroupLeft) == 1 {
+                    let pair = if self.scope_index(MetricField::GroupLeft) == 1 {
                         format!("{b} · {a}")
                     } else {
                         format!("{a} · {b}")
+                    };
+                    let warning = self
+                        .kern_target(field, self.kern_groups)
+                        .and_then(|(first, second, _)| self.kern_export_warning(first, second));
+                    match warning {
+                        Some(warning) => format!("{pair} · {warning}"),
+                        None => pair,
                     }
                 })
             }
@@ -389,10 +435,12 @@ impl EditorWidget {
                 } else {
                     (first, second)
                 };
-                Some((
-                    format!("{} · {}", trim(left), trim(right)),
-                    format!("{value:+.0}"),
-                ))
+                // The pair as stored, in visual order, and whether the export keeps it.
+                let value = match self.kern_export_warning(first, second) {
+                    Some(warning) => format!("{value:+.0} · {warning}"),
+                    None => format!("{value:+.0}"),
+                };
+                Some((format!("{} · {}", trim(left), trim(right)), value))
             }
             _ if self.tool == Tool::Text && self.field.is_none() => self
                 .kern_hover
@@ -441,15 +489,16 @@ impl EditorWidget {
         // no measured ink bounds, so the left value is the origin and the
         // right value is its full advance.
         if let Some(boxes) = self.metric_boxes() {
-            let middle = boxes[1].1.center();
-            text_label::draw(
-                painter,
-                Point::new(middle.x, middle.y + PANEL_ROW + 4.0),
-                METRIC_CAPTION,
-                TextSize::Body.px(),
-                pal.text,
-                Anchor::Middle,
-            );
+            for (label, rect) in metric_captions(&boxes) {
+                text_label::draw(
+                    painter,
+                    rect.center(),
+                    label,
+                    TextSize::Caption.px(),
+                    pal.text,
+                    Anchor::Middle,
+                );
+            }
             for (field, rect) in boxes {
                 let focused = self.field == Some(field);
                 let mut ink = pal.text;

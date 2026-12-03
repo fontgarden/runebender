@@ -1,10 +1,5 @@
 # Upstream work
 
-This folder is the working area for changes that Runebender proposes to other projects.
-Each organization has a folder, because each has its own contribution rules.
-Each planned pull request has one file, which holds the research, the decision, the code record and the text of the pull request.
-
-- [linebender/](linebender/README.md): Xilem, Masonry, Vello, Kurbo and `spline`.
-
-Nothing in this folder is sent upstream as a file.
-It is the record that the pull request is made from.
+- Read the [Linebender contribution instructions](linebender/README.md) before preparing a change.
+- Use the [proposal index](linebender/OVERVIEW.md) to find the upstream revision, local workaround, and evidence for each candidate.
+- Recheck the upstream branch and contribution policy before acting on a dated proposal.

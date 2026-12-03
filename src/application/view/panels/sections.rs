@@ -13,11 +13,10 @@ use crate::application::design::{
 };
 use crate::application::editor::session::Session;
 use crate::application::view::chrome::direction_chips;
+use crate::application::view::label;
 use crate::application::view::panels::tabs::tab_chip;
-use crate::application::view::{label, text_input};
-use crate::application::widgets::icon_paint;
-use crate::application::widgets::input_typography;
 use crate::application::workspace::{Mode, Workspace};
+
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
 use xilem::WidgetView;
@@ -41,7 +40,19 @@ pub(crate) fn layers_section(app: &Workspace) -> Option<impl WidgetView<Workspac
             let (eye_layer, edit_layer) = (row.layer.clone(), row.layer);
             rows.push(layer_row(
                 pal,
-                row.name,
+                if row.editing && app.font.master_count() > 1 {
+                    format!(
+                        "{} · {}",
+                        row.name,
+                        if app.on_active_master() {
+                            "Editing"
+                        } else {
+                            "Source"
+                        }
+                    )
+                } else {
+                    row.name
+                },
                 row.editing,
                 row.visible,
                 Box::new(move |app| app.toggle_glyph_layer_visible(&eye_layer)),
@@ -141,7 +152,7 @@ fn layer_row(
             icon_button::icon_button(
                 ControlStyle::new(pal, ControlKind::Bare),
                 if visible { "eye-open" } else { "eye-closed" },
-                "Show this layer behind the edited layer",
+                format!("{} {name} overlay", if visible { "Hide" } else { "Show" }),
                 move |app: &mut Workspace| on_eye(app),
             )
             .icon_size(design::STATUS_ICON_SIZE)
@@ -281,35 +292,54 @@ pub(crate) fn axes_section(
         .collect();
     // Distinguish a valid instance from the active-outline fallback used when
     // this glyph's masters cannot interpolate.
-    let hint = app.interpolation_status().map(|status| {
-        let (summary, detail) = status
-            .split_once(": ")
-            .map_or((status.clone(), None), |(summary, detail)| {
-                (summary.to_string(), Some(detail.to_string()))
-            });
-        xcolumn(
-            Region::List,
-            (
-                label(if summary == "interpolated" {
-                    "Interpolated preview".to_string()
-                } else {
-                    summary
-                })
-                .text_size(TextSize::Caption.px())
-                .color(pal.text),
-                detail.map(|detail| {
-                    label(detail)
-                        .text_size(TextSize::Caption.px())
-                        .color(pal.text_muted)
+    let mismatch = (matches!(app.mode, Mode::Editor(_)) && !app.collapsed.contains(key))
+        .then(|| app.font.incompatibility_detail(&app.session.glyph_name))
+        .flatten();
+    let compare = mismatch.as_ref().map(|reason| {
+        let mut rows = vec![recipes::Row::Prose(reason.clone())];
+        if app.selected_start_matches_master() {
+            rows.push(recipes::Row::Secondary {
+                text: "Use Selected Start Point".into(),
+                on_click: recipes::click(|app| {
+                    app.dispatch(crate::application::app_action::AppAction::SetStartPoint);
                 }),
-            ),
-        )
+            });
+        }
+        recipes::body_of(app, vec![recipes::Group::new("Incompatible Masters", rows)])
     });
+    let hint = mismatch
+        .is_none()
+        .then(|| app.interpolation_status())
+        .flatten()
+        .map(|status| {
+            let (summary, detail) = status
+                .split_once(": ")
+                .map_or((status.clone(), None), |(summary, detail)| {
+                    (summary.to_string(), Some(detail.to_string()))
+                });
+            xcolumn(
+                Region::List,
+                (
+                    label(if summary == "interpolated" {
+                        "Interpolated preview".to_string()
+                    } else {
+                        summary
+                    })
+                    .text_size(TextSize::Caption.px())
+                    .color(pal.text),
+                    detail.map(|detail| {
+                        label(detail)
+                            .text_size(TextSize::Caption.px())
+                            .color(pal.text_muted)
+                    }),
+                ),
+            )
+        });
     Some(recipes::section(
         app,
         key,
         "Axes",
-        xcolumn(Region::Form, (xcolumn(Region::Form, rows), hint)),
+        xcolumn(Region::Form, (xcolumn(Region::Form, rows), compare, hint)),
     ))
 }
 
@@ -321,11 +351,13 @@ pub(crate) fn shaping_section(app: &Workspace) -> impl WidgetView<Workspace> + u
         tab_chip(
             pal,
             tag.into(),
-            !app.text_features_disabled.contains(tag),
+            app.text_feature_overrides.get(tag) != Some(&false),
             false,
             move |app: &mut Workspace| {
-                if !app.text_features_disabled.remove(tag) {
-                    app.text_features_disabled.insert(tag.into());
+                if app.text_feature_overrides.get(tag) == Some(&false) {
+                    app.text_feature_overrides.remove(tag);
+                } else {
+                    app.text_feature_overrides.insert(tag.into(), false);
                 }
             },
         )
@@ -377,66 +409,123 @@ pub(crate) fn shaping_section(app: &Workspace) -> impl WidgetView<Workspace> + u
                         locale("Urdu", Some("arab"), Some("ur")),
                     ),
                 ),
+                (!app.collapsed.contains("Shaping")).then(|| {
+                    let live = app.font.live_layout(&app.axis_values);
+                    recipes::body_of(app, vec![shaping_font_options(app, live.options())])
+                }),
             ),
         ),
     )
 }
 
+/// The inspector uses the same live tables as the text tool, including its last good features.
+fn shaping_font_options(
+    app: &Workspace,
+    options: &runebender::text::layout_options::LayoutOptions,
+) -> recipes::Group {
+    use recipes::Row;
+    use std::sync::Arc;
+
+    let mut rows = Vec::new();
+    if !options.systems.is_empty() {
+        let mut labels = vec!["Auto".to_owned()];
+        let mut settings = vec![(None, None)];
+        for system in &options.systems {
+            let language = system
+                .language
+                .map(|tag| tag.to_string().trim_end().to_owned())
+                .unwrap_or_else(|| "default".to_owned());
+            labels.push(format!(
+                "{} / {language}",
+                system.script.to_string().trim_end()
+            ));
+            let (script, language) = system.shaping_options();
+            settings.push((Some(script), Some(language)));
+        }
+        let current = (app.text_script.clone(), app.text_language.clone());
+        let chosen = settings
+            .iter()
+            .position(|value| *value == current)
+            .unwrap_or_else(|| {
+                // Presets, launch options and restored tabs can specify a BCP 47 locale directly.
+                labels.push(format!(
+                    "{} / {}",
+                    current.0.as_deref().unwrap_or("Auto"),
+                    current.1.as_deref().unwrap_or("default")
+                ));
+                settings.push(current);
+                settings.len() - 1
+            });
+        rows.push(Row::Dropdown {
+            key: "Shaping font systems",
+            caption: "Language system".into(),
+            choices: labels,
+            chosen: Some(chosen),
+            on_pick: Arc::new(move |app, index| {
+                if let Some(setting) = settings.get(index) {
+                    (app.text_script, app.text_language) = setting.clone();
+                }
+            }),
+        });
+    }
+    let tags: Vec<_> = options.features.iter().map(ToString::to_string).collect();
+    if !tags.is_empty() {
+        let index = tags
+            .iter()
+            .position(|tag| Some(tag) == app.panel_shape_feature.as_ref())
+            .unwrap_or(0);
+        let tag = tags[index].clone();
+        rows.push(Row::Dropdown {
+            key: "Shaping font features",
+            caption: "Feature".into(),
+            choices: tags.clone(),
+            chosen: Some(index),
+            on_pick: Arc::new(move |app, index| app.panel_shape_feature = tags.get(index).cloned()),
+        });
+        rows.push(Row::Choice {
+            options: vec!["Default".into(), "On".into(), "Off".into()],
+            chosen: match app.text_feature_overrides.get(&tag) {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
+            on_pick: Arc::new(move |app, index| match index {
+                1 | 2 => {
+                    app.text_feature_overrides.insert(tag.clone(), index == 1);
+                }
+                _ => {
+                    app.text_feature_overrides.remove(&tag);
+                }
+            }),
+        });
+    }
+    recipes::Group::new("", rows)
+}
+
+/// The editor commands in keyboard and reading order, with their inspector icons.
 pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::editor::session::BoolOp;
-    use icon_button::icon_button;
-    let pal = &app.palette;
-    let style = ControlStyle::new(pal, ControlKind::Bare);
-    let op = move |icon: &'static str, f: fn(&mut Session) -> bool| {
-        icon_button(style, icon, icon, move |app: &mut Workspace| {
-            app.apply_op(f);
-        })
-        .icon_size(design::TRANSFORM_ICON_SIZE)
-        .tile_size(design::TRANSFORM_TILE_SIZE)
-    };
-    recipes::section(
+    use crate::application::app_action::AppAction as A;
+
+    let commands = super::menu_command_grid(
+        app,
+        [
+            (A::FlipHorizontal, "flip-h"),
+            (A::FlipVertical, "flip-v"),
+            (A::Rotate90, "rot-ccw"),
+            (A::RotateRight, "rot-cw"),
+            (A::Duplicate, "duplicate"),
+            (A::DuplicateRepeat, "duplicate-repeat"),
+            (A::RemoveOverlap, "union"),
+            (A::BooleanSubtract, "subtract"),
+            (A::BooleanIntersect, "intersect"),
+            (A::BooleanExclude, "exclude"),
+        ],
+    );
+    recipes::section_of(
         app,
         "Transformations",
         "Transformations",
-        xcolumn(
-            Region::Section,
-            (
-                xrow(
-                    Region::List,
-                    (
-                        op("flip-h", |s| s.flip_horizontal()),
-                        FlexSpacer::Flex(1.0),
-                        op("flip-v", |s| s.flip_vertical()),
-                        FlexSpacer::Flex(1.0),
-                        op("rot-ccw", |s| s.rotate_90()),
-                        FlexSpacer::Flex(1.0),
-                        op("rot-cw", |s| s.rotate_90_clockwise()),
-                        FlexSpacer::Flex(1.0),
-                        op("duplicate", |s| s.duplicate()),
-                        FlexSpacer::Flex(1.0),
-                        // Trial sixth column: repeats the last action to test the fit.
-                        op("duplicate", |s| s.duplicate()),
-                    ),
-                ),
-                xrow(
-                    Region::List,
-                    (
-                        op("duplicate-repeat", |s| s.duplicate_repeat()),
-                        FlexSpacer::Flex(1.0),
-                        op("union", |s| s.remove_overlap()),
-                        FlexSpacer::Flex(1.0),
-                        op("subtract", |s| s.boolean(BoolOp::Subtract)),
-                        FlexSpacer::Flex(1.0),
-                        op("intersect", |s| s.boolean(BoolOp::Intersect)),
-                        FlexSpacer::Flex(1.0),
-                        op("exclude", |s| s.boolean(BoolOp::Exclude)),
-                        FlexSpacer::Flex(1.0),
-                        op("exclude", |s| s.boolean(BoolOp::Exclude)),
-                    ),
-                ),
-            ),
-        )
-        .gap(Space::Md),
+        vec![recipes::Group::new("", vec![commands])],
     )
 }
 
@@ -582,158 +671,36 @@ pub(crate) fn tbtn(
     })
 }
 
-/// Coordinates: the 9-point reference picker beside compact X/Y/W/H fields.
-/// GPUI keeps this panel up whether or not anything is selected, so the
-/// inspector does not jump.
+/// The selection's position and size about a reference point, also shown when no points are selected.
 pub(crate) fn coordinates_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::design::{
-        COORD_LABEL_WIDTH, COORD_PICKER_EDGE, COORD_PICKER_GAP, COORD_PICKER_INSET,
-    };
-    use runebender::outline::path::Quadrant;
-    const QUADRANTS: [Quadrant; 9] = [
-        Quadrant::TopLeft,
-        Quadrant::Top,
-        Quadrant::TopRight,
-        Quadrant::Left,
-        Quadrant::Center,
-        Quadrant::Right,
-        Quadrant::BottomLeft,
-        Quadrant::Bottom,
-        Quadrant::BottomRight,
-    ];
-    let pal = &app.palette;
-    let dot = |q: Quadrant| {
-        let active = app.coord_quadrant == q;
-        let (icon, color) = if active {
-            ("coordinate-dot-selected", pal.editor_control_ink())
-        } else {
-            ("coordinate-dot", pal.outline)
-        };
-        let label = match q {
-            Quadrant::TopLeft => "Top left reference",
-            Quadrant::Top => "Top reference",
-            Quadrant::TopRight => "Top right reference",
-            Quadrant::Left => "Left reference",
-            Quadrant::Center => "Center reference",
-            Quadrant::Right => "Right reference",
-            Quadrant::BottomLeft => "Bottom left reference",
-            Quadrant::Bottom => "Bottom reference",
-            Quadrant::BottomRight => "Bottom right reference",
-        };
-        sized_box(
-            // A swatch's opaque face hides the grid lines that run through each ring.
-            button(
-                ControlStyle::new(pal, ControlKind::Swatch),
-                icon_paint::view(icon, label, color, ControlSize::Dot.px()),
-                move |app: &mut Workspace| {
-                    app.coord_quadrant = q;
-                    app.refresh_coord_bufs();
-                },
-            )
-            .padding(Space::None),
-        )
-        .dims(Dimensions::fixed(
-            ControlSize::Dot.length(),
-            ControlSize::Dot.length(),
-        ))
-    };
-    let row = |a: usize| {
-        xrow(
-            Region::List,
-            (
-                dot(QUADRANTS[a]),
-                dot(QUADRANTS[a + 1]),
-                dot(QUADRANTS[a + 2]),
-            ),
-        )
-        .gap(Length::px(COORD_PICKER_GAP))
-    };
-    let picker_buttons = sized_box(
-        xcolumn(Region::List, (row(0), row(3), row(6))).gap(Length::px(COORD_PICKER_GAP)),
-    )
-    .padding(Length::px(COORD_PICKER_INSET));
-    let picker = sized_box(xilem::view::zstack((
-        icon_paint::view(
-            "coordinate-grid",
-            "Reference grid",
-            pal.outline,
-            COORD_PICKER_EDGE,
+    use recipes::{BoundsEditor, BoundsField, Group, Row};
+
+    let positioned = app.coord_bounds.is_some();
+    let bounds = BoundsEditor {
+        reference: app.coord_quadrant,
+        on_reference: Workspace::set_coord_reference,
+        x: BoundsField::new(&app.coord_x_buf, positioned, |app, value| {
+            app.set_coord(0, value);
+        }),
+        y: BoundsField::new(&app.coord_y_buf, positioned, |app, value| {
+            app.set_coord(1, value);
+        }),
+        width: BoundsField::new(
+            &app.coord_w_buf,
+            app.can_resize_coords(true),
+            |app, value| app.set_coord_size(true, value),
         ),
-        picker_buttons,
-    )))
-    .dims(Dimensions::fixed(
-        Length::px(COORD_PICKER_EDGE),
-        Length::px(COORD_PICKER_EDGE),
-    ));
-    let field = |name: &'static str, value: String, axis: usize| {
-        xrow(
-            Region::Inline,
-            (
-                sized_box(
-                    // Right-aligned, so every letter sits the same distance from its field.
-                    label(name)
-                        .text_size(TextSize::Body.px())
-                        .text_alignment(masonry::TextAlign::End)
-                        .color(pal.text_muted),
-                )
-                .dims(Dimensions::new(
-                    Dim::Fixed(Length::px(COORD_LABEL_WIDTH)),
-                    Dim::Auto,
-                )),
-                sized_box(input_typography::input_typography(
-                    text_input(value, move |app: &mut Workspace, v| {
-                        if axis < 2 {
-                            app.set_coord(axis, v);
-                        } else {
-                            app.set_coord_size(axis == 2, v);
-                        }
-                    })
-                    .text_color(pal.text),
-                    pal.text,
-                ))
-                .dims(Dimensions::new(
-                    Dim::Stretch,
-                    Dim::from(ControlSize::Control),
-                ))
-                .flex(1.0),
-            ),
-        )
-        .gap(Space::Sm)
+        height: BoundsField::new(
+            &app.coord_h_buf,
+            app.can_resize_coords(false),
+            |app, value| app.set_coord_size(false, value),
+        ),
     };
-    recipes::section(
+    recipes::section_of(
         app,
         "Coordinates",
         "Coordinates",
-        xrow(
-            Region::Inline,
-            (
-                picker,
-                xcolumn(
-                    Region::List,
-                    (
-                        xrow(
-                            Region::Inline,
-                            (
-                                field("X", app.coord_x_buf.clone(), 0).flex(1.0),
-                                field("W", app.coord_w_buf.clone(), 2).flex(1.0),
-                            ),
-                        )
-                        .gap(Space::Md),
-                        xrow(
-                            Region::Inline,
-                            (
-                                field("Y", app.coord_y_buf.clone(), 1).flex(1.0),
-                                field("H", app.coord_h_buf.clone(), 3).flex(1.0),
-                            ),
-                        )
-                        .gap(Space::Md),
-                    ),
-                )
-                .gap(Space::Sm)
-                .flex(1.0),
-            ),
-        )
-        .gap(Space::Md),
+        vec![Group::new("", vec![Row::Bounds(bounds)])],
     )
 }
 
@@ -944,12 +911,11 @@ pub(crate) fn mark_section(app: &Workspace) -> impl WidgetView<Workspace> + use<
         .and_then(|g| g.mark.clone());
     let swatch = |mark_label: Option<String>, color: xilem::Color| {
         let selected = mark_label == current;
-        let clear = mark_label.is_none();
         sized_box(recipes::mark_swatch(
             pal,
             color,
             selected,
-            clear,
+            mark_label.clone(),
             move |app: &mut Workspace| {
                 app.set_mark(mark_label.clone());
             },
@@ -1016,4 +982,54 @@ pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspac
         .map(|(name, value)| recipes::kv(pal, name.to_string(), value))
         .collect();
     recipes::section(app, "Advanced", "Advanced", xcolumn(Region::List, rows))
+}
+
+#[cfg(test)]
+mod shaping_tests {
+    use super::*;
+    use crate::application::design::recipes::Row;
+    use crate::application::view::render::panel_resize_tests_support::workspace_for_layout;
+
+    #[test]
+    fn font_controls_apply_and_clear_the_registered_system_and_feature() {
+        let mut app = workspace_for_layout();
+        let live = app.font.live_layout(&app.axis_values);
+        let choices = shaping_font_options(&app, live.options());
+        let [
+            Row::Dropdown {
+                choices: systems,
+                on_pick: locale,
+                ..
+            },
+            Row::Dropdown {
+                choices: tags,
+                on_pick: feature,
+                ..
+            },
+            _,
+        ] = choices.rows.as_slice()
+        else {
+            panic!("the core font exposes its layout systems and features");
+        };
+        let latin = systems
+            .iter()
+            .position(|name| name == "latn / default")
+            .unwrap();
+        locale(&mut app, latin);
+        assert_eq!(app.text_script.as_deref(), Some("latn"));
+        assert_eq!(app.text_language.as_deref(), Some("x-hbsclatn"));
+        locale(&mut app, 0);
+        assert_eq!((&app.text_script, &app.text_language), (&None, &None));
+
+        let kern = tags.iter().position(|tag| tag == "kern").unwrap();
+        feature(&mut app, kern);
+        let choices = shaping_font_options(&app, live.options());
+        let Row::Choice { on_pick, .. } = choices.rows.last().unwrap() else {
+            panic!("the chosen feature offers default, on and off");
+        };
+        for (index, expected) in [(2, Some(false)), (1, Some(true)), (0, None)] {
+            on_pick(&mut app, index);
+            assert_eq!(app.text_feature_overrides.get("kern").copied(), expected);
+        }
+    }
 }

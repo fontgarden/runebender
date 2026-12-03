@@ -1,5 +1,6 @@
 // Real browser input, physical-pixel checks, and screenshots at desktop densities.
 const assert = require('node:assert/strict');
+const { withPixels } = require('./capture-pixels.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
@@ -13,10 +14,15 @@ if (output) fs.mkdirSync(output, { recursive: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: dpr });
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
+      // A Rust panic reaches the page as a console error, not as a page error.
+      const consoleErrors = [];
+      page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
       await page.goto(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
       const frame = process.env.RUNEBENDER_IFRAME ? page.frames().find(f => f.url().includes('/app/index.html')) : page;
       assert.ok(frame, 'editor frame exists');
-      await frame.waitForFunction(() => window.runebender);
+      await frame.waitForFunction(() => window.runebender).catch(error => {
+        throw new Error(`the editor did not start:\n${[...errors, ...consoleErrors].join('\n')}\n${error.message}`);
+      });
       const settle = () => page.waitForTimeout(120);
       const state = () => frame.evaluate(() => window.runebender.state());
       const metrics = () => frame.evaluate(() => window.runebender.metrics());
@@ -41,7 +47,7 @@ if (output) fs.mkdirSync(output, { recursive: true });
       };
       const setTheme = async theme => {
         await page.mouse.click(393, 15);
-        await page.mouse.click(515, 284);
+        await page.mouse.click(515, 314);
         await page.mouse.click(681, {
           dark: 43, gray: 66, light: 92, 'dark-gray': 118,
           'light-gray': 144, strawberry: 170, campfire: 196,
@@ -49,20 +55,20 @@ if (output) fs.mkdirSync(output, { recursive: true });
       };
       const backing = async () => {
         await frame.waitForFunction(() => {
-          const c = document.querySelector('canvas'), r = c.getBoundingClientRect();
+          const c = document.querySelector('#app'), r = c.getBoundingClientRect();
           return c.width === Math.round(r.width * devicePixelRatio) && c.height === Math.round(r.height * devicePixelRatio);
         });
         const sizes = await frame.evaluate(() => {
-          const c = document.querySelector('canvas'), r = c.getBoundingClientRect();
+          const c = document.querySelector('#app'), r = c.getBoundingClientRect();
           return { actual: [c.width, c.height], expected: [Math.round(r.width * devicePixelRatio), Math.round(r.height * devicePixelRatio)] };
         });
         assert.deepEqual(sizes.actual, sizes.expected, 'canvas uses every display pixel');
       };
       // The window ends above the metrics card, whose green header would count as a marker.
-      const markers = () => frame.evaluate(() => {
-        const c = document.querySelector('canvas'), s = devicePixelRatio;
+      const markers = () => withPixels(frame, ctx => {
+        const s = devicePixelRatio;
         const x = Math.round(450 * s), y = Math.round(70 * s), w = Math.round(500 * s), h = Math.round(420 * s);
-        const data = c.getContext('2d').getImageData(x, y, w, h).data;
+        const data = ctx.getImageData(x, y, w, h).data;
         let first, minY = Infinity, maxY = 0, count = 0;
         for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
           const i = (py * w + px) * 4, [r, g, b] = data.subarray(i, i + 3);
@@ -75,7 +81,7 @@ if (output) fs.mkdirSync(output, { recursive: true });
       });
       await settle(); await backing();
       const shell = await frame.evaluate(() => {
-        const canvas = document.querySelector('canvas');
+        const canvas = document.querySelector('#app');
         return {
           canvasHeight: canvas.getBoundingClientRect().height,
           viewportHeight: innerHeight,
@@ -101,26 +107,45 @@ if (output) fs.mkdirSync(output, { recursive: true });
       await settle(); const edited = (await state()).points;
       assert.notDeepEqual(edited, original, 'drag changes actual font coordinates');
       if (beforeExport) {
+        // Hold the actual worker request after the edit has been snapshotted.
+        // Undo while it is pending, then verify the export retained the edited revision.
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        const pattern = '**/export-worker.js*';
+        const pause = async route => { await gate; await route.continue(); };
+        await page.context().route(pattern, pause);
+        const starting = page.waitForRequest(request => request.url().includes('/export-worker.js'));
+        const pendingExport = exportFont();
+        try {
+          await starting;
+          await page.keyboard.press('Control+z');
+          assert.deepEqual((await state()).points, original, 'editing stays live while a worker export is pending');
+        } finally {
+          release();
+        }
+        const snapshot = await pendingExport;
+        await page.context().unroute(pattern, pause);
+        assert.notDeepEqual(snapshot.get('glyf'), beforeExport.get('glyf'), 'worker compiled the edited revision');
+        await page.keyboard.press('Control+Shift+z');
         const afterExport = await exportFont();
-        assert.notDeepEqual(afterExport.get('glyf'), beforeExport.get('glyf'), 'export compiles unsaved outline edits');
+        assert.deepEqual(snapshot.get('glyf'), afterExport.get('glyf'), 'a later undo did not alter the outstanding export');
       }
       await page.keyboard.press('Meta+z'); assert.deepEqual((await state()).points, original, 'Cmd-Z restores outline');
       await page.keyboard.press('Control+Shift+z'); assert.deepEqual((await state()).points, edited, 'redo restores edit');
       await settle();
       const beforeZoom = (await markers()).height;
       await page.mouse.move(720, 320); await page.mouse.wheel(0, -40); await settle();
-      // A synthetic wheel event zooms less at a higher device scale, so the limit is low.
       assert.ok((await markers()).height > beforeZoom * 1.02, 'wheel zoom changes painted outline size');
       // The gap between the glyph panel and the canvas, at 1280 x 800 in the Gray theme.
       const splitter = 257;
       await page.mouse.move(splitter, 350); await settle();
-      assert.equal(await page.locator('canvas').count(), process.env.RUNEBENDER_IFRAME ? 0 : 1);
+      assert.equal(await page.locator('#app').count(), process.env.RUNEBENDER_IFRAME ? 0 : 1);
       await page.mouse.down(); await settle();
-      assert.equal(await frame.locator('canvas').evaluate(c => c.style.cursor), 'ew-resize', 'active splitter forwards the native resize cursor');
+      assert.equal(await frame.locator('#app').evaluate(c => c.style.cursor), 'ew-resize', 'active splitter forwards the native resize cursor');
       await page.mouse.move(splitter + 60, 350, { steps: 12 }); await page.mouse.up(); await settle();
-      const divider = x => frame.evaluate(x => {
-        const s = devicePixelRatio, c = document.querySelector('canvas');
-        const data = c.getContext('2d').getImageData(Math.floor(x * s), Math.round(140 * s), 1, Math.round(360 * s)).data;
+      const divider = x => withPixels(frame, (ctx, x) => {
+        const s = devicePixelRatio;
+        const data = ctx.getImageData(Math.floor(x * s), Math.round(140 * s), 1, Math.round(360 * s)).data;
         let dark = 0; for (let i = 0; i < data.length; i += 4) if (data[i] < 150) dark++;
         return dark / (data.length / 4);
       }, x);
@@ -129,11 +154,43 @@ if (output) fs.mkdirSync(output, { recursive: true });
       await page.mouse.move(splitter + 60, 350); await page.mouse.down();
       await page.mouse.move(splitter, 350, { steps: 12 }); await page.mouse.up(); await settle();
       assert.ok(await divider(splitter) > .95, 'drag restores the original panel width');
+      const search = frame.getByRole('textbox', { name: 'Search glyphs', exact: true });
+      const stockFieldAndCanvas = async () => {
+        const field = await search.evaluate(el => {
+          const bounds = el.getBoundingClientRect();
+          const origin = document.querySelector('#app').getBoundingClientRect();
+          // Sample the empty end of the editing surface, clear of text and the outline.
+          return { id: el.dataset.widget, x: bounds.right - origin.left - 3,
+            y: bounds.top - origin.top + bounds.height / 2 };
+        });
+        return withPixels(frame, (ctx, field) => {
+          const scale = devicePixelRatio;
+          const px = value => Math.round(value * scale);
+          const fill = ctx.getImageData(px(field.x), px(field.y), 1, 1).data[0];
+          // Most of this patch above the glyph is the canvas ground. The median
+          // excludes a fine grid line when it crosses the patch at fractional DPI.
+          const patch = ctx.getImageData(px(436), px(116), px(9), px(9)).data;
+          const canvas = [];
+          for (let i = 0; i < patch.length; i += 4) canvas.push(patch[i]);
+          canvas.sort((a, b) => a - b);
+          return { id: field.id, field: fill, canvas: canvas[Math.floor(canvas.length / 2)] };
+        }, field);
+      };
+      const gray = await stockFieldAndCanvas();
+      assert.ok(gray.id, 'the open stock field has a Masonry widget ID');
       let previousSurface;
       for (const theme of ['light', 'light-gray', 'dark', 'dark-gray', 'strawberry', 'campfire', 'gray']) {
         await setTheme(theme); await settle();
+        if (theme === 'light') {
+          const light = await stockFieldAndCanvas();
+          assert.equal(light.id, gray.id, 'the same stock field survives the theme change');
+          assert.ok(light.field > gray.field + 25, 'open stock field repaints in Light');
+          assert.ok(light.canvas > gray.canvas + 25, 'glyph canvas repaints in Light');
+        } else if (theme === 'gray') {
+          assert.deepEqual(await stockFieldAndCanvas(), gray, 'Gray restores field and canvas colors');
+        }
         assert.ok((await markers()).count > 30, `${theme}: outline survives theme changes`);
-        const surface = await frame.evaluate(() => document.querySelector('canvas').getContext('2d')
+        const surface = await withPixels(frame, ctx => ctx
           .getImageData(Math.round(2 * devicePixelRatio), Math.round(35 * devicePixelRatio), 1, 1).data[0]);
         // Gray's window background sits with the dark themes since the floating panels,
         // so it is checked only against the theme before it.
@@ -142,9 +199,9 @@ if (output) fs.mkdirSync(output, { recursive: true });
           `${theme}: actual painted surface changes with the menu selection`);
         previousSurface = surface;
         await page.mouse.click(112, 15); await settle();
-        const menuSurfaces = await frame.evaluate(() => {
-          const canvas = document.querySelector('canvas'), scale = devicePixelRatio;
-          const pixel = (x, y) => [...canvas.getContext('2d').getImageData(
+        const menuSurfaces = await withPixels(frame, ctx => {
+          const scale = devicePixelRatio;
+          const pixel = (x, y) => [...ctx.getImageData(
             Math.round(x * scale), Math.round(y * scale), 1, 1).data.slice(0, 3)];
           // The left margin of the second row: the first row opens highlighted.
           return { header: pixel(800, 10), popup: pixel(100, 73) };
@@ -164,10 +221,10 @@ if (output) fs.mkdirSync(output, { recursive: true });
       const graph = (await state()).graph;
       assert.equal(graph.nodes.length, 4, 'Graph starts with an editable example');
       assert.equal(graph.links.length, 2);
-      const header = await frame.evaluate(() => {
-        const c = document.querySelector('canvas'), s = devicePixelRatio;
+      const header = await withPixels(frame, ctx => {
+        const s = devicePixelRatio;
         const x = Math.round(330 * s), y = Math.round(100 * s), w = Math.round(620 * s), h = Math.round(480 * s);
-        const data = c.getContext('2d').getImageData(x, y, w, h).data;
+        const data = ctx.getImageData(x, y, w, h).data;
         for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
           const i = (py * w + px) * 4, [r, g, b] = data.subarray(i, i + 3);
           if (g > r * 1.25 && g > b * 1.15 && g > 80) return [(x + px) / s + 20, (y + py) / s + 10];
@@ -182,7 +239,7 @@ if (output) fs.mkdirSync(output, { recursive: true });
       await page.mouse.click(900, 500); await page.keyboard.press('Escape'); await settle();
       assert.equal((await state()).mode, 'overview', 'Escape from the canvas opens Font overview');
       // Paste and IME events are dispatched into the DOM input bridge, never the model.
-      for (const [kind, text] of [['paste', 'ampersand'], ['composition', 'exclam']]) {
+      for (const [kind, text] of [['paste', 'ampersand'], ['composition', 'exclam'], ['beforeinput', 'ampersand']]) {
         await page.mouse.click(70, 102); await settle(); await page.keyboard.press('Control+a');
         assert.equal(await frame.evaluate(() => document.activeElement.id), 'text-input', 'text field owns browser input focus');
         if (kind === 'paste') assert.equal(await frame.evaluate(() => {
@@ -195,13 +252,31 @@ if (output) fs.mkdirSync(output, { recursive: true });
           if (kind === 'paste') {
             const data = new DataTransfer(); data.setData('text/plain', text);
             input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+          } else if (kind === 'beforeinput') {
+            input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText',
+              data: text, bubbles: true, cancelable: true }));
           } else {
             input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
             input.dispatchEvent(new CompositionEvent('compositionupdate', { data: text, bubbles: true }));
             input.dispatchEvent(new CompositionEvent('compositionend', { data: text, bubbles: true }));
           }
         }, { kind, text });
-        await settle(); await shot(`${kind}-search`); await page.mouse.dblclick(306, 160, { delay: 100 }); await settle();
+        await settle();
+        if (kind === 'paste') {
+          const { callbacks, paints } = await frame.evaluate(async () => {
+            const start = performance.now(), before = window.runebender.metrics().frames;
+            let callbacks = 0;
+            do {
+              await new Promise(requestAnimationFrame);
+              callbacks++;
+            } while (callbacks < 16 || performance.now() - start < 1100);
+            return { callbacks, paints: window.runebender.metrics().frames - before };
+          });
+          assert.ok(paints > 0 && paints < callbacks,
+            `caret blinks should redraw only changed frames (${paints} paints over ${callbacks} callbacks)`);
+        }
+        await shot(`${kind}-search`);
+        await page.mouse.dblclick(306, 160, { delay: 100 }); await settle();
         assert.equal((await state()).glyph, text, `${kind} updates the real search field`);
         await page.mouse.click(900, 500); await page.keyboard.press('Escape'); await settle();
         assert.equal((await state()).mode, 'overview', 'Escape from the canvas opens Font overview');
@@ -221,7 +296,7 @@ if (output) fs.mkdirSync(output, { recursive: true });
       await devtools.detach();
       assert.deepEqual(errors, []);
       const m = await metrics(), times = m.renderMs.slice(2).sort((a, b) => a - b);
-      reports.push({ dpr, frames: m.frames, medianMs: times[Math.floor(times.length / 2)], p95Ms: times[Math.floor(times.length * .95)] });
+      reports.push({ dpr, backend: m.backend, frames: m.frames, medianMs: times[Math.floor(times.length / 2)], p95Ms: times[Math.floor(times.length * .95)] });
       console.log('PASS', reports.at(-1));
       await page.close();
     }

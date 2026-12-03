@@ -128,6 +128,8 @@ pub(crate) struct ViewOptions {
     pub thickness: bool,
     /// A dot per on-curve node, colored by continuity level.
     pub continuity: bool,
+    /// Draw single-control curves with the Pen until the designer selects Cubic.
+    pub quadratic_pen: bool,
     /// Match curvature at the edited smooth cubic join on pointer release.
     pub maintain_g2: bool,
     /// Tint the outline and handles by segment length.
@@ -178,6 +180,8 @@ pub(crate) struct Underlay {
     pub background: Option<Arc<kurbo::BezPath>>,
     /// Another glyph, shown behind this one.
     pub reference: Option<Arc<kurbo::BezPath>>,
+    /// Anchor positions of the other masters whose overlay is visible.
+    pub comparison_anchors: Vec<Point>,
     /// Marks positioned by matching `_anchor`/`anchor` pairs.
     pub mark_cloud: Vec<Arc<kurbo::BezPath>>,
     /// A waiting proposal for this glyph, shown in warm amber.
@@ -268,6 +272,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
             ai_box: None,
             ai_hover: None,
             ai_ghost: None,
+            proof_hover: None,
             kern_hover: None,
             kern_alt_down: false,
             cursor_blink_elapsed_ns: 0,
@@ -290,6 +295,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
         _: &mut Workspace,
     ) {
         let mut dirty = false;
+        let session_changed = !Arc::ptr_eq(&self.session, &prev.session);
         if !matches!(
             (&self.preview_hold, &element.widget.preview_hold),
             (Some(new), Some(old)) if Arc::ptr_eq(new, old)
@@ -354,6 +360,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                 .zip(prev.text.as_ref())
                 .is_some_and(|(a, b)| !a.same_context(b) || a.replaced_text(b))
         {
+            element.widget.proof_hover = None;
             element.widget.kern_hover = None;
             if matches!(element.widget.drag, Drag::Kern { .. })
                 && let Some(event) = tools::text::finish_kern(element.widget, true)
@@ -439,6 +446,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
         // only replaces it when the app supplies a different one: a new
         // master, a reopened glyph, or the tool being picked up.
         if self.text != element.widget.text_inputs {
+            let mut refresh = None;
             match (&self.text, element.widget.text.as_mut()) {
                 // A document/tab switch restores that tab's parked text rather
                 // than carrying the previous widget-owned buffer across.
@@ -468,12 +476,13 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                     element.ctx.request_layout();
                 }
                 // Same tool, new master or edited glyph: keep what has
-                // been typed and re-read the metrics.
+                // been typed and re-read the metrics, with the edited glyph kept in place.
                 (Some(inputs), Some(state)) => {
+                    // The post-shaping pair preview of a line without live layout tables.
                     if !matches!(element.widget.drag, Drag::Kern { .. }) {
                         state.buffer.preview_drag_gap(None);
                     }
-                    state.refresh(inputs);
+                    refresh = Some(inputs);
                 }
                 (Some(inputs), None) => {
                     element.widget.text = Some(
@@ -485,7 +494,12 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                 // Park the buffer between tool changes; only Text handles typing.
                 (None, _) => {}
             }
+            if let Some(inputs) = refresh {
+                element.widget.refresh_text(inputs);
+            }
             element.widget.text_inputs = self.text.clone();
+            dirty = true;
+        } else if session_changed && element.widget.follow_session() {
             dirty = true;
         }
         if dirty {

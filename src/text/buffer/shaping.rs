@@ -114,112 +114,92 @@ impl TextBuffer {
     /// features, including the lam-alef ligature, never run.
     pub(super) fn shape_with_font(&mut self) -> Option<bool> {
         let Some(font) = self.shaping_font() else {
-            self.shaped_offsets.0.clear();
+            self.shaped.0.clear();
             return None;
         };
 
         let mut updates: Vec<(usize, String, f64)> = Vec::new();
-        let mut offsets: Vec<(usize, (f64, f64))> = Vec::new();
+        let mut clusters: HashMap<usize, ShapedCluster> = HashMap::new();
         let mut absorbed: Vec<bool> = vec![false; self.sorts.len()];
 
         for line in 0..self.line_count() {
             let (line_start, line_end) = self.line_range_for_number(line);
 
-            // Shape run by run, the way the text is laid out: a run's
-            // direction comes from its bidi level, not from the line
-            // around it, and a run is one script so the shaper can pick
-            // the right rules for it.
             for bidi_run in self.visual_runs_for_line(line_start, line_end).iter() {
-                let chars: Vec<(char, usize)> = bidi_run
+                // A glyph inserted by name must break shaping on either side: dropping it
+                // from the input would let its neighbors join or form a ligature across it.
+                for sorts in bidi_run
                     .sorts
-                    .iter()
-                    .filter_map(|&index| Some((self.sort_codepoint(index)?, index)))
-                    .collect();
-                let run_rtl = bidi_run.rtl;
-
-                let mut run_start = 0;
-                while run_start < chars.len() {
-                    let arabic = joining::is_arabic(chars[run_start].0);
-                    let mut run_end = run_start;
-                    while run_end < chars.len() && joining::is_arabic(chars[run_end].0) == arabic {
-                        run_end += 1;
+                    .split(|&index| self.sort_codepoint(index).is_none())
+                {
+                    if sorts.is_empty() {
+                        continue;
                     }
-
                     let mut text = String::new();
-                    let mut sort_for_offset: Vec<usize> = Vec::new();
-                    for &(char, index) in &chars[run_start..run_end] {
-                        for _ in 0..char.len_utf8() {
-                            sort_for_offset.push(index);
-                        }
-                        text.push(char);
+                    // Shaper clusters are UTF-8 byte offsets into this span.
+                    let mut sort_at_byte = Vec::new();
+                    for &sort_index in sorts {
+                        let character = self
+                            .sort_codepoint(sort_index)
+                            .expect("a run of encoded sorts");
+                        sort_at_byte.extend(std::iter::repeat_n(sort_index, character.len_utf8()));
+                        text.push(character);
+                        absorbed[sort_index] = true;
                     }
-
                     let Ok(shaped) = font.shape_with_options(
                         &text,
-                        run_rtl,
+                        bidi_run.rtl,
                         &self.feature_overrides,
                         self.script_override.as_deref(),
                         self.language_override.as_deref(),
                     ) else {
-                        self.shaped_offsets.0.clear();
+                        self.shaped.0.clear();
                         return None;
                     };
-
-                    // Clusters are byte offsets into the run. A ligature
-                    // reports the offset of its first character and stands
-                    // for every character up to the next cluster.
-                    let mut covered = vec![false; sort_for_offset.len()];
-                    for glyph in &shaped {
-                        let Some(&sort_index) = sort_for_offset.get(glyph.cluster as usize) else {
-                            continue;
-                        };
-                        let Some(name) = font.glyph_name(glyph.glyph_id) else {
-                            continue;
-                        };
-                        updates.push((sort_index, name.to_string(), glyph.x_advance));
-                        // Positioning: a mark sits on its base's anchor
-                        // by an offset from the pen, which layout adds.
-                        offsets.push((sort_index, (glyph.x_offset, glyph.y_offset)));
-                        for (offset, covered) in covered.iter_mut().enumerate() {
-                            if sort_for_offset[offset] == sort_index {
-                                *covered = true;
-                            }
-                        }
+                    // Monotone cluster values keep all outputs of a multiple substitution
+                    // together. A sort with no output is absorbed into another cluster.
+                    for group in shaped.chunk_by(|a, b| a.cluster == b.cluster) {
+                        let sort_index = sort_at_byte[group[0].cluster as usize];
+                        let glyphs: Vec<_> = group
+                            .iter()
+                            .map(|glyph| ClusterGlyph {
+                                name: font
+                                    .glyph_name(glyph.glyph_id)
+                                    .unwrap_or(".notdef")
+                                    .to_owned(),
+                                advance: glyph.x_advance,
+                                x_offset: glyph.x_offset,
+                                y_offset: glyph.y_offset,
+                            })
+                            .collect();
+                        let own = if bidi_run.rtl { glyphs.len() - 1 } else { 0 };
+                        updates.push((sort_index, glyphs[own].name.clone(), glyphs[own].advance));
+                        clusters.insert(sort_index, ShapedCluster { glyphs, own });
+                        absorbed[sort_index] = false;
                     }
-
-                    let mut seen_sort: Option<usize> = None;
-                    for (offset, &sort_index) in sort_for_offset.iter().enumerate() {
-                        if seen_sort == Some(sort_index) {
-                            continue;
-                        }
-                        seen_sort = Some(sort_index);
-                        if !covered[offset] {
-                            absorbed[sort_index] = true;
-                            updates.push((sort_index, String::new(), 0.0));
-                        }
-                    }
-
-                    run_start = run_end;
                 }
+            }
+        }
+        for (index, &is_absorbed) in absorbed.iter().enumerate() {
+            if is_absorbed {
+                updates.push((index, String::new(), 0.0));
             }
         }
 
         let changed = self.apply_shape_updates(updates);
-        let new_offsets: HashMap<usize, (f64, f64)> = offsets
-            .into_iter()
-            .filter(|(_, (x, y))| *x != 0.0 || *y != 0.0)
-            .collect();
-        let offsets_changed = new_offsets != self.shaped_offsets.0;
-        self.shaped_offsets.0 = new_offsets;
-        let mut absorbed_changed = offsets_changed;
-        for (index, sort) in self.sorts.iter_mut().enumerate() {
-            let want = absorbed.get(index).copied().unwrap_or(false);
-            if sort.absorbed != want {
-                sort.absorbed = want;
-                absorbed_changed = true;
-            }
+        // Keep only what layout cannot read from the sort: an offset, or more than one glyph.
+        clusters.retain(|_, cluster| {
+            let (x, y) = cluster.own_offset();
+            cluster.glyphs.len() > 1 || x != 0.0 || y != 0.0
+        });
+        let clusters_changed = clusters != self.shaped.0;
+        self.shaped.0 = clusters;
+        let mut absorption_changed = false;
+        for (sort, is_absorbed) in self.sorts.iter_mut().zip(absorbed) {
+            absorption_changed |= sort.absorbed != is_absorbed;
+            sort.absorbed = is_absorbed;
         }
-        Some(changed || absorbed_changed)
+        Some(changed || clusters_changed || absorption_changed)
     }
 
     /// Rebuild every glyph sort from the current Unicode inventory, then shape
@@ -248,7 +228,7 @@ impl TextBuffer {
             updates.push((index, name.clone(), advance));
         }
         let mut changed = self.apply_shape_updates(updates);
-        self.shaped_offsets.0.clear();
+        self.shaped.0.clear();
         for sort in &mut self.sorts {
             if sort.absorbed {
                 sort.absorbed = false;
@@ -268,7 +248,7 @@ impl TextBuffer {
             return changed;
         }
         // The joining table places nothing; marks sit on the pen.
-        self.shaped_offsets.0.clear();
+        self.shaped.0.clear();
         let chars = self.glyph_chars();
         let mut updates = Vec::new();
 

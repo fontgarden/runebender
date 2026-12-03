@@ -1145,21 +1145,31 @@ mod native {
             let Some(python) = python() else {
                 return;
             };
+            // The recipe has a cleared environment. Python can report an empty sys.executable
+            // when invoked by name without PATH, so pass the interpreter the fixture selected.
+            let interpreter = serde_json::to_string(&python).expect("test interpreter path");
+            let script = format!(
+                "import subprocess, time\nsubprocess.Popen([{interpreter}, '-c', 'import time; time.sleep(2)'])\ntime.sleep(2)\n"
+            );
             let queue = queue(python, Duration::from_millis(100));
             let started = Instant::now();
             let handle = queue
                 .submit(ScriptJobRequest {
                     input: input(),
-                    script: "import subprocess, sys\nsubprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])\nwhile True:\n    pass\n".into(),
+                    script,
                 })
                 .expect("submit child with descendant");
-            assert!(matches!(
-                wait(&queue, handle),
-                ScriptJobOutcome::Failed {
-                    failure: ScriptJobFailure::DeadlineExceeded,
-                    ..
-                }
-            ));
+            let outcome = wait(&queue, handle);
+            assert!(
+                matches!(
+                    outcome,
+                    ScriptJobOutcome::Failed {
+                        failure: ScriptJobFailure::DeadlineExceeded,
+                        ..
+                    }
+                ),
+                "unexpected job outcome: {outcome:?}"
+            );
             assert!(
                 started.elapsed() < Duration::from_secs(1),
                 "deadline waited for a surviving descendant's standard handles"

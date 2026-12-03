@@ -1,6 +1,6 @@
 # Font engine benchmarks
 
-Run the dependency-free benchmark harness from the repository root:
+Run the font-engine benchmark from the repository root.
 
 ```sh
 cargo bench --locked --no-default-features --bench font_engine
@@ -10,6 +10,9 @@ The `font_engine` Cargo bench target uses `harness = false`, `std::time::Instant
 The command uses Cargo's optimized bench profile and omits the application feature.
 No external fonts, neighboring checkouts, network access at runtime, or environment variables are required.
 Do not run other builds or benchmarks concurrently with it.
+
+For change-specific measurements, see [layout tables](#layout-tables), [editor responsiveness](#editor-responsiveness), [file operations](#large-selections-and-file-operations), and [glyph lists](#large-font-glyph-list).
+The recorded timings describe the hardware, workloads, and revisions named with each run.
 
 ## Fixed workloads
 
@@ -152,6 +155,84 @@ Save now skips masters without edits, writes an unchanged glyph file once, and s
 Open also reads the masters of a designspace in parallel.
 Reading the glyph files of one master on several threads was measured twice and was slower on this machine, so each master is still read on one thread.
 
+## Layout tables
+
+Run the benchmark of the live layout tables of the text line:
+
+```sh
+cargo bench --locked --no-default-features --bench layout_tables
+```
+
+It measures the repository fixtures `tests/fixtures/arabic` and `tests/fixtures/core`.
+Set `RUNEBENDER_TEST_FONTS` to the Virtua Grotesk `sources` folder to measure Virtua Grotesk too.
+Set `RUNEBENDER_AMIRI_DESIGNSPACE` to a designspace of Amiri to measure Amiri too.
+An external font that does not load is reported and skipped.
+The tables are built for one location without axes, so a feature file with variable values does not compile; such a font is measured without its feature file, and the output says so.
+
+The inputs come from the first source of each font.
+Each row has three discarded warmups and fifteen measured samples, and prints the minimum, the median and the nearest-rank 90th percentile.
+
+| Row | Timed work |
+| --- | --- |
+| `LayoutInputs::from_project` | Read the advances, anchors, categories, kerning, groups and feature text of the source. |
+| `cold build` | `LayoutTables::build` on a new builder: the first pass over the feature file, both feature writers, the compile and the shaping font. |
+| `warm, one anchor change` | A rebuild after the first anchor of one glyph moves; the mark writer runs again. |
+| `warm, one kerning change` | A rebuild after the first kerning value changes; the kerning writer runs again. |
+| `warm, no change` | A rebuild with the same inputs; no writer runs, and the feature file is compiled again with the cached lookups. |
+| `shape one line` | Shape one line of the script of the font with the built tables. |
+
+Each change row changes the value by a different amount in each sample, so no build finds its value in the cache.
+Copying the inputs for a change is outside the timer.
+One edit of one line in the editor costs about the sum of `LayoutInputs::from_project`, one warm change row and `shape one line`.
+Item 5.3 of [the Arabic text layout plan](ARABIC-TEXT-LAYOUT-PLAN.md) sets the budgets for that sum: 4 ms at 6,000 glyphs and 1 ms at 1,000 glyphs.
+
+Measured on 2026-11-23 at `4d1eb56` with Rust 1.96.1, macOS arm64, Apple M4 Pro and 48 GiB RAM, medians in milliseconds.
+Builds of other worktrees ran on the same host, so the figures are upper values.
+
+| Row | Arabic fixture, 52 glyphs | Core fixture, 28 glyphs |
+| --- | ---: | ---: |
+| `LayoutInputs::from_project` | 0.015 | 0.006 |
+| `cold build` | 0.496 | 0.101 |
+| `warm, one anchor change` | 0.396 | 0.069 |
+| `warm, one kerning change` | 0.301 | 0.075 |
+| `warm, no change` | 0.195 | 0.039 |
+| `shape one line` | 0.009 | 0.003 |
+
+The Arabic fixture has had 68 glyphs since the fixture step of phase 6; the figures above are from the earlier 52-glyph version.
+
+In the same run, a local Virtua Grotesk checkout with 914 glyphs, measured without its feature file, gave 0.49 ms to read the inputs, 6.9 ms for an anchor change, 3.6 ms for a kerning change and 2.8 ms with no change.
+That is above the 1 ms budget of item 5.3, so items 5.1 and 5.2 are still necessary.
+
+## Collisions
+
+Run the benchmark of the collision test of one shaped line:
+
+```sh
+cargo bench --locked --no-default-features --bench collisions
+```
+
+The line is synthetic: 20 letters in right-to-left order, each a curved body with a dot above and a dot below, with a mark above, and 15 marks below, so 55 placed glyphs.
+Neighbors overlap by 20 units, as joined letters do, and five marks below touch the lower dot of the previous letter.
+Each letter has its own outline key.
+Each row has three discarded warmups and fifteen measured samples, and prints the minimum, the median and the nearest-rank 90th percentile.
+
+| Row | Timed work |
+| --- | --- |
+| `find_collisions` | Flatten every outline, split it into islands, sweep, and test every candidate pair, with nothing cached. |
+| `cache, cold` | The same work through a new `CollisionCache`, which also fills the cache. |
+| `cache, no change` | A run with the same line: every island and pair result comes from the cache. |
+| `cache, one mark moved` | A run after one mark moved by a different amount in each sample: only the pairs of that mark are tested again. |
+
+Measured on 2026-11-24 at `70fa13b` with Rust 1.96.1, macOS arm64, Apple M4 Pro and 48 GiB RAM, medians in milliseconds.
+Builds of other worktrees ran on the same host, so the figures are upper values.
+
+| Row | Median |
+| --- | ---: |
+| `find_collisions` | 0.138 |
+| `cache, cold` | 0.119 |
+| `cache, no change` | 0.010 |
+| `cache, one mark moved` | 0.010 |
+
 ## Editor responsiveness
 
 Run the optimized native point-drag probe without opening a window:
@@ -168,6 +249,8 @@ Set `RUNEBENDER_BENCH_FONT` to a designspace or UFO to probe another font, and `
 `RUNEBENDER_BENCH_KEEP=<folder>` makes the `large_font` benchmark leave its fixtures in that folder for this purpose.
 `RUNEBENDER_BENCH_REPEAT=<count>` repeats the edit and its rebuild, so a sampling profiler attached to the test process sees that work.
 With `RUNEBENDER_BENCH_OVERVIEW=1`, the same variable repeats a switch of master.
+For a variable font the overview probe also sweeps its first axis and times the setter used by the slider.
+It prints whether the compiled preview was available, excludes the first three steps, and times 15 intermediate values before widget rebuild and paint.
 `RUNEBENDER_BENCH_TEXT=<text>` times the text line that the canvas reads on each paint: the placed sorts, the caret, the active origin and the kerning hit test.
 The probe also prints the time of one pointer move with every point of the glyph selected, and the time of one copy of the session.
 
@@ -268,3 +351,166 @@ The native drag probe after these changes recorded medians of 0.0458 ms for move
 The normal small-glyph drag was already fast; the large gains above address repeated grid layout and long initial text, not GPU rendering.
 For a 60 Hz responsiveness target, measure complete frames during representative scrolling, dragging, zooming and long-text editing at Retina resolution.
 Aim for p95 at or below 16.7 ms, inspect p99 stalls separately, and retain zero unnecessary idle repaints.
+
+## Large selections and file operations
+
+Measured on 2026-12-01 with Rust 1.96.1 on an Apple M4 Pro with 48 GiB of memory.
+The baseline was `e8a80b34`.
+Each before-and-after comparison used the same build settings and inputs.
+
+| Median duration | Before | After |
+| --- | ---: | ---: |
+| Start dragging all 264 points of Virtua Grotesk Regular’s `E009` | 0.089 ms | 0.018 ms |
+| Start dragging all 2,048 points of one synthetic contour | 4.694 ms | 0.137 ms |
+| Move those 2,048 selected points one step | 1.572 ms | 0.516 ms |
+| Copy the contour with all 2,048 points selected | 4.145 ms | 0.197 ms |
+| Open the bundled two-master Virtua Grotesk from memory, 863 glyphs | 36.29 ms | 35.37 ms |
+| Open a synthetic single-master UFO from memory, 8,192 glyphs | 129.39 ms | 83.44 ms |
+| Compare unchanged source bytes for the 1,726 bundled GLIFs in Chrome | 7.68 ms | 0.93 ms |
+| Calculate thumbnail aspect ratios across 919 Virtua Regular glyphs | 0.143 ms | 0.00053 ms |
+
+The selection probe called `point_drag_origins`, `translate_points`, and `copy_contours` through the font engine, taking 15 samples after three warmups.
+These times exclude widget rebuild, rasterization and presentation.
+Single-point movement on the 2,048-point contour stayed at about 0.134 ms.
+Most of the improvement comes from looking up each selected point during one traversal and keeping a membership flag per contour point when gathering affected handles.
+
+The in-memory importer now reuses the validated package path index when it retains original GLIF bytes.
+The import probe ran the same Rust entry point used by the browser, natively, on files already in memory.
+It took seven samples after two warmups and verified every original GLIF byte through Save As outside the timer.
+
+The folder-save comparison ran in Chrome 158 on two distinct typed arrays per file, alternating the old and new loops across 15 measured samples.
+It covers 1.61 MB of unchanged glyph files and excludes encoding and filesystem access.
+The grid probe used the old and new aspect-ratio functions on the same component-expanded paths and checked exact equality for every glyph.
+Reusing the font model’s existing ink bounds saves about 0.14 ms when creating all 919 cells.
+
+Native UFO save now verifies each staged master against the export worker’s owned font, eliminating one whole-master clone.
+Cloning and dropping the bundled Regular master alone took about 0.4 ms.
+The two nine-sample sets for a complete save overlapped substantially, so the measurement establishes a reduction in copying without a reliable wall-clock saving.
+
+In the optimized native headless editor, dragging one point of the bundled 51-point `a` took a median 0.046 ms for input and 0.136 ms to build the paint scene over 240 moves.
+The overview rebuilt in 0.51 ms.
+With a compiled preview available, changing the Weight slider took a median 0.85 ms in the setter across 15 intermediate values.
+The setter visits the whole font, but on this 863-glyph designspace the measurement gives ordinary axis dragging a lower priority than the browser checkpoint.
+
+### Browser recovery and rendering
+
+In a fresh WebGPU build, nudging the bundled Virtua’s `exclam` triggered a recovery checkpoint containing 1,746 files and about 1.97 MB.
+Synchronous capture on the browser UI thread took 31.2 ms at the median across five checkpoints after one warmup, ranging from 16.7 to 34.5 ms.
+This measures `BrowserEditor::recovery_bundle` through the JavaScript byte-array return, before the IndexedDB write.
+This full-package capture established the baseline for incremental recovery.
+
+The [recovery benchmark](../web/recovery-bench.cjs) repeats the same six right-arrow nudges on the bundled two-master, 863-glyph Virtua designspace, with all 18 points of `exclam` selected.
+It measures the actual recovery calls in Chrome 158 on the M4 Pro, waits for each IndexedDB transaction to commit, and compares forced full capture with the normal incremental mode in separate browser sessions.
+The first checkpoint establishes a complete base in both sessions and is outside the five-sample medians.
+The ranges below show the medians from two independent paired runs.
+
+| Recovery on a subsequent nudge | Historical full baseline | Full capture in paired runs | Incremental capture |
+| --- | ---: | ---: | ---: |
+| Median synchronous capture | 31.2 ms | 21.7–27.2 ms | 0.2–0.3 ms |
+| Median elapsed time from capture start through IndexedDB commit | — | 24.8–30.8 ms | 0.9–1.5 ms |
+| Files in the captured bundle | 1,746 | 1,746 | 1 |
+| Bundle size | 1.97 MB | 1.97 MB | 1,091–1,092 bytes |
+
+The first full captures took 16.1 and 25.5 ms in the incremental sessions.
+Subsequent captures write the current bytes of each changed GLIF over the stored base, so repeated changes to one glyph occupy one replacement record.
+Master selection and unapplied feature text can change without rewriting GLIFs.
+When a structural edit or a gap in the 64-revision layer journal prevents a safe delta, the transaction replaces the base and clears its old file records.
+The [browser recovery test](../web/recovery.cjs) verifies closed-tab restoration across two masters, undo, previous-format drafts, and an interrupted IndexedDB write followed by a retry.
+
+The browser quality check passed on WebGPU at 1× and 2× display densities and confirmed idle repaints stopped.
+Its 95th-percentile `renderMs` was 6.9 ms at 1× and 8.5 ms at 2×.
+This clock covers the browser rendering call and excludes recovery work and time to presentation.
+
+### WebGPU, WebGL2 and Canvas2D
+
+The GPU presenters now retain Vello Hybrid’s glyph caches and tile storage between repaints at the same canvas size.
+The Canvas2D fallback reuses an RGBA buffer and passes a borrowed view of Wasm memory to `ImageData`.
+At 1280 × 800 CSS pixels and 2× density, this eliminates a 15.625 MiB copy from Wasm to JavaScript on each software repaint.
+
+The table shows the 95th-percentile duration of the browser render call, in milliseconds, from two runs per build in headless Chrome 158 on the M4 Pro at 2× density.
+The [renderer benchmark](../web/renderer-bench.cjs) scrolls the bundled Virtua glyph grid and drags a visible outline point in `exclam` for 72 animation callbacks per workload, discarding eight warmup repaints.
+The comparison uses the same input and package with and without the presenter changes.
+
+| Backend | Grid scroll before | Grid scroll after | Point drag before | Point drag after |
+| --- | ---: | ---: | ---: | ---: |
+| WebGPU | 7.0–7.1 | 6.4–6.6 | 6.3–6.6 | 5.8–6.0 |
+| WebGL2 | 6.8–7.0 | 5.9–6.2 | 6.0–6.5 | 5.9 |
+| Canvas2D | 12.1–12.5 | 10.6–10.7 | 11.4–11.5 | 9.6–9.9 |
+
+Chrome’s p95 interval between painted animation callbacks was 16.7–16.8 ms at 2× in both builds.
+The render savings leave more time in each frame for other work.
+Some GPU timings at 1× overlapped or reversed between runs.
+
+In one paired run in headless Firefox 157 at 2×, WebGL2 p95 held at 8 ms for the grid and 7 ms for the drag.
+Canvas2D p95 went from 15 to 14 ms for the grid and 18 to 13 ms for the drag.
+Firefox reported render durations to whole milliseconds.
+In one paired run in Playwright WebKit 27.2 at 2×, WebGPU drag p95 went from 7 to 6 ms and WebGPU grid p95 held at 7 ms.
+Canvas2D held at 12 ms for the grid and 11 ms for the drag in WebKit.
+The [GPUI shader change](https://github.com/zed-industries/zed/pull/64337) removed repeated texture fetches from GPUI’s own WebGL2 rectangle shader.
+Runebender uses Vello Hybrid’s shaders, and the Firefox results here provide no basis for predicting the mobile gain seen in GPUI.
+
+A separate 2× WebGL2 check used Chromium’s SwiftShader software renderer and pasted a search term into the focused glyph filter.
+The browser previously painted 20 times over the next 20 animation callbacks.
+Advancing widget timers separately from rendering reduced that to three paints over 20 callbacks, with the caret still blinking.
+In that paired run, capturing the resulting compositor screenshot took 3.24 seconds before and 0.51 seconds after.
+The browser quality check exercises the focused field at all three test densities.
+
+The measurements end when the drawing callback or render call returns, before the display presents the frame.
+Repeat both workloads on physical Android and iOS hardware before drawing conclusions about touch scrolling or changing shader or surface formats.
+The [large-font List profile](#large-font-glyph-list) below measures the cost of building rows and updating accessibility for glyphs below the viewport.
+
+## Large-font glyph List
+
+On December 1, 2026, the [List benchmark](../web/list-bench.cjs) compared Grid and List on the same M4 Pro in Chrome 158 with WebGPU, a 1280 × 800 viewport and 1× display density.
+The two single-master synthetic UFOs use four-point outlines, one Unicode and two kerning group memberships per glyph.
+The real-font case imported [Source Sans 3 Regular](https://github.com/adobe-fonts/source-sans/tree/272b22b02e097e8eff1372111f88b5ab6063499f/Upright/Instances/Regular/font.ufo) through the browser’s source folder picker.
+The editor loaded all 2,492 default-layer glyphs, and the UFO also contains a processed layer and 472 kerning groups.
+Each case measures the first switch from Grid to List, then twelve wheel inputs after two warmups, with a screenshot comparison to confirm that the content moved.
+Font import is outside the timer.
+
+| Font and glyph count | First List open, input to draw callback return | List scroll callback median | List scroll callback p95 | Grid scroll callback median | List accessibility DOM elements |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Synthetic, 512 | 185.5 ms | 78.7 ms | 83.7 ms | 4.1 ms | 5,260 |
+| Synthetic, 2,048 | 1,037 ms | 303.9 ms | 309.3 ms | 4.3 ms | 20,620 |
+| Source Sans 3 Regular, 2,492 | 1,511.8 ms | 377.5 ms | 384.7 ms | 5.4 ms | 25,096 |
+
+Across three runs, opening the 2,048-glyph List took 0.95–1.04 seconds.
+On a steady scroll in the instrumented run, the Rust feedback calls that traverse the accessibility tree, serialize JSON and return it to JavaScript took a median 152.6 ms.
+They returned 7.36 million characters of JSON per scroll.
+The render call, which includes Masonry’s redraw and AccessKit update plus Vello submission, took 123.6 ms.
+JavaScript parsing took 5.1 ms and updating the accessibility DOM took 21.3 ms.
+These phases are included in the 303.9 ms callback.
+The separate wheel handler took 14.6 ms, and time from input dispatch to callback return was 319.9 ms.
+Display presentation is outside these clocks.
+
+On Source Sans, one List scroll returned 9.0 million characters of feedback.
+The Rust feedback calls took a median 188.5 ms, rendering took 156.1 ms, JavaScript parsing took 6.6 ms and updating the accessibility DOM took 25.9 ms.
+Reproduce that case with `RUNEBENDER_LIST_UFO=/path/to/font.ufo node web/list-bench.cjs`.
+
+The baseline List built widgets for every filtered row, and the browser accessibility adapter traversed the whole tree on each scroll.
+Grid held at 130 accessibility DOM elements for both synthetic sizes and 179 for Source Sans.
+
+### Virtualized glyph List
+
+The [List viewport](../src/application/view/canvas/list_viewport.rs) mounts the visible rows and up to two neighbors on either side.
+Each glyph button exposes its name, position in the filtered font, and column values as a single browser accessibility control.
+The scrollbar covers the full filtered font, and rows that stay mounted retain their focus identities.
+
+The repeat used the same Source Sans UFO, M4 Pro, viewport, density and input sequence as the baseline.
+Chrome updated from 158.0.8127.37 to 158.0.8127.91 between the baseline and the final measurements.
+
+| Renderer and run | First List open, input to draw callback return | Scroll callback median | Scroll callback p95 | Input to draw callback return p95 |
+| --- | ---: | ---: | ---: | ---: |
+| WebGPU baseline, 12 scrolls | 1,511.8 ms | 377.5 ms | 384.7 ms | 403.8 ms |
+| WebGPU virtualized, 12 scrolls | 28.1 ms | 8.9 ms | 9.7 ms | 26.3 ms |
+| WebGPU virtualized, 60 scrolls | 27.2 ms | 9.5 ms | 9.9 ms | 27.3 ms |
+| WebGL2 virtualized, 12 scrolls | 26.9 ms | 8.9 ms | 9.1 ms | 26.1 ms |
+| Canvas2D virtualized, 12 scrolls | 28.0 ms | 9.4 ms | 10.1 ms | 27.3 ms |
+
+All three renderers met the 16.7 ms scroll callback target on this machine.
+The separate input-to-return clock includes waiting for the next animation callback, and display presentation is outside both measurements.
+The initial window mounted 29 glyph buttons, and the accessibility DOM for the whole editor fell from 25,096 elements to 205.
+
+After timing, the benchmark pages through the font by keyboard and verifies that all 2,492 positions appear.
+It exercises Tab and Shift+Tab across a mount boundary, selects the first and last glyphs with Space and Enter, and reads the final glyph from Chromium’s platform accessibility tree.
+It also checks that selection survives scrolling away and back, and that filtering from the bottom handles a match and an empty result.

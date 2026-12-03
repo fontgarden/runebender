@@ -84,6 +84,7 @@ impl Workspace {
             let mut session = (*self.session).clone();
             let _ = session.select_component_id(component_id);
             self.session = Arc::new(session);
+            self.refresh_command_coordinates();
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 tab.session = self.session.clone();
             }
@@ -312,6 +313,7 @@ impl Workspace {
             if matches!(self.mode, Mode::Editor(_)) {
                 let _ = self.reload_canonical_layer(&address);
                 Arc::make_mut(&mut self.session).selection.clear();
+                self.refresh_command_coordinates();
             }
             self.cells = Arc::new(cells_of(&self.font, &self.palette));
             self.modified = true;
@@ -911,15 +913,19 @@ impl Workspace {
     /// colors. Exercises the design-token kernel: one id swaps every role.
     pub(crate) fn cycle_theme(&mut self) {
         let ids = crate::application::platform::themes::catalog().ids();
-        let i = ids.iter().position(|id| id == self.theme_id).unwrap_or(0);
+        let i = ids.iter().position(|id| id == self.palette.id).unwrap_or(0);
         self.set_theme(&ids[(i + 1) % ids.len()]);
     }
 
     /// Apply an installed theme and rebuild glyph cells with its mark palette.
     pub(crate) fn set_theme(&mut self, id: &'static str) {
-        self.theme_id = id;
-        self.palette = Arc::new(Palette::load(id));
-        self.cells = Arc::new(cells_of(&self.font, &self.palette));
+        self.set_palette(Arc::new(Palette::load(id)));
+    }
+
+    /// Carry a resolved palette to a workspace and color its current glyph cells.
+    pub(crate) fn set_palette(&mut self, palette: Arc<Palette>) {
+        self.cells = Arc::new(cells_of(&self.font, &palette));
+        self.palette = palette;
     }
 
     pub(crate) fn command_expand_stroke(&mut self) {
@@ -1051,6 +1057,8 @@ impl Workspace {
                 }
             }
             A::ExportFont => self.command_export(),
+            #[cfg(target_arch = "wasm32")]
+            A::DownloadSources => unreachable!("source downloads are handled by the browser host"),
             A::Undo if self.proof_view && self.review.pencil => {
                 let prefix = crate::application::widgets::proof_pencil::prefix(self);
                 self.review.annotations.lock().unwrap().undo(&prefix);
@@ -1076,9 +1084,7 @@ impl Workspace {
             A::FlipHorizontal => self.apply_op(|s| s.flip_horizontal()),
             A::FlipVertical => self.apply_op(|s| s.flip_vertical()),
             A::Rotate90 => self.apply_op(|s| s.rotate_90()),
-            A::RotateRight => {
-                self.apply_op(|s| s.transform(kurbo::Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0])));
-            }
+            A::RotateRight => self.apply_op(|s| s.rotate_90_clockwise()),
             A::Rotate180 => self.apply_op(|s| s.transform(kurbo::Affine::scale(-1.0))),
             A::RemoveOverlap => self.apply_op(|s| s.remove_overlap()),
             A::BooleanUnion => self.apply_op(|s| s.boolean(session::BoolOp::Union)),
@@ -1157,6 +1163,7 @@ impl Workspace {
                 self.preview_text = SAMPLE_STRINGS[self.sample_index].into();
                 self.note = format!("Sample: {}", self.preview_text);
             }
+            A::JoiningContexts => self.show_joining_contexts(),
             A::NextDraft => self.step_draft(true),
             A::PreviousDraft => self.step_draft(false),
             A::GradeRed => self.grade_draft("red"),
@@ -1241,6 +1248,7 @@ impl Workspace {
                         session.select_all();
                     }
                     self.session = Arc::new(session);
+                    self.refresh_command_coordinates();
                 }
             }
             A::DeselectAll => {
@@ -1248,6 +1256,7 @@ impl Workspace {
                     let mut session = (*self.session).clone();
                     session.selection.clear();
                     self.session = Arc::new(session);
+                    self.refresh_command_coordinates();
                 }
             }
             A::InvertSelection => {
@@ -1257,6 +1266,7 @@ impl Workspace {
                         session.points().into_iter().map(|point| point.id).collect();
                     session.selection = all.difference(&session.selection).copied().collect();
                     self.session = Arc::new(session);
+                    self.refresh_command_coordinates();
                 }
             }
         }
@@ -1349,6 +1359,7 @@ impl Workspace {
             let mut session = (*self.session).clone();
             session.select_canonical_points(layer, &pasted.points);
             self.session = Arc::new(session);
+            self.refresh_command_coordinates();
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
                 tab.session = self.session.clone();
             }
@@ -1482,6 +1493,7 @@ impl Workspace {
         let mut sess = (*self.session).clone();
         if f(&mut sess) && self.sync_session_from(&mut sess) == SessionSyncOutcome::Changed {
             self.finish_open_glyph_refresh();
+            self.refresh_command_coordinates();
         }
     }
 }
@@ -1652,6 +1664,23 @@ mod tests {
         assert_ne!(projected_glyph(&app.session).contours, original);
         assert_eq!(app.session.advance(), 500.0);
         assert_eq!(app.metadata_undo.len(), 1);
+        app.undo_active_edit(false);
+        assert_eq!(projected_glyph(&app.session).contours, original);
+        use crate::application::app_action::AppAction;
+        app.dispatch(AppAction::CubicsToQuads);
+        let quadratic = projected_glyph(&app.session).contours;
+        assert!(
+            quadratic[0]
+                .points
+                .iter()
+                .any(|p| p.typ == PointType::QCurve)
+        );
+        app.dispatch(AppAction::QuadsToCubics);
+        let cubic = projected_glyph(&app.session).contours;
+        assert!(cubic[0].points.iter().any(|p| p.typ == PointType::Curve));
+        assert!(cubic[0].points.iter().all(|p| p.typ != PointType::QCurve));
+        app.undo_active_edit(false);
+        assert_eq!(projected_glyph(&app.session).contours, quadratic);
         app.undo_active_edit(false);
         assert_eq!(projected_glyph(&app.session).contours, original);
         assert_eq!(

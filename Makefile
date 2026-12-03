@@ -1,19 +1,17 @@
-# Run the editor from this checkout.
-#
-#   make run FONT=path/to/Font.designspace
-#   make run-release FONT=path/to/Font.designspace
+help:
+	@printf '%-46s %s\n' \
+		'make help' 'List available commands' \
+		'make install' 'Install the runebender command with Cargo' \
+		'make run FONT=path/to/Font.designspace' 'Run the development build' \
+		'make run-release FONT=path/to/Font.designspace' 'Run the release build'
 
-FONT ?=
+install:
+	cargo install --path . --locked
 
-# Development build with the parallel front end of the nightly compiler.
-# It compiles fast, and the editor runs slowly.
-.PHONY: run
 run:
-	RUSTFLAGS=-Zthreads=8 cargo +nightly run -- $(FONT)
+	cargo run --locked -- $${FONT:+"$$FONT"}
 
-# Optimized build for this machine: the `performance` profile in Cargo.toml and the
-# instruction set of the local processor.
-# The first build takes several minutes, and the binary may not run on another processor.
-.PHONY: run-release
 run-release:
-	RUSTFLAGS="-C target-cpu=native" cargo run --profile performance --locked -- $(FONT)
+	cargo run --release --locked -- $${FONT:+"$$FONT"}
+
+.PHONY: help install run run-release

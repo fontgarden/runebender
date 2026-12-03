@@ -1,14 +1,10 @@
 # Local AI reference
 
-This is the reference for every local AI feature in Runebender: the in-editor
-features, the agent surface, the runtimes, and where models live.
-[Local model packages](LOCAL-MODELS.md) has the setup details for model folders,
-Chat, voice and the shared model server.
+Look up in-editor features, agent tools, runtimes, and model locations here.
+For installation, see [local model packages](LOCAL-MODELS.md).
 
-`tests/local_ai_reference.rs` checks this file. The tool and prompt lists must
-match the registries in `src/automation/`, and every repository path in
-backticks must exist. A change that adds, removes or renames a local AI feature,
-model location, environment variable or runtime updates this file in the same commit.
+Update this reference when a feature, tool, prompt, model location, environment variable, or runtime changes.
+`tests/local_ai_reference.rs` checks the tool and prompt lists against the registries and verifies repository paths.
 
 ## 1. Runtimes
 
@@ -277,10 +273,10 @@ The `design_context` tool and the Chat prompt read these files.
 
 | Command | Purpose |
 | --- | --- |
-| `runebender mcp --install [clients] [--dry-run]` | Registers `runebender mcp --live` by absolute path in Antigravity, Claude Code, Codex, Claude Desktop and Cursor |
+| `runebender mcp --install [clients] [--dry-run]` | Registers `runebender mcp --live` by absolute path in Claude Code, Codex, Claude Desktop, Cursor and Google Antigravity |
 | `runebender mcp --live` | Live server for open editors |
 | `runebender mcp --font <path>` | Server for saved files |
-| `runebender agent serve --font <path>` | Headless unsaved session (Unix) |
+| `runebender agent serve --font <path> --glyph <name>` | Headless unsaved session (Unix) |
 | `runebender agent tools [--contracts]` | Prompt and tools as JSON; the live surface when `RUNEBENDER_LIVE_SESSION` is set |
 | `runebender agent call <tool>` | One tool call |
 | `runebender sessions` | Lists editor sockets |
@@ -290,15 +286,17 @@ The `design_context` tool and the Chat prompt read these files.
 `runebender agent tools` does not list the three host tools `editor_sessions`,
 `editor_connect` and `export_proof`. MCP `tools/list` lists all of them.
 
+See the [Antigravity setup and spacing test](ANTIGRAVITY.md) to run these tools from a Gemini session in the App or CLI.
+
 ### 3.2 Live tools
 
 <!-- check: live-tools -->
-The live server publishes 51 tools.
+The live server publishes 52 tools.
 
 | Group | Tools |
 | --- | --- |
 | Connection and state | `editor_sessions`, `editor_connect`, `project_info`, `editor_context`, `editor_set_source`, `editor_open_glyph`, `editor_review`, `editor_select_points`, `editor_set_text` |
-| Read and analysis | `font_info`, `read_glyph`, `glyph_inventory`, `design_context`, `analyze_glyph`, `analyze_font`, `read_kerning`, `proof`, `specimen`, `review_proof`, `export_proof` |
+| Read and analysis | `font_info`, `read_glyph`, `glyph_inventory`, `design_context`, `analyze_glyph`, `analyze_font`, `spacing_scan`, `read_kerning`, `proof`, `specimen`, `review_proof`, `export_proof` |
 | Proposals and marks | `propose_edits`, `proposal_list`, `proposal_discard`, `proposal_install`, `flag_glyph` |
 | Experiments | `experiment_fork`, `experiment_list`, `experiment_kern`, `experiment_apply`, `experiment_undo_apply` |
 | Guarded apply | `agent_apply`, `agent_receipt`, `agent_cancel`, `agent_history` |
@@ -309,6 +307,27 @@ The live server publishes 51 tools.
 Registries: `src/automation/live.rs`, `src/automation/agent_edit.rs`,
 `src/automation/agent_proof.rs`, `src/automation/agent_graph.rs`,
 `src/automation/tool_contracts.rs`.
+
+The live `spacing_scan` tool reads a root source, ranks spacing candidates, and returns a report for the requested offset and limit.
+Set `include_sheet` to receive the corresponding SVG in `proof_svg`.
+The shell command `runebender spacing-scan FONT --out DIR` creates a new directory containing the report and SVG.
+
+To review one staged glyph in real words, open that glyph in the native editor and call `editor_review` with `action: "spacing"`, the proposal task, a fresh context revision and one to eight words.
+Agent Proof opens Text mode with the same sample in the Working and Proposal cards.
+The agent can accept or reject the proposal after the designer decides in the client.
+Send `expected_document_epoch` and the reviewed `expected_document_revision` on `proposal_install` or `proposal_discard` to bind that decision to the comparison.
+An accepted change takes effect in the live document and can be saved from the editor.
+See the [spacing review workflow](AGENT-SPACING.md) for a sample request.
+
+**Selection and review in the live editor**
+
+- Pass canonical point IDs from `read_glyph` and a fresh `editor_context` revision to `editor_select_points`.
+- The tool activates Select and rejects unknown IDs or an active gesture without changing the selection.
+- Pass an empty list to clear selection or use guarded `agent_apply` to move selected points.
+- In `editor_review`, use `pin_before` before editing, `edit` to show selected points, and `compare`, `before`, or `after` to inspect the result.
+- Use `review_proof` to capture the comparison without applying, saving, or grading it.
+- When the designer takes over, stop mutations and reread the live geometry after their edits before preparing another proposal.
+- Record correction pairs separately and get explicit approval before using one as a training target.
 
 ### 3.3 Disk tools
 
@@ -326,6 +345,9 @@ There is no install tool for saved files. Registry: `src/automation/agent.rs`.
 The live server serves 7 prompts: `runebender`, `review-glyph`, `triage-font`,
 `compatibility-check`, `spacing-pass`, `kerning-pass`, `draft-weight`.
 <!-- end -->
+
+The spacing prompt uses whole-glyph translation and an advance adjustment so components and anchors follow a left-sidebearing edit.
+The kerning prompt works on an experiment for one source and can use existing kerning groups.
 
 Each prompt is `skills/runebender-<name>/SKILL.md` (the hub is `skills/runebender/SKILL.md`),
 compiled into the binary by `src/automation/prompts.rs`. Each declares
@@ -381,8 +403,7 @@ DesignBot is found from `DESIGNBOT_BIN`, `designbot` under `[specimen]`, then `P
 Model roots: `RUNEBENDER_MODELS` or `~/Runebender/models`, the older
 `~/.runebender/models`, and extra roots from `~/.runebender/model_paths` and
 `RUNEBENDER_MODEL_PATHS`. Virtua sketch models use `RUNEBENDER_MODELS_DIR` or
-`~/runebender/models`. That is the same folder on a case-insensitive macOS
-volume and a different folder on Linux.
+`~/runebender/models`. The two defaults resolve to different directories on a case-sensitive filesystem.
 
 A `presets.ini` at the model root holds each chat model's settings for a shared
 `llama-server` in router mode, one section per folder name; see
@@ -410,9 +431,3 @@ The editor downloads no models. `scripts/bundle_llama.py` copies a pinned
 
 The planning records are [the AI architecture checklist](AI-ARCHITECTURE-CHECKLIST.md)
 and [the Virtua Regular AI checklist](VIRTUA-REGULAR-AI-CHECKLIST.md).
-
-`editor_select_points` replaces the active native point selection using canonical IDs from `read_glyph` and a fresh `editor_context` revision. It activates Select, rejects unknown IDs atomically and active gestures, and never changes or saves font data. Pass an empty list to clear selection. Select first, then use guarded `agent_apply` for movement.
-
-`editor_review` controls the native Agent Proof view with a fresh context revision. Use `pin_before` explicitly before a demo edit, `edit` for yellow point selection and movement, then `compare` or `before`/`after` for review. `review_proof` captures the same comparison/reference geometry; no web proof is required. The tool never applies proposals, saves, or grades drawings.
-
-For human/agent handoff, stop issuing mutations when the designer takes over. Read the live unsaved geometry again after their edits; never replay or silently rebase a stale proposal. Capture correction pairs separately and require explicit human approval before adding a training target. Saving is not required for MCP to observe their committed editor changes.

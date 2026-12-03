@@ -11,6 +11,7 @@ mod painting;
 mod pen;
 mod selection;
 mod text;
+mod text_line;
 mod tools;
 mod workspace_sync;
 
@@ -98,6 +99,7 @@ fn widget() -> EditorWidget {
         ai_box: None,
         ai_hover: None,
         ai_ghost: None,
+        proof_hover: None,
         kern_hover: None,
         kern_alt_down: false,
         cursor_blink_elapsed_ns: 0,

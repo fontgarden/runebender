@@ -37,13 +37,12 @@ pub(in crate::font) fn empty_layer(
     let layer = Layer {
         id: Some(layer_key(id)),
         name: Some(id.name.clone()),
-        width: width as f32,
         master: if default {
             LayerType::DefaultForMaster(id.source.0.to_string())
         } else {
             LayerType::AssociatedWithMaster(id.source.0.to_string())
         },
-        ..Layer::default()
+        ..Layer::new(width as f32)
     };
     let codepoints = codepoint.into_iter().collect::<Vec<_>>();
     (
@@ -119,10 +118,7 @@ pub(in crate::font) fn clone_layer(
     for (path, contour) in layer
         .shapes
         .iter_mut()
-        .filter_map(|shape| match shape {
-            Shape::Path(path) => Some(path),
-            Shape::Component(_) => None,
-        })
+        .filter_map(Shape::as_path_mut)
         .zip(&mut preserved.contours)
     {
         contour.metadata = copied_metadata(&contour.metadata, contour.hyper);
@@ -133,10 +129,7 @@ pub(in crate::font) fn clone_layer(
     for (_component, preserved) in layer
         .shapes
         .iter_mut()
-        .filter_map(|shape| match shape {
-            Shape::Component(component) => Some(component),
-            Shape::Path(_) => None,
-        })
+        .filter_map(Shape::as_component_mut)
         .zip(&mut preserved.components)
     {
         preserved.metadata = copied_metadata(&preserved.metadata, false);
@@ -256,6 +249,50 @@ pub(in crate::font) fn point_move_proposal_layer(
     }
     if let Some(width) = width {
         draft.set_width(width).map_err(|error| error.to_string())?;
+    }
+    set_proposal_base(&mut draft, revision, reason);
+    Ok(draft)
+}
+
+/// A proposal layer that keeps the foreground and sets anchors by name.
+///
+/// A foreground anchor whose name is in `anchors` moves; another name is added.
+/// Contours, components, the other anchors and the advance stay as they are.
+pub(in crate::font) fn anchor_proposal_layer(
+    foreground: LayerView<'_>,
+    id: &LayerId,
+    anchors: &[(String, kurbo::Point)],
+    revision: &str,
+    reason: &str,
+) -> Result<LayerEditDraft, String> {
+    if anchors
+        .iter()
+        .any(|(_, p)| !p.x.is_finite() || !p.y.is_finite())
+    {
+        return Err("proposal geometry must be finite".into());
+    }
+    let (layer, preserved) = clone_layer(
+        foreground.layer,
+        foreground.preserved,
+        id,
+        foreground.glyph_name(),
+        LayerCloneOptions {
+            default: false,
+            clear_codepoints: false,
+        },
+    );
+    let mut draft = LayerEditDraft::new(layer, preserved);
+    for (name, position) in anchors {
+        let existing = draft
+            .view()
+            .anchors()
+            .find(|anchor| anchor.name() == name)
+            .map(|anchor| anchor.id());
+        match existing {
+            Some(anchor) => draft.set_anchor_position(anchor, *position).map(|_| ()),
+            None => draft.add_anchor(name.clone(), *position).map(|_| ()),
+        }
+        .map_err(|error| error.to_string())?;
     }
     set_proposal_base(&mut draft, revision, reason);
     Ok(draft)
@@ -417,35 +454,25 @@ pub(in crate::font) fn install_proposal_payload(
         .layer
         .shapes
         .iter()
-        .filter_map(|shape| match shape {
-            Shape::Path(path) => Some(path.clone()),
-            Shape::Component(_) => None,
-        })
+        .filter_map(Shape::as_path)
+        .cloned()
         .collect::<Vec<_>>();
     let proposed_components = proposed
         .layer
         .shapes
         .iter()
-        .filter_map(|shape| match shape {
-            Shape::Component(component) => Some(component.clone()),
-            Shape::Path(_) => None,
-        })
+        .filter_map(Shape::as_component)
+        .cloned()
         .collect::<Vec<_>>();
     let old_paths = old_layer
         .shapes
         .iter()
-        .filter_map(|shape| match shape {
-            Shape::Path(path) => Some(path),
-            Shape::Component(_) => None,
-        })
+        .filter_map(Shape::as_path)
         .collect::<Vec<_>>();
     let old_components = old_layer
         .shapes
         .iter()
-        .filter_map(|shape| match shape {
-            Shape::Component(component) => Some(component),
-            Shape::Path(_) => None,
-        })
+        .filter_map(Shape::as_component)
         .collect::<Vec<_>>();
 
     let mut contours = proposed.preserved.contours.clone();

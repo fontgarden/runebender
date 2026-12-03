@@ -25,6 +25,8 @@ pub(crate) enum AppAction {
     SaveAs,
     RevertToSaved,
     ExportFont,
+    #[cfg(target_arch = "wasm32")]
+    DownloadSources,
     Save,
     Undo,
     Redo,
@@ -84,6 +86,8 @@ pub(crate) enum AppAction {
     PreviousMaster,
     NextSampleString,
     PreviousSampleString,
+    /// Show the open glyph in each joining context, in the Proof section and the reading proof.
+    JoiningContexts,
     /// Go to the next glyph with the purple mark, a draft the designer has not graded.
     NextDraft,
     PreviousDraft,

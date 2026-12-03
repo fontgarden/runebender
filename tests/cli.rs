@@ -158,6 +158,99 @@ fn a_font_that_does_not_compile_is_a_failure() {
 }
 
 #[test]
+fn spacing_scan_writes_one_review_page_without_replacing_existing_work() {
+    let (dir, font) = scratch_ufo();
+    let output = dir.path().join("review");
+    let args = [
+        "spacing-scan",
+        font.to_str().unwrap(),
+        "--limit",
+        "2",
+        "--out",
+        output.to_str().unwrap(),
+    ];
+    let (code, result) = run(&args);
+    assert_eq!(code, 0, "{result}");
+    let report = std::fs::read(output.join("report.json")).unwrap();
+    let page: serde_json::Value = serde_json::from_slice(&report).unwrap();
+    assert!(page["rows"].as_array().unwrap().len() <= 2);
+    assert!(
+        page["snapshot"]
+            .as_str()
+            .is_some_and(|hash| !hash.is_empty())
+    );
+    assert!(
+        std::fs::read_to_string(output.join("proof.svg"))
+            .unwrap()
+            .contains("<svg")
+    );
+    assert_ne!(run(&args).0, 0);
+    assert_eq!(report, std::fs::read(output.join("report.json")).unwrap());
+}
+
+#[test]
+fn project_owned_proofs_check_the_compiled_font() {
+    let (dir, _) = scratch_ufo();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    for (family, source) in [
+        ("arabic", "Arabic-Regular.ufo"),
+        ("core", "Core.designspace"),
+    ] {
+        let folder = fixtures.join(family);
+        let source = folder.join(source);
+        let manifest = folder.join("proofs.json");
+        let images = dir.path().join(family);
+        let (code, report) = run(&[
+            "check-proof",
+            source.to_str().unwrap(),
+            manifest.to_str().unwrap(),
+            "--images",
+            images.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0, "{report}");
+        assert_eq!(report["ok"], true, "{report}");
+        assert!(images.join("1.png").is_file());
+    }
+
+    let source = fixtures.join("core/Core.designspace");
+    let manifest = dir.path().join("changed.json");
+    let mut cases: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/core/proofs.json")).unwrap();
+    cases[0]["expected"][0][2] = 123.into();
+    std::fs::write(&manifest, cases.to_string()).unwrap();
+    let check = || {
+        run(&[
+            "check-proof",
+            source.to_str().unwrap(),
+            manifest.to_str().unwrap(),
+        ])
+    };
+    let (code, report) = check();
+    assert_eq!(code, 4, "{report}");
+    assert_eq!(report["cases"][0]["ok"], false);
+    assert_eq!(report["cases"][1]["ok"], true);
+    cases[0]["location"] = serde_json::json!({"oops": 550});
+    std::fs::write(&manifest, cases.to_string()).unwrap();
+    assert_eq!(check().0, 2, "a misspelled axis must not test the default");
+
+    let mut arabic: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/arabic/proofs.json")).unwrap();
+    let reference = dir.path().join("different.png");
+    let image = image::RgbaImage::new(224, 192);
+    image.save(&reference).unwrap();
+    arabic[0]["reference_png"] = "different.png".into();
+    std::fs::write(&manifest, arabic.to_string()).unwrap();
+    let (code, report) = run(&[
+        "check-proof",
+        fixtures.join("arabic/Arabic-Regular.ufo").to_str().unwrap(),
+        manifest.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 4, "{report}");
+    assert_eq!(report["cases"][0]["pixels_match"], false);
+    assert_eq!(report["cases"][0]["actual"], report["cases"][0]["expected"]);
+}
+
+#[test]
 fn proof_writes_svg_and_metrics() {
     let (dir, ufo) = scratch_ufo();
     let svg = dir.path().join("proof.svg");
@@ -1312,6 +1405,8 @@ fn mcp_install_writes_every_client_config_with_the_binary_path() {
     let run_home = |args: &[&str]| {
         let output = Command::new(env!("CARGO_BIN_EXE_runebender"))
             .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("APPDATA", home.join("AppData/Roaming"))
             .arg("--json")
             .args(args)
             .output()
@@ -1323,7 +1418,32 @@ fn mcp_install_writes_every_client_config_with_the_binary_path() {
     };
     let (code, dry) = run_home(&["mcp", "--install", "--dry-run"]);
     assert_eq!(code, 0, "{dry}");
-    assert_eq!(dry["clients"].as_array().expect("list").len(), 4);
+    assert_eq!(dry["clients"].as_array().expect("list").len(), 5);
+    assert!(!home.join(".cursor/mcp.json").exists());
+    assert!(!home.join(".gemini").exists());
+
+    let google_dir = home.join(".gemini/config");
+    std::fs::create_dir_all(&google_dir).expect("Antigravity config directory");
+    let google_config = google_dir.join("mcp_config.json");
+    let seed = r#"{"mcpServers":{"other":{"command":"keep"},"runebender":{"command":"stale"}}}"#;
+    std::fs::write(&google_config, seed).expect("existing servers");
+    let (code, dry) = run_home(&["mcp", "--install", "antigravity", "--dry-run"]);
+    assert_eq!(code, 0, "{dry}");
+    assert_eq!(dry["clients"].as_array().expect("list").len(), 1);
+    assert_eq!(dry["clients"][0]["client"], "antigravity");
+    assert_eq!(dry["clients"][0]["written"], false);
+    assert_eq!(std::fs::read_to_string(&google_config).unwrap(), seed);
+
+    let (code, google) = run_home(&["mcp", "--install", "antigravity"]);
+    assert_eq!(code, 0, "{google}");
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(google_config).unwrap()).unwrap();
+    let executable = std::fs::canonicalize(env!("CARGO_BIN_EXE_runebender")).unwrap();
+    assert_eq!(
+        config["mcpServers"]["runebender"],
+        serde_json::json!({"command": executable, "args": ["mcp", "--live"]})
+    );
+    assert_eq!(config["mcpServers"]["other"]["command"], "keep");
     assert!(!home.join(".cursor/mcp.json").exists());
 
     let (code, out) = run_home(&["mcp", "--install"]);
@@ -1345,4 +1465,53 @@ fn mcp_install_writes_every_client_config_with_the_binary_path() {
     assert_eq!(code, 0);
     assert_eq!(again["clients"][0]["changed"], false);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn features_joining_writes_one_block_and_a_second_run_changes_nothing() {
+    // A copy, because the test writes `features.fea`.
+    let (_dir, ufo) = scratch_copy(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/arabic/Arabic-Regular.ufo"),
+    );
+    let features = ufo.join("features.fea");
+    let before = std::fs::read_to_string(&features).unwrap();
+    // The fixture defines its own positional features and ligatures, so they are kept.
+    let (code, result) = run(&["features", ufo.to_str().unwrap(), "--joining"]);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(result["empty"], true, "{result}");
+    assert_eq!(
+        result["kept"],
+        serde_json::json!(["fina", "medi", "init", "rlig"])
+    );
+    assert_eq!(std::fs::read_to_string(&features).unwrap(), before);
+
+    // Without its init and fina features, the block is written once.
+    let mut own = String::new();
+    let mut skipping = false;
+    for line in before.split_inclusive('\n') {
+        if line.starts_with("feature init {") || line.starts_with("feature fina {") {
+            skipping = true;
+        }
+        if !skipping {
+            own.push_str(line);
+        }
+        if line.starts_with("} init;") || line.starts_with("} fina;") {
+            skipping = false;
+        }
+    }
+    std::fs::write(&features, &own).unwrap();
+    let (code, result) = run(&["features", ufo.to_str().unwrap(), "--joining", "--write"]);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(result["changed"], true, "{result}");
+    assert_eq!(result["kept"], serde_json::json!(["medi", "rlig"]));
+    let once = std::fs::read_to_string(&features).unwrap();
+    assert!(
+        once.contains("feature init {\n    script arab;\n"),
+        "{once}"
+    );
+    assert!(once.contains("        sub beh-ar by beh-ar.init;\n"));
+    let (code, result) = run(&["features", ufo.to_str().unwrap(), "--joining", "--write"]);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(result["changed"], false, "{result}");
+    assert_eq!(std::fs::read_to_string(&features).unwrap(), once);
 }

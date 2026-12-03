@@ -157,6 +157,8 @@ pub(crate) const SPLITTER_HIT_WIDTH: f64 = 8.0;
 pub(crate) const SIDEBAR_SPLITTER_HIT_WIDTH: f64 = 16.0;
 /// Equal outer padding for section contents in either side panel.
 pub(crate) const PANEL_SECTION_INSET: Space = Space::Md;
+/// Vertical space between sibling rows in a panel group, including its caption.
+pub(crate) const PANEL_GROUP_ROW_GAP: Space = Space::Md;
 /// Standard space between a folding section header and its contents.
 pub(crate) const PANEL_SECTION_BODY_GAP: Space = PANEL_SECTION_INSET;
 /// Space between a list row's face and its marker, name and count.
@@ -226,11 +228,8 @@ pub(crate) const MARK_DOT_SIZE: f64 = 12.0;
 /// A small inline symbol inside a control: close, add, delete.
 pub(crate) const SMALL_ICON_SIZE: f64 = 12.0;
 
-/// Transformation icon extent inside its control-size tile; the row's outer tiles
-/// meet the section's content edges.
-pub(crate) const TRANSFORM_ICON_SIZE: f64 = 24.0;
-/// Five transformation actions share each inspector row on control-size targets.
-pub(crate) const TRANSFORM_TILE_SIZE: f64 = ControlSize::Control.px();
+/// Maximum icon ink extent in a panel command grid's equal-width cells.
+pub(crate) const COMMAND_GRID_ICON_SIZE: f64 = 24.0;
 /// Shared label width for the inspector's single-line transformation parameters.
 pub(crate) const TRANSFORM_LABEL_WIDTH: f64 = 88.0;
 
@@ -246,8 +245,7 @@ pub(crate) const GROUP_CHIP_HEIGHT: f64 = 23.0;
 /// Coordinates inspector geometry measured in the Gray reference.
 pub(crate) const COORD_PICKER_EDGE: f64 = ControlSize::Control.px() * 2.0 + Space::Sm.px();
 pub(crate) const COORD_PICKER_INSET: f64 = 3.0;
-pub(crate) const COORD_PICKER_GAP: f64 =
-    (COORD_PICKER_EDGE - COORD_PICKER_INSET * 2.0 - ControlSize::Dot.px() * 3.0) / 2.0;
+pub(crate) const COORD_PICKER_TARGET: f64 = COORD_PICKER_EDGE / 3.0;
 pub(crate) const COORD_LABEL_WIDTH: f64 = 14.0;
 
 /// Floating metrics-card geometry, measured against the Gray reference capture.
@@ -716,10 +714,7 @@ mod tests {
             COORD_PICKER_EDGE,
             ControlSize::Control.px() * 2.0 + Space::Sm.px()
         );
-        assert_eq!(
-            COORD_PICKER_INSET * 2.0 + ControlSize::Dot.px() * 3.0 + COORD_PICKER_GAP * 2.0,
-            COORD_PICKER_EDGE
-        );
+        assert_eq!(COORD_PICKER_TARGET * 3.0, COORD_PICKER_EDGE);
     }
 }
 

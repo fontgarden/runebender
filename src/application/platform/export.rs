@@ -7,6 +7,8 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+#[cfg(target_arch = "wasm32")]
+use super::font_worker;
 use crate::application::workspace::Workspace;
 
 /// One export in progress.
@@ -57,21 +59,28 @@ impl Workspace {
         });
         #[cfg(target_arch = "wasm32")]
         {
-            let result =
-                runebender::font::compiler::CompiledFont::build(snapshot).map(|compiled| {
-                    let name = format!(
-                        "{}.ttf",
-                        source.file_stem().unwrap_or_default().to_string_lossy()
-                    );
-                    crate::application::browser::download_font(&name, compiled.bytes.as_slice());
-                    format!("Exported {name}")
-                });
-            *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
+            let encoded = match serde_json::to_vec(&snapshot) {
+                Ok(encoded) => encoded,
+                Err(error) => {
+                    self.note = format!("Export failed: {error}");
+                    return;
+                }
+            };
+            let name = format!(
+                "{}.ttf",
+                source.file_stem().unwrap_or_default().to_string_lossy()
+            );
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = font_worker::download_export(&name, encoded)
+                    .await
+                    .map(|_| format!("Exported {name}"))
+                    .map_err(|error| error.as_string().unwrap_or_else(|| format!("{error:?}")));
+                *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
+                font_worker::export_finished();
+            });
         }
         self.export_job = Some(ExportJob { finished });
         self.note = "Exporting…".into();
-        #[cfg(target_arch = "wasm32")]
-        self.export_pump();
     }
 
     /// Consume the worker result posted by the Xilem pump.
