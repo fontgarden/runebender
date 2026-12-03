@@ -335,6 +335,8 @@ pub(crate) struct Workspace {
     pub(crate) left_collapsed: bool,
     /// Whether the right column is folded away.
     pub(crate) right_collapsed: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) export: export::ExportPanel,
     /// Sidebar groups that are folded shut, by title.
     pub(crate) collapsed: std::collections::HashSet<Cow<'static, str>>,
     // Editor session, when a glyph is open. This is the live one: the

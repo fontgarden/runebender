@@ -380,10 +380,25 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
     };
     // Every mode lets its sections take their natural height. The preview
     // fills only the space left below them and moves out of view as they grow.
-    let inspector = inspector_stack(inspector_sections(), glyph_preview(app))
-        // Erase the inspector tree before adding the two horizontal dock splits;
-        // the section tree is already near rustc's recursive trait limit.
-        .boxed();
+    let inspector = || {
+        inspector_stack(inspector_sections(), glyph_preview(app))
+            // Erase the inspector tree before adding the two horizontal dock splits;
+            // the section tree is already near rustc's recursive trait limit.
+            .boxed()
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let inspector = if app.export.open.is_some() {
+        portal(
+            sized_box(super::panels::export::panel(app))
+                .dims(Dimensions::new(Dim::Stretch, Dim::Auto)),
+        )
+        .constrain_horizontal(true)
+        .boxed()
+    } else {
+        inspector()
+    };
+    #[cfg(target_arch = "wasm32")]
+    let inspector = inspector();
     let columns = workspace_columns(
         floating_panel(
             left.boxed(),

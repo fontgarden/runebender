@@ -12,6 +12,8 @@ pub(crate) mod ai_shapes;
 pub(crate) mod chat;
 pub(crate) mod editor;
 pub(crate) mod editor_info;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod export;
 pub(crate) mod graph;
 pub(crate) mod info;
 pub(crate) mod interpolation;

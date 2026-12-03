@@ -178,6 +178,7 @@ impl Entry {
         match self.action {
             A::Save => app.untitled || (app.modified && app.font.is_writable()),
             A::RevertToSaved => !app.untitled,
+            #[cfg(target_arch = "wasm32")]
             A::ExportFont => app.jobs.export_job.is_none(),
             #[cfg(target_arch = "wasm32")]
             A::DownloadSources => !app.inspector.features_edited,

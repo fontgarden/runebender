@@ -367,6 +367,8 @@ impl Workspace {
             // `RUNEBENDER_HIDDEN_DOCKS=left,right`.
             left_collapsed: options.hidden_docks.iter().any(|d| d == "left"),
             right_collapsed: options.hidden_docks.iter().any(|d| d == "right"),
+            #[cfg(not(target_arch = "wasm32"))]
+            export: super::export::ExportPanel::default(),
             // Headless frames can start with sections folded:
             // `RUNEBENDER_COLLAPSED=Kerning,Groups`.
             collapsed: {

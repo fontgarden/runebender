@@ -38,6 +38,7 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | --- | --- | --- |
 | `Meta` | One muted line | What the row above is: "14 words, 2 spare" |
 | `Prose` | One line in body ink | A note or a result |
+| `SelectableText` | Read-only text that wraps and supports selection | Multi-line export diagnostics |
 | `Field` | Caption over an input | A value you type |
 | `Picker` | A visible list with the current choice highlighted | A short list of models or files that should stay visible |
 | `Chips` | Small outlined pills over as many lines as needed | A set of words or tags |

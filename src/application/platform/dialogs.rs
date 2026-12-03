@@ -53,6 +53,19 @@ pub(crate) fn save_graph(directory: &Path, suggested_name: &str) -> Option<PathB
         .save_file()
 }
 
+/// Pick the destination of a compiled font, with the selected format's extension.
+pub(crate) fn save_font_export(
+    directory: &Path,
+    suggested_name: &str,
+    format: &str,
+    extension: &str,
+) -> Option<PathBuf> {
+    at(directory)
+        .add_filter(format, &[extension])
+        .set_file_name(suggested_name)
+        .save_file()
+}
+
 /// Pick where to write one PNG image.
 pub(crate) fn save_png(directory: &Path, suggested_name: &str) -> Option<PathBuf> {
     at(directory)

@@ -95,6 +95,9 @@ pub(crate) enum Row {
     Meta(String),
     /// One line in body ink: a note or a result.
     Prose(String),
+    /// Read-only, selectable prose whose original text is available to copy.
+    #[cfg(not(target_arch = "wasm32"))]
+    SelectableText(String),
     /// A text field: a caption over a control-height input. Enter
     /// commits.
     Field {
@@ -265,6 +268,12 @@ fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
         }
         Row::Meta(text) => prose_muted(pal, text).boxed(),
         Row::Prose(text) => prose(pal, text).boxed(),
+        #[cfg(not(target_arch = "wasm32"))]
+        Row::SelectableText(text) => {
+            crate::application::widgets::selectable_text::selectable_text::<Workspace, ()>(text)
+                .color(pal.text)
+                .boxed()
+        }
         Row::Field {
             caption,
             placeholder,
