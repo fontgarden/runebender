@@ -503,11 +503,10 @@ impl Workspace {
         };
         if width.is_finite()
             && let Some(i) = self.selected
+            && self.font.set_glyph_advance(i, width)
         {
-            if self.font.set_glyph_advance(i, width) {
-                self.modified = true;
-                self.refresh_glyph_entry(i);
-            }
+            self.modified = true;
+            self.refresh_glyph_entry(i);
         }
     }
 

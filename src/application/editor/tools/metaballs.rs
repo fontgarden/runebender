@@ -436,7 +436,7 @@ impl Workspace {
             .commit_document_layer_group("Convert live metaballs", edits)
         {
             Ok(Some((group, change))) => {
-                self.record_document_group(group, &change, DocumentGroupScope::Document)
+                self.record_document_group(group, &change, DocumentGroupScope::Document);
             }
             Ok(None) => return,
             Err(error) => {

@@ -90,7 +90,11 @@ fn benchmark_width(base: LayoutInputs) {
                 .into_shared_bytes()
         },
     );
-    assert_eq!(counts, tables.build_counts());
+    assert_eq!(
+        counts,
+        tables.build_counts(),
+        "width-only drags reuse the compiled layout"
+    );
 }
 
 fn benchmark(workload: &Workload) {
