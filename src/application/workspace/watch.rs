@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
 use crate::application::workspace::notifications::{BackgroundJob, Notifications};
@@ -27,6 +28,7 @@ struct Interests {
     sources: Vec<PathBuf>,
     proof_files: Vec<PathBuf>,
     references: Option<PathBuf>,
+    retarget: bool,
 }
 
 impl Interests {
@@ -54,6 +56,7 @@ impl Interests {
             sources,
             proof_files,
             references,
+            retarget: false,
         }
     }
 
@@ -83,24 +86,37 @@ impl Interests {
         paths
     }
 
-    fn notify(&self, event: &Event, notifications: &Notifications) {
+    fn notify(&mut self, event: &Event, notifications: &Notifications) {
         if matches!(event.kind, EventKind::Access(_)) {
             return;
         }
-        let matches = |target: &Path| {
-            event.paths.iter().any(|path| {
-                // Creation or removal of a containing directory can also change a target.
-                path.starts_with(target) || target.starts_with(path)
-            })
+        let changed = |target: &Path| {
+            event.need_rescan()
+                || event.paths.iter().any(|path| {
+                    // Creation or removal of a containing directory can also change a target.
+                    path.starts_with(target) || target.starts_with(path)
+                })
         };
-        if self.sources.iter().any(|p| matches(p)) {
+        if matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+        ) && self
+            .sources
+            .iter()
+            .chain(&self.references)
+            .any(|target| event.paths.iter().any(|path| target.starts_with(path)))
+        {
+            // Inode-based watches can be lost when a directory is replaced at the same path.
+            self.retarget = true;
+        }
+        if self.sources.iter().any(|p| changed(p)) {
             notifications.schedule(BackgroundJob::Sources, SETTLE);
         }
         if self
             .proof_files
             .iter()
             .chain(&self.references)
-            .any(|p| matches(p))
+            .any(|p| changed(p))
         {
             notifications.schedule(BackgroundJob::ProofFiles, SETTLE);
         }
@@ -168,17 +184,19 @@ impl DiskWatch {
         let Some(watcher) = &mut self.watcher else {
             return;
         };
-        let paths = self
-            .interests
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .paths();
-        if paths == self.paths {
+        let (paths, retarget) = {
+            let mut interests = self
+                .interests
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            (interests.paths(), std::mem::take(&mut interests.retarget))
+        };
+        if !retarget && paths == self.paths {
             return;
         }
         let mut registrations = watcher.paths_mut();
         self.paths.retain(|path, mode| {
-            if paths.get(path) == Some(mode) {
+            if !retarget && paths.get(path) == Some(mode) {
                 true
             } else {
                 let _ = registrations.remove(path);
@@ -200,6 +218,23 @@ impl DiskWatch {
 mod tests {
     use super::*;
     use crate::application::workspace::notifications::{BackgroundEvent, BackgroundInbox};
+
+    #[test]
+    fn replacing_a_source_directory_invalidates_its_watch() {
+        use notify::event::RemoveKind;
+
+        let source = PathBuf::from("font.ufo");
+        let mut interests = Interests {
+            sources: vec![source.clone()],
+            ..Interests::default()
+        };
+        let notifications = Notifications::default();
+        let removal = |path| Event::new(EventKind::Remove(RemoveKind::Any)).add_path(path);
+        interests.notify(&removal(source.join("glyphs/A.glif")), &notifications);
+        assert!(!interests.retarget);
+        interests.notify(&removal(source), &notifications);
+        assert!(interests.retarget);
+    }
 
     #[test]
     fn watches_replaced_paths_and_reports_through_the_window_inbox() {
