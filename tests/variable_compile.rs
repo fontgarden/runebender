@@ -338,6 +338,7 @@ fn malformed_explicit_source_date_fails_before_compilation() {
             project
                 .babelfont_snapshot()
                 .unwrap_err()
+                .to_string()
                 .contains("invalid UFO openTypeHeadCreated")
         );
     }

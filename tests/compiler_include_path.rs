@@ -112,7 +112,9 @@ fn standalone_ufo_confines_includes_for_proofs_compilation_watching_and_save_as(
         for error in [
             project.feature_dependency_paths().unwrap_err(),
             project.compile().unwrap_err().to_string(),
-            runebender::font::compiler::proof::capture(&project).unwrap_err(),
+            runebender::font::compiler::proof::capture(&project)
+                .unwrap_err()
+                .to_string(),
             project.save_as(&copy).unwrap_err().to_string(),
         ] {
             assert!(error.contains("feature include"), "{error}");
