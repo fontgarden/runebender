@@ -23,8 +23,6 @@ export function accessibilityBridge(container, input, canvas, action) {
   const parking = input.parentElement;
   let focused, editing, mirrored, requestedFocus, selectionStart, selectionEnd;
   let navigate = false, syncing = false;
-  // iOS automatically zooms focused inputs with a font smaller than 16 CSS pixels.
-  input.style.fontSize = '16px';
   input.tabIndex = -1;
   input.setAttribute('aria-hidden', 'true');
   canvas.addEventListener('pointerdown', () => { navigate = false; });
@@ -86,9 +84,15 @@ export function accessibilityBridge(container, input, canvas, action) {
         const value = node.value || (node.role === 'Label' ? node.label : '') || '';
         if (el.textContent !== value) el.textContent = value;
       }
+      el.classList.toggle('accessible-widget', Boolean(node.bounds));
       if (node.bounds) {
         const [x, y, w, h] = node.bounds;
-        el.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:${Math.max(0,w)}px;height:${Math.max(0,h)}px`;
+        el.style.left = `${x}px`;
+        el.style.top = `${y}px`;
+        el.style.width = `${Math.max(0, w)}px`;
+        el.style.height = `${Math.max(0, h)}px`;
+      } else {
+        for (const property of ['left', 'top', 'width', 'height']) el.style.removeProperty(property);
       }
     }
     for (const [id, el] of elements) if (!retained.has(id)) { el.remove(); elements.delete(id); }

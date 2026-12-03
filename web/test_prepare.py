@@ -8,7 +8,7 @@ import tempfile
 import tomllib
 import unittest
 
-from prepare import check_browser_pins
+from prepare import check_browser_pins, stage_adapter
 
 
 URL = 'https://github.com/eliheuer/xilem'
@@ -104,6 +104,44 @@ class BrowserPinsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'set .* manually'):
             check_browser_pins(self.root, URL, REV, update_pins=True)
         self.assertEqual(self.contents(), before)
+
+
+class BrowserAdapterTest(unittest.TestCase):
+    def test_fresh_staging_preserves_upstream_versions_features_and_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = pathlib.Path(temporary)
+            source = root / 'upstream/xilem_masonry'
+            dest = root / 'target/xilem_masonry'
+            source.mkdir(parents=True)
+            dest.mkdir(parents=True)
+            (source.parent / 'Cargo.toml').write_text(
+                '[workspace.package]\nversion = "0.8.0"\nedition = "2024"\n'
+                '[workspace.dependencies]\n'
+                'masonry = { version = "0.8", path = "masonry", default-features = false }\n'
+                'tracing = { version = "0.2", default-features = false, features = ["std"] }\n'
+            )
+            original = (
+                '[package]\nname = "xilem_masonry"\nversion.workspace = true\nedition.workspace = true\n'
+                '[features]\ndefault = ["masonry/default"]\n'
+                '[dependencies]\nmasonry.workspace = true\n'
+                'tracing = { workspace = true, features = ["log"] }\n'
+                'tokio = { version = "1.81", features = ["rt", "rt-multi-thread", "time", "sync"] }\n'
+            )
+            (source / 'Cargo.toml').write_text(original)
+            (source / 'lib.rs').write_text('pub struct Upstream;')
+            (dest / 'stale.rs').write_text('not in the pin')
+
+            self.assertEqual(stage_adapter(source, dest, URL, REV), '0.8.0')
+            self.assertEqual((source / 'Cargo.toml').read_text(), original)
+            self.assertEqual((dest / 'lib.rs').read_text(), 'pub struct Upstream;')
+            self.assertFalse((dest / 'stale.rs').exists())
+            adapted = tomllib.loads((dest / 'Cargo.toml').read_text())
+            self.assertEqual(adapted['features']['default'], [])
+            self.assertEqual(adapted['dependencies'], {
+                'masonry': {'version': '0.8', 'default-features': False, 'git': URL, 'rev': REV},
+                'tracing': {'version': '0.2', 'default-features': False, 'features': ['std', 'log']},
+                'tokio': {'version': '1.81', 'features': ['rt', 'time', 'sync']},
+            })
 
 
 if __name__ == '__main__':

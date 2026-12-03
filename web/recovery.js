@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // Index the small labels separately so opening the editor never reads every stored font.
+const MAX_CHECKPOINTS = 8;
+const CHECKPOINT_AGE = 7 * 24 * 60 * 60 * 1000;
+const lock = key => 'runebender-draft-' + key;
+
 function openDrafts() {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open('runebender-recovery', 1);
@@ -38,19 +42,44 @@ function write(db, edit) {
     const tx = db.transaction(['labels', 'sources'], 'readwrite');
     tx.oncomplete = resolve;
     tx.onabort = () => reject(tx.error || new Error('Storage transaction aborted'));
-    try {
-      edit(tx.objectStore('labels'), tx.objectStore('sources'));
-    } catch (error) {
-      tx.abort();
-      reject(error);
-    }
+    const labels = tx.objectStore('labels'), sources = tx.objectStore('sources');
+    const inventory = labels.getAll();
+    inventory.onsuccess = () => {
+      try {
+        edit(labels, sources, inventory.result);
+      } catch (error) {
+        reject(error);
+        tx.abort();
+      }
+    };
   });
 }
 
-export function fontRecovery({ capture, restore, warn }) {
+function retainDrafts(labels, sources, all, active, checkpoint) {
+  let count = all.length + Number(checkpoint !== undefined && !all.some(item => item.id === checkpoint));
+  const removable = all.filter(item => item.id !== checkpoint && !active.has(lock(item.id)))
+    .sort((a, b) => a.savedAt - b.savedAt);
+  const cutoff = Date.now() - CHECKPOINT_AGE;
+  for (const item of removable) {
+    if (count <= MAX_CHECKPOINTS && item.savedAt >= cutoff) break;
+    deleteDraft(labels, sources, item.id);
+    count--;
+  }
+  if (checkpoint !== undefined && count > MAX_CHECKPOINTS) {
+    throw new Error('All local recovery slots are in use by open tabs');
+  }
+}
+
+async function activeDrafts(locks) {
+  try { return new Set((await locks?.query())?.held.map(entry => entry.name)); }
+  catch { return new Set(); }
+}
+
+export function fontRecovery({ capture, restore, warn, ephemeral = false }) {
+  if (ephemeral) return { observe() {}, flush() {}, newDocument() {}, async offer() { return false; } };
   const id = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
-  const lock = key => 'runebender-draft-' + key;
   let database, observed, committed, timer, deadline, retry = false, hasRecord = false, generation = 0;
+  let writes = Promise.resolve();
   let lockProtected = false;
   const open = () => database ??= openDrafts().catch(error => { database = undefined; throw error; });
   const report = error => warn(String(error?.message || error));
@@ -85,14 +114,27 @@ export function fontRecovery({ capture, restore, warn }) {
     try {
       const { name, revision, base, files } = capture(committed);
       const label = { id, name, revision, master, savedAt: Date.now(), lockProtected };
-      hasRecord = true;
-      open().then(async db => {
+      writes = writes.then(async () => {
+        const db = await open();
+        const active = await activeDrafts(navigator.locks);
         if (current !== generation) return;
-        await write(db, (labels, sources) => {
+        let written = false;
+        await write(db, (labels, sources, all) => {
+          if (current !== generation) return;
+          // A checkpoint may have been cleared in another tab since the last write.
+          let savedBase = base;
+          if (!savedBase && !all.some(item => item.id === id)) {
+            if (observed !== snapshot) return;
+            const saved = capture(undefined);
+            if (saved.revision !== revision) return;
+            savedBase = saved.base;
+          }
+          retainDrafts(labels, sources, all, active, id);
+          hasRecord = true;
           labels.put(label, id);
-          if (base) {
+          if (savedBase) {
             sources.delete(draftParts(id));
-            sources.put({ base }, id);
+            sources.put({ base: savedBase }, id);
           } else {
             for (const [path, bytes] of files) {
               // A structured clone of a view also copies its underlying allocation.
@@ -100,8 +142,9 @@ export function fontRecovery({ capture, restore, warn }) {
             }
           }
           sources.put({ featureDraft }, [id]);
+          written = true;
         });
-        if (current === generation) committed = { name, revision };
+        if (written && current === generation) committed = { name, revision };
       }).catch(failed);
     } catch (error) { failed(error); }
   }
@@ -123,16 +166,16 @@ export function fontRecovery({ capture, restore, warn }) {
     let db;
     try { db = await open(); } catch { return false; } // Report storage failure on the first edit.
     let locks = navigator.locks;
-    let active = new Set();
     if (locks) {
       // The browser releases this lock on navigation, tab close, or process death.
       try {
         await new Promise((resolve, reject) => {
           locks.request(lock(id), () => { lockProtected = true; resolve(); return new Promise(() => {}); }).catch(reject);
         });
-        active = new Set((await locks.query()).held.map(entry => entry.name));
       } catch { locks = null; }
     }
+    const active = await activeDrafts(locks);
+    await write(db, (labels, sources, all) => retainDrafts(labels, sources, all, active));
     const all = await read(db.transaction('labels').objectStore('labels').getAll());
     const choices = all.filter(item => !active.has(lock(item.id))).sort((a, b) => b.savedAt - a.savedAt);
     if (!choices.length) return false;
@@ -153,6 +196,12 @@ export function fontRecovery({ capture, restore, warn }) {
     dialog.showModal();
     await decision;
     const action = dialog.returnValue;
+    if (action === 'clear') {
+      if (window.confirm('Clear recovery checkpoints for this site? Open editor tabs may write new checkpoints as you edit.')) {
+        await write(db, (labels, sources) => { labels.clear(); sources.clear(); });
+      }
+      return false;
+    }
     if (action !== 'restore' && action !== 'discard') return false;
     const old = select.value;
     async function use() {
@@ -173,15 +222,18 @@ export function fontRecovery({ capture, restore, warn }) {
       const featureDraft = draft ? draft.featureDraft : source.featureDraft;
       const revision = restore(label, base, files, featureDraft);
       hasRecord = true;
-      await write(db, (labels, sources) => {
+      const active = await activeDrafts(locks);
+      await write(db, (labels, sources, all) => {
+        // Without Web Locks the other tab may still own this record. Restore a copy.
+        if (canRemove()) {
+          deleteDraft(labels, sources, old);
+          all = all.filter(item => item.id !== old);
+        }
+        retainDrafts(labels, sources, all, active, id);
         labels.put({ ...label, id, revision, lockProtected }, id);
         sources.put({ base }, id);
         sources.put({ featureDraft }, [id]);
         for (const file of files) sources.put(file, [id, file[0]]);
-        // Without Web Locks the other tab may still own this record. Restore a copy.
-        if (canRemove()) {
-          deleteDraft(labels, sources, old);
-        }
       });
       committed = { name: label.name, revision };
       observed = { revision, featureDraft, master: label.master };

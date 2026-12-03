@@ -25,7 +25,9 @@ function readFiles(directory, files = []) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 1 });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.goto(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
+    const url = new URL(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
+    url.searchParams.set('test', '1');
+    await page.goto(url.href);
     await page.waitForFunction(() => window.runebender);
     const files = readFiles(root);
     const state = () => page.evaluate(() => window.runebender.state());

@@ -1,0 +1,58 @@
+/* Copyright 2026 the Runebender Authors
+ * SPDX-License-Identifier: Apache-2.0 OR MIT
+ */
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #999;
+  color: #222;
+  font: 13px system-ui, sans-serif;
+}
+#app {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  touch-action: none;
+}
+#loading {
+  position: fixed;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  background: #aaa;
+  z-index: 2;
+}
+#loading[hidden] { display: none; }
+#error { max-width: 640px; white-space: pre-wrap; }
+.gpu-surface {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+#semantics {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  opacity: 0;
+}
+.accessible-widget { position: fixed; }
+#text-input {
+  position: fixed;
+  width: 1px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  resize: none;
+  pointer-events: none;
+  /* iOS zooms a focused input whose font is smaller than 16 CSS pixels. */
+  font-size: 16px;
+}

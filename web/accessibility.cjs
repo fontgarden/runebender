@@ -13,11 +13,17 @@ async function exercise(engine) {
     const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+      window.policyViolations = [];
+      document.addEventListener('securitypolicyviolation', event => window.policyViolations.push(event.effectiveDirective));
+    });
     await page.goto(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
     await page.waitForFunction(() => window.runebender?.metrics().frames);
 
     const controls = page.getByRole('region', { name: 'Font editor controls' });
     const grid = controls.getByRole('application', { name: 'Glyph grid' });
+    assert.equal(await grid.evaluate(el => getComputedStyle(el).position), 'fixed', 'the external stylesheet positions accessibility bounds');
+    assert.ok((await grid.boundingBox()).width > 0, 'the accessibility bounds occupy the grid');
     const field = name => page.getByRole('textbox', { name, exact: true });
     const glyphName = field('Glyph name');
     assert.match(await controls.ariaSnapshot(), /textbox "Glyph name"/);
@@ -178,6 +184,7 @@ async function exercise(engine) {
     assert.equal(await menu.getByRole('application', { name: 'Glyph grid' }).count(), 0,
       'the editor and the application menu are sibling landmarks');
     assert.deepEqual(errors, []);
+    assert.deepEqual(await page.evaluate(() => window.policyViolations), [], 'accessibility and IME obey the content security policy');
     console.log(`${engine.name()} accessibility passed: widget activation, keyboard glyph navigation, inspector tab order, UTF-16 selection, clipboard, IME and rename.`);
   } finally {
     await browser.close();

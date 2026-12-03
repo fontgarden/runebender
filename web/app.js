@@ -3,7 +3,9 @@ const { BrowserEditor, fontRecovery, GpuPresenter } = wasm;
 const canvas = document.querySelector('#app');
 // Keep this canvas as the input and accessibility target across presenter changes.
 let context;
-const requested = new URLSearchParams(location.search).get('renderer') || (GpuPresenter ? 'auto' : 'cpu');
+const options = new URLSearchParams(location.search);
+const requested = options.get('renderer') || (GpuPresenter ? 'auto' : 'cpu');
+const ephemeral = options.get('ephemeral') === '1';
 let backend = 'cpu', presenter, surface, switching = false, repaint = true, surfaceId = 0;
 const textInput = document.querySelector('#text-input');
 const semantics = document.querySelector('#semantics');
@@ -26,9 +28,11 @@ function fail(error) {
   console.error(error);
 }
 // Fonts on disk: the File System Access API reads and writes the folder the user picks.
-const folder = { handle: null, name: null, portable: false, busy: false, generation: 0, queuedSave: null, baseline: new Map(), pendingCopy: null };
+const folder = { handle: null, name: null, portable: false, busy: false, generation: 0, queuedSave: null,
+  baseline: new Map(), pendingWrite: null, pendingCopy: null };
 const hasFolders = typeof window.showDirectoryPicker === 'function';
 const recovery = fontRecovery({
+  ephemeral,
   capture(previous) {
     const name = folder.name || previous?.name || JSON.parse(editor.state()).source.split('/').pop();
     const revision = editor.recovery_revision();
@@ -68,11 +72,20 @@ function unbundle(bytes) {
   const data = bytes.subarray(4 + length);
   return { files: manifest.files.map(([path, offset, size]) => [path, data.subarray(offset, offset + size)]), prune: manifest.prune };
 }
-async function readTree(directory, prefix, out) {
+const MAX_FOLDER_FILES = 32_768;
+const MAX_FOLDER_BYTES = 256 * 1024 * 1024;
+async function readSourceFile(path, file, input) {
+  if (input.files.length >= MAX_FOLDER_FILES) throw new Error(`A source folder can contain at most ${MAX_FOLDER_FILES} files`);
+  if (file.size > MAX_FOLDER_BYTES - input.bytes) throw new Error('A source folder can contain at most 256 MiB of files');
+  input.bytes += file.size;
+  input.files.push([path, new Uint8Array(await file.arrayBuffer())]);
+}
+async function readTree(directory, prefix, input, depth = 0) {
+  if (depth >= 64) throw new Error('A source folder can contain at most 64 nested folders');
   for await (const [name, handle] of directory.entries()) {
     if (skipEntry(name)) continue;
-    if (handle.kind === 'file') out.push([prefix + name, new Uint8Array(await (await handle.getFile()).arrayBuffer())]);
-    else await readTree(handle, `${prefix}${name}/`, out);
+    if (handle.kind === 'file') await readSourceFile(prefix + name, await handle.getFile(), input);
+    else await readTree(handle, `${prefix}${name}/`, input, depth + 1);
   }
 }
 // Include project sidecars and nested masters, leaving out Git internals and Finder metadata.
@@ -129,34 +142,50 @@ function desiredFiles(files, prune, baseline) {
   }
   return desired;
 }
-async function writeChanges(directory, files, prune, baseline) {
+async function writeChanges(directory, files, prune, progress) {
+  const { baseline, published } = progress;
+  let activePath;
   // Check every proposed change before writing the first file.
-  const changes = [];
-  for (const [path, bytes] of desiredFiles(files, prune, baseline)) {
-    const before = baseline.get(path);
-    if (sameBytes(before, bytes)) continue;
-    const current = await existingFile(directory, path);
-    if (!sameBytes(current, before) && !sameBytes(current, bytes)) {
-      throw new Error(`${path} changed outside Runebender. Save As to a different folder or reopen the project.`);
-    }
-    changes.push([path, bytes]);
-  }
-  for (const [path, bytes] of changes) {
-    // Recheck immediately before each write and remember each completed change for a retry.
-    const current = await existingFile(directory, path);
-    if (!sameBytes(current, bytes)) {
-      if (!sameBytes(current, baseline.get(path))) throw new Error(`${path} changed during Save. Save As to a different folder or reopen the project.`);
-      if (bytes === undefined) {
-        const parts = path.split('/');
-        let parent = directory;
-        for (const part of parts.slice(0, -1)) parent = await parent.getDirectoryHandle(part);
-        await parent.removeEntry(parts.at(-1));
-      } else {
-        await writeFile(directory, path, bytes);
+  try {
+    const changes = [];
+    for (const [path, bytes] of desiredFiles(files, prune, baseline)) {
+      activePath = path;
+      const before = baseline.get(path);
+      if (sameBytes(before, bytes)) continue;
+      const current = await existingFile(directory, path);
+      if (!sameBytes(current, before) && !sameBytes(current, bytes)) {
+        throw new Error(`${path} changed outside Runebender. Save As to a different folder or reopen the project.`);
       }
+      changes.push([path, bytes]);
     }
-    if (bytes === undefined) baseline.delete(path);
-    else baseline.set(path, bytes.slice());
+    for (const [path, bytes] of changes) {
+      activePath = path;
+      // Recheck immediately before each write and remember each completed change for a retry.
+      const current = await existingFile(directory, path);
+      if (!sameBytes(current, bytes)) {
+        if (!sameBytes(current, baseline.get(path))) throw new Error(`${path} changed during Save. Save As to a different folder or reopen the project.`);
+        if (bytes === undefined) {
+          const parts = path.split('/');
+          let parent = directory;
+          for (const part of parts.slice(0, -1)) parent = await parent.getDirectoryHandle(part);
+          await parent.removeEntry(parts.at(-1));
+        } else {
+          await writeFile(directory, path, bytes);
+        }
+        published.add(path);
+      }
+      if (bytes === undefined) baseline.delete(path);
+      else baseline.set(path, bytes.slice());
+    }
+  } catch (error) {
+    if (!published.size) throw error;
+    const count = published.size === 1 ? '1 file' : `${published.size} files`;
+    throw new Error(
+      `The folder was partially saved (${count} written or removed). ` +
+      `Could not save ${activePath}: ${error.message}. ` +
+      'Your edits remain pending. Retry Save or use Download Editable Sources for a backup.',
+      { cause: error },
+    );
   }
 }
 const handleStore = {
@@ -167,6 +196,7 @@ const handleStore = {
     request.onerror = () => reject(request.error);
   }),
   async get() {
+    if (ephemeral) return null;
     try {
       const db = await this.open();
       return await new Promise((resolve, reject) => {
@@ -179,6 +209,7 @@ const handleStore = {
     } catch { return null; }
   },
   async set(handle) {
+    if (ephemeral) return;
     try {
       const db = await this.open();
       try {
@@ -206,13 +237,14 @@ async function openSources(name, files, directory) {
   folder.handle = directory;
   folder.generation++;
   folder.baseline = directory ? new Map(files) : new Map();
+  folder.pendingWrite = null;
   folder.pendingCopy = null;
   await handleStore.set(directory);
 }
 async function openFolder(directory) {
-  const files = [];
-  await readTree(directory, '', files);
-  await openSources(directory.name, files, directory);
+  const input = { files: [], bytes: 0 };
+  await readTree(directory, '', input);
+  await openSources(directory.name, input.files, directory);
 }
 async function importFolder(offerPicker) {
   const dialog = document.querySelector('#source-import');
@@ -236,14 +268,14 @@ async function importFolder(offerPicker) {
   const selected = await selection;
   input.value = '';
   const root = selected[0].webkitRelativePath.split('/')[0];
-  const files = [];
+  const source = { files: [], bytes: 0 };
   for (const file of selected) {
     const [name, ...parts] = file.webkitRelativePath.split('/');
     if (!root || name !== root || !parts.length) throw new Error('Choose one project folder');
     if (parts.some(skipEntry)) continue;
-    files.push([parts.join('/'), new Uint8Array(await file.arrayBuffer())]);
+    await readSourceFile(parts.join('/'), file, source);
   }
-  await openSources(root, files, null);
+  await openSources(root, source.files, null);
 }
 async function chooseFolder() {
   if (!hasFolders) return importFolder(true);
@@ -264,17 +296,20 @@ async function saveFolder(intoNewFolder) {
   const bytes = editor.save_bundle(intoNewFolder);
   if (!bytes.length) return false;
   const { files, prune } = unbundle(bytes);
-  let baseline = folder.baseline;
-  if (intoNewFolder) {
+  const currentFolder = folder.handle && (!intoNewFolder || await directory.isSameEntry(folder.handle));
+  let progress;
+  if (currentFolder) {
+    progress = folder.pendingWrite ??= { baseline: new Map(folder.baseline), published: new Set() };
+  } else {
     if (!folder.pendingCopy || !await directory.isSameEntry(folder.pendingCopy.directory)) {
-      const currentFolder = folder.handle && await directory.isSameEntry(folder.handle);
-      folder.pendingCopy = { directory, baseline: currentFolder ? folder.baseline : new Map() };
+      folder.pendingCopy = { directory, baseline: new Map(), published: new Set() };
     }
-    baseline = folder.pendingCopy.baseline;
+    progress = folder.pendingCopy;
   }
-  await writeChanges(directory, files, prune, baseline);
-  folder.baseline = baseline;
-  folder.pendingCopy = null;
+  await writeChanges(directory, files, prune, progress);
+  folder.baseline = progress.baseline;
+  folder.pendingWrite = null;
+  if (!currentFolder) folder.pendingCopy = null;
   folder.handle = directory;
   folder.name = directory.name;
   folder.archiveDownload = false;
@@ -813,8 +848,9 @@ try {
   window.runebender = { downloadExport, compilePreview: compileSnapshot, previewFinished: pollPreview,
     exportFinished: () => { editor.host_result('export-finished', true, ''); schedule(); },
     state: () => JSON.parse(editor.state()),
-    metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }),
-    // Test hooks: the same open and save paths without a folder picker.
+    metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }) };
+  // Tests can use the open and save paths without a folder picker.
+  if (options.get('test') === '1') Object.assign(window.runebender, {
     openFiles: (ufoName, files) => {
       const error = editor.open_bundle(ufoName, bundle(files));
       if (!error) recovery.newDocument();
@@ -822,7 +858,8 @@ try {
       return error;
     },
     saveFiles: () => { const bytes = editor.save_bundle(false); return bytes.length ? unbundle(bytes) : null; },
-    saved: () => { editor.host_result('save', true, ''); schedule(); } };
+    saved: () => { editor.host_result('save', true, ''); schedule(); },
+  });
   draw(performance.now());
   if (!stopped) loading.hidden = true;
   canvas.focus({ preventScroll: true });

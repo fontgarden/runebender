@@ -231,6 +231,7 @@ async function run(browser, { count, directory }, steps) {
     const backend = process.env.RUNEBENDER_LIST_RENDERER || 'webgpu';
     assert.ok(['webgpu', 'webgl2', 'cpu'].includes(backend));
     url.searchParams.set('renderer', backend);
+    url.searchParams.set('test', '1');
     await page.addInitScript(observeDraw);
     if (directory) {
       await page.addInitScript(() => { window.showDirectoryPicker = undefined; });

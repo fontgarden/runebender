@@ -31,7 +31,9 @@ function readFiles(directory, files = []) {
     await page.addInitScript(() => {
       window.showDirectoryPicker = async () => window.testFontDirectory;
     });
-    await page.goto(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
+    const url = new URL(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
+    url.searchParams.set('test', '1');
+    await page.goto(url.href);
     await page.waitForFunction(() => window.runebender);
     const files = readFiles(root);
     const master = 'HOIShapes-Regular.ufo';
@@ -261,6 +263,26 @@ function readFiles(directory, files = []) {
     assert.match((await page.evaluate(() => window.runebender.state())).note, /box\.glif changed outside/);
     assert.equal(await page.evaluate(async () => (await window.changedGlyph.getFile()).text()), 'externally changed box');
     assert.equal((await page.evaluate(() => window.runebender.state())).modified, true);
+
+    await page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      window.testFontDirectory = await root.getDirectoryHandle('partial-copy', { create: true });
+      const getFile = FileSystemDirectoryHandle.prototype.getFileHandle;
+      let created = 0;
+      FileSystemDirectoryHandle.prototype.getFileHandle = function (name, options) {
+        if (options?.create && ++created === 2) {
+          FileSystemDirectoryHandle.prototype.getFileHandle = getFile;
+          throw new DOMException('fixture write interrupted', 'NotAllowedError');
+        }
+        return getFile.call(this, name, options);
+      };
+    });
+    await fileCommand('Control+Shift+s', 'Save failed: The folder was partially saved');
+    assert.match((await page.evaluate(() => window.runebender.state())).note,
+      /partially saved \(1 file.*Could not save.*fixture write interrupted/);
+    assert.equal((await page.evaluate(() => window.runebender.state())).modified, true);
+    await fileCommand('Control+Shift+s', `Saved ${master}`);
+    assert.equal((await page.evaluate(() => window.runebender.state())).modified, false);
 
     assert.deepEqual(errors, [], 'no browser errors');
     console.log(`HOI Shapes browser preservation passed: ${count} original GLIFs unchanged`);

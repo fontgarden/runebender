@@ -120,7 +120,9 @@ async function verifyLegacyRestore(browser) {
       });
       db.close();
     }, bytes);
-    await page.goto(url);
+    const testing = new URL(url);
+    testing.searchParams.set('test', '1');
+    await page.goto(testing.href);
     await page.getByRole('button', { name: 'Recover', exact: true }).click();
     await page.waitForFunction(() => window.runebender);
     assert.equal(await page.evaluate(() => window.runebender.state().modified), true);
@@ -137,6 +139,71 @@ async function verifyLegacyRestore(browser) {
       window.runebender.saved();
     });
     await page.waitForFunction(() => !window.runebender.state().modified);
+    await page.waitForFunction(checkpointAfter, 'empty');
+  } finally {
+    await context.close();
+  }
+}
+
+async function verifyRecoveryGovernance(browser) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  try {
+    const page = await context.newPage();
+    const bootstrap = new URL('recovery-test-bootstrap', url).href;
+    await page.route(bootstrap, route => route.fulfill({ contentType: 'text/html', body: '' }));
+    await page.goto(bootstrap);
+    await page.evaluate(async () => {
+      const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('runebender-recovery', 1);
+        request.onupgradeneeded = () => {
+          request.result.createObjectStore('labels');
+          request.result.createObjectStore('sources');
+        };
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      });
+      const tx = db.transaction(['labels', 'sources'], 'readwrite');
+      const now = Date.now();
+      for (let i = 0; i < 11; i++) {
+        const id = `fixture-${i}`;
+        const savedAt = i < 10 ? now - i * 1000 : now - 8 * 24 * 60 * 60 * 1000;
+        tx.objectStore('labels').put({ id, name: id, savedAt, lockProtected: true }, id);
+        tx.objectStore('sources').put({ base: new Uint8Array([i]) }, id);
+      }
+      await new Promise((resolve, reject) => {
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+      db.close();
+    });
+
+    const ephemeral = await context.newPage();
+    await ephemeral.addInitScript(() => {
+      window.indexedDBCalls = 0;
+      indexedDB.open = () => { window.indexedDBCalls++; throw new Error('ephemeral session opened IndexedDB'); };
+    });
+    const privateUrl = new URL(url);
+    privateUrl.searchParams.set('ephemeral', '1');
+    await ephemeral.goto(privateUrl.href);
+    await ephemeral.waitForFunction(() => window.runebender);
+    assert.equal(await ephemeral.locator('#recovery').isVisible(), false);
+    await ephemeral.mouse.dblclick(425, 150, { delay: 100 });
+    await ephemeral.waitForFunction(() => window.runebender.state().mode === 'editor');
+    await ephemeral.mouse.click(650, 350);
+    await ephemeral.keyboard.press('Control+a');
+    await ephemeral.keyboard.press('ArrowRight');
+    await ephemeral.waitForFunction(() => window.runebender.state().modified);
+    await ephemeral.waitForTimeout(1000);
+    assert.equal(await ephemeral.evaluate(() => window.indexedDBCalls), 0);
+    await ephemeral.close();
+
+    await page.goto(url);
+    const options = page.locator('#drafts option');
+    await options.first().waitFor({ state: 'attached' });
+    assert.deepEqual(await options.evaluateAll(elements => elements.map(el => el.value)),
+      Array.from({ length: 8 }, (_, i) => `fixture-${i}`), 'only the latest unexpired checkpoints are offered');
+    page.once('dialog', dialog => dialog.accept());
+    await page.getByRole('button', { name: 'Clear local recovery data', exact: true }).click();
     await page.waitForFunction(checkpointAfter, 'empty');
   } finally {
     await context.close();
@@ -318,6 +385,7 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     assert.deepEqual(errors, []);
     await context.close();
     await verifyLegacyRestore(browser);
+    await verifyRecoveryGovernance(browser);
     console.log('Recovery passed for repeated edits, undo, edits in two masters, feature drafts, transaction retry, unchanged source bytes, and legacy checkpoints.');
   } finally {
     await browser.close();

@@ -23,6 +23,8 @@ if (output) fs.mkdirSync(output, { recursive: true });
       await frame.waitForFunction(() => window.runebender).catch(error => {
         throw new Error(`the editor did not start:\n${[...errors, ...consoleErrors].join('\n')}\n${error.message}`);
       });
+      assert.deepEqual(await frame.evaluate(() => ['openFiles', 'saveFiles', 'saved']
+        .filter(name => name in window.runebender)), [], 'production does not expose test hooks');
       const settle = () => page.waitForTimeout(120);
       const state = () => frame.evaluate(() => window.runebender.state());
       const metrics = () => frame.evaluate(() => window.runebender.metrics());

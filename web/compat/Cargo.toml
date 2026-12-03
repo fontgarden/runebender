@@ -10,3 +10,4 @@ masonry = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b9
 
 # This compatibility package is excluded from the browser workspace.
 [lints]
+rust.unsafe_code = "forbid"

@@ -37,12 +37,15 @@ Run `node web/accessibility.cjs` with the Playwright settings below to exercise 
 In browsers that grant directory access, Open and folder drop connect to a folder on disk.
 Save updates its managed font files, and Save As writes a full copy into a chosen destination.
 Runebender remembers the folder handle and can reopen it when the browser retains permission.
+An import can contain up to 32,768 files, 256 MiB of file data, and 64 nested folders.
 File → Download Editable Sources (.zip) also makes a portable copy while leaving the original folder connected.
 
 When the directory picker is unavailable or access is denied, Open offers a directory input.
 Save and Save As then download the editable project as a ZIP.
 Extract the archive and choose the folder that directly contains the designspace or UFO to continue editing.
 If the browser denies a write to a connected folder, Runebender downloads a backup and keeps the edits pending for a retry.
+A folder save writes one file at a time, and a failure can leave some changes on disk.
+Runebender reports how many files changed and where the save stopped, retains the in-memory edits and recovery checkpoint, and tracks completed writes for a retry.
 A download notice means the browser received the archive for download.
 
 The Rust memory adapter in `src/font/persistence/memory.rs` preserves layers, UFO images and data, original GLIF file names, and unchanged GLIF bytes.
@@ -66,6 +69,11 @@ Recovery opens an independent editable copy that can be saved as a ZIP.
 A completed folder save clears that session's checkpoint once all edits are saved.
 A downloaded copy keeps its last checkpoint available because the browser can still cancel the download.
 Clearing site data also clears checkpoints.
+The recovery dialog's **Clear local recovery data** action removes checkpoints for the site after confirmation.
+Open tabs can create new checkpoints as editing continues.
+Runebender retains up to eight checkpoints and expires checkpoints older than seven days when their tab is closed.
+When all recovery slots belong to open tabs, another tab cannot create a checkpoint until a slot becomes available.
+Open the editor URL with `?ephemeral=1` to edit without reading or writing local checkpoints or remembered folder handles.
 Selection, undo history, and graph-panel work are session-only.
 
 Run `node web/folder.cjs` with the Playwright variables below to check the opening demo and folder import.
@@ -87,6 +95,7 @@ Install Python 3.11 or later, the Rust `wasm32-unknown-unknown` target, and wasm
 `RUNEBENDER_WASM_BINDGEN` can select a matching executable without replacing the system installation.
 Normal preparation and builds validate the browser's Xilem pins and never rewrite tracked Cargo manifests.
 Serve `web/` over HTTP and open `index.html`.
+The page uses a same-origin Content Security Policy, with permission to compile WebAssembly and load the generated stylesheet in `pkg/`.
 Deploy only `index.html`, `app.js`, `pkg/`, `licenses/`, `manifest.webmanifest`, and `icons/`; build caches and source font JSON are not separate runtime requests.
 
 ## Test WebGPU and WebGL2 presentation
@@ -139,9 +148,9 @@ own manifest in the website repository and wraps this page in an iframe.
 ## Framework compatibility
 
 Native builds continue to use the pinned Xilem revision unchanged.
-`prepare.py` uses locked Cargo metadata to locate the desktop pin and copies that exact revision's `xilem_masonry` adapter into the ignored `web/target/xilem_masonry` directory.
+`prepare.py` uses locked Cargo metadata to locate the desktop pin and stages a fresh copy of that exact revision's `xilem_masonry` adapter in the ignored `web/target/xilem_masonry` directory.
 Its Rust source is unchanged.
-The generated manifest removes its unconditional Tokio `rt-multi-thread` feature, which cannot compile for WASM.
+The generated manifest resolves package fields and dependencies from the upstream TOML, disables the adapter's desktop default features, and removes Tokio's `rt-multi-thread` feature.
 Preparation validates that both `web/Cargo.toml` and `web/compat/Cargo.toml` already match the desktop Git URL and revision.
 A mismatch stops preparation before generating the adapter and reports the expected pins without changing either tracked manifest.
 
@@ -155,7 +164,7 @@ cargo check --manifest-path web/Cargo.toml --target wasm32-unknown-unknown
 Review both manifest diffs and `web/Cargo.lock` together.
 Only `--update-pins` permits preparation to rewrite tracked manifests; `./web/build.sh` never passes that option and always builds with `--locked`.
 The updater preserves unrelated manifest text and rejects unfamiliar dependency layouts with instructions for a manual pin update.
-Run `python3 -m unittest discover -s web -p 'test_prepare.py'` for temporary-fixture coverage of matching pins, mismatches, and explicit updates without invoking Cargo.
+Run `python3 -m unittest discover -s web -p 'test_prepare.py'` to check pin validation, explicit updates, and fresh adapter staging without invoking Cargo.
 This host uses a current-thread context and does not start desktop async task pumps.
 `compat/` supplies the re-exports used by the desktop source.
 
@@ -208,6 +217,7 @@ Environment variables:
 - `RUNEBENDER_PROOFS`: save screenshots and frame timing measurements here.
 
 `smoke.cjs` and `themes.cjs` remain aliases for this shared check, at 1×.
+Checks that call the editor's file test hooks opt in with `?test=1`.
 Browser frame timings are local measurements, not guarantees for other machines.
 The composition checks dispatch DOM events; they do not certify every OS IME.
 

@@ -3,7 +3,12 @@
 
 self.onmessage = async ({ data: { bindingsUrl, snapshot, preview } }) => {
   try {
-    const { default: init, compile_export } = await import(bindingsUrl);
+    const bindings = new URL(bindingsUrl);
+    const expected = new URL('./runebender_browser.js', self.location.href);
+    if (bindings.origin !== expected.origin || bindings.pathname !== expected.pathname) {
+      throw new Error('The font compiler worker requires its own same-origin Wasm loader');
+    }
+    const { default: init, compile_export } = await import(bindings.href);
     await init();
     const bytes = compile_export(snapshot, preview);
     self.postMessage({ bytes }, [bytes.buffer]);

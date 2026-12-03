@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
 
 
@@ -84,6 +85,72 @@ def prepare_demo(root):
         target.write_bytes(bundle)
 
 
+def toml_value(value):
+    if isinstance(value, str):
+        return json.dumps(value, ensure_ascii=False)
+    if isinstance(value, bool):
+        return 'true' if value else 'false'
+    if isinstance(value, list):
+        return '[' + ', '.join(map(toml_value, value)) + ']'
+    if isinstance(value, dict):
+        return '{ ' + ', '.join(f'{key} = {toml_value(item)}' for key, item in value.items()) + ' }'
+    raise ValueError(f'Unsupported adapter manifest value: {value!r}')
+
+
+def browser_adapter_manifest(upstream, workspace, url, rev):
+    """Resolve the adapter's inherited fields and select its single-thread runtime."""
+    package = {
+        key: workspace['package'][key] if value == {'workspace': True} else value
+        for key, value in upstream['package'].items() if key != 'metadata'
+    }
+    package['publish'] = False
+    features = {**upstream.get('features', {}), 'default': []}
+    dependencies = {}
+    for name, dep in upstream['dependencies'].items():
+        if isinstance(dep, dict) and dep.get('workspace'):
+            inherited = workspace['dependencies'][name]
+            if isinstance(inherited, str):
+                inherited = {'version': inherited}
+            opts = {key: value for key, value in dep.items() if key != 'workspace'}
+            if 'features' in opts:
+                opts['features'] = list(dict.fromkeys(inherited.get('features', []) + opts['features']))
+            dep = {**inherited, **opts}
+        if isinstance(dep, dict) and 'path' in dep:
+            dep = {key: value for key, value in dep.items() if key != 'path'}
+            dep.update(git=url, rev=rev)
+        if name == 'tokio':
+            if not isinstance(dep, dict) or 'rt-multi-thread' not in dep.get('features', []):
+                raise ValueError('The pinned adapter no longer declares the expected Tokio runtime')
+            dep = {**dep, 'features': [feature for feature in dep['features'] if feature != 'rt-multi-thread']}
+        dependencies[name] = dep
+    return '\n\n'.join(
+        '\n'.join([f'[{name}]', *(f'{key} = {toml_value(value)}' for key, value in entries.items())])
+        for name, entries in [('package', package), ('features', features), ('dependencies', dependencies)]
+    ) + '\n'
+
+
+def stage_adapter(source, dest, url, rev):
+    """Publish a fresh adapter tree, keeping the old tree if staging fails."""
+    upstream = tomllib.loads((source / 'Cargo.toml').read_text())
+    workspace = tomllib.loads((source.parent / 'Cargo.toml').read_text())['workspace']
+    manifest = browser_adapter_manifest(upstream, workspace, url, rev)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='.xilem-stage-', dir=dest.parent) as temporary:
+        stage = pathlib.Path(temporary) / 'staged'
+        previous = pathlib.Path(temporary) / 'previous'
+        shutil.copytree(source, stage)
+        (stage / 'Cargo.toml').write_text(manifest)
+        if dest.exists() or dest.is_symlink():
+            dest.rename(previous)
+        try:
+            stage.rename(dest)
+        except OSError:
+            if previous.exists() or previous.is_symlink():
+                previous.rename(dest)
+            raise
+    return tomllib.loads(manifest)['package']['version']
+
+
 def prepare(root, *, update_pins=False):
     metadata = json.loads(subprocess.check_output(
         ['cargo', 'metadata', '--locked', '--format-version', '1'], cwd=root
@@ -100,39 +167,8 @@ def prepare(root, *, update_pins=False):
     url, rev = match['url'], match['rev']
     check_browser_pins(root, url, rev, update_pins=update_pins)
     source = pathlib.Path(pkg['manifest_path']).parent
-    workspace = tomllib.loads((source.parent / 'Cargo.toml').read_text())
-    version = (
-        workspace['package']['version'] if 'package' in workspace
-        else workspace['workspace']['package']['version']
-    )
-    deps = workspace['workspace']['dependencies']
-
-    def plain(name):
-        dep = deps[name]
-        return dep if isinstance(dep, str) else dep['version']
-
     dest = root / 'web/target/xilem_masonry'
-    shutil.copytree(source, dest, dirs_exist_ok=True)
-    # Upstream source is unchanged. Only its unconditional desktop runtime feature is removed.
-    (dest / 'Cargo.toml').write_text(f'''[package]
-name = "xilem_masonry"
-version = "{version}"
-edition = "2024"
-license = "Apache-2.0"
-publish = false
-[features]
-default = []
-[dependencies]
-xilem_core = {{ git = "{url}", rev = "{rev}" }}
-masonry = {{ git = "{url}", rev = "{rev}", default-features = false }}
-smallvec = "{plain('smallvec')}"
-tracing = "{plain('tracing')}"
-tokio = {{ version = "1.50", features = ["rt", "time", "sync"] }}
-usvg = "{plain('usvg')}"
-
-# The generated upstream adapter is excluded from the browser workspace.
-[lints]
-''')
+    version = stage_adapter(source, dest, url, rev)
     prepare_demo(root)
     print(
         f'Prepared pinned Xilem widget adapter {version} from {url}@{rev[:8]} '
