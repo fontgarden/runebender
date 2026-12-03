@@ -9,7 +9,9 @@ use std::path::{Path, PathBuf};
 
 use runebender::analysis::google_fonts::{OfflineQa, QaInput, QaReport, QaRunner, load_source};
 use runebender::formats::gftools_config::{FamilyBuild, find_config};
-use runebender::workflows::google_fonts::{Fontspector, build_family, inspect_binaries};
+use runebender::workflows::google_fonts::{
+    FamilyExportError, Fontspector, build_family, export_family, inspect_binaries,
+};
 use runebender::workflows::guarded_file;
 use serde_json::json;
 
@@ -43,6 +45,42 @@ pub(in crate::application::cli) struct GfConfigArgs {
 pub(in crate::application::cli) struct GfBuildArgs {
     /// A gftools YAML file or family folder whose build recipe you intend to execute.
     family: PathBuf,
+}
+
+/// Arguments of `export`.
+#[derive(clap::Args)]
+pub(in crate::application::cli) struct FamilyExportArgs {
+    /// A gftools YAML file or family folder.
+    #[arg(long)]
+    config: PathBuf,
+    /// A new directory in which to publish the compiled family.
+    #[arg(long)]
+    out: PathBuf,
+    /// Run the embedded Google Fonts QA profile on the exported family.
+    #[arg(long)]
+    qa: bool,
+}
+
+pub(in crate::application::cli) fn export(args: &FamilyExportArgs) -> CommandResult {
+    let family = FamilyBuild::read(&args.config).map_err(CliError::usage)?;
+    if args.qa {
+        return Err(CliError::not_built(
+            "embedded family-level Fontspector QA is unavailable",
+        ));
+    }
+    let files = export_family(&family, &args.out).map_err(|error| match error {
+        FamilyExportError::Unsupported(message) => CliError::not_built(message),
+        FamilyExportError::Invalid(message) => CliError::usage(message),
+        FamilyExportError::Failed(message) => CliError::failed(message),
+    })?;
+    let text = files
+        .iter()
+        .map(|path| format!("Exported {}\n", path.display()))
+        .collect();
+    Ok(CommandOutput::new(
+        json!({"ok": true, "config": family.path, "out": args.out, "files": files}),
+        text,
+    ))
 }
 
 fn binary(path: &Path) -> bool {

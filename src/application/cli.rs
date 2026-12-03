@@ -74,6 +74,8 @@ enum Command {
     },
     /// Compile a UFO or Designspace with the same Rust pipeline as live preview.
     Compile(CompileArgs),
+    /// Export a family with the native compiler and a saved builder configuration.
+    Export(font_commands::qa::FamilyExportArgs),
     /// Convert all live metaballs in a UFO to cubic outlines in a new UFO.
     CollapseMetaballs(CollapseMetaballsArgs),
 
@@ -229,6 +231,7 @@ pub(crate) fn run() -> Startup {
     let code = match &command {
         Command::Theme { action } => emit(json, theme_command(action)),
         Command::Compile(args) => emit(json, compile(args)),
+        Command::Export(args) => emit(json, font_commands::qa::export(args)),
         Command::CollapseMetaballs(args) => emit(json, collapse_metaballs(args)),
         Command::Sessions => emit(true, sessions()),
         Command::Info(args) => emit(json, info(args)),

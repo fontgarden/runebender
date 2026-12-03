@@ -58,7 +58,25 @@ static NEXT_DOCUMENT_ID: AtomicU64 = AtomicU64::new(1);
 pub(crate) static NEXT_TEXT_CONTEXT_ID: AtomicU64 = AtomicU64::new(1);
 
 fn source_roots(font: &FontModel) -> Vec<std::path::PathBuf> {
-    project_roots(&font.project)
+    with_family_config(project_roots(&font.project), font.family_build.as_deref())
+}
+
+fn with_family_config(
+    mut roots: Vec<std::path::PathBuf>,
+    family: Option<&runebender::formats::gftools_config::FamilyBuild>,
+) -> Vec<std::path::PathBuf> {
+    if let Some(family) = family {
+        roots.push(family.path.clone());
+        roots.sort();
+        roots.dedup();
+    }
+    roots
+}
+
+fn reload_path(font: &FontModel) -> &FsPath {
+    font.family_build
+        .as_ref()
+        .map_or_else(|| font.document_source(), |family| family.path.as_path())
 }
 
 fn project_roots(project: &runebender::font::project::Project) -> Vec<std::path::PathBuf> {
@@ -608,6 +626,7 @@ impl Workspace {
             return false;
         }
         let mut project = self.font.project.snapshot_for_worker();
+        let family = self.font.family_build.clone();
         let revision = project.document_revision();
         let roots = self.source_roots.clone();
         let baseline = self.source_fingerprint;
@@ -625,7 +644,10 @@ impl Workspace {
                 }
                 project.save()
             };
-            let roots = project_roots(&project);
+            let roots = with_family_config(
+                project_roots(&project),
+                family.as_deref().filter(|_| directory.is_none()),
+            );
             let fingerprint = source_fingerprint(&roots);
             Ok(WorkspaceIoResult::Saved(Box::new(SavedFont {
                 project,
@@ -784,6 +806,9 @@ impl Workspace {
         // Only adopt an ordinary save baseline if the working UFO save completed.
         // A failed save may have observed unrelated disk changes after admission.
         if error.is_none() && (directory.is_none() || current) {
+            if retargeted {
+                self.font.family_build = None;
+            }
             self.source_roots = roots;
             self.source_fingerprint = fingerprint;
         }
@@ -871,7 +896,7 @@ impl Workspace {
             self.note = "This new font has no saved version yet".into();
             return;
         }
-        let path = self.font.document_source().to_path_buf();
+        let path = reload_path(&self.font).to_path_buf();
         let roots = self.source_roots.clone();
         let baseline = self.source_fingerprint;
         let revision = self.font.project.document_revision();
@@ -918,7 +943,7 @@ impl Workspace {
             self.note = "sources changed on disk; Save As preserves your edits, or Revert to Saved accepts disk changes".into();
             return;
         }
-        let source = self.font.document_source().to_path_buf();
+        let source = reload_path(&self.font).to_path_buf();
         self.install_reload(Self::open(&source));
     }
 
@@ -1031,6 +1056,7 @@ impl Workspace {
     /// Establish the newly published Save As destinations as the conflict baseline.
     pub(crate) fn prepare_save_as(&mut self) {
         self.untitled = false;
+        self.font.family_build = None;
         self.source_roots = source_roots(&self.font);
         self.source_fingerprint = source_fingerprint(&self.source_roots);
     }
@@ -1075,6 +1101,39 @@ impl Workspace {
 mod tests {
     use super::*;
     use masonry::kurbo::Point;
+
+    #[test]
+    fn a_reloaded_family_keeps_its_builder_config() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Fixture.ufo");
+        let mut font = norad::Font::new();
+        font.default_layer_mut()
+            .insert_glyph(norad::Glyph::new("A"));
+        font.save(&path).unwrap();
+        let config = directory.path().join("config.yaml");
+        std::fs::write(&config, "sources: [Fixture.ufo]\nfamilyName: Initial\n").unwrap();
+
+        let mut workspace = Workspace::open(&config).unwrap();
+        assert!(workspace.save_with_conflict(|| SaveConflict::Cancel));
+        assert!(
+            workspace
+                .source_roots
+                .contains(&config.canonicalize().unwrap())
+        );
+        std::fs::write(
+            &config,
+            "sources: [Fixture.ufo]\nfamilyName: Revised Family\n",
+        )
+        .unwrap();
+        workspace.reload_from_disk_inner(false);
+
+        let family = workspace.font.family_build.as_ref().unwrap();
+        assert_eq!(family.config.family_name.as_deref(), Some("Revised Family"));
+        assert_eq!(
+            workspace.font.document_source(),
+            path.canonicalize().unwrap()
+        );
+    }
 
     #[test]
     fn background_save_keeps_edits_made_while_the_snapshot_is_pending() {

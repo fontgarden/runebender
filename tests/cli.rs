@@ -198,6 +198,92 @@ fn compiled_font_uses_the_process_umask() {
 }
 
 #[test]
+fn exports_configured_variable_and_single_source_static_families() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
+    let (scratch, sources) = scratch_copy(&source);
+    let config = sources.join("config.yaml");
+    for (source, build_settings, subdirectory, variable) in [
+        ("Core.designspace", "buildStatic: false\n", "variable", true),
+        (
+            "Core-Regular.ufo",
+            "buildVariable: false\nbuildOTF: false\nbuildWebfont: false\nautohintTTF: false\n",
+            "ttf",
+            false,
+        ),
+    ] {
+        std::fs::write(
+            &config,
+            format!(
+                "sources: [{source}]\nfamilyName: Native Test\naxisOrder: [wght]\n{build_settings}"
+            ),
+        )
+        .unwrap();
+        let output = scratch.path().join(format!("build-{subdirectory}"));
+        let args = [
+            "export",
+            "--config",
+            config.to_str().unwrap(),
+            "--out",
+            output.to_str().unwrap(),
+        ];
+        let (code, result) = run(&args);
+        assert_eq!(code, 0, "{result}");
+        let [file] = result["files"].as_array().unwrap().as_slice() else {
+            panic!("expected one compiled font: {result}");
+        };
+        let file = Path::new(file.as_str().unwrap());
+        assert_eq!(
+            file.parent().unwrap(),
+            output.canonicalize().unwrap().join(subdirectory)
+        );
+        let bytes = std::fs::read(file).unwrap();
+        use skrifa::MetadataProvider as _;
+        let font = skrifa::FontRef::new(&bytes).unwrap();
+        assert_eq!(!font.axes().is_empty(), variable);
+        assert_eq!(
+            font.localized_strings(skrifa::string::StringId::FAMILY_NAME)
+                .english_or_first()
+                .unwrap()
+                .chars()
+                .collect::<String>(),
+            "Native Test"
+        );
+
+        assert_eq!(
+            run(&args).0,
+            2,
+            "a second export must preserve the first one"
+        );
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn unsupported_family_formats_leave_no_output_directory() {
+    let (scratch, _) = scratch_ufo();
+    let config = scratch.path().join("config.yaml");
+    std::fs::write(&config, "sources: [Font.ufo]\nbuildWebfont: true\n").unwrap();
+    let output = scratch.path().join("fonts");
+    let (code, result) = run(&[
+        "export",
+        "--config",
+        config.to_str().unwrap(),
+        "--out",
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 3);
+    let message = result["error"].as_str().unwrap();
+    for capability in [
+        "static OpenType (OTF/CFF)",
+        "WOFF2 webfonts",
+        "TrueType autohinting",
+    ] {
+        assert!(message.contains(capability), "{message}");
+    }
+    assert!(!output.exists());
+}
+
+#[test]
 fn spacing_scan_writes_one_review_page_without_replacing_existing_work() {
     let (dir, font) = scratch_ufo();
     let output = dir.path().join("review");

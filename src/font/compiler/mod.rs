@@ -975,6 +975,29 @@ impl Project {
         Ok(font)
     }
 
+    /// Compile production TrueType for one member of a builder family.
+    ///
+    /// The optional family name is applied to this export without editing the source names.
+    pub fn compile_family_source(
+        &self,
+        variable: bool,
+        family_name: Option<&str>,
+    ) -> Result<CompiledFont, CompileError> {
+        let mut snapshot = if variable {
+            self.babelfont_snapshot()?
+        } else {
+            self.static_babelfont_snapshot(&super::var_model::Location::new())?
+        };
+        if let Some(name) = family_name {
+            snapshot.names.family_name = name.into();
+            snapshot.names.typographic_family = name.into();
+            snapshot.names.full_name = babelfont::I18NDictionary::default();
+            snapshot.names.postscript_name = babelfont::I18NDictionary::default();
+            snapshot.names.unique_id = babelfont::I18NDictionary::default();
+        }
+        CompiledFont::export(snapshot, ExportCompileOptions::default())
+    }
+
     /// Compile the complete unsaved document with the source names used by editor lookups.
     pub fn compile(&self) -> Result<CompiledFont, CompileError> {
         CompiledFont::build(self.babelfont_snapshot()?)

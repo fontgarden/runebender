@@ -16,6 +16,22 @@ use serde::{Deserialize, Serialize};
 const MAX_CONFIG_BYTES: usize = 256 * 1024;
 const MAX_SOURCES: usize = 128;
 
+/// Publication categories accepted by the Google Fonts builder.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BuilderCategory {
+    /// Display type.
+    Display,
+    /// Serif type.
+    Serif,
+    /// Sans-serif type.
+    SansSerif,
+    /// Handwriting type.
+    Handwriting,
+    /// Monospaced type.
+    Monospace,
+}
+
 /// The commonly used gftools builder settings and the original additional settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -43,6 +59,22 @@ pub struct BuildConfig {
     /// Whether to build webfonts, defaulting to the static setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_webfont: Option<bool>,
+    /// STAT axis definitions, shared across the family or keyed by output filename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stat: Option<serde_yaml_ng::Value>,
+    /// Whether to autohint static TrueType fonts, defaulting to true.
+    #[serde(
+        rename = "autohintTTF",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub autohint_ttf: Option<bool>,
+    /// Whether to request the builder's source-dependent postprocessing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_source_fixes: Option<bool>,
+    /// Google Fonts publication categories.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<Vec<BuilderCategory>>,
     /// Other builder settings, retained through YAML serialization.
     #[serde(flatten)]
     pub additional: BTreeMap<String, serde_yaml_ng::Value>,
@@ -124,6 +156,11 @@ impl BuildConfig {
             .is_some_and(|name| name.trim().is_empty() || name.chars().any(char::is_control))
         {
             return Err("builder familyName must be a nonempty label".into());
+        }
+        if let Some(categories) = &self.category
+            && categories.iter().copied().collect::<HashSet<_>>().len() != categories.len()
+        {
+            return Err("builder category entries must be unique".into());
         }
         Ok(())
     }
@@ -233,12 +270,19 @@ mod tests {
 
     #[test]
     fn round_trips_a_google_fonts_builder_config() {
-        let yaml = b"familyName: Core Family\nsources: [Core.designspace, italic/CoreItalic.glyphs]\naxisOrder: [wght, ital]\nbuildVariable: true\nbuildStatic: false\nbuildOTF: false\nbuildTTF: true\nbuildWebfont: true\nrecipeProvider: googlefonts\nstat:\n  wght: [400, 700]\n";
+        let yaml = b"familyName: Core Family\nsources: [Core.designspace, italic/CoreItalic.glyphs]\naxisOrder: [wght, ital]\nbuildVariable: true\nbuildStatic: false\nbuildOTF: false\nbuildTTF: true\nbuildWebfont: true\nautohintTTF: false\nincludeSourceFixes: true\ncategory: [SANS_SERIF, DISPLAY]\nrecipeProvider: googlefonts\nstat:\n  wght: [400, 700]\n";
         let parsed = BuildConfig::parse(yaml).unwrap();
         assert_eq!(parsed.family_name.as_deref(), Some("Core Family"));
         assert_eq!(parsed.axis_order, ["wght", "ital"]);
         assert_eq!(parsed.build_otf, Some(false));
         assert_eq!(parsed.build_webfont, Some(true));
+        assert_eq!(parsed.autohint_ttf, Some(false));
+        assert_eq!(parsed.include_source_fixes, Some(true));
+        assert_eq!(
+            parsed.category.as_deref(),
+            Some([BuilderCategory::SansSerif, BuilderCategory::Display].as_slice())
+        );
+        assert!(parsed.stat.is_some());
         assert_eq!(
             BuildConfig::parse(parsed.to_yaml().unwrap().as_bytes()).unwrap(),
             parsed

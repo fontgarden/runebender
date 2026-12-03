@@ -1,18 +1,20 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Native, bounded integrations with the installed gftools and Fontspector commands.
+//! Native family export and bounded integrations with gftools and Fontspector.
 
 use std::collections::HashSet;
-use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use std::{fmt, fs};
 
-use crate::analysis::google_fonts::{QaReport, QaRunner};
+use crate::analysis::google_fonts::{QaReport, QaRunner, load_source};
+use crate::font::persistence::move_to_vacant_path;
 use crate::formats::gftools_config::FamilyBuild;
 use crate::helper_process::{self, TemporaryDirectory};
 
+use super::guarded_file::{self, FileMode};
 use super::process::{self, ProcessCancellation, ProcessLimits, ProcessOutcome};
 
 fn executable(name: &str) -> Result<PathBuf, String> {
@@ -63,6 +65,217 @@ pub fn build_family(family: &FamilyBuild) -> Result<String, String> {
             "gftools builder stopped ({outcome:?}): {}",
             String::from_utf8_lossy(&output.stderr)
         )),
+    }
+}
+
+/// Why the native family export did not finish.
+#[derive(Debug)]
+pub enum FamilyExportError {
+    /// The build requests capabilities outside the native exporter's supported set.
+    Unsupported(String),
+    /// The selected output is unusable or the build selects no fonts.
+    Invalid(String),
+    /// Loading, compilation, or publication failed.
+    Failed(String),
+}
+
+impl fmt::Display for FamilyExportError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unsupported(message) | Self::Invalid(message) | Self::Failed(message) => {
+                formatter.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for FamilyExportError {}
+
+/// Export the configured TrueType family to a new output directory.
+///
+/// The destination is published only after all fonts have compiled and their files have synced.
+/// The exporter does not execute any code declared by the configuration.
+pub fn export_family(
+    family: &FamilyBuild,
+    output: &Path,
+) -> Result<Vec<PathBuf>, FamilyExportError> {
+    use FamilyExportError::{Failed, Invalid, Unsupported};
+
+    let config = &family.config;
+    let build_variable = config.build_variable.unwrap_or(true);
+    let build_static = config.build_static.unwrap_or(true);
+    let build_ttf = build_static && config.build_ttf.unwrap_or(true);
+    let unsupported = [
+        (
+            build_static && config.build_otf.unwrap_or(true),
+            "static OpenType (OTF/CFF)",
+        ),
+        (
+            config.build_webfont.unwrap_or(build_static),
+            "WOFF2 webfonts",
+        ),
+        (
+            build_ttf && config.autohint_ttf.unwrap_or(true),
+            "TrueType autohinting",
+        ),
+        (
+            config.include_source_fixes.unwrap_or(false),
+            "gftools source fixes",
+        ),
+        (
+            config.stat.is_some()
+                || config.additional.contains_key("statFormat4")
+                || config.additional.contains_key("stylespaceFile"),
+            "custom STAT definitions",
+        ),
+        (
+            config.additional.contains_key("recipe")
+                || config.additional.contains_key("postCompile")
+                || config
+                    .additional
+                    .get("recipeProvider")
+                    .is_some_and(|provider| provider.as_str() != Some("googlefonts")),
+            "custom gftools recipes",
+        ),
+        (
+            config.additional.contains_key("instances"),
+            "configured static instances",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(enabled, label)| enabled.then_some(label))
+    .collect::<Vec<_>>();
+    if !unsupported.is_empty() {
+        return Err(Unsupported(format!(
+            "native family export does not support {}",
+            unsupported.join(", ")
+        )));
+    }
+
+    let output = std::path::absolute(output).map_err(|error| Invalid(error.to_string()))?;
+    let name = output
+        .file_name()
+        .ok_or_else(|| Invalid("output directory has no name".into()))?;
+    let parent = output
+        .parent()
+        .ok_or_else(|| Invalid("output directory has no parent".into()))?
+        .canonicalize()
+        .map_err(|error| Invalid(format!("{}: {error}", output.display())))?;
+    let output = parent.join(name);
+    match fs::symlink_metadata(&output) {
+        Ok(_) => return Err(Invalid(format!("{} already exists", output.display()))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(Failed(format!("{}: {error}", output.display()))),
+    }
+    let stage = TemporaryDirectory::new_in(&parent, ".runebender-family-export")
+        .map_err(|error| Failed(error.to_string()))?;
+    let payload = stage.path().join("fonts");
+    fs::create_dir(&payload).map_err(|error| Failed(error.to_string()))?;
+    let mut files = Vec::new();
+    let mut names = HashSet::new();
+    for source in &family.sources {
+        let project = load_source(source)
+            .map_err(|error| Failed(format!("{}: {error}", source.display())))?;
+        let variable = project.document_sources().count() > 1;
+        if variable && build_ttf {
+            return Err(Unsupported(format!(
+                "{}: named static TrueType instances are unavailable in native family export",
+                source.display()
+            )));
+        }
+        if (variable && !build_variable) || (!variable && !build_ttf) {
+            continue;
+        }
+        let compiled = project
+            .compile_family_source(variable, config.family_name.as_deref())
+            .map_err(|error| Failed(format!("{}: {error}", source.display())))?;
+        let path = family_artifact_path(&compiled.bytes, variable, &config.axis_order)
+            .map_err(|error| Failed(format!("{}: {error}", source.display())))?;
+        if !names.insert(path.to_string_lossy().to_ascii_lowercase()) {
+            return Err(Invalid(format!(
+                "duplicate family export path {}",
+                path.display()
+            )));
+        }
+        let destination = payload.join(&path);
+        let directory = destination
+            .parent()
+            .expect("artifact has a destination directory");
+        fs::create_dir_all(directory).map_err(|error| Failed(error.to_string()))?;
+        guarded_file::write_guarded(
+            directory,
+            &destination,
+            &compiled.bytes,
+            None,
+            usize::MAX,
+            ".runebender-export",
+            FileMode::Normal,
+        )
+        .map_err(|error| Failed(format!("{}: {error:?}", path.display())))?;
+        files.push(output.join(path));
+    }
+    if files.is_empty() {
+        return Err(Invalid(
+            "the builder sources and format settings select no exports".into(),
+        ));
+    }
+    guarded_file::sync_directory(&payload)
+        .map_err(|error| Failed(format!("could not sync export: {error:?}")))?;
+    move_to_vacant_path(&payload, &output).map_err(Failed)?;
+    guarded_file::sync_directory(&parent)
+        .map_err(|error| Failed(format!("could not sync {}: {error:?}", parent.display())))?;
+    Ok(files)
+}
+
+fn family_artifact_path(
+    bytes: &[u8],
+    variable: bool,
+    axis_order: &[String],
+) -> Result<PathBuf, String> {
+    use skrifa::MetadataProvider as _;
+
+    let font = skrifa::FontRef::new(bytes).map_err(|error| error.to_string())?;
+    let name = font
+        .localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
+        .english_or_first()
+        .map(|name| name.chars().collect::<String>())
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+        })
+        .ok_or("compiled font needs a PostScript name usable as an export filename")?;
+    if variable {
+        let mut tags = font
+            .axes()
+            .iter()
+            .map(|axis| axis.tag().to_string())
+            .collect::<Vec<_>>();
+        if tags.is_empty() {
+            return Err("source did not compile to a variable font".into());
+        }
+        if tags
+            .iter()
+            .any(|tag| !tag.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+        {
+            return Err("compiled axis tag cannot be used in a family filename".into());
+        }
+        tags.sort_by(|left, right| {
+            let position = |tag: &str| {
+                axis_order
+                    .iter()
+                    .position(|axis| axis == tag)
+                    .unwrap_or(usize::MAX)
+            };
+            position(left)
+                .cmp(&position(right))
+                .then_with(|| left.cmp(right))
+        });
+        let stem = name.strip_suffix("-Regular").unwrap_or(&name);
+        Ok(Path::new("variable").join(format!("{stem}[{}].ttf", tags.join(","))))
+    } else {
+        Ok(Path::new("ttf").join(format!("{name}.ttf")))
     }
 }
 

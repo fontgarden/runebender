@@ -8,7 +8,7 @@
 
 /// Lowercase hexadecimal SHA-256 digests shared by workflow, agent and file identities.
 pub mod digest;
-/// Explicit native integrations with installed Google Fonts build and QA tools.
+/// Native Google Fonts family export and integrations with installed build and QA tools.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod google_fonts;
 pub mod graph;

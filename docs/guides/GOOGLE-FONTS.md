@@ -31,3 +31,13 @@ It keeps additional settings such as STAT definitions and builder recipes.
 Install `gftools` on PATH for `gf-build`, which runs the explicitly selected configuration against the saved sources.
 The builder follows the source list, family name, axis order, output format switches, output paths, and custom recipe settings in that file.
 Use the build command with configurations you trust, since custom gftools recipes can execute local programs. [gftools Builder reference](https://github.com/googlefonts/gftools/blob/main/docs/gftools-builder/README.md)
+
+```sh
+runebender export --config sources/config.yaml --out fonts-native
+```
+
+Native family export compiles variable TrueType fonts and static TrueType fonts from single-source projects.
+For variable-only export, set `buildStatic: false`.
+For static TrueType, set `buildOTF: false`, `buildWebfont: false`, and `autohintTTF: false`.
+The output directory must be new, and the command publishes it after every selected font compiles successfully.
+Use the installed builder for CFF, WOFF2, autohinting, custom STAT, and recipe operations.
