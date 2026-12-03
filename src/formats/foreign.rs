@@ -545,6 +545,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn working_copy_rejects_a_parent_source_before_opening_the_ufo() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-foreign-path").unwrap();
+        let path = scratch.path().join("Working.designspace");
+        std::fs::write(
+            &path,
+            r#"<designspace format="5.0"><sources><source filename="../Outside.ufo"/></sources></designspace>"#,
+        )
+        .unwrap();
+        let error = read_working_copy(&path).unwrap_err();
+        assert!(error.contains("unsafe Designspace source"), "{error}");
+    }
+
+    #[test]
     fn formats_are_named_by_extension() {
         assert_eq!(
             ForeignFormat::of(Path::new("a/Font.glyphspackage")),

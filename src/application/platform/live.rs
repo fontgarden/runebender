@@ -145,13 +145,15 @@ impl Workspace {
         if call.name == "graph_run"
             && let Some(session) = self.live_graph_session()
         {
-            use sha2::{Digest as _, Sha256};
             use std::fmt::Write as _;
 
             let snapshot = session.snapshot();
-            let encoded = serde_json::to_vec(&snapshot.graph).expect("the graph is JSON");
-            let digest = Sha256::digest(encoded);
-            write!(details, "\n\nGraph SHA-256: {digest:x}").expect("writing to a String succeeds");
+            write!(
+                details,
+                "\n\nGraph content digest: {}",
+                snapshot.semantic_hash
+            )
+            .expect("writing to a String succeeds");
             for node in &snapshot.graph.nodes {
                 if node.type_name == "live.python"
                     && let Some(code) = node.values.get("code").and_then(serde_json::Value::as_str)
@@ -779,6 +781,55 @@ mod tests {
             app.call_remote_live(&call, RemoteLivePolicy::Interactive)["error_code"],
             "editor_approval_pending"
         );
+    }
+
+    #[test]
+    fn remote_graph_run_shows_the_python_source() {
+        use runebender::automation::agent::ToolCall;
+        use runebender::workflows::graph_session::{
+            GraphEdit, GraphGuard, GraphInteractiveMutationRequest, GraphMutation,
+        };
+        use serde_json::json;
+
+        let mut app = Workspace::untitled().unwrap();
+        app.ensure_live_graph().unwrap();
+        let snapshot = app.live_graph_session().unwrap().snapshot();
+        let node = snapshot
+            .graph
+            .nodes
+            .iter()
+            .find(|node| node.type_name == "live.python")
+            .unwrap()
+            .id;
+        let code = "print('approval fixture')";
+        app.live_graph_session_mut()
+            .unwrap()
+            .mutate_interactive(GraphInteractiveMutationRequest {
+                guard: GraphGuard {
+                    identity: snapshot.identity,
+                    revision: snapshot.revision,
+                },
+                mutation: GraphMutation::Patch {
+                    edits: vec![GraphEdit::SetValue {
+                        node,
+                        field: "code".into(),
+                        value: json!(code),
+                    }],
+                },
+            })
+            .unwrap();
+        let snapshot = app.live_graph_session().unwrap().snapshot();
+        let call = ToolCall {
+            name: "graph_run".into(),
+            arguments: json!({}),
+        };
+        assert_eq!(
+            app.call_remote_live(&call, RemoteLivePolicy::Interactive)["error_code"],
+            "editor_approval_pending"
+        );
+        let approval = app.pending_live_approval.unwrap();
+        assert!(approval.details.contains(code));
+        assert!(approval.details.contains(&snapshot.semantic_hash));
     }
 
     #[test]

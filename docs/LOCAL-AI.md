@@ -21,6 +21,7 @@ preview and `cpal` for the microphone.
 | post-opentype `train-nufo.sh` and `neuraltype-core` | Neural training, Model preview | `[neural]` in `~/.config/runebender/config.toml` |
 
 Editor-managed chat and voice servers inherit `PATH`, `HOME`, and `TMPDIR` when set.
+The chat server receives a newly generated credential in `LLAMA_API_KEY`.
 On Windows, helpers also inherit `SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`, `USERPROFILE`, `LOCALAPPDATA`, and `COMSPEC`.
 Each startup creates a private temporary directory and an exclusive log file, with Unix permissions `0700` and `0600`.
 Cancelling a job during model loading terminates its process tree and reaps the child.
@@ -270,6 +271,7 @@ Source: `src/workflows/graph.rs`, `src/workflows/graph_run.rs`,
   result in a `live.python` recipe node.
 - Graph runs from MCP on saved files are always proposal-only.
 - `graph_run` accepts only execution version 2, which is the default when `execution_version` is absent.
+- The native approval dialog shows the Python source and graph content digest for an agent-requested run.
   A request for version 1, the earlier four-node comparison contract, is rejected with an error that names version 2.
 
 ### 2.9 Design context
@@ -336,7 +338,7 @@ The shell command `runebender spacing-scan FONT --out DIR` creates a new directo
 
 To review one staged glyph in real words, open that glyph in the native editor and call `editor_review` with `action: "spacing"`, the proposal task, a fresh context revision and one to eight words.
 Agent Proof opens Text mode with the same sample in the Working and Proposal cards.
-The designer can accept a live proposal in the editor or review the agent's install request using the native editor footer.
+The designer can accept a live proposal in the editor or review the agent's install or discard request using the native editor footer.
 Send `expected_document_epoch` and the reviewed `expected_document_revision` on `proposal_install` or `proposal_discard` to bind that decision to the comparison.
 An accepted change takes effect in the live document and can be saved from the editor.
 See the [spacing review workflow](guides/AGENT-SPACING.md) for a sample request.

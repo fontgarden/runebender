@@ -176,6 +176,10 @@ fn compiled_snapshot_keeps_explicit_creation_time_and_stable_bytes() {
 fn undated_project_reuses_fixed_date_across_compiler_snapshots() {
     let project = project();
     let first = project.babelfont_snapshot().unwrap();
+    assert!(
+        first.source.is_none(),
+        "captured snapshots are filesystem independent"
+    );
     let second = project.babelfont_snapshot().unwrap();
     assert_eq!(first.date, second.date);
 
