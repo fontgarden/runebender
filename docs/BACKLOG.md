@@ -8,19 +8,17 @@ The final section records substantial questions that still need a reproducer or 
 
 - Extend interrupted multi-master save recovery to platforms outside Linux and macOS.
   Native [publication] uses a durable forward-recovery journal on Linux and macOS.
-- Add undo and redo for Add Glyph, Duplicate Glyph, and Remove Glyph across masters. [Glyph commands] update the inventory, but these edits still need history entries that restore the glyphs, source references, and selection together.
 - Preserve native per-point fields through outline edits. [Fontra write-back] rebuilds the native path when shapes change, so add a fixture with identifiable point metadata and verify that editing or splitting a contour retains fields on surviving points.
-- Publish MCP client configuration and disk graph saves atomically. [MCP installation] and [graph serialization] still write directly to the destination, so test that a failed update leaves the previous file readable.
 
 ## Text, drawing, and accessibility
 
 - Reconcile the joining-context generator with the Unicode data used by shaping. [Context samples] still use a handwritten table, so preserve intentional sample choices and test the supported Arabic, Persian, and Urdu forms when sharing Unicode properties.
-- Give the glyph grid individually accessible cells and an open action. [The grid] announces the selected name through its canvas description, so verify selecting and opening a glyph with VoiceOver in a native window.
+- Verify selecting and opening a glyph with VoiceOver in a native window.
+  [The grid] exposes its visible cells and selection through AccessKit.
 
 ## Agent and model workflows
 
 - Review Virtua draft quality with a known-sketch control and a fresh medial Arabic sample. Follow the [brush trial](guides/VIRTUA-REGULAR-TESTING.md) and record which drafts preserve the intended joins and structure and how much correction they need.
-- Make local chat server startup cancellable. [The llama.cpp launcher] polls until a deadline, so verify that cancelling during readiness waiting stops the owned child and clears the pending request.
 - Define recovery and authorization for detached headless jobs before adding durable execution. The [headless jobs design record](design-notes/HEADLESS-FONT-JOBS.md#decisions-to-make-now) captures the proposed run identity, proof, and publication boundaries.
 
 ## Architecture and performance
@@ -37,10 +35,6 @@ The final section records substantial questions that still need a reproducer or 
 - Recheck the [audit’s local tooling and file-handling findings](archive/AUDIT-2026-11-09.md#3-security) against the current code before treating individual reports as open defects.
 
 [Publication]: ../src/font/persistence/mod.rs
-[Glyph commands]: ../src/application/editor/commands.rs
 [Fontra write-back]: ../src/formats/fontra.rs
-[MCP installation]: ../src/application/cli/mcp_install.rs
-[graph serialization]: ../src/workflows/graph.rs
 [Context samples]: ../src/text/contexts.rs
 [The grid]: ../src/application/view/canvas/grid.rs
-[The llama.cpp launcher]: ../src/workflows/llama_server.rs
