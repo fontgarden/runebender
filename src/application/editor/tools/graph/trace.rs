@@ -46,6 +46,7 @@ use sha2::{Digest as _, Sha256};
 use crate::application::workspace::{Tool, Workspace};
 
 const MAX_GLOBAL_TRACE_JOBS: usize = 2;
+pub(super) const TRACE_WORKER_AT_CAPACITY: &str = "global image candidate worker capacity is full";
 static GLOBAL_TRACE_JOBS: AtomicUsize = AtomicUsize::new(0);
 static TRACE_WORKER: OnceLock<SyncSender<TraceWork>> = OnceLock::new();
 
@@ -90,7 +91,9 @@ enum TraceEvent {
 
 fn worker() -> &'static SyncSender<TraceWork> {
     TRACE_WORKER.get_or_init(|| {
-        let (sender, receiver) = mpsc::sync_channel::<TraceWork>(MAX_GLOBAL_TRACE_JOBS - 1);
+        // Admission counts running and queued jobs. Both admitted jobs can be queued
+        // before the worker is first scheduled.
+        let (sender, receiver) = mpsc::sync_channel::<TraceWork>(MAX_GLOBAL_TRACE_JOBS);
         use crate::application::workspace::notifications::BackgroundJob;
         std::thread::spawn(move || {
             while let Ok(work) = receiver.recv() {
@@ -155,7 +158,7 @@ fn submit_worker(work: TraceWork) -> Result<(), String> {
     let mut current = GLOBAL_TRACE_JOBS.load(Ordering::Acquire);
     loop {
         if current >= MAX_GLOBAL_TRACE_JOBS {
-            return Err("global image candidate worker capacity is full".into());
+            return Err(TRACE_WORKER_AT_CAPACITY.into());
         }
         match GLOBAL_TRACE_JOBS.compare_exchange_weak(
             current,

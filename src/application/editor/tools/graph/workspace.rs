@@ -1682,7 +1682,19 @@ mod tests {
         stale["target"]["expected_revision"] = json!("stale");
         assert_eq!(call(&mut app, "graph_trace", stale)["ok"], false);
         assert_eq!(app.live_graph_session().unwrap().snapshot(), graph);
-        let traced = call(&mut app, "graph_trace", request.clone());
+        // Other tests can briefly occupy the process-wide worker.
+        // A capacity rejection creates no handle, so the same request can be retried.
+        let admission_deadline = Instant::now() + Duration::from_secs(30);
+        let traced = loop {
+            let response = call(&mut app, "graph_trace", request.clone());
+            if response["error_code"] != "graph_rejected"
+                || response["error"] != super::super::trace::TRACE_WORKER_AT_CAPACITY
+            {
+                break response;
+            }
+            assert!(Instant::now() < admission_deadline, "{response}");
+            std::thread::sleep(Duration::from_millis(10));
+        };
         assert_eq!(traced["ok"], true, "{traced}");
         assert_eq!(traced["root_changed"], false);
         assert_eq!(traced["phase"], "queued");
