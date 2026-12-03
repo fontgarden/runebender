@@ -158,6 +158,20 @@ pub fn write_masks(glyph: &mut norad::Glyph, masks: &HashSet<usize>) {
 /// UFO-standard ordered glyph names.
 pub const GLYPH_ORDER_KEY: &str = "public.glyphOrder";
 
+const GLYPHS_METADATA_PROJECTION: &str = "com.runebender.glyphs.metadataProjection";
+
+/// Mark UFO working copies with canonical metadata projected from Glyphs.
+pub(crate) fn mark_glyphs_metadata_projection(lib: &mut plist::Dictionary) {
+    lib.insert(GLYPHS_METADATA_PROJECTION.into(), true.into());
+}
+
+/// Whether this working copy recorded source metadata for Glyphs write-back.
+pub(crate) fn has_glyphs_metadata_projection(lib: &plist::Dictionary) -> bool {
+    lib.get(GLYPHS_METADATA_PROJECTION)
+        .and_then(plist::Value::as_boolean)
+        .unwrap_or_default()
+}
+
 /// UFO-standard glyph name -> production name mapping.
 ///
 /// ufo2ft and fontc consume it at compile time.

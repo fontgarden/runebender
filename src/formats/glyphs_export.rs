@@ -49,8 +49,8 @@ use crate::font::model::smart_components::{SMART_COMPONENT_VALUES_KEY, SmartComp
 
 use super::foreign::{WorkingSource, same_anchors, same_shapes};
 use super::glyphs_import::{
-    BracketAlternate, PROJECTED_LAYER_PREFIX, bracket_alternates, is_backup_layer, kern_name,
-    layer_to_norad, master_ufo_name, projected_layer, rtl_kern_name, rtl_kerning_glyphs,
+    BracketAlternate, PROJECTED_LAYER_PREFIX, bracket_alternates, glyph_metadata, is_backup_layer,
+    kern_name, layer_to_norad, master_ufo_name, projected_layer, rtl_kern_name, rtl_kerning_glyphs,
     ufo_kerning,
 };
 
@@ -274,6 +274,13 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
     });
     changes.glyph_set = font.glyphs.len() != count;
 
+    let metadata_sources = masters
+        .iter()
+        .map(|(_, working)| {
+            crate::font::model::glyph_metadata::UfoSourceGlyphMetadata::decode(&working.font)
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let (first_groups, second_groups) = kerning_groups(&masters[0].1.font);
     // The right-to-left glyphs of the original file, whose groups are the other way round.
     let rtl = rtl_kerning_glyphs(&original);
@@ -293,6 +300,43 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
         let before = original.glyphs.iter().find(|glyph| glyph.name == *name);
         let glyph = &mut font.glyphs[index];
         let snapshot = glyph.clone();
+        if let Some(index) = masters.iter().position(|(_, working)| {
+            super::metadata::lib_keys::has_glyphs_metadata_projection(&working.font.lib)
+                && working.font.default_layer().get_glyph(name).is_some()
+        }) {
+            let metadata = metadata_sources[index].glyph(name);
+            glyph.export = metadata.exported();
+            glyph.production =
+                super::metadata::lib_keys::read_production_name(&masters[index].1.font, name);
+            if metadata.category() != glyph_metadata(&snapshot).category() {
+                use crate::font::model::glyph_metadata::OpenTypeGlyphCategory;
+                if glyph
+                    .category
+                    .as_deref()
+                    .is_some_and(|value| matches!(value, "Mark" | "Component"))
+                {
+                    glyph.category = None;
+                }
+                if glyph.subcategory.as_deref() == Some("Ligature") {
+                    glyph.subcategory = None;
+                }
+                match metadata.category() {
+                    Some(OpenTypeGlyphCategory::Mark) => glyph.category = Some("Mark".into()),
+                    Some(OpenTypeGlyphCategory::Ligature) => {
+                        glyph.subcategory = Some("Ligature".into())
+                    }
+                    Some(OpenTypeGlyphCategory::Component) => {
+                        glyph.category = Some("Component".into())
+                    }
+                    Some(category) => {
+                        return Err(format!(
+                            "cannot write OpenType category {category:?} for {name} to Glyphs"
+                        ));
+                    }
+                    None => {}
+                }
+            }
+        }
         if glyph.unicode != codepoints[name] {
             glyph.unicode.clone_from(&codepoints[name]);
         }
@@ -667,6 +711,9 @@ fn blank_layer(template: &Layer, master: &str) -> Layer {
 /// Apply the fields the UFO can express without rebuilding unrelated Glyphs records.
 fn apply(layer: &mut Layer, glyph: &norad::Glyph, imported: Option<&norad::Glyph>) {
     layer.width = narrow(glyph.width);
+    if imported.map_or(0.0, |old| old.height) != glyph.height {
+        layer.vert_width = Some(narrow(glyph.height));
+    }
     if imported.is_none_or(|old| !same_anchors(old, glyph)) {
         let mut previous = std::mem::take(&mut layer.anchors);
         layer.anchors = glyph

@@ -209,7 +209,32 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
                 text: encode_glif(&alternate)?,
             });
         }
-        let mut lib = plist::Dictionary::new();
+        let mut metadata = norad::Font::new();
+        let glyphs: Vec<_> = font
+            .glyphs
+            .iter()
+            .map(|glyph| (glyph.name.as_str(), glyph_metadata(glyph)))
+            .collect();
+        crate::font::model::glyph_metadata::write_source_glyph_metadata_to_ufo(
+            &mut metadata,
+            glyphs.iter().map(|(name, value)| (*name, value)),
+        )
+        .map_err(|error| error.to_string())?;
+        let mut lib = metadata.lib;
+        super::metadata::lib_keys::mark_glyphs_metadata_projection(&mut lib);
+        let names: plist::Dictionary = font
+            .glyphs
+            .iter()
+            .filter_map(|glyph| {
+                Some((
+                    glyph.name.clone(),
+                    glyph.production.as_ref()?.clone().into(),
+                ))
+            })
+            .collect();
+        if !names.is_empty() {
+            lib.insert(super::metadata::lib_keys::PSNAMES_KEY.into(), names.into());
+        }
         super::metadata::lib_keys::write_foreign_glyphs(
             &mut lib,
             imported,
@@ -334,6 +359,20 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
         files,
         warnings,
     })
+}
+
+pub(super) fn glyph_metadata(
+    glyph: &Glyph,
+) -> crate::font::model::glyph_metadata::CanonicalSourceGlyphMetadata {
+    use crate::font::model::glyph_metadata::{CanonicalSourceGlyphMetadata, OpenTypeGlyphCategory};
+
+    let category = match (glyph.category.as_deref(), glyph.subcategory.as_deref()) {
+        (Some("Mark"), _) => Some(OpenTypeGlyphCategory::Mark),
+        (_, Some("Ligature")) => Some(OpenTypeGlyphCategory::Ligature),
+        (Some("Component"), _) => Some(OpenTypeGlyphCategory::Component),
+        _ => None,
+    };
+    CanonicalSourceGlyphMetadata::new(glyph.export, category)
 }
 
 /// Project enabled Glyphs layout records into one UFO feature source.
@@ -545,6 +584,51 @@ fn fontinfo_plist(font: &Glyphs3, master: &Master, family: &str, master_name: &s
     };
     push_str("familyName", family);
     push_str("styleName", master_name);
+    use glyphslib::glyphs3::{
+        LocalizedPropertyKey as Localized, Property, SingularPropertyKey as Singular,
+    };
+    let mut properties = BTreeMap::new();
+    for property in &font.properties {
+        match property {
+            Property::SingularProperty { key, value } => {
+                let key = match key {
+                    Singular::Designer => "openTypeNameDesigner",
+                    Singular::Manufacturer => "openTypeNameManufacturer",
+                    Singular::DesignerUrl => "openTypeNameDesignerURL",
+                    Singular::ManufacturerUrl => "openTypeNameManufacturerURL",
+                    Singular::LicenseUrl => "openTypeNameLicenseURL",
+                    _ => continue,
+                };
+                properties.entry(key).or_insert(value.as_str());
+            }
+            Property::LocalizedProperty { key, values } => {
+                let key = match key {
+                    Localized::Copyrights => "copyright",
+                    Localized::Designers => "openTypeNameDesigner",
+                    Localized::Manufacturers => "openTypeNameManufacturer",
+                    Localized::Licenses => "openTypeNameLicense",
+                    Localized::Trademarks => "trademark",
+                    Localized::Descriptions => "openTypeNameDescription",
+                    _ => continue,
+                };
+                if let Some(value) = values
+                    .iter()
+                    .find(|value| value.language == "dflt")
+                    .or_else(|| values.first())
+                {
+                    properties.insert(key, value.value.as_str());
+                }
+            }
+            Property::Junk(_) => {}
+        }
+    }
+    for (key, value) in properties {
+        push_str(key, value);
+    }
+    body.push_str(&format!(
+        "  <key>versionMajor</key><integer>{}</integer>\n  <key>versionMinor</key><integer>{}</integer>\n",
+        font.version.major, font.version.minor.max(0)
+    ));
     let push_num = |body: &mut String, key: &str, value: f64| {
         body.push_str(&format!(
             "  <key>{key}</key>\n  <real>{}</real>\n",
@@ -577,6 +661,28 @@ fn fontinfo_plist(font: &Glyphs3, master: &Master, family: &str, master_name: &s
             .chain(&font.custom_parameters)
             .find(|parameter| !parameter.disabled && parameter.name == name)
     };
+    for (source, target) in [
+        ("typoAscender", "openTypeOS2TypoAscender"),
+        ("typoDescender", "openTypeOS2TypoDescender"),
+        ("typoLineGap", "openTypeOS2TypoLineGap"),
+        ("hheaAscender", "openTypeHheaAscender"),
+        ("hheaDescender", "openTypeHheaDescender"),
+        ("hheaLineGap", "openTypeHheaLineGap"),
+        ("winAscent", "openTypeOS2WinAscent"),
+        ("winDescent", "openTypeOS2WinDescent"),
+    ] {
+        if let Some(value) = parameter(source).and_then(|parameter| parameter.value.as_i64()) {
+            body.push_str(&format!(
+                "  <key>{target}</key><integer>{value}</integer>\n"
+            ));
+        }
+    }
+    if let Some(value) = parameter("vendorID").and_then(|parameter| parameter.value.as_str()) {
+        body.push_str(&format!(
+            "  <key>openTypeOS2VendorID</key><string>{}</string>\n",
+            xml_escape(value),
+        ));
+    }
     if parameter("Use Typo Metrics").is_some_and(|parameter| {
         parameter.value.as_i64().is_some_and(|value| value != 0)
             || parameter
@@ -832,6 +938,7 @@ fn layer_to_norad_named(
     norad::Name::new(name).map_err(|error| format!("glyph name: {error}"))?;
     let mut out = norad::Glyph::new(name);
     out.width = layer.width as f64;
+    out.height = layer.vert_width.map_or(0.0, f64::from);
     out.codepoints = glyph
         .unicode
         .iter()
@@ -1448,6 +1555,90 @@ fn fmt_f64(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exports_authored_metadata_and_skips_disabled_glyphs() {
+        use crate::font::compiler::{CompiledFont, ExportCompileOptions};
+        use crate::font::model::glyph_metadata::OpenTypeGlyphCategory;
+        use crate::font::project::Project;
+
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-glyphs-metadata").unwrap();
+        let text = MINIMAL_GLYPHS3
+            .replace("unitsPerEm = 1000;", "unitsPerEm = 1000; versionMajor = 2; versionMinor = 17;")
+            .replace("glyphname = A;", "glyphname = A; production = uni0041; subCategory = Ligature;")
+            .replace("width = 600;", "width = 600; vertWidth = 900;")
+            .replace("glyphs = (", "glyphs = ( { glyphname = _part.fixture; export = 0; layers = ({layerId = m01; width = 0;}, {layerId = m02; width = 0;}); },");
+        let package = scratch.path().join("Metadata.glyphspackage");
+        GlyphsFont::load_str(&text).unwrap().save(&package).unwrap();
+        let project = Project::load(&package).unwrap();
+        let source = project.source_id(0).unwrap();
+        let layer = project.document_sources().next().unwrap().default_layer();
+        assert_eq!(project.document_layer("A", &layer).unwrap().height(), 900.0);
+        assert_eq!(
+            project
+                .document_source_glyph_metadata(source, "A")
+                .unwrap()
+                .category(),
+            Some(&OpenTypeGlyphCategory::Ligature),
+        );
+        assert!(
+            !project
+                .document_source_glyph_metadata(source, "_part.fixture")
+                .unwrap()
+                .exported()
+        );
+        let compiled = CompiledFont::export(
+            project.babelfont_snapshot().unwrap(),
+            ExportCompileOptions::default(),
+        )
+        .unwrap();
+        assert!(compiled.glyph_order.iter().any(|name| name == "uni0041"));
+        assert!(
+            compiled
+                .glyph_order
+                .iter()
+                .all(|name| name != "_part.fixture")
+        );
+
+        let mut sources =
+            super::super::foreign::read_working_copy(project.export_source().unwrap()).unwrap();
+        let metadata =
+            crate::font::model::glyph_metadata::CanonicalSourceGlyphMetadata::new(false, None);
+        for source in &mut sources {
+            crate::font::model::glyph_metadata::write_source_glyph_metadata_to_ufo(
+                &mut source.font,
+                [("A", &metadata)],
+            )
+            .unwrap();
+            source
+                .font
+                .default_layer_mut()
+                .get_glyph_mut("A")
+                .unwrap()
+                .height = 911.0;
+        }
+        let stage = scratch.path().join("Updated.glyphspackage");
+        super::super::glyphs_export::write_back(&package, &sources, &stage).unwrap();
+        let GlyphsFont::Glyphs3(updated) = GlyphsFont::load(&stage).unwrap() else {
+            panic!("expected a Glyphs 3 font");
+        };
+        let edited = updated
+            .glyphs
+            .iter()
+            .find(|glyph| glyph.name == "A")
+            .unwrap();
+        assert!(!edited.export);
+        assert_eq!(edited.production.as_deref(), Some("uni0041"));
+        assert_eq!(edited.subcategory, None);
+        assert!(
+            edited
+                .layers
+                .iter()
+                .all(|layer| layer.vert_width == Some(911.0))
+        );
+        assert_eq!(updated.version.major, 2);
+        assert_eq!(updated.version.minor, 17);
+    }
 
     #[test]
     fn projects_brace_bracket_and_named_instance_records() {
