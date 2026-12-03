@@ -85,6 +85,7 @@ tracing-subscriber = { version = "=0.3.23", default-features = false, features =
 getrandom = "=0.4.3"
 
 [target.'cfg(unix)'.dependencies]
+subtle = { version = "=2.6.1", default-features = false }
 # Directory-relative file operations and effective user identity.
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 

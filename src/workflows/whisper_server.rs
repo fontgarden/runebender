@@ -22,9 +22,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
-use std::time::Duration;
-#[cfg(test)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::model_server::{self, ServerProcess};
 use super::process::ProcessCancellation;
@@ -196,23 +194,62 @@ fn free_port() -> Result<u16, String> {
 }
 
 /// One request; the whole response once the server closes the connection.
-fn exchange(address: SocketAddr, request: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_millis(500))
-        .map_err(|error| format!("whisper-server: {error}"))?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    stream
-        .write_all(request)
-        .map_err(|error| format!("whisper-server: {error}"))?;
-    let mut response = Vec::new();
-    stream
-        .take(MAX_RESPONSE_BYTES as u64 + 1)
-        .read_to_end(&mut response)
-        .map_err(|error| format!("whisper-server: {error}"))?;
-    if response.len() > MAX_RESPONSE_BYTES {
-        return Err("whisper-server response exceeds the byte limit".into());
+fn exchange(
+    address: SocketAddr,
+    mut request: &[u8],
+    timeout: Duration,
+    cancel: &ProcessCancellation,
+) -> Result<Vec<u8>, String> {
+    let started = Instant::now();
+    let remaining = || {
+        if cancel.is_cancelled() {
+            return Err("whisper-server transcription cancelled".to_owned());
+        }
+        timeout
+            .checked_sub(started.elapsed())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or_else(|| "whisper-server transcription timed out".to_owned())
+    };
+    let polling = Duration::from_millis(100);
+    let failure = |error: std::io::Error| format!("whisper-server: {error}");
+    let retry = |error: &std::io::Error| {
+        matches!(
+            error.kind(),
+            std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::Interrupted
+        )
+    };
+    let mut stream =
+        TcpStream::connect_timeout(&address, remaining()?.min(polling)).map_err(failure)?;
+    while !request.is_empty() {
+        stream
+            .set_write_timeout(Some(remaining()?.min(polling)))
+            .map_err(failure)?;
+        match stream.write(request) {
+            Ok(0) => return Err("whisper-server closed while receiving the request".into()),
+            Ok(count) => request = &request[count..],
+            Err(error) if retry(&error) => {}
+            Err(error) => return Err(failure(error)),
+        }
     }
-    Ok(response)
+
+    let mut response = Vec::new();
+    let mut buffer = [0; 8192];
+    loop {
+        stream
+            .set_read_timeout(Some(remaining()?.min(polling)))
+            .map_err(failure)?;
+        match stream.read(&mut buffer) {
+            Ok(0) => return Ok(response),
+            Ok(count) if count > MAX_RESPONSE_BYTES - response.len() => {
+                return Err("whisper-server response exceeds the byte limit".into());
+            }
+            Ok(count) => response.extend_from_slice(&buffer[..count]),
+            Err(error) if retry(&error) => {}
+            Err(error) => return Err(failure(error)),
+        }
+    }
 }
 
 /// Status code and body of an HTTP/1.1 response.
@@ -300,6 +337,16 @@ impl WhisperServer {
     /// The words in `samples`, mono at [`SAMPLE_RATE`]. `prompt` is text
     /// in the expected vocabulary, which steers spelling toward it.
     pub fn transcribe(&self, samples: &[f32], prompt: &str) -> Result<String, String> {
+        self.transcribe_cancellable(samples, prompt, &ProcessCancellation::default())
+    }
+
+    /// Transcribe one recording within the total deadline, stopping on cancellation.
+    pub fn transcribe_cancellable(
+        &self,
+        samples: &[f32],
+        prompt: &str,
+        cancel: &ProcessCancellation,
+    ) -> Result<String, String> {
         let boundary = model_server::random_token()?;
         let mut body = Vec::new();
         let mut field = |name: &str, value: &str| {
@@ -329,7 +376,7 @@ impl WhisperServer {
         );
         let mut request = head.into_bytes();
         request.extend_from_slice(&body);
-        let response = exchange(self.address, &request, TRANSCRIBE_TIMEOUT)?;
+        let response = exchange(self.address, &request, TRANSCRIBE_TIMEOUT, cancel)?;
         let (status, body) = split_response(&response)?;
         let text = String::from_utf8_lossy(body);
         if status != 200 {
@@ -353,6 +400,21 @@ impl WhisperServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_transcription_stops_on_cancellation() {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let cancellation = ProcessCancellation::default();
+        let worker_cancel = cancellation.clone();
+        std::thread::scope(|scope| {
+            let job = scope
+                .spawn(|| exchange(address, b"request", Duration::from_secs(3), &worker_cancel));
+            let (_connection, _) = listener.accept().unwrap();
+            cancellation.cancel();
+            assert!(job.join().unwrap().unwrap_err().contains("cancelled"));
+        });
+    }
 
     #[test]
     fn stereo_48k_becomes_mono_16k() {
@@ -416,7 +478,13 @@ mod tests {
                 .write_all(&vec![b'x'; MAX_RESPONSE_BYTES + 1])
                 .unwrap();
         });
-        let error = exchange(address, b"?", Duration::from_secs(2)).unwrap_err();
+        let error = exchange(
+            address,
+            b"?",
+            Duration::from_secs(2),
+            &ProcessCancellation::default(),
+        )
+        .unwrap_err();
         assert!(error.contains("byte limit"), "{error}");
         server.join().unwrap();
     }

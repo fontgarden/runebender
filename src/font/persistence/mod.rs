@@ -276,6 +276,7 @@ impl ImportPlan {
 
 pub(crate) fn load_ufo(path: &Path) -> Result<ImportedUfo, SourceError> {
     use norad::error::FontLoadError;
+    validate_ufo_tree(path).map_err(|reason| SourceError::open(path, reason))?;
     let font = norad::Font::load(path).map_err(|error| match error {
         FontLoadError::AccessUfoDir(source) => SourceError::io(path, source),
         FontLoadError::FeatureFile(source) => SourceError::io(&path.join("features.fea"), source),
@@ -284,6 +285,34 @@ pub(crate) fn load_ufo(path: &Path) -> Result<ImportedUfo, SourceError> {
     let preserved =
         capture_preserved_files(path, &font).map_err(|reason| SourceError::open(path, reason))?;
     Ok(ImportedUfo { font, preserved })
+}
+
+pub(crate) fn validate_ufo_tree(root: &Path) -> Result<(), String> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!(
+                "unsupported UFO symlink payload: {}",
+                path.display()
+            ));
+        }
+        if metadata.is_dir() {
+            let entries =
+                fs::read_dir(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            for entry in entries {
+                let entry = entry.map_err(|error| format!("{}: {error}", path.display()))?;
+                pending.push(entry.path());
+            }
+        } else if !metadata.is_file() {
+            return Err(format!(
+                "unsupported UFO filesystem entry: {}",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// One source ready to be serialized without consulting live Project state.
@@ -375,6 +404,11 @@ impl ExportPlan {
     }
 
     fn validate_destinations(&self) -> Result<(), String> {
+        if let Some((_, document)) = &self.designspace {
+            for source in &document.sources {
+                validate_relative_path(Path::new(&source.filename), "Designspace source")?;
+            }
+        }
         let destinations = self.destinations();
         let mut destination_keys: Vec<PathBuf> = Vec::with_capacity(destinations.len());
         for destination in destinations {
@@ -1030,7 +1064,7 @@ fn validate_relative_file(path: &Path) -> Result<(), String> {
     validate_relative_path(path, "preserved GLIF")
 }
 
-fn validate_relative_path(path: &Path, label: &str) -> Result<(), String> {
+pub(crate) fn validate_relative_path(path: &Path, label: &str) -> Result<(), String> {
     if path.as_os_str().is_empty()
         || path
             .components()
@@ -1237,6 +1271,19 @@ mod tests {
             assert!(error.contains("unsafe Designspace source path"), "{error}");
             assert!(error.contains(filename), "{error}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ufo_rejects_symlink_before_parsing_malformed_metadata() {
+        let scratch = Scratch::new("ufo-preflight");
+        let path = scratch.0.join("Test.ufo");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("metainfo.plist"), b"invalid metadata").unwrap();
+        std::os::unix::fs::symlink(scratch.0.join("missing.glif"), path.join("linked.glif"))
+            .unwrap();
+        let error = load_ufo(&path).unwrap_err().to_string();
+        assert!(error.contains("unsupported UFO symlink"), "{error}");
     }
 
     #[test]

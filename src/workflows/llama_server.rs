@@ -330,7 +330,7 @@ impl LlamaServer {
             .map_err(|error| error.to_string())?;
         let key = model_server::random_token()?;
         let mut command = crate::helper_process::command(binary, &[]);
-        command.args(["--api-key", &key]);
+        command.env("LLAMA_API_KEY", &key);
         let endpoint = endpoint.with_api_key(key);
         command
             .arg("-m")
@@ -489,11 +489,13 @@ mod tests {
         let stop = health_server(listener);
         let args = dir.0.join("args.txt");
         let pidfile = dir.0.join("pid.txt");
+        let keyfile = dir.0.join("api-key.txt");
         let binary = script(
             &dir.0,
             &format!(
-                "printf '%s\\n' \"$@\" > '{}'\necho $$ > '{}'\nexec sleep 300",
+                "printf '%s\n' \"$@\" > '{}'\nprintf '%s' \"$LLAMA_API_KEY\" > '{}'\necho $$ > '{}'\nexec sleep 300",
                 args.display(),
+                keyfile.display(),
                 pidfile.display()
             ),
         );
@@ -515,7 +517,9 @@ mod tests {
         assert!(!server.serves(&model, &LlamaSettings::default()));
         // The stand-in is healthy before the script reaches its writes.
         let started = Instant::now();
-        while !(args.is_file() && pidfile.is_file()) && started.elapsed() < Duration::from_secs(5) {
+        while !(args.is_file() && keyfile.is_file() && pidfile.is_file())
+            && started.elapsed() < Duration::from_secs(5)
+        {
             std::thread::sleep(Duration::from_millis(20));
         }
         std::thread::sleep(Duration::from_millis(50));
@@ -531,12 +535,11 @@ mod tests {
                 .windows(2)
                 .any(|w| w == ["--port", &port.to_string()])
         );
-        let key = recorded
-            .windows(2)
-            .find(|pair| pair[0] == "--api-key")
-            .expect("private API key")[1];
+        let key = std::fs::read_to_string(&keyfile).unwrap();
         assert_eq!(key.len(), 64);
-        assert!(!format!("{:?}", server.endpoint()).contains(key));
+        assert!(!recorded.contains(&"--api-key"));
+        assert!(!recorded.contains(&key.as_str()));
+        assert!(!format!("{:?}", server.endpoint()).contains(&key));
         use std::os::unix::fs::PermissionsExt as _;
         assert_eq!(
             server.log().metadata().unwrap().permissions().mode() & 0o777,

@@ -1103,6 +1103,10 @@ impl CanonicalDesignspace {
         let mut filenames = HashSet::new();
         let mut source_locations = Vec::new();
         for source in &self.sources {
+            super::super::persistence::validate_relative_path(
+                std::path::Path::new(&source.filename),
+                "Designspace source",
+            )?;
             if !source_ids.insert(source.id) || !filenames.insert(source.filename.as_str()) {
                 return Err("full sources must have unique identities and filenames".into());
             }

@@ -407,6 +407,9 @@ fn run(
         .as_deref()
         .filter(|host| host_answers(host))
         .map(str::to_string);
+    if job.cancel.is_cancelled() {
+        return Err("training cancelled".into());
+    }
     *job.place.lock().unwrap_or_else(|e| e.into_inner()) =
         host.clone().unwrap_or_else(|| "this machine".into());
     let mut command = training_command("sh", host.is_some());

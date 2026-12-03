@@ -87,6 +87,7 @@ impl Workspace {
             "agent_apply"
                 | "agent_history"
                 | "proposal_install"
+                | "proposal_discard"
                 | "experiment_apply"
                 | "experiment_undo_apply"
                 | "graph_apply"
@@ -140,8 +141,34 @@ impl Workspace {
     ) -> Option<(&'static str, &'static str)> {
         use crate::application::workspace::PendingLiveApproval;
 
+        let mut details = serde_json::to_string_pretty(call).expect("the live request is JSON");
+        if call.name == "graph_run"
+            && let Some(session) = self.live_graph_session()
+        {
+            use sha2::{Digest as _, Sha256};
+            use std::fmt::Write as _;
+
+            let snapshot = session.snapshot();
+            let encoded = serde_json::to_vec(&snapshot.graph).expect("the graph is JSON");
+            let digest = Sha256::digest(encoded);
+            write!(details, "\n\nGraph SHA-256: {digest:x}").expect("writing to a String succeeds");
+            for node in &snapshot.graph.nodes {
+                if node.type_name == "live.python"
+                    && let Some(code) = node.values.get("code").and_then(serde_json::Value::as_str)
+                {
+                    write!(details, "\n\nPython node:\n{code}")
+                        .expect("writing to a String succeeds");
+                }
+            }
+        }
+        if details.len() > 8_192 {
+            return Some((
+                "editor_approval_too_large",
+                "Agent request is too large to review. Ask for smaller requests.",
+            ));
+        }
         if let Some(approval) = self.current_live_approval() {
-            if approval.call != *call {
+            if approval.call != *call || approval.details != details {
                 return Some((
                     "editor_approval_busy",
                     "Another live request is awaiting editor approval",
@@ -154,6 +181,7 @@ impl Workspace {
         } else {
             self.pending_live_approval = Some(PendingLiveApproval {
                 call: call.clone(),
+                details,
                 revision: self.font.project.document_revision(),
                 expires: std::time::Instant::now() + std::time::Duration::from_secs(120),
                 approved: false,
@@ -177,15 +205,9 @@ impl Workspace {
             self.pending_live_approval = None;
             return;
         };
-        let details =
-            serde_json::to_string_pretty(&approval.call).expect("the live request is already JSON");
-        if details.len() > 8_192 {
-            self.note = "Agent request is too large to review. Ask for smaller requests.".into();
-            self.pending_live_approval = None;
-            return;
-        }
+        let details = &approval.details;
         let heading = if approval.call.name == "graph_run" {
-            "This request can execute the Python code in the Graph view. Review that code before allowing the run."
+            "Review the Python source below before allowing this graph run."
         } else {
             "Allow this request once when the agent retries?"
         };
@@ -735,6 +757,28 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         client.join().unwrap()
+    }
+
+    #[test]
+    fn remote_proposal_discard_is_reviewed_and_oversize_requests_are_rejected() {
+        use runebender::automation::agent::ToolCall;
+        use serde_json::json;
+
+        let mut app = Workspace::untitled().unwrap();
+        let mut call = ToolCall {
+            name: "proposal_discard".into(),
+            arguments: json!({"id": "x".repeat(8192)}),
+        };
+        assert_eq!(
+            app.call_remote_live(&call, RemoteLivePolicy::Interactive)["error_code"],
+            "editor_approval_too_large"
+        );
+        assert!(app.pending_live_approval.is_none());
+        call.arguments = json!({"id":"test"});
+        assert_eq!(
+            app.call_remote_live(&call, RemoteLivePolicy::Interactive)["error_code"],
+            "editor_approval_pending"
+        );
     }
 
     #[test]

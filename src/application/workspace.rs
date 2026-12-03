@@ -130,6 +130,7 @@ pub(crate) enum HistoryView {
 #[cfg(unix)]
 pub(crate) struct PendingLiveApproval {
     pub(crate) call: runebender::automation::agent::ToolCall,
+    pub(crate) details: String,
     pub(crate) revision: u64,
     pub(crate) expires: std::time::Instant,
     pub(crate) approved: bool,

@@ -127,7 +127,7 @@ fn peer_is_owner(stream: &UnixStream) -> bool {
 fn create_token(directory: &Path) -> io::Result<String> {
     use std::fmt::Write as _;
     let mut entropy = [0_u8; 32];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut entropy)?;
+    getrandom::fill(&mut entropy).map_err(|error| io::Error::other(error.to_string()))?;
     let mut token = String::with_capacity(64);
     for byte in entropy {
         write!(token, "{byte:02x}").expect("writing to a String succeeds");
@@ -184,7 +184,7 @@ fn prune(paths: impl IntoIterator<Item = PathBuf>, min_age: Duration) -> usize {
         let Some(directory) = path.parent() else {
             continue;
         };
-        let old_enough = std::fs::metadata(directory)
+        let old_enough = std::fs::symlink_metadata(directory)
             .and_then(|metadata| metadata.modified())
             .ok()
             .and_then(|modified| modified.elapsed().ok())
@@ -542,7 +542,10 @@ fn serve(
     }
     let request: Request = serde_json::from_str(&frame)
         .map_err(|_| LiveError::new("invalid_request", "invalid live request"))?;
-    if request.token != token {
+    use subtle::ConstantTimeEq as _;
+    if request.token.len() != token.len()
+        || !bool::from(request.token.as_bytes().ct_eq(token.as_bytes()))
+    {
         return Err(LiveError::new("unauthorized", "invalid session credential"));
     }
     let call = request.call;

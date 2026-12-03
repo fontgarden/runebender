@@ -388,7 +388,7 @@ impl Workspace {
                     }
                     slot.as_ref()
                         .expect("server just checked or started")
-                        .transcribe(samples, &prompt)
+                        .transcribe_cancellable(samples, &prompt, &job.cancellation)
                 },
             );
         });

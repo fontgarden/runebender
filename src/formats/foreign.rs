@@ -36,6 +36,59 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(unix)]
+fn writeback_lock(key: &str) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+    use rustix::fs::{Mode, OFlags};
+
+    let uid = rustix::process::geteuid().as_raw();
+    let directory = std::env::temp_dir().join(format!("runebender-writeback-{uid}"));
+    match crate::helper_process::create_private_directory(&directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
+    }
+    let dir = rustix::fs::open(
+        &directory,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let dir = std::fs::File::from(dir);
+    let metadata = dir.metadata()?;
+    if metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "write-back lock directory must be private and owned by the current user",
+        ));
+    }
+    let file = rustix::fs::openat(
+        &dir,
+        format!("{key}.lock"),
+        OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let file = std::fs::File::from(file);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.uid() != uid || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "write-back lock must be a private file owned by the current user",
+        ));
+    }
+    Ok(file)
+}
+
+#[cfg(not(unix))]
+fn writeback_lock(key: &str) -> std::io::Result<std::fs::File> {
+    std::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(std::env::temp_dir().join(format!("runebender-foreign-{key}.lock")))
+}
+
 use sha2::{Digest as _, Sha256};
 
 use crate::font::persistence::{fresh_sibling, move_to_vacant_path, path_entry_exists};
@@ -272,6 +325,7 @@ pub fn read_working_copy(path: &Path) -> Result<Vec<WorkingSource>, String> {
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("designspace"));
     if !is_designspace {
+        crate::font::persistence::validate_ufo_tree(path)?;
         let font =
             norad::Font::load(path).map_err(|error| format!("{}: {error}", path.display()))?;
         let filename = path
@@ -286,13 +340,34 @@ pub fn read_working_copy(path: &Path) -> Result<Vec<WorkingSource>, String> {
     }
     let document = norad::designspace::DesignSpaceDocument::load(path)
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    let directory = path.parent().unwrap_or(Path::new("."));
+    let directory = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let root = directory
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    for source in &document.sources {
+        let filename = Path::new(&source.filename);
+        crate::font::persistence::validate_relative_path(filename, "Designspace source")?;
+        let resolved = root
+            .join(filename)
+            .canonicalize()
+            .map_err(|error| error.to_string())?;
+        if resolved == root || !resolved.starts_with(&root) {
+            return Err(format!(
+                "Designspace source {} resolves outside the working copy",
+                filename.display()
+            ));
+        }
+    }
     document
         .sources
         .iter()
         .filter(|source| source.layer.is_none())
         .map(|source| {
-            let ufo = directory.join(&source.filename);
+            let ufo = root.join(&source.filename);
+            crate::font::persistence::validate_ufo_tree(&ufo)?;
             let font =
                 norad::Font::load(&ufo).map_err(|error| format!("{}: {error}", ufo.display()))?;
             Ok(WorkingSource {
@@ -327,14 +402,8 @@ fn write_back_revision(
         .canonicalize()
         .map_err(|error| format!("{}: {error}", foreign.path.display()))?;
     let key = Sha256::digest(identity.as_os_str().as_encoded_bytes());
-    let lock_path = std::env::temp_dir().join(format!("runebender-foreign-{key:x}.lock"));
-    let lock = std::fs::File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock_path)
-        .map_err(|error| format!("{}: {error}", lock_path.display()))?;
+    let lock = writeback_lock(&format!("{key:x}"))
+        .map_err(|error| format!("cannot open write-back lock: {error}"))?;
     lock.try_lock().map_err(|error| {
         format!(
             "cannot lock {} for write-back: {error}",

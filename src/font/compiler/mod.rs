@@ -858,7 +858,7 @@ impl Project {
         font.features = babelfont::Features::from_fea(&captured.text);
         metadata::apply(&mut font, info)?;
         metadata::rules(structure.as_ref(), &mut font)?;
-        font.source = Some(default_source.path.join("features.fea"));
+        font.source = None;
         font.masters.clear();
         let default_metadata = self
             .document_font_metadata(default_id)
