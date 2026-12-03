@@ -136,6 +136,7 @@ class BrowserAdapterTest(unittest.TestCase):
             self.assertEqual((dest / 'lib.rs').read_text(), 'pub struct Upstream;')
             self.assertFalse((dest / 'stale.rs').exists())
             adapted = tomllib.loads((dest / 'Cargo.toml').read_text())
+            self.assertEqual(adapted['lints']['rust']['unsafe_code'], 'forbid')
             self.assertEqual(adapted['features']['default'], [])
             self.assertEqual(adapted['dependencies'], {
                 'masonry': {'version': '0.8', 'default-features': False, 'git': URL, 'rev': REV},

@@ -125,7 +125,8 @@ def browser_adapter_manifest(upstream, workspace, url, rev):
         dependencies[name] = dep
     return '\n\n'.join(
         '\n'.join([f'[{name}]', *(f'{key} = {toml_value(value)}' for key, value in entries.items())])
-        for name, entries in [('package', package), ('features', features), ('dependencies', dependencies)]
+        for name, entries in [('package', package), ('features', features), ('dependencies', dependencies),
+                              ('lints.rust', {'unsafe_code': 'forbid'})]
     ) + '\n'
 
 
