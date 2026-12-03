@@ -198,6 +198,35 @@ fn compiled_font_uses_the_process_umask() {
 }
 
 #[test]
+fn compiles_a_named_static_instance_as_woff2() {
+    use skrifa::MetadataProvider as _;
+    use skrifa::raw::TableProvider as _;
+
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core/Core.designspace");
+    let (scratch, _) = scratch_ufo();
+    let path = scratch.path().join("Medium.woff2");
+    let (code, output) = run(&[
+        "compile",
+        source.to_str().unwrap(),
+        "--out",
+        path.to_str().unwrap(),
+        "--instance",
+        "Medium",
+    ]);
+    assert_eq!(code, 0, "{output}");
+    let bytes = wuff::decompress_woff2(&std::fs::read(path).unwrap()).unwrap();
+    let font = skrifa::FontRef::new(&bytes).unwrap();
+    assert!(font.fvar().is_err());
+    assert_eq!(
+        font.localized_strings(skrifa::string::StringId::TYPOGRAPHIC_SUBFAMILY_NAME)
+            .english_or_first()
+            .map(|name| name.to_string())
+            .as_deref(),
+        Some("Medium"),
+    );
+}
+
+#[test]
 fn exports_configured_variable_and_single_source_static_families() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
     let (scratch, sources) = scratch_copy(&source);

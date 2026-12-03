@@ -302,6 +302,44 @@ impl Project {
             super::ExportCompileOptions::default(),
         )
     }
+
+    /// Capture the named instance at its authored location, with its production naming records.
+    pub fn named_instance_snapshot(
+        &self,
+        name: &str,
+    ) -> Result<babelfont::Font, super::CompileError> {
+        let designspace = self.document_designspace().ok_or_else(|| {
+            super::CompileError::Input("the project has no named instances".into())
+        })?;
+        let mut matches = designspace.instances().iter().filter(|instance| {
+            instance.display_name() == name || instance.name.as_deref() == Some(name)
+        });
+        let instance = matches
+            .next()
+            .ok_or_else(|| format!("unknown named instance {name:?}"))?;
+        if matches.next().is_some() {
+            return Err(format!("ambiguous named instance {name:?}").into());
+        }
+        let location = instance.location.to_normalized(designspace.axes())?;
+        let mut font = self.static_babelfont_snapshot(&location)?;
+        if let Some(family) = &instance.family_name {
+            font.names.family_name = family.as_str().into();
+            font.names.typographic_family = family.as_str().into();
+        }
+        let style = instance
+            .style_name
+            .as_deref()
+            .unwrap_or_else(|| instance.display_name());
+        font.names.preferred_subfamily_name = style.into();
+        font.names.typographic_subfamily = style.into();
+        font.names.full_name = babelfont::I18NDictionary::default();
+        font.names.unique_id = babelfont::I18NDictionary::default();
+        font.names.postscript_name = instance
+            .postscript_name
+            .as_deref()
+            .map_or_else(babelfont::I18NDictionary::default, Into::into);
+        Ok(font)
+    }
 }
 
 fn interpolate_static_kerning(

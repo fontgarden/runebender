@@ -88,8 +88,12 @@ pub(in crate::application::cli) struct CompileArgs {
     /// New TTF or WOFF2 file to write.
     #[arg(long)]
     out: PathBuf,
-    /// Export a static instance at normalized axis coordinates such as Weight=0.5.
-    #[arg(long = "instance", value_name = "AXIS=VALUE", value_delimiter = ',')]
+    /// Export a named static instance or use normalized coordinates such as Weight=0.5.
+    #[arg(
+        long = "instance",
+        value_name = "NAME_OR_AXIS=VALUE",
+        value_delimiter = ','
+    )]
     instance: Vec<String>,
     /// Preserve source glyph names in the exported post table.
     #[arg(long)]
@@ -116,16 +120,22 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
     }
     let project = Project::load(&args.source).map_err(CliError::usage)?;
     let mut location = Location::new();
-    for coordinate in &args.instance {
+    let instance = args
+        .instance
+        .first()
+        .filter(|first| args.instance.len() == 1 && !first.contains('='));
+    for coordinate in args.instance.iter().filter(|_| instance.is_none()) {
         let (axis, value) = coordinate
             .split_once('=')
-            .ok_or_else(|| CliError::usage("--instance expects AXIS=VALUE"))?;
+            .ok_or_else(|| CliError::usage("--instance expects one name or AXIS=VALUE pairs"))?;
         let value = value.parse::<f64>().map_err(CliError::usage)?;
         if location.insert(axis.to_owned(), value).is_some() {
             return Err(CliError::usage(format!("duplicate instance axis {axis}")));
         }
     }
-    let snapshot = if location.is_empty() {
+    let snapshot = if let Some(name) = instance {
+        project.named_instance_snapshot(name).map_err(String::from)
+    } else if location.is_empty() {
         project.babelfont_snapshot()
     } else {
         project.static_babelfont_snapshot(&location)
@@ -140,11 +150,13 @@ pub(in crate::application::cli) fn compile(args: &CompileArgs) -> CommandResult 
     )
     .map_err(|error| CliError::failed_typed(&error))?;
     let output_bytes = if woff2 {
-        compiled
-            .woff2_bytes()
-            .map_err(|error| CliError::failed_typed(&error))?
+        std::borrow::Cow::Owned(
+            compiled
+                .woff2_bytes()
+                .map_err(|error| CliError::failed_typed(&error))?,
+        )
     } else {
-        compiled.bytes
+        std::borrow::Cow::Borrowed(compiled.bytes.as_slice())
     };
     let parent = args
         .out
