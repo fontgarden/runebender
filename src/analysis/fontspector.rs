@@ -16,6 +16,9 @@ use skrifa::{FontRef, MetadataProvider as _, string::StringId};
 
 use super::google_fonts::{Finding, QaProfile, Severity};
 
+/// Maximum total SFNT input accepted by native family QA commands.
+pub const MAX_FAMILY_BYTES: usize = 128 * 1024 * 1024;
+
 /// Propose a safe, meaningful filename for a compiled in-memory project.
 pub fn compiled_filename(bytes: &[u8]) -> PathBuf {
     let name = FontRef::new(bytes)

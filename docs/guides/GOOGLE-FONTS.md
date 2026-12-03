@@ -22,6 +22,16 @@ The default `--fail-on fail` exits with code 4 when a check fails or errors.
 Use `--fail-on warn` to treat warnings as failures too.
 The command prints the report in either case. [Google Fonts QA guide](https://googlefonts.github.io/gf-guide/qa.html)
 
+To export and check a configured family in one command, run:
+
+```sh
+runebender export --config sources/config.yaml --out build --qa --json
+```
+
+Runebender checks the staged TrueType binaries with the embedded Google Fonts profile.
+A completed report with failures still publishes the binaries for inspection and exits with code 4.
+In the desktop Export Font panel, enable Google Fonts QA to see the failure and warning counts for the exported binary.
+
 Use the saved-file MCP tool `google_fonts_qa` for the same built-in report.
 
 ```sh

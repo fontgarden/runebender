@@ -13,7 +13,7 @@ use runebender::analysis::google_fonts::{
 };
 use runebender::formats::gftools_config::{FamilyBuild, find_config};
 use runebender::workflows::google_fonts::{
-    FamilyExportError, Fontspector, build_family, export_family, inspect_binaries,
+    FamilyExportError, Fontspector, build_family, export_family_with_report, inspect_binaries,
 };
 use runebender::workflows::guarded_file;
 use serde_json::json;
@@ -85,24 +85,29 @@ pub(in crate::application::cli) struct FamilyExportArgs {
 
 pub(in crate::application::cli) fn export(args: &FamilyExportArgs) -> CommandResult {
     let family = FamilyBuild::read(&args.config).map_err(CliError::usage)?;
-    if args.qa {
-        return Err(CliError::not_built(
-            "embedded family-level Fontspector QA is unavailable",
-        ));
-    }
-    let files = export_family(&family, &args.out).map_err(|error| match error {
-        FamilyExportError::Unsupported(message) => CliError::not_built(message),
-        FamilyExportError::Invalid(message) => CliError::usage(message),
-        FamilyExportError::Failed(message) => CliError::failed(message),
-    })?;
-    let text = files
+    let result =
+        export_family_with_report(&family, &args.out, args.qa).map_err(|error| match error {
+            FamilyExportError::Unsupported(message) => CliError::not_built(message),
+            FamilyExportError::Invalid(message) => CliError::usage(message),
+            FamilyExportError::Failed(message) => CliError::failed(message),
+        })?;
+    let mut text: String = result
+        .files
         .iter()
         .map(|path| format!("Exported {}\n", path.display()))
         .collect();
-    Ok(CommandOutput::new(
-        json!({"ok": true, "config": family.path, "out": args.out, "files": files}),
-        text,
-    ))
+    let mut value =
+        json!({"ok": true, "config": family.path, "out": args.out, "files": result.files});
+    let mut code = exit::OK;
+    if let Some(report) = result.qa {
+        let failed = write_report(&report, &mut text, FailOn::Fail);
+        value["passed"] = json!(!failed);
+        value["qa"] = json!(report);
+        if failed {
+            code = exit::FAILED;
+        }
+    }
+    Ok(CommandOutput::new(value, text).with_code(code))
 }
 
 fn binary(path: &Path) -> bool {
@@ -123,7 +128,7 @@ fn inspect(
     collect_binary: bool,
 ) -> Result<InspectedFont, CliError> {
     if binary(path) {
-        let (bytes, _) = guarded_file::read_regular(path, 128 * 1024 * 1024)
+        let (bytes, _) = guarded_file::read_regular(path, fontspector::MAX_FAMILY_BYTES)
             .map_err(|error| CliError::usage(format!("{}: {error:?}", path.display())))?;
         let mut report = OfflineQa
             .inspect(&bytes, glyphset, &HashSet::new())
@@ -217,7 +222,7 @@ pub(in crate::application::cli) fn qa_font(
         )?;
         if let Some(bytes) = inspected.binary {
             total = total.saturating_add(bytes.len());
-            if total > 128 * 1024 * 1024 {
+            if total > fontspector::MAX_FAMILY_BYTES {
                 return Err(CliError::usage(
                     "Font family exceeds 128 MiB of compiled binaries",
                 ));

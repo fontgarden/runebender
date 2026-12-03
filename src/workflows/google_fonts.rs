@@ -99,6 +99,26 @@ pub fn export_family(
     family: &FamilyBuild,
     output: &Path,
 ) -> Result<Vec<PathBuf>, FamilyExportError> {
+    export_family_with_report(family, output, false).map(|result| result.files)
+}
+
+/// Published artifacts and the report produced from their uncompressed font binaries.
+#[derive(Debug)]
+pub struct FamilyExport {
+    /// Absolute paths of every published artifact, including WOFF2 companions.
+    pub files: Vec<PathBuf>,
+    /// Embedded Google Fonts report when the caller requested QA.
+    pub qa: Option<QaReport>,
+}
+
+/// Optionally check staged SFNT binaries before publishing the complete export directory.
+///
+/// A completed report may contain findings that require corrections in the source.
+pub fn export_family_with_report(
+    family: &FamilyBuild,
+    output: &Path,
+    run_qa: bool,
+) -> Result<FamilyExport, FamilyExportError> {
     use FamilyExportError::{Failed, Invalid, Unsupported};
 
     let config = &family.config;
@@ -223,9 +243,9 @@ pub fn export_family(
                 FileMode::Normal,
             )
             .map_err(|error| Failed(format!("{}: {error:?}", web.display())))?;
-            files.push(output.join(web));
+            files.push(web);
         }
-        files.push(output.join(path));
+        files.push(path);
         Ok::<(), FamilyExportError>(())
     };
     for source in &family.sources {
@@ -272,12 +292,41 @@ pub fn export_family(
             "the builder sources and format settings select no exports".into(),
         ));
     }
+    let qa = run_qa
+        .then(|| inspect_staged_family(&payload, &files))
+        .transpose()
+        .map_err(Failed)?;
     guarded_file::sync_directory(&payload)
         .map_err(|error| Failed(format!("could not sync export: {error:?}")))?;
     move_to_vacant_path(&payload, &output).map_err(Failed)?;
     guarded_file::sync_directory(&parent)
         .map_err(|error| Failed(format!("could not sync {}: {error:?}", parent.display())))?;
-    Ok(files)
+    Ok(FamilyExport {
+        files: files.into_iter().map(|file| output.join(file)).collect(),
+        qa,
+    })
+}
+
+fn inspect_staged_family(stage: &Path, files: &[PathBuf]) -> Result<QaReport, String> {
+    use crate::analysis::fontspector;
+    use crate::analysis::google_fonts::QaProfile;
+
+    let mut remaining = fontspector::MAX_FAMILY_BYTES;
+    let mut inputs = Vec::new();
+    for path in files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "ttf"))
+    {
+        let (bytes, _) = guarded_file::read_regular(&stage.join(path), remaining)
+            .map_err(|error| format!("could not read {} for font QA: {error:?}", path.display()))?;
+        remaining -= bytes.len();
+        inputs.push((path.clone(), bytes));
+    }
+    let findings = fontspector::inspect(QaProfile::GoogleFonts, inputs)?;
+    Ok(QaReport {
+        findings,
+        fontspector: None,
+    })
 }
 
 fn family_artifact_path(

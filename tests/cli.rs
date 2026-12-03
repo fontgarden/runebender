@@ -282,6 +282,30 @@ fn exports_the_named_static_family_and_woff2_companions() {
 }
 
 #[test]
+fn reports_embedded_google_fonts_qa_for_staged_family_binaries() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
+    let (scratch, sources) = scratch_copy(&source);
+    let config = sources.join("config.yaml");
+    std::fs::write(&config, "sources: [Core-Regular.ufo]\nbuildVariable: false\nbuildOTF: false\nbuildWebfont: false\nautohintTTF: false\n").unwrap();
+    let output = scratch.path().join("QaFamily");
+    let (code, result) = run(&[
+        "export",
+        "--config",
+        config.to_str().unwrap(),
+        "--out",
+        output.to_str().unwrap(),
+        "--qa",
+    ]);
+    let passed = result["passed"]
+        .as_bool()
+        .unwrap_or_else(|| panic!("{result}"));
+    assert_eq!(code, if passed { 0 } else { 4 }, "{result}");
+    assert!(!result["qa"]["findings"].as_array().unwrap().is_empty());
+    let file = result["files"][0].as_str().unwrap();
+    assert!(Path::new(file).is_file());
+}
+
+#[test]
 fn exports_configured_variable_and_single_source_static_families() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
     let (scratch, sources) = scratch_copy(&source);
