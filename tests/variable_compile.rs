@@ -1107,7 +1107,7 @@ fn production_export_uses_ufo_names_while_preview_keeps_source_names() {
     assert!(compiled.glyph_ids.contains_key("A"));
     let exported = runebender::font::compiler::CompiledFont::export(
         project.babelfont_snapshot().unwrap(),
-        Default::default(),
+        runebender::font::compiler::ExportCompileOptions::default(),
     )
     .unwrap();
     let post = skrifa::FontRef::new(&exported.bytes)
