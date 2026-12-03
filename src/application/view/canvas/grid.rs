@@ -8,14 +8,15 @@
 //! selection, and reports open/select events to the app.
 
 use std::cell::{Ref, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use masonry::accesskit::{Node, Role};
+use masonry::accesskit::{Action, Node, NodeId, Role};
 use masonry::core::keyboard::{Key, KeyState, NamedKey};
 use masonry::core::{
-    AccessCtx, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx, PointerButton,
+    AccessCtx, AccessEvent, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx, PointerButton,
     PointerButtonEvent, PointerEvent, PointerScrollEvent, PropertiesMut, PropertiesRef,
-    RegisterCtx, ScrollDelta, TextEvent, Widget,
+    RegisterCtx, ScrollDelta, TextEvent, Widget, WidgetMut, WidgetPod,
 };
 use masonry::imaging::Painter;
 use masonry::kurbo::{Affine, Axis, Point, Rect, Shape, Size, Stroke};
@@ -354,6 +355,69 @@ struct GridLayout {
     rows: Arc<Vec<Vec<(usize, usize)>>>,
 }
 
+#[derive(Clone, PartialEq)]
+struct AccessCell {
+    index: usize,
+    row: usize,
+    column: usize,
+    span: usize,
+    bounds: Rect,
+    name: Arc<str>,
+    codepoint: Option<char>,
+    selected: bool,
+}
+
+// The parent draws all cells and handles pointer hit testing and AccessKit actions.
+// Each mounted cell only contributes to the accessibility tree.
+struct AccessibleGlyph(AccessCell);
+
+impl Widget for AccessibleGlyph {
+    type Action = ();
+
+    fn accepts_pointer_interaction(&self) -> bool {
+        false
+    }
+
+    fn register_children(&mut self, _: &mut RegisterCtx<'_>) {}
+
+    fn children_ids(&self) -> ChildrenIds {
+        ChildrenIds::new()
+    }
+
+    fn measure(
+        &mut self,
+        _: &mut MeasureCtx<'_>,
+        _: &PropertiesRef<'_>,
+        _: Axis,
+        _: LenReq,
+        _: Option<Length>,
+    ) -> Length {
+        Length::ZERO
+    }
+
+    fn layout(&mut self, _: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, _: Size) {}
+
+    fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Painter<'_>) {}
+
+    fn accessibility_role(&self) -> Role {
+        Role::GridCell
+    }
+
+    fn accessibility(&mut self, _: &mut AccessCtx<'_>, _: &PropertiesRef<'_>, node: &mut Node) {
+        let cell = &self.0;
+        node.set_label(cell.name.as_ref());
+        if let Some(codepoint) = cell.codepoint {
+            node.set_description(format!("U+{:04X}", u32::from(codepoint)));
+        }
+        node.set_selected(cell.selected);
+        node.set_row_index(cell.row);
+        node.set_column_index(cell.column);
+        node.set_column_span(cell.span);
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
+    }
+}
+
 pub(crate) struct GridWidget {
     cells: Arc<Vec<Cell>>,
     metrics: CellMetrics,
@@ -371,9 +435,84 @@ pub(crate) struct GridWidget {
     /// The pointer is over the grid, which is when the scroll thumb shows.
     hovered: bool,
     layout: RefCell<Option<GridLayout>>,
+    access_cells: BTreeMap<usize, (AccessCell, WidgetPod<AccessibleGlyph>)>,
+    access_rows: BTreeMap<usize, NodeId>,
 }
 
 impl GridWidget {
+    fn visible_access_cells(&self) -> Vec<AccessCell> {
+        let rows = self.packed();
+        let visible = self.visible_row_range();
+        let mut cells = Vec::new();
+        for (row, packed) in rows
+            .iter()
+            .enumerate()
+            .skip(visible.start)
+            .take(visible.len())
+        {
+            let (top, bottom) = self.row_bounds(row);
+            let mut column = 0;
+            let mut x = self.inset_x();
+            for &(position, span) in packed {
+                let width = self.cell_width(span);
+                let cell = &self.cells[position];
+                cells.push(AccessCell {
+                    index: cell.index,
+                    row,
+                    column,
+                    span,
+                    bounds: Rect::new(x, top, x + width, bottom),
+                    name: cell.name.clone(),
+                    codepoint: cell.codepoint,
+                    selected: self.selected == Some(cell.index) || self.multi.contains(&cell.index),
+                });
+                column += span;
+                x += width + GAP;
+            }
+        }
+        cells
+    }
+
+    fn sync_access_cells(mut grid: WidgetMut<'_, Self>) {
+        let visible = grid.widget.visible_access_cells();
+        let mut previous = std::mem::take(&mut grid.widget.access_cells);
+        let mut added = false;
+        let mut moved = false;
+        let mut rows = BTreeSet::new();
+        for cell in visible {
+            rows.insert(cell.row);
+            let pod = if let Some((old, mut pod)) = previous.remove(&cell.index) {
+                if old != cell {
+                    moved |= old.bounds != cell.bounds;
+                    let mut child = grid.ctx.get_mut(&mut pod);
+                    child.widget.0 = cell.clone();
+                    child.ctx.request_accessibility_update();
+                }
+                pod
+            } else {
+                added = true;
+                WidgetPod::new(AccessibleGlyph(cell.clone()))
+            };
+            grid.widget.access_cells.insert(cell.index, (cell, pod));
+        }
+        for (_, pod) in previous.into_values() {
+            grid.ctx.remove_child(pod);
+        }
+        grid.widget.access_rows.retain(|row, _| rows.contains(row));
+        for row in rows {
+            grid.widget
+                .access_rows
+                .entry(row)
+                .or_insert_with(AccessCtx::next_node_id);
+        }
+        if added {
+            grid.ctx.children_changed();
+        } else if moved {
+            grid.ctx.request_layout();
+        }
+        grid.ctx.request_accessibility_update();
+    }
+
     fn layout_data(&self) -> Ref<'_, GridLayout> {
         let mut cached = self.layout.borrow_mut();
         if cached.as_ref().is_none_or(|layout| {
@@ -795,7 +934,11 @@ impl Widget for GridWidget {
         true
     }
 
-    fn register_children(&mut self, _ctx: &mut RegisterCtx<'_>) {}
+    fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
+        for (_, pod) in self.access_cells.values_mut() {
+            ctx.register_child(pod);
+        }
+    }
 
     fn measure(
         &mut self,
@@ -811,13 +954,27 @@ impl Widget for GridWidget {
         }
     }
 
-    fn layout(&mut self, _ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
+    fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         if self.size != size {
             self.pixel_scroll_remainder = 0.0;
         }
         let scroll_row = self.scroll_row();
         self.size = size;
         self.set_scroll_row(scroll_row, self.packed().len());
+        let visible = self.visible_access_cells();
+        if visible.len() != self.access_cells.len()
+            || visible.iter().any(|cell| {
+                self.access_cells
+                    .get(&cell.index)
+                    .is_none_or(|(old, _)| old != cell)
+            })
+        {
+            ctx.mutate_self_later(|mut grid| Self::sync_access_cells(grid.downcast()));
+        }
+        for (cell, pod) in self.access_cells.values_mut() {
+            ctx.run_layout(pod, cell.bounds.size());
+            ctx.place_child(pod, cell.bounds.origin());
+        }
     }
 
     fn paint(
@@ -1061,6 +1218,7 @@ impl Widget for GridWidget {
                         ctx.submit_action::<GridEvent>(GridEvent::Open(index));
                     }
                     ctx.request_render();
+                    ctx.request_layout();
                 }
                 ctx.set_handled();
             }
@@ -1081,6 +1239,7 @@ impl Widget for GridWidget {
                 };
                 if changed {
                     ctx.request_render();
+                    ctx.request_layout();
                 }
                 ctx.set_handled();
             }
@@ -1129,23 +1288,83 @@ impl Widget for GridWidget {
                 shift: false,
             });
             ctx.request_render();
+            ctx.request_layout();
         }
         // Once the grid owns focus, arrows belong to its spatial selection even
         // at an outer edge; do not let an edge press trigger a parent shortcut.
         ctx.set_handled();
     }
 
+    fn on_access_event(
+        &mut self,
+        ctx: &mut EventCtx<'_>,
+        _: &mut PropertiesMut<'_>,
+        event: &AccessEvent,
+    ) {
+        if !matches!(event.action, Action::Click | Action::Focus) {
+            return;
+        }
+        let Some((&index, _)) = self
+            .access_cells
+            .iter()
+            .find(|(_, (_, pod))| pod.id() == ctx.target())
+        else {
+            return;
+        };
+        self.selected = Some(index);
+        self.multi = Arc::default();
+        ctx.request_focus();
+        ctx.submit_action::<GridEvent>(GridEvent::Selected {
+            index,
+            cmd: false,
+            shift: false,
+        });
+        if event.action == Action::Click {
+            ctx.submit_action::<GridEvent>(GridEvent::Open(index));
+        }
+        ctx.request_layout();
+        ctx.request_render();
+        ctx.set_handled();
+    }
+
     fn accessibility_role(&self) -> Role {
-        Role::Canvas
+        Role::Grid
     }
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
+        ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
         node: &mut Node,
     ) {
         node.set_label("Glyph grid");
+        let mut rows = BTreeMap::<usize, Vec<(usize, NodeId)>>::new();
+        for (cell, pod) in self.access_cells.values() {
+            rows.entry(cell.row)
+                .or_default()
+                .push((cell.column, pod.id().into()));
+        }
+        let mut children = Vec::new();
+        for (row, mut cells) in rows {
+            let Some(&id) = self.access_rows.get(&row) else {
+                continue;
+            };
+            cells.sort_unstable_by_key(|(column, _)| *column);
+            let mut row_node = Node::new(Role::Row);
+            row_node.set_row_index(row);
+            row_node.set_children(cells.into_iter().map(|(_, id)| id).collect::<Vec<_>>());
+            ctx.tree_update().nodes.push((id, row_node));
+            children.push(id);
+        }
+        node.set_children(children);
+        node.set_row_count(self.packed().len());
+        node.set_column_count(self.columns());
+        if let Some((_, pod)) = self
+            .selected
+            .and_then(|index| self.access_cells.get(&index))
+        {
+            node.set_active_descendant(pod.id().into());
+        }
         let selected = self
             .selected
             .and_then(|index| self.cells.iter().find(|cell| cell.index == index));
@@ -1158,7 +1377,10 @@ impl Widget for GridWidget {
     }
 
     fn children_ids(&self) -> ChildrenIds {
-        ChildrenIds::new()
+        self.access_cells
+            .values()
+            .map(|(_, pod)| pod.id())
+            .collect()
     }
 }
 
@@ -1227,6 +1449,8 @@ where
             size: Size::ZERO,
             hovered: false,
             layout: RefCell::default(),
+            access_cells: BTreeMap::new(),
+            access_rows: BTreeMap::new(),
         };
         (ctx.with_action_widget(|ctx| ctx.create_pod(widget)), ())
     }
@@ -1266,6 +1490,7 @@ where
         }
         if changed {
             element.ctx.request_render();
+            element.ctx.request_layout();
         }
     }
 
@@ -1366,7 +1591,67 @@ mod thumbnail_tests {
             size: Size::new(246.0, 538.0),
             hovered: false,
             layout: RefCell::default(),
+            access_cells: BTreeMap::new(),
+            access_rows: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn grid_accessibility_mounts_visible_cells_and_routes_their_actions() {
+        use masonry::accesskit::{ActionRequest, TreeId};
+        use masonry_testing::TestHarness;
+
+        let grid = rail();
+        let mut harness = TestHarness::create_with_size(
+            crate::application::view::default_property_set(),
+            grid,
+            (246, 240),
+        );
+        let _ = harness.render();
+        let root = harness.root_id();
+        let node = harness
+            .access_node(root)
+            .expect("the grid is in the accessibility tree");
+        assert_eq!(node.role(), Role::Grid);
+        let rows: Vec<_> = node.children().collect();
+        assert!(rows.len() < node.data().row_count().unwrap());
+        assert_eq!(rows[0].role(), Role::Row);
+        let cell = rows[0].children().nth(1).expect("the second visible glyph");
+        assert_eq!(cell.role(), Role::GridCell);
+        assert_eq!(cell.label().as_deref(), Some("glyph1"));
+        assert!(cell.data().supports_action(Action::Click));
+        assert!(cell.data().supports_action(Action::Focus));
+        let target = cell.locate().0;
+
+        for action in [Action::Focus, Action::Click] {
+            harness.process_access_event(ActionRequest {
+                action,
+                target_tree: TreeId::ROOT,
+                target_node: target,
+                data: None,
+            });
+            assert!(matches!(
+                harness.pop_action::<GridEvent>(),
+                Some((GridEvent::Selected { index: 1, .. }, id)) if id == root
+            ));
+            if action == Action::Click {
+                assert!(matches!(
+                    harness.pop_action::<GridEvent>(),
+                    Some((GridEvent::Open(1), _))
+                ));
+            }
+        }
+        harness.edit_root_widget(|mut grid| {
+            let total = grid.widget.packed().len();
+            grid.widget.set_scroll_row(total, total);
+            grid.ctx.request_layout();
+        });
+        let _ = harness.render();
+        let node = harness.access_node(root).unwrap();
+        assert!(
+            node.children()
+                .all(|row| row.children().all(|cell| cell.locate().0 != target))
+        );
     }
 
     #[test]

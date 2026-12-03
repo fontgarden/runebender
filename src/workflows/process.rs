@@ -4,8 +4,8 @@
 //! Bounded subprocess supervision for native worker adapters.
 //!
 //! The caller chooses the executable, arguments, environment, and working directory.
-//! This module only replaces standard handles and supervises the direct child process.
-//! It is not an operating-system sandbox and does not kill a descendant process tree.
+//! This module replaces standard handles and supervises the child process.
+//! Cancellation and deadlines terminate Unix process groups or Windows Job Objects.
 //! A child can write more than the configured capture limit to disk between polling intervals;
 //! retained bytes and line callbacks stay bounded, and the next poll reports the overflow.
 
@@ -14,6 +14,10 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "process_child.rs"]
+mod child;
 
 /// A cloneable request to stop one process before it produces a terminal result.
 #[derive(Clone, Debug, Default)]
@@ -28,6 +32,51 @@ impl ProcessCancellation {
     /// Return whether cancellation has been requested.
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::helper_process::TemporaryDirectory;
+
+    #[test]
+    fn cancelling_stops_the_windows_job_members() {
+        let scratch = TemporaryDirectory::new("runebender-job-test").unwrap();
+        let marker = scratch.path().join("survived");
+        let mut command = Command::new("powershell.exe");
+        command
+            .env("PROCESS_TEST_MARKER", &marker)
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(concat!(
+                "$worker = Start-Job -ScriptBlock { ",
+                "param($marker) Start-Sleep -Milliseconds 600; ",
+                "[IO.File]::WriteAllText($marker, 'survived') ",
+                "} -ArgumentList $env:PROCESS_TEST_MARKER; ",
+                "if (!$worker) { throw 'test worker did not start' }; ",
+                "Write-Output started; Wait-Job $worker | Out-Null"
+            ));
+        let cancellation = ProcessCancellation::default();
+        let output = run(
+            &mut command,
+            &[],
+            ProcessLimits::default(),
+            &cancellation,
+            |stream, line| {
+                if stream == OutputStream::Stdout && line == "started" {
+                    cancellation.cancel();
+                }
+            },
+        );
+        assert!(matches!(
+            output.outcome,
+            ProcessOutcome::Cancelled { started: true }
+        ));
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(
+            !marker.exists(),
+            "the Windows Job Object left its child alive"
+        );
     }
 }
 
@@ -174,7 +223,7 @@ impl ProcessOutput {
 ///
 /// Complete lines are sent to `on_line` without their newline.
 /// Any final partial line is sent once after the process stops.
-/// The direct child is killed and reaped on cancellation, deadline, output overflow, or I/O error.
+/// Cancellation, deadline, output overflow, and I/O error stop the process tree and reap its root.
 pub fn run(
     command: &mut Command,
     input: &[u8],
@@ -198,11 +247,12 @@ mod native {
     use std::fs::{File, OpenOptions};
     use std::io::{self, Read, Write};
     use std::path::Path;
-    use std::process::{Child, Stdio};
+    use std::process::Stdio;
     use std::time::Instant;
 
     use crate::helper_process::TemporaryDirectory;
 
+    use super::child::ProcessTree;
     use super::*;
 
     const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -249,30 +299,29 @@ mod native {
             .stdin(Stdio::from(stdin))
             .stdout(Stdio::from(stdout_writer))
             .stderr(Stdio::from(stderr_writer));
-        let child = match command.spawn() {
+        let mut child = match ProcessTree::spawn(command) {
             Ok(child) => child,
             Err(error) => {
                 return ProcessOutput::empty(ProcessOutcome::SpawnFailed(error.to_string()));
             }
         };
-        let mut child = ReapOnDrop(child);
         let started = Instant::now();
         let outcome = loop {
             let stdout_exceeded = match stdout.poll(OutputStream::Stdout, &mut on_line) {
                 Ok(exceeded) => exceeded,
                 Err(error) => {
-                    break stop(&mut child.0, ProcessOutcome::IoFailed(error.to_string()));
+                    break stop(&mut child, ProcessOutcome::IoFailed(error.to_string()));
                 }
             };
             let stderr_exceeded = match stderr.poll(OutputStream::Stderr, &mut on_line) {
                 Ok(exceeded) => exceeded,
                 Err(error) => {
-                    break stop(&mut child.0, ProcessOutcome::IoFailed(error.to_string()));
+                    break stop(&mut child, ProcessOutcome::IoFailed(error.to_string()));
                 }
             };
             if stdout_exceeded {
                 break stop(
-                    &mut child.0,
+                    &mut child,
                     ProcessOutcome::OutputLimitExceeded {
                         stream: OutputStream::Stdout,
                     },
@@ -280,19 +329,19 @@ mod native {
             }
             if stderr_exceeded {
                 break stop(
-                    &mut child.0,
+                    &mut child,
                     ProcessOutcome::OutputLimitExceeded {
                         stream: OutputStream::Stderr,
                     },
                 );
             }
             if cancel.is_cancelled() {
-                break stop(&mut child.0, ProcessOutcome::Cancelled { started: true });
+                break stop(&mut child, ProcessOutcome::Cancelled { started: true });
             }
             if started.elapsed() >= limits.deadline {
-                break stop(&mut child.0, ProcessOutcome::DeadlineExceeded);
+                break stop(&mut child, ProcessOutcome::DeadlineExceeded);
             }
-            match child.0.try_wait() {
+            match child.try_wait() {
                 Ok(Some(status)) => {
                     let stdout_exceeded = match stdout.poll(OutputStream::Stdout, &mut on_line) {
                         Ok(exceeded) => exceeded,
@@ -325,7 +374,7 @@ mod native {
                 }
                 Ok(None) => {}
                 Err(error) => {
-                    break stop(&mut child.0, ProcessOutcome::IoFailed(error.to_string()));
+                    break stop(&mut child, ProcessOutcome::IoFailed(error.to_string()));
                 }
             }
             std::thread::sleep(POLL_INTERVAL);
@@ -369,29 +418,13 @@ mod native {
         }
     }
 
-    // A host progress callback may unwind. Keep direct-child cleanup owned by
-    // the stack rather than relying only on each explicit terminal branch.
-    struct ReapOnDrop(Child);
-
-    impl Drop for ReapOnDrop {
-        fn drop(&mut self) {
-            if !matches!(self.0.try_wait(), Ok(Some(_))) && self.0.kill().is_ok() {
-                let _ = self.0.wait();
-            }
-        }
-    }
-
-    fn stop(child: &mut Child, outcome: ProcessOutcome) -> ProcessOutcome {
+    fn stop(child: &mut ProcessTree, outcome: ProcessOutcome) -> ProcessOutcome {
         match child.kill() {
             Ok(()) => match child.wait() {
                 Ok(_) => outcome,
                 Err(error) => ProcessOutcome::IoFailed(format!("could not reap child: {error}")),
             },
-            Err(kill_error) => match child.try_wait() {
-                Ok(Some(_)) => outcome,
-                Ok(None) => ProcessOutcome::IoFailed(format!("could not stop child: {kill_error}")),
-                Err(error) => ProcessOutcome::IoFailed(format!("could not inspect child: {error}")),
-            },
+            Err(error) => ProcessOutcome::IoFailed(format!("could not stop process tree: {error}")),
         }
     }
 
@@ -481,6 +514,34 @@ mod native {
                 &ProcessCancellation::default(),
                 |_, _| {},
             )
+        }
+
+        #[test]
+        fn cancelling_stops_the_workers_grandchild() {
+            let scratch = TemporaryDirectory::new("runebender-process-tree-test").unwrap();
+            let marker = scratch.path().join("survived");
+            let mut command =
+                shell("(sleep 0.4; printf survived > \"$1\") & printf 'started\\n'; wait");
+            command.arg("sh").arg(&marker);
+            let cancellation = ProcessCancellation::default();
+            let output = run(
+                &mut command,
+                &[],
+                ProcessLimits::default(),
+                &cancellation,
+                |stream, line| {
+                    if stream == OutputStream::Stdout && line == "started" {
+                        cancellation.cancel();
+                    }
+                },
+            );
+            assert!(matches!(
+                output.outcome,
+                ProcessOutcome::Cancelled { started: true }
+            ));
+            assert_eq!(output.stdout, b"started\n");
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(!marker.exists(), "the grandchild survived the cancellation");
         }
 
         #[test]

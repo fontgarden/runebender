@@ -97,6 +97,9 @@ muda = { version = "0.19", optional = true }
 objc2 = { version = "0.6.4", optional = true }
 objc2-app-kit = { version = "0.3.2", optional = true, default-features = false, features = ["std", "NSApplication", "NSWindow", "NSView", "NSVisualEffectView", "NSGraphics", "NSButton", "NSWorkspace", "NSAccessibility", "NSAppearance", "NSColor"] }
 
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "job-object"] }
+
 [dev-dependencies]
 masonry_testing = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf" }
 proptest = { version = "1", default-features = false, features = ["std"] }

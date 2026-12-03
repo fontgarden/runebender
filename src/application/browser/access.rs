@@ -141,6 +141,7 @@ fn collect(node: &Node<'_>, parent: Option<&str>, scale: f64, output: &mut Vec<V
             "id": id, "parent": parent, "role": format!("{:?}", node.role()),
             "label": node.label(), "description": node.description(), "value": value,
             "keyShortcuts": data.keyboard_shortcut(),
+            "activeDescendant": data.active_descendant().map(|id| id.0.to_string()),
             "placeholder": data.placeholder(), "bounds": bounds, "focusable": focusable,
             "clickable": clickable, "text": text, "selection": selection,
             "disabled": node.is_disabled(), "readOnly": text && node.is_read_only(),

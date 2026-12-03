@@ -9,7 +9,7 @@ const roles = {
   MenuBar: 'menubar', Menu: 'menu', MenuItem: 'menuitem', MenuItemCheckBox: 'menuitemcheckbox',
   MenuItemRadio: 'menuitemradio', List: 'list', ListBox: 'listbox', ListItem: 'listitem',
   ListBoxOption: 'option', TabList: 'tablist', Tab: 'tab', TabPanel: 'tabpanel', Link: 'link',
-  Toolbar: 'toolbar', Tooltip: 'tooltip', Grid: 'grid', Row: 'row', Cell: 'gridcell', Tree: 'tree', TreeItem: 'treeitem',
+  Toolbar: 'toolbar', Tooltip: 'tooltip', Grid: 'grid', Row: 'row', Cell: 'gridcell', GridCell: 'gridcell', Tree: 'tree', TreeItem: 'treeitem',
   ProgressIndicator: 'progressbar', Heading: 'heading', Image: 'img', Dialog: 'dialog',
   Canvas: 'application', Group: 'group', Status: 'status', Alert: 'alert',
 };
@@ -54,6 +54,7 @@ export function accessibilityBridge(container, input, canvas, action) {
       if (!el) {
         el = document.createElement('div');
         el.dataset.widget = node.id;
+        el.id = `runebender-widget-${node.id}`;
         elements.set(node.id, el);
       }
       retained.add(node.id);
@@ -68,6 +69,7 @@ export function accessibilityBridge(container, input, canvas, action) {
       attr(el, 'aria-label', node.label || node.placeholder || (node.role === 'Canvas' ? node.description : null));
       attr(el, 'aria-description', node.description);
       attr(el, 'aria-keyshortcuts', node.keyShortcuts);
+      attr(el, 'aria-activedescendant', node.activeDescendant ? `runebender-widget-${node.activeDescendant}` : null);
       attr(el, 'aria-disabled', node.disabled || null);
       attr(el, 'aria-readonly', node.readOnly || null);
       const checked = { True: 'true', False: 'false', Mixed: 'mixed' }[node.checked];
@@ -79,7 +81,8 @@ export function accessibilityBridge(container, input, canvas, action) {
       attr(el, 'aria-valuemin', node.min);
       attr(el, 'aria-valuemax', node.max);
       attr(el, 'data-click', node.clickable ? '1' : null);
-      attr(el, 'tabindex', (node.focusable || node.clickable || node.text) && !node.disabled ? 0 : null);
+      const focusable = (node.focusable || node.clickable || node.text) && !node.disabled;
+      attr(el, 'tabindex', focusable ? (node.role === 'GridCell' ? -1 : 0) : null);
       if ((node.role === 'Label' || node.text) && input.parentElement !== el) {
         const value = node.value || (node.role === 'Label' ? node.label : '') || '';
         if (el.textContent !== value) el.textContent = value;

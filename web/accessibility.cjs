@@ -21,7 +21,7 @@ async function exercise(engine) {
     await page.waitForFunction(() => window.runebender?.metrics().frames);
 
     const controls = page.getByRole('region', { name: 'Font editor controls' });
-    const grid = controls.getByRole('application', { name: 'Glyph grid' });
+    const grid = controls.getByRole('grid', { name: 'Glyph grid' });
     assert.equal(await grid.evaluate(el => getComputedStyle(el).position), 'fixed', 'the external stylesheet positions accessibility bounds');
     assert.ok((await grid.boundingBox()).width > 0, 'the accessibility bounds occupy the grid');
     const field = name => page.getByRole('textbox', { name, exact: true });
@@ -41,6 +41,9 @@ async function exercise(engine) {
     await page.keyboard.press('ArrowRight');
     await page.waitForFunction(() =>
       document.activeElement.getAttribute('aria-description')?.startsWith('B selected.'));
+    const cell = grid.getByRole('gridcell', { name: 'B', exact: true });
+    assert.equal(await cell.getAttribute('aria-selected'), 'true');
+    assert.equal(await grid.getAttribute('aria-activedescendant'), await cell.getAttribute('id'));
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => {
       const { glyph, mode } = window.runebender.state();
@@ -181,7 +184,7 @@ async function exercise(engine) {
       ?.getAttribute('aria-description')?.startsWith('B.proof selected.'));
     const menu = controls.getByRole('menubar', { name: 'Application menu' });
     assert.equal(await menu.getByRole('menuitem', { name: 'File', exact: true }).count(), 1);
-    assert.equal(await menu.getByRole('application', { name: 'Glyph grid' }).count(), 0,
+    assert.equal(await menu.getByRole('grid', { name: 'Glyph grid' }).count(), 0,
       'the editor and the application menu are sibling landmarks');
     assert.deepEqual(errors, []);
     assert.deepEqual(await page.evaluate(() => window.policyViolations), [], 'accessibility and IME obey the content security policy');

@@ -29,6 +29,7 @@ For example, if the designspace is at `MyFamily/sources/MyFamily.designspace`, c
 
 The browser exposes the shared Masonry widget tree through AccessKit.
 Use the arrow keys on the glyph grid to change selection and press Enter to open the glyph.
+Assistive technology can also identify, select, and open individual visible glyph cells.
 Text fields expose their current contents and selection to browser input, including clipboard and composition events.
 Run `node web/accessibility.cjs` with the Playwright settings below to exercise the grid, inspector, Unicode text editing, and collapsed panels.
 
