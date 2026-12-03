@@ -852,10 +852,9 @@ impl Project {
         Ok(font)
     }
 
-    /// Compile current unsaved sources into a complete static or variable TTF.
+    /// Compile the complete unsaved document with the source names used by editor lookups.
     pub fn compile(&self) -> Result<CompiledFont, String> {
-        CompiledFont::export(self.babelfont_snapshot()?, ExportCompileOptions::default())
-            .map_err(|error| error.message)
+        CompiledFont::build(self.babelfont_snapshot()?)
     }
 
     /// The snapshot of the background preview compile, and what it changed so that it compiles.

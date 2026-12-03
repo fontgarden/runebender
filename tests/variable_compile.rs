@@ -1103,7 +1103,13 @@ fn production_export_uses_ufo_names_while_preview_keeps_source_names() {
     font.lib
         .insert("public.postscriptNames".into(), names.into());
     let project = Project::from_source(SourceInput::from_font(font, "Fixture.ufo".into())).unwrap();
-    let exported = project.compile().unwrap();
+    let compiled = project.compile().unwrap();
+    assert!(compiled.glyph_ids.contains_key("A"));
+    let exported = runebender::font::compiler::CompiledFont::export(
+        project.babelfont_snapshot().unwrap(),
+        Default::default(),
+    )
+    .unwrap();
     let post = skrifa::FontRef::new(&exported.bytes)
         .unwrap()
         .post()
