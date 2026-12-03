@@ -482,9 +482,11 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         }
     }
     if name == "project_info" {
-        let active_source = project.source_id(project.active).map(|source| source.0);
+        let active_source = project
+            .source_id(project.active_source_index())
+            .map(|source| source.0);
         return Ok(
-            json!({"ok": true, "live": true, "project": project.export_source,
+            json!({"ok": true, "live": true, "project": project.export_source(),
             "active_source": active_source, "sources": project.document_sources().enumerate()
                 .map(|(index, source)| json!({"index": index, "id": source.id().0,
                     "path": source.path(), "name": source.name(), "location": source.location()}))
@@ -493,7 +495,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
     }
     if name == "design_context" {
         let wanted = object.get("layer").and_then(Value::as_str);
-        let files: Vec<_> = crate::automation::context::load(project.export_source.as_deref())
+        let files: Vec<_> = crate::automation::context::load(project.export_source())
             .into_iter()
             .filter(|file| wanted.is_none_or(|layer| file.layer.name() == layer))
             .collect();
@@ -561,14 +563,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
     }
     if name == "experiment_apply" {
         let branch = branch.ok_or("branch is required")?;
-        if project
-            .experiments
-            .versions
-            .get(branch)
-            .ok_or("unknown branch")?
-            .root
-            != source
-        {
+        if project.experiment(branch).ok_or("unknown branch")?.root != source {
             return Err("branch belongs to another source".into());
         }
         let names: Vec<String> =
@@ -588,13 +583,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         );
     }
     if let Some(name) = branch
-        && project
-            .experiments
-            .versions
-            .get(name)
-            .ok_or("unknown experiment")?
-            .root
-            != source
+        && project.experiment(name).ok_or("unknown experiment")?.root != source
     {
         return Err("experiment belongs to another source".into());
     }
@@ -618,9 +607,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                 .ok_or("text required")?;
             let metadata = match branch {
                 Some(branch) => project
-                    .experiments
-                    .versions
-                    .get(branch)
+                    .experiment(branch)
                     .ok_or("unknown experiment")?
                     .font_metadata(),
                 None => project
@@ -630,11 +617,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             let scene = match branch {
                 Some(branch) => crate::formats::designbot::specimen_experiment(
                     project,
-                    project
-                        .experiments
-                        .versions
-                        .get(branch)
-                        .ok_or("unknown experiment")?,
+                    project.experiment(branch).ok_or("unknown experiment")?,
                     text,
                 )?,
                 None => crate::formats::designbot::specimen_project(project, source, text)?,
@@ -673,9 +656,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         "read_kerning" => {
             let metadata = match branch {
                 Some(branch) => project
-                    .experiments
-                    .versions
-                    .get(branch)
+                    .experiment(branch)
                     .ok_or("unknown branch")?
                     .font_metadata(),
                 None => project
@@ -690,11 +671,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                 .get("expected_revision")
                 .and_then(Value::as_str)
                 .ok_or("expected_revision required")?;
-            let version = project
-                .experiments
-                .versions
-                .get(branch)
-                .ok_or("unknown experiment")?;
+            let version = project.experiment(branch).ok_or("unknown experiment")?;
             if revision != experiments::kerning_revision(version.font_metadata())? {
                 return Err("stale kerning revision".into());
             }
@@ -757,11 +734,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                     )
                     .map_err(|error| error.to_string())?;
             }
-            let version = project
-                .experiments
-                .versions
-                .get_mut(branch)
-                .ok_or("unknown experiment")?;
+            let version = project.experiment_mut(branch).ok_or("unknown experiment")?;
             if !version.set_font_metadata(metadata) {
                 return Err("kerning operations make no change".into());
             }
@@ -770,9 +743,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         "font_info" => {
             let proposals = match branch {
                 Some(branch) => project
-                    .experiments
-                    .versions
-                    .get(branch)
+                    .experiment(branch)
                     .ok_or("unknown experiment")?
                     .proposals(),
                 None => proposal::list_project(project, source),
@@ -783,11 +754,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             let metrics = info.metrics.resolved();
             let glyphs = match branch {
                 Some(branch) => {
-                    let experiment = project
-                        .experiments
-                        .versions
-                        .get(branch)
-                        .ok_or("unknown experiment")?;
+                    let experiment = project.experiment(branch).ok_or("unknown experiment")?;
                     experiment
                         .layer_drafts()
                         .map(|(address, _)| address.glyph.as_str())
@@ -844,11 +811,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             }
             let layers: Vec<(String, LayerView<'_>)> = match branch {
                 Some(branch) => {
-                    let experiment = project
-                        .experiments
-                        .versions
-                        .get(branch)
-                        .ok_or("unknown experiment")?;
+                    let experiment = project.experiment(branch).ok_or("unknown experiment")?;
                     let names = experiment
                         .layer_drafts()
                         .map(|(address, _)| address.glyph.clone())
@@ -914,11 +877,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             match branch {
                 Some(branch) => crate::analysis::report::analyze_experiment_glyph(
                     project,
-                    project
-                        .experiments
-                        .versions
-                        .get(branch)
-                        .ok_or("unknown experiment")?,
+                    project.experiment(branch).ok_or("unknown experiment")?,
                     branch,
                     glyph,
                     layer,
@@ -1018,11 +977,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                 .ok_or("glyph is required")?;
             match branch {
                 Some(branch) => crate::analysis::glyph::read_experiment_glyph(
-                    project
-                        .experiments
-                        .versions
-                        .get(branch)
-                        .ok_or("unknown experiment")?,
+                    project.experiment(branch).ok_or("unknown experiment")?,
                     glyph,
                     layer,
                 ),
@@ -1039,11 +994,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             }
             let (proof, scene) = match branch {
                 Some(branch) => {
-                    let experiment = project
-                        .experiments
-                        .versions
-                        .get(branch)
-                        .ok_or("unknown experiment")?;
+                    let experiment = project.experiment(branch).ok_or("unknown experiment")?;
                     (
                         crate::formats::svg::proof_sheet_experiment(
                             project, experiment, layer, &names, 10,
@@ -1068,9 +1019,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                 serde_json::from_value(Value::Object(batch)).map_err(|e| e.to_string())?;
             let summary = match branch {
                 Some(branch) => project
-                    .experiments
-                    .versions
-                    .get_mut(branch)
+                    .experiment_mut(branch)
                     .ok_or("unknown experiment")?
                     .propose(&batch)?,
                 None => edit_batch::propose_project(project, source, &batch)?,
@@ -1099,9 +1048,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             }
             let installed = match branch {
                 Some(branch) => project
-                    .experiments
-                    .versions
-                    .get_mut(branch)
+                    .experiment_mut(branch)
                     .ok_or("unknown experiment")?
                     .install_proposal(task, only.as_deref(), keep)
                     .map_err(|error| error.to_string())?,
@@ -1116,9 +1063,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         "proposal_list" => {
             let proposals = match branch {
                 Some(branch) => project
-                    .experiments
-                    .versions
-                    .get(branch)
+                    .experiment(branch)
                     .ok_or("unknown experiment")?
                     .proposals(),
                 None => proposal::list_project(project, source),
@@ -1132,9 +1077,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                 .ok_or("task is required")?;
             let count = match branch {
                 Some(branch) => project
-                    .experiments
-                    .versions
-                    .get_mut(branch)
+                    .experiment_mut(branch)
                     .ok_or("unknown experiment")?
                     .discard_proposal(task)
                     .map_err(|error| error.to_string())?,
@@ -1157,11 +1100,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         )
         && result["ok"] == true
     {
-        let v = project
-            .experiments
-            .versions
-            .get_mut(branch)
-            .ok_or("unknown branch")?;
+        let v = project.experiment_mut(branch).ok_or("unknown branch")?;
         if v.events.len() >= 64 {
             v.events.remove(0);
         }
@@ -1169,10 +1108,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             .push(json!({"tool":name,"reason":object.get("reason"),"task":object.get("task")}));
     }
     if let Some(scene) = result.get("scene") {
-        project.experiments.proofs.insert(
-            format!("{}:{}", source.0, branch.unwrap_or("root")),
-            scene.clone(),
-        );
+        project.remember_experiment_proof(source, branch, scene.clone());
     }
     Ok(result)
 }

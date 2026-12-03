@@ -1486,6 +1486,11 @@ impl Project {
         &self.brace
     }
 
+    /// Attach diagnostics from a source adapter that opened this project in memory.
+    pub(crate) fn extend_import_warnings(&mut self, warnings: Vec<String>) {
+        self.import_warnings.extend(warnings);
+    }
+
     /// Import warnings produced while reading a foreign file.
     pub fn import_warnings(&self) -> &[String] {
         &self.import_warnings

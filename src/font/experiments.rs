@@ -490,6 +490,30 @@ struct Applied {
     font_metadata: Option<(CanonicalFontMetadata, CanonicalFontMetadata)>,
 }
 
+impl Project {
+    /// Read a session experiment without exposing the document's version registry.
+    pub(crate) fn experiment(&self, name: &str) -> Option<&Experiment> {
+        self.experiments.versions.get(name)
+    }
+
+    /// Edit an existing experiment while preserving its registry key and root binding.
+    pub(crate) fn experiment_mut(&mut self, name: &str) -> Option<&mut Experiment> {
+        self.experiments.versions.get_mut(name)
+    }
+
+    /// Retain the latest proof scene for this source and version.
+    pub(crate) fn remember_experiment_proof(
+        &mut self,
+        source: SourceId,
+        branch: Option<&str>,
+        scene: Value,
+    ) {
+        self.experiments
+            .proofs
+            .insert(format!("{}:{}", source.0, branch.unwrap_or("root")), scene);
+    }
+}
+
 /// Revision for canonical kerning and group membership.
 pub fn kerning_revision(metadata: &CanonicalFontMetadata) -> Result<String, String> {
     let bytes = serde_json::to_vec(&(metadata.groups(), metadata.raw_kerning()))

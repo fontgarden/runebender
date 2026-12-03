@@ -1212,14 +1212,17 @@ mod tests {
         client
             .write_all(b"{\"token\":\"fixture\",\"name\":\"font_info\",\"arguments\":{}}\n")
             .unwrap();
-        let pending = AtomicBool::new(false);
+        let wake = MailboxWake {
+            pending: Arc::new(AtomicBool::new(false)),
+            notify: Box::new(|| {}),
+        };
         answer(
             &mut handler,
             &sender,
             "current",
             "fixture",
             &cancellations,
-            &pending,
+            &wake,
             &AtomicBool::new(false),
         );
         let result: Value =
@@ -1227,7 +1230,7 @@ mod tests {
         assert_eq!(result["ok"], false);
         assert_eq!(result["error_code"], "mailbox_full");
         assert_eq!(result["document_epoch"], "current");
-        assert!(!pending.load(Ordering::Acquire));
+        assert!(!wake.pending.load(Ordering::Acquire));
     }
 }
 

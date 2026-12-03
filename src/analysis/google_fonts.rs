@@ -33,7 +33,7 @@ pub fn load_source(path: &Path) -> Result<Project, String> {
         .map(|file| (file.path, file.text.into_bytes()))
         .collect::<Vec<_>>();
     let mut project = crate::font::persistence::memory::open_memory_project(None, &files)?.project;
-    project.import_warnings = conversion.warnings;
+    project.extend_import_warnings(conversion.warnings);
     Ok(project)
 }
 
@@ -124,10 +124,9 @@ impl QaInput {
             return Err(format!("unknown Google Fonts glyphset {id}"));
         }
         let mut incompatible: Vec<_> = project
-            .compat
-            .iter()
-            .filter(|(_, compatible)| !**compatible)
-            .map(|(name, _)| name.clone())
+            .glyph_names()
+            .filter(|name| project.glyph_compatibility(name) == Some(false))
+            .map(str::to_owned)
             .collect();
         incompatible.sort_unstable();
         Ok(Self {
@@ -178,7 +177,7 @@ impl QaInput {
                 (report, Some(compiled))
             }
             Err(error) => {
-                report.add("compile", Severity::Fail, error.message);
+                report.add("compile", Severity::Fail, error.message());
                 (report, None)
             }
         }
