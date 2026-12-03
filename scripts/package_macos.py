@@ -236,12 +236,14 @@ def package(args):
     run("plutil", "-lint", contents / "Info.plist")
     for source in ("LICENSE-APACHE", "LICENSE-MIT", "assets/fonts/VirtuaGrotesk-OFL.txt"):
         shutil.copy2(ROOT / source, resources / Path(source).name)
+    shutil.copytree(ROOT / "web/licenses/fontspector", resources / "licenses/fontspector")
     # The sample shapes the Local AI Shapes tool trains from, at the path
     # the editor looks in beside the executable.
     shapes = Path("assets/font-sources/static-fonts/Shapes.ufo")
     shutil.copytree(ROOT / shapes, resources / shapes.relative_to("assets"))
     (resources / "README.txt").write_text(
         "Runebender is an experimental font editor. Work on copies of important fonts.\n"
+        "Fontspector third-party licenses and source downloads: licenses/fontspector/NOTICE.txt\n"
         "Documentation: https://runebender.org\n"
         "Source and issues: https://github.com/fontgarden/runebender\n"
         "Local AI models and their runtimes are installed separately.\n"
@@ -267,6 +269,7 @@ def package(args):
         "Drag Runebender.app to Applications, then eject this disk image.\n"
         "Launch Runebender from Applications and use File > Open to open a font.\n"
         "Runebender is experimental; work on copies of important fonts.\n"
+        "Fontspector third-party licenses and source downloads: licenses/fontspector/NOTICE.txt\n"
         "Documentation: https://runebender.org\n"
         + ("\nLOCAL TEST BUILD: ad-hoc signed, not notarized or ready for public distribution.\n"
            if args.unsigned else "")

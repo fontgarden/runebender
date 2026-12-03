@@ -1,0 +1,47 @@
+Fontspector third-party notices and source downloads
+
+Runebender's embedded font checks use Fontspector by Simon Cozens and contributors.
+The following links provide the exact source archives for the embedded profiles and check API.
+The Apache License, Version 2.0 is included in Apache-2.0.txt.
+
+fontspector-checkapi 1.0.1 (Apache-2.0 OR MIT)
+https://static.crates.io/crates/fontspector-checkapi/fontspector-checkapi-1.0.1.crate
+fontspector-checkhelper 1.0.1 (Apache-2.0 OR MIT)
+https://static.crates.io/crates/fontspector-checkhelper/fontspector-checkhelper-1.0.1.crate
+fontspector-profile-googlefonts 1.0.2 (Apache-2.0)
+https://static.crates.io/crates/fontspector-profile-googlefonts/fontspector-profile-googlefonts-1.0.2.crate
+fontspector-profile-universal 1.0.2 (Apache-2.0)
+https://static.crates.io/crates/fontspector-profile-universal/fontspector-profile-universal-1.0.2.crate
+fontspector-profile-opentype 1.0.2 (Apache-2.0)
+https://static.crates.io/crates/fontspector-profile-opentype/fontspector-profile-opentype-1.0.2.crate
+
+Mozilla Public License, Version 2.0
+
+The following components are available under the terms of the Mozilla Public License, Version 2.0.
+MPL-2.0.txt contains the full license.
+Download the corresponding unmodified Source Code Form, including each component's original notices, from these links.
+
+cssparser 0.34.0, Simon Sapin and contributors
+https://static.crates.io/crates/cssparser/cssparser-0.34.0.crate
+cssparser-macros 0.6.1, Simon Sapin and contributors
+https://static.crates.io/crates/cssparser-macros/cssparser-macros-0.6.1.crate
+dtoa-short 0.3.5, Xidorn Quan and contributors
+https://static.crates.io/crates/dtoa-short/dtoa-short-0.3.5.crate
+selectors 0.26.0, The Servo Project Developers
+https://static.crates.io/crates/selectors/selectors-0.26.0.crate
+
+Unicode character names and aliases
+
+unicode_names2 1.3.0 includes software copyright (c) 2014 Huon Wilson, distributed under the MIT License (unicode_names2-MIT.txt).
+Its Unicode data is copyright © 1991-2023 Unicode, Inc.
+The full Unicode copyright and permission notice is in Unicode-DFS-2016.txt.
+https://static.crates.io/crates/unicode_names2/unicode_names2-1.3.0.crate
+
+Native FreeType checks
+
+Portions of this software are copyright © 1996–2024 The FreeType Project (www.freetype.org).
+All rights reserved.
+The Rust bindings are copyright (c) 2014 PistonDevelopers.
+The FreeType engine, drivers, HarfBuzz-derived code, bundled compression libraries and bindings carry the accompanying FreeType, libpng, zlib and MIT notices.
+https://static.crates.io/crates/freetype-sys/freetype-sys-0.23.0.crate
+https://static.crates.io/crates/libz-sys/libz-sys-1.1.33.crate
