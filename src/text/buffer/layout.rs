@@ -64,7 +64,7 @@ impl TextBuffer {
     /// Lines stack downward by `line_height`; LTR lines start at x `0` and RTL lines share one right edge at the widest line. Kerning and bidi run order are applied. Absorbed sorts and line breaks get no item.
     pub fn layout(&self, line_height: f64) -> TextLayout {
         let mut items = Vec::with_capacity(self.sorts.len());
-        let mut cursor_x = 0.0;
+        let mut caret_positions = vec![0.0; self.sorts.len() + 1];
         let mut cursor_y = 0.0;
         // RTL lines share one right edge so a paragraph stays aligned,
         // the way xilem lines them up; LTR lines start at the origin.
@@ -87,16 +87,8 @@ impl TextBuffer {
             // expensive thing in the frame.
             let line_items_start = items.len();
             let mut x = 0.0;
-            // Caret position within the line, filled in as the run
-            // holding the cursor is placed.
-            let mut caret_at: Option<f64> = if self.cursor == line_start {
-                Some(0.0)
-            } else {
-                None
-            };
-            let mut caret_at_line_start = self.cursor == line_start;
             let mixed = runs.iter().any(|run| run.rtl) && runs.iter().any(|run| !run.rtl);
-            let mut primary_caret = None;
+            let mut leading_carets = Vec::new();
 
             for run in runs.iter() {
                 let mut previous: Option<&str> = None;
@@ -105,10 +97,7 @@ impl TextBuffer {
                     // A character folded into a ligature has no glyph of
                     // its own: no item, no width, no kerning pair.
                     if self.sorts[index].absorbed {
-                        if self.cursor == index + 1 {
-                            caret_at = Some(x);
-                            caret_at_line_start = false;
-                        }
+                        caret_positions[index + 1] = x;
                         continue;
                     }
                     let glyph_name = self.sort_glyph_name(index);
@@ -151,20 +140,11 @@ impl TextBuffer {
                         });
                         x += glyph.advance;
                     }
-                    if mixed
-                        && self.cursor == index
-                        && run.rtl == (direction == TextDirection::RightToLeft)
-                    {
-                        primary_caret = Some(if run.rtl { x } else { sort_start });
+                    if mixed && run.rtl == (direction == TextDirection::RightToLeft) {
+                        leading_carets.push((index, if run.rtl { x } else { sort_start }));
                     }
                     previous = glyph_name;
-
-                    // The caret follows the text, not the screen: after a
-                    // sort in an RTL run it sits at that sort's left edge.
-                    if self.cursor == index + 1 {
-                        caret_at = Some(if run.rtl { sort_start } else { x });
-                        caret_at_line_start = false;
-                    }
+                    caret_positions[index + 1] = if run.rtl { sort_start } else { x };
                 }
             }
 
@@ -178,41 +158,25 @@ impl TextBuffer {
                     item.x += line_left;
                 }
             }
-            // An empty caret slot, or one at the start of a line, sits at
-            // the edge the line reads from.
-            if caret_at_line_start && direction == TextDirection::RightToLeft {
-                caret_at = Some(line_width);
-            }
-            let caret_at = primary_caret.or(caret_at).map(|caret| caret + line_left);
-
-            let caret_at = match caret_at {
-                Some(caret) => Some(caret),
-                None if self.cursor >= line_start && self.cursor <= line_end => {
-                    Some(match direction {
-                        TextDirection::LeftToRight => line_left,
-                        TextDirection::RightToLeft => line_left + line_width,
-                    })
-                }
-                None => None,
+            caret_positions[line_start] = if direction == TextDirection::RightToLeft {
+                line_width
+            } else {
+                0.0
             };
-            if let Some(caret) = caret_at {
-                cursor_x = caret;
+            for (index, x) in leading_carets {
+                caret_positions[index] = x;
+            }
+            for position in &mut caret_positions[line_start..=line_end] {
+                *position += line_left;
+            }
+            if (line_start..=line_end).contains(&self.cursor) {
                 cursor_y = y;
             }
-
-            // Skip the line-break sort.
-            if line_end < self.sorts.len() && self.cursor == line_end + 1 {
-                cursor_x = match self.resolved_line_direction(line_number + 1) {
-                    TextDirection::LeftToRight => 0.0,
-                    TextDirection::RightToLeft => rtl_line_start_x,
-                };
-                cursor_y = -line_height * (line_number + 1) as f64;
-            }
         }
-
         TextLayout {
             items,
-            cursor_x,
+            cursor_x: caret_positions[self.cursor],
+            caret_positions,
             cursor_y,
         }
     }
@@ -424,23 +388,8 @@ impl TextBuffer {
     ) -> usize {
         let mut nearest_cursor = line_start;
         let mut nearest_distance = f64::INFINITY;
-        // The direction of this line, which in automatic mode is its own.
-        let direction = self.resolved_line_direction(self.line_number_for_sort(line_start));
-
         for candidate in line_start..=line_end {
-            let cursor_x = if candidate == line_start {
-                match direction {
-                    TextDirection::LeftToRight => 0.0,
-                    TextDirection::RightToLeft => self.rtl_line_start_x(),
-                }
-            } else {
-                Self::sort_edges(layout, candidate - 1)
-                    .map(|(left, right)| match direction {
-                        TextDirection::LeftToRight => right,
-                        TextDirection::RightToLeft => left,
-                    })
-                    .unwrap_or(0.0)
-            };
+            let cursor_x = layout.caret_positions[candidate];
             let distance = (x - cursor_x).abs();
             if distance < nearest_distance {
                 nearest_distance = distance;
@@ -479,6 +428,7 @@ impl TextBuffer {
     }
 
     /// The left and right edges of every item of one sort: the span of its cluster.
+    #[cfg(test)]
     pub(super) fn sort_edges(layout: &TextLayout, index: usize) -> Option<(f64, f64)> {
         layout
             .items

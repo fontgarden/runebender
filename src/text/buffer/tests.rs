@@ -2774,6 +2774,33 @@ fn visual_arrows_and_selection_cross_hebrew_runs_on_a_latin_line() {
 }
 
 #[test]
+fn pointer_and_keyboard_reach_the_same_primary_carets_in_mixed_text() {
+    for text in ["AאבגB", "אABCב"] {
+        let mut buffer = TextBuffer::new();
+        for (index, ch) in text.chars().enumerate() {
+            buffer.insert_glyph(
+                &ch.to_string(),
+                Some(ch),
+                500.0 + f64::from(u16::try_from(index).unwrap()) * 70.0,
+            );
+        }
+        let layout = buffer.layout(1000.0);
+        let mut stops: Vec<_> = (0..=buffer.len()).collect();
+        stops.sort_by(|a, b| layout.caret_positions[*a].total_cmp(&layout.caret_positions[*b]));
+        for (index, &stop) in stops.iter().enumerate() {
+            let x = layout.caret_positions[stop];
+            assert_eq!(
+                buffer.place_cursor_at(x + 1.0, 150.0, 1000.0, 800.0, -200.0),
+                stop,
+                "{text} at {x}"
+            );
+            buffer.move_cursor_visual_right();
+            assert_eq!(buffer.cursor(), stops[(index + 1).min(stops.len() - 1)]);
+        }
+    }
+}
+
+#[test]
 fn buffer_and_compiled_shaping_are_send_and_sync() {
     fn check<T: Send + Sync>() {}
     check::<TextBuffer>();

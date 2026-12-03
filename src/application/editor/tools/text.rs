@@ -21,13 +21,7 @@ use crate::application::font_model::{FontModel, LiveLayoutSource};
 use runebender::text::kern_direction::{KernDirection, KernDirections};
 use runebender::text::layout_tables::LayoutOverrides;
 
-/// What the view can carry.
-///
-/// `TextBuffer` holds `Rc` and `RefCell` (a shaping-font cache and a run
-/// cache), so it is neither `Send` nor `Sync`, and a Xilem view has to be
-/// both. So the view passes this, which is plain data, and the widget
-/// builds the buffer on the other side. The buffer then lives where the
-/// editing happens, which is where it wanted to live anyway.
+/// Immutable source data and editor context used to refresh the canvas text buffer.
 #[derive(Clone)]
 pub(crate) struct TextInputs {
     /// Document and tab identity. A change means the widget must restore a

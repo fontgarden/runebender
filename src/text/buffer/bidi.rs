@@ -87,25 +87,9 @@ impl TextBuffer {
         if !runs.iter().any(|run| run.rtl) || !runs.iter().any(|run| !run.rtl) {
             return None;
         }
-        let rtl = self.cursor_direction() == TextDirection::RightToLeft;
-        let mut positions = vec![0; end - start + 1];
-        let mut leading = Vec::new();
-        positions[0] = if rtl { end - start } else { 0 };
-        let mut x = 0;
-        for run in runs.iter() {
-            for &sort in run.visual_order() {
-                positions[sort - start + 1] = x + usize::from(!run.rtl);
-                if run.rtl == rtl {
-                    leading.push((sort - start, x + usize::from(run.rtl)));
-                }
-                x += 1;
-            }
-        }
-        for (index, position) in leading {
-            positions[index] = position;
-        }
+        let layout = self.layout(1.0);
         let mut stops: Vec<_> = (start..=end).collect();
-        stops.sort_by_key(|index| positions[index - start]);
+        stops.sort_by(|a, b| layout.caret_positions[*a].total_cmp(&layout.caret_positions[*b]));
         Some(stops)
     }
 
@@ -120,8 +104,18 @@ impl TextBuffer {
             };
             if let Some(stop) = next.and_then(|next| stops.get(next)) {
                 self.cursor = *stop;
-                return;
+            } else {
+                let (start, end) =
+                    self.line_range_for_number(self.line_number_for_sort(self.cursor));
+                let forward = right == (self.cursor_direction() == TextDirection::LeftToRight);
+                if forward && end < self.len() {
+                    self.cursor = end + 1;
+                }
+                if !forward && start > 0 {
+                    self.cursor = start - 1;
+                }
             }
+            return;
         }
         if right == (self.cursor_direction() == TextDirection::LeftToRight) {
             self.step_cursor_right();

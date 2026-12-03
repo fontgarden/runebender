@@ -134,6 +134,8 @@ pub struct TextProofSelection {
 pub struct TextLayout {
     /// One entry per drawn sort. Line breaks and absorbed sorts have no item.
     pub items: Vec<TextLayoutItem>,
+    /// Screen-space x of each logical insertion boundary, including bidi run transitions.
+    pub caret_positions: Vec<f64>,
     /// Caret x in font units, at the edge the caret's line reads from when the line is empty.
     pub cursor_x: f64,
     /// Caret baseline y. Lines go down, so line `n` sits at `-n * line_height`.
