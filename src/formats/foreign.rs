@@ -100,7 +100,12 @@ impl ForeignDocument {
                     let entries = crate::font::project::read_glyphspackage(path)?;
                     super::glyphs_import::glyphs_package_to_ufo_files(&entries)?
                 }
-                ForeignFormat::Fontra => super::fontra::to_ufo_files(path)?,
+                ForeignFormat::Fontra => {
+                    let root = path
+                        .canonicalize()
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    super::fontra::to_ufo_files(&root)?
+                }
             };
             check_revision(path, &revision)?;
             (conversion, revision)
@@ -350,7 +355,7 @@ fn write_back_revision(
             ForeignFormat::Glyphs => {
                 super::glyphs_export::write_back(&foreign.path, &sources, &stage)
             }
-            ForeignFormat::Fontra => super::fontra::write_back(&foreign.path, &sources, &stage),
+            ForeignFormat::Fontra => super::fontra::write_back(&identity, &sources, &stage),
         }?;
         let revision = source_revision(&stage)?;
         replace_keeping_first_original(&identity, &stage, expected)?;

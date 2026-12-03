@@ -303,7 +303,7 @@ mod tests {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             std::fs::create_dir(&path).unwrap();
-            Self(path)
+            Self(path.canonicalize().expect("scratch directory exists"))
         }
     }
 
@@ -811,7 +811,10 @@ glyphs = ({
         .unwrap();
         let designspace = scratch.0.join("Source.designspace");
         let document = crate::font::persistence::memory::designspace_from_str(
-            r#"<designspace format="5.0"><sources><source filename="Source.ufo"/></sources></designspace>"#,
+            r#"<designspace format="5.0">
+  <axes><axis tag="wght" name="Weight" minimum="0" default="0" maximum="1"/></axes>
+  <sources><source filename="Source.ufo"><location><dimension name="Weight" xvalue="0"/></location></source></sources>
+</designspace>"#,
         )
         .unwrap();
         document.save(&designspace).unwrap();
