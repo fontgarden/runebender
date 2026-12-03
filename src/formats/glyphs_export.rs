@@ -31,7 +31,10 @@
 //!   sides are right-to-left glyphs of the original file, by the rule of
 //!   [`super::glyphs_import`], or groups with such a glyph, and to `kerningLTR` otherwise.
 //!   A glyph that is new in the working copy is a left-to-right glyph.
-//! - Feature code, master metrics, names and instances edited in Runebender stay in the working copy.
+//! - Feature edits can update inline classes, prefixes and features that follow Glyphs record order.
+//!   Edits to externally stored features stay in the working copy.
+//! - Master ascenders, descenders, cap heights, x-heights and italic angles are merged.
+//! - Names and instances edited in Runebender stay in the working copy.
 //! - Export flags, production names, supported GDEF categories and vertical advances are merged.
 //! - A new master layer copies the first layer in the file as a template.
 //! - Written files have not yet been opened in Glyphs itself.
@@ -56,11 +59,23 @@ use super::glyphs_import::{
 
 /// Write `original` with the working copy's edits merged in, at `stage`.
 pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> Result<(), String> {
+    let mut external_features = false;
     let loaded = if original.is_dir() {
         // External feature records already have their own files. Do not serialize a second copy
         // inside fontinfo when kerning or other records there are rewritten.
         let mut entries = crate::font::project::read_glyphspackage(original)?;
-        entries.retain(|name, _| !name.starts_with("features/"));
+        external_features = entries.keys().any(|name| name.starts_with("features/") && name.ends_with(".fea"));
+        if external_features {
+            let GlyphsFont::Glyphs3(projected) = GlyphsFont::load_package_entries(&entries)
+                .map_err(|error| error.to_string())?.upgrade() else {
+                    return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
+                };
+            let projected = super::glyphs_import::feature_text(&projected);
+            if edited_feature_text(sources, &projected)?.is_some() {
+                return Err("edited features in an externally stored Glyphs package remain in the UFO working copy".into());
+            }
+            entries.retain(|name, _| !name.starts_with("features/"));
+        }
         GlyphsFont::load_package_entries(&entries)
     } else {
         GlyphsFont::load(original)
@@ -70,7 +85,14 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
     let GlyphsFont::Glyphs3(mut font) = loaded else {
         return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
     };
-    let changes = merge(&mut font, sources)?;
+    let mut changes = merge(&mut font, sources)?;
+    if !external_features {
+        let before = super::glyphs_import::feature_text(&font);
+        if let Some(text) = edited_feature_text(sources, &before)? {
+            merge_feature_records(&mut font, text)?;
+            changes.features = true;
+        }
+    }
     GlyphsFont::Glyphs3(font)
         .save(stage)
         .map_err(|error| format!("{}: {error}", stage.display()))?;
@@ -78,6 +100,183 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
     if original.is_dir() {
         restore_unchanged_package_files(original, stage, &changes)?;
     }
+    Ok(())
+}
+
+fn edited_feature_text<'a>(
+    sources: &'a [WorkingSource],
+    before: &str,
+) -> Result<Option<&'a str>, String> {
+    let mut changed = sources
+        .iter()
+        .map(|source| source.font.features.trim())
+        .filter(|text| *text != before.trim());
+    let first = changed.next();
+    if changed.any(|text| Some(text) != first) {
+        return Err("Glyphs write-back needs one shared feature program across the masters".into());
+    }
+    Ok(first)
+}
+
+fn merge_feature_records(font: &mut Glyphs3, text: &str) -> Result<(), String> {
+    use fea_rs::{
+        Kind, NodeOrToken,
+        parse::{SourceLoadError, parse_root},
+    };
+    use glyphslib::common::{Feature, FeatureClass, FeaturePrefix};
+    use std::sync::Arc;
+
+    let root = Path::new("features.fea");
+    let source: Arc<str> = text.into();
+    let (tree, diagnostics) = parse_root(
+        root.into(),
+        None,
+        Box::new(move |path: &Path| {
+            if path == root {
+                Ok(source.clone())
+            } else {
+                Err(SourceLoadError::new(
+                    path.to_path_buf(),
+                    std::io::Error::other("include files cannot be written back to Glyphs"),
+                ))
+            }
+        }),
+    )
+    .map_err(|error| error.to_string())?;
+    if diagnostics.has_errors() {
+        return Err(
+            "invalid feature program; edited features remain in the UFO working copy".into(),
+        );
+    }
+
+    let mut classes = Vec::new();
+    let mut features = Vec::new();
+    let mut prefix_start = 0;
+    let mut prefix_end = text.len();
+    let mut last_kind = 0;
+    for item in tree.root().iter_children() {
+        let kind = match item.kind() {
+            Kind::GlyphClassDefNode => 0,
+            Kind::FeatureNode => 2,
+            Kind::Comment | Kind::Whitespace | Kind::Backslash => continue,
+            _ => 1,
+        };
+        if kind < last_kind {
+            return Err(
+                "edited feature records must keep classes, prefixes and features in Glyphs order"
+                    .into(),
+            );
+        }
+        if kind == 0 {
+            prefix_start = item.range().end;
+        } else if kind == 2 && last_kind != 2 {
+            prefix_end = item.range().start;
+        }
+        last_kind = kind;
+        if kind == 1 {
+            continue;
+        }
+        let node = item.as_node().ok_or("missing feature record")?;
+        let (open, close, name_kind) = if kind == 0 {
+            (Kind::LSquare, Kind::RSquare, Kind::NamedGlyphClass)
+        } else {
+            (Kind::LBrace, Kind::RBrace, Kind::Tag)
+        };
+        let mut children = node.iter_children();
+        let name = children
+            .find(|part| part.kind() == name_kind)
+            .and_then(NodeOrToken::token_text)
+            .ok_or("missing feature record name")?;
+        let start = node
+            .iter_tokens()
+            .find(|part| part.kind == open)
+            .ok_or("unsupported feature record body")?
+            .range()
+            .end;
+        let end = node
+            .iter_tokens()
+            .filter(|part| part.kind == close)
+            .last()
+            .ok_or("unclosed feature record")?
+            .range()
+            .start;
+        let code = text
+            .get(start..end)
+            .ok_or("invalid feature record range")?
+            .trim()
+            .to_owned();
+        if kind == 0 {
+            let name = name.trim_start_matches('@');
+            let mut record = font
+                .classes
+                .iter()
+                .find(|record| record.name == name && !record.disabled)
+                .cloned()
+                .unwrap_or_else(|| FeatureClass {
+                    name: name.to_owned(),
+                    ..Default::default()
+                });
+            if record.code.trim() != code {
+                record.code = code;
+                record.automatic = false;
+            }
+            classes.push(record);
+        } else {
+            let occurrence = features
+                .iter()
+                .filter(|record: &&Feature| record.tag == name)
+                .count();
+            let mut record = font
+                .features
+                .iter()
+                .filter(|record| record.tag == name && !record.disabled)
+                .nth(occurrence)
+                .cloned()
+                .unwrap_or_else(|| Feature {
+                    tag: name.to_owned(),
+                    ..Default::default()
+                });
+            if record.code.trim() != code {
+                record.code = code;
+                record.automatic = false;
+            }
+            features.push(record);
+        }
+    }
+    let prefix_text = text[prefix_start..prefix_end].trim();
+    let before_prefixes = font
+        .feature_prefixes
+        .iter()
+        .filter(|record| !record.disabled)
+        .map(|record| record.code.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if before_prefixes.trim() != prefix_text {
+        let mut active = font
+            .feature_prefixes
+            .iter()
+            .filter(|record| !record.disabled);
+        let first = active.next().cloned();
+        if active.next().is_some() {
+            return Err(
+                "cannot assign the edited feature program to multiple Glyphs prefixes".into(),
+            );
+        }
+        font.feature_prefixes.retain(|record| record.disabled);
+        if !prefix_text.is_empty() {
+            let mut record = first.unwrap_or_else(|| FeaturePrefix {
+                name: "Runebender".into(),
+                ..Default::default()
+            });
+            record.automatic = false;
+            record.code = prefix_text.into();
+            font.feature_prefixes.push(record);
+        }
+    }
+    classes.extend(font.classes.drain(..).filter(|record| record.disabled));
+    features.extend(font.features.drain(..).filter(|record| record.disabled));
+    font.classes = classes;
+    font.features = features;
     Ok(())
 }
 
@@ -113,6 +312,8 @@ struct Changes {
     glyph_set: bool,
     /// Whether kerning changed, which lives in `fontinfo.plist`.
     kerning: bool,
+    features: bool,
+    master_metrics: bool,
 }
 
 /// glyphslib writes every file of a package in its own layout; put back the original file
@@ -148,7 +349,7 @@ fn restore_unchanged_package_files(
                 )));
             }
             let generated = if relative == Path::new("fontinfo.plist") {
-                changes.kerning
+                changes.kerning || changes.features || changes.master_metrics
             } else if relative == Path::new("order.plist") {
                 changes.glyph_set
             } else if relative.parent() == Some(Path::new("glyphs"))
@@ -219,6 +420,7 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
         })
         .collect::<Result<Vec<_>, _>>()?;
     let original = font.clone();
+    changes.master_metrics = merge_master_metrics(font, &masters)?;
     let brackets = bracket_alternates(&original);
     let alternate_names: HashSet<_> = brackets
         .iter()
@@ -504,6 +706,84 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
         changes.kerning = true;
     }
     Ok(changes)
+}
+
+fn merge_master_metrics(
+    font: &mut Glyphs3,
+    masters: &[(String, &WorkingSource)],
+) -> Result<bool, String> {
+    use glyphslib::glyphs3::{Metric, MetricType, MetricValue};
+
+    type ReadMetric = fn(&norad::FontInfo) -> Option<f64>;
+    let upm = narrow(f64::from(font.units_per_em));
+    let projections: [(MetricType, Option<f32>, ReadMetric); 5] = [
+        (MetricType::Ascender, Some(upm * 0.8), |info| info.ascender),
+        (MetricType::Descender, Some(-upm * 0.2), |info| {
+            info.descender
+        }),
+        (MetricType::CapHeight, None, |info| info.cap_height),
+        (MetricType::XHeight, None, |info| info.x_height),
+        (MetricType::ItalicAngle, Some(0.0), |info| {
+            Some(-info.italic_angle.unwrap_or_default())
+        }),
+    ];
+    let mut changed = false;
+    for (metric_type, fallback, read) in projections {
+        let slot = font
+            .metrics
+            .iter()
+            .position(|metric| metric.metric_type == Some(metric_type));
+        let edits = font
+            .masters
+            .iter()
+            .zip(masters)
+            .enumerate()
+            .filter_map(|(master_index, (master, (_, working)))| {
+                let old = slot
+                    .and_then(|slot| master.metric_values.get(slot))
+                    .map(|metric| metric.pos)
+                    .or(fallback);
+                let new = read(&working.font.font_info).map(narrow);
+                (old != new).then_some((master_index, new))
+            })
+            .collect::<Vec<_>>();
+        if edits.is_empty() {
+            continue;
+        }
+        let slot = if let Some(slot) = slot {
+            slot
+        } else {
+            let slot = font.metrics.len();
+            for (master, (_, working)) in font.masters.iter_mut().zip(masters) {
+                let value = read(&working.font.font_info).ok_or_else(|| {
+                    format!("a new Glyphs {metric_type:?} metric needs a value in every master")
+                })?;
+                if master.metric_values.len() <= slot {
+                    master
+                        .metric_values
+                        .resize(slot + 1, MetricValue::default());
+                }
+                master.metric_values[slot].pos = narrow(value);
+            }
+            font.metrics.push(Metric {
+                metric_type: Some(metric_type),
+                ..Default::default()
+            });
+            slot
+        };
+        for (master_index, value) in edits {
+            let value = value.filter(|value| value.is_finite()).ok_or_else(|| {
+                format!("Glyphs {metric_type:?} metrics need finite values in every master")
+            })?;
+            let values = &mut font.masters[master_index].metric_values;
+            if values.len() <= slot {
+                values.resize(slot + 1, MetricValue::default());
+            }
+            values[slot].pos = value;
+        }
+        changed = true;
+    }
+    Ok(changed)
 }
 
 fn apply_bracket_layer(
@@ -902,6 +1182,41 @@ fn node_type(typ: norad::PointType, smooth: bool) -> NodeType {
 mod tests {
     use super::*;
 
+    #[test]
+    fn edited_feature_program_preserves_unchanged_glyphs_records() {
+        let mut font = Glyphs3::default();
+        let before = "@Letters = [A B];
+languagesystem DFLT dflt;
+feature liga { sub A B by AB; } liga;";
+        merge_feature_records(&mut font, before).unwrap();
+        font.classes[0].automatic = true;
+        font.feature_prefixes[0].automatic = true;
+        font.features[0].automatic = true;
+
+        let after = before.replace("by AB", "by A_B");
+        merge_feature_records(&mut font, &after).unwrap();
+
+        assert!(font.classes[0].automatic);
+        assert!(font.feature_prefixes[0].automatic);
+        assert!(!font.features[0].automatic);
+        assert_eq!(font.features[0].code, "sub A B by A_B;");
+    }
+
+    #[test]
+    fn saving_a_glyphs_working_copy_publishes_edited_inline_features() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("glyphs-features").unwrap();
+        let path = scratch.path().join("TestSans.glyphs");
+        std::fs::write(&path, SOURCE).unwrap();
+        let mut project = crate::font::project::Project::load(&path).unwrap();
+        assert!(project.set_feature_text("feature salt { sub A by B; } salt;".into()));
+        project.save().unwrap();
+
+        let reopened = GlyphsFont::load(&path).unwrap();
+        let features = &reopened.as_glyphs3().unwrap().features;
+        assert_eq!(features[0].tag, "salt");
+        assert_eq!(features[0].code, "sub A by B;");
+    }
+
     const SOURCE: &str = r#"{
 .appVersion = "3260";
 .formatVersion = 3;
@@ -972,6 +1287,26 @@ unitsPerEm = 1000;
         let sources =
             super::super::foreign::read_working_copy(&root.join("TestSans-Regular.ufo")).unwrap();
         (font, sources)
+    }
+
+    #[test]
+    fn changed_master_metric_preserves_overshoot_and_unedited_defaults() {
+        let text = SOURCE
+            .replace(
+                "fontMaster = (",
+                "metrics = ({ type = ascender; });\nfontMaster = (",
+            )
+            .replace(
+                "id = m01;",
+                "id = m01; metricValues = ({ pos = 820; over = 12; });",
+            );
+        let (mut font, mut sources) = convert_source("master-metric", &text);
+        sources[0].font.font_info.ascender = Some(850.0);
+        let changes = merge(&mut font, &sources).unwrap();
+        assert!(changes.master_metrics);
+        assert_eq!(font.metrics.len(), 1);
+        assert_eq!(font.masters[0].metric_values[0].pos, 850.0);
+        assert_eq!(font.masters[0].metric_values[0].over, 12.0);
     }
 
     #[test]
