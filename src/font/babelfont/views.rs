@@ -490,6 +490,15 @@ impl<'a> ComponentView<'a> {
         self.component.reference.as_str()
     }
 
+    /// The native decomposition is valid until its base or affine placement changes.
+    pub(in crate::font) fn fontra_transform(self) -> Option<serde_json::Value> {
+        use crate::font::model::smart_components::{FontraTransform, fontra_component};
+
+        let mut native = fontra_component(self.preserved.metadata.lib.as_ref()?, self.reference())?;
+        let transform = native.get_mut("transformation")?.take();
+        (FontraTransform::read(&transform).affine() == self.transform()).then_some(transform)
+    }
+
     /// Exact six-coefficient source transform.
     pub fn transform(self) -> kurbo::Affine {
         affine(self.preserved.transform)

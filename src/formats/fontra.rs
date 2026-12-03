@@ -582,20 +582,7 @@ fn read_contours(path: &Value) -> Vec<(Vec<ContourPoint>, bool)> {
 
 /// Fontra's decomposed transform, composed as fontTools' `DecomposedTransform.toTransform`.
 fn compose(transformation: &Value) -> Affine {
-    let get = |key: &str, default: f64| transformation[key].as_f64().unwrap_or(default);
-    let (cx, cy) = (get("tCenterX", 0.0), get("tCenterY", 0.0));
-    Affine::translate((get("translateX", 0.0) + cx, get("translateY", 0.0) + cy))
-        * Affine::rotate(get("rotation", 0.0).to_radians())
-        * Affine::scale_non_uniform(get("scaleX", 1.0), get("scaleY", 1.0))
-        * Affine::new([
-            1.0,
-            get("skewY", 0.0).to_radians().tan(),
-            get("skewX", 0.0).to_radians().tan(),
-            1.0,
-            0.0,
-            0.0,
-        ])
-        * Affine::translate((-cx, -cy))
+    crate::font::model::smart_components::FontraTransform::read(transformation).affine()
 }
 
 /// The inverse of [`compose`], as fontTools' `DecomposedTransform.fromTransform`.
@@ -1999,6 +1986,8 @@ mod tests {
         let user_path = folder.join("glyphs/Aacute^1.json");
         let mut user = read_json(&user_path).unwrap();
         user["layers"]["default"]["glyph"]["components"][0]["location"] = json!({"Width":50});
+        user["layers"]["default"]["glyph"]["components"][0]["transformation"] =
+            json!({"tCenterX":30,"tCenterY":-18,"skewY":12,"scaleX":1.25});
         write_text(&user_path, &fontra_json(&user)).unwrap();
         let mut sources = load(
             &to_ufo_files(&folder).unwrap(),

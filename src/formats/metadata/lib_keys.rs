@@ -45,14 +45,14 @@ pub fn write_foreign_glyphs<'a>(
     );
 }
 
-/// Component object-lib key holding its original Fontra payload.
-pub const FONTRA_COMPONENT_KEY: &str = "com.runebender.fontraComponent";
+pub use crate::font::model::smart_components::FONTRA_COMPONENT_KEY;
 
 /// Read preserved Fontra data only while this remains the same component base.
 pub fn read_fontra_component(component: &norad::Component) -> Option<serde_json::Value> {
-    let text = component.lib()?.get(FONTRA_COMPONENT_KEY)?.as_string()?;
-    let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    (value["name"].as_str() == Some(component.base.as_str())).then_some(value)
+    crate::font::model::smart_components::fontra_component(
+        component.lib()?,
+        component.base.as_str(),
+    )
 }
 
 /// Bind unsupported Fontra data to the component's own stable UFO identity.

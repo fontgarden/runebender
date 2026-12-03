@@ -28,6 +28,49 @@ const AXIS_BOTTOM_KEY: &str = "bottomValue";
 const AXIS_TOP_KEY: &str = "topValue";
 const AXIS_DEFAULT_KEY: &str = "defaultValue";
 
+/// Component object-lib key for preserved Fontra placements and custom data.
+pub const FONTRA_COMPONENT_KEY: &str = "com.runebender.fontraComponent";
+
+pub(crate) fn fontra_component(lib: &plist::Dictionary, base: &str) -> Option<serde_json::Value> {
+    let text = lib.get(FONTRA_COMPONENT_KEY)?.as_string()?;
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    (value["name"].as_str() == Some(base)).then_some(value)
+}
+
+/// Authored coordinates in Fontra's translate, rotate, scale, skew and center order.
+pub(crate) struct FontraTransform {
+    pub(crate) translation: (f64, f64),
+    pub(crate) rotation: f64,
+    pub(crate) scale: (f64, f64),
+    pub(crate) skew: (f64, f64),
+    pub(crate) center: (f64, f64),
+}
+
+impl FontraTransform {
+    pub(crate) fn read(value: &serde_json::Value) -> Self {
+        let get = |key: &str, default: f64| value[key].as_f64().unwrap_or(default);
+        Self {
+            translation: (get("translateX", 0.0), get("translateY", 0.0)),
+            rotation: get("rotation", 0.0).to_radians(),
+            scale: (get("scaleX", 1.0), get("scaleY", 1.0)),
+            skew: (
+                get("skewX", 0.0).to_radians(),
+                get("skewY", 0.0).to_radians(),
+            ),
+            center: (get("tCenterX", 0.0), get("tCenterY", 0.0)),
+        }
+    }
+
+    pub(crate) fn affine(&self) -> kurbo::Affine {
+        let (cx, cy) = self.center;
+        kurbo::Affine::translate((self.translation.0 + cx, self.translation.1 + cy))
+            * kurbo::Affine::rotate(self.rotation)
+            * kurbo::Affine::scale_non_uniform(self.scale.0, self.scale.1)
+            * kurbo::Affine::new([1.0, self.skew.1.tan(), self.skew.0.tan(), 1.0, 0.0, 0.0])
+            * kurbo::Affine::translate((-cx, -cy))
+    }
+}
+
 /// A structural or numeric error at the smart-component metadata boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SmartComponentMetadataError {

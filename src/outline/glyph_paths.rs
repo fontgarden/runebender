@@ -1183,14 +1183,25 @@ mod canonical_render_tests {
             .insert(SMART_COMPONENT_POLE_KEY.into(), smart_pole(&["Width"]));
         let mut user = Glyph::new("composite");
         user.width = 600.0;
-        user.components.push(component(
+        let mut placed = component(
             "part",
             AffineTransform {
                 x_offset: 31.0,
-                y_offset: 17.0,
+                y_offset: if bipolar { -3.0 } else { 17.0 },
+                y_scale: if bipolar { 2.0 } else { 1.0 },
                 ..Default::default()
             },
-        ));
+        );
+        if bipolar {
+            crate::formats::metadata::lib_keys::write_fontra_component(
+                &mut placed,
+                &serde_json::json!({
+                    "name": "part",
+                    "transformation": {"tCenterX":24,"tCenterY":20,"scaleY":2,"translateX":31,"translateY":17}
+                }),
+            );
+        }
+        user.components.push(placed);
         user.lib.insert(
             SMART_COMPONENT_VALUES_KEY.into(),
             smart_values(&[("Width", placement)]),
@@ -1238,7 +1249,17 @@ mod canonical_render_tests {
         )
         .unwrap();
         let raw = skrifa::FontRef::new(&exported.bytes).unwrap();
-        assert!(raw.varc().is_ok());
+        let varc = raw.varc().unwrap();
+        let glyph = varc.glyph(0).unwrap();
+        let part = glyph.components().next().unwrap().unwrap();
+        assert!(
+            part.flags()
+                .contains(skrifa::raw::tables::varc::VarcFlags::RESET_UNSPECIFIED_AXES)
+        );
+        if bipolar {
+            assert_eq!(part.transform().center_x(), 24.0);
+            assert_eq!(part.transform().center_y(), 20.0);
+        }
         let actual = exported.outline("composite", &[]).unwrap().unwrap();
         assert_eq!(actual.bounding_box(), expected.bounding_box());
         assert_eq!(actual.bounding_box().width(), width);

@@ -3,7 +3,7 @@
 
 //! Project smart axes and their per-component placements into OpenType VARC.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use babelfont::{Component, Font, LayerType, Shape, Tag};
 use fontdrasil::{
@@ -25,6 +25,8 @@ use write_fonts::{
 
 use super::super::project::Project;
 use super::super::variable::LayerId;
+
+const FONTRA_TRANSFORM: &str = "com.runebender.compiler.fontraTransform";
 
 /// Bake variable placements into ordinary outlines without exposing the local axes.
 pub(super) fn flatten_components(font: &mut Font) -> Result<(), String> {
@@ -122,6 +124,11 @@ pub(super) fn project_axes(
                 Shape::Path(_) | Shape::FormatSpecific(_) => None,
             });
             for (component, authored) in components.zip(drawing.components()) {
+                if let Some(transform) = authored.fontra_transform() {
+                    component
+                        .format_specific
+                        .insert(FONTRA_TRANSFORM.into(), transform);
+                }
                 if let Some(axes) = local_axes.get(&component.reference) {
                     for axis in axes.axes() {
                         if axis.top_value() == axis.bottom_value() {
@@ -193,12 +200,14 @@ struct Composite {
 pub(super) struct Plan {
     axes: Vec<babelfont::Axis>,
     composites: Vec<Composite>,
+    global_dependents: HashSet<String>,
 }
 
 impl Plan {
     /// Take the per-glyph variable placements before fontc consumes the source.
     pub(super) fn take(font: &mut Font) -> Result<Self, String> {
         let mut composites = Vec::new();
+        let global_dependents = global_axis_dependents(font)?;
         let masters: HashMap<_, _> = font
             .masters
             .iter()
@@ -262,6 +271,7 @@ impl Plan {
         Ok(Self {
             axes: font.axes.clone(),
             composites,
+            global_dependents,
         })
     }
 
@@ -305,6 +315,7 @@ impl Plan {
                             base.reference
                         )
                     })?;
+                let reset = !self.global_dependents.contains(base.reference.as_str());
                 let mut locations = BTreeSet::new();
                 for (_, parts) in &composite.layers {
                     locations.extend(parts[i].location.keys());
@@ -332,6 +343,7 @@ impl Plan {
                                 Some(value) => axis
                                     .normalize_designspace_value(*value)
                                     .map_err(|e| e.to_string())?,
+                                None if reset => Default::default(),
                                 None => at.get(axis.tag).unwrap_or_default(),
                             };
                             Ok(f64::from(value.to_f2dot14().to_bits()))
@@ -361,11 +373,12 @@ impl Plan {
                     scale_y: Some(fields[4] / 1024.0),
                     skew_x: Some(fields[5] / 4096.0),
                     skew_y: Some(fields[6] / 4096.0),
-                    ..Default::default()
+                    center_x: Some(fields[7]),
+                    center_y: Some(fields[8]),
                 };
                 result.push(VarComponent {
                     gid: id.into(),
-                    reset_unspecified_axes: false,
+                    reset_unspecified_axes: reset,
                     condition_index: None,
                     axis_values: (!axis_values.is_empty()).then_some(axis_values),
                     axis_values_var_index: store_deltas(
@@ -410,6 +423,68 @@ impl Plan {
     }
 }
 
+/// A component inherits global coordinates when any drawing in its reference tree varies on them.
+fn global_axis_dependents(font: &Font) -> Result<HashSet<String>, String> {
+    let local_tags: HashSet<_> = font
+        .glyphs
+        .iter()
+        .flat_map(|glyph| glyph.component_axes.iter().map(|axis| axis.tag))
+        .collect();
+    let global_defaults = font
+        .axes
+        .iter()
+        .filter(|axis| !local_tags.contains(&axis.tag))
+        .map(|axis| {
+            let default = axis
+                .userspace_to_designspace(axis.default.unwrap_or_default())
+                .map_err(|error| error.to_string())?;
+            Ok((axis.tag, default))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    if global_defaults.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let masters: HashMap<_, _> = font
+        .masters
+        .iter()
+        .map(|master| (&master.id, &master.location))
+        .collect();
+    let mut pending = Vec::new();
+    let mut parents: HashMap<_, Vec<_>> = HashMap::new();
+    for glyph in font.glyphs.iter() {
+        for layer in glyph.layers.iter().filter(|layer| !layer.is_background) {
+            let location = layer.location.as_ref().or_else(|| match &layer.master {
+                LayerType::DefaultForMaster(id) => masters.get(id).copied(),
+                _ => None,
+            });
+            let Some(location) = location else {
+                continue;
+            };
+            if global_defaults
+                .iter()
+                .any(|&(tag, default)| location.get(tag).is_some_and(|at| at != default))
+            {
+                pending.push(glyph.name.as_str());
+            }
+            for child in layer.components() {
+                parents
+                    .entry(child.reference.as_str())
+                    .or_default()
+                    .push(glyph.name.as_str());
+            }
+        }
+    }
+    let mut varying = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if varying.insert(name.to_owned())
+            && let Some(dependents) = parents.get(name)
+        {
+            pending.extend(dependents.iter().copied());
+        }
+    }
+    Ok(varying)
+}
+
 #[expect(
     clippy::cast_possible_truncation,
     reason = "coordinates come from an F2Dot14 bit pattern"
@@ -418,28 +493,43 @@ fn quantized_i16(value: f64) -> i16 {
     value as i16
 }
 
-fn transform_values(c: &Component) -> Result<[f64; 7], String> {
-    // Resolve the affine first because Glyphs and Fontra use different transform orders.
-    let [a, b, c, d, x, y] = c.transform.as_affine().as_coeffs();
-    let sx = a.hypot(b);
-    let (angle, sy, skew) = if sx == 0.0 {
-        ((-c).atan2(d), c.hypot(d), 0.0)
+fn transform_values(component: &Component) -> Result<[f64; 9], String> {
+    use super::super::model::smart_components::FontraTransform;
+
+    let transform = if let Some(native) = component.format_specific.get(FONTRA_TRANSFORM) {
+        FontraTransform::read(native)
     } else {
-        (
-            b.atan2(a),
-            (a * d - b * c) / sx,
-            ((a * c + b * d) / (sx * sx)).atan(),
-        )
+        // Resolve the affine first because Glyphs and Fontra use different transform orders.
+        let [a, b, c, d, x, y] = component.transform.as_affine().as_coeffs();
+        let sx = a.hypot(b);
+        let (angle, sy, skew) = if sx == 0.0 {
+            ((-c).atan2(d), c.hypot(d), 0.0)
+        } else {
+            (
+                b.atan2(a),
+                (a * d - b * c) / sx,
+                ((a * c + b * d) / (sx * sx)).atan(),
+            )
+        };
+        FontraTransform {
+            translation: (x, y),
+            rotation: angle,
+            scale: (sx, sy),
+            skew: (skew, 0.0),
+            center: (0.0, 0.0),
+        }
     };
     let pi = std::f64::consts::PI;
     let encoded = [
-        x,
-        y,
-        angle * 4096.0 / pi,
-        sx * 1024.0,
-        sy * 1024.0,
-        -skew * 4096.0 / pi,
-        0.0,
+        transform.translation.0,
+        transform.translation.1,
+        transform.rotation * 4096.0 / pi,
+        transform.scale.0 * 1024.0,
+        transform.scale.1 * 1024.0,
+        -transform.skew.0 * 4096.0 / pi,
+        transform.skew.1 * 4096.0 / pi,
+        transform.center.0,
+        transform.center.1,
     ]
     .map(f64::round);
     if encoded
