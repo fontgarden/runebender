@@ -23,9 +23,6 @@ use masonry::layout::{LayoutSize, LenReq, Length};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx, WidgetView};
 
-/// The environment variable that turns the report on.
-pub(crate) const ENV: &str = "RUNEBENDER_FRAME_STATS";
-
 pub(crate) struct FrameStatsWidget<W: Widget + FromDynWidget + ?Sized> {
     child: WidgetPod<W>,
     /// Nanoseconds between consecutive frames since the last report.

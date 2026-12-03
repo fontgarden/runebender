@@ -37,19 +37,7 @@ use xilem::style::Style;
 use xilem::view::FlexExt as _;
 use xilem::view::{flex_col, sized_box};
 
-/// The editor rail's implemented navigation panels.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Rail {
-    Glyphs,
-    Shapes,
-    Axes,
-    /// Local models installed for the editor.
-    LocalAi,
-    /// Chat availability, until the conversation backend is connected.
-    Chat,
-    /// Saved Python scripts and their currently open draft.
-    Scripts,
-}
+pub(crate) use crate::application::app_action::choices::Rail;
 
 /// Shared search controls keep filtering identical in overview and the editor rail.
 fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

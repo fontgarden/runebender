@@ -9,6 +9,7 @@ pub(crate) use crate::application::design::UI_FONT_FAMILY;
 
 pub(crate) mod canvas;
 pub(crate) mod chrome;
+mod launch_scene;
 pub(crate) mod panels;
 pub(crate) mod render;
 

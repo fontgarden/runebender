@@ -50,7 +50,7 @@ Library order: `helper_process`, `ui`, `outline`, `font`, `text`, `formats`, `an
 |---|---|---|---|
 | 1 | `src/ui` | Interface data that each front end shares: the color type, the theme parser, the viewport, the sidebar filter data, icon geometry, node-graph layout, the Vim key model and syntax highlighting. | No library module. |
 | 2 | `src/outline` | Geometry: the path types, point and segment edits, the knife, effects, emboldening, metaballs, and the builders that make a `kurbo::BezPath` from a layer. | `ui` |
-| 3 | `src/font` | The open document: `Project`, glyph layers, sources, the designspace, interpolation, undo records, proposals, persistence and compilation. | `ui`, `outline` |
+| 3 | `src/font` | Document, interpolation, history, persistence and compilation. | `outline` and platform-neutral helper infrastructure. The font engine has no UI dependency. |
 | 4 | `src/text` | Shaping with the feature code of the font, mark features from anchors, Arabic joining, and the text buffer of the Text tool. | `ui`, `outline`, `font` |
 | 5 | `src/formats` | UFO lib keys and complete file formats: UFO, Designspace, Glyphs, Fontra, Babelfont, OpenType binaries, SVG and traced images. | `ui`, `outline`, `font`, `text` |
 | 6 | `src/analysis` | Read-only measurement: curvature, dimensions, thickness, Unicode categories, weight debt, collisions in a shaped line and reports. | `ui`, `outline`, `font`, `text`, `formats` |
@@ -64,24 +64,24 @@ Each module is below `src/application`.
 `design` and `design::recipes` are two layers, because the widgets use the first and the second uses the widgets.
 
 <!-- check: application-order -->
-Application order: `design`, `app_action`, `widgets`, `design::recipes`, `local_models`, `pieces`, `font_model`, `workspace`, `actions`, `platform`, `editor`, `view`, `launch_options`, `cli`, `launch`, `browser`.
+Application order: `design`, `app_action`, `launch_options`, `widgets`, `design::recipes`, `local_models`, `pieces`, `font_model`, `workspace`, `actions`, `platform`, `editor`, `view`, `cli`, `launch`, `browser`.
 <!-- end -->
 
 | Order | Module | Path | Responsibility |
 |---|---|---|---|
 | 1 | `design` | `src/application/design` | The design system without the recipes: the `Palette`, the scales, the control states, the control widgets, the themed stock widgets and the area exceptions. |
 | 2 | `app_action` | `src/application/app_action.rs` | `AppAction`: the workspace-level actions that shortcuts and menu items fire. |
-| 3 | `widgets` | `src/application/widgets` | The Masonry widgets that the editor owns, and the shortcut host. |
-| 4 | `design::recipes` | `src/application/design/recipes` | Panel sections, rows, fields and the proof page blocks. |
-| 5 | `local_models` | `src/application/local_models.rs` | Discovery of local model packages. |
-| 6 | `pieces` | `src/application/pieces.rs` | The piece preview of a neural source. |
-| 7 | `font_model` | `src/application/font_model.rs` | `FontModel`: the `Project` and the glyph cache that the grid paints from. |
-| 8 | `workspace` | `src/application/workspace.rs` | `Workspace` and `AppState`: the state of one open document and of the window. |
-| 9 | `actions` | `src/application/actions.rs` | The `ACTIONS` table for the menus and the keymap, and the native menu bar. |
-| 10 | `platform` | `src/application/platform` | Files, dialogs, file watching, export, browser font worker bindings, configuration, themes, updates, headless capture, script jobs, and the live editor host. |
-| 11 | `editor` | `src/application/editor` | Commands, edit sessions, the inspector fields, history, and the tools. |
-| 12 | `view` | `src/application/view` | The canvases, the panels, the window chrome and the render tree. |
-| 13 | `launch_options` | `src/application/launch_options.rs` | `LaunchOptions`: the `RUNEBENDER_*` capture and scene variables, read once, and the steps that apply them to a new workspace. |
+| 3 | `launch_options` | `src/application/launch_options.rs` | Parse the capture and scene variables into shared choices; `view/launch_scene.rs` applies them to a workspace. |
+| 4 | `widgets` | `src/application/widgets` | The Masonry widgets that the editor owns, and the shortcut host. |
+| 5 | `design::recipes` | `src/application/design/recipes` | Panel sections, rows, fields and the proof page blocks. |
+| 6 | `local_models` | `src/application/local_models.rs` | Discovery of local model packages. |
+| 7 | `pieces` | `src/application/pieces.rs` | The piece preview of a neural source. |
+| 8 | `font_model` | `src/application/font_model.rs` | `FontModel`: the `Project` and the glyph cache that the grid paints from. |
+| 9 | `workspace` | `src/application/workspace.rs` | `Workspace` and `AppState`: the state of one open document and of the window. |
+| 10 | `actions` | `src/application/actions.rs` | The `ACTIONS` table for the menus and the keymap, and the native menu bar. |
+| 11 | `platform` | `src/application/platform` | Files, dialogs, file watching, export, browser font worker bindings, configuration, themes, updates, headless capture, script jobs, and the live editor host. |
+| 12 | `editor` | `src/application/editor` | Commands, edit sessions, the inspector fields, history, and the tools. |
+| 13 | `view` | `src/application/view` | The canvases, the panels, the window chrome and the render tree. |
 | 14 | `cli` | `src/application/cli.rs` | Argument parsing and the headless subcommands. |
 | 15 | `launch` | `src/application/launch.rs` | The event loop, the window and the first frame. |
 | 16 | `browser` | `src/application/browser.rs` | The Wasm host presents the shared widget scene, exposes its AccessKit tree, and registers the preview worker for each opened document. The surface and accessibility adapters live in `src/application/browser`. |
@@ -154,6 +154,7 @@ Each directory under `src` has one row.
 |---|---|
 | `src/analysis` | One file for each type of measurement. No file here changes a font. |
 | `src/application` | The executable. `src/application/mod.rs` lists the modules. |
+| `src/application/app_action` | Shared tool, panel and preview choices used by commands and launch settings. |
 | `src/application/cli` | One file for each group of subcommands: agent tools, font commands, graph commands, the MCP host, the MCP installer and themes. |
 | `src/application/cli/font_commands` | The font subcommands: features, inspection, outlines and proposals. |
 | `src/application/cli/proof_check` | HarfBuzz lookup traces for a named proof case in the compiled font. |

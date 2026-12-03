@@ -52,6 +52,7 @@ const LIBRARY_ORDER: &[&str] = &[
 const APPLICATION_ORDER: &[&str] = &[
     "design",
     "app_action",
+    "launch_options",
     "widgets",
     "design::recipes",
     "local_models",
@@ -62,7 +63,6 @@ const APPLICATION_ORDER: &[&str] = &[
     "platform",
     "editor",
     "view",
-    "launch_options",
     "cli",
     "launch",
     "browser",
@@ -98,23 +98,17 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("actions", "editor", 3),
     ("design::recipes", "workspace", 3),
     ("font_model", "editor", 3),
-    ("view", "launch_options", 3),
     ("widgets", "editor", 3),
     ("workspace", "view", 3),
     ("design", "platform", 2),
     ("design", "view", 2),
-    ("editor", "launch_options", 2),
-    ("widgets", "launch_options", 2),
-    ("app_action", "workspace", 1),
     ("design", "widgets", 1),
     ("editor", "browser", 1),
-    ("font_model", "launch_options", 1),
     ("pieces", "workspace", 1),
-    ("platform", "launch_options", 1),
     ("widgets", "design::recipes", 1),
     ("widgets", "platform", 1),
     ("workspace", "browser", 1),
-    // 29 pairs, 147 references
+    // 24 pairs, 138 references
 ];
 
 /// The document that states the two orders for readers.

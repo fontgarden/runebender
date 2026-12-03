@@ -99,44 +99,7 @@ pub(crate) struct UiActionRecord {
     pub(crate) document_revision_after: u64,
 }
 
-/// The active editor tool.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Tool {
-    Select,
-    /// Edit point trajectories between fixed neighboring sources.
-    Interpolation,
-    Lasso,
-    /// Moves the editor viewport without changing the glyph or selection.
-    Hand,
-    Pen,
-    Rect,
-    Ellipse,
-    Metaball,
-    HyperPen,
-    Knife,
-    Measure,
-    /// Say which ink of a neural item belongs to each letter of its text.
-    Label,
-    /// Draw temporary raster ink, separate from the glyph's outline.
-    Sketch,
-    /// Type glyphs into a line and edit them in context: the web
-    /// editor's text tool, on Runebender's text engine.
-    Text,
-    /// The local AI shapes tool: drag a box, type a word, a model
-    /// trained on your own drawings fills the box.
-    AiShape,
-}
-
-/// The font-engine history entries which make up one overview action. Glyph names
-/// remain stable across per-master sort orders, and `source` keeps an Undo
-/// after a master switch attached to the source the user actually changed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OverviewEditBatch {
-    pub(crate) source: runebender::font::variable::SourceId,
-    pub(crate) glyphs: Vec<String>,
-    /// Commit order shared with metadata actions, independent of glyph or source selection.
-    pub(crate) revision: u64,
-}
+pub(crate) use crate::application::app_action::choices::Tool;
 
 /// Where an ordinary Undo may reach a canonical multi-layer history group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

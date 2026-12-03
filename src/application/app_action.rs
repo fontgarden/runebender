@@ -6,7 +6,9 @@
 //! The action table in `actions.rs` binds keys and menu positions to these values.
 //! The type is in its own module below `widgets`, because the shortcut and menu widgets name it.
 
-use crate::application::workspace::Tool;
+pub(crate) mod choices;
+
+use self::choices::Tool;
 
 /// Workspace-level actions a shortcut or a menu item can fire.
 // Some variants are only constructed by the menu table, which the

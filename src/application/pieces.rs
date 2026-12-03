@@ -11,17 +11,7 @@ use runebender::outline::piece_assembly::{Piece, pieces_of_sample};
 
 use crate::application::workspace::Workspace;
 
-/// What the proof strip shows for a neural source.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum PreviewView {
-    /// The open canvas's outline, as for any font.
-    #[default]
-    Outline,
-    /// The typed text assembled from labeled pieces.
-    Pieces,
-    /// The typed text drawn by the latest trained font.
-    Model,
-}
+pub(crate) use crate::application::app_action::choices::PreviewView;
 
 /// The pieces of every sample, kept until the labels or the ink change.
 #[derive(Default)]
