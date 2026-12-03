@@ -269,7 +269,8 @@ def package(args):
         "Drag Runebender.app to Applications, then eject this disk image.\n"
         "Launch Runebender from Applications and use File > Open to open a font.\n"
         "Runebender is experimental; work on copies of important fonts.\n"
-        "Fontspector third-party licenses and source downloads: licenses/fontspector/NOTICE.txt\n"
+        "Fontspector notices and source downloads are in "
+        "Runebender.app/Contents/Resources/licenses/fontspector/NOTICE.txt.\n"
         "Documentation: https://runebender.org\n"
         + ("\nLOCAL TEST BUILD: ad-hoc signed, not notarized or ready for public distribution.\n"
            if args.unsigned else "")
