@@ -80,7 +80,7 @@ const LIBRARY_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("ui", "font", 2),
     ("formats", "workflows", 1),
     ("ui", "formats", 1),
-    // 9 pairs, 90 references
+    // 9 pairs, 81 references
 ];
 
 /// Permitted back edges between application modules, in the form of [`LIBRARY_BACK_EDGES`].
@@ -108,7 +108,7 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("widgets", "design::recipes", 1),
     ("widgets", "platform", 1),
     ("workspace", "browser", 1),
-    // 24 pairs, 138 references
+    // 23 pairs, 137 references
 ];
 
 /// The document that states the two orders for readers.
