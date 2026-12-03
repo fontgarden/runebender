@@ -85,6 +85,7 @@ Report the commands actually run, their results, and any missing prerequisites; 
 
 Run `cargo update` from the workspace whose lockfile you want to refresh.
 The pinned Cargo uses [the repository configuration](../.cargo/config.toml) to filter registry versions published within the last seven days, with an exception for versions already in the lockfile.
+When updating the Google Fonts compiler, match the editor’s ICU properties version to the [fontc workspace manifest](https://github.com/googlefonts/fontc/blob/main/Cargo.toml) and refresh both lockfiles.
 Run the locked checks after updating.
 
 ## Windows native crash evidence

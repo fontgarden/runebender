@@ -11,6 +11,10 @@
 //! left to right.
 
 use super::*;
+use icu_properties::{
+    CodePointMapData,
+    props::{GeneralCategory, GeneralCategoryGroup},
+};
 
 impl TextBuffer {
     /// Direction of the bidi run containing the active glyph.
@@ -39,13 +43,8 @@ impl TextBuffer {
                 TextSortKind::LineBreak => None,
             })
             .is_some_and(|character| {
-                use unicode_general_category::{GeneralCategory, get_general_category};
-                matches!(
-                    get_general_category(character),
-                    GeneralCategory::NonspacingMark
-                        | GeneralCategory::SpacingMark
-                        | GeneralCategory::EnclosingMark
-                )
+                GeneralCategoryGroup::Mark
+                    .contains(CodePointMapData::<GeneralCategory>::new().get(character))
             })
     }
 

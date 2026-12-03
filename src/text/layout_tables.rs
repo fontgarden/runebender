@@ -1780,7 +1780,11 @@ mod tests {
 
     /// Bidirectional runs of a mixed line, each shaped in its own direction.
     fn runs(text: &str) -> Vec<(String, bool)> {
-        let info = unicode_bidi::BidiInfo::new(text, None);
+        let info = unicode_bidi::BidiInfo::new_with_data_source(
+            &icu_properties::CodePointMapData::<icu_properties::props::BidiClass>::new(),
+            text,
+            None,
+        );
         let mut out = Vec::new();
         for paragraph in &info.paragraphs {
             let (levels, ranges) = info.visual_runs(paragraph, paragraph.range.clone());

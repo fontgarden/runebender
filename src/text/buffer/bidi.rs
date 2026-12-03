@@ -111,7 +111,11 @@ impl TextBuffer {
 
         let base_level = if base_rtl { Level::rtl() } else { Level::ltr() };
 
-        let info = BidiInfo::new(&text, Some(base_level));
+        let info = BidiInfo::new_with_data_source(
+            &CodePointMapData::<BidiClass>::new(),
+            &text,
+            Some(base_level),
+        );
         let Some(paragraph) = info.paragraphs.first() else {
             return Vec::new();
         };

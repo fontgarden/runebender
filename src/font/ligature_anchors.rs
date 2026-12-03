@@ -24,6 +24,7 @@
 //! `text::arabic_features::ligature_input_names`, because the font module does not depend
 //! on the text module.
 
+use icu_properties::{CodePointMapData, props::BidiClass};
 use std::fmt;
 
 use kurbo::Point;
@@ -219,8 +220,8 @@ fn direction_of(
                 .is_some_and(|view| {
                     view.codepoints().any(|character| {
                         matches!(
-                            unicode_bidi::bidi_class(character),
-                            unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
+                            CodePointMapData::<BidiClass>::new().get(character),
+                            BidiClass::RightToLeft | BidiClass::ArabicLetter
                         )
                     })
                 })

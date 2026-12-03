@@ -35,6 +35,7 @@
 //! application draws and clicks on.
 
 use crate::{font::model::kerning::lookup_kerning as lookup_xilem_kerning, text::joining};
+use icu_properties::{CodePointMapData, props::BidiClass};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -58,11 +59,9 @@ mod shaping;
 pub fn strong_direction(char: char) -> Option<TextDirection> {
     // The Unicode bidirectional class decides, so each right-to-left script counts and a
     // digit of any script is not a strong character.
-    match unicode_bidi::bidi_class(char) {
-        unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL => {
-            Some(TextDirection::RightToLeft)
-        }
-        unicode_bidi::BidiClass::L => Some(TextDirection::LeftToRight),
+    match CodePointMapData::<BidiClass>::new().get(char) {
+        BidiClass::RightToLeft | BidiClass::ArabicLetter => Some(TextDirection::RightToLeft),
+        BidiClass::LeftToRight => Some(TextDirection::LeftToRight),
         _ => None,
     }
 }

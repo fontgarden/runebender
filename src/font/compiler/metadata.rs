@@ -5,6 +5,10 @@
 
 use super::super::model::font_info::{CanonicalFontInfo, OpenTypeWidthClass};
 use super::super::model::glyph_metadata::OpenTypeGlyphCategory;
+use icu_properties::{
+    CodePointMapData,
+    props::{GeneralCategory, GeneralCategoryGroup},
+};
 
 // An imported UFO without openTypeHeadCreated must compile identically after every reopen.
 // File timestamps and the time at which Babelfont's empty font was constructed are not inputs.
@@ -147,12 +151,8 @@ pub(crate) fn glyph_category_from_values<'a>(
             .is_some_and(|(_, suffix)| suffix.parse::<usize>().is_ok_and(|index| index > 0));
     }
     if codepoints.into_iter().any(|codepoint| {
-        matches!(
-            unicode_general_category::get_general_category(codepoint),
-            unicode_general_category::GeneralCategory::NonspacingMark
-                | unicode_general_category::GeneralCategory::SpacingMark
-                | unicode_general_category::GeneralCategory::EnclosingMark
-        )
+        GeneralCategoryGroup::Mark
+            .contains(CodePointMapData::<GeneralCategory>::new().get(codepoint))
     }) {
         return Ok(GlyphCategory::Mark);
     }

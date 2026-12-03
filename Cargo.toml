@@ -43,9 +43,9 @@ linesweeper = "0.4"
 spline = { git = "https://github.com/linebender/spline", rev = "83f46cbfebb1f5d6042059c867719c0010073d42" }
 
 # Unicode text
-icu_properties = "2.1.2"
-unicode-bidi = { version = "0.3.18", default-features = false, features = ["hardcoded-data"] }
-unicode-general-category = "0.6"
+# Match the Unicode property data used by the Google Fonts compiler.
+icu_properties = { version = "=2.1.2", features = ["unicode_bidi"] }
+unicode-bidi = { version = "0.3.18", default-features = false }
 unicode-normalization = "0.1"
 
 # Shared data and timing
