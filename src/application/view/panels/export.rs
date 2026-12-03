@@ -39,6 +39,12 @@ fn settings_rows(app: &Workspace) -> Vec<Row> {
             |settings, enabled| settings.compile.produce_varc_table = enabled,
         ));
     }
+    rows.push(toggle_row(
+        "Export Google Fonts QA",
+        "Google Fonts QA",
+        settings.check_google_fonts,
+        |settings, enabled| settings.check_google_fonts = enabled,
+    ));
     rows
 }
 
@@ -159,6 +165,7 @@ mod tests {
             },
             Row::Dropdown { on_pick: names, .. },
             Row::Dropdown { on_pick: varc, .. },
+            Row::Dropdown { on_pick: qa, .. },
         ] = rows.as_slice()
         else {
             panic!("expected export controls")
@@ -166,6 +173,8 @@ mod tests {
         format(workspace, 1);
         names(workspace, 0);
         varc(workspace, 1);
+        qa(workspace, 1);
+        assert!(workspace.export.settings.check_google_fonts);
         assert_eq!(workspace.export.settings.format.extension(), "woff2");
         assert!(!workspace.export.settings.compile.production_names);
         assert!(workspace.export.settings.compile.produce_varc_table);

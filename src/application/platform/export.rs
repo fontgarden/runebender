@@ -78,6 +78,7 @@ pub(crate) struct ExportSettings {
     pub(crate) format: ExportFormat,
     pub(crate) compile: ExportCompileOptions,
     pub(crate) instance: Option<String>,
+    pub(crate) check_google_fonts: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -163,7 +164,31 @@ fn export_native(
         guarded_file::FileMode::Normal,
     )
     .map_err(|error| format!("{}: {error:?}", path.display()))?;
-    Ok(format!("Exported {}", path.display()))
+    let mut message = format!("Exported {}", path.display());
+    if settings.check_google_fonts {
+        use runebender::analysis::fontspector;
+        use runebender::analysis::google_fonts::{QaProfile, Severity};
+
+        let input = fontspector::compiled_filename(&compiled.bytes);
+        let qa = fontspector::inspect(QaProfile::GoogleFonts, vec![(input, compiled.bytes)]);
+        match qa {
+            Ok(findings) => {
+                let failures = findings
+                    .iter()
+                    .filter(|finding| matches!(finding.severity, Severity::Fail | Severity::Error))
+                    .count();
+                let warnings = findings
+                    .iter()
+                    .filter(|finding| finding.severity == Severity::Warn)
+                    .count();
+                message.push_str(&format!(
+                    "\nGoogle Fonts QA reported {failures} failures or errors and {warnings} warnings."
+                ));
+            }
+            Err(error) => message.push_str(&format!("\nGoogle Fonts QA could not run. {error}")),
+        }
+    }
+    Ok(message)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -354,6 +379,7 @@ mod tests {
         let settings = ExportSettings {
             format: ExportFormat::Woff2,
             instance: Some("Bold/Condensed".into()),
+            check_google_fonts: false,
             compile: ExportCompileOptions {
                 production_names: false,
                 produce_varc_table: true,
