@@ -35,9 +35,65 @@ pub(crate) struct PreservedFiles {
     files: BTreeMap<PathBuf, Vec<u8>>,
     glif_paths: BTreeMap<(String, String), PathBuf>,
     original_glifs: BTreeMap<(String, String), OriginalGlif>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    glif_revisions: Arc<BTreeMap<PathBuf, [u8; 32]>>,
 }
 
 impl PreservedFiles {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(in crate::font) fn glif_export(
+        &self,
+        source: &Path,
+        layer_name: &str,
+        layer_path: &Path,
+        glyph: norad::Glyph,
+    ) -> Result<Option<GlifExport>, String> {
+        let key = (layer_name.to_owned(), glyph.name().to_string());
+        let Some(file) = self
+            .glif_paths
+            .get(&key)
+            .filter(|path| path.components().count() == 1)
+        else {
+            return Ok(None);
+        };
+        let file = layer_path.join(file);
+        let Some(&previous) = self.glif_revisions.get(&file) else {
+            return Ok(None);
+        };
+        let encoded = glyph.encode_xml().map_err(|error| error.to_string())?;
+        let decoded = norad::Glyph::parse_raw(&encoded).map_err(|error| error.to_string())?;
+        if decoded != glyph {
+            return Err(format!(
+                "staged glyph {:?} changed supported UFO data",
+                glyph.name()
+            ));
+        }
+        let bytes = if let Some(original) = self
+            .original_glifs
+            .get(&key)
+            .and_then(|record| record.unchanged_bytes(&encoded))
+        {
+            original.to_vec()
+        } else {
+            encoded
+        };
+        Ok(Some(GlifExport {
+            source: source.to_path_buf(),
+            file,
+            glyph: key.1,
+            previous,
+            bytes,
+        }))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub(in crate::font) fn record_saved_glif(&mut self, edit: GlifExport) {
+        use sha2::{Digest as _, Sha256};
+
+        Arc::make_mut(&mut self.glif_revisions)
+            .insert(edit.file, Sha256::digest(edit.bytes).into());
+    }
+
     fn write_into(&self, root: &Path) -> Result<(), String> {
         for (relative, bytes) in &self.files {
             let destination = root.join(relative);
@@ -313,6 +369,22 @@ pub(crate) fn validate_ufo_tree(root: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// A replacement for an existing glyph file in a validated UFO layer.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(in crate::font) struct GlifExport {
+    source: PathBuf,
+    file: PathBuf,
+    glyph: String,
+    previous: [u8; 32],
+    bytes: Vec<u8>,
+}
+
+/// Publish existing GLIFs as one native journaled save.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(in crate::font) fn publish_glifs(document: &Path, edits: &[GlifExport]) -> Result<(), String> {
+    save_journal::Recovery::open(document)?.publish_glifs(edits)
 }
 
 /// One source ready to be serialized without consulting live Project state.
@@ -1044,6 +1116,11 @@ fn capture_preserved_files(root: &Path, font: &norad::Font) -> Result<PreservedF
         })
         .collect();
     let mut original_glifs = BTreeMap::new();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let mut glif_revisions = BTreeMap::new();
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let native_ufo3 = plist::from_file::<_, norad::MetaInfo>(root.join("metainfo.plist"))
+        .is_ok_and(|meta| meta.format_version == norad::FormatVersion::V3);
     for layer in font.layers.iter() {
         for glyph in layer.iter() {
             let file = layer
@@ -1051,6 +1128,12 @@ fn capture_preserved_files(root: &Path, font: &norad::Font) -> Result<PreservedF
                 .ok_or("missing imported GLIF path")?;
             let path = root.join(layer.path()).join(file);
             let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            if native_ufo3 {
+                use sha2::{Digest as _, Sha256};
+
+                glif_revisions.insert(layer.path().join(file), Sha256::digest(&bytes).into());
+            }
             if let Some(original) = OriginalGlif::capture(bytes, glyph)? {
                 original_glifs.insert(
                     (layer.name().to_string(), glyph.name().to_string()),
@@ -1063,6 +1146,8 @@ fn capture_preserved_files(root: &Path, font: &norad::Font) -> Result<PreservedF
         files,
         glif_paths,
         original_glifs,
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        glif_revisions: Arc::new(glif_revisions),
     })
 }
 

@@ -76,6 +76,7 @@ impl Project {
                 .first()
                 .map(|source| source.source_path.clone());
         }
+        self.native_save_revision = None;
         self.foreign_source = None;
         self.foreign_document = ForeignDocument::default();
         self.variable.revision = self.variable.revision.wrapping_add(1);

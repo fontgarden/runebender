@@ -384,6 +384,8 @@ pub struct Project {
     pub(super) instances: Vec<(Arc<str>, Location)>,
     /// Source or instance edits not yet written to the Designspace file.
     pub(super) ds_dirty: bool,
+    /// Native source revision that the preserved GLIF byte guards describe.
+    pub(super) native_save_revision: Option<u64>,
     /// Sparse "brace" sources: per-glyph intermediate masters living
     /// in a named layer of a master UFO at their own location. In
     /// the designspace these are sources with a `layer` attribute.
@@ -550,6 +552,7 @@ impl Project {
             export_source: None,
             instances: Vec::new(),
             ds_dirty: false,
+            native_save_revision: None,
             brace: Vec::new(),
             experiments: super::experiments::Experiments::default(),
             foreign_source: None,

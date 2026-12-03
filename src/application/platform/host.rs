@@ -642,7 +642,11 @@ impl Workspace {
                 } else if observed != baseline {
                     return Ok(WorkspaceIoResult::Conflict(observed));
                 }
-                project.save()
+                if overwrite.is_some() {
+                    project.save_overwriting_disk_changes()
+                } else {
+                    project.save()
+                }
             };
             let roots = with_family_config(
                 project_roots(&project),
@@ -850,7 +854,15 @@ impl Workspace {
                 }
             }
         }
-        match self.font.save() {
+        let saved = if disk_changed {
+            self.font
+                .project
+                .save_overwriting_disk_changes()
+                .map_err(String::from)
+        } else {
+            self.font.save()
+        };
+        match saved {
             Ok(()) => {
                 self.source_roots = source_roots(&self.font);
                 self.source_fingerprint = source_fingerprint(&self.source_roots);

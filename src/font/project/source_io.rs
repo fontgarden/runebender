@@ -67,7 +67,7 @@ impl Project {
             project.export_source = Some(ufo_path);
             return Ok(project);
         }
-        match super::super::persistence::ImportPlan::read(path)? {
+        let mut project = match super::super::persistence::ImportPlan::read(path)? {
             super::super::persistence::ImportPlan::Designspace {
                 document,
                 mut sources,
@@ -82,7 +82,9 @@ impl Project {
                 Self::from_source((*source).into_source_input(path.clone()))
                     .map_err(|error| SourceError::open(&path, error.to_string()))
             }
-        }
+        }?;
+        project.native_save_revision = Some(project.document_revision());
+        Ok(project)
     }
 
     /// Copy the current document for background reads or saving, without edit histories.
@@ -101,6 +103,7 @@ impl Project {
             export_source: self.export_source.clone(),
             instances: self.instances.clone(),
             ds_dirty: self.ds_dirty,
+            native_save_revision: self.native_save_revision,
             brace: self.brace.clone(),
             experiments: crate::font::experiments::Experiments::default(),
             foreign_source: self.foreign_source.clone(),
@@ -130,9 +133,16 @@ impl Project {
             && self.foreign_source == saved.foreign_source
         {
             self.foreign_document = saved.foreign_document.clone();
+            self.native_save_revision = saved.native_save_revision;
+            for (live, saved) in self.sources.iter_mut().zip(&saved.sources) {
+                if live.source_path == saved.source_path {
+                    live.preserved_files = saved.preserved_files.clone();
+                }
+            }
         }
         if current {
             if retargeted {
+                self.native_save_revision = saved.native_save_revision;
                 if let Some(designspace) = saved.document_designspace() {
                     self.variable.install_designspace(designspace.clone());
                 }
@@ -152,10 +162,21 @@ impl Project {
 
     /// Save edited sources and Designspace metadata, then publish any pending foreign write-back.
     pub fn save(&mut self) -> Result<(), SourceError> {
-        self.save_inner().map_err(SourceError::Save)
+        self.save_inner(false).map_err(SourceError::Save)
     }
 
-    fn save_inner(&mut self) -> Result<(), String> {
+    /// Rewrite the edited sources after the caller approved replacing on-disk changes.
+    pub fn save_overwriting_disk_changes(&mut self) -> Result<(), SourceError> {
+        self.save_inner(true).map_err(SourceError::Save)
+    }
+
+    fn save_inner(&mut self, overwrite: bool) -> Result<(), String> {
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let _ = overwrite;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if !overwrite && self.try_save_glifs()? {
+            return Ok(());
+        }
         let mut exports = Vec::with_capacity(self.sources.len());
         for index in 0..self.sources.len() {
             // A source without edits since it was read or saved is already on disk.
@@ -214,8 +235,83 @@ impl Project {
         )
     }
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn try_save_glifs(&mut self) -> Result<bool, String> {
+        use std::collections::BTreeSet;
+
+        use super::super::persistence::{GlifExport, publish_glifs, ufo_codec};
+
+        let Some(saved_revision) = self.native_save_revision else {
+            return Ok(false);
+        };
+        if self.ds_dirty || self.foreign_source.is_some() {
+            return Ok(false);
+        }
+        let Some(document) = self.export_source.as_deref() else {
+            return Ok(false);
+        };
+        let Some(changes) = self.layer_changes_since(saved_revision) else {
+            return Ok(false);
+        };
+        let addresses: BTreeSet<_> = changes
+            .into_iter()
+            .map(|change| GlyphLayerAddress {
+                glyph: change.glyph,
+                layer: change.layer,
+            })
+            .collect();
+        if addresses.is_empty() || addresses.len() > 64 {
+            return Ok(false);
+        }
+        let mut sources = Vec::new();
+        let mut edits: Vec<GlifExport> = Vec::new();
+        for address in addresses {
+            let layer = &address.layer;
+            let Some(index) = self.source_index(layer.source) else {
+                return Ok(false);
+            };
+            let source = &self.sources[index];
+            let Some(directory) = self
+                .variable
+                .source_formats
+                .get(&layer.source)
+                .and_then(|format| format.layer_directory(&layer.name))
+            else {
+                return Ok(false);
+            };
+            let Some(glyph) = ufo_codec::encode_layer(&self.variable, &address.glyph, layer) else {
+                return Ok(false);
+            };
+            let Some(edit) = source.preserved_files.glif_export(
+                &source.source_path,
+                &layer.name,
+                directory,
+                glyph,
+            )?
+            else {
+                return Ok(false);
+            };
+            edits.push(edit);
+            sources.push(index);
+        }
+        // An unrepresented dirty source may require metadata or structural serialization.
+        if self.sources.iter().enumerate().any(|(index, source)| {
+            !source.source_path.exists() || source.dirty && !sources.contains(&index)
+        }) {
+            return Ok(false);
+        }
+        publish_glifs(document, &edits)?;
+        for (index, edit) in sources.into_iter().zip(edits) {
+            Arc::make_mut(&mut self.sources[index].preserved_files).record_saved_glif(edit);
+        }
+        self.mark_saved();
+        self.native_save_revision = Some(self.document_revision());
+        Ok(true)
+    }
+
     /// Mark the sources from a recovery checkpoint as awaiting an explicit save.
     pub fn mark_sources_unsaved(&mut self) {
+        self.native_save_revision = None;
         for source in &mut self.sources {
             source.dirty = true;
         }
@@ -226,6 +322,7 @@ impl Project {
     /// Hosts without a filesystem write the files from
     /// [`crate::font::persistence::memory::memory_save_files`], then call this.
     pub fn mark_saved(&mut self) {
+        self.native_save_revision = None;
         for source in &mut self.sources {
             source.dirty = false;
         }

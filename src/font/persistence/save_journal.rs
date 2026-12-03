@@ -5,8 +5,9 @@
 //!
 //! Each exchange is individually atomic and leaves the displaced target at the stage path.
 //! Once the journal is durable, recovery only publishes the exact staged entries it recorded.
+//! A journaled GLIF save exchanges individual files while the project lock is held.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read as _, Write as _};
@@ -18,13 +19,16 @@ use rustix::fs::{
     renameat_with, statat, unlinkat,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 
 use super::{
-    StagedArtifact, designspace_master_filenames, destination_key, fresh_sibling,
+    GlifExport, StagedArtifact, designspace_master_filenames, destination_key, fresh_sibling,
     move_to_vacant_path, parent_directory, paths_overlap, sync_directory, validate_relative_path,
 };
 
 const JOURNAL_VERSION: u8 = 1;
+const GLIF_JOURNAL_VERSION: u8 = 2;
+const MAX_UFO_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_JOURNAL_BYTES: u64 = 1_048_576;
 const MAX_ENTRIES: usize = 1_024;
 
@@ -43,6 +47,18 @@ struct Entry {
     stage: PathBuf,
     previous: Option<Identity>,
     replacement: Identity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    glif: Option<GlifEntry>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct GlifEntry {
+    #[serde(with = "journal_path")]
+    source: PathBuf,
+    glyph: String,
+    previous: [u8; 32],
+    replacement: [u8; 32],
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -152,52 +168,142 @@ impl Recovery {
         after_replace: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
         let journal = self.prepare(&staged)?;
-        self.validate(&journal)?;
-        self.install_journal(&journal)?;
+        self.publish_prepared(&mut staged, &journal, after_replace)
+    }
+
+    fn publish_prepared(
+        &self,
+        staged: &mut [StagedArtifact],
+        journal: &Journal,
+        after_replace: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.validate(journal)?;
+        self.install_journal(journal)?;
         // A journal can already be visible if syncing its directory fails.
         // From this point any failure must preserve every remaining stage for recovery.
-        for artifact in &mut staged {
+        for artifact in staged {
             artifact.retained = true;
         }
         sync_directory(&self.root)?;
-        self.resume(&journal, after_replace)
+        self.resume(journal, after_replace)
+    }
+
+    fn relative(&self, path: &Path) -> Result<PathBuf, String> {
+        let parent = parent_directory(path);
+        let parent = fs::canonicalize(parent).map_err(|error| at(parent, error))?;
+        let name = leaf(path)?;
+        let relative = parent
+            .strip_prefix(&self.root)
+            .map_err(|_| at(path, "save destination is outside the project directory"))?;
+        Ok(relative.join(name))
+    }
+
+    fn prepare_entry(
+        &self,
+        artifact: &StagedArtifact,
+        glif: Option<GlifEntry>,
+    ) -> Result<Entry, String> {
+        let destination = self.relative(&artifact.destination)?;
+        let stage = self.relative(&artifact.stage)?;
+        let is_file = glif.is_some() || self.is_designspace_entry(&destination);
+        let previous = identity(&artifact.destination, is_file)?;
+        let replacement = identity(&artifact.stage, is_file)?
+            .ok_or_else(|| at(&artifact.stage, "staged artifact is missing"))?;
+        Ok(Entry {
+            destination,
+            stage,
+            previous,
+            replacement,
+            glif,
+        })
     }
 
     fn prepare(&self, staged: &[StagedArtifact]) -> Result<Journal, String> {
-        let mut entries = Vec::with_capacity(staged.len());
-        for artifact in staged {
-            let relative = |path: &Path| {
-                let parent = parent_directory(path);
-                let parent = fs::canonicalize(parent).map_err(|error| at(parent, error))?;
-                let name = path
-                    .file_name()
-                    .ok_or("save artifact filename is missing")?;
-                let relative = parent.strip_prefix(&self.root).map_err(|_| {
-                    format!(
-                        "save destination {} is outside the project directory",
-                        path.display()
-                    )
-                })?;
-                Ok::<_, String>(relative.join(name))
-            };
-            let destination = relative(&artifact.destination)?;
-            let stage = relative(&artifact.stage)?;
-            let is_designspace = self.is_designspace_entry(&destination);
-            let previous = identity(&artifact.destination, is_designspace)?;
-            let replacement = identity(&artifact.stage, is_designspace)?.ok_or_else(|| {
-                format!("staged artifact is missing: {}", artifact.stage.display())
-            })?;
-            entries.push(Entry {
-                destination,
-                stage,
-                previous,
-                replacement,
-            });
-        }
+        let entries = staged
+            .iter()
+            .map(|artifact| self.prepare_entry(artifact, None))
+            .collect::<Result<_, _>>()?;
         Ok(Journal {
             version: JOURNAL_VERSION,
             entries,
         })
+    }
+
+    pub(super) fn publish_glifs(&self, edits: &[GlifExport]) -> Result<(), String> {
+        self.publish_glifs_with(edits, || Ok(()))
+    }
+
+    fn publish_glifs_with(
+        &self,
+        edits: &[GlifExport],
+        after_replace: impl FnMut() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut staged = Vec::new();
+        let mut entries = Vec::new();
+        for edit in edits {
+            let source = self.relative(&edit.source)?;
+            validate_relative_path(&edit.file, "staged GLIF")?;
+            let relative = source.join(&edit.file);
+            let destination = self.root.join(&relative);
+            let directory = self.open_directory(parent_directory(&relative))?;
+            let current = file_bytes_at(&directory, leaf(&relative)?)?;
+            if current == edit.bytes {
+                continue;
+            }
+            if <[u8; 32]>::from(Sha256::digest(&current)) != edit.previous {
+                return Err(at(
+                    &destination,
+                    "GLIF changed on disk since it was opened or saved",
+                ));
+            }
+            let stage = fresh_sibling(&destination, "stage")?;
+            let permission_bits = statat(&directory, leaf(&relative)?, AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|error| at(&destination, error))?
+                .st_mode
+                & 0o777;
+            let file = openat(
+                &directory,
+                leaf(&stage)?,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+                Mode::from_raw_mode(permission_bits),
+            )
+            .map_err(|error| at(&stage, error))?;
+            let artifact = StagedArtifact {
+                destination,
+                stage,
+                created_parents: Vec::new(),
+                retained: false,
+            };
+            let mut file = File::from(file);
+            file.write_all(&edit.bytes)
+                .and_then(|()| file.sync_all())
+                .map_err(|error| at(&artifact.stage, error))?;
+            directory
+                .sync_all()
+                .map_err(|error| at(&artifact.stage, error))?;
+            let entry = self.prepare_entry(
+                &artifact,
+                Some(GlifEntry {
+                    source,
+                    glyph: edit.glyph.clone(),
+                    previous: edit.previous,
+                    replacement: Sha256::digest(&edit.bytes).into(),
+                }),
+            )?;
+            staged.push(artifact);
+            entries.push(entry);
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.publish_prepared(
+            &mut staged,
+            &Journal {
+                version: GLIF_JOURNAL_VERSION,
+                entries,
+            },
+            after_replace,
+        )
     }
 
     fn install_journal(&self, journal: &Journal) -> Result<(), String> {
@@ -255,7 +361,11 @@ impl Recovery {
     }
 
     fn validate(&self, journal: &Journal) -> Result<(), String> {
-        if journal.version != JOURNAL_VERSION
+        if !matches!(journal.version, JOURNAL_VERSION | GLIF_JOURNAL_VERSION)
+            || journal
+                .entries
+                .iter()
+                .any(|entry| entry.glif.is_some() != (journal.version == GLIF_JOURNAL_VERSION))
             || journal.entries.is_empty()
             || journal.entries.len() > MAX_ENTRIES
         {
@@ -296,7 +406,8 @@ impl Recovery {
                 return Err(at(&entry.stage, "invalid save journal stage path"));
             }
             let is_designspace = self.is_designspace_entry(&entry.destination);
-            if !(entry.destination == self.document
+            if !(entry.glif.is_some()
+                || entry.destination == self.document
                 || self.is_designspace
                     && entry
                         .destination
@@ -337,15 +448,78 @@ impl Recovery {
                 permitted.insert(source);
             }
         }
+        let mut layer_contents = HashMap::new();
         for entry in &journal.entries {
-            if entry.destination != self.document
-                && !permitted.contains(&self.root.join(&entry.destination))
-            {
+            let source = entry
+                .glif
+                .as_ref()
+                .map_or(entry.destination.as_path(), |glif| &glif.source);
+            validate_relative_path(source, "save journal source")?;
+            if source != self.document && !permitted.contains(&self.root.join(source)) {
                 return Err(at(
                     &entry.destination,
                     "save journal target is not a Designspace master",
                 ));
             }
+            if let Some(glif) = &entry.glif {
+                if self.is_designspace_entry(source) {
+                    return Err(at(source, "a GLIF must belong to a UFO source"));
+                }
+                self.validate_glif(entry, glif, &mut layer_contents)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_glif<'a>(
+        &self,
+        entry: &'a Entry,
+        glif: &GlifEntry,
+        contents: &mut HashMap<&'a Path, BTreeMap<String, PathBuf>>,
+    ) -> Result<(), String> {
+        let parent = parent_directory(&entry.destination);
+        let relative_layer = parent
+            .strip_prefix(&glif.source)
+            .map_err(|error| at(&entry.destination, error))?;
+        if relative_layer.components().count() != 1
+            || !entry
+                .destination
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("glif"))
+        {
+            return Err(at(
+                &entry.destination,
+                "save journal target must name a GLIF in a UFO layer",
+            ));
+        }
+        if let std::collections::hash_map::Entry::Vacant(slot) = contents.entry(parent) {
+            let source = self.open_directory(&glif.source)?;
+            let layers: Vec<(String, PathBuf)> =
+                plist::from_bytes(&file_bytes_at(&source, OsStr::new("layercontents.plist"))?)
+                    .map_err(|error| at(&glif.source, error))?;
+            if !layers.iter().any(|(_, path)| path == relative_layer) {
+                return Err(at(
+                    parent,
+                    "save journal target is not a registered UFO layer",
+                ));
+            }
+            let directory = self.open_directory(parent)?;
+            let paths =
+                plist::from_bytes(&file_bytes_at(&directory, OsStr::new("contents.plist"))?)
+                    .map_err(|error| at(parent, error))?;
+            slot.insert(paths);
+        }
+        let file = Path::new(leaf(&entry.destination)?);
+        if contents
+            .get(parent)
+            .and_then(|paths| paths.get(&glif.glyph))
+            .map(PathBuf::as_path)
+            != Some(file)
+        {
+            return Err(at(
+                &entry.destination,
+                "save journal target is not the named UFO glyph",
+            ));
         }
         Ok(())
     }
@@ -356,11 +530,15 @@ impl Recovery {
     }
 
     fn open_entry_parent(&self, entry: &Entry) -> Result<File, String> {
+        self.open_directory(parent_directory(&entry.destination))
+    }
+
+    fn open_directory(&self, path: &Path) -> Result<File, String> {
         let mut directory = self
             .root_directory
             .try_clone()
             .map_err(|error| at(&self.root, error))?;
-        for part in parent_directory(&entry.destination).components() {
+        for part in path.components() {
             directory = openat(
                 &directory,
                 part.as_os_str(),
@@ -368,27 +546,50 @@ impl Recovery {
                 Mode::empty(),
             )
             .map(File::from)
-            .map_err(|error| at(&entry.destination, error))?;
+            .map_err(|error| at(path, error))?;
         }
         Ok(directory)
     }
 
     fn entry_state_at(&self, directory: &File, entry: &Entry) -> Result<bool, String> {
-        let is_designspace = self.is_designspace_entry(&entry.destination);
-        let live = identity_at(directory, leaf(&entry.destination)?, is_designspace)
+        let is_file = entry.glif.is_some() || self.is_designspace_entry(&entry.destination);
+        let destination = leaf(&entry.destination)?;
+        let stage = leaf(&entry.stage)?;
+        let live = identity_at(directory, destination, is_file)
             .map_err(|error| at(&entry.destination, error))?;
-        let staged = identity_at(directory, leaf(&entry.stage)?, is_designspace)
-            .map_err(|error| at(&entry.stage, error))?;
-        if live == entry.previous && staged == Some(entry.replacement) {
-            return Ok(false);
+        let staged =
+            identity_at(directory, stage, is_file).map_err(|error| at(&entry.stage, error))?;
+        let published = if live == entry.previous && staged == Some(entry.replacement) {
+            false
+        } else if live == Some(entry.replacement) && (staged.is_none() || staged == entry.previous)
+        {
+            true
+        } else {
+            return Err(at(
+                &entry.destination,
+                "save journal does not match the current files",
+            ));
+        };
+        if let Some(glif) = &entry.glif {
+            let (live_digest, staged_digest) = if published {
+                (glif.replacement, glif.previous)
+            } else {
+                (glif.previous, glif.replacement)
+            };
+            if live.is_none()
+                || <[u8; 32]>::from(Sha256::digest(file_bytes_at(directory, destination)?))
+                    != live_digest
+                || staged.is_some()
+                    && <[u8; 32]>::from(Sha256::digest(file_bytes_at(directory, stage)?))
+                        != staged_digest
+            {
+                return Err(at(
+                    &entry.destination,
+                    "save journal GLIF bytes changed on disk",
+                ));
+            }
         }
-        if live == Some(entry.replacement) && (staged.is_none() || staged == entry.previous) {
-            return Ok(true);
-        }
-        Err(at(
-            &entry.destination,
-            "save journal does not match the current files",
-        ))
+        Ok(published)
     }
 
     fn resume(
@@ -421,8 +622,8 @@ impl Recovery {
         for entry in &journal.entries {
             let directory = self.open_entry_parent(entry)?;
             let stage = leaf(&entry.stage)?;
-            let is_designspace = self.is_designspace_entry(&entry.destination);
-            if identity_at(&directory, stage, is_designspace)
+            let is_file = entry.glif.is_some() || self.is_designspace_entry(&entry.destination);
+            if identity_at(&directory, stage, is_file)
                 .map_err(|error| at(&entry.stage, error))?
                 .is_some()
             {
@@ -432,7 +633,7 @@ impl Recovery {
                         "save journal target is no longer published",
                     ));
                 }
-                if is_designspace {
+                if is_file {
                     unlinkat(&directory, stage, AtFlags::empty())
                         .map_err(|error| at(&entry.stage, error))?;
                 } else {
@@ -454,6 +655,34 @@ impl Recovery {
 fn leaf(path: &Path) -> Result<&OsStr, String> {
     path.file_name()
         .ok_or_else(|| at(path, "save artifact filename is missing"))
+}
+
+fn file_bytes_at(directory: &File, name: &OsStr) -> Result<Vec<u8>, String> {
+    let file = openat(
+        directory,
+        name,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map(File::from)
+    .map_err(|error| at(Path::new(name), error))?;
+    let metadata = file
+        .metadata()
+        .map_err(|error| at(Path::new(name), error))?;
+    if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() > MAX_UFO_FILE_BYTES {
+        return Err(at(
+            Path::new(name),
+            "expected a bounded, single-link UFO file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_UFO_FILE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| at(Path::new(name), error))?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_UFO_FILE_BYTES {
+        return Err(at(Path::new(name), "UFO file exceeds the size limit"));
+    }
+    Ok(bytes)
 }
 
 fn identity_at(directory: &File, name: &OsStr, is_file: bool) -> Result<Option<Identity>, String> {
@@ -688,6 +917,118 @@ mod tests {
     }
 
     #[test]
+    fn native_recovery_finishes_an_interrupted_glif_save_and_allows_retry() {
+        for interruption in [1, 2] {
+            let scratch = Scratch::new();
+            let ufo = scratch.0.join("Regular.ufo");
+            let mut font = norad::Font::new();
+            for name in ["A", "B"] {
+                let mut glyph = norad::Glyph::new(name);
+                glyph.width = 400.0;
+                font.default_layer_mut().insert_glyph(glyph);
+            }
+            font.save(&ufo).unwrap();
+            let font = norad::Font::load(&ufo).unwrap();
+            let glifs = ["A", "B"].map(|name| {
+                let layer = font.default_layer();
+                let file = layer.path().join(layer.get_path(name).unwrap());
+                let previous = fs::read(ufo.join(&file)).unwrap();
+                let mut glyph = font.get_glyph(name).unwrap().clone();
+                glyph.width = 500.0;
+                GlifExport {
+                    source: ufo.clone(),
+                    file,
+                    glyph: name.into(),
+                    previous: Sha256::digest(previous).into(),
+                    bytes: glyph.encode_xml().unwrap(),
+                }
+            });
+            let recovery = Recovery::open(&ufo).unwrap();
+            let journal = recovery.journal.clone();
+            let mut replacements = 0;
+            let error = recovery
+                .publish_glifs_with(&glifs, || {
+                    replacements += 1;
+                    if replacements == interruption {
+                        return Err("simulated GLIF save interruption".into());
+                    }
+                    Ok(())
+                })
+                .unwrap_err();
+            assert_eq!(error, "simulated GLIF save interruption");
+            assert!(journal.exists());
+            drop(recovery);
+
+            let project = Project::load(&ufo).unwrap();
+            let layer = project
+                .document_source(SourceId(0))
+                .unwrap()
+                .default_layer();
+            for name in ["A", "B"] {
+                assert_eq!(project.document_layer(name, &layer).unwrap().width(), 500.0);
+            }
+            assert!(!journal.exists());
+            let recovery = Recovery::open(&ufo).unwrap();
+            recovery.publish_glifs(&glifs).unwrap();
+            assert!(!journal.exists());
+        }
+    }
+
+    #[test]
+    fn native_delta_saves_keep_unedited_glif_bytes_and_guard_subsequent_writes() {
+        let scratch = Scratch::new();
+        let ufo = scratch.0.join("Regular.ufo");
+        write_ufo(&ufo, 400.0);
+        let mut font = norad::Font::load(&ufo).unwrap();
+        font.default_layer_mut()
+            .insert_glyph(norad::Glyph::new("B"));
+        font.save(&ufo).unwrap();
+        let font = norad::Font::load(&ufo).unwrap();
+        let path = |name| {
+            ufo.join(font.default_layer().path())
+                .join(font.default_layer().get_path(name).unwrap())
+        };
+        let a = path("A");
+        let b = path("B");
+        let b_identity = identity(&b, true).unwrap();
+        let mut b_bytes = fs::read(&b).unwrap();
+        b_bytes.extend_from_slice(b"\n");
+        fs::write(&b, &b_bytes).unwrap();
+
+        let mut project = Project::load(&ufo).unwrap();
+        let layer = project
+            .document_source(SourceId(0))
+            .unwrap()
+            .default_layer();
+        let edit = |project: &mut Project, width| {
+            project
+                .edit_document_layer("A", &layer, |draft| {
+                    draft.set_width(width)?;
+                    Ok(())
+                })
+                .unwrap();
+        };
+        for width in [450.0, 500.0] {
+            edit(&mut project, width);
+            project.save().unwrap();
+            assert_eq!(norad::Glyph::load(&a).unwrap().width, width);
+            assert_eq!(fs::read(&b).unwrap(), b_bytes);
+            assert_eq!(identity(&b, true).unwrap(), b_identity);
+        }
+
+        edit(&mut project, 550.0);
+        let mut external = norad::Glyph::load(&a).unwrap();
+        external.width = 900.0;
+        external.save(&a).unwrap();
+        let error = project.save().unwrap_err().to_string();
+        assert!(error.contains("GLIF changed on disk"), "{error}");
+        assert_eq!(norad::Glyph::load(&a).unwrap().width, 900.0);
+
+        project.save_overwriting_disk_changes().unwrap();
+        assert_eq!(norad::Glyph::load(&a).unwrap().width, 550.0);
+    }
+
+    #[test]
     fn native_recovery_refuses_a_forged_symlinked_parent() {
         use std::os::unix::fs::symlink;
 
@@ -709,6 +1050,7 @@ mod tests {
                     stage: Path::new("link").join(stage.file_name().unwrap()),
                     previous: identity(&target, false).unwrap(),
                     replacement: identity(&stage, false).unwrap().unwrap(),
+                    glif: None,
                 }],
             })
             .unwrap();
