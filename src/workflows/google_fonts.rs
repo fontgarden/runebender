@@ -171,24 +171,9 @@ pub fn export_family(
     fs::create_dir(&payload).map_err(|error| Failed(error.to_string()))?;
     let mut files = Vec::new();
     let mut names = HashSet::new();
-    for source in &family.sources {
-        let project = load_source(source)
-            .map_err(|error| Failed(format!("{}: {error}", source.display())))?;
-        let variable = project.document_sources().count() > 1;
-        if variable && build_ttf {
-            return Err(Unsupported(format!(
-                "{}: named static TrueType instances are unavailable in native family export",
-                source.display()
-            )));
-        }
-        if (variable && !build_variable) || (!variable && !build_ttf) {
-            continue;
-        }
-        let compiled = project
-            .compile_family_source(variable, config.family_name.as_deref())
-            .map_err(|error| Failed(format!("{}: {error}", source.display())))?;
-        let path = family_artifact_path(&compiled.bytes, variable, &config.axis_order)
-            .map_err(|error| Failed(format!("{}: {error}", source.display())))?;
+    let mut publish = |compiled: &crate::font::compiler::CompiledFont, variable| {
+        let path =
+            family_artifact_path(&compiled.bytes, variable, &config.axis_order).map_err(Failed)?;
         if !names.insert(path.to_string_lossy().to_ascii_lowercase()) {
             return Err(Invalid(format!(
                 "duplicate family export path {}",
@@ -241,6 +226,46 @@ pub fn export_family(
             files.push(output.join(web));
         }
         files.push(output.join(path));
+        Ok::<(), FamilyExportError>(())
+    };
+    for source in &family.sources {
+        use crate::font::compiler::{CompiledFont, ExportCompileOptions};
+
+        let project = load_source(source)
+            .map_err(|error| Failed(format!("{}: {error}", source.display())))?;
+        let variable = project.document_sources().count() > 1;
+        let fail = |error| Failed(format!("{}: {error}", source.display()));
+        if (variable && build_variable) || (!variable && build_ttf) {
+            let compiled = project
+                .compile_family_source(variable, config.family_name.as_deref())
+                .map_err(fail)?;
+            publish(&compiled, variable)?;
+        }
+        if variable && build_ttf {
+            let instances = project
+                .document_designspace()
+                .map(crate::font::model::designspace::CanonicalDesignspace::instances)
+                .filter(|instances| !instances.is_empty())
+                .ok_or_else(|| {
+                    Unsupported(format!(
+                        "{}: a static family export requires named Designspace instances",
+                        source.display()
+                    ))
+                })?;
+            for instance in instances {
+                let mut snapshot = project
+                    .named_instance_snapshot(instance.display_name())
+                    .map_err(fail)?;
+                if let Some(family) = &config.family_name {
+                    snapshot.names.family_name = family.as_str().into();
+                    snapshot.names.typographic_family = family.as_str().into();
+                    snapshot.names.postscript_name = babelfont::I18NDictionary::default();
+                }
+                let compiled = CompiledFont::export(snapshot, ExportCompileOptions::default())
+                    .map_err(fail)?;
+                publish(&compiled, false)?;
+            }
+        }
     }
     if files.is_empty() {
         return Err(Invalid(

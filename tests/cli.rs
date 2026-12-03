@@ -227,6 +227,28 @@ fn compiles_a_named_static_instance_as_woff2() {
 }
 
 #[test]
+fn exports_the_named_static_family_and_woff2_companions() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
+    let (scratch, sources) = scratch_copy(&source);
+    let config = sources.join("config.yaml");
+    std::fs::write(&config, "sources: [Core.designspace]\nbuildVariable: false\nbuildOTF: false\nbuildWebfont: true\nautohintTTF: false\n").unwrap();
+    let output = scratch.path().join("StaticFamily");
+    let (code, result) = run(&[
+        "export",
+        "--config",
+        config.to_str().unwrap(),
+        "--out",
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(code, 0, "{result}");
+    assert_eq!(std::fs::read_dir(output.join("ttf")).unwrap().count(), 4);
+    assert_eq!(
+        std::fs::read_dir(output.join("webfonts")).unwrap().count(),
+        4
+    );
+}
+
+#[test]
 fn exports_configured_variable_and_single_source_static_families() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
     let (scratch, sources) = scratch_copy(&source);
