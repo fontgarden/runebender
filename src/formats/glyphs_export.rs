@@ -20,19 +20,18 @@
 //! - glyphslib lays out the file differently from Glyphs (arrays on one line, for
 //!   example), so the first save of a single `.glyphs` file changes nearly every line in a
 //!   diff. A package keeps the original bytes of every file Runebender did not change.
-//! - When shapes change, they are rebuilt from the UFO glyph. Node user data and path
-//!   attributes are lost, and paths are written before components whatever the original order was.
+//! - Changed contours are rebuilt from the UFO glyph. Changed contours can lose node user data
+//!   and path attributes.
 //!   Hints referring to changed nodes may no longer identify the intended positions.
-//! - Component transforms are decomposed into position, angle, scale and horizontal slant
-//!   only; vertical slant and smart-component settings of an edited component are lost.
+//! - Changed component transforms are decomposed into position, angle, scale and horizontal slant.
+//!   Unchanged transforms and smart placement values are retained.
 //! - Kerning groups come from the first master. Vertical kerning is not read or written.
 //! - Right-to-left kerning is written back to `kerningRTL`.
 //!   A pair keeps the table it came from; a new pair goes to `kerningRTL` when both of its
 //!   sides are right-to-left glyphs of the original file, by the rule of
 //!   [`super::glyphs_import`], or groups with such a glyph, and to `kerningLTR` otherwise.
 //!   A glyph that is new in the working copy is a left-to-right glyph.
-//! - Feature code, master metrics, names and other font info edited in Runebender are not
-//!   written back, because the import does not read them.
+//! - Feature code, master metrics, names and instances edited in Runebender stay in the working copy.
 //! - Glyph metadata (category, export flag, production name) is not written back.
 //! - A new master layer copies the first layer in the file as a template.
 //! - Written files have not yet been opened in Glyphs itself.
@@ -46,17 +45,28 @@ use glyphslib::glyphs3::{
     Anchor, Component, Glyph, Glyphs3, Layer, Node, Path as GlyphsPath, Shape,
 };
 
+use crate::font::model::smart_components::{SMART_COMPONENT_VALUES_KEY, SmartComponentValues};
+
 use super::foreign::{WorkingSource, same_anchors, same_shapes};
 use super::glyphs_import::{
-    is_backup_layer, kern_name, layer_to_norad, master_ufo_name, rtl_kern_name, rtl_kerning_glyphs,
+    BracketAlternate, PROJECTED_LAYER_PREFIX, bracket_alternates, is_backup_layer, kern_name,
+    layer_to_norad, master_ufo_name, projected_layer, rtl_kern_name, rtl_kerning_glyphs,
     ufo_kerning,
 };
 
 /// Write `original` with the working copy's edits merged in, at `stage`.
 pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> Result<(), String> {
-    let loaded = GlyphsFont::load(original)
-        .map_err(|error| format!("{}: {error}", original.display()))?
-        .upgrade();
+    let loaded = if original.is_dir() {
+        // External feature records already have their own files. Do not serialize a second copy
+        // inside fontinfo when kerning or other records there are rewritten.
+        let mut entries = crate::font::project::read_glyphspackage(original)?;
+        entries.retain(|name, _| !name.starts_with("features/"));
+        GlyphsFont::load_package_entries(&entries)
+    } else {
+        GlyphsFont::load(original)
+    }
+    .map_err(|error| format!("{}: {error}", original.display()))?
+    .upgrade();
     let GlyphsFont::Glyphs3(mut font) = loaded else {
         return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
     };
@@ -209,6 +219,11 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
         })
         .collect::<Result<Vec<_>, _>>()?;
     let original = font.clone();
+    let brackets = bracket_alternates(&original);
+    let alternate_names: HashSet<_> = brackets
+        .iter()
+        .map(|alternate| alternate.name.as_str())
+        .collect();
     let template = original
         .glyphs
         .iter()
@@ -235,6 +250,9 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
             .into_iter()
             .chain(layer.iter().map(|glyph| glyph.name().as_str()))
         {
+            if alternate_names.contains(name) {
+                continue;
+            }
             if let Some(glyph) = layer.get_glyph(name)
                 && !codepoints.contains_key(name)
             {
@@ -311,6 +329,40 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
                 }
             }
             sync_backup_layers(&original, before, glyph, master, working, template.as_ref());
+            if let (Some(before), Some(master)) = (
+                before,
+                original
+                    .masters
+                    .iter()
+                    .find(|candidate| candidate.id == *master),
+            ) {
+                for layer in &mut glyph.layers {
+                    let Some((name, _)) = projected_layer(&original, master, layer) else {
+                        continue;
+                    };
+                    let Some(edited) = working
+                        .font
+                        .layers
+                        .get(&name)
+                        .and_then(|layer| layer.get_glyph(glyph.name.as_str()))
+                    else {
+                        continue;
+                    };
+                    let imported = layer_to_norad(&original, before, layer).ok();
+                    apply(layer, edited, imported.as_ref());
+                }
+            }
+        }
+        for bracket in brackets
+            .iter()
+            .filter(|bracket| bracket.glyph.name == *name)
+        {
+            for (master, working) in &masters {
+                let Some(edited) = working.font.get_glyph(bracket.name.as_str()) else {
+                    continue;
+                };
+                apply_bracket_layer(&original, glyph, bracket, master, edited);
+            }
         }
         if *glyph != snapshot || before.is_none() {
             changes.glyphs.insert(name.clone());
@@ -409,6 +461,54 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
     Ok(changes)
 }
 
+fn apply_bracket_layer(
+    original: &Glyphs3,
+    glyph: &mut Glyph,
+    bracket: &BracketAlternate<'_>,
+    master: &str,
+    edited: &norad::Glyph,
+) {
+    if let Some(before) = bracket.layers.get(master) {
+        if let Some(layer) = glyph
+            .layers
+            .iter_mut()
+            .find(|layer| layer.layer_id == before.layer_id)
+        {
+            let imported = layer_to_norad(original, bracket.glyph, before).ok();
+            apply(layer, edited, imported.as_ref());
+        }
+        return;
+    }
+    let Some(fallback) = bracket
+        .glyph
+        .layers
+        .iter()
+        .find(|layer| layer.layer_id == master)
+    else {
+        return;
+    };
+    let Some(example) = bracket.layers.values().next() else {
+        return;
+    };
+    let imported = layer_to_norad(original, bracket.glyph, fallback).ok();
+    if imported.as_ref().is_some_and(|imported| {
+        imported.width == edited.width
+            && same_shapes(imported, edited)
+            && same_anchors(imported, edited)
+            && imported.lib.get(SMART_COMPONENT_VALUES_KEY)
+                == edited.lib.get(SMART_COMPONENT_VALUES_KEY)
+    }) {
+        return;
+    }
+    let mut layer = fallback.clone();
+    layer.layer_id = backup_layer_id(master, &glyph.name, &bracket.name);
+    layer.associated_master_id = Some(master.to_owned());
+    layer.attr.clone_from(&example.attr);
+    layer.name.clone_from(&example.name);
+    apply(&mut layer, edited, imported.as_ref());
+    glyph.layers.push(layer);
+}
+
 /// Each glyph's kerning group on each side, from the UFO's `public.kern1` and `public.kern2`.
 fn kerning_groups(font: &norad::Font) -> (HashMap<String, String>, HashMap<String, String>) {
     let mut first = HashMap::new();
@@ -470,6 +570,7 @@ fn sync_backup_layers(
             || name == "public.background"
             || name.eq_ignore_ascii_case("background")
             || name.starts_with("com.runebender.proposal.")
+            || name.starts_with(PROJECTED_LAYER_PREFIX)
             || name.starts_with(['{', '[', ']'])
     };
     for ufo_layer in working.font.layers.iter() {
@@ -584,67 +685,147 @@ fn apply(layer: &mut Layer, glyph: &norad::Glyph, imported: Option<&norad::Glyph
                         name: name.to_owned(),
                         orientation: glyphslib::common::Orientation::default(),
                         pos,
-                        user_data: None,
+                        attr: Default::default(),
                     }
                 }
             })
             .collect();
     }
-    if imported.is_some_and(|old| same_shapes(old, glyph)) {
+    if imported.is_some_and(|old| {
+        same_shapes(old, glyph)
+            && old.lib.get(SMART_COMPONENT_VALUES_KEY) == glyph.lib.get(SMART_COMPONENT_VALUES_KEY)
+    }) {
         return;
     }
-    let paths = glyph.contours.iter().map(|contour| {
-        let closed = contour
-            .points
-            .first()
-            .is_some_and(|point| point.typ != norad::PointType::Move);
-        let mut nodes: Vec<Node> = contour
-            .points
-            .iter()
-            .map(|point| Node {
-                x: narrow(point.x),
-                y: narrow(point.y),
-                node_type: node_type(point.typ, point.smooth),
-                user_data: None,
+    let previous = std::mem::take(&mut layer.shapes);
+    let original_paths = previous.iter().filter_map(|shape| match shape {
+        Shape::Path(path) => Some(path),
+        _ => None,
+    });
+    let paths = glyph
+        .contours
+        .iter()
+        .zip(original_paths.map(Some).chain(std::iter::repeat(None)))
+        .enumerate()
+        .map(|(index, (contour, original))| {
+            if let Some(original) = original
+                && imported.and_then(|glyph| glyph.contours.get(index)) == Some(contour)
+            {
+                return Shape::Path(original.clone());
+            }
+            let closed = contour
+                .points
+                .first()
+                .is_some_and(|point| point.typ != norad::PointType::Move);
+            let mut nodes: Vec<Node> = contour
+                .points
+                .iter()
+                .map(|point| Node {
+                    x: narrow(point.x),
+                    y: narrow(point.y),
+                    node_type: node_type(point.typ, point.smooth),
+                    user_data: None,
+                    tangent: false,
+                    locked: false,
+                    orientation: glyphslib::common::Orientation::default(),
+                    hoi: None,
+                })
+                .collect();
+            // Glyphs keeps a closed contour's first node last.
+            if closed {
+                nodes.rotate_left(1);
+            }
+            Shape::Path(GlyphsPath {
+                attr: BTreeMap::default(),
+                closed,
+                nodes,
             })
-            .collect();
-        // Glyphs keeps a closed contour's first node last.
-        if closed {
-            nodes.rotate_left(1);
+        });
+    let mut original_components: Vec<_> = previous
+        .iter()
+        .filter_map(|shape| {
+            if let Shape::Component(component) = shape {
+                Some(component)
+            } else {
+                None
+            }
+        })
+        .enumerate()
+        .collect();
+    let component_order: Vec<_> = (0..glyph.components.len()).collect();
+    let values = glyph
+        .lib
+        .get(SMART_COMPONENT_VALUES_KEY)
+        .and_then(|values| SmartComponentValues::from_plist(values, &component_order).ok());
+    let components = glyph
+        .components
+        .iter()
+        .enumerate()
+        .map(|(ordinal, component)| {
+            let original = original_components
+                .iter()
+                .position(|(_, old)| old.component_glyph == component.base.as_str())
+                .map(|index| original_components.remove(index));
+            let mut record =
+                original.map_or_else(Component::default, |(_, original)| original.clone());
+            record.component_glyph = component.base.to_string();
+            let preserve_transform = original
+                .and_then(|(index, _)| imported?.components.get(index))
+                .is_some_and(|before| before.transform == component.transform);
+            if values.is_some()
+                || imported.is_some_and(|old| old.lib.contains_key(SMART_COMPONENT_VALUES_KEY))
+            {
+                record.smart_component_location = values
+                    .as_ref()
+                    .and_then(|v| v.get(ordinal))
+                    .into_iter()
+                    .flat_map(|values| {
+                        values.source().keys().filter_map(|axis| {
+                            values
+                                .value(axis)
+                                .map(|value| (axis.clone(), narrow(value)))
+                        })
+                    })
+                    .collect();
+            }
+            if preserve_transform {
+                return Shape::Component(record);
+            }
+            let t = component.transform;
+            let (angle, scale, slant) = if t.xy_scale == 0.0 && t.yx_scale == 0.0 {
+                (0.0, (t.x_scale, t.y_scale), 0.0)
+            } else {
+                // The import composes rotate, then scale, then slant; undo it in that order.
+                let angle = t.xy_scale.atan2(t.x_scale);
+                let (sin, cos) = angle.sin_cos();
+                let scale_x = t.x_scale.hypot(t.xy_scale);
+                let scale_y = cos * t.y_scale - sin * t.yx_scale;
+                let shear = (cos * t.yx_scale + sin * t.y_scale) / scale_x;
+                (
+                    angle.to_degrees(),
+                    (scale_x, scale_y),
+                    shear.atan().to_degrees(),
+                )
+            };
+            record.position = (narrow(t.x_offset), narrow(t.y_offset));
+            record.angle = narrow(angle);
+            record.scale = (narrow(scale.0), narrow(scale.1));
+            record.slant = (narrow(slant), 0.0);
+            Shape::Component(record)
+        });
+    let mut paths = paths;
+    let mut components = components;
+    let mut shapes = Vec::new();
+    for original in &previous {
+        match original {
+            Shape::Path(_) => shapes.extend(paths.next()),
+            Shape::Component(_) => shapes.extend(components.next()),
+            Shape::Image(_) | Shape::ShapeGroup(_) => shapes.push(original.clone()),
         }
-        Shape::Path(GlyphsPath {
-            attr: BTreeMap::default(),
-            closed,
-            nodes,
-        })
-    });
-    let components = glyph.components.iter().map(|component| {
-        let t = component.transform;
-        let (angle, scale, slant) = if t.xy_scale == 0.0 && t.yx_scale == 0.0 {
-            (0.0, (t.x_scale, t.y_scale), 0.0)
-        } else {
-            // The import composes rotate, then scale, then slant; undo it in that order.
-            let angle = t.xy_scale.atan2(t.x_scale);
-            let (sin, cos) = angle.sin_cos();
-            let scale_x = t.x_scale.hypot(t.xy_scale);
-            let scale_y = cos * t.y_scale - sin * t.yx_scale;
-            let shear = (cos * t.yx_scale + sin * t.y_scale) / scale_x;
-            (
-                angle.to_degrees(),
-                (scale_x, scale_y),
-                shear.atan().to_degrees(),
-            )
-        };
-        Shape::Component(Component {
-            component_glyph: component.base.to_string(),
-            position: (narrow(t.x_offset), narrow(t.y_offset)),
-            angle: narrow(angle),
-            scale: (narrow(scale.0), narrow(scale.1)),
-            slant: (narrow(slant), 0.0),
-            ..Default::default()
-        })
-    });
-    layer.shapes = paths.chain(components).collect();
+    }
+    shapes.extend(paths);
+    shapes.extend(components);
+    layer.shapes = shapes;
 }
 
 /// A coordinate in the single precision the Glyphs format stores.

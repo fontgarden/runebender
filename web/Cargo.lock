@@ -166,7 +166,7 @@ dependencies = [
  "fontc",
  "fontdrasil",
  "fontir",
- "glyphslib 0.4.1",
+ "glyphslib",
  "indexmap 2.14.0",
  "itertools 0.14.0",
  "kurbo 0.13.1",
@@ -1183,21 +1183,6 @@ dependencies = [
  "thiserror",
  "tracing",
  "write-fonts",
-]
-
-[[package]]
-name = "glyphslib"
-version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fe5fb3dc0f3b04e9eda10beb118910c510a02e2f6f7e99d2981e629c56bd5da2"
-dependencies = [
- "itertools 0.14.0",
- "openstep-plist",
- "paste",
- "serde",
- "serde_path_to_error",
- "serde_with",
- "thiserror",
 ]
 
 [[package]]
@@ -2772,7 +2757,7 @@ dependencies = [
  "fontdrasil",
  "fontir",
  "getrandom 0.4.3",
- "glyphslib 0.2.7",
+ "glyphslib",
  "harfrust",
  "icu_properties",
  "image",
