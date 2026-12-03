@@ -30,7 +30,9 @@ Each item below has its own working file:
 
 The review used `eliheuer/xilem` at `0b0b5e75`.
 It is three commits and 78 lines ahead of its upstream base, `271a27a6`.
-All three commits apply to `dc496876` without conflict (`git merge-tree`, 2026-11-17).
+All three commits applied to `dc496876` without conflict in the 2026-11-17 merge-tree check.
+The submission notes below were refreshed on 2026-12-03 against the pinned fork and the available upstream sources.
+Rebase and run the proposed checks before submitting.
 
 ### 1. Deliver dropped files to the application
 
@@ -40,6 +42,11 @@ All three commits apply to `dc496876` without conflict (`git merge-tree`, 2026-1
 - Upstream state: `main` has no dropped-file handling in `masonry_winit` or `xilem`, and no issue or pull request asks for it.
 - Upstream direction: winit `v0.31.0-beta.4` replaces the file events with a drag and drop API that carries a position, and a Masonry maintainer has put the winit 0.31 upgrade on the long-term roadmap.
 - Before the pull request: ask upstream where file drop belongs and whether to wait for winit 0.31, in the owner's own words.
+- Proposed title: **Forward window file drops through Masonry and Xilem**.
+- Proposed summary: Route a window's dropped path through the Masonry driver to an opt-in Xilem handler, so applications can open documents from the system file manager.
+  Keep the existing behavior for applications that do not register a handler.
+- Validation to include: Drop a file on two separate windows and verify that each handler receives only its own path.
+  Check that existing applications compile without a handler.
 - Runebender code removed after merge: none.
   The fork commit is dropped.
 
@@ -51,6 +58,10 @@ All three commits apply to `dc496876` without conflict (`git merge-tree`, 2026-1
 - Upstream state: border painting is unchanged since `271a27a6`.
   The default theme gives eight widget types a 1 px border, so the change alters many exact-match snapshots.
 - Before the pull request: make a small picture that shows the difference at a large border width, and decide whether to send the background part, which xilem#1592 plans differently.
+- Proposed title: **Keep rounded widget borders concentric at larger stroke widths**.
+- Proposed summary: Compute the stroke centerline from the outer corner radius and border width.
+  Include a focused snapshot covering a wide border and its background edge.
+- Validation to include: Compare zero, one-pixel, and wide borders and review the existing snapshots affected by the change.
 - Runebender code removed after merge: none.
   The fork commit is dropped.
 
@@ -61,11 +72,13 @@ All three commits apply to `dc496876` without conflict (`git merge-tree`, 2026-1
   The window option lines belong to `5a813cb5`.
 - What it does: premultiplies the presented image on Metal, a workaround for the alpha mode that `wgpu` reports.
   See [Xilem #1852](https://github.com/linebender/xilem/issues/1852).
-- Upstream state: the `wgpu` issue is [gfx-rs/wgpu#9896](https://github.com/gfx-rs/wgpu/issues/9896), closed by [gfx-rs/wgpu#9922](https://github.com/gfx-rs/wgpu/pull/9922) (merged 2026-08-18).
-  The fix is in the `wgpu` "Unreleased" changelog, not in 30.0.2.
-  Xilem uses `wgpu` 28; open xilem#1866 moves to 30.0.1.
-- Action: none upstream.
-  Drop the fork commit when Xilem uses a `wgpu` release with #9922; Masonry's existing `PreMultiplied` branch then applies.
+- Upstream state: [gfx-rs/wgpu#9922](https://github.com/gfx-rs/wgpu/pull/9922) merged on 2026-08-18.
+  The reviewed [wgpu 30.0.1 Metal adapter still advertises postmultiplied alpha](https://github.com/gfx-rs/wgpu/blob/v30.0.1/wgpu-hal/src/metal/adapter.rs).
+- Proposed retirement title: **Remove the Metal alpha workaround after taking the upstream wgpu fix**.
+- Validation to include: Open an `NSVisualEffectView` window on Metal and compare translucent text and shape edges before and after dropping the fork commit.
+  Verify that Masonry's existing premultiplied branch is selected.
+- The graphics backend fix is already upstream.
+  Retire the local patch when Runebender adopts a compatible Xilem and wgpu combination with the fix.
 
 ## Performance candidates
 
@@ -182,9 +195,15 @@ The Metal renderer still pulls in `block` 0.1.6.
 Runebender pins the [reviewed rust-block change](https://github.com/vaimeai/rust-block/commit/b88ec0fad1ed2a675bef651e8e23d49b649ba0be) that gives its external static an inhabited C-compatible representation.
 Remove the patch when Metal no longer depends on this crate or its upstream publishes a compatible fix.
 
-Norad 0.18 still selects quick-xml 0.38 alongside the editor’s direct 0.41 dependency.
-The two [advisory exceptions](../../../.github/deny.toml) apply to that transitive version.
-Test the UFO and Designspace round trips against a Norad release using quick-xml 0.41 or later, then remove both exceptions and verify both lockfiles.
+The native and browser lockfiles still resolve Norad 0.18 and quick-xml 0.38 for Runebender and the pinned fontc UFO adapter.
+[Norad 0.19.0](https://github.com/linebender/norad/releases/tag/v0.19.0) already moved to quick-xml 0.42 and changed parts of its Designspace API.
+Update the direct UFO adapters and the fontc dependency chain before removing the [advisory exceptions](../../../.github/deny.toml) for [RUSTSEC-2026-0194](https://rustsec.org/advisories/RUSTSEC-2026-0194.html) and [RUSTSEC-2026-0195](https://rustsec.org/advisories/RUSTSEC-2026-0195.html).
+Validate UFO and Designspace round trips, including exact layer data and named instance locations, and audit both lockfiles for the affected version.
+
+The app's comment-preserving installer still pins `toml_edit` 0.20.2.
+Recheck its installer tests and the combined dependency graph before aligning that pin with the browser's 0.22.27 generation.
+The Windows process supervisor needs `process-wrap` for Job Object cleanup in both the editor and the headless engine.
+Cargo records it in the browser's target-unioned lockfile, while the CI target-graph check makes sure it cannot enter the WebAssembly build.
 
 ## Suggested order
 

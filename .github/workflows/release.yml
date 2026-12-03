@@ -1,0 +1,144 @@
+# Assemble reviewable release archives and attest the exact CI outputs.
+# Signed, notarized DMGs still go through the separate macOS release procedure.
+name: Release archives and provenance
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-archives-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_BUILD_JOBS: 2
+  RUST_MIN_VER: "1.100.1"
+
+jobs:
+  archives:
+    name: Assemble source and Linux archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: ${{ env.RUST_MIN_VER }}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.14"
+      - name: Check release version and record source date
+        shell: bash
+        run: |
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "The release tag must match Cargo.toml (v$version)." >&2
+            exit 1
+          fi
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+      - name: Install Linux system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libfontconfig-dev libwayland-dev libxkbcommon-dev \
+            libx11-dev libxcb1-dev libvulkan1 libssl-dev \
+            libglib2.0-dev libgtk-3-dev libxdo-dev libasound2-dev
+      - name: Build locked Linux application
+        shell: bash
+        run: |
+          cargo fetch --locked
+          PROTOC="$(CARGO_NET_OFFLINE=true python3 scripts/locked_protoc.py)"
+          export PROTOC
+          RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE=/source --remap-path-prefix=$HOME/.cargo=/cargo" \
+            cargo build --frozen --release --bin runebender
+          target/release/runebender --version
+      - name: Stage release inputs
+        shell: bash
+        run: |
+          mkdir -p release-output lock-inputs/native lock-inputs/browser
+          cp Cargo.lock lock-inputs/native/
+          cp web/Cargo.lock lock-inputs/browser/
+          cp web/package-lock.json lock-inputs/browser/
+      - name: Generate native SPDX inventory
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: lock-inputs/native
+          format: spdx-json
+          output-file: release-output/native.spdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Generate native CycloneDX inventory
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: lock-inputs/native
+          format: cyclonedx-json
+          output-file: release-output/native.cdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Generate browser SPDX inventory
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: lock-inputs/browser
+          format: spdx-json
+          output-file: release-output/browser.spdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Generate browser CycloneDX inventory
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: lock-inputs/browser
+          format: cyclonedx-json
+          output-file: release-output/browser.cdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+      - name: Validate inventories and assemble archives
+        shell: bash
+        run: |
+          python3 scripts/release_archives.py \
+            --binary target/release/runebender --output release-output \
+            --version "$RELEASE_VERSION" --commit "$(git rev-parse HEAD)" --epoch "$SOURCE_DATE_EPOCH"
+      - name: Upload release workflow artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: runebender-release-archives
+          path: release-output/
+          if-no-files-found: error
+          compression-level: 0
+
+  provenance:
+    name: Attest tagged release archives
+    if: github.ref_type == 'tag'
+    needs: archives
+    runs-on: ubuntu-24.04
+    permissions:
+      attestations: write
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: runebender-release-archives
+          path: release-output/
+      - name: Verify files match the build checksums
+        working-directory: release-output
+        run: sha256sum --strict --check SHA256SUMS
+      - name: Attest archives and their inventories
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            release-output/*.tar.gz
+            release-output/*.spdx.json
+            release-output/*.cdx.json

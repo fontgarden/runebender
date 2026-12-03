@@ -41,14 +41,17 @@ jobs:
         run: rustfmt --check --edition 2024 web/compat/src/lib.rs
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
-          tool: taplo@0.10.0,typos-cli@1.52.1
+          tool: actionlint@1.7.12,taplo@0.10.0,typos-cli@1.52.1
       - name: TOML formatting
         run: taplo fmt --config .github/taplo.toml --check
       - name: Spelling in source and documentation
         run: typos --config .github/typos.toml
+      - name: GitHub Actions workflow syntax
+        run: actionlint
       - name: Release publication gates
         run: |
           python3 scripts/test_release.py
+          python3 scripts/test_release_archives.py
           python3 scripts/test_sparkle.py
           python3 -m unittest discover -s web -p 'test_prepare.py'
       - name: Copyright headers
@@ -293,6 +296,14 @@ jobs:
       - name: Browser Cargo.lock advisories
         if: ${{ !cancelled() }}
         run: cargo deny --manifest-path web/Cargo.toml --locked --config .github/deny.toml check advisories licenses bans sources
+      - name: Keep the Windows subprocess wrapper out of WebAssembly
+        run: |
+          cargo tree --manifest-path web/Cargo.toml --locked --target wasm32-unknown-unknown \
+            --all-features --edges normal,build --prefix none --format '{p}' > "${RUNNER_TEMP}/wasm-cargo-tree.txt"
+          if grep -Eq '^process-wrap v' "${RUNNER_TEMP}/wasm-cargo-tree.txt"; then
+            echo 'process-wrap must remain Windows-only.' >&2
+            exit 1
+          fi
       - name: Browser package-lock.json advisories
         if: ${{ !cancelled() }}
         working-directory: web

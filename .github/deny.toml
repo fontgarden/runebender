@@ -11,9 +11,9 @@
 [advisories]
 unmaintained = "workspace"
 ignore = [
-    # quick-xml 0.38 reaches us through norad, which pins it. Our own
-    # dependency is on 0.41, which is fixed. Remove these when norad
-    # releases against 0.41 or later.
+    # Runebender and the fontc 1.0 UFO adapter still resolve norad 0.18,
+    # which selects quick-xml 0.38. The direct quick-xml 0.41 is fixed.
+    # Remove both exceptions once both lockfiles drop the affected version.
     "RUSTSEC-2026-0194",
     "RUSTSEC-2026-0195",
 ]

@@ -314,3 +314,24 @@ The package script uses `syspolicy_check distribution` where available, falling 
 
 Review these gates before creating each new release tag; record any maintainer-approved deferrals explicitly.
 Signing and notarization have not been validated merely by successfully creating a local test DMG.
+
+## CI archives and provenance
+
+The [release archive workflow](../.github/workflows/release.yml) creates a tracked-source tarball and an x86-64 Linux tarball using the pinned Rust toolchain and the committed Cargo lockfiles.
+An ordinary manual run prepares review artifacts.
+A run on a tag matching the package version also creates GitHub SLSA build provenance for both archives and their SBOM documents.
+The macOS procedure above handles signing, notarization, and the public GitHub Release.
+
+The artifact includes checksums and separate SPDX and CycloneDX inventories for the native Cargo lockfile and the browser Cargo and npm lockfiles.
+The inventories describe the lockfile inputs, including applicable build and platform variants.
+The Linux package includes the bundled font and Fontspector redistribution notices.
+It includes the Shapes sample at `static-fonts/Shapes.ufo`, which can be selected with `RUNEBENDER_SAMPLE_SHAPES`.
+Archive assembly fixes source dates, ownership, modes and member ordering.
+A repeat build can also depend on the hosted runner image and system library versions.
+
+After downloading the workflow artifact, check the checksums and verify the attestation for the particular tarball.
+
+```sh
+sha256sum --check SHA256SUMS
+gh attestation verify --repo fontgarden/runebender runebender-VERSION-linux-x86_64.tar.gz
+```
