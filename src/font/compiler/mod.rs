@@ -479,7 +479,7 @@ impl CompiledFont {
 
     fn build_inner(
         mut font: babelfont::Font,
-        mut options: CompilationOptions,
+        options: CompilationOptions,
     ) -> Result<Self, CompileError> {
         let _compile = tracing::info_span!(
             "compile_font",
@@ -496,16 +496,18 @@ impl CompiledFont {
         // applies Glyphs feature rewrites whose AST cannot parse fractional rule
         // conditions. Preserve raw FEA and pass the Babelfont IR source to fontc.
         use babelfont::filters::{FontFilter as _, RetainGlyphs, RewriteSmartAxes};
-        let variable_components = font
+        let smart_components = font
             .glyphs
             .iter()
             .any(|glyph| glyph.layers.iter().any(|layer| layer.is_smart_composite()));
+        let variable_components = options.produce_varc_table && smart_components;
         if variable_components {
-            options.produce_varc_table = true;
             varc::validate_internal_axes(&font)?;
             RewriteSmartAxes
                 .apply(&mut font)
                 .map_err(|error| error.to_string())?;
+        } else if smart_components {
+            varc::flatten_components(&mut font)?;
         }
         let features = std::mem::take(&mut font.features);
         let names = font
@@ -944,7 +946,14 @@ impl Project {
                 )?;
             }
         }
-        varc::project_axes(self, &mut font, &default_source.default_layer)?;
+        if self.variable.glyphs.values().any(|glyph| {
+            glyph
+                .layers
+                .values()
+                .any(|layer| layer.has_smart_component_data())
+        }) {
+            varc::project_axes(self, &mut font, &default_source.default_layer)?;
+        }
         font.instances = if let Some(structure) = &structure {
             structure
                 .instances

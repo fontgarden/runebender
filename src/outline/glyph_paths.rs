@@ -1264,9 +1264,25 @@ mod canonical_render_tests {
         .unwrap();
         let layer = project.document_sources().next().unwrap().default_layer();
         let expected = canonical_full_path(&project, "composite", &layer);
-        let exported = CompiledFont::export(
+        let flat = CompiledFont::export(
             project.babelfont_snapshot().unwrap(),
             ExportCompileOptions::default(),
+        )
+        .unwrap();
+        assert!(skrifa::FontRef::new(&flat.bytes).unwrap().varc().is_err());
+        assert_eq!(
+            flat.outline("composite", &[])
+                .unwrap()
+                .unwrap()
+                .bounding_box(),
+            expected.bounding_box()
+        );
+        let exported = CompiledFont::export(
+            project.babelfont_snapshot().unwrap(),
+            ExportCompileOptions {
+                produce_varc_table: true,
+                ..ExportCompileOptions::default()
+            },
         )
         .unwrap();
         let raw = skrifa::FontRef::new(&exported.bytes).unwrap();

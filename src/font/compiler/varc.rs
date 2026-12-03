@@ -27,6 +27,34 @@ use write_fonts::{
 use super::super::project::Project;
 use super::super::variable::LayerId;
 
+/// Bake variable placements into ordinary outlines without exposing the local axes.
+pub(super) fn flatten_components(font: &mut Font) -> Result<(), String> {
+    use babelfont::filters::{DecomposeComponentReferences, FontFilter as _};
+
+    let bases: BTreeSet<_> = font
+        .glyphs
+        .iter()
+        .flat_map(|glyph| &glyph.layers)
+        .flat_map(|layer| &layer.shapes)
+        .filter_map(|shape| match shape {
+            Shape::Component(component) if !component.location.is_empty() => {
+                Some(component.reference.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    DecomposeComponentReferences::new(Some(bases))
+        .apply(font)
+        .map_err(|error| error.to_string())?;
+    for glyph in &mut font.glyphs.0 {
+        glyph
+            .layers
+            .retain(|layer| layer.smart_component_location.is_empty());
+        glyph.component_axes.clear();
+    }
+    Ok(())
+}
+
 /// Populate the transport fields that the pinned Babelfont smart-axis filter consumes.
 pub(super) fn project_axes(
     project: &Project,

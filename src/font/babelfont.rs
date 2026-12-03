@@ -259,6 +259,12 @@ pub(super) struct LayerPreservation {
     anchors: Vec<PreservedAnchor>,
 }
 
+impl LayerPreservation {
+    pub(super) fn has_smart_component_data(&self) -> bool {
+        self.smart_component_axes.is_some() || self.smart_component_values.is_some()
+    }
+}
+
 /// A point kind in a canonical document layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerPointType {
