@@ -35,7 +35,7 @@
 //!
 //! - Backup layers of a master are read as UFO layers of the same name. Not read: the
 //!   background of a layer.
-//! - Editor feature changes stay in the UFO working copy.
+//! - Feature records are projected into shared UFO feature text.
 //! - Open reports unsupported source data and failed glyphs.
 
 use std::collections::{BTreeMap, HashSet};
@@ -1383,14 +1383,22 @@ fn write_location(xml: &mut String, font: &Glyphs3, values: &[f32]) {
     }
 }
 
-fn named_instances(font: &Glyphs3) -> impl Iterator<Item = &glyphslib::glyphs3::Instance> {
-    font.instances.iter().filter(|instance| {
-        instance.exports
-            && matches!(
-                instance.export_type,
-                glyphslib::glyphs3::ExportType::Static | glyphslib::glyphs3::ExportType::Single
-            )
-    })
+pub(super) const INSTANCE_RECORDS: &str = "com.runebender.glyphs.instanceRecords";
+pub(super) const INSTANCE_SLOT: &str = "com.runebender.glyphs.instanceSlot";
+
+pub(super) fn projected_instance(instance: &glyphslib::glyphs3::Instance) -> bool {
+    instance.exports
+        && matches!(
+            instance.export_type,
+            glyphslib::glyphs3::ExportType::Static | glyphslib::glyphs3::ExportType::Single
+        )
+}
+
+fn named_instances(font: &Glyphs3) -> impl Iterator<Item = (usize, &glyphslib::glyphs3::Instance)> {
+    font.instances
+        .iter()
+        .enumerate()
+        .filter(|(_, instance)| projected_instance(instance))
 }
 
 fn designspace_xml(
@@ -1522,7 +1530,7 @@ fn designspace_xml(
     let mut instances = named_instances(font).peekable();
     if instances.peek().is_some() {
         xml.push_str("  <instances>\n");
-        for instance in instances {
+        for (slot, instance) in instances {
             xml.push_str(&format!(
                 "    <instance name=\"{}\" familyname=\"{}\" stylename=\"{}\"><location>\n",
                 xml_escape(&instance.name),
@@ -1530,9 +1538,22 @@ fn designspace_xml(
                 xml_escape(&instance.name)
             ));
             write_location(&mut xml, font, &instance.axes_values);
-            xml.push_str("    </location></instance>\n");
+            writeln!(xml, "    </location><lib><dict><key>{INSTANCE_SLOT}</key><integer>{slot}</integer></dict></lib></instance>").expect("writing to a String succeeds");
         }
         xml.push_str("  </instances>\n");
+        // Slots refer to the opening records even when a deletion is saved and then undone.
+        // Only advertise records whose opaque native data survives this representation.
+        if let Ok(snapshot) = serde_json::to_string(&font.instances)
+            && serde_json::from_str::<Vec<glyphslib::glyphs3::Instance>>(&snapshot)
+                .is_ok_and(|decoded| decoded == font.instances)
+        {
+            writeln!(
+                xml,
+                "  <lib><dict><key>{INSTANCE_RECORDS}</key><string>{}</string></dict></lib>",
+                xml_escape(&snapshot)
+            )
+            .expect("writing to a String succeeds");
+        }
     }
     xml.push_str("</designspace>\n");
     xml
@@ -1809,6 +1830,57 @@ mod tests {
         assert_eq!(rewritten.features, before.features);
         assert_eq!(rewritten.kerning["m01"]["A"]["A"], -14.0);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn instance_edits_write_back_by_original_slot_and_undo_restores_native_fields() {
+        use crate::font::history::HistoryDirection;
+        use crate::font::project::Project;
+
+        let scratch =
+            crate::helper_process::TemporaryDirectory::new("glyphs-instance-slots").unwrap();
+        let path = scratch.path().join("Instances.glyphspackage");
+        let source = FIDELITY_GLYPHS.replace(
+            "instances = ({name = Medium;",
+            "instances = ({name = Medium; exports = 0; id = HIDDEN; axesValues = (300);}, {name = Medium; id = MEDIUM;",
+        );
+        GlyphsFont::load_str(&source).unwrap().save(&path).unwrap();
+        let read = || {
+            GlyphsFont::load(&path)
+                .unwrap()
+                .as_glyphs3()
+                .unwrap()
+                .instances
+                .clone()
+        };
+        let original = read();
+        let mut project = Project::load(&path).unwrap();
+        let id = project.document_designspace().unwrap().instances()[0].id();
+        assert!(project.remove_instance(id).unwrap());
+        project.save().unwrap();
+        assert_eq!(read(), original[..1]);
+        assert!(project.undo_sources(HistoryDirection::Undo).unwrap());
+        project.save().unwrap();
+        assert_eq!(read(), original);
+
+        let working = project.export_source().unwrap();
+        let mut document = norad::designspace::DesignSpaceDocument::load(working).unwrap();
+        document.axes[0].hidden = true;
+        let instance = &mut document.instances[0];
+        instance.stylename = Some("Book".to_owned());
+        instance.location[0].xvalue = Some(475.0);
+        document.save(working).unwrap();
+        let stage = scratch.path().join("Edited.glyphspackage");
+        let sources = super::super::foreign::read_working_copy(working).unwrap();
+        super::super::glyphs_export::write_back_document(&path, &sources, Some(&document), &stage)
+            .unwrap();
+        let saved = GlyphsFont::load(&stage).unwrap();
+        let saved = saved.as_glyphs3().unwrap();
+        assert!(saved.axes[0].hidden);
+        let mut expected = original;
+        expected[1].name = "Book".into();
+        expected[1].axes_values[0] = 475.0;
+        assert_eq!(saved.instances, expected);
     }
 
     const FIDELITY_GLYPHS: &str = r#"{

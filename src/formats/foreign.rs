@@ -25,8 +25,8 @@
 //!   the edited working copy and reports a conflict before publishing the original.
 //! - Masters or sources added in Runebender cannot be written back; `write_back` refuses
 //!   and only the UFO working copy is saved.
-//! - Font-wide data edited in Runebender (names, font info, OpenType values, designspace
-//!   instances and rules) is not written back. Only the items listed above are merged.
+//! - Glyphs additionally merges supported master metrics, shared features, axis visibility and named instance edits.
+//!   Other font-wide values and Designspace rules stay in the working copy.
 //! - Backup layers made in the Layers panel are written back: to Glyphs as backup layers of
 //!   their master, and to Fontra as sub-layers of their source. Brace layers made in
 //!   Runebender are not written back, and Glyphs files do not get the background layer.
@@ -35,6 +35,8 @@
 //! - These formats have not been tried in the browser host.
 
 use std::path::{Path, PathBuf};
+
+use norad::designspace::DesignSpaceDocument;
 
 #[cfg(unix)]
 fn writeback_lock(key: &str) -> std::io::Result<std::fs::File> {
@@ -215,7 +217,7 @@ impl ForeignDocument {
                 opened.path.display()
             )));
         }
-        *revision = write_back_revision(source, working, revision).map_err(save_error)?;
+        *revision = write_back_revision(source, working, Some(revision)).map_err(save_error)?;
         self.pending = false;
         Ok(())
     }
@@ -321,6 +323,12 @@ pub struct WorkingSource {
 
 /// Read the saved working copy: every full source of a designspace, or a single UFO.
 pub fn read_working_copy(path: &Path) -> Result<Vec<WorkingSource>, String> {
+    read_working_document(path).map(|(sources, _)| sources)
+}
+
+fn read_working_document(
+    path: &Path,
+) -> Result<(Vec<WorkingSource>, Option<DesignSpaceDocument>), String> {
     let is_designspace = path
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("designspace"));
@@ -332,14 +340,17 @@ pub fn read_working_copy(path: &Path) -> Result<Vec<WorkingSource>, String> {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        return Ok(vec![WorkingSource {
-            filename,
-            name: None,
-            font,
-        }]);
+        return Ok((
+            vec![WorkingSource {
+                filename,
+                name: None,
+                font,
+            }],
+            None,
+        ));
     }
-    let document = norad::designspace::DesignSpaceDocument::load(path)
-        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let document =
+        DesignSpaceDocument::load(path).map_err(|error| format!("{}: {error}", path.display()))?;
     let directory = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -361,7 +372,7 @@ pub fn read_working_copy(path: &Path) -> Result<Vec<WorkingSource>, String> {
             ));
         }
     }
-    document
+    let sources = document
         .sources
         .iter()
         .filter(|source| source.layer.is_none())
@@ -376,21 +387,29 @@ pub fn read_working_copy(path: &Path) -> Result<Vec<WorkingSource>, String> {
                 font,
             })
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    Ok((sources, Some(document)))
 }
 
 /// Merge the saved working copy at `working` back into the original file.
 pub fn write_back(foreign: &ForeignSource, working: &Path) -> Result<(), String> {
-    let revision = source_revision(&foreign.path)?;
-    write_back_revision(foreign, working, &revision).map(|_| ())
+    write_back_revision(foreign, working, None).map(|_| ())
 }
 
 /// Stage one write against the original revision the editor actually read.
 fn write_back_revision(
     foreign: &ForeignSource,
     working: &Path,
-    expected: &SourceRevision,
+    opening_revision: Option<&SourceRevision>,
 ) -> Result<SourceRevision, String> {
+    let detached_revision;
+    let expected = match opening_revision {
+        Some(revision) => revision,
+        None => {
+            detached_revision = source_revision(&foreign.path)?;
+            &detached_revision
+        }
+    };
     if expected.linked_entries {
         return Err("the original package contains symbolic links. Use Save As to save the working copy independently.".into());
     }
@@ -411,7 +430,7 @@ fn write_back_revision(
         )
     })?;
     check_revision(&foreign.path, expected)?;
-    let sources = read_working_copy(working)?;
+    let (sources, designspace) = read_working_document(working)?;
     let stage_dir = fresh_sibling(&identity, "foreign")?;
     std::fs::create_dir(&stage_dir).map_err(|error| format!("{}: {error}", stage_dir.display()))?;
     let stage = stage_dir.join(match foreign.format {
@@ -421,9 +440,14 @@ fn write_back_revision(
     });
     let result = (|| {
         match foreign.format {
-            ForeignFormat::Glyphs => {
-                super::glyphs_export::write_back(&foreign.path, &sources, &stage)
-            }
+            ForeignFormat::Glyphs => super::glyphs_export::write_back_document(
+                &foreign.path,
+                &sources,
+                // Only an open Project can validate the saved instance slots against the
+                // original it imported before the working copy was edited.
+                opening_revision.and(designspace.as_ref()),
+                &stage,
+            ),
             ForeignFormat::Fontra => super::fontra::write_back(&identity, &sources, &stage),
         }?;
         let revision = source_revision(&stage)?;

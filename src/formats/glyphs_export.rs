@@ -34,7 +34,8 @@
 //! - Feature edits can update inline classes, prefixes and features that follow Glyphs record order.
 //!   Existing external records can receive code edits when the package keeps layout code in files.
 //! - Master ascenders, descenders, cap heights, x-heights and italic angles are merged.
-//! - Names and instances edited in Runebender stay in the working copy.
+//! - Tagged axis visibility, named instance styles, design locations, and removals are merged.
+//!   Instance slots retain original Glyphs metadata and order across deletion and undo.
 //! - Export flags, production names, supported GDEF categories and vertical advances are merged.
 //! - A new master layer copies the first layer in the file as a template.
 //! - Written files have not yet been opened in Glyphs itself.
@@ -59,6 +60,15 @@ use super::glyphs_import::{
 
 /// Write `original` with the working copy's edits merged in, at `stage`.
 pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> Result<(), String> {
+    write_back_document(original, sources, None, stage)
+}
+
+pub(super) fn write_back_document(
+    original: &Path,
+    sources: &[WorkingSource],
+    designspace: Option<&norad::designspace::DesignSpaceDocument>,
+    stage: &Path,
+) -> Result<(), String> {
     let mut external_features = false;
     let mut external_updates = Vec::new();
     let loaded = if original.is_dir() {
@@ -96,6 +106,9 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
         return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
     };
     let mut changes = merge(&mut font, sources)?;
+    if let Some(document) = designspace {
+        changes.designspace = merge_designspace(&mut font, document)?;
+    }
     if !external_features {
         let before = super::glyphs_import::feature_text(&font);
         if let Some(text) = edited_feature_text(sources, &before)? {
@@ -115,6 +128,97 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
         }
     }
     Ok(())
+}
+
+fn merge_designspace(
+    font: &mut Glyphs3,
+    document: &norad::designspace::DesignSpaceDocument,
+) -> Result<bool, String> {
+    use super::glyphs_import::{INSTANCE_RECORDS, INSTANCE_SLOT, projected_instance};
+    use glyphslib::glyphs3::Instance;
+
+    let mut changed = false;
+    let mut axis_names = Vec::new();
+    for axis in &mut font.axes {
+        let Some(working) = document.axes.iter().find(|working| working.tag == axis.tag) else {
+            return Err(format!(
+                "the working Designspace has no Glyphs axis {}",
+                axis.tag
+            ));
+        };
+        axis_names.push(working.name.as_str());
+        changed |= axis.hidden != working.hidden;
+        axis.hidden = working.hidden;
+    }
+    let Some(snapshot) = document
+        .lib
+        .get(INSTANCE_RECORDS)
+        .and_then(plist::Value::as_string)
+    else {
+        return Ok(changed);
+    };
+    let original: Vec<Instance> = serde_json::from_str(snapshot)
+        .map_err(|e| format!("invalid original Glyphs instances: {e}"))?;
+    let mut by_slot = BTreeMap::new();
+    for edited in &document.instances {
+        let slot = edited
+            .lib
+            .get(INSTANCE_SLOT)
+            .and_then(plist::Value::as_unsigned_integer)
+            .and_then(|n| usize::try_from(n).ok())
+            .filter(|&idx| original.get(idx).is_some_and(projected_instance))
+            .ok_or("a Designspace instance has no matching original Glyphs instance")?;
+        if by_slot.insert(slot, edited).is_some() {
+            return Err("multiple Designspace instances refer to the same Glyphs instance".into());
+        }
+    }
+
+    // Native records that were never projected remain at their original positions.
+    let mut instances = Vec::with_capacity(original.len());
+    for (slot, mut instance) in original.into_iter().enumerate() {
+        if projected_instance(&instance) {
+            let Some(edited) = by_slot.remove(&slot) else {
+                continue;
+            };
+            if let Some(name) = edited.stylename.as_ref().or(edited.name.as_ref()) {
+                instance.name.clone_from(name);
+            }
+            for (index, &axis_name) in axis_names.iter().enumerate() {
+                let dimension = edited
+                    .location
+                    .iter()
+                    .find(|dimension| dimension.name == axis_name)
+                    .ok_or_else(|| {
+                        format!(
+                            "Glyphs instance {} has no {axis_name} location",
+                            instance.name
+                        )
+                    })?;
+                let value = dimension
+                    .xvalue
+                    .filter(|value| value.is_finite())
+                    .filter(|_| dimension.yvalue.is_none() && dimension.uservalue.is_none())
+                    .ok_or_else(|| {
+                        format!(
+                            "Glyphs instance {} needs a design coordinate on {axis_name}",
+                            instance.name
+                        )
+                    })?;
+                if instance.axes_values.get(index).copied().unwrap_or_default() != value {
+                    if instance.axes_values.len() <= index {
+                        instance.axes_values.resize(index + 1, 0.0);
+                    }
+                    instance.axes_values[index] = value;
+                }
+            }
+        }
+        instances.push(instance);
+    }
+    if instances != font.instances {
+        font.instances = instances;
+        changed = true;
+    }
+    Ok(changed)
 }
 
 fn external_feature_record(path: &str) -> bool {
@@ -392,6 +496,7 @@ struct Changes {
     kerning: bool,
     features: bool,
     master_metrics: bool,
+    designspace: bool,
 }
 
 /// glyphslib writes every file of a package in its own layout; put back the original file
@@ -427,7 +532,7 @@ fn restore_unchanged_package_files(
                 )));
             }
             let generated = if relative == Path::new("fontinfo.plist") {
-                changes.kerning || changes.features || changes.master_metrics
+                changes.kerning || changes.features || changes.master_metrics || changes.designspace
             } else if relative == Path::new("order.plist") {
                 changes.glyph_set
             } else if relative.parent() == Some(Path::new("glyphs"))
