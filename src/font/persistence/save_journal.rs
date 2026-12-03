@@ -59,6 +59,13 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
+    /// A converted family may be saving to its working directory for the first time.
+    pub(super) fn for_save(designspace: &Path) -> Result<Self, String> {
+        let directory = parent_directory(designspace);
+        fs::create_dir_all(directory).map_err(|error| at(directory, error))?;
+        Self::open(designspace)
+    }
+
     pub(super) fn open(designspace: &Path) -> Result<Self, String> {
         let directory = parent_directory(designspace);
         let root = fs::canonicalize(directory).map_err(|error| at(directory, error))?;

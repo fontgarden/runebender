@@ -385,7 +385,7 @@ impl ExportPlan {
             .recovery_path
             .as_deref()
             .filter(|_| self.replace_existing)
-            .map(save_journal::Recovery::open)
+            .map(save_journal::Recovery::for_save)
             .transpose()?;
         // Each source is staged in its own directory, so the sources are staged in parallel.
         // A `StagedArtifact` removes its directory when dropped, which also cleans up after
