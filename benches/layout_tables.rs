@@ -13,10 +13,13 @@
 
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use runebender::font::project::Project;
-use runebender::text::layout_tables::{LayoutInputs, LayoutTables};
+use runebender::text::layout_tables::{
+    GlyphOverride, LayoutGlyph, LayoutInputs, LayoutOverrides, LayoutTables,
+};
 use runebender::text::shape::ShapingFont;
 
 const WARMUPS: usize = 3;
@@ -53,6 +56,41 @@ fn measure<S, T>(label: &str, mut setup: impl FnMut(u32) -> S, mut operation: im
         milliseconds(elapsed[SAMPLES / 2]),
         milliseconds(elapsed[(SAMPLES * 9).div_ceil(10) - 1]),
     );
+}
+
+/// Model one live width drag against a warmed, immutable source snapshot.
+fn benchmark_width(base: LayoutInputs) {
+    let inputs = Arc::new(base);
+    let mut tables = LayoutTables::new();
+    tables
+        .build_shared_live(&inputs, &LayoutOverrides::default())
+        .expect("initial live font builds");
+    let counts = tables.build_counts();
+    let glyph = inputs
+        .glyphs
+        .iter()
+        .rev()
+        .find(|glyph| glyph.advance > 0.0)
+        .expect("a spacing glyph");
+    measure(
+        "warm, one width change",
+        |sample| LayoutOverrides {
+            glyphs: vec![GlyphOverride {
+                name: glyph.name.clone(),
+                advance: glyph.advance + f64::from(sample + 1),
+                anchors: None,
+            }],
+            kerning: Vec::new(),
+        },
+        |overrides| {
+            tables
+                .build_shared_live(&inputs, &overrides)
+                .expect("the width patch builds")
+                .font
+                .into_shared_bytes()
+        },
+    );
+    assert_eq!(counts, tables.build_counts());
 }
 
 fn benchmark(workload: &Workload) {
@@ -145,6 +183,21 @@ fn benchmark(workload: &Workload) {
         |()| tables.build(&base).expect("the tables build"),
     );
     measure("shape one line", |_| (), |()| shape(&font, workload));
+    benchmark_width(base.clone());
+    if workload.label == "Core fixture" {
+        const INVENTORY: usize = 16_384;
+        for index in base.glyphs.len()..INVENTORY {
+            base.glyphs.push(LayoutGlyph {
+                name: format!("synthetic{index}"),
+                advance: 600.0,
+                codepoints: Vec::new(),
+                anchors: Vec::new(),
+                category: None,
+            });
+        }
+        println!("\nCore fixture with {INVENTORY} glyphs:");
+        benchmark_width(base);
+    }
 }
 
 fn shape(font: &ShapingFont, workload: &Workload) -> usize {

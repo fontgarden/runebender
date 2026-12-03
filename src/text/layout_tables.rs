@@ -1068,7 +1068,7 @@ impl OverrideBasis {
 }
 
 /// What [`LayoutTables::build_live`] built.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct LiveBuild {
     /// The shaping font.
     pub font: ShapingFont,
@@ -1128,12 +1128,19 @@ pub struct LayoutTables {
     marks: Option<(u64, Arc<FeaRsMarks>)>,
     kerning: Option<(u64, Arc<FeaRsKerns>)>,
     assembled: Option<LayoutAssembly>,
+    committed: Option<CommittedLayout>,
     /// The first-pass key and error of a feature text that did not compile, so a drag with
     /// broken features does not parse them again on every step.
     failed: Option<(u64, String)>,
     /// The last feature text that compiled; see [`Self::build_live`].
     good_features: Option<String>,
     counts: LayoutBuildCounts,
+}
+
+struct CommittedLayout {
+    inputs: Arc<LayoutInputs>,
+    glyph_ids: HashMap<String, usize>,
+    built: LiveBuild,
 }
 
 struct LayoutAssembly {
@@ -1522,6 +1529,60 @@ impl LayoutTables {
         self.counts
     }
 
+    /// Build an editor preview against an immutable source snapshot.
+    /// Width gestures retain the compiled feature tables and patch only their changed metrics.
+    pub fn build_shared_live(
+        &mut self,
+        inputs: &Arc<LayoutInputs>,
+        overrides: &LayoutOverrides,
+    ) -> Result<LiveBuild, String> {
+        if self
+            .committed
+            .as_ref()
+            .is_none_or(|cache| !Arc::ptr_eq(inputs, &cache.inputs))
+        {
+            let built = self.build_live(inputs, &LayoutOverrides::default())?;
+            self.committed = Some(CommittedLayout {
+                inputs: Arc::clone(inputs),
+                built,
+                glyph_ids: inputs
+                    .glyphs
+                    .iter()
+                    .enumerate()
+                    .map(|(id, glyph)| (glyph.name.clone(), id))
+                    .collect(),
+            });
+        }
+        let cached = self
+            .committed
+            .as_ref()
+            .expect("the committed build is initialized");
+        if overrides.kerning.is_empty() {
+            let mut widths = Vec::with_capacity(overrides.glyphs.len());
+            for edit in &overrides.glyphs {
+                let Some(&id) = cached.glyph_ids.get(&edit.name) else {
+                    continue;
+                };
+                let glyph = &inputs.glyphs[id];
+                // Zero-width transitions change spacing mark treatment in the kerning writer.
+                if (edit.advance == 0.0) != (glyph.advance == 0.0)
+                    || edit
+                        .anchors
+                        .as_ref()
+                        .is_some_and(|anchors| *anchors != glyph.anchors)
+                {
+                    return self.build_live(inputs, overrides);
+                }
+                widths.push((id, edit.advance));
+            }
+            return Ok(LiveBuild {
+                font: cached.built.font.with_edited_advances(&widths)?,
+                feature_error: cached.built.feature_error.clone(),
+            });
+        }
+        self.build_live(inputs, overrides)
+    }
+
     /// Build the shaping font of the text line from `committed` with `overrides` in place.
     ///
     /// This is the one layout function of the editor: a drag step passes the values of the
@@ -1789,6 +1850,32 @@ mod live_tests {
     }
 
     const LINES: [&str; 3] = ["بِ بِ", "را", "بلا"];
+
+    #[test]
+    fn sparse_width_edits_match_reassembly_and_keep_valid_font_checksums() {
+        let inputs = Arc::new(arabic());
+        let mut tables = LayoutTables::new();
+        tables
+            .build_shared_live(&inputs, &LayoutOverrides::default())
+            .unwrap();
+        let counts = tables.build_counts();
+        let overrides = LayoutOverrides {
+            glyphs: vec![GlyphOverride {
+                name: "beh-ar".into(),
+                advance: 643.25,
+                anchors: None,
+            }],
+            kerning: Vec::new(),
+        };
+        let fast = tables.build_shared_live(&inputs, &overrides).unwrap();
+        let fresh = build_shaping_font(&inputs.with_overrides(&overrides)).unwrap();
+        assert_eq!(counts, tables.build_counts());
+        assert_eq!(fast.font.bytes(), fresh.bytes());
+        assert_eq!(
+            skrifa::raw::tables::compute_checksum(fast.font.bytes()),
+            0xB1B0_AFBA
+        );
+    }
 
     #[test]
     fn drag_steps_equal_a_fresh_build_of_the_committed_values() {

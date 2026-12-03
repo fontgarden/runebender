@@ -178,11 +178,14 @@ Each row has three discarded warmups and fifteen measured samples, and prints th
 | `cold build` | `LayoutTables::build` on a new builder: the first pass over the feature file, both feature writers, the compile and the shaping font. |
 | `warm, one anchor change` | A rebuild after the first anchor of one glyph moves; the mark writer runs again. |
 | `warm, one kerning change` | A rebuild after the first kerning value changes; the kerning writer runs again. |
-| `warm, no change` | A rebuild with the same inputs; no writer runs, and the feature file is compiled again with the cached lookups. |
+| `warm, no change` | Request a font for identical inputs with the compiled layout held in cache. |
+| `warm, one width change` | Apply a single live advance override to the committed font, including the table checksum and full-font checksum updates. |
 | `shape one line` | Shape one line of the script of the font with the built tables. |
 
 Each change row changes the value by a different amount in each sample, so no build finds its value in the cache.
 Copying the inputs for a change is outside the timer.
+The width row also runs on a 16,384-glyph inventory derived from the Core fixture.
+It measures a gesture against an already prepared source snapshot and checks that no feature or positioning writer ran.
 One edit of one line in the editor costs about the sum of `LayoutInputs::from_project`, one warm change row and `shape one line`.
 Item 5.3 of [the Arabic text layout plan](../design-notes/ARABIC-TEXT-LAYOUT-PLAN.md) sets the budgets for that sum: 4 ms at 6,000 glyphs and 1 ms at 1,000 glyphs.
 

@@ -1788,8 +1788,8 @@ impl LiveLayoutSource {
         } else {
             lock_tables(&self.tables)
         };
-        match tables.build_live(&self.inputs, overrides) {
-            Ok(built) => Some(Arc::new(built.font.into_bytes())),
+        match tables.build_shared_live(&self.inputs, overrides) {
+            Ok(built) => Some(built.font.into_shared_bytes()),
             Err(error) => {
                 runebender::text::shape::log_shaping_failure(&error);
                 None
@@ -1845,7 +1845,8 @@ fn read_live_layout(
             OverrideBasis::at_location(project, location, source)?,
         )
     };
-    let built = lock_tables(tables).build_live(&inputs, &LayoutOverrides::default())?;
+    let inputs = Arc::new(inputs);
+    let built = lock_tables(tables).build_shared_live(&inputs, &LayoutOverrides::default())?;
     Ok(PreparedLayout {
         advances: Arc::new(
             inputs
@@ -1854,10 +1855,10 @@ fn read_live_layout(
                 .map(|glyph| (glyph.name.clone(), glyph.advance))
                 .collect(),
         ),
-        inputs: Arc::new(inputs),
+        inputs,
         basis: Arc::new(basis),
         diagnostics: Arc::new(diagnostics),
-        font: Arc::new(built.font.into_bytes()),
+        font: built.font.into_shared_bytes(),
         error: built.feature_error,
     })
 }

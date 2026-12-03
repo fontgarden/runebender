@@ -80,8 +80,8 @@ pub struct ShapedGlyph {
 /// A compiled shaping font, ready to shape with.
 #[derive(Clone)]
 pub struct ShapingFont {
-    bytes: Vec<u8>,
-    names: Vec<String>,
+    bytes: Arc<Vec<u8>>,
+    names: Arc<Vec<String>>,
     normalized: Vec<f64>,
     glyph_classes: Arc<HashMap<String, u16>>,
     shaper_data: Arc<OnceLock<ShaperData>>,
@@ -146,9 +146,68 @@ impl ShapingFont {
             .map_err(|error| error.to_string())?
             .copy_missing_tables(font);
         let mut patched = self.clone();
-        patched.bytes = builder.build();
+        patched.bytes = Arc::new(builder.build());
         patched.shaper_data = Arc::default();
         Ok(patched)
+    }
+
+    /// Patch individual advances in an internally assembled font with one long metric per glyph.
+    pub(super) fn with_edited_advances(&self, edits: &[(usize, f64)]) -> Result<Self, String> {
+        if edits.is_empty() {
+            return Ok(self.clone());
+        }
+        let mut bytes = self.bytes.as_ref().clone();
+        let font = skrifa::FontRef::new(&bytes).map_err(|error| error.to_string())?;
+        let records = font.table_directory().table_records();
+        let (index, metric) = records
+            .iter()
+            .enumerate()
+            .find(|(_, record)| record.tag() == write_fonts::types::Tag::new(b"hmtx"))
+            .ok_or("missing live hmtx table")?;
+        let head = records
+            .iter()
+            .find(|record| record.tag() == write_fonts::types::Tag::new(b"head"))
+            .ok_or("missing live head table")?;
+        let adjustment = usize::try_from(head.offset())
+            .map_err(|_| "invalid live head offset")?
+            .checked_add(8)
+            .ok_or("invalid live head offset")?;
+        let checksum = 12 + index * 16 + 4;
+        let metrics = usize::try_from(metric.offset()).map_err(|_| "invalid live hmtx offset")?;
+        let mut delta = 0_u32;
+        for &(glyph, advance) in edits {
+            if glyph >= self.names.len() {
+                return Err("glyph index outside live hmtx".into());
+            }
+            let offset = metrics
+                .checked_add(glyph * 4)
+                .ok_or("invalid live metric offset")?;
+            let word = bytes
+                .get_mut(offset..)
+                .and_then(|rest| rest.first_chunk_mut::<2>())
+                .ok_or("truncated live hmtx")?;
+            let previous = u16::from_be_bytes(*word);
+            let next = u16::try_from(round_units(advance.clamp(0.0, f64::from(u16::MAX))))
+                .unwrap_or(u16::MAX);
+            *word = next.to_be_bytes();
+            delta = delta.wrapping_add(u32::from(next).wrapping_sub(u32::from(previous)) << 16);
+        }
+        // The table data and its directory record both contribute the metric checksum delta.
+        for (offset, change) in [
+            (checksum, delta),
+            (adjustment, 0_u32.wrapping_sub(delta.wrapping_mul(2))),
+        ] {
+            let word = bytes
+                .get_mut(offset..)
+                .and_then(|rest| rest.first_chunk_mut::<4>())
+                .ok_or("truncated live font checksum")?;
+            *word = u32::from_be_bytes(*word).wrapping_add(change).to_be_bytes();
+        }
+        Ok(Self {
+            bytes: Arc::new(bytes),
+            shaper_data: Arc::default(),
+            ..self.clone()
+        })
     }
 
     /// Use a complete compiled font and its actual post-table glyph order.
@@ -176,8 +235,8 @@ impl ShapingFont {
             }
         }
         Ok(Self {
-            bytes,
-            names,
+            bytes: Arc::new(bytes),
+            names: Arc::new(names),
             normalized: Vec::new(),
             glyph_classes: Arc::new(glyph_classes),
             shaper_data: Arc::default(),
@@ -197,6 +256,11 @@ impl ShapingFont {
     }
     /// The font as OpenType bytes: the layout tables, advances, character map and glyph names.
     pub fn into_bytes(self) -> Vec<u8> {
+        Arc::unwrap_or_clone(self.bytes)
+    }
+
+    /// Share the assembled binary with a live editor preview.
+    pub fn into_shared_bytes(self) -> Arc<Vec<u8>> {
         self.bytes
     }
 
