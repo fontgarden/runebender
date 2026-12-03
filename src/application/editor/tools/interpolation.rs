@@ -463,6 +463,7 @@ pub(crate) fn command_allowed(action: crate::application::app_action::AppAction)
         action,
         A::Quit
             | A::OpenFont
+            | A::OpenFontFolder
             | A::NewFont
             | A::SaveAs
             | A::RevertToSaved

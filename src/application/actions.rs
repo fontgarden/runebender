@@ -152,7 +152,12 @@ impl Entry {
         let Some(app) = app.workspace.as_ref() else {
             return matches!(
                 self.action,
-                A::Quit | A::NewFont | A::OpenFont | A::Theme(_) | A::ToggleTranslucency
+                A::Quit
+                    | A::NewFont
+                    | A::OpenFont
+                    | A::OpenFontFolder
+                    | A::Theme(_)
+                    | A::ToggleTranslucency
             );
         };
         self.enabled_in_workspace(app)
@@ -272,6 +277,7 @@ impl Entry {
             // The match has no wildcard, so a new action must choose its arm.
             A::Quit
             | A::OpenFont
+            | A::OpenFontFolder
             | A::SaveAs
             | A::Overview
             | A::Tool(_)
@@ -348,6 +354,8 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("Runebender", "Quit Runebender", Some("CmdOrCtrl+Q"), A::Quit),
         item("File", "New Font", Some("CmdOrCtrl+N"), A::NewFont),
         item("File", "Open…", Some("CmdOrCtrl+O"), A::OpenFont),
+        #[cfg(any(target_os = "linux", windows))]
+        item("File", "Open Font Folder…", None, A::OpenFontFolder),
         item("File", "Save", Some("CmdOrCtrl+S"), A::Save),
         item("File", "Save As…", Some("CmdOrCtrl+Shift+S"), A::SaveAs),
         item("File", "Revert to Saved…", None, A::RevertToSaved),
@@ -676,6 +684,8 @@ mod tests {
         assert!(entry(AppAction::Quit).enabled(&app));
         assert!(entry(AppAction::NewFont).enabled(&app));
         assert!(entry(AppAction::OpenFont).enabled(&app));
+        #[cfg(any(target_os = "linux", windows))]
+        assert!(entry(AppAction::OpenFontFolder).enabled(&app));
         assert!(entry(AppAction::Theme("gray")).enabled(&app));
         assert!(entry(AppAction::Theme("gray")).checked(&app).unwrap());
         assert!(!entry(AppAction::Save).enabled(&app));

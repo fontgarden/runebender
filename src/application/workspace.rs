@@ -543,6 +543,24 @@ pub(crate) enum DirtyDecision {
     Cancel,
 }
 
+fn dialog_home(
+    windows: bool,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let var = |key| env(key).filter(|value| !value.is_empty());
+    if windows {
+        var("USERPROFILE")
+            .or_else(|| {
+                let mut path = var("HOMEDRIVE")?;
+                path.push(var("HOMEPATH")?);
+                Some(path)
+            })
+            .map(Into::into)
+    } else {
+        var("HOME").map(Into::into)
+    }
+}
+
 impl AppState {
     /// Opens `path`, or starts an in-memory untitled font in the glyph grid.
     pub(crate) fn open(path: Option<&std::path::Path>) -> Self {
@@ -688,16 +706,22 @@ impl AppState {
             self.welcome_palette = Arc::new(Palette::load(id));
             return;
         }
-        if action == crate::application::app_action::AppAction::OpenFont {
+        use crate::application::app_action::AppAction;
+        if matches!(action, AppAction::OpenFont | AppAction::OpenFontFolder) {
             let directory = self
                 .workspace
                 .as_ref()
                 .filter(|workspace| !workspace.untitled)
                 .and_then(|workspace| workspace.font.document_source().parent())
                 .map(std::path::Path::to_path_buf)
-                .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from))
+                .or_else(|| dialog_home(cfg!(windows), |key| std::env::var_os(key)))
                 .unwrap_or_else(|| std::path::PathBuf::from("."));
-            if let Some(path) = dialogs::font(&directory)
+            let path = if action == AppAction::OpenFontFolder {
+                dialogs::folder(&directory)
+            } else {
+                dialogs::font(&directory)
+            };
+            if let Some(path) = path
                 && self.confirm_replacement("opening another font")
             {
                 self.open_path(&path);
@@ -848,6 +872,27 @@ pub(crate) struct TextProofCapture {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn open_dialog_uses_the_platform_home_directory() {
+        let get = |key: &str| match key {
+            "HOME" => Some("/home/editor".into()),
+            "HOMEDRIVE" => Some("C:".into()),
+            "HOMEPATH" => Some(r"\Users\editor".into()),
+            _ => None,
+        };
+        let home = |path: &str| Some(std::path::PathBuf::from(path));
+        assert_eq!(super::dialog_home(false, get), home("/home/editor"));
+        assert_eq!(super::dialog_home(true, get), home(r"C:\Users\editor"));
+        assert_eq!(
+            super::dialog_home(true, |k| if k == "USERPROFILE" {
+                Some("profile".into())
+            } else {
+                get(k)
+            }),
+            home("profile")
+        );
+    }
+
     use super::*;
 
     #[test]

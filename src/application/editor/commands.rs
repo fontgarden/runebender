@@ -1047,7 +1047,7 @@ impl Workspace {
                 }
                 self.save();
             }
-            A::OpenFont => unreachable!("Open belongs to AppState"),
+            A::OpenFont | A::OpenFontFolder => unreachable!("Open belongs to AppState"),
             A::SaveAs => {
                 self.command_save_as();
             }

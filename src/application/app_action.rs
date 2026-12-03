@@ -22,6 +22,7 @@ use crate::application::workspace::Tool;
 pub(crate) enum AppAction {
     Quit,
     OpenFont,
+    OpenFontFolder,
     SaveAs,
     RevertToSaved,
     ExportFont,
