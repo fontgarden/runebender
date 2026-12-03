@@ -164,6 +164,128 @@ pub(crate) fn glyph_category_from_values<'a>(
     })
 }
 
+pub(super) const FONT_INFO_OVERRIDES_KEY: &str = "com.runebender.compiler.fontInfoOverrides";
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+pub(super) struct FontInfoOverrides {
+    lowest_rec_ppem: Option<u16>,
+    family_class: Option<i16>,
+    panose: Option<fontir::ir::Panose>,
+    unicode_range_bits: Option<std::collections::BTreeSet<u32>>,
+    codepage_range_bits: Option<std::collections::BTreeSet<u32>>,
+    gasp: Vec<write_fonts::tables::gasp::GaspRange>,
+}
+
+impl FontInfoOverrides {
+    fn new(info: &CanonicalFontInfo) -> Result<Option<Self>, String> {
+        use write_fonts::tables::gasp::{GaspRange, GaspRangeBehavior};
+
+        let info = &info.open_type;
+        if info.lowest_rec_ppem.is_none()
+            && info.family_class.is_none()
+            && info.panose.is_none()
+            && info.unicode_ranges.is_none()
+            && info.code_page_ranges.is_none()
+            && info.gasp_ranges.is_none()
+        {
+            return Ok(None);
+        }
+        let panose = info
+            .panose
+            .map(panose)
+            .transpose()
+            .map_err(|_| "OS/2 PANOSE value exceeds one byte")?;
+        let gasp = info
+            .gasp_ranges
+            .iter()
+            .flatten()
+            .map(|range| {
+                let limit = u16::try_from(range.max_ppem)
+                    .map_err(|_| "gasp range exceeds the OpenType limit")?;
+                let mask = range.behavior_bits().fold(0, |mask, bit| mask | (1 << bit));
+                Ok::<_, String>(GaspRange::new(
+                    limit,
+                    GaspRangeBehavior::from_bits_truncate(mask),
+                ))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Some(Self {
+            lowest_rec_ppem: info
+                .lowest_rec_ppem
+                .map(u16::try_from)
+                .transpose()
+                .map_err(|_| "head lowest recommended PPEM exceeds the OpenType limit")?,
+            family_class: info.family_class.map(i16::from_be_bytes),
+            panose,
+            unicode_range_bits: range_bits(info.unicode_ranges.as_deref(), 128)?,
+            codepage_range_bits: range_bits(info.code_page_ranges.as_deref(), 64)?,
+            gasp,
+        }))
+    }
+
+    pub(super) fn apply_to(&self, misc: &mut fontir::ir::MiscMetadata) {
+        if let Some(lowest_rec_ppem) = self.lowest_rec_ppem {
+            misc.lowest_rec_ppm = lowest_rec_ppem;
+        }
+        misc.family_class = self.family_class;
+        misc.panose.clone_from(&self.panose);
+        misc.unicode_range_bits = self
+            .unicode_range_bits
+            .as_ref()
+            .map(|bits| bits.iter().copied().collect());
+        misc.codepage_range_bits = self
+            .codepage_range_bits
+            .as_ref()
+            .map(|bits| bits.iter().copied().collect());
+        misc.gasp.clone_from(&self.gasp);
+    }
+}
+
+fn panose(values: [u32; 10]) -> Result<fontir::ir::Panose, std::num::TryFromIntError> {
+    let [
+        family_type,
+        serif_style,
+        weight,
+        proportion,
+        contrast,
+        stroke_variation,
+        arm_style,
+        letterform,
+        midline,
+        x_height,
+    ] = values.map(u8::try_from);
+    Ok(fontir::ir::Panose {
+        family_type: family_type?,
+        serif_style: serif_style?,
+        weight: weight?,
+        proportion: proportion?,
+        contrast: contrast?,
+        stroke_variation: stroke_variation?,
+        arm_style: arm_style?,
+        letterform: letterform?,
+        midline: midline?,
+        x_height: x_height?,
+    })
+}
+
+fn range_bits(
+    values: Option<&[u8]>,
+    limit: u8,
+) -> Result<Option<std::collections::BTreeSet<u32>>, String> {
+    values
+        .map(|bits| {
+            bits.iter()
+                .map(|&bit| {
+                    if bit >= limit {
+                        return Err(format!("OS/2 range bit {bit} is outside 0..{limit}"));
+                    }
+                    Ok(u32::from(bit))
+                })
+                .collect()
+        })
+        .transpose()
+}
+
 pub(super) fn apply(font: &mut babelfont::Font, info: &CanonicalFontInfo) -> Result<(), String> {
     font.date = match &info.open_type_head_created {
         Some(raw) => {
@@ -193,8 +315,20 @@ pub(super) fn apply(font: &mut babelfont::Font, info: &CanonicalFontInfo) -> Res
         license => license, license_url => license_url, version => version,
         unique_id => unique_id, sample_text => sample_text, full_name => full_name,
         postscript_name => postscript_name, typographic_family => typographic_family,
-        typographic_subfamily => typographic_subfamily, wws_family_name => wws_family_name,
+        wws_family_name => wws_family_name,
         wws_subfamily_name => wws_subfamily_name,
+    }
+    font.names.typographic_subfamily = info
+        .names
+        .typographic_subfamily
+        .as_deref()
+        .or(info.names.style_name.as_deref())
+        .map_or_else(Default::default, Into::into);
+    if let Some(overrides) = FontInfoOverrides::new(info)? {
+        font.format_specific.insert(
+            FONT_INFO_OVERRIDES_KEY.into(),
+            serde_json::to_value(overrides).map_err(|error| error.to_string())?,
+        );
     }
     font.note.clone_from(&info.note);
     font.version = (
@@ -264,6 +398,22 @@ pub(super) fn metrics(
         SuperscriptYSize => superscript_y_size, SuperscriptXOffset => superscript_x_offset,
         SuperscriptYOffset => superscript_y_offset, StrikeoutSize => strikeout_size,
         StrikeoutPosition => strikeout_position,
+    }
+    for (key, value) in [
+        (
+            babelfont::MetricType::UnderlinePosition,
+            info.metrics.underline_position,
+        ),
+        (
+            babelfont::MetricType::UnderlineThickness,
+            info.metrics.underline_thickness,
+        ),
+    ] {
+        if let Some(value) = value {
+            master
+                .metrics
+                .insert(key, metric(&format!("{key:?}"), value)?);
+        }
     }
     for (key, value) in [
         (
@@ -553,6 +703,99 @@ fn compose_rule_substitutions<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exports_authored_ufo_opentype_fields() {
+        use norad::fontinfo::{GaspBehavior, GaspRangeRecord, Os2FamilyClass, Os2Panose};
+        use skrifa::{MetadataProvider as _, raw::TableProvider as _, string::StringId};
+
+        let original = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core-Regular.ufo");
+        let mut ufo = norad::Font::load(original).unwrap();
+        let info = &mut ufo.font_info;
+        info.open_type_name_preferred_family_name = Some("Typographic Family".into());
+        info.open_type_name_preferred_subfamily_name = Some("Preferred Regular".into());
+        info.postscript_underline_position = Some(-83.0);
+        info.postscript_underline_thickness = Some(44.0);
+        info.open_type_head_lowest_rec_ppem = Some(13);
+        info.open_type_os2_family_class = Some(Os2FamilyClass {
+            class_id: 8,
+            subclass_id: 2,
+        });
+        let panose = Os2Panose {
+            family_type: 2,
+            serif_style: 11,
+            weight: 5,
+            proportion: 3,
+            contrast: 2,
+            stroke_variation: 2,
+            arm_style: 3,
+            letterform: 2,
+            midline: 2,
+            x_height: 4,
+        };
+        info.open_type_os2_panose = Some(panose);
+        info.open_type_os2_unicode_ranges = Some(vec![0, 37, 100]);
+        info.open_type_os2_code_page_ranges = Some(vec![9, 63]);
+        info.open_type_gasp_range_records = Some(vec![
+            GaspRangeRecord {
+                range_max_ppem: 15,
+                range_gasp_behavior: vec![GaspBehavior::DoGray],
+            },
+            GaspRangeRecord {
+                range_max_ppem: 65_535,
+                range_gasp_behavior: vec![GaspBehavior::SymmetricSmoothing, GaspBehavior::Gridfit],
+            },
+        ]);
+        let canonical = CanonicalFontInfo::from_ufo(info).unwrap();
+        let mut reconstructed = info.clone();
+        crate::font::model::font_info::clear_canonical_font_info_fields(&mut reconstructed);
+        canonical.write_to_ufo(&mut reconstructed).unwrap();
+        assert_eq!(&reconstructed, &*info);
+
+        let scratch = tempfile::tempdir().unwrap();
+        let source = scratch.path().join("Font.ufo");
+        ufo.save(&source).unwrap();
+        let project = crate::font::project::Project::load(&source).unwrap();
+        let compiled = crate::font::compiler::CompiledFont::export(
+            project.babelfont_snapshot().unwrap(),
+            Default::default(),
+        )
+        .unwrap();
+        let font = skrifa::FontRef::new(&compiled.bytes).unwrap();
+        let os2 = font.os2().unwrap();
+        assert_eq!(os2.s_family_class(), 0x0802);
+        assert_eq!(os2.panose_10(), &[2, 11, 5, 3, 2, 2, 3, 2, 2, 4]);
+        assert_eq!(os2.ul_unicode_range_1(), 1);
+        assert_eq!(os2.ul_unicode_range_2(), 1 << 5);
+        assert_eq!(os2.ul_unicode_range_3(), 0);
+        assert_eq!(os2.ul_unicode_range_4(), 1 << 4);
+        assert_eq!(os2.ul_code_page_range_1(), Some(1 << 9));
+        assert_eq!(os2.ul_code_page_range_2(), Some(1 << 31));
+        assert_eq!(font.head().unwrap().lowest_rec_ppem(), 13);
+        let post = font.post().unwrap();
+        assert_eq!(post.underline_position().to_i16(), -83);
+        assert_eq!(post.underline_thickness().to_i16(), 44);
+        let gasp = font.gasp().unwrap();
+        let ranges = gasp.gasp_ranges();
+        assert_eq!(ranges.len(), 2);
+        assert_eq!(ranges[0].range_max_ppem(), 15);
+        assert_eq!(ranges[0].range_gasp_behavior().bits(), 2);
+        assert_eq!(ranges[1].range_max_ppem(), 65_535);
+        assert_eq!(ranges[1].range_gasp_behavior().bits(), 9);
+        for (id, expected) in [
+            (StringId::TYPOGRAPHIC_FAMILY_NAME, "Typographic Family"),
+            (StringId::TYPOGRAPHIC_SUBFAMILY_NAME, "Preferred Regular"),
+        ] {
+            assert_eq!(
+                font.localized_strings(id)
+                    .english_or_first()
+                    .unwrap()
+                    .to_string(),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn compiler_quantization_is_checked_and_does_not_change_exact_inputs() {

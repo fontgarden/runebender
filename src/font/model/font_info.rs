@@ -69,6 +69,10 @@ pub struct CanonicalFontMetrics {
     pub cap_height: Option<f64>,
     /// Italic angle in counter-clockwise degrees.
     pub italic_angle: Option<f64>,
+    /// PostScript underline position in font units.
+    pub underline_position: Option<f64>,
+    /// PostScript underline thickness in font units.
+    pub underline_thickness: Option<f64>,
 }
 
 impl CanonicalFontMetrics {
@@ -177,6 +181,53 @@ pub struct CanonicalOpenTypeMetrics {
     pub win_descent: Option<u32>,
 }
 
+/// A source gasp range with its behavior bits in the authored order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanonicalGaspRange {
+    /// Inclusive upper limit, in pixels per em.
+    pub max_ppem: u32,
+    behavior: Vec<GaspBehavior>,
+}
+
+impl CanonicalGaspRange {
+    /// Behavior bit numbers in source order.
+    pub fn behavior_bits(&self) -> impl Iterator<Item = u8> + '_ {
+        self.behavior.iter().map(|behavior| *behavior as u8)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum GaspBehavior {
+    Gridfit = 0,
+    DoGray = 1,
+    SymmetricGridfit = 2,
+    SymmetricSmoothing = 3,
+}
+
+impl From<norad::fontinfo::GaspBehavior> for GaspBehavior {
+    fn from(behavior: norad::fontinfo::GaspBehavior) -> Self {
+        use norad::fontinfo::GaspBehavior as UfoBehavior;
+        match behavior {
+            UfoBehavior::Gridfit => Self::Gridfit,
+            UfoBehavior::DoGray => Self::DoGray,
+            UfoBehavior::SymmetricGridfit => Self::SymmetricGridfit,
+            UfoBehavior::SymmetricSmoothing => Self::SymmetricSmoothing,
+        }
+    }
+}
+
+impl From<GaspBehavior> for norad::fontinfo::GaspBehavior {
+    fn from(behavior: GaspBehavior) -> Self {
+        match behavior {
+            GaspBehavior::Gridfit => Self::Gridfit,
+            GaspBehavior::DoGray => Self::DoGray,
+            GaspBehavior::SymmetricGridfit => Self::SymmetricGridfit,
+            GaspBehavior::SymmetricSmoothing => Self::SymmetricSmoothing,
+        }
+    }
+}
+
 /// Exact non-metric OpenType values read by the current compiler.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CanonicalOpenTypeInfo {
@@ -192,6 +243,18 @@ pub struct CanonicalOpenTypeInfo {
     pub width_class: Option<OpenTypeWidthClass>,
     /// Four-byte OS/2 vendor identifier.
     pub vendor_id: Option<String>,
+    /// Minimum recommended pixels per em for the head table.
+    pub lowest_rec_ppem: Option<u32>,
+    /// OS/2 family class and subclass in byte order.
+    pub family_class: Option<[u8; 2]>,
+    /// OS/2 PANOSE classification in source order.
+    pub panose: Option<[u32; 10]>,
+    /// Unicode range bit indices in source order.
+    pub unicode_ranges: Option<Vec<u8>>,
+    /// Code-page range bit indices in source order.
+    pub code_page_ranges: Option<Vec<u8>>,
+    /// OpenType rasterization preferences by pixel size.
+    pub gasp_ranges: Option<Vec<CanonicalGaspRange>>,
 }
 
 /// Canonical per-source font information used by current Runebender behavior.
@@ -250,6 +313,8 @@ impl CanonicalFontInfo {
             x_height: info.x_height,
             cap_height: info.cap_height,
             italic_angle: info.italic_angle,
+            underline_position: info.postscript_underline_position,
+            underline_thickness: info.postscript_underline_thickness,
         };
         validate_metrics(&metrics)?;
         Ok(Self {
@@ -309,6 +374,40 @@ impl CanonicalFontInfo {
                 weight_class: info.open_type_os2_weight_class,
                 width_class: info.open_type_os2_width_class.map(width_class_from_ufo),
                 vendor_id: info.open_type_os2_vendor_id.clone(),
+                lowest_rec_ppem: info.open_type_head_lowest_rec_ppem,
+                family_class: info
+                    .open_type_os2_family_class
+                    .map(|class| [class.class_id, class.subclass_id]),
+                panose: info.open_type_os2_panose.map(|panose| {
+                    [
+                        panose.family_type,
+                        panose.serif_style,
+                        panose.weight,
+                        panose.proportion,
+                        panose.contrast,
+                        panose.stroke_variation,
+                        panose.arm_style,
+                        panose.letterform,
+                        panose.midline,
+                        panose.x_height,
+                    ]
+                }),
+                unicode_ranges: info.open_type_os2_unicode_ranges.clone(),
+                code_page_ranges: info.open_type_os2_code_page_ranges.clone(),
+                gasp_ranges: info.open_type_gasp_range_records.as_ref().map(|ranges| {
+                    ranges
+                        .iter()
+                        .map(|range| CanonicalGaspRange {
+                            max_ppem: range.range_max_ppem,
+                            behavior: range
+                                .range_gasp_behavior
+                                .iter()
+                                .copied()
+                                .map(Into::into)
+                                .collect(),
+                        })
+                        .collect()
+                }),
             },
             open_type_head_created: info.open_type_head_created.clone(),
             note: info.note.clone(),
@@ -387,6 +486,8 @@ impl CanonicalFontInfo {
         output.x_height = self.metrics.x_height;
         output.cap_height = self.metrics.cap_height;
         output.italic_angle = self.metrics.italic_angle;
+        output.postscript_underline_position = self.metrics.underline_position;
+        output.postscript_underline_thickness = self.metrics.underline_thickness;
 
         let metrics = &self.open_type_metrics;
         output.open_type_hhea_ascender = metrics.hhea_ascender;
@@ -423,6 +524,55 @@ impl CanonicalFontInfo {
         output
             .open_type_os2_selection
             .clone_from(&self.open_type.fs_selection);
+        output.open_type_head_lowest_rec_ppem = self.open_type.lowest_rec_ppem;
+        output.open_type_os2_family_class =
+            self.open_type.family_class.map(|[class_id, subclass_id]| {
+                norad::fontinfo::Os2FamilyClass {
+                    class_id,
+                    subclass_id,
+                }
+            });
+        output.open_type_os2_panose = self.open_type.panose.map(
+            |[
+                family_type,
+                serif_style,
+                weight,
+                proportion,
+                contrast,
+                stroke_variation,
+                arm_style,
+                letterform,
+                midline,
+                x_height,
+            ]| norad::fontinfo::Os2Panose {
+                family_type,
+                serif_style,
+                weight,
+                proportion,
+                contrast,
+                stroke_variation,
+                arm_style,
+                letterform,
+                midline,
+                x_height,
+            },
+        );
+        output
+            .open_type_os2_unicode_ranges
+            .clone_from(&self.open_type.unicode_ranges);
+        output
+            .open_type_os2_code_page_ranges
+            .clone_from(&self.open_type.code_page_ranges);
+        output.open_type_gasp_range_records = self.open_type.gasp_ranges.as_ref().map(|ranges| {
+            ranges
+                .iter()
+                .map(|range| norad::fontinfo::GaspRangeRecord {
+                    range_max_ppem: range.max_ppem,
+                    range_gasp_behavior: range.behavior.iter().copied().map(Into::into).collect(),
+                })
+                .collect()
+        });
+
         output.open_type_os2_weight_class = self.open_type.weight_class;
         output.open_type_os2_width_class = self.open_type.width_class.map(width_class_to_ufo);
         output
@@ -458,6 +608,8 @@ fn validate_metrics(metrics: &CanonicalFontMetrics) -> Result<(), CanonicalFontI
         ("x-height", metrics.x_height),
         ("cap height", metrics.cap_height),
         ("italic angle", metrics.italic_angle),
+        ("underline position", metrics.underline_position),
+        ("underline thickness", metrics.underline_thickness),
     ] {
         if value.is_some_and(|value| !value.is_finite()) {
             return Err(CanonicalFontInfoError::NonFinite(name));

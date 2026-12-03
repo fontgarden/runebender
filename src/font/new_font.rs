@@ -76,7 +76,7 @@ pub(super) fn specification(
             descender: Some(DESCENDER),
             x_height: Some(X_HEIGHT),
             cap_height: Some(CAP_HEIGHT),
-            italic_angle: None,
+            ..CanonicalFontMetrics::default()
         },
         open_type: super::model::font_info::CanonicalOpenTypeInfo {
             weight_class: Some(weight_class.max(1)),

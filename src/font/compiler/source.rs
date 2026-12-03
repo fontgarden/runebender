@@ -7,6 +7,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::sync::mpsc;
 
+use super::metadata::{FONT_INFO_OVERRIDES_KEY, FontInfoOverrides};
 use babelfont::convertors::fontir::{BabelfontIrSource, CompilationOptions};
 use fontdrasil::{coords::NormalizedLocation, orchestration::Work, types::GlyphName};
 use fontir::{
@@ -119,6 +120,7 @@ pub(super) struct CompilerSource {
     classes: Vec<(GlyphName, Option<GlyphClassDef>)>,
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
+    font_info: Option<FontInfoOverrides>,
     glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
 }
 
@@ -139,6 +141,12 @@ impl CompilerSource {
             .remove(VARIATIONS_KEY)
             .or_else(|| font.format_specific.remove(STATIC_RULES_KEY))
             .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let font_info = font
+            .format_specific
+            .remove(FONT_INFO_OVERRIDES_KEY)
+            .map(serde_json::from_value::<FontInfoOverrides>)
             .transpose()
             .map_err(|error| error.to_string())?;
         let instance_style = font
@@ -197,6 +205,7 @@ impl CompilerSource {
             classes,
             variations,
             instance_style,
+            font_info,
             glyph_order_output: None,
         })
     }
@@ -208,6 +217,7 @@ struct MetadataWork {
     classes: Vec<(GlyphName, Option<GlyphClassDef>)>,
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
+    font_info: Option<FontInfoOverrides>,
     glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
 }
 
@@ -240,10 +250,13 @@ impl Work<Context, WorkId, Error> for MetadataWork {
             }
             context.preliminary_gdef_categories.set(gdef);
         }
-        if self.variations.is_some() || self.instance_style.is_some() {
+        if self.variations.is_some() || self.instance_style.is_some() || self.font_info.is_some() {
             let mut metadata = produced.static_metadata.get().as_ref().clone();
             if let Some(variations) = &self.variations {
                 metadata.variations = Some(variations.clone());
+            }
+            if let Some(font_info) = &self.font_info {
+                font_info.apply_to(&mut metadata.misc);
             }
             if let Some((family, style)) = &self.instance_style {
                 let inferred_family = || {
@@ -300,6 +313,7 @@ impl Source for CompilerSource {
         if self.classes.is_empty()
             && self.variations.is_none()
             && self.instance_style.is_none()
+            && self.font_info.is_none()
             && self.glyph_order_output.is_none()
         {
             return Ok(inner);
@@ -309,6 +323,7 @@ impl Source for CompilerSource {
             classes: self.classes.clone(),
             variations: self.variations.clone(),
             instance_style: self.instance_style.clone(),
+            font_info: self.font_info.clone(),
             glyph_order_output: self.glyph_order_output.clone(),
         }))
     }
