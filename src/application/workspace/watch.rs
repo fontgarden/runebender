@@ -108,9 +108,14 @@ impl Interests {
 }
 
 fn absolute(path: &Path) -> Option<PathBuf> {
-    path.canonicalize()
-        .or_else(|_| std::path::absolute(path))
-        .ok()
+    let full = std::path::absolute(path).ok()?;
+    // New sources or proof directories may not exist. Resolve the watched ancestor
+    // so a path under /tmp and its macOS event under /private/tmp compare equal.
+    full.ancestors().find_map(|path| {
+        let existing = path.canonicalize().ok()?;
+        let suffix = full.strip_prefix(path).ok()?;
+        Some(existing.join(suffix))
+    })
 }
 
 /// Watches the current document for as long as its workspace is mounted.
@@ -168,18 +173,25 @@ impl DiskWatch {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .paths();
+        if paths == self.paths {
+            return;
+        }
+        let mut registrations = watcher.paths_mut();
         self.paths.retain(|path, mode| {
             if paths.get(path) == Some(mode) {
                 true
             } else {
-                let _ = watcher.unwatch(path);
+                let _ = registrations.remove(path);
                 false
             }
         });
         for (path, mode) in paths {
-            if !self.paths.contains_key(&path) && watcher.watch(&path, mode).is_ok() {
+            if !self.paths.contains_key(&path) && registrations.add(&path, mode).is_ok() {
                 self.paths.insert(path, mode);
             }
+        }
+        if registrations.commit().is_err() {
+            self.paths.clear();
         }
     }
 }
@@ -214,7 +226,11 @@ mod tests {
                 |_| None,
             );
         }
-        std::fs::write(second.join("changed.glif"), b"<glyph/>").unwrap();
+        let writer = std::thread::spawn(move || {
+            // FSEvents starts its run loop asynchronously after registration.
+            std::thread::sleep(Duration::from_millis(300));
+            std::fs::write(second.join("changed.glif"), b"<glyph/>").unwrap();
+        });
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()
@@ -231,6 +247,7 @@ mod tests {
                 _
             )))
         ));
+        writer.join().unwrap();
         drop(watcher);
         std::fs::remove_dir_all(&root).unwrap();
     }
