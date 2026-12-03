@@ -496,7 +496,7 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                         },
                         "Show proof",
                         |app: &mut Workspace| {
-                            app.preview.preview_visible = !app.preview.preview_visible
+                            app.preview.preview_visible = !app.preview.preview_visible;
                         },
                     )
                     .icon_size(STATUS_ICON_SIZE)
@@ -507,7 +507,7 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                         "invert",
                         "Invert proof",
                         |app: &mut Workspace| {
-                            app.preview.preview_invert = !app.preview.preview_invert
+                            app.preview.preview_invert = !app.preview.preview_invert;
                         },
                     )
                     .icon_size(STATUS_ICON_SIZE)
