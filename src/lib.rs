@@ -39,6 +39,7 @@ pub mod analysis;
 pub mod automation;
 pub mod font;
 pub mod formats;
+mod helper_process;
 pub mod outline;
 // Test fixtures stay private so downstream crates cannot depend on them.
 #[cfg(test)]

@@ -30,6 +30,7 @@ use crate::font::LayerView;
 use crate::font::project::Project;
 use crate::font::proposal;
 use crate::font::variable::{GlyphLayerAddress, LayerId, SourceId};
+use crate::helper_process;
 use crate::workflows::graph::{Kind, NodeGraph, NodeType, Port, Registry, RowsInputEncoding};
 use crate::workflows::process::{
     self, OutputStream, ProcessCancellation, ProcessLimits, ProcessOutcome,
@@ -1505,7 +1506,7 @@ fn run_tool_node(
         .cloned()
         .or_else(|| find_on_path(tool))
         .ok_or_else(|| format!("{tool} is not installed"))?;
-    let mut cmd = std::process::Command::new(&binary);
+    let mut cmd = helper_process::command(&binary, &[]);
     cmd.arg("run").arg(task);
     let mut source: Option<PathBuf> = None;
     let mut rows_bytes = 0;

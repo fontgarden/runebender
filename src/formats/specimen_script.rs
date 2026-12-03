@@ -8,19 +8,23 @@
 //! The renderer writes the compiled font to a temporary TTF, prepends `FONT_PATH` and
 //! `FONT_FAMILY`, and runs the installed `designbot` or `drawbot` command with a time limit.
 //! The temporary directory is removed on success or failure.
+//! DesignBot's script has a stable path in the user's private cache so Cargo can reuse its build.
 //!
 //! Known gaps:
-//! - Scriptes run with the designer's own permissions; they are trusted code, like a
+//! - Scripts run with the designer's own permissions; they are trusted code, like a
 //!   Python recipe, and are not sandboxed.
 //! - `DesignBot` compiles the script with Cargo. The first render on a machine takes minutes
 //!   while its dependency cache warms; later edits recompile only the script.
 
-use std::io::Read as _;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::fs::{self, File};
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::helper_process::{self, TemporaryDirectory, create_private_directory};
 
 use super::designbot::{RendererIdentity, hash_executable, resolve_tool};
 
@@ -134,7 +138,7 @@ fn renderer(language: ScriptLanguage) -> Result<std::path::PathBuf, String> {
             path
         };
         return if path.is_file() {
-            Ok(path)
+            std::path::absolute(path).map_err(|error| format!("{label} unavailable: {error}"))
         } else {
             Err(format!(
                 "{label} unavailable: the configured path {} is not a file",
@@ -146,7 +150,7 @@ fn renderer(language: ScriptLanguage) -> Result<std::path::PathBuf, String> {
         && language == ScriptLanguage::Drawbot
         && let Some(path) = crate::workflows::python_environment::command(name)
     {
-        return Ok(path);
+        return std::path::absolute(path).map_err(|error| format!("{label} unavailable: {error}"));
     }
     resolve_tool(variable, name, label)
 }
@@ -162,60 +166,56 @@ pub struct RenderedSpecimenScript {
 
 /// Render a script against compiled font bytes. Runs off the UI thread.
 pub fn render(script: &SpecimenScript, font: &[u8]) -> Result<RenderedSpecimenScript, String> {
-    use std::sync::atomic::{AtomicU64, Ordering};
     script.validate()?;
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "runebender-specimen-script-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir(&dir).map_err(|error| error.to_string())?;
-    struct Cleanup<'a>(&'a Path);
-    impl Drop for Cleanup<'_> {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(self.0);
-        }
-    }
-    let _cleanup = Cleanup(&dir);
+    let temporary =
+        TemporaryDirectory::new("runebender-specimen-script").map_err(|error| error.to_string())?;
+    let dir = temporary.path();
     let font_path = dir.join("font.ttf");
-    std::fs::write(&font_path, font).map_err(|error| error.to_string())?;
+    fs::write(&font_path, font).map_err(|error| error.to_string())?;
     let family = family_name(font)?;
     let output = dir.join("specimen.png");
-    let (label, executable, source, arguments, limit) = match script.language {
+    let (label, executable, arguments, limit, extra_environment, _cache_lock) = match script
+        .language
+    {
         ScriptLanguage::Designbot => {
-            // DesignBot keys its compile cache by the script's path, so every DesignBot script
-            // is written to one fixed path: an edit then recompiles only the script, not every
-            // dependency. The lock below keeps two renders from sharing that file at once.
-            let stable = std::env::temp_dir().join("runebender-designbot-specimen");
-            std::fs::create_dir_all(&stable).map_err(|error| error.to_string())?;
-            let source_path = stable.join("specimen.rs");
-            let preamble = format!(
-                "#[allow(dead_code)]\nconst FONT_PATH: &str = {};\n#[allow(dead_code)]\nconst FONT_FAMILY: &str = {};\n\n",
+            let executable = renderer(ScriptLanguage::Designbot)?;
+            let code = format!(
+                "#[allow(dead_code)]\nconst FONT_PATH: &str = {};\n#[allow(dead_code)]\nconst FONT_FAMILY: &str = {};\n\n{}",
                 rust_string(&font_path.to_string_lossy()),
                 rust_string(&family),
+                script.code,
             );
+            let cache_home = specimen_cache_home()?;
+            let (source, lock) = write_cached_script(&cache_home, &code).map_err(|error| {
+                format!(
+                    "DesignBot specimen cache in {}: {error}",
+                    cache_home.display()
+                )
+            })?;
             (
                 "DesignBot",
-                renderer(ScriptLanguage::Designbot)?,
-                (source_path.clone(), preamble),
+                executable,
                 vec![
                     "--render".into(),
-                    source_path.into_os_string(),
+                    source.into_os_string(),
                     "--output".into(),
                     output.clone().into_os_string(),
                     "--raw".into(),
                 ],
                 DESIGNBOT_TIME_LIMIT,
+                &["CARGO_HOME", "RUSTUP_HOME"][..],
+                Some(lock),
             )
         }
         ScriptLanguage::Drawbot => {
             let source_path = dir.join("specimen.py");
-            let preamble = format!(
-                "FONT_PATH = {}\nFONT_FAMILY = {}\n\n",
+            let code = format!(
+                "FONT_PATH = {}\nFONT_FAMILY = {}\n\n{}",
                 python_string(&font_path.to_string_lossy()),
                 python_string(&family),
+                script.code,
             );
+            fs::write(&source_path, code).map_err(|error| error.to_string())?;
             (
                 "DrawBot",
                 renderer(ScriptLanguage::Drawbot).map_err(|error| {
@@ -223,29 +223,21 @@ pub fn render(script: &SpecimenScript, font: &[u8]) -> Result<RenderedSpecimenSc
                         "{error}; install drawbot-skia in ~/Runebender/python, or set drawbot under [specimen] in ~/.config/runebender/config.toml"
                     )
                 })?,
-                (source_path.clone(), preamble),
                 vec![source_path.into_os_string(), output.clone().into_os_string()],
                 DRAWBOT_TIME_LIMIT,
+                &[][..],
+                None,
             )
         }
     };
-    let (source_path, preamble) = source;
-    static DESIGNBOT: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _exclusive = (script.language == ScriptLanguage::Designbot).then(|| {
-        DESIGNBOT
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    });
-    std::fs::write(&source_path, format!("{preamble}{}", script.code))
-        .map_err(|error| error.to_string())?;
     let executable_sha256 = hash_executable(&executable)?;
     let errors = dir.join("errors.txt");
-    let mut child = Command::new(&executable)
+    let mut child = helper_process::command(&executable, extra_environment)
         .args(&arguments)
-        .current_dir(&dir)
+        .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(std::fs::File::create(&errors).map_err(|error| error.to_string())?)
+        .stderr(File::create(&errors).map_err(|error| error.to_string())?)
         .spawn()
         .map_err(|error| format!("{label} unavailable: {error}"))?;
     let start = Instant::now();
@@ -289,6 +281,150 @@ pub fn render(script: &SpecimenScript, font: &[u8]) -> Result<RenderedSpecimenSc
             .into(),
         },
     })
+}
+
+fn specimen_cache_home() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
+        && path.is_absolute()
+    {
+        return Ok(path);
+    }
+    let home = std::env::home_dir()
+        .filter(|path| path.is_absolute())
+        .ok_or("DesignBot needs an absolute user cache or home directory")?;
+    Ok(home.join(if cfg!(target_os = "macos") {
+        "Library/Caches"
+    } else if cfg!(windows) {
+        "AppData/Local"
+    } else {
+        ".cache"
+    }))
+}
+
+fn write_cached_script(cache_home: &Path, code: &str) -> io::Result<(PathBuf, File)> {
+    let directory = designbot_cache_directory(cache_home)?;
+    // DesignBot keys its Cargo build by the source path.
+    // Hold the file lock through the render so concurrent editors use the same path safely.
+    let lock = lock_cached_script(&directory.join("render.lock"))?;
+    let source = directory.join("specimen.rs");
+    match fs::symlink_metadata(&source) {
+        Ok(metadata) if !metadata.is_file() => return Err(invalid_cache_entry(&source)),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let stage = TemporaryDirectory::new_in(&directory, "stage")?;
+    let staged = stage.path().join("specimen.rs");
+    fs::write(&staged, code)?;
+    fs::rename(staged, &source)?;
+    Ok((source, lock))
+}
+
+fn designbot_cache_directory(cache_home: &Path) -> io::Result<PathBuf> {
+    let cache_home: PathBuf = cache_home.components().collect();
+    fs::create_dir_all(&cache_home)?;
+    let metadata = fs::symlink_metadata(&cache_home)?;
+    verify_cache_directory(&cache_home, &metadata, false)?;
+    let cache_home = cache_home.canonicalize()?;
+    #[cfg(unix)]
+    verify_cache_ancestors(&cache_home)?;
+    let runebender = cache_home.join("runebender");
+    let specimen = runebender.join("designbot-specimen");
+    for (directory, private) in [(&runebender, false), (&specimen, true)] {
+        match create_private_directory(directory) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        verify_cache_directory(directory, &fs::symlink_metadata(directory)?, private)?;
+    }
+    Ok(specimen)
+}
+
+fn invalid_cache_entry(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!(
+            "unsafe cache entry at {}: expected an owned, protected file or directory without a symbolic link",
+            path.display()
+        ),
+    )
+}
+
+fn verify_cache_directory(path: &Path, metadata: &fs::Metadata, _private: bool) -> io::Result<()> {
+    if !metadata.is_dir() {
+        return Err(invalid_cache_entry(path));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let mode = metadata.mode() & 0o7777;
+        if metadata.uid() != rustix::process::geteuid().as_raw()
+            || mode & 0o022 != 0
+            || (_private && mode != 0o700)
+        {
+            return Err(invalid_cache_entry(path));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn verify_cache_ancestors(cache_home: &Path) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let user = rustix::process::geteuid().as_raw();
+    let mut directory = PathBuf::new();
+    for component in cache_home.components() {
+        directory.push(component);
+        let metadata = fs::symlink_metadata(&directory)?;
+        // A sticky system directory can contain a private cache root, for example in tests.
+        if !metadata.is_dir()
+            || (metadata.uid() != user && metadata.uid() != 0)
+            || (metadata.mode() & 0o022 != 0 && metadata.mode() & 0o1000 == 0)
+        {
+            return Err(invalid_cache_entry(&directory));
+        }
+    }
+    Ok(())
+}
+
+fn lock_cached_script(path: &Path) -> io::Result<File> {
+    #[cfg(unix)]
+    let lock = {
+        use std::os::unix::fs::MetadataExt as _;
+
+        use rustix::fs::{Mode, OFlags, open};
+
+        let flags =
+            OFlags::CREATE | OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let lock = File::from(open(path, flags, Mode::RUSR | Mode::WUSR)?);
+        let metadata = lock.metadata()?;
+        if !metadata.is_file()
+            || metadata.nlink() != 1
+            || metadata.uid() != rustix::process::geteuid().as_raw()
+            || metadata.mode() & 0o077 != 0
+        {
+            return Err(invalid_cache_entry(path));
+        }
+        lock
+    };
+    #[cfg(not(unix))]
+    let lock = {
+        match fs::symlink_metadata(path) {
+            Ok(metadata) if !metadata.is_file() => return Err(invalid_cache_entry(path)),
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?
+    };
+    lock.lock()?;
+    Ok(lock)
 }
 
 /// The family name a renderer selects the compiled font by.
@@ -552,6 +688,91 @@ text("ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789", (margin, margin))
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn designbot_cache_is_private_and_reuses_a_locked_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let scratch = TemporaryDirectory::new("runebender-cache-test").unwrap();
+        let (source, lock) = write_cached_script(scratch.path(), "first").unwrap();
+        let directory = source.parent().unwrap();
+        assert_eq!(
+            directory.metadata().unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let competing_lock = File::options()
+            .write(true)
+            .open(directory.join("render.lock"))
+            .unwrap();
+        assert!(matches!(
+            competing_lock.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        assert_eq!(fs::read_to_string(&source).unwrap(), "first");
+        drop(lock);
+        let (next_source, _lock) = write_cached_script(scratch.path(), "second").unwrap();
+        assert_eq!(next_source, source);
+        assert_eq!(fs::read_to_string(&source).unwrap(), "second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn designbot_cache_rejects_symlinks_and_permissive_directories() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let scratch = TemporaryDirectory::new("runebender-cache-test").unwrap();
+        let outside = scratch.path().join("outside");
+        create_private_directory(&outside).unwrap();
+        let runebender = scratch.path().join("runebender");
+        symlink(&outside, &runebender).unwrap();
+        assert_eq!(
+            write_cached_script(scratch.path(), "fixture")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::remove_file(&runebender).unwrap();
+        create_private_directory(&runebender).unwrap();
+        let directory = runebender.join("designbot-specimen");
+        symlink(&outside, &directory).unwrap();
+        assert_eq!(
+            write_cached_script(scratch.path(), "fixture")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(outside.read_dir().unwrap().next().is_none());
+        fs::remove_file(&directory).unwrap();
+        create_private_directory(&directory).unwrap();
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            write_cached_script(scratch.path(), "fixture")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert!(directory.read_dir().unwrap().next().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn designbot_cache_never_writes_through_a_linked_source() {
+        use std::os::unix::fs::symlink;
+
+        let scratch = TemporaryDirectory::new("runebender-cache-test").unwrap();
+        let directory = designbot_cache_directory(scratch.path()).unwrap();
+        let target = scratch.path().join("untouched");
+        fs::write(&target, "fixture").unwrap();
+        symlink(&target, directory.join("specimen.rs")).unwrap();
+        assert_eq!(
+            write_cached_script(scratch.path(), "replacement")
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(fs::read_to_string(&target).unwrap(), "fixture");
+    }
 
     #[test]
     fn language_names_round_trip_and_default_to_designbot() {

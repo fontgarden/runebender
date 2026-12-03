@@ -197,14 +197,14 @@ pub fn run(
 mod native {
     use std::fs::{self, File, OpenOptions};
     use std::io::{self, Read, Write};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::process::{Child, Stdio};
-    use std::sync::atomic::AtomicU64;
     use std::time::Instant;
+
+    use crate::helper_process::TemporaryDirectory;
 
     use super::*;
 
-    static NEXT_TEMP_ID: AtomicU64 = AtomicU64::new(1);
     const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
     pub(super) fn run(
@@ -220,13 +220,13 @@ mod native {
         if let Err(error) = limits.validate(input.len()) {
             return ProcessOutput::empty(ProcessOutcome::InvalidRequest(error));
         }
-        let temporary = match TemporaryDirectory::new() {
+        let temporary = match TemporaryDirectory::new("runebender-process") {
             Ok(temporary) => temporary,
             Err(error) => return ProcessOutput::empty(ProcessOutcome::IoFailed(error.to_string())),
         };
-        let stdin_path = temporary.path.join("stdin");
-        let stdout_path = temporary.path.join("stdout");
-        let stderr_path = temporary.path.join("stderr");
+        let stdin_path = temporary.path().join("stdin");
+        let stdout_path = temporary.path().join("stdout");
+        let stderr_path = temporary.path().join("stderr");
         if let Err(error) = write_input(&stdin_path, input) {
             return ProcessOutput::empty(ProcessOutcome::IoFailed(error.to_string()));
         }
@@ -463,45 +463,6 @@ mod native {
         file.sync_all()
     }
 
-    struct TemporaryDirectory {
-        path: PathBuf,
-    }
-
-    impl TemporaryDirectory {
-        fn new() -> io::Result<Self> {
-            for _ in 0..32 {
-                let sequence = NEXT_TEMP_ID.fetch_add(1, Ordering::Relaxed);
-                let path = std::env::temp_dir().join(format!(
-                    "runebender-process-{}-{sequence}",
-                    std::process::id()
-                ));
-                #[cfg(unix)]
-                let created = {
-                    use std::os::unix::fs::DirBuilderExt;
-                    let mut builder = fs::DirBuilder::new();
-                    builder.mode(0o700).create(&path)
-                };
-                #[cfg(not(unix))]
-                let created = fs::create_dir(&path);
-                match created {
-                    Ok(()) => return Ok(Self { path }),
-                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                    Err(error) => return Err(error),
-                }
-            }
-            Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "could not allocate a private process directory",
-            ))
-        }
-    }
-
-    impl Drop for TemporaryDirectory {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
-        }
-    }
-
     #[cfg(all(test, unix))]
     mod tests {
         use super::*;
@@ -524,8 +485,9 @@ mod native {
 
         #[test]
         fn pre_cancel_does_not_spawn_or_create_side_effects() {
-            let temporary = TemporaryDirectory::new().expect("temporary directory");
-            let marker = temporary.path.join("marker");
+            let temporary =
+                TemporaryDirectory::new("runebender-process-test").expect("temporary directory");
+            let marker = temporary.path().join("marker");
             let mut command = shell("printf touched > \"$1\"");
             command.args(["sh", marker.to_str().expect("UTF-8 test path")]);
             let cancel = ProcessCancellation::default();

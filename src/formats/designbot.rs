@@ -12,6 +12,7 @@ use crate::font::canonical_metadata::CanonicalFontMetadata;
 use crate::font::experiments::Experiment;
 use crate::font::project::Project;
 use crate::font::variable::{GlyphLayerAddress, LayerId, SourceId};
+use crate::helper_process::{self, TemporaryDirectory};
 
 /// Build an isolated-glyph scene directly from one canonical Project source.
 pub fn scene_project(
@@ -155,29 +156,17 @@ pub fn render(scene: &Value, pdf: bool) -> Result<Vec<u8>, String> {
 /// temporary inputs and output are removed on success or failure.
 pub fn render_with_identity(scene: &Value, pdf: bool) -> Result<RenderedScene, String> {
     use std::io::{Read as _, Write as _};
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::{
         fs,
-        process::{Command, Stdio},
+        process::Stdio,
         time::{Duration, Instant},
     };
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "runebender-render-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    fs::create_dir(&dir).map_err(|e| e.to_string())?;
-    struct Cleanup(std::path::PathBuf);
-    impl Drop for Cleanup {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let _cleanup = Cleanup(dir.clone());
-    let input = dir.join("scene.json");
-    let output = dir.join(if pdf { "proof.pdf" } else { "proof.png" });
-    let errors = dir.join("errors.txt");
+    let temporary = TemporaryDirectory::new("runebender-render").map_err(|e| e.to_string())?;
+    let input = temporary.path().join("scene.json");
+    let output = temporary
+        .path()
+        .join(if pdf { "proof.pdf" } else { "proof.png" });
+    let errors = temporary.path().join("errors.txt");
     let data = serde_json::to_vec(scene).map_err(|e| e.to_string())?;
     if data.len() > 8 * 1024 * 1024 {
         return Err("scene exceeds 8 MiB".into());
@@ -187,7 +176,7 @@ pub fn render_with_identity(scene: &Value, pdf: bool) -> Result<RenderedScene, S
         .map_err(|e| e.to_string())?;
     let executable = resolve_executable()?;
     let executable_sha256 = hash_executable(&executable)?;
-    let mut child = Command::new(&executable)
+    let mut child = helper_process::command(&executable, &[])
         .args(["render-scene", if pdf { "--pdf" } else { "--png" }])
         .arg(&output)
         .stdin(fs::File::open(input).map_err(|e| e.to_string())?)

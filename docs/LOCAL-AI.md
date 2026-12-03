@@ -393,6 +393,12 @@ python3 -m venv ~/Runebender/python
 DrawBot is found in this order: `DRAWBOT_BIN`, `drawbot` under `[specimen]` in `~/.config/runebender/config.toml`, this environment, then `PATH`.
 DesignBot is found from `DESIGNBOT_BIN`, `designbot` under `[specimen]`, then `PATH`.
 
+Runebender keeps DesignBot's specimen script under `$XDG_CACHE_HOME/runebender/designbot-specimen` when `XDG_CACHE_HOME` is an absolute path.
+The default cache root is `~/Library/Caches` on macOS, `~/.cache` on other Unix systems, and `~/AppData/Local` on Windows.
+On Unix, the specimen cache directory must be owned by the current user, have mode `0700`, and be a real directory.
+Renderers and external graph tools inherit only `PATH`, `HOME`, and `TMPDIR` when present.
+DesignBot script compilation also inherits `CARGO_HOME` and `RUSTUP_HOME`.
+
 ## 4. Models on disk
 
 | Kind | Location | Files |
