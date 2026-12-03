@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use masonry::kurbo::{BezPath, Point};
+use masonry::kurbo::{BezPath, Point, Rect};
 use runebender::text::buffer::{TextBuffer, TextDirection, TextGlyphInventory, TextKerningModel};
 
 use crate::application::font_model::{FontModel, LiveLayoutSource};
@@ -1045,7 +1045,7 @@ impl TextState {
 pub(crate) struct PlacedSort {
     pub nominal_width: f64,
     pub spacing_before: f64,
-    pub vertical_cell: Option<masonry::kurbo::Rect>,
+    pub vertical_cell: Option<Rect>,
     pub index: usize,
     pub cluster_glyph: Option<usize>,
     pub outline: Arc<BezPath>,
