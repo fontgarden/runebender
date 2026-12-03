@@ -31,4 +31,5 @@
 
 - Read the current glyph revision before preparing a proposal for the designer to review.
 - Preserve the designer’s approval marks and follow the font’s convention for requesting review.
-- Report the affected glyphs, sources, and measured changes before the designer accepts and saves.
+- Report the affected glyphs, sources, and measured changes so the designer can review the proposal.
+- Apply a reviewed proposal only with the designer’s approval, then proof the result in the unsaved document.

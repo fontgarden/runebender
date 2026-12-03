@@ -12,7 +12,7 @@
 
 ## Width and weight
 
-- When widening a glyph, move stems with both edges and carry each on-curve point’s handles with it.
+- When widening a glyph while preserving stem weight, move both edges of each affected stem together and adjust adjoining curves.
 - Adjust curve handles to retain the tension of related bowls and arches.
 - Choose the advance and sidebearings according to where the added width belongs.
 - Use the target master’s reference strokes to decide how much weight to add and where it should go.
