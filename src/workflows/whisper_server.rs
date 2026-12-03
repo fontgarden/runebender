@@ -389,9 +389,8 @@ mod tests {
 
     #[test]
     fn the_model_is_the_first_whisper_folder_with_a_model_bin() {
-        let dir =
-            std::env::temp_dir().join(format!("runebender-whisper-find-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-whisper").unwrap();
+        let dir = scratch.path().to_owned();
         std::fs::create_dir_all(dir.join("whisper-small")).unwrap();
         std::fs::create_dir_all(dir.join("whisper-base")).unwrap();
         std::fs::create_dir_all(dir.join("qwen3.5-4b")).unwrap();
@@ -403,7 +402,6 @@ mod tests {
             find_model(std::slice::from_ref(&dir)),
             Some(dir.join("whisper-base").join("model.bin"))
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

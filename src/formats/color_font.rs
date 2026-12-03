@@ -242,14 +242,13 @@ mod tests {
                 .unwrap()
                 .insert_glyph(copy);
         }
-        let dir = std::env::temp_dir().join("rb-color-roundtrip.ufo");
-        std::fs::remove_dir_all(&dir).ok();
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-color").unwrap();
+        let dir = scratch.path().join("roundtrip.ufo");
         font.save(&dir).expect("saves");
         let back = norad::Font::load(&dir).expect("reloads");
         assert_eq!(read_color_palette(&back), palette);
         assert_eq!(read_color_mapping(&back), mapping);
         assert!(back.layers.get("color.0").is_some());
-        std::fs::remove_dir_all(&dir).ok();
     }
     #[test]
     fn colrv1_paint_shapes() {

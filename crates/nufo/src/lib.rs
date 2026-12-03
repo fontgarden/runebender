@@ -540,7 +540,8 @@ mod tests {
 
     #[test]
     fn a_source_loads_its_canvases_with_their_samples_and_contours() {
-        let path = std::env::temp_dir().join(format!("nufo-load-{}.nufo", std::process::id()));
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("font.nufo");
         let mut font = norad::Font::new();
         font.font_info.units_per_em =
             Some(norad::fontinfo::NonNegativeIntegerOrFloat::new(2048.0).unwrap());
@@ -581,6 +582,5 @@ mod tests {
             kurbo::Rect::new(0.0, 0.0, 300.0, 100.0)
         );
         assert!(source.canvases[1].item.is_empty());
-        std::fs::remove_dir_all(&path).ok();
     }
 }

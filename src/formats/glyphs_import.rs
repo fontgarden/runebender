@@ -1630,10 +1630,8 @@ glyphs = (
     fn package_matches_single_file() {
         let from_file = glyphs_to_ufo_files(MINIMAL_GLYPHS3).unwrap();
 
-        let dir = std::env::temp_dir().join(format!("rb-glyphspackage-{}", std::process::id()));
-        let pkg = dir.join("TestSans.glyphspackage");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-glyphspackage").unwrap();
+        let pkg = scratch.path().join("TestSans.glyphspackage");
         GlyphsFont::load_str(MINIMAL_GLYPHS3)
             .unwrap()
             .save(&pkg)
@@ -1653,7 +1651,6 @@ glyphs = (
         assert!(entries.keys().any(|k| k.starts_with("glyphs/")));
 
         let from_package = glyphs_package_to_ufo_files(&entries).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(from_package.family_name, from_file.family_name);
         let mut a: Vec<&str> = from_package.files.iter().map(|f| f.path.as_str()).collect();

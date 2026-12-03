@@ -913,8 +913,8 @@ unitsPerEm = 1000;
             panic!("a Glyphs 3 source");
         };
         let files = super::super::glyphs_import::glyphs_to_ufo_files(text).unwrap();
-        let root = std::env::temp_dir().join(format!("rb-glyphs-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let scratch = crate::helper_process::TemporaryDirectory::new(tag).unwrap();
+        let root = scratch.path();
         for file in &files.files {
             let path = root.join(&file.path);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -922,7 +922,6 @@ unitsPerEm = 1000;
         }
         let sources =
             super::super::foreign::read_working_copy(&root.join("TestSans-Regular.ufo")).unwrap();
-        let _ = std::fs::remove_dir_all(&root);
         (font, sources)
     }
 
@@ -1383,11 +1382,10 @@ unitsPerEm = 1000;
         );
 
         // The written file opens with the edited values.
-        let path =
-            std::env::temp_dir().join(format!("rb-glyphs-rtl-{}.glyphs", std::process::id()));
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-glyphs-rtl").unwrap();
+        let path = scratch.path().join("font.glyphs");
         GlyphsFont::Glyphs3(font).save(&path).unwrap();
         let written = std::fs::read_to_string(&path).unwrap();
-        let _ = std::fs::remove_file(&path);
         assert_eq!(
             ufo_pairs(&written),
             [

@@ -41,29 +41,19 @@ pub(crate) struct BackdropStyle {
     pub appearance: runebender::ui::theme::BlurAppearance,
 }
 
-/// The View menu's answer to every theme's `blurBackground`, until the application quits.
-///
-/// 0 follows the theme, 1 keeps the window solid, 2 keeps it translucent. It lives here
-/// rather than on the application state so every palette load, on any screen, reads it.
-static TRANSLUCENCY_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+thread_local! {
+    /// Palettes and menu actions live on the same UI thread.
+    static TRANSLUCENCY_OVERRIDE: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+}
 
 /// Whether the View menu has overridden the theme's window translucency.
 pub(crate) fn translucency_override() -> Option<bool> {
-    match TRANSLUCENCY_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
-        1 => Some(false),
-        2 => Some(true),
-        _ => None,
-    }
+    TRANSLUCENCY_OVERRIDE.get()
 }
 
-/// Override, or with `None` follow again, the theme's window translucency for later loads.
+/// Set the View menu override, or follow the theme again with `None`.
 pub(crate) fn set_translucency_override(translucent: Option<bool>) {
-    let value = match translucent {
-        None => 0,
-        Some(false) => 1,
-        Some(true) => 2,
-    };
-    TRANSLUCENCY_OVERRIDE.store(value, std::sync::atomic::Ordering::Relaxed);
+    TRANSLUCENCY_OVERRIDE.set(translucent);
 }
 
 /// A resolved palette: named surfaces, text, roles, and mark colors.

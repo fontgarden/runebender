@@ -155,16 +155,16 @@ jobs:
           path: ${{ runner.temp }}/arabic-proof
           if-no-files-found: ignore
       - name: Self-contained engine unit tests without application features
-        run: env -u RUNEBENDER_TEST_FONTS cargo test --lib --no-default-features --locked -- --test-threads=1
+        run: env -u RUNEBENDER_TEST_FONTS cargo test --lib --no-default-features --locked
       - name: Tests including pinned external font fixtures
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "macOS" ]]; then
             framework_path="$(python3 scripts/sparkle.py)"
             SPARKLE_FRAMEWORK_PATH="$framework_path" DYLD_FRAMEWORK_PATH="$framework_path" \
-              cargo test --workspace --features macos-updater,integration-fonts --locked -- --test-threads=1
+              cargo test --workspace --features macos-updater,integration-fonts --locked
           else
-            cargo test --workspace --features integration-fonts --locked -- --test-threads=1
+            cargo test --workspace --features integration-fonts --locked
           fi
       - name: build
         run: cargo build --workspace --release --locked

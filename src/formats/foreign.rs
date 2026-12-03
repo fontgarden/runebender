@@ -490,9 +490,8 @@ mod tests {
 
     #[test]
     fn the_first_write_back_keeps_the_original_and_later_ones_replace() {
-        let dir = std::env::temp_dir().join(format!("rb-foreign-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-foreign").unwrap();
+        let dir = scratch.path();
         let original = dir.join("Font.glyphs");
         std::fs::write(&original, "original").unwrap();
         let stage = dir.join("stage");
@@ -511,7 +510,6 @@ mod tests {
             std::fs::read_to_string(dir.join("Font (before Runebender).glyphs")).unwrap(),
             "original"
         );
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 2);
     }
 }
