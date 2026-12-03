@@ -1434,8 +1434,9 @@ fn designspace_xml(
                 "Virtual Master",
                 &axis.name,
             ));
-        let min = values.clone().fold(f32::INFINITY, f32::min);
-        let max = values.fold(f32::NEG_INFINITY, f32::max);
+        let (min, max) = values.fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), value| {
+            (min.min(value), max.max(value))
+        });
         let default = default_master.axes_values.get(i).copied().unwrap_or(min);
         let mapping = axis_mapping(font, i);
         writeln!(xml,
