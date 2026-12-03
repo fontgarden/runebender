@@ -1,5 +1,7 @@
 # Runebender engineering review
 
+> Archived review. See the [engineering backlog](../BACKLOG.md) for current follow-up.
+
 November 25, 2026 · [Reviewed revision `dfa8ace`](https://github.com/fontgarden/runebender/tree/dfa8ace636c02d7533743ecfa72e6db1b51547dc)
 
 The [later engineering pass](QUALITY-PASS-2026-11-25.md) records subsequent fixes, verification, and remaining risks.
@@ -25,7 +27,7 @@ The other 74 matched byte-for-byte, including the annotated fontinfo and explici
 Chromium also exercised a denied folder write, downloaded a backup, and successfully retried the write to the original folder.
 Local recovery checkpoints store edited font sources and unapplied feature text in IndexedDB.
 Chromium recovered the last committed outline after closing the editing tab and preserved a draft typed in Bold until it was explicitly applied.
-Conflict detection for an external edit to a connected folder, responsiveness during compilation, and qualification through the deployed iframe remain open. [Browser workflows and regression checks](../web/README.md)
+Conflict detection for an external edit to a connected folder, responsiveness during compilation, and qualification through the deployed iframe remain open. [Browser workflows and regression checks](../../web/README.md)
 
 ## Original review
 
@@ -240,7 +242,7 @@ The browser job is also absent from the script’s required set. [Release check]
 
 Give release validation a stable CI result covering the jobs required for that release.
 Test a positive response shaped like the actual workflow and negative cases for a failed, skipped, or stale check.
-Keep the Windows diagnostic visible under the project’s existing support policy. [Release validation policy](RELEASING.md) · [Windows run](https://github.com/fontgarden/runebender/actions/runs/45539409904)
+Keep the Windows diagnostic visible under the project’s existing support policy. [Release validation policy](../RELEASING.md) · [Windows run](https://github.com/fontgarden/runebender/actions/runs/45539409904)
 
 ### 16. Virtualize glyph list rows and index kerning group membership
 
@@ -324,7 +326,7 @@ With a corrupt fixture, count one load across repeated redraws and one new load 
 Runebender already has engine scale benchmarks, a native point-drag probe, and frame-stage instrumentation.
 The native recorder summarizes a one-second window with count, mean, and maximum.
 The preview pipeline also copies a font snapshot on the UI thread after a drag, even though it delays the copy during the gesture.
-A fast drag-handler median cannot tell us how long the next input waits after release. [Recorder](https://github.com/fontgarden/runebender/blob/dfa8ace636c02d7533743ecfa72e6db1b51547dc/src/application/platform/frame_times.rs#L53-L78) · [Frame report](https://github.com/fontgarden/runebender/blob/dfa8ace636c02d7533743ecfa72e6db1b51547dc/src/application/platform/frame_times.rs#L146-L166) · [Snapshot scheduling](https://github.com/fontgarden/runebender/blob/dfa8ace636c02d7533743ecfa72e6db1b51547dc/src/font/compiler/mod.rs#L848-L861) · [Benchmark guide](BENCHMARKS.md)
+A fast drag-handler median cannot tell us how long the next input waits after release. [Recorder](https://github.com/fontgarden/runebender/blob/dfa8ace636c02d7533743ecfa72e6db1b51547dc/src/application/platform/frame_times.rs#L53-L78) · [Frame report](https://github.com/fontgarden/runebender/blob/dfa8ace636c02d7533743ecfa72e6db1b51547dc/src/application/platform/frame_times.rs#L146-L166) · [Snapshot scheduling](https://github.com/fontgarden/runebender/blob/dfa8ace636c02d7533743ecfa72e6db1b51547dc/src/font/compiler/mod.rs#L848-L861) · [Benchmark guide](../BENCHMARKS.md)
 
 Record distributions or bounded histograms for input through present, separating snapshot, shaping, scene construction, and idle time.
 For each release build, open the same large family, switch master, scroll the list, edit a mark in context, release the pointer, and type again.
@@ -340,7 +342,7 @@ That mixes measurement and mutation policy and makes the boundary harder to expl
 
 Move the pure geometric transforms into `outline`, keep measurement in `analysis`, and leave selection, rounding policy, and transaction ownership in the layer adapter.
 Verify endpoint, tangent, and no-op behavior through existing public edit commands, then reduce the measured back-edge budget.
-This is a tractable first architecture change under the existing module map. [Architecture guide](ARCHITECTURE.md) · [Existing cleanup plan](CLEANUP-PLAN.md)
+This is a tractable first architecture change under the existing module map. [Architecture guide](../ARCHITECTURE.md) · [Existing cleanup plan](CLEANUP-PLAN.md)
 
 ## How the reference projects change the acceptance tests
 
@@ -390,7 +392,7 @@ The shared widget tree already draws and edits outlines, and File → Export dow
 On a browser with directory handles, the page can open a UFO package or a folder containing one designspace and its sibling UFOs.
 When the directory picker is unavailable, the current picker workflow offers no way to import the designer’s own source and download an editable copy.
 IndexedDB remembers a directory handle.
-The latest unsaved drawing lives in the tab. [Browser host](../web/README.md) · [Folder discovery and persistence](../web/app.js) · [Font export](../src/application/platform/export.rs)
+The latest unsaved drawing lives in the tab. [Browser host](../../web/README.md) · [Folder discovery and persistence](../../web/app.js) · [Font export](../../src/application/platform/export.rs)
 
 ### Milestones and acceptance tests
 
@@ -402,7 +404,7 @@ The latest unsaved drawing lives in the tab. [Browser host](../web/README.md) ·
    Test Chrome and Edge with a writable folder, then exercise the portable route in Firefox and Safari and after permission denial.
    In a fresh session, open the saved family, compare both masters, advances, anchors, features and an untouched GLIF, then export and shape a word.
    Include a descriptor that references `masters/Regular.ufo`, which the current top-level folder scan misses.
-   Resolve those referenced paths within the selected directory or explain which source is missing. [Folder reader](../web/app.js) · [Directory input and relative paths](https://developer.mozilla.org/en-US/docs/Web/API/HTMLInputElement/webkitdirectory) · [Directory picker requirements](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker)
+   Resolve those referenced paths within the selected directory or explain which source is missing. [Folder reader](../../web/app.js) · [Directory input and relative paths](https://developer.mozilla.org/en-US/docs/Web/API/HTMLInputElement/webkitdirectory) · [Directory picker requirements](https://developer.mozilla.org/en-US/docs/Web/API/Window/showDirectoryPicker)
 
 2. **Recover an interrupted session and preserve edits from other tools.**
    Store a revisioned recovery snapshot in origin-private storage independently of an explicit source save.
@@ -420,7 +422,7 @@ The latest unsaved drawing lives in the tab. [Browser host](../web/README.md) ·
    Record device, browser, network, release, fixture, and display scale.
    Start with the two-master Core fixture and a production-sized family at 1× and 2×.
    A proposed 60 Hz target is p95 drag-to-next-paint within 16.7 ms on a named reference machine.
-   Move compilation to a worker if traces show it blocking typing or cancellation, then re-run the same trace and compare the exported font. [Frame upload](../web/app.js) · [Browser compiler path](../src/application/platform/export.rs) · [Long-task measurement](https://web.dev/articles/optimize-long-tasks)
+   Move compilation to a worker if traces show it blocking typing or cancellation, then re-run the same trace and compare the exported font. [Frame upload](../../web/app.js) · [Browser compiler path](../../src/application/platform/export.rs) · [Long-task measurement](https://web.dev/articles/optimize-long-tasks)
 
 4. **Qualify the build users actually launch.**
    Run the folder round-trip and portable source-download checks through the packaged iframe, assert the manifest’s source revision, and repeat with a returning browser profile across an update.
@@ -428,4 +430,4 @@ The latest unsaved drawing lives in the tab. [Browser host](../web/README.md) ·
    On shipping Safari and Chrome, verify OS file selection, IME composition in a proof, keyboard-only glyph selection, and screen-reader announcement of the selected glyph.
    The existing suite exercises synthetic composition, outline dragging, undo, and export and provides a starting point.
    The installation manifest currently launches an app that needs network access at startup.
-   If offline launch becomes a release promise, cache the wrapper, loader, bindings, and Wasm as one version and verify a disconnected restart with a recoverable project. [Current browser checks](../web/quality.cjs) · [CI matrix](../.github/workflows/ci.yml) · [Installation and wrapper](../web/README.md) · [Playwright browser coverage](https://playwright.dev/docs/browsers)
+   If offline launch becomes a release promise, cache the wrapper, loader, bindings, and Wasm as one version and verify a disconnected restart with a recoverable project. [Current browser checks](../../web/quality.cjs) · [CI matrix](../../.github/workflows/ci.yml) · [Installation and wrapper](../../web/README.md) · [Playwright browser coverage](https://playwright.dev/docs/browsers)

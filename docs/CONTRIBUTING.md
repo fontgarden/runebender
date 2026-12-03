@@ -139,5 +139,5 @@ Keep warnings visible rather than hiding failures with blanket allowances or rem
 Disclose material AI assistance in the pull request and review its output yourself; do not add agent co-author trailers.
 Coding agents must follow [AGENTS.md](../AGENTS.md), and human review remains responsible for correctness and font preservation.
 
-The [audit record](AUDIT-2026-11-09.md) is a dated review with status corrections, not proof that every listed finding remains open.
+See the [engineering backlog](BACKLOG.md) for open work identified in past reviews.
 Use the [documentation index](README.md) for release, testing, and design guides.

@@ -36,7 +36,7 @@ These rules apply between the layers.
 The code does not obey rule 4 in each place yet.
 `tests/module_layering.rs` counts each reference that goes against an order, and the count for a pair of modules can only go down.
 "Back edges" below gives the counts.
-Items R3 to R5 of [the cleanup plan](CLEANUP-PLAN.md) remove these references.
+The [engineering backlog](BACKLOG.md#architecture-and-performance) tracks work to reduce these dependencies.
 
 ## Library modules
 

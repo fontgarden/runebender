@@ -127,7 +127,7 @@ Score the font and artifact first, then compare time, tool calls, retries and to
    Publish a completed manifest only when its artifacts are readable, and let an exact retry retrieve that result by job ID.
    Reuse of that ID with different inputs should report a conflict.
    Recheck the source and affected dependencies before applying to a live project, then apply the reviewed change as one undo step.
-   A stale result should still open for comparison. [Detached source export](../src/font/project/save_as.rs) · [Design context](../src/automation/context.rs) · [Recovery and grants](AI-ARCHITECTURE-CHECKLIST.md#g-define-extension-trust-and-recoverable-runs)
+   A stale result should still open for comparison. [Detached source export](../src/font/project/save_as.rs) · [Design context](../src/automation/context.rs) · [Workflow follow-up](BACKLOG.md#agent-and-model-workflows)
 
 4. **Design the human handoff around the word.**
    A person coming from a layout app should first see their own text, weight and feature settings, with the difference highlighted.

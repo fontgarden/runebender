@@ -429,5 +429,4 @@ The editor downloads no models. `scripts/bundle_llama.py` copies a pinned
 | Spacing and kerning models | Planned; named in font-ml, not built |
 | Draft ranking model, one model for several families | Planned |
 
-The planning records are [the AI architecture checklist](AI-ARCHITECTURE-CHECKLIST.md)
-and [the Virtua Regular AI checklist](VIRTUA-REGULAR-AI-CHECKLIST.md).
+See the [engineering backlog](BACKLOG.md#agent-and-model-workflows) for open workflow and model-quality work.

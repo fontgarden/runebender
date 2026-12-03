@@ -1,5 +1,7 @@
 # Quality review, 2026-11-23
 
+> Archived review. See the [engineering backlog](../BACKLOG.md) for current follow-up.
+
 This file is a temporary checklist from a full review of the repository at commit `0b11f6d`.
 The [November 25 follow-up](QUALITY-PASS-2026-11-25.md) records later fixes and verification.
 Delete this file when the list is empty, or move the open items into [the cleanup plan](CLEANUP-PLAN.md).
@@ -86,7 +88,7 @@ The posts are at <https://raphlinus.github.io/>.
 
 ## Measured baseline
 
-Record these in [the benchmark guide](BENCHMARKS.md) when item 9.3 is done.
+Record these in [the benchmark guide](../BENCHMARKS.md) when item 9.3 is done.
 The machine is an Apple M4 Pro with 12 cores.
 
 | Measure | Value |
@@ -665,7 +667,7 @@ Each item is a way to lose work or to write a wrong value into a font.
 
 ## Upstream needs found by this review
 
-These are notes for [the upstream overview](upstream/linebender/OVERVIEW.md), not planned work.
+These are notes for [the upstream overview](../upstream/linebender/OVERVIEW.md), not planned work.
 The owner writes all upstream text.
 The Masonry release deadline in that overview is 2026-11-27.
 

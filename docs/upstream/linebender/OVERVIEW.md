@@ -148,7 +148,7 @@ Each of these workarounds is a file in `src/application/widgets/`.
   The `wgpu` documentation calls 2 a reasonable default and 1 a reasonable choice for GUIs.
 - Effect: the window keeps three drawables, 52 MB for a Runebender window.
   A value of 1 is expected to save about 18 MB.
-- First step: item M3 in [the cleanup plan](../../CLEANUP-PLAN.md) tries the value 1 in the fork and checks for stutter.
+- First step: item M3 in [the cleanup plan](../../archive/CLEANUP-PLAN.md) tries the value 1 in the fork and checks for stutter.
 - Proposed change, if the trial is good: a per-window setter next to `MasonryState::set_present_mode`, with the default unchanged.
   A request to change the default for every application is a separate and harder discussion.
 

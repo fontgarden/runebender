@@ -41,7 +41,7 @@ Mark anything that was not checked as "not checked".
   With 2 and with 1, the window presented 30 frames per second, `get_current_texture` blocked for 20 to 30 ms per frame, and the newest input was 36 to 37 ms old when `present` returned.
   The wait for a drawable sets the pace, not the number of queued drawables.
   See "Performance candidates" in [OVERVIEW.md](OVERVIEW.md).
-  Item M3 in [the cleanup plan](../../CLEANUP-PLAN.md) is the trial.
+  Item M3 in [the cleanup plan](../../archive/CLEANUP-PLAN.md) is the trial.
 - Related issues and pull requests:
   - [#918](https://github.com/linebender/xilem/issues/918) "The memory usage is extremely high!" (open, 2025-04-04): DJMcNab called high memory use "a known problem" and asked to use the issue to find the major sources; later comments point at Vello's fixed buffers, `wgpu` memory hints and Vello's buffer cache.
     Frame latency is not mentioned.
