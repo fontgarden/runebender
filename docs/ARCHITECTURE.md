@@ -111,6 +111,7 @@ To list the files and paths behind each pair, run `cargo test --locked --test mo
 
 These are the counts at the start, measured at commit `a8d0682`.
 The test holds the current counts.
+After moving launch settings and shared tool choices below the views, the application has 135 back references across 23 module pairs.
 Browser font compilation now uses `platform::font_worker` for preview and export, eliminating the historical `platform` to `browser` dependency shown below.
 
 Library: 9 pairs, 90 references.

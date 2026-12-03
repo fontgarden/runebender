@@ -8,14 +8,13 @@ pub(crate) mod notifications;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod watch;
 
+use crate::application::app_action::choices::{Rail, ViewOptions};
 use crate::application::design::{controls::icon_button::CommandHintOwner, theme::Palette};
 use crate::application::editor::session::Session;
 use crate::application::editor::tools::{chat, graph, local_ai, scripts, sketch, voice};
 use crate::application::font_model::FontModel;
 use crate::application::platform::{dialogs, export, script_jobs};
-use crate::application::view::canvas;
 use crate::application::view::canvas::grid::Cell;
-use crate::application::view::panels::tabs::Rail;
 use runebender::GlyphCategory;
 use runebender::analysis::google_fonts::QaReport;
 use std::borrow::Cow;
@@ -369,7 +368,7 @@ pub(crate) struct Workspace {
     pub(crate) ui_actions: Vec<UiActionRecord>,
     pub(crate) ui_action_sequence: u64,
     /// Which analysis overlays the editor draws.
-    pub(crate) view: canvas::editor::ViewOptions,
+    pub(crate) view: ViewOptions,
     /// What the text tool starts with, from `RUNEBENDER_TEXT`.
     pub(crate) initial_text: String,
     /// Whether this tab owns an open text composition.
