@@ -3,6 +3,7 @@
 
 //! Profile selection and triage for the live font's QA report.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use runebender::analysis::google_fonts::{Finding, QaProfile, Severity};
@@ -102,17 +103,59 @@ fn filter_row(app: &Workspace, findings: &[Finding]) -> Row {
     }
 }
 
-fn glyph_links<'a>(app: &'a Workspace, names: &'a [String]) -> impl Iterator<Item = Row> + 'a {
-    names
+fn glyph_links(app: &Workspace, names: &[String], codepoints: &[u32]) -> Vec<Row> {
+    let mut names: Vec<_> = names
         .iter()
-        .filter(move |name| app.font.index_of(name).is_some())
+        .filter(|name| app.font.index_of(name).is_some())
+        .map(String::as_str)
+        .collect();
+    if names.is_empty() {
+        names = glyph_names_for_codepoints(app, codepoints);
+    }
+    names
+        .into_iter()
         .map(|name| {
-            let name = name.clone();
+            let name = name.to_owned();
             Row::Quiet {
                 text: format!("Open {name}"),
                 on_click: click(move |app| app.open_glyph_tab(&name)),
             }
         })
+        .collect()
+}
+
+fn glyph_names_for_codepoints<'a>(app: &'a Workspace, codepoints: &[u32]) -> Vec<&'a str> {
+    let project = &app.font.project;
+    let Some(source) = project
+        .source_id(app.font.active())
+        .and_then(|source| project.document_source(source))
+        .filter(|_| !codepoints.is_empty())
+    else {
+        return Vec::new();
+    };
+    let default_layer = source.default_layer();
+    let mut names = HashMap::new();
+    for name in project.glyph_names() {
+        if let Some(layer) = project.document_layer(name, &default_layer) {
+            for codepoint in layer.codepoints().map(u32::from) {
+                if codepoints.contains(&codepoint) {
+                    names
+                        .entry(codepoint)
+                        .and_modify(|entry| *entry = None)
+                        .or_insert(Some(name));
+                }
+            }
+        }
+    }
+    let mut resolved = Vec::new();
+    for codepoint in codepoints {
+        if let Some(&Some(name)) = names.get(codepoint)
+            && !resolved.contains(&name)
+        {
+            resolved.push(name);
+        }
+    }
+    resolved
 }
 
 fn finding_details(app: &Workspace, finding: &Finding) -> Vec<Row> {
@@ -139,7 +182,7 @@ fn finding_details(app: &Workspace, finding: &Finding) -> Vec<Row> {
                 .join(", "),
         ));
     }
-    rows.extend(glyph_links(app, &finding.glyphs));
+    rows.extend(glyph_links(app, &finding.glyphs, &finding.codepoints));
     rows
 }
 
@@ -274,7 +317,7 @@ mod tests {
         let mut app = AppState::open(None);
         let workspace = app.workspace.as_mut().unwrap();
         let names = ["absent.qa.glyph".into(), "A".into()];
-        let links: Vec<_> = glyph_links(workspace, &names).collect();
+        let links = glyph_links(workspace, &names, &[]);
         let [Row::Quiet { text, on_click }] = links.as_slice() else {
             panic!("expected one glyph link");
         };
@@ -285,5 +328,19 @@ mod tests {
         let count = workspace.tabs.len();
         on_click(workspace);
         assert_eq!(workspace.tabs.len(), count);
+    }
+
+    #[test]
+    fn a_codepoint_only_finding_opens_a_secondary_unicode_mapping() {
+        let mut app = AppState::open(None);
+        let workspace = app.workspace.as_mut().unwrap();
+        assert!(workspace.font.set_glyph_codepoints("A", &[vec!['A', '一']]));
+        let links = glyph_links(workspace, &[], &[u32::from('一'), 0x10FFFF]);
+        let [Row::Quiet { text, on_click }] = links.as_slice() else {
+            panic!("expected only the mapped glyph link");
+        };
+        assert_eq!(text, "Open A");
+        on_click(workspace);
+        assert_eq!(workspace.session.glyph_name, "A");
     }
 }
