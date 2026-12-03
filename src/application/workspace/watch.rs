@@ -1,0 +1,237 @@
+// Copyright 2026 the Runebender Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Filesystem events for open sources, proof text, and the visible reference fonts.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+
+use crate::application::workspace::notifications::{BackgroundJob, Notifications};
+
+const SETTLE: Duration = Duration::from_millis(400);
+
+/// Input paths as they appear in the workspace.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WatchRequest {
+    pub(crate) sources: Vec<PathBuf>,
+    pub(crate) proof_document: Option<PathBuf>,
+    pub(crate) references: bool,
+}
+
+#[derive(Default)]
+struct Interests {
+    sources: Vec<PathBuf>,
+    proof_files: Vec<PathBuf>,
+    references: Option<PathBuf>,
+}
+
+impl Interests {
+    fn from_request(
+        request: &WatchRequest,
+        project_root: impl FnOnce(&Path) -> Option<PathBuf>,
+    ) -> Self {
+        let sources = request
+            .sources
+            .iter()
+            .filter_map(|path| absolute(path))
+            .collect();
+        let mut proof_files = Vec::new();
+        let mut references = None;
+        if let Some(document) = request.proof_document.as_deref() {
+            if let Some(parent) = absolute(document).as_deref().and_then(Path::parent) {
+                proof_files.push(parent.join("proof-samples.toml"));
+            }
+            if let Some(root) = project_root(document) {
+                proof_files.push(root.join("sources").join("proof-samples.toml"));
+                references = request.references.then(|| root.join("reference-fonts"));
+            }
+        }
+        Self {
+            sources,
+            proof_files,
+            references,
+        }
+    }
+
+    fn paths(&self) -> BTreeMap<PathBuf, RecursiveMode> {
+        let mut paths = BTreeMap::new();
+        for target in self
+            .sources
+            .iter()
+            .chain(&self.proof_files)
+            .chain(&self.references)
+        {
+            // The parent reports creation, deletion, and atomic replacements of the target.
+            if let Some(parent) = target.ancestors().skip(1).find(|p| p.is_dir()) {
+                paths
+                    .entry(parent.to_owned())
+                    .or_insert(RecursiveMode::NonRecursive);
+            }
+        }
+        for directory in self
+            .sources
+            .iter()
+            .chain(&self.references)
+            .filter(|p| p.is_dir())
+        {
+            paths.insert(directory.clone(), RecursiveMode::Recursive);
+        }
+        paths
+    }
+
+    fn notify(&self, event: &Event, notifications: &Notifications) {
+        if matches!(event.kind, EventKind::Access(_)) {
+            return;
+        }
+        let matches = |target: &Path| {
+            event.paths.iter().any(|path| {
+                // Creation or removal of a containing directory can also change a target.
+                path.starts_with(target) || target.starts_with(path)
+            })
+        };
+        if self.sources.iter().any(|p| matches(p)) {
+            notifications.schedule(BackgroundJob::Sources, SETTLE);
+        }
+        if self
+            .proof_files
+            .iter()
+            .chain(&self.references)
+            .any(|p| matches(p))
+        {
+            notifications.schedule(BackgroundJob::ProofFiles, SETTLE);
+        }
+    }
+}
+
+fn absolute(path: &Path) -> Option<PathBuf> {
+    path.canonicalize()
+        .or_else(|_| std::path::absolute(path))
+        .ok()
+}
+
+/// Watches the current document for as long as its workspace is mounted.
+#[derive(Default)]
+pub(crate) struct DiskWatch {
+    watcher: Option<RecommendedWatcher>,
+    interests: Arc<Mutex<Interests>>,
+    paths: BTreeMap<PathBuf, RecursiveMode>,
+    request: WatchRequest,
+}
+
+impl DiskWatch {
+    pub(crate) fn set_request(
+        &mut self,
+        request: WatchRequest,
+        notifications: &Notifications,
+        project_root: impl FnOnce(&Path) -> Option<PathBuf>,
+    ) {
+        if self.request == request {
+            return;
+        }
+        let refresh_proof_files = self.request.proof_document != request.proof_document
+            || self.request.references != request.references;
+        self.request = request;
+        *self
+            .interests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            Interests::from_request(&self.request, project_root);
+        if self.watcher.is_none() {
+            let interests = self.interests.clone();
+            let notifications = notifications.clone();
+            self.watcher = notify::recommended_watcher(move |result: notify::Result<Event>| {
+                if let Ok(event) = result {
+                    interests
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .notify(&event, &notifications);
+                }
+            })
+            .ok();
+        }
+        self.refresh_paths();
+        if refresh_proof_files && self.request.proof_document.is_some() {
+            notifications.ready(BackgroundJob::ProofFiles);
+        }
+    }
+
+    pub(crate) fn refresh_paths(&mut self) {
+        let Some(watcher) = &mut self.watcher else {
+            return;
+        };
+        let paths = self
+            .interests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .paths();
+        self.paths.retain(|path, mode| {
+            if paths.get(path) == Some(mode) {
+                true
+            } else {
+                let _ = watcher.unwatch(path);
+                false
+            }
+        });
+        for (path, mode) in paths {
+            if !self.paths.contains_key(&path) && watcher.watch(&path, mode).is_ok() {
+                self.paths.insert(path, mode);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::workspace::notifications::{BackgroundEvent, BackgroundInbox};
+
+    #[test]
+    fn watches_replaced_paths_and_reports_through_the_window_inbox() {
+        let root = std::env::temp_dir().join(format!(
+            "runebender-watch-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let first = root.join("first");
+        let second = root.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+        let notifications = Notifications::default();
+        let mut inbox = BackgroundInbox::default();
+        notifications.bind(&inbox);
+        let mut watcher = DiskWatch::default();
+        for source in [first, second.clone()] {
+            watcher.set_request(
+                WatchRequest {
+                    sources: vec![source],
+                    ..WatchRequest::default()
+                },
+                &notifications,
+                |_| None,
+            );
+        }
+        std::fs::write(second.join("changed.glif"), b"<glyph/>").unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let receiver = inbox.receiver.as_mut().unwrap();
+        let event = runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(20), receiver.recv()).await
+        });
+        assert!(matches!(
+            event,
+            Ok(Some(BackgroundEvent::Schedule(
+                _,
+                BackgroundJob::Sources,
+                _
+            )))
+        ));
+        drop(watcher);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

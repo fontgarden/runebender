@@ -28,6 +28,8 @@ const TAIL_LINES: usize = 12;
 /// One training run in progress.
 #[derive(Clone)]
 pub(crate) struct TrainJob {
+    #[cfg(not(target_arch = "wasm32"))]
+    notifications: Option<crate::application::workspace::notifications::Notifications>,
     /// Lines the script printed, in order; the pump drains them.
     pub(crate) lines: Arc<Mutex<Vec<String>>>,
     /// Filled once when the script exits.
@@ -36,6 +38,16 @@ pub(crate) struct TrainJob {
     cancel: ProcessCancellation,
     /// Where the run happens: the host, or "this machine".
     pub(crate) place: Arc<Mutex<String>>,
+}
+
+impl TrainJob {
+    fn signal(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(notifications) = &self.notifications {
+            notifications
+                .ready(crate::application::workspace::notifications::BackgroundJob::Training);
+        }
+    }
 }
 
 /// One trained version beside the source.
@@ -270,6 +282,8 @@ impl Workspace {
             out_dir = out_dir.join(format!("sample-{}", folder.trim_matches('-')));
         }
         let job = TrainJob {
+            #[cfg(not(target_arch = "wasm32"))]
+            notifications: Some(self.notifications.clone()),
             lines: Arc::new(Mutex::new(Vec::new())),
             finished: Arc::new(Mutex::new(None)),
             cancel: ProcessCancellation::default(),
@@ -288,6 +302,7 @@ impl Workspace {
                 &out_dir,
             );
             *worker.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            worker.signal();
         });
         self.ai_tools.train.status = "Starting…".into();
         self.ai_tools.train.job = Some(job);
@@ -432,6 +447,7 @@ fn run(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(line.to_string());
+        job.signal();
     });
     match output.outcome {
         ProcessOutcome::Exited { success: true, .. } => Ok(stdout_tail
@@ -508,6 +524,7 @@ mod tests {
             finished: Arc::new(Mutex::new(None)),
             cancel: ProcessCancellation::default(),
             place: Arc::new(Mutex::new(String::new())),
+            notifications: None,
         };
         let settings = crate::application::platform::config::Neural {
             post_opentype: Some(dir.clone()),

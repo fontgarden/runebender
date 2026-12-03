@@ -7,13 +7,6 @@ use crate::application::actions;
 use crate::application::design;
 use crate::application::design::{DOCK_WIDTH, PROOF_STRIP_HEIGHT};
 use crate::application::design::{Space, Stroke, TextSize};
-use crate::application::editor::tools::{chat, graph, local_ai, weight_debt};
-use crate::application::platform::export;
-#[cfg(unix)]
-use crate::application::platform::live;
-use crate::application::platform::train;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::application::platform::watch;
 use crate::application::view::chrome::{marks_bar, status, titlebar};
 use crate::application::view::label;
 use crate::application::view::panels::editor::{editor_pane, overview};
@@ -332,16 +325,12 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         Mode::Editor(_) => format!("editor {} {:?}", app.session.glyph_name, app.tool),
         Mode::Graph => "graph".into(),
     });
-    // Tell the proof-file watcher which document and view are open.
-    if let Ok(mut watch) = app.preview.proof_watch.lock() {
-        let document = app.font.document_source();
-        if watch.0 != document || watch.1 != app.preview.proof_view {
-            *watch = (document.to_path_buf(), app.preview.proof_view);
-        }
-    }
     // The piece view cuts its pieces, and the model view asks its worker, before any view
     // borrows the workspace.
-    if matches!(app.mode, Mode::Editor(_)) && app.preview.preview_visible && app.font.project.is_neural() {
+    if matches!(app.mode, Mode::Editor(_))
+        && app.preview.preview_visible
+        && app.font.project.is_neural()
+    {
         match app.preview.preview_view {
             crate::application::pieces::PreviewView::Pieces => app.refresh_pieces(),
             crate::application::pieces::PreviewView::Model => app.refresh_model(),
@@ -362,7 +351,10 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         Mode::Editor(_) => OneOf3::B(Either::B(editor_pane(app))),
         Mode::Graph => OneOf3::C(graph_pane(app)),
     };
-    let body = if matches!(app.mode, Mode::Editor(_)) && app.preview.preview_visible && !app.preview.proof_view {
+    let body = if matches!(app.mode, Mode::Editor(_))
+        && app.preview.preview_visible
+        && !app.preview.proof_view
+    {
         Either::A(proof_split(body, preview_strip(app), pal.divider))
     } else {
         Either::B(body)
@@ -419,377 +411,16 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         None,
     );
 
-    // Boxed on purpose, and not for tidiness. Every wrapper here adds a
-    // layer to a monomorphized view type that is already enormous, and
-    // with the watcher wrapped around the menu pump around the shortcut
-    // host, the mangled symbol name grew past what the macOS linker
-    // accepts: "ld: Assertion failed: (name.size() <= maxLength)". Not a
-    // compile error, a link error, after a clean build of everything.
-    // Erasing the type here cuts the chain.
-    let content = flex_col((
+    flex_col((
         (!menu_shell::in_window()).then(|| titlebar(app)),
         columns.flex(1.0),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Start)
     .gap(Space::None)
     // The ground is painted in the gutters and title bar, never beneath the panels.
-    .background_color(pal.window_root_background());
-    // Erase the chrome before the async pumps add their own generic layers;
-    // otherwise the macOS linker receives multi-megabyte symbol names.
-    let content = content.boxed();
-    #[cfg(unix)]
-    app.live_graph_pending.store(
-        app.live_graph_wants_wake(),
-        std::sync::atomic::Ordering::Release,
-    );
-    #[cfg(unix)]
-    let content = live::with_live(
-        content,
-        app.live
-            .as_ref()
-            .map(runebender::automation::live_socket::Server::pending_signal),
-        app.live_graph_pending.clone(),
-    );
-    #[cfg(target_arch = "wasm32")]
-    return content;
-    #[cfg(not(target_arch = "wasm32"))]
-    let content = qa_pump(content.boxed(), app.jobs.qa.pending.clone()).boxed();
-    #[cfg(not(target_arch = "wasm32"))]
-    watch::with_watch(
-        debt_eval_pump(
-            ai_pump(
-                script_pump(
-                    voice_pump(
-                        chat_pump(
-                            model_pump(
-                                train_pump(
-                                    export_pump(
-                                        graph_pump(
-                                            preview_pump(
-                                                shapes_pump(content, app.ai_tools.shapes.pump.clone())
-                                                    .boxed(),
-                                                app.font.project.preview_pending()
-                                                    || app.review_compile_pending(),
-                                                app.preview.proof_view
-                                                    || (matches!(app.mode, Mode::Editor(_))
-                                                        && !app.collapsed.contains(
-                                                            crate::application::view::panels::live_proof::KEY,
-                                                        )),
-                                            )
-                                            .boxed(),
-                                            app.graph.job.clone(),
-                                        ),
-                                        app.jobs.export_job.clone(),
-                                    )
-                                    // Boxed: another nested pump makes a symbol name the linker refuses.
-                                    .boxed(),
-                                    app.ai_tools.train.job.clone(),
-                                )
-                                .boxed(),
-                                app.model.job.is_some()
-                                    && app.preview.preview_view
-                                        == crate::application::pieces::PreviewView::Model,
-                            ),
-                            app.ai_tools.chat.job.clone(),
-                        )
-                        .boxed(),
-                        app.ai_tools.voice.job.clone(),
-                    ),
-                    app.scripts.running.is_some(),
-                ),
-                app.ai_tools.ai.job.clone(),
-            )
-            .boxed(),
-            app.debt.eval_job.clone(),
-        ),
-        &app.source_roots,
-    )
+    .background_color(pal.window_root_background())
 }
 
-/// What a background poll decides each time it looks at the thing it watches.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Poll {
-    /// Nothing new; look again after the next interval.
-    Wait,
-    /// Wake the interface and keep polling.
-    Wake,
-    /// Wake the interface once more, then stop: the work has ended.
-    WakeThenStop,
-    /// Stop without waking the interface.
-    Stop,
-}
-
-/// The message a poll sends to wake the interface.
-#[derive(Debug)]
-struct PollTick;
-
-/// Runs `view` and, while `watched` is present, a task that looks at it every `period` and
-/// calls `on_wake` on the interface thread as `check` decides.
-///
-/// Every background job reaches the interface this way: its thread writes to shared state,
-/// and Xilem has no hook to drain a channel from a thread, so a task polls that state.
-fn poll<V, T>(
-    view: V,
-    watched: Option<T>,
-    period: std::time::Duration,
-    check: fn(&T) -> Poll,
-    on_wake: fn(&mut Workspace),
-) -> impl WidgetView<Workspace> + use<V, T>
-where
-    V: WidgetView<Workspace>,
-    T: Clone + Send + Sync + 'static,
-{
-    use xilem::core::{MessageProxy, fork};
-    use xilem::view::task_raw;
-    fork(
-        view,
-        watched.map(|watched| {
-            task_raw(
-                move |proxy: MessageProxy<PollTick>, _: &mut Workspace| {
-                    let watched = watched.clone();
-                    async move {
-                        loop {
-                            tokio::time::sleep(period).await;
-                            let poll = check(&watched);
-                            if poll == Poll::Stop
-                                || (poll != Poll::Wait && proxy.message(PollTick).is_err())
-                                || poll == Poll::WakeThenStop
-                            {
-                                return;
-                            }
-                        }
-                    }
-                },
-                move |app: &mut Workspace, _: PollTick| on_wake(app),
-            )
-        }),
-    )
-}
-
-fn millis(count: u64) -> std::time::Duration {
-    std::time::Duration::from_millis(count)
-}
-
-/// Whether a job has stored its result.
-fn is_set<T>(slot: &std::sync::Mutex<Option<T>>) -> bool {
-    slot.lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .is_some()
-}
-
-/// Wake on every look until the job has finished, and once more when it has.
-fn until(finished: bool) -> Poll {
-    if finished {
-        Poll::WakeThenStop
-    } else {
-        Poll::Wake
-    }
-}
-
-/// Wake only when the job has unread events or has finished.
-fn on_events(pending: bool, finished: bool) -> Poll {
-    match (pending, finished) {
-        (_, true) => Poll::WakeThenStop,
-        (true, false) => Poll::Wake,
-        (false, false) => Poll::Wait,
-    }
-}
-
-/// Poll a `font-ml eval` measurement from the Weight debt block until it ends.
-fn debt_eval_pump<V: WidgetView<Workspace>>(
-    view: V,
-    job: Option<weight_debt::DebtEvalJob>,
-) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        job,
-        millis(500),
-        |job| until(is_set(&job.finished)),
-        |app| app.debt_eval_pump(),
-    )
-}
-
-/// Poll the model worker while the model view shows, so its drawings reach the strip.
-fn model_pump<V: WidgetView<Workspace>>(view: V, on: bool) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        on.then_some(()),
-        millis(40),
-        |()| Poll::Wake,
-        |app| {
-            app.model_pump();
-        },
-    )
-}
-
-/// Poll the shapes tool while it has a worker going, a drawing or a training run.
-/// The pump clears the token when nothing is left to poll.
-fn shapes_pump<V: WidgetView<Workspace>>(
-    view: V,
-    token: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
-) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        token,
-        millis(250),
-        |token| {
-            if token.load(std::sync::atomic::Ordering::Relaxed) {
-                Poll::Wake
-            } else {
-                Poll::Stop
-            }
-        },
-        |app| app.shapes_pump(),
-    )
-}
-
-/// Poll a training run: its streamed lines reach the Neural section, and its exit ends the run.
-fn train_pump<V: WidgetView<Workspace>>(
-    view: V,
-    job: Option<train::TrainJob>,
-) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        job,
-        millis(250),
-        |job| until(is_set(&job.finished)),
-        |app| app.train_pump(),
-    )
-}
-
-/// Rebuild periodically while the Scripts panel owns a retained background job.
-fn script_pump<V: WidgetView<Workspace>>(
-    view: V,
-    running: bool,
-) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        running.then_some(()),
-        millis(120),
-        |()| Poll::Wake,
-        |app| {
-            app.script_pump();
-        },
-    )
-}
-
-/// Drain streamed local-chat events while its child process is running.
-fn chat_pump<V: WidgetView<Workspace>>(
-    view: V,
-    job: Option<chat::ChatJob>,
-) -> impl WidgetView<Workspace> + use<V> {
-    job_pump(view, job, |app| app.chat_pump())
-}
-
-/// Put a finished voice transcription into the chat field.
-fn voice_pump<V: WidgetView<Workspace>>(
-    view: V,
-    job: Option<chat::ChatJob>,
-) -> impl WidgetView<Workspace> + use<V> {
-    job_pump(view, job, |app| app.voice_pump())
-}
-
-/// Wake `on_progress` while `job` has unread events, and once when it ends.
-fn job_pump<V: WidgetView<Workspace>>(
-    view: V,
-    job: Option<chat::ChatJob>,
-    on_progress: fn(&mut Workspace),
-) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        job,
-        millis(120),
-        |job| {
-            let pending = !job
-                .events
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .is_empty();
-            on_events(pending, is_set(&job.finished))
-        },
-        on_progress,
-    )
-}
-
-/// Poll a font-ml run from the Local AI panel for its progress and its result.
-fn ai_pump<V: WidgetView<Workspace>>(
-    view: V,
-    job: Option<local_ai::AiJob>,
-) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        job,
-        millis(200),
-        |job| until(is_set(&job.finished)),
-        |app| app.ai_pump(),
-    )
-}
-
-/// Post what a nodes run's thread has said back into the application while it runs.
-fn graph_pump<V: WidgetView<Workspace>>(
-    view: V,
-    job: Option<graph::NodeJob>,
-) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        job,
-        millis(120),
-        |job| {
-            let pending = !job
-                .events
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .is_empty();
-            on_events(pending, is_set(&job.finished))
-        },
-        |app| app.graph_pump(),
-    )
-}
-
-/// Wake the interface once, when an export has finished.
-fn export_pump<V: WidgetView<Workspace>>(
-    view: V,
-    job: Option<export::ExportJob>,
-) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        job,
-        millis(120),
-        |job| {
-            if is_set(&job.finished) {
-                Poll::WakeThenStop
-            } else {
-                Poll::Wait
-            }
-        },
-        |app| app.export_pump(),
-    )
-}
-
-/// Wake the interface when the offline preparation report is available.
-#[cfg(not(target_arch = "wasm32"))]
-fn qa_pump<V: WidgetView<Workspace>>(
-    view: V,
-    job: Option<crate::application::workspace::QaJob>,
-) -> impl WidgetView<Workspace> + use<V> {
-    poll(
-        view,
-        job,
-        millis(120),
-        |job| {
-            if is_set(&job.finished) {
-                Poll::WakeThenStop
-            } else {
-                Poll::Wait
-            }
-        },
-        |app| app.finish_google_fonts_qa(),
-    )
-}
-
-/// Erase the large workspace tree before adapting it to `AppState`.
-/// The named return type keeps the concrete tree out of the outer menu/lens
-/// symbols, which otherwise exceed the macOS linker's symbol-name limit.
 fn boxed_app_logic(app: &mut Workspace) -> Box<xilem::AnyWidgetView<Workspace>> {
     app_logic(app).boxed()
 }
@@ -829,7 +460,7 @@ pub(crate) fn root_logic(app: &mut AppState) -> impl WidgetView<AppState> + use<
     let root = menu_shell::menu_shell(content, app.active_palette().clone(), app).boxed();
     let root = actions::with_menu_events(root);
     #[cfg(not(target_arch = "wasm32"))]
-    let root = crate::application::platform::host::with_document_jobs(root);
+    let root = super::background::with_events(root, app);
     root
 }
 
@@ -855,74 +486,6 @@ fn welcome(app: &mut AppState) -> impl WidgetView<AppState> + use<> {
     )
     .dims(Dimensions::new(Dim::Stretch, Dim::Stretch))
     .background_color(palette.app_background())
-}
-
-/// Poll the preview queue until its latest revision has finished compiling, and check the
-/// reference fonts and proof samples of the project once a second while a proof shows.
-#[cfg(not(target_arch = "wasm32"))]
-fn preview_pump<V: WidgetView<Workspace>>(
-    view: V,
-    pending: bool,
-    proof_files: bool,
-) -> impl WidgetView<Workspace> + use<V> {
-    use xilem::core::{MessageProxy, fork};
-    use xilem::view::task;
-    let view = fork(
-        view,
-        pending.then(|| {
-            task(
-                |proxy: MessageProxy<()>, _: &mut Workspace| async move {
-                    loop {
-                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-                        if proxy.message(()).is_err() {
-                            return;
-                        }
-                    }
-                },
-                |app: &mut Workspace, ()| {
-                    // Poll only the compile someone asked for; polling one that nobody
-                    // wants would start it.
-                    if app.font.project.preview_pending() {
-                        let _ = app.font.project.request_preview();
-                    }
-                },
-            )
-        }),
-    );
-    fork(
-        view,
-        proof_files.then(|| {
-            task(
-                |proxy: MessageProxy<()>, app: &mut Workspace| {
-                    let watch = app.preview.proof_watch.clone();
-                    async move {
-                        use crate::application::platform::{proof_samples, reference_fonts};
-                        // The files are checked here, off the interface thread, and the
-                        // interface is woken only when one was added, changed or removed.
-                        // An idle editor is otherwise rebuilt once a second for nothing.
-                        let mut seen = None;
-                        loop {
-                            let (document, references) =
-                                watch.lock().map(|watch| watch.clone()).unwrap_or_default();
-                            let now = (
-                                document.clone(),
-                                proof_samples::disk_signature(&document),
-                                references.then(|| reference_fonts::disk_signature(&document)),
-                            );
-                            if seen.as_ref() != Some(&now) {
-                                seen = Some(now);
-                                if proxy.message(()).is_err() {
-                                    return;
-                                }
-                            }
-                            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                        }
-                    }
-                },
-                |app: &mut Workspace, ()| app.refresh_proof_files(),
-            )
-        }),
-    )
 }
 
 #[cfg(test)]
@@ -2311,7 +1874,9 @@ mod rail_width_tests {
             app.filters.expanded_scripts.insert(index);
         }
         for category in runebender::GlyphCategory::all_categories() {
-            app.filters.expanded_categories.insert(category.display_name());
+            app.filters
+                .expanded_categories
+                .insert(category.display_name());
         }
         let mut ctx = context();
         let view = sized_box(super::left_column(&app));

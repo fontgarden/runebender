@@ -114,7 +114,14 @@ mod tests {
         let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/core/Core-Regular.ufo");
         let mut app = Workspace::open(&font).unwrap();
-        let job = ChatJob::default();
+        let job = ChatJob {
+            #[cfg(not(target_arch = "wasm32"))]
+            wake: Some((
+                self.notifications.clone(),
+                crate::application::workspace::notifications::BackgroundJob::Voice,
+            )),
+            ..ChatJob::default()
+        };
         let capture = Capture {
             events: job.events.clone(),
             ..Capture::default()
@@ -161,7 +168,7 @@ mod tests {
 
 /// The browser host has no microphone access yet.
 #[cfg(target_arch = "wasm32")]
-fn record(_capture: &Capture) -> Result<(), String> {
+fn record(_capture: &Capture, _job: &ChatJob) -> Result<(), String> {
     Err("the browser cannot record audio yet".into())
 }
 
@@ -169,7 +176,7 @@ fn record(_capture: &Capture) -> Result<(), String> {
 /// set or [`MAX_RECORDING`] passes. Runs on its own thread, which owns the
 /// stream.
 #[cfg(not(target_arch = "wasm32"))]
-fn record(capture: &Capture) -> Result<(), String> {
+fn record(capture: &Capture, job: &ChatJob) -> Result<(), String> {
     use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
     let host = cpal::default_host();
     let device = host.default_input_device().ok_or("no microphone found")?;
@@ -257,6 +264,7 @@ fn record(capture: &Capture) -> Result<(), String> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(serde_json::json!({"event": "started"}));
+            job.signal();
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -278,6 +286,7 @@ fn run_voice_job(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(serde_json::json!({"event": "ended"}));
+    job.signal();
     let result = recording.and_then(|()| {
         if job.cancellation.is_cancelled() {
             return Ok(());
@@ -311,6 +320,7 @@ fn run_voice_job(
         Ok(())
     });
     *job.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+    job.signal();
 }
 
 impl Workspace {
@@ -341,7 +351,14 @@ impl Workspace {
                 .into();
             return;
         };
-        let job = ChatJob::default();
+        let job = ChatJob {
+            #[cfg(not(target_arch = "wasm32"))]
+            wake: Some((
+                self.notifications.clone(),
+                crate::application::workspace::notifications::BackgroundJob::Voice,
+            )),
+            ..ChatJob::default()
+        };
         let capture = Capture {
             events: job.events.clone(),
             ..Capture::default()
@@ -359,23 +376,28 @@ impl Workspace {
         let prompt = format!("{family}. {VOCABULARY}");
         let server = self.ai_tools.voice.server.clone();
         std::thread::spawn(move || {
-            run_voice_job(&thread_view, &job, record, |samples| {
-                let mut slot = server.lock().unwrap_or_else(|e| e.into_inner());
-                let reuse = slot
-                    .as_mut()
-                    .is_some_and(|current| current.model() == model && current.is_running());
-                if !reuse {
-                    *slot = None;
-                    *slot = Some(WhisperServer::start_cancellable(
-                        &binary,
-                        &model,
-                        &job.cancellation,
-                    )?);
-                }
-                slot.as_ref()
-                    .expect("server just checked or started")
-                    .transcribe(samples, &prompt)
-            });
+            run_voice_job(
+                &thread_view,
+                &job,
+                |capture| record(capture, &job),
+                |samples| {
+                    let mut slot = server.lock().unwrap_or_else(|e| e.into_inner());
+                    let reuse = slot
+                        .as_mut()
+                        .is_some_and(|current| current.model() == model && current.is_running());
+                    if !reuse {
+                        *slot = None;
+                        *slot = Some(WhisperServer::start_cancellable(
+                            &binary,
+                            &model,
+                            &job.cancellation,
+                        )?);
+                    }
+                    slot.as_ref()
+                        .expect("server just checked or started")
+                        .transcribe(samples, &prompt)
+                },
+            );
         });
     }
 
@@ -412,7 +434,9 @@ impl Workspace {
                         return;
                     }
                     eprintln!("voice heard: {text}");
-                    if !self.ai_tools.chat.prompt.is_empty() && !self.ai_tools.chat.prompt.ends_with(' ') {
+                    if !self.ai_tools.chat.prompt.is_empty()
+                        && !self.ai_tools.chat.prompt.ends_with(' ')
+                    {
                         self.ai_tools.chat.prompt.push(' ');
                     }
                     self.ai_tools.chat.prompt.push_str(text);
@@ -500,7 +524,11 @@ mod real_voice {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(
-            app.ai_tools.voice.capture.as_ref().is_some_and(|c| c.started),
+            app.ai_tools
+                .voice
+                .capture
+                .as_ref()
+                .is_some_and(|c| c.started),
             "samples flow within five seconds"
         );
         app.voice_stop();
@@ -519,6 +547,9 @@ mod real_voice {
             "the transcription ends; note: {}",
             app.note
         );
-        eprintln!("field: {:?}; note: {:?}", app.ai_tools.chat.prompt, app.note);
+        eprintln!(
+            "field: {:?}; note: {:?}",
+            app.ai_tools.chat.prompt, app.note
+        );
     }
 }

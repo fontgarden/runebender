@@ -309,6 +309,18 @@ mod native {
 
     struct SharedQueue {
         state: Mutex<QueueState>,
+        notifications: Mutex<Option<crate::application::workspace::notifications::Notifications>>,
+    }
+
+    impl SharedQueue {
+        fn signal(&self) {
+            use crate::application::workspace::notifications::BackgroundJob;
+            if let Some(notifications) = lock(&self.notifications).as_ref() {
+                notifications.ready(BackgroundJob::Script);
+                #[cfg(unix)]
+                notifications.ready(BackgroundJob::Live);
+            }
+        }
     }
 
     /// One-worker bounded native Python recipe queue.
@@ -398,6 +410,7 @@ mod native {
                     next_handle: 1,
                     jobs: BTreeMap::new(),
                 }),
+                notifications: Mutex::new(None),
             });
             let (sender, receiver) = mpsc::sync_channel(config.queue_capacity);
             let worker_shared = shared.clone();
@@ -411,6 +424,13 @@ mod native {
                 sender: Some(sender),
                 worker: Some(worker),
             })
+        }
+
+        pub(crate) fn set_notifications(
+            &self,
+            notifications: crate::application::workspace::notifications::Notifications,
+        ) {
+            *lock(&self.shared.notifications) = Some(notifications);
         }
 
         /// Submit owned input and script content without blocking on Python.
@@ -580,11 +600,14 @@ mod native {
         config: ScriptJobConfig,
     ) {
         while let Ok(handle) = receiver.recv() {
-            let Some((request, cancel)) = take_request(&shared, handle) else {
+            let request = take_request(&shared, handle);
+            shared.signal();
+            let Some((request, cancel)) = request else {
                 continue;
             };
             let outcome = run_process(&config, *request, &cancel);
             publish_outcome(&shared, handle, outcome);
+            shared.signal();
         }
     }
 

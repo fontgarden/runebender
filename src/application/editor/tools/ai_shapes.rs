@@ -10,7 +10,6 @@
 //! and then it is one ordinary undoable edit.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -163,8 +162,6 @@ pub(crate) struct AiShapesState {
     pub(crate) thorough: bool,
     /// Whether the disk has been looked at since the font opened.
     pub(crate) scanned: bool,
-    /// Set while a worker runs, so the view polls; cleared when idle.
-    pub(crate) pump: Option<Arc<AtomicBool>>,
     /// The box on the canvas, while one is open.
     pub(crate) rect: Option<Rect>,
     /// The shape picked in the panel, which stays picked from box to
@@ -310,15 +307,22 @@ impl Workspace {
             graph_run::installed_shapes(Self::models_dir().as_deref(), beside.as_deref());
         self.ai_tools.shapes.scanned = true;
         let still_there = self
-            .ai_tools.shapes
+            .ai_tools
+            .shapes
             .model
             .as_ref()
             .is_some_and(|m| self.ai_tools.shapes.installed.iter().any(|i| &i.path == m));
         if !still_there {
-            self.ai_tools.shapes.model = self.ai_tools.shapes.installed.first().map(|m| m.path.clone());
+            self.ai_tools.shapes.model = self
+                .ai_tools
+                .shapes
+                .installed
+                .first()
+                .map(|m| m.path.clone());
         }
         self.ai_tools.shapes.words = self
-            .ai_tools.shapes
+            .ai_tools
+            .shapes
             .chosen()
             .map(|m| m.words.clone())
             .unwrap_or_default();
@@ -328,7 +332,8 @@ impl Workspace {
     pub(crate) fn choose_shapes_model(&mut self, path: &Path) {
         self.ai_tools.shapes.model = Some(path.to_path_buf());
         self.ai_tools.shapes.words = self
-            .ai_tools.shapes
+            .ai_tools
+            .shapes
             .chosen()
             .map(|m| m.words.clone())
             .unwrap_or_default();
@@ -340,22 +345,15 @@ impl Workspace {
     /// Keep the picked shape one the model knows, so a dragged box
     /// always draws something.
     fn shapes_default_pick(&mut self) {
-        if !self.ai_tools.shapes.words.contains(&self.ai_tools.shapes.pick.0)
+        if !self
+            .ai_tools
+            .shapes
+            .words
+            .contains(&self.ai_tools.shapes.pick.0)
             && let Some(first) = self.ai_tools.shapes.words.first()
         {
             self.ai_tools.shapes.pick = (first.clone(), self.ai_tools.shapes.pick.1 + 1);
         }
-    }
-
-    fn shapes_pump_token(&mut self) -> Arc<AtomicBool> {
-        if let Some(t) = &self.ai_tools.shapes.pump
-            && t.load(Ordering::Relaxed)
-        {
-            return t.clone();
-        }
-        let t = Arc::new(AtomicBool::new(true));
-        self.ai_tools.shapes.pump = Some(t.clone());
-        t
     }
 
     /// A new box was dragged: whatever was drawn before no longer applies.
@@ -392,7 +390,9 @@ impl Workspace {
         self.ai_tools.shapes.pick = (word.to_owned(), self.ai_tools.shapes.pick.1 + 1);
         match self.ai_tools.shapes.rect {
             Some(rect) => self.shapes_draw(rect, word, 0),
-            None => self.ai_tools.shapes.note = format!("Drag a box on the glyph to place a {word}"),
+            None => {
+                self.ai_tools.shapes.note = format!("Drag a box on the glyph to place a {word}")
+            }
         }
     }
 
@@ -408,11 +408,13 @@ impl Workspace {
 
     /// Retire drawings only when their editing target or captured document revision changed.
     pub(crate) fn shapes_context_changed(&mut self) {
-        let has_drawing = self.ai_tools.shapes.job.is_some() || self.ai_tools.shapes.ghost.is_some();
+        let has_drawing =
+            self.ai_tools.shapes.job.is_some() || self.ai_tools.shapes.ghost.is_some();
         let stale = self.ai_tools.shapes.job.as_ref().is_some_and(|job| {
             job.cancellation.is_cancelled() || !job.origin.matches_context(self)
         }) || self
-            .ai_tools.shapes
+            .ai_tools
+            .shapes
             .ghost
             .as_ref()
             .is_some_and(|ghost| !ghost.origin.matches_context(self));
@@ -435,7 +437,8 @@ impl Workspace {
 
     /// Offer previews using the cheap conservative document-revision and editing-target guard.
     pub(crate) fn shapes_current_ghost(&self) -> Option<Arc<ShapeGhost>> {
-        self.ai_tools.shapes
+        self.ai_tools
+            .shapes
             .ghost
             .as_ref()
             .filter(|ghost| ghost.origin.matches_context(self))
@@ -445,7 +448,8 @@ impl Workspace {
     /// Enter accepts the exact published preview, never contours carried by another canvas.
     pub(crate) fn shapes_accept(&mut self, ghost: &Arc<ShapeGhost>) -> bool {
         let published = self
-            .ai_tools.shapes
+            .ai_tools
+            .shapes
             .ghost
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, ghost));
@@ -480,7 +484,8 @@ impl Workspace {
             return;
         };
         let Some(font_ml) = self.graph.font_ml.clone() else {
-            self.ai_tools.shapes.note = "font-ml not found. Install it, or set RUNEBENDER_FONT_ML.".into();
+            self.ai_tools.shapes.note =
+                "font-ml not found. Install it, or set RUNEBENDER_FONT_ML.".into();
             return;
         };
         let word = word.trim().to_lowercase();
@@ -521,7 +526,8 @@ impl Workspace {
             cancellation: ProcessCancellation::default(),
         };
         self.ai_tools.shapes.job = Some(job.clone());
-        let token = self.shapes_pump_token();
+        #[cfg(not(target_arch = "wasm32"))]
+        let notifications = self.notifications.clone();
         std::thread::spawn(move || {
             let mut cmd = std::process::Command::new(font_ml);
             cmd.arg("run")
@@ -568,19 +574,23 @@ impl Workspace {
                     })),
             };
             *job.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
-            let _ = token;
+            #[cfg(not(target_arch = "wasm32"))]
+            notifications
+                .ready(crate::application::workspace::notifications::BackgroundJob::Shapes);
         });
     }
 
     /// The pump: take what the worker threads have finished.
     pub(crate) fn shapes_pump(&mut self) {
         if self
-            .ai_tools.shapes
+            .ai_tools
+            .shapes
             .job
             .as_ref()
             .is_some_and(|job| job.cancellation.is_cancelled() || !job.origin.matches_context(self))
             || self
-                .ai_tools.shapes
+                .ai_tools
+                .shapes
                 .ghost
                 .as_ref()
                 .is_some_and(|ghost| !ghost.origin.matches_context(self))
@@ -633,7 +643,12 @@ impl Workspace {
                 match result {
                     Ok(_) => {
                         self.shapes_rescan();
-                        if let Some(m) = self.ai_tools.shapes.installed.iter().find(|m| m.path == train.out)
+                        if let Some(m) = self
+                            .ai_tools
+                            .shapes
+                            .installed
+                            .iter()
+                            .find(|m| m.path == train.out)
                         {
                             let path = m.path.clone();
                             self.choose_shapes_model(&path);
@@ -655,12 +670,6 @@ impl Workspace {
                 }
             }
         }
-        if self.ai_tools.shapes.job.is_none()
-            && self.ai_tools.shapes.training.is_none()
-            && let Some(t) = self.ai_tools.shapes.pump.take()
-        {
-            t.store(false, Ordering::Relaxed);
-        }
     }
 
     /// Start a training run. From the sample font it makes a fresh base
@@ -672,7 +681,8 @@ impl Workspace {
             return;
         }
         let Some(font_ml) = self.graph.font_ml.clone() else {
-            self.ai_tools.shapes.note = "font-ml not found. Install it, or set RUNEBENDER_FONT_ML.".into();
+            self.ai_tools.shapes.note =
+                "font-ml not found. Install it, or set RUNEBENDER_FONT_ML.".into();
             return;
         };
         let (ufo, name, init) = match source {
@@ -686,7 +696,8 @@ impl Workspace {
             TrainSource::ThisFont => {
                 let source = self.font.source().to_path_buf();
                 if source.extension().is_none_or(|e| e != "ufo") {
-                    self.ai_tools.shapes.note = "Open a UFO master to train from its drawings.".into();
+                    self.ai_tools.shapes.note =
+                        "Open a UFO master to train from its drawings.".into();
                     return;
                 }
                 let stem = source
@@ -760,7 +771,8 @@ impl Workspace {
         };
         self.ai_tools.shapes.training = Some(job.clone());
         self.ai_tools.shapes.note = format!("Training {name}…");
-        let token = self.shapes_pump_token();
+        #[cfg(not(target_arch = "wasm32"))]
+        let notifications = self.notifications.clone();
         std::thread::spawn(move || {
             let mut cmd = std::process::Command::new(font_ml);
             cmd.arg("run")
@@ -812,7 +824,12 @@ impl Workspace {
                         Some(slot) => slot.1 = path,
                         None => list.push((word, path)),
                     }
+                } else {
+                    return;
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                notifications
+                    .ready(crate::application::workspace::notifications::BackgroundJob::Shapes);
             });
             let report: serde_json::Value = String::from_utf8_lossy(&output.stdout)
                 .lines()
@@ -835,7 +852,9 @@ impl Workspace {
                     })),
             };
             *job.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
-            let _ = token;
+            #[cfg(not(target_arch = "wasm32"))]
+            notifications
+                .ready(crate::application::workspace::notifications::BackgroundJob::Shapes);
         });
     }
 
@@ -1155,7 +1174,10 @@ mod tests {
 
         assert!(!app.shapes_accept(&old_ghost));
 
-        assert!(Arc::ptr_eq(app.ai_tools.shapes.ghost.as_ref().unwrap(), &current));
+        assert!(Arc::ptr_eq(
+            app.ai_tools.shapes.ghost.as_ref().unwrap(),
+            &current
+        ));
         assert_eq!(app.session.point_count(), 0);
         assert!(app.shapes_accept(&current));
         assert!(!app.shapes_accept(&current));
@@ -1214,7 +1236,10 @@ mod tests {
             &train.progress
         ));
         assert_eq!(app.ai_tools.shapes.note, "Training");
-        assert_eq!(app.ai_tools.shapes.model, Some(PathBuf::from("selected-model")));
+        assert_eq!(
+            app.ai_tools.shapes.model,
+            Some(PathBuf::from("selected-model"))
+        );
         assert!(app.ai_tools.shapes.thorough);
     }
 
@@ -1239,7 +1264,10 @@ mod tests {
         app.shapes_context_changed();
         app.activate_tab(app.active_tab);
 
-        assert!(Arc::ptr_eq(app.ai_tools.shapes.ghost.as_ref().unwrap(), &ghost));
+        assert!(Arc::ptr_eq(
+            app.ai_tools.shapes.ghost.as_ref().unwrap(),
+            &ghost
+        ));
         assert_eq!(app.ai_tools.shapes.rect, Some(job.rect));
         assert!(app.shapes_accept(&ghost));
         assert_eq!(app.session.point_count(), 4);

@@ -90,6 +90,10 @@ Application order: `design`, `app_action`, `launch_options`, `widgets`, `design:
 `local_models`, `pieces`, `font_model`, `workspace` and `actions` are the state layer.
 `cli`, `launch` and `browser` are the entry layer.
 
+The native view receives worker progress, completions, and filesystem changes through one background event inbox.
+Each workspace coalesces ready events and owns its debounce deadlines.
+Replacing the workspace drops its filesystem watcher and prevents its late results from reaching the new document.
+
 ## Runtime diagnostics
 
 The native editor and CLI write structured diagnostics to standard error.
@@ -179,7 +183,7 @@ Each directory under `src` has one row.
 | `src/application/view/canvas/proof` | The reading proof and the reference font cards. |
 | `src/application/view/panels` | The side panels, one file for each region or feature. |
 | `src/application/widgets` | One file for each widget. |
-| `src/application/workspace` | Background completion events and their document bindings. |
+| `src/application/workspace` | Background completion events, document bindings, and filesystem subscriptions. |
 | `src/automation` | One file for each tool surface, and the shared contracts. |
 | `src/automation/agent_edit` | The result types of the live edit tools. |
 | `src/automation/agent_graph` | The result types of the live graph tools. |
@@ -226,7 +230,7 @@ The other files in the row are the next ones that the change touches.
 | Canvas interaction | `src/application/view/canvas/editor/pointer.rs` | `src/application/view/canvas/editor/tools` for each tool, `src/application/view/canvas/editor/keyboard.rs`, `src/application/view/canvas/editor/paint.rs`, `src/application/view/canvas/editor/text_line.rs` for the text line during a gesture, and `src/application/editor/session.rs` for the edit. |
 | A panel section | `src/application/design/recipes/rows.rs` and `docs/UI-DESIGN.md` | The panel file in `src/application/view/panels`. `src/application/view/panels/info.rs` selects the sections of the info panel. |
 | Colors and sizes | The theme files in `assets/themes/default` | `src/ui/theme.rs` for the parser, `src/application/design/theme.rs` for the `Palette`, `src/application/design/tokens.rs` for the scales, `src/application/design/areas.rs` for an exception. |
-| A background job | `poll` in `src/application/view/render.rs` | `src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/platform/script_jobs.rs`, and `src/workflows/process.rs` with `src/workflows/process_child.rs` for a supervised process tree. |
+| A background job | `with_events` in `src/application/view/background.rs` | `src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/platform/script_jobs.rs`, and `src/workflows/process.rs` with `src/workflows/process_child.rs` for a supervised process tree. |
 | An agent tool | `tools` in `src/automation/agent.rs` for a disk tool, `tools` and `call` in `src/automation/live.rs` for a live tool | `src/automation/tool_contracts.rs` for effects, `handle_live` in `src/application/platform/live.rs` for dispatch, `docs/LOCAL-AI.md` for the reference. |
 | The MCP transport | `src/application/cli/mcp.rs` for the stdio host | `src/automation/live_socket.rs` for the socket mailbox, `src/application/platform/live.rs` for the editor side, `src/application/cli/mcp_install.rs` for client registration. |
 | A CLI subcommand | The `Command` enum in `src/application/cli.rs` | The file of the command group in `src/application/cli`. |

@@ -50,8 +50,23 @@ pub(super) struct CompileCache {
     /// When the sources last changed while a preview was wanted; the snapshot and compile
     /// wait until the edits pause.
     wanted: Option<web_time::Instant>,
+    #[cfg(not(target_arch = "wasm32"))]
+    notifications: Option<PreviewNotifications>,
     #[cfg(target_arch = "wasm32")]
     worker: Option<fn(Vec<u8>, PreviewJob)>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+struct PreviewNotifications(Arc<dyn Fn(Option<std::time::Duration>) + Send + Sync>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl std::fmt::Debug for PreviewNotifications {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreviewNotifications")
+            .finish_non_exhaustive()
+    }
 }
 
 /// How long the sources have to stay unchanged before a preview compile starts.
@@ -88,7 +103,7 @@ fn canonical_design_location(
         .collect()
 }
 
-/// One background compilation. Completion is polled by the host's event loop.
+/// One background compilation and its eventual result.
 #[derive(Clone, Debug)]
 pub struct PreviewJob {
     finished: Arc<std::sync::Mutex<Option<CompileResult>>>,
@@ -115,7 +130,11 @@ impl PreviewJob {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn start(font: babelfont::Font, exceptions: Arc<[PreviewException]>) -> Self {
+    fn start(
+        font: babelfont::Font,
+        exceptions: Arc<[PreviewException]>,
+        notifications: Option<PreviewNotifications>,
+    ) -> Self {
         let job = Self {
             finished: Arc::new(std::sync::Mutex::new(None)),
             exceptions,
@@ -131,6 +150,9 @@ impl PreviewJob {
             .and_then(|result| result.map_err(Into::into))
             .map(Arc::new);
             *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
+            if let Some(notifications) = notifications {
+                (notifications.0)(None);
+            }
         });
         job
     }
@@ -1011,6 +1033,27 @@ impl Project {
         self.compile_cache().worker = Some(worker);
     }
 
+    /// Install a native host callback for debounce timers and compiler completion.
+    ///
+    /// The callback receives a delay for a new timer, or `None` for a worker result.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_preview_notifications(
+        &self,
+        notify: impl Fn(Option<std::time::Duration>) + Send + Sync + 'static,
+    ) {
+        let mut cache = self.compile_cache();
+        // A timer can expire during a gesture. Resume once its release rebuilds the view.
+        if cache.pending.is_none()
+            && !cache.hold.load(std::sync::atomic::Ordering::Relaxed)
+            && cache
+                .wanted
+                .is_some_and(|since| since.elapsed() >= PREVIEW_DEBOUNCE)
+        {
+            notify(None);
+        }
+        cache.notifications = Some(PreviewNotifications(Arc::new(notify)));
+    }
+
     /// Request the latest preview, scheduling compilation on the host's worker.
     /// One compile runs at a time. Edits during a compile wait for it to end, then one
     /// snapshot of the latest sources starts the next compile; stale results never publish.
@@ -1027,6 +1070,10 @@ impl Project {
             cache.exceptions = Arc::from([]);
             cache.key = Some(key);
             cache.wanted = Some(web_time::Instant::now());
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(notifications) = &cache.notifications {
+                (notifications.0)(Some(PREVIEW_DEBOUNCE));
+            }
         }
         if cache.pending.as_ref().is_some_and(PreviewJob::is_finished) {
             let job = cache.pending.take().expect("finished job");
@@ -1057,7 +1104,11 @@ impl Project {
                 Ok((font, exceptions)) => {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
-                        cache.pending = Some(PreviewJob::start(font, exceptions.into()));
+                        cache.pending = Some(PreviewJob::start(
+                            font,
+                            exceptions.into(),
+                            cache.notifications.clone(),
+                        ));
                     }
                     #[cfg(target_arch = "wasm32")]
                     match serde_json::to_vec(&font) {
@@ -1085,7 +1136,7 @@ impl Project {
     }
 
     /// Whether a preview is still on its way: a compile is running, or edits are waiting
-    /// for their pause before one starts. The UI polls [`Self::request_preview`] while true.
+    /// for their pause before one starts. Call [`Self::request_preview`] to advance the queue.
     pub fn preview_pending(&self) -> bool {
         let cache = self.compile_cache();
         cache.pending.is_some() || cache.wanted.is_some()

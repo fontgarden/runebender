@@ -7,6 +7,8 @@
 use crate::application::design::TextSize;
 pub(crate) use crate::application::design::UI_FONT_FAMILY;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod background;
 pub(crate) mod canvas;
 pub(crate) mod chrome;
 mod launch_scene;

@@ -3,10 +3,7 @@
 
 //! Service the font engine's live document mailbox through Xilem application messages.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
 use crate::application::editor::tools::local_ai::InstalledProposalEdit;
 use crate::application::workspace::Workspace;
@@ -52,75 +49,31 @@ fn installed_in_active_source(
     serde_json::from_value(result["installed"]["installed"].clone()).ok()
 }
 
-/// The current workspace's wake signals: the socket mailbox and the live graph.
-///
-/// The polling task starts once and outlives a reload, which swaps in a new
-/// workspace with new signals. Each view build publishes them here and the
-/// task reads them on every tick, so a reload cannot leave it watching flags
-/// nobody sets.
-type WakeSignals = (Option<Arc<AtomicBool>>, Arc<AtomicBool>);
-static WAKE_SIGNALS: std::sync::Mutex<Option<WakeSignals>> = std::sync::Mutex::new(None);
-
-fn wake_requested() -> bool {
-    let signals = WAKE_SIGNALS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    signals.as_ref().is_some_and(|(pending, live_graph)| {
-        pending
-            .as_ref()
-            .is_some_and(|pending| pending.load(Ordering::Acquire))
-            || live_graph.load(Ordering::Acquire)
-    })
-}
-
-/// Pumps the mailbox on the UI thread; socket workers never touch font data.
-pub(crate) fn with_live<V: xilem::WidgetView<Workspace>>(
-    view: V,
-    pending: Option<Arc<AtomicBool>>,
-    live_graph_pending: Arc<AtomicBool>,
-) -> impl xilem::WidgetView<Workspace> + use<V> {
-    *WAKE_SIGNALS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((pending, live_graph_pending));
-    xilem::core::fork(
-        view,
-        xilem::view::task_raw(
-            move |proxy: xilem::core::MessageProxy<()>, _: &mut Workspace| async move {
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                    if !wake_requested() {
-                        continue;
-                    }
-                    if proxy.message(()).is_err() {
-                        return;
-                    }
-                }
-            },
-            |app: &mut Workspace, ()| {
-                #[cfg(unix)]
-                crate::application::editor::tools::graph::controls::live_autorun_tick(app);
-                if app.live_graph_need_pump() {
-                    app.live_graph_pump();
-                    app.sync_live_graph_presentation();
-                }
-                // Drain the mailbox, up to its capacity per wake so a stream of new calls
-                // cannot hold the interface thread; the pending signal stays set for the rest.
-                for _ in 0..runebender::automation::live_socket::MAX_PENDING_REQUESTS {
-                    let Some(request) = app.live.as_ref().and_then(|server| server.try_recv())
-                    else {
-                        break;
-                    };
-                    request
-                        .respond(|call| app.call_remote_live(call, RemoteLivePolicy::Interactive));
-                }
-                app.live_graph_pending
-                    .store(app.live_graph_wants_wake(), Ordering::Release);
-            },
-        ),
-    )
-}
-
 impl Workspace {
+    /// Drain mailbox and graph work on the interface thread.
+    pub(crate) fn service_live_events(&mut self) {
+        use crate::application::workspace::notifications::BackgroundJob;
+
+        for _ in 0..runebender::automation::live_socket::MAX_PENDING_REQUESTS {
+            let Some(request) = self.live.as_ref().and_then(|server| server.try_recv()) else {
+                break;
+            };
+            request.respond(|call| self.call_remote_live(call, RemoteLivePolicy::Interactive));
+        }
+        if self.live.as_ref().is_some_and(|server| {
+            server
+                .pending_signal()
+                .load(std::sync::atomic::Ordering::Acquire)
+        }) {
+            self.notifications.ready(BackgroundJob::Live);
+        }
+        crate::application::editor::tools::graph::controls::live_autorun_tick(self);
+        if self.live_graph_need_pump() {
+            self.live_graph_pump();
+            self.sync_live_graph_presentation();
+        }
+    }
+
     /// Check host authorization before dispatching a request from the agent socket.
     pub(crate) fn call_remote_live(
         &mut self,
@@ -454,7 +407,8 @@ impl Workspace {
         };
         let ink_present = self.sketch.lock().ok().map(|sketch| sketch.has_ink());
         let model = self
-            .ai_tools.sketch_models
+            .ai_tools
+            .sketch_models
             .iter()
             .find(|entry| entry.id == self.ai_tools.sketch_selected_model);
         let text_selection = self.text_proof_selection.as_ref().map(|capture| {
@@ -735,21 +689,6 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
 
-    #[test]
-    fn the_wake_loop_follows_the_newest_workspace_signals() {
-        let first = Arc::new(AtomicBool::new(false));
-        let _ = with_live(xilem::view::label(""), None, first.clone());
-        // A reload builds the view again with a new workspace's signals.
-        let second = Arc::new(AtomicBool::new(false));
-        let _ = with_live(xilem::view::label(""), None, second.clone());
-        first.store(true, Ordering::Release);
-        assert!(
-            !wake_requested(),
-            "the replaced workspace no longer wakes it"
-        );
-        second.store(true, Ordering::Release);
-        assert!(wake_requested());
-    }
     use super::*;
     use runebender::font::project::{Project, SourceInput};
     use runebender::font::variable::SourceId;

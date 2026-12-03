@@ -111,6 +111,7 @@ impl Workspace {
             drawing: self.review_working_drawing(),
             font: super::review_reading::CompileJob::new(
                 runebender::font::compiler::proof::capture(&self.font.project),
+                self.review_compiler_notification(),
             ),
         })
     }
@@ -121,12 +122,6 @@ impl Workspace {
             .as_ref()
             .filter(|before| before.identity.document == self.document_id)
             .map(|before| &before.font)
-    }
-
-    pub(crate) fn review_compile_pending(&self) -> bool {
-        self.preview.proof_view
-            && (self.review_before_font().is_some_and(|font| font.pending())
-                || self.review.reading.pending())
     }
 
     /// Open review with an initial Before, or return to editing without losing that snapshot.
@@ -210,7 +205,8 @@ impl Workspace {
         }
         self.refresh_proposals();
         let proposal = self
-            .ai_tools.ai
+            .ai_tools
+            .ai
             .proposals
             .iter()
             .find(|proposal| proposal.task == task)
@@ -335,7 +331,8 @@ impl Workspace {
             self.review.baseline = before;
             self.review.show_before = false;
         } else if self
-            .ai_tools.ai
+            .ai_tools
+            .ai
             .proposals
             .iter()
             .any(|proposal| proposal.task == task)

@@ -475,23 +475,27 @@ impl Workspace {
             .filter(|proposal| !proposal.glyphs.is_empty())
             .collect();
         let source = self.font.project.source_id(self.font.active());
-        self.ai_tools.ai
+        self.ai_tools
+            .ai
             .pending
             .retain(|_, pending| pending.document_id == self.document_id);
         for pending in self
-            .ai_tools.ai
+            .ai_tools
+            .ai
             .pending
             .values()
             .filter(|pending| Some(pending.source) == source)
         {
             let summary = pending.candidate.summary();
-            self.ai_tools.ai
+            self.ai_tools
+                .ai
                 .proposals
                 .retain(|existing| existing.task != summary.task);
             self.ai_tools.ai.proposals.push(summary.clone());
         }
         if self
-            .ai_tools.ai
+            .ai_tools
+            .ai
             .preview_task
             .as_ref()
             .is_some_and(|task| !self.ai_tools.ai.proposals.iter().any(|p| p.task == *task))
@@ -535,7 +539,8 @@ impl Workspace {
             .project
             .source_id(self.font.active())
             .is_some_and(|source| {
-                self.ai_tools.ai
+                self.ai_tools
+                    .ai
                     .pending
                     .get(&(source, task.to_owned()))
                     .is_some_and(|pending| pending.document_id == self.document_id)
@@ -628,7 +633,12 @@ impl Workspace {
             return;
         };
         let key = (source, task.to_owned());
-        let pending = self.ai_tools.ai.pending.get(&key).expect("selected model candidate");
+        let pending = self
+            .ai_tools
+            .ai
+            .pending
+            .get(&key)
+            .expect("selected model candidate");
         if pending.document_id != self.document_id
             || Some(pending.source) != self.font.project.source_id(self.font.active())
         {
@@ -662,11 +672,14 @@ impl Workspace {
                     .collect();
                 self.remember_debt_install(task, &installed);
                 self.record_document_group(history_group, &change, DocumentGroupScope::Contextual);
-                self.ai_tools.ai.installed_order.push(InstalledProposalEdit {
-                    layer_history_depth: 0,
-                    address,
-                    group: Some(history_group),
-                });
+                self.ai_tools
+                    .ai
+                    .installed_order
+                    .push(InstalledProposalEdit {
+                        layer_history_depth: 0,
+                        address,
+                        group: Some(history_group),
+                    });
                 self.ai_tools.ai.pending.remove(&key);
                 self.ai_tools.ai.preview_task = None;
                 self.refresh_proposals();
@@ -734,7 +747,12 @@ impl Workspace {
             .font
             .project
             .source_id(self.font.active())
-            .is_some_and(|source| self.ai_tools.ai.pending.contains_key(&(source, task.to_owned())))
+            .is_some_and(|source| {
+                self.ai_tools
+                    .ai
+                    .pending
+                    .contains_key(&(source, task.to_owned()))
+            })
         {
             self.install_model_candidate(task, only.as_deref());
             return;
@@ -749,7 +767,8 @@ impl Workspace {
             Ok(result) => {
                 let done = result.installed;
                 self.remember_debt_install(task, &done.installed);
-                self.ai_tools.ai
+                self.ai_tools
+                    .ai
                     .installed_order
                     .extend(result.affected.into_iter().map(|address| {
                         InstalledProposalEdit {
@@ -847,7 +866,8 @@ impl Workspace {
                     && Some(pending.source) == self.font.project.source_id(self.font.active())
             })
         {
-            self.ai_tools.ai
+            self.ai_tools
+                .ai
                 .pending
                 .remove(key.as_ref().expect("selected active candidate"));
             self.ai_tools.ai.preview_task = None;
@@ -964,7 +984,11 @@ impl Workspace {
                 .source_id(self.font.active())
                 .ok_or("missing active source")?;
             if self.ai_tools.ai.pending.len() >= 16
-                && !self.ai_tools.ai.pending.contains_key(&(source_id, task.to_owned()))
+                && !self
+                    .ai_tools
+                    .ai
+                    .pending
+                    .contains_key(&(source_id, task.to_owned()))
             {
                 return Err(
                     "discard a pending model candidate before retaining another (limit 16)".into(),
@@ -1022,6 +1046,8 @@ impl Workspace {
         };
         self.ai_tools.ai.job = Some(job.clone());
         let task = task.to_string();
+        #[cfg(not(target_arch = "wasm32"))]
+        let notifications = self.notifications.clone();
         std::thread::spawn(move || {
             let result = run_font_ml(
                 &font_ml,
@@ -1036,6 +1062,8 @@ impl Workspace {
                 &job,
             );
             *job.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            #[cfg(not(target_arch = "wasm32"))]
+            notifications.ready(crate::application::workspace::notifications::BackgroundJob::Ai);
         });
     }
 
@@ -1333,7 +1361,8 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         let started = std::time::Instant::now();
         loop {
             let job = workspace
-                .ai_tools.ai
+                .ai_tools
+                .ai
                 .job
                 .as_ref()
                 .expect("model worker was launched");
@@ -1411,7 +1440,12 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             proposal::find_project(&workspace.font.project, address.layer.source, "bolden")
                 .is_err()
         );
-        assert_eq!(workspace.ai_tools.ai.proposals.len(), 1, "{}", workspace.note);
+        assert_eq!(
+            workspace.ai_tools.ai.proposals.len(),
+            1,
+            "{}",
+            workspace.note
+        );
         assert_eq!(norad::Font::load(&source).unwrap(), original);
         workspace.install_proposal("bolden", None);
         assert_eq!(
@@ -1516,7 +1550,12 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             workspace.open_glyph(index);
             workspace.run_task("bolden", Some(index));
             wait_model(&mut workspace);
-            assert_eq!(workspace.ai_tools.ai.proposals.len(), 1, "{}", workspace.note);
+            assert_eq!(
+                workspace.ai_tools.ai.proposals.len(),
+                1,
+                "{}",
+                workspace.note
+            );
         }
         assert_eq!(workspace.ai_tools.ai.pending.len(), 2);
         workspace.install_proposal("bolden", None);
@@ -1556,7 +1595,8 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         let capture_path = workspace.ai_tools.ai.job.as_ref().unwrap().source.clone();
         let started = std::time::Instant::now();
         while workspace
-            .ai_tools.ai
+            .ai_tools
+            .ai
             .job
             .as_ref()
             .unwrap()
@@ -1705,7 +1745,10 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         );
         assert!(workspace.ai_tools.ai.installed_order.is_empty());
         assert_eq!(workspace.ai_tools.ai.proposals.len(), 1);
-        assert_eq!(workspace.ai_tools.ai.preview_task.as_deref(), Some("bolden"));
+        assert_eq!(
+            workspace.ai_tools.ai.preview_task.as_deref(),
+            Some("bolden")
+        );
         assert!(workspace.note.contains("Review the proposal"));
 
         workspace.open_glyph(0);
@@ -2260,9 +2303,15 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         workspace.ai_pump();
-        assert!(workspace.ai_tools.ai.job.is_none(), "the bounded model run finishes");
+        assert!(
+            workspace.ai_tools.ai.job.is_none(),
+            "the bounded model run finishes"
+        );
         assert!(workspace.note.contains("points moved"));
-        assert_eq!(workspace.ai_tools.ai.preview_task.as_deref(), Some("bolden"));
+        assert_eq!(
+            workspace.ai_tools.ai.preview_task.as_deref(),
+            Some("bolden")
+        );
         assert_eq!(workspace.ai_tools.ai.proposals.len(), 1);
 
         let on_disk = norad::Font::load(&disposable).expect("the proposal UFO reopens");

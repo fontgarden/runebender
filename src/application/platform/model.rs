@@ -86,12 +86,12 @@ pub(crate) struct ModelState {
 
 impl ModelJob {
     /// Load `font` on a new thread.
-    pub(crate) fn start(font: &Path) -> Self {
+    pub(crate) fn start(font: &Path, notify: impl Fn() + Send + 'static) -> Self {
         let (requests, receiver) = channel::<ModelRequest>();
         let latest: Latest = Arc::new(Mutex::new(None));
         let path = font.to_path_buf();
         let store = latest.clone();
-        std::thread::spawn(move || worker(&path, &receiver, &store));
+        std::thread::spawn(move || worker(&path, &receiver, &store, notify));
         Self {
             font: font.to_path_buf(),
             requests,
@@ -121,6 +121,7 @@ fn worker(
     path: &Path,
     receiver: &Receiver<ModelRequest>,
     latest: &Mutex<Option<Result<Arc<ModelRender>, String>>>,
+    notify: impl Fn(),
 ) {
     let font = std::fs::read(path)
         .map_err(|error| format!("{}: {error}", path.display()))
@@ -129,6 +130,7 @@ fn worker(
         Ok(font) => font,
         Err(error) => {
             *latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(error));
+            notify();
             return;
         }
     };
@@ -140,6 +142,7 @@ fn worker(
         }
         let render = draw(&font, request, &mut traces);
         *latest.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(Arc::new(render)));
+        notify();
     }
 }
 
@@ -285,7 +288,13 @@ impl crate::application::workspace::Workspace {
             return;
         };
         if self.model.job.as_ref().is_none_or(|job| job.font != font) {
-            self.model.job = Some(ModelJob::start(&font));
+            #[cfg(not(target_arch = "wasm32"))]
+            let notifications = self.notifications.clone();
+            self.model.job = Some(ModelJob::start(&font, move || {
+                #[cfg(not(target_arch = "wasm32"))]
+                notifications
+                    .ready(crate::application::workspace::notifications::BackgroundJob::Model);
+            }));
             self.model.render = None;
             self.model.error = None;
         }

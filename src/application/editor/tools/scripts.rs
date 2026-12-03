@@ -346,10 +346,11 @@ impl Workspace {
                 .map(std::path::PathBuf::from)
                 .or_else(|| runebender::workflows::python_environment::command("python3"))
                 .unwrap_or_else(|| "python3".into());
-            self.jobs.script_jobs = Some(
-                ScriptJobQueue::new(ScriptJobConfig::new(executable))
-                    .map_err(|error| format!("Python runner unavailable: {error:?}"))?,
-            );
+            let queue = ScriptJobQueue::new(ScriptJobConfig::new(executable))
+                .map_err(|error| format!("Python runner unavailable: {error:?}"))?;
+            #[cfg(not(target_arch = "wasm32"))]
+            queue.set_notifications(self.notifications.clone());
+            self.jobs.script_jobs = Some(queue);
         }
         Ok(())
     }

@@ -709,6 +709,7 @@ pub(super) fn run_chat_endpoint(
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .push(event);
+            job.signal();
         },
     )
 }

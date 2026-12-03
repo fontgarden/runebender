@@ -60,12 +60,6 @@ pub(crate) enum RetainedGraphResponse {
 }
 
 impl Workspace {
-    /// Whether the live loop must keep waking: jobs to observe, or a render
-    /// waiting for edits to settle.
-    pub(crate) fn live_graph_wants_wake(&self) -> bool {
-        self.live_graph_need_pump() || super::controls::live_autorun_waiting(self)
-    }
-
     /// Whether a retained live comparison still needs its owned jobs observed.
     pub(crate) fn live_graph_need_pump(&self) -> bool {
         self.live_graph.as_ref().is_some_and(|state| {
@@ -383,6 +377,7 @@ impl Workspace {
         let Some(queue) = self.jobs.script_jobs.as_ref() else {
             return;
         };
+        let notifications = self.notifications.clone();
         let current = GraphDocumentState {
             document_epoch: self
                 .live
@@ -408,12 +403,14 @@ impl Workspace {
             if state.execution.phase(handle) == Some(LiveGraphPhase::ProofReady) {
                 match state.execution.take_proof_request(handle) {
                     Ok(request) => {
+                        let notifications = notifications.clone();
                         if let Err(error) = state.proofs.submit_node(
                             handle.get(),
                             request.node,
                             request.identity.graph.document_epoch,
                             request.input,
                             request.proof_recipe,
+                            move || notifications.ready(crate::application::workspace::notifications::BackgroundJob::Live),
                         ) {
                             let _ = state.execution.fail_proofs(
                                 &mut state.session,
@@ -704,7 +701,8 @@ impl Workspace {
                 )?;
                 let baseline = compiled_proof::capture(&self.font.project)?;
                 let queue = self
-                    .jobs.script_jobs
+                    .jobs
+                    .script_jobs
                     .as_ref()
                     .ok_or("Python runner is unavailable")?;
                 let submitted = state
@@ -724,6 +722,8 @@ impl Workspace {
                     .map_err(|error| error.to_string())?;
                 state.next_job = state.next_job.saturating_add(1);
                 state.handles.insert(submitted.graph.receipt.handle);
+                self.notifications
+                    .ready(crate::application::workspace::notifications::BackgroundJob::Live);
                 let response = GraphRunResult {
                     ok: true,
                     run: submitted.graph,
@@ -765,7 +765,8 @@ impl Workspace {
                 request.validate()?;
                 let handle = request.request.handle;
                 let queue = self
-                    .jobs.script_jobs
+                    .jobs
+                    .script_jobs
                     .as_ref()
                     .ok_or("Python runner is unavailable")?;
                 let response = state
@@ -799,7 +800,8 @@ impl Workspace {
                 request.validate()?;
                 check_identity(&state.session, &request.identity)?;
                 let queue = self
-                    .jobs.script_jobs
+                    .jobs
+                    .script_jobs
                     .as_ref()
                     .ok_or("Python runner is unavailable")?;
                 let released = state

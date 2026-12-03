@@ -66,6 +66,8 @@ impl Workspace {
         let finished = Arc::new(Mutex::new(None));
         let worker = finished.clone();
         #[cfg(not(target_arch = "wasm32"))]
+        let notifications = self.notifications.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
             let result = runebender::font::compiler::CompiledFont::export(
                 snapshot,
@@ -74,6 +76,8 @@ impl Workspace {
             .map_err(|error| error.message)
             .and_then(|compiled| run(source, compiled));
             *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
+            notifications
+                .ready(crate::application::workspace::notifications::BackgroundJob::Export);
         });
         #[cfg(target_arch = "wasm32")]
         {

@@ -726,6 +726,26 @@ pub(crate) fn live_autorun_tick(app: &mut Workspace) {
     }
 }
 
+/// Schedule the first render or the end of the current edit's debounce.
+#[cfg(unix)]
+pub(crate) fn schedule_live_autorun(app: &Workspace) {
+    use crate::application::workspace::notifications::BackgroundJob;
+
+    if !live_autorun_waiting(app) {
+        return;
+    }
+    let revision = app.font.project.document_revision();
+    match app.graph.render_after {
+        Some((seen, since)) if seen == revision => {
+            app.notifications.schedule(
+                BackgroundJob::Live,
+                RENDER_SETTLE.saturating_sub(since.elapsed()),
+            );
+        }
+        _ => app.notifications.ready(BackgroundJob::Live),
+    }
+}
+
 /// Map canvas selection to its transform, including selecting a proof of that transform.
 #[cfg(unix)]
 pub(crate) fn live_result_node(graph: &NodeGraph, selected: Option<u32>) -> Option<u32> {

@@ -67,6 +67,11 @@ pub(crate) enum ChatEntry {
 /// Shared state for one background chat turn.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ChatJob {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) wake: Option<(
+        crate::application::workspace::notifications::Notifications,
+        crate::application::workspace::notifications::BackgroundJob,
+    )>,
     /// Document lifetime captured before starting inference.
     pub(crate) document_epoch: Option<String>,
     pub(crate) events: Arc<Mutex<Vec<Value>>>,
@@ -75,6 +80,13 @@ pub(crate) struct ChatJob {
 }
 
 impl ChatJob {
+    pub(super) fn signal(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((notifications, kind)) = &self.wake {
+            notifications.ready(*kind);
+        }
+    }
+
     /// Dispatch queued events before retiring the worker that produced them.
     pub(super) fn drain_events(
         &self,
@@ -288,14 +300,17 @@ impl Workspace {
         });
         self.ai_tools.chat.installed =
             runebender::workflows::graph_run::installed_chat_models(Self::models_dir().as_deref());
-        if self
-            .ai_tools.chat
-            .model
-            .as_ref()
-            .is_none_or(|selected| !self.ai_tools.chat.installed.iter().any(|(_, path)| path == selected))
-        {
+        if self.ai_tools.chat.model.as_ref().is_none_or(|selected| {
+            !self
+                .ai_tools
+                .chat
+                .installed
+                .iter()
+                .any(|(_, path)| path == selected)
+        }) {
             self.ai_tools.chat.model = self
-                .ai_tools.chat
+                .ai_tools
+                .chat
                 .installed
                 .iter()
                 .find(|(name, _)| name.contains("4b"))
@@ -408,11 +423,18 @@ impl Workspace {
             (None, None, None)
         };
 
-        self.ai_tools.chat.entries.push(ChatEntry::User(text.clone()));
-        self.ai_tools.chat
+        self.ai_tools
+            .chat
+            .entries
+            .push(ChatEntry::User(text.clone()));
+        self.ai_tools
+            .chat
             .messages
             .push(serde_json::json!({"role":"user", "content":text}));
-        self.ai_tools.chat.entries.push(ChatEntry::Assistant(String::new()));
+        self.ai_tools
+            .chat
+            .entries
+            .push(ChatEntry::Assistant(String::new()));
         self.ai_tools.chat.raw_assistant.clear();
         self.ai_tools.chat.last_speed = None;
         self.ai_tools.chat.busy = Some(if endpoint.is_some() {
@@ -424,7 +446,10 @@ impl Workspace {
             Ok(value) => value,
             Err(error) => {
                 self.ai_tools.chat.busy = None;
-                self.ai_tools.chat.entries.push(ChatEntry::Error(error.to_string()));
+                self.ai_tools
+                    .chat
+                    .entries
+                    .push(ChatEntry::Error(error.to_string()));
                 return;
             }
         };
@@ -443,6 +468,11 @@ impl Workspace {
             .map(|source| source.0 as u64);
         let job = ChatJob {
             document_epoch: epoch.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            wake: Some((
+                self.notifications.clone(),
+                crate::application::workspace::notifications::BackgroundJob::Chat,
+            )),
             ..ChatJob::default()
         };
         self.ai_tools.chat.job = Some(job.clone());
@@ -485,6 +515,7 @@ impl Workspace {
             *job.finished
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some(result);
+            job.signal();
         });
     }
 
@@ -517,7 +548,8 @@ impl Workspace {
             self.ai_tools.chat.messages.clear();
             self.ai_tools.chat.streaming_artifacts.clear();
             self.ai_tools.chat.raw_assistant.clear();
-            self.ai_tools.chat
+            self.ai_tools
+                .chat
                 .entries
                 .retain(|entry| !matches!(entry, ChatEntry::Assistant(text) if text.is_empty()));
             self.ai_tools.chat.entries.push(ChatEntry::Error(
@@ -547,11 +579,13 @@ impl Workspace {
             }
             let streaming_artifacts = std::mem::take(&mut self.ai_tools.chat.streaming_artifacts);
             if !job.cancellation.is_cancelled() {
-                self.ai_tools.chat
+                self.ai_tools
+                    .chat
                     .entries
                     .extend(streaming_artifacts.into_iter().map(ChatEntry::Script));
             }
-            self.ai_tools.chat
+            self.ai_tools
+                .chat
                 .entries
                 .retain(|entry| !matches!(entry, ChatEntry::Assistant(text) if text.is_empty()));
             self.ai_tools.chat.raw_assistant.clear();
@@ -566,13 +600,15 @@ impl Workspace {
                 self.ai_tools.chat.busy = Some(format!("Thinking on {device}…"));
             }
             "token" => {
-                self.ai_tools.chat
+                self.ai_tools
+                    .chat
                     .raw_assistant
                     .push_str(event.get("text").and_then(Value::as_str).unwrap_or(""));
                 if let Some(ChatEntry::Assistant(text)) = self.ai_tools.chat.entries.last_mut() {
                     *text = visible_text(&self.ai_tools.chat.raw_assistant);
                 }
-                self.ai_tools.chat.streaming_artifacts = python_artifacts(&self.ai_tools.chat.raw_assistant);
+                self.ai_tools.chat.streaming_artifacts =
+                    python_artifacts(&self.ai_tools.chat.raw_assistant);
             }
             "tool_call" => {
                 let name = event.get("name").and_then(Value::as_str).unwrap_or("?");
@@ -600,7 +636,8 @@ impl Workspace {
                     note: current_note,
                     ..
                 }) = self
-                    .ai_tools.chat
+                    .ai_tools
+                    .chat
                     .entries
                     .iter_mut()
                     .rev()
@@ -609,7 +646,10 @@ impl Workspace {
                     *current_ok = ok;
                     *current_note = note;
                 }
-                self.ai_tools.chat.entries.push(ChatEntry::Assistant(String::new()));
+                self.ai_tools
+                    .chat
+                    .entries
+                    .push(ChatEntry::Assistant(String::new()));
                 self.ai_tools.chat.raw_assistant.clear();
                 self.ai_tools.chat.streaming_artifacts.clear();
                 self.ai_tools.chat.busy = Some("Thinking…".into());
@@ -650,11 +690,14 @@ impl Workspace {
                     event.get("tokens").and_then(Value::as_u64),
                     event.get("tokens_per_second").and_then(Value::as_f64),
                 ) {
-                    self.ai_tools.chat.last_speed = Some(format!("{tokens} tokens, {speed:.1} tok/s"));
+                    self.ai_tools.chat.last_speed =
+                        Some(format!("{tokens} tokens, {speed:.1} tok/s"));
                 }
                 if let Some(text) = event.get("text").and_then(Value::as_str) {
                     let artifacts = python_artifacts(text);
-                    if let Some(ChatEntry::Assistant(current)) = self.ai_tools.chat.entries.last_mut() {
+                    if let Some(ChatEntry::Assistant(current)) =
+                        self.ai_tools.chat.entries.last_mut()
+                    {
                         *current = visible_text(text);
                     }
                     if let Some(draft) = event.get("draft").and_then(Value::as_str) {
@@ -671,7 +714,8 @@ impl Workspace {
                             open: false,
                         });
                     }
-                    self.ai_tools.chat
+                    self.ai_tools
+                        .chat
                         .entries
                         .extend(artifacts.into_iter().map(ChatEntry::Script));
                 }
@@ -824,6 +868,7 @@ fn run_chat_with_limits(
                         .lock()
                         .unwrap_or_else(|error| error.into_inner())
                         .push(event);
+                    job.signal();
                 }
             }
         },

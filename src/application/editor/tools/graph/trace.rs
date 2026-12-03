@@ -56,6 +56,7 @@ struct TraceWork {
     backend: TraceWorkBackend,
     cancelled: ProcessCancellation,
     events: mpsc::Sender<TraceEvent>,
+    notifications: crate::application::workspace::notifications::Notifications,
 }
 
 enum TraceWorkBackend {
@@ -90,10 +91,12 @@ enum TraceEvent {
 fn worker() -> &'static SyncSender<TraceWork> {
     TRACE_WORKER.get_or_init(|| {
         let (sender, receiver) = mpsc::sync_channel::<TraceWork>(MAX_GLOBAL_TRACE_JOBS - 1);
+        use crate::application::workspace::notifications::BackgroundJob;
         std::thread::spawn(move || {
             while let Ok(work) = receiver.recv() {
                 if !work.cancelled.is_cancelled() {
                     let _ = work.events.send(TraceEvent::Started);
+                    work.notifications.ready(BackgroundJob::Live);
                 }
                 let result = if work.cancelled.is_cancelled() {
                     Err("trace cancelled before decoding".into())
@@ -114,6 +117,7 @@ fn worker() -> &'static SyncSender<TraceWork> {
                             } => {
                                 let pinned = inspect_runtime(&runtime)?;
                                 let _ = work.events.send(TraceEvent::Pinned(pinned.clone()));
+                                work.notifications.ready(BackgroundJob::Live);
                                 run_local_sketch(
                                     &runtime,
                                     &pinned,
@@ -139,6 +143,7 @@ fn worker() -> &'static SyncSender<TraceWork> {
                         })
                 };
                 let _ = work.events.send(TraceEvent::Finished(result));
+                work.notifications.ready(BackgroundJob::Live);
                 GLOBAL_TRACE_JOBS.fetch_sub(1, Ordering::AcqRel);
             }
         });
@@ -542,6 +547,7 @@ impl Workspace {
                     backend: worker_backend,
                     cancelled: cancelled.clone(),
                     events: sender,
+                    notifications: self.notifications.clone(),
                 })?;
                 state.next_trace_id = next_handle;
                 state.trace_receipts.insert(key, (digest.clone(), handle));
@@ -1302,13 +1308,14 @@ mod tests {
             mutation: Some(mutation),
             error: None,
         });
-        app.ai_tools.sketch_trace = Some(crate::application::editor::tools::sketch::SketchTraceUi {
-            handle: 7,
-            backend: crate::application::editor::tools::sketch::SketchBackend::Virtua,
-            identity: snapshot.identity,
-            phase: "queued".into(),
-            error: None,
-        });
+        app.ai_tools.sketch_trace =
+            Some(crate::application::editor::tools::sketch::SketchTraceUi {
+                handle: 7,
+                backend: crate::application::editor::tools::sketch::SketchBackend::Virtua,
+                identity: snapshot.identity,
+                phase: "queued".into(),
+                error: None,
+            });
         app.poll_live_trace();
         assert!(
             app.note.contains("Editable draft installed"),
@@ -1378,13 +1385,14 @@ mod tests {
                 mutation: None,
                 error: None,
             });
-            app.ai_tools.sketch_trace = Some(crate::application::editor::tools::sketch::SketchTraceUi {
-                handle: 1,
-                backend: crate::application::editor::tools::sketch::SketchBackend::Trace,
-                identity: graph.identity.clone(),
-                phase: "queued".into(),
-                error: None,
-            });
+            app.ai_tools.sketch_trace =
+                Some(crate::application::editor::tools::sketch::SketchTraceUi {
+                    handle: 1,
+                    backend: crate::application::editor::tools::sketch::SketchBackend::Trace,
+                    identity: graph.identity.clone(),
+                    phase: "queued".into(),
+                    error: None,
+                });
             let epoch = app.live.as_ref().unwrap().document_epoch().to_owned();
             let handle_arguments = json!({
                 "expected_document_epoch":epoch,
@@ -1414,7 +1422,10 @@ mod tests {
             );
             events.send(TraceEvent::Finished(Ok(trace.into()))).unwrap();
             app.poll_live_trace();
-            assert_eq!(app.ai_tools.sketch_trace.as_ref().unwrap().phase, "cancelled");
+            assert_eq!(
+                app.ai_tools.sketch_trace.as_ref().unwrap().phase,
+                "cancelled"
+            );
             assert_eq!(
                 app.live_graph
                     .as_ref()

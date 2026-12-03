@@ -561,6 +561,8 @@ impl Workspace {
             s.rows = Arc::new(rows);
         }
         let note = format!("Running {}\u{2026}", file_label(&path));
+        #[cfg(not(target_arch = "wasm32"))]
+        let notifications = self.notifications.clone();
         std::thread::spawn(move || {
             let mut on_event = |e: Event| {
                 let mut events = events.lock().unwrap_or_else(|e| e.into_inner());
@@ -574,6 +576,9 @@ impl Workspace {
                 } else {
                     events.push(e);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                notifications
+                    .ready(crate::application::workspace::notifications::BackgroundJob::Graph);
             };
             let mut ctx = graph_run::RunContext {
                 font: &font,
@@ -590,6 +595,8 @@ impl Workspace {
             };
             let report = graph_run::run(&graph, &registry, &mut ctx);
             *finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
+            #[cfg(not(target_arch = "wasm32"))]
+            notifications.ready(crate::application::workspace::notifications::BackgroundJob::Graph);
         });
         self.graph.job = Some(job);
         self.note = note;

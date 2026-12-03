@@ -158,7 +158,10 @@ impl AppState {
                     replaced: self.document_identity(),
                     apply_launch_options,
                     startup_notice: None,
-                    replaced_modified: self.workspace.as_ref().is_some_and(|workspace| workspace.modified),
+                    replaced_modified: self
+                        .workspace
+                        .as_ref()
+                        .is_some_and(|workspace| workspace.modified),
                     replaced_feature_draft: self
                         .workspace
                         .as_ref()
@@ -174,29 +177,6 @@ impl AppState {
             }
         }
     }
-}
-
-/// Deliver document worker results through the window's event loop.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn with_document_jobs<V: xilem::WidgetView<AppState>>(
-    view: V,
-) -> impl xilem::WidgetView<AppState> + use<V> {
-    xilem::core::fork(
-        view,
-        xilem::view::task_raw(
-            |proxy: xilem::core::MessageProxy<()>, _: &mut AppState| async move {
-                loop {
-                    crate::application::font_model::document_job_ready()
-                        .notified()
-                        .await;
-                    if proxy.message(()).is_err() {
-                        return;
-                    }
-                }
-            },
-            |app: &mut AppState, ()| app.poll_document_jobs(),
-        ),
-    )
 }
 
 impl Workspace {
@@ -217,14 +197,13 @@ impl Workspace {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn from_opened(opened: OpenedFont, apply_launch_options: bool) -> Result<Self, String> {
+    pub(crate) fn from_opened(
+        opened: OpenedFont,
+        apply_launch_options: bool,
+    ) -> Result<Self, String> {
         let options = LaunchOptions::current();
-        let mut workspace = Self::new_prepared(
-            opened.font,
-            options,
-            opened.roots,
-            opened.fingerprint,
-        )?;
+        let mut workspace =
+            Self::new_prepared(opened.font, options, opened.roots, opened.fingerprint)?;
         if apply_launch_options {
             options.apply(&mut workspace);
         }
@@ -337,7 +316,13 @@ impl Workspace {
             font.active(),
             session.advance(),
         )));
+        #[cfg(not(target_arch = "wasm32"))]
+        let notifications = crate::application::workspace::notifications::Notifications::default();
         let mut app = Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            notifications: notifications.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            disk_watch: Default::default(),
             fullscreen: false,
             document_id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             font,
@@ -491,16 +476,17 @@ impl Workspace {
             graph: graph::GraphState::default(),
             #[cfg(unix)]
             live_graph: None,
-            #[cfg(unix)]
-            live_graph_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             pieces: crate::application::pieces::PieceCache::default(),
             model: crate::application::platform::model::ModelState::default(),
             debt: weight_debt::WeightDebtState::default(),
             scripts: scripts::ScriptsState::default(),
             #[cfg(unix)]
-            live: runebender::automation::live_socket::Server::start()
-                .map_err(|e| eprintln!("Live tools unavailable: {e}"))
-                .ok(),
+            live: runebender::automation::live_socket::Server::start_notifying(move || {
+                notifications
+                    .ready(crate::application::workspace::notifications::BackgroundJob::Live);
+            })
+            .map_err(|e| eprintln!("Live tools unavailable: {e}"))
+            .ok(),
             #[cfg(unix)]
             pending_live_approval: None,
             #[cfg(unix)]
@@ -543,7 +529,6 @@ impl Workspace {
                 panel_sample: None,
                 panel_proof_size: canvas::specimen::LIVE_EM_DEFAULT,
                 panel_vertical: false,
-                proof_watch: Arc::default(),
                 preview_view: crate::application::pieces::PreviewView::default(),
             },
             jobs: crate::application::workspace::BackgroundJobs {
@@ -596,10 +581,6 @@ impl Workspace {
     }
 
     /// Publish a Save As copy on the desktop worker or synchronously in a headless host.
-        if self.session.gesture_in_progress() {
-            self.note = "Finish the current edit before saving".into();
-            return false;
-        }
     pub(crate) fn request_save_as(&mut self, directory: &FsPath) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if background_documents() {
@@ -616,6 +597,10 @@ impl Workspace {
     ) -> bool {
         if self.inspector.features_edited {
             self.note = "Apply or Revert feature edits before saving".into();
+            return false;
+        }
+        if self.session.gesture_in_progress() {
+            self.note = "Finish the current edit before saving".into();
             return false;
         }
         if self.jobs.file_job.as_ref().is_some_and(|job| job.save) {
@@ -640,7 +625,6 @@ impl Workspace {
                 }
                 project.save()
             };
-                    allow_dirty_reload: false,
             let roots = project_roots(&project);
             let fingerprint = source_fingerprint(&roots);
             Ok(WorkspaceIoResult::Saved(Box::new(SavedFont {
@@ -659,6 +643,7 @@ impl Workspace {
                     revision,
                     save: true,
                     feature_draft: None,
+                    allow_dirty_reload: false,
                 });
                 self.note = "Saving…".into();
                 true
@@ -669,7 +654,6 @@ impl Workspace {
             }
         }
     }
-                        && (pending.allow_dirty_reload || !self.modified)
 
     /// Whether a save must finish before this document can be replaced or the window closed.
     #[cfg(not(target_arch = "wasm32"))]
@@ -681,13 +665,21 @@ impl Workspace {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_file_job(&mut self) -> Option<bool> {
         let result = self.jobs.file_job.as_ref()?.job.take()?;
-        let pending = self.jobs.file_job.take().expect("just polled this file job");
+        let pending = self
+            .jobs
+            .file_job
+            .take()
+            .expect("just polled this file job");
         let current = self.font.project.document_revision() == pending.revision;
         match result {
             Ok(WorkspaceIoResult::Reload(opened)) => {
                 if let Some(opened) = opened {
-                    let draft = self.inspector.features_edited.then_some(self.inspector.features_buf.as_str());
+                    let draft = self
+                        .inspector
+                        .features_edited
+                        .then_some(self.inspector.features_buf.as_str());
                     if current
+                        && (pending.allow_dirty_reload || !self.modified)
                         && !self.session.gesture_in_progress()
                         && draft == pending.feature_draft.as_deref()
                     {
@@ -701,7 +693,8 @@ impl Workspace {
                 None
             }
             Ok(WorkspaceIoResult::Conflict(observed)) => {
-                if !current || self.inspector.features_edited || self.session.gesture_in_progress() {
+                if !current || self.inspector.features_edited || self.session.gesture_in_progress()
+                {
                     self.note =
                         "Sources changed on disk. Save again to review the conflict.".into();
                     return Some(false);
@@ -881,7 +874,8 @@ impl Workspace {
         let roots = self.source_roots.clone();
         let baseline = self.source_fingerprint;
         let revision = self.font.project.document_revision();
-        let dirty = self.modified || self.inspector.features_edited || self.session.gesture_in_progress();
+        let dirty =
+            self.modified || self.inspector.features_edited || self.session.gesture_in_progress();
         let job = submit_document_job(move || {
             if !force && source_fingerprint(&roots) == baseline {
                 return Ok(WorkspaceIoResult::Reload(None));
@@ -897,7 +891,10 @@ impl Workspace {
                     job,
                     revision,
                     save: false,
-                    feature_draft: self.inspector.features_edited.then(|| self.inspector.features_buf.clone()),
+                    feature_draft: self
+                        .inspector
+                        .features_edited
+                        .then(|| self.inspector.features_buf.clone()),
                     allow_dirty_reload: force,
                 });
                 if force {
@@ -1139,6 +1136,24 @@ mod tests {
             !saved,
             "the completed write is older than the live document"
         );
+        assert!(workspace.modified);
+        assert_eq!(
+            workspace
+                .font
+                .project
+                .document_layer("A", &layer)
+                .unwrap()
+                .width(),
+            600.0
+        );
+        assert_eq!(
+            norad::Font::load(&path)
+                .unwrap()
+                .get_glyph("A")
+                .unwrap()
+                .width,
+            500.0
+        );
         let destination = directory.join("Copy");
         let mut snapshot = workspace.font.project.snapshot_for_worker();
         let revision = snapshot.document_revision();
@@ -1157,9 +1172,9 @@ mod tests {
         assert!(destination.join("Fixture.ufo").exists());
         assert_eq!(workspace.font.document_source(), path);
         assert!(workspace.inspector.features_edited);
-        assert!(workspace.modified);
-        assert_eq!(
-            workspace
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     #[test]
     fn dropped_font_cannot_replace_an_unapplied_feature_draft() {
         let mut app = AppState::open(None);
@@ -1170,24 +1185,6 @@ mod tests {
         let workspace = app.workspace.as_ref().unwrap();
         assert_eq!(workspace.document_id, id);
         assert!(workspace.inspector.features_edited);
-    }
-
-                .font
-                .project
-                .document_layer("A", &layer)
-                .unwrap()
-                .width(),
-            600.0
-        );
-        assert_eq!(
-            norad::Font::load(&path)
-                .unwrap()
-                .get_glyph("A")
-                .unwrap()
-                .width,
-            500.0
-        );
-        std::fs::remove_dir_all(&directory).unwrap();
     }
 
     fn projected_glyph(session: &Session) -> norad::Glyph {
@@ -1302,7 +1299,11 @@ mod tests {
         app.set_axis(0, 550.0);
         app.font
             .project
-            .add_interpolated_source("Medium", "Medium.ufo", &app.font.project.preview_location().clone())
+            .add_interpolated_source(
+                "Medium",
+                "Medium.ufo",
+                &app.font.project.preview_location().clone(),
+            )
             .unwrap();
         app.font.rebuild_cache();
         app.refresh_source_views();
@@ -2314,7 +2315,12 @@ mod tests {
         assert_eq!(workspace.font.active(), 0);
         assert!(workspace.note.contains("Apply or Revert"));
         workspace.reload_from_disk();
-        assert!(workspace.inspector.features_buf.ends_with("# pending review\n"));
+        assert!(
+            workspace
+                .inspector
+                .features_buf
+                .ends_with("# pending review\n")
+        );
         assert!(workspace.note.contains("Apply or Revert"));
         assert!(!workspace.save());
         assert!(workspace.note.contains("Apply or Revert"));
@@ -2322,7 +2328,10 @@ mod tests {
         workspace.revert_features();
         workspace.set_master(1);
         assert_eq!(workspace.font.active(), 1);
-        assert_eq!(workspace.inspector.features_buf, workspace.font.feature_text());
+        assert_eq!(
+            workspace.inspector.features_buf,
+            workspace.font.feature_text()
+        );
         std::fs::remove_dir_all(dir).expect("the designspace fixture is removed");
     }
 

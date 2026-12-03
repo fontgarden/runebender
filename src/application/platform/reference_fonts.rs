@@ -6,7 +6,7 @@
 use runebender::font::reference::ReferenceFace;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 #[derive(Debug, Default)]
 pub(crate) struct References {
@@ -14,7 +14,6 @@ pub(crate) struct References {
     pub(crate) errors: Vec<String>,
     folder: Option<PathBuf>,
     signature: Vec<(PathBuf, u64, Option<SystemTime>)>,
-    checked: Option<Instant>,
 }
 /// The project root of a document: the nearest Git root, or the folder of the document outside
 /// Git. A document without a path has none.
@@ -60,28 +59,9 @@ fn is_font_file(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
 }
 
-/// The reference font files of a document's project now: path, length and modification time.
-/// `None` when the folder cannot be read.
-pub(crate) fn disk_signature(document: &Path) -> Option<Vec<(PathBuf, u64, Option<SystemTime>)>> {
-    let mut signature = Vec::new();
-    if let Some(folder) = directory(document) {
-        scan(&folder, &mut signature).ok()?;
-    }
-    signature.sort();
-    Some(signature)
-}
-
 impl References {
     pub(crate) fn refresh(&mut self, document: &Path) {
         let folder = directory(document);
-        if self.folder == folder
-            && self
-                .checked
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
-        {
-            return;
-        }
-        self.checked = Some(Instant::now());
         let mut signature = Vec::new();
         let result = folder
             .as_ref()
@@ -184,7 +164,6 @@ mod tests {
         assert_eq!(collection.faces.len(), 1);
         assert_eq!(collection.errors.len(), 1);
         std::fs::remove_file(path).unwrap();
-        collection.checked = None;
         collection.refresh(&doc);
         assert!(collection.faces.is_empty());
         std::fs::remove_file(root.join(".git")).unwrap();

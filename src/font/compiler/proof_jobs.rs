@@ -201,6 +201,7 @@ struct JobRecord {
     lineage: ProofJobLineage,
     phase: JobPhase,
     reported: bool,
+    notify: Option<Box<dyn FnOnce() + Send>>,
 }
 
 struct QueueState {
@@ -302,6 +303,15 @@ impl ProofJobQueue {
     /// Call [`Self::discard`] after a terminal result is no longer needed to
     /// release its retained handle and image capacity.
     pub fn submit(&self, request: ProofJobRequest) -> Result<ProofJobHandle, ProofJobSubmitError> {
+        self.submit_with_completion(request, || {})
+    }
+
+    /// Submit a job and run `notify` after its compiler result is published.
+    pub fn submit_with_completion(
+        &self,
+        request: ProofJobRequest,
+        notify: impl FnOnce() + Send + 'static,
+    ) -> Result<ProofJobHandle, ProofJobSubmitError> {
         if request.lineage.document_epoch.is_empty()
             || request.lineage.document_epoch.len() > MAX_DOCUMENT_EPOCH_BYTES
         {
@@ -343,6 +353,7 @@ impl ProofJobQueue {
                     lineage: request.lineage.clone(),
                     phase: JobPhase::Queued(Box::new(request)),
                     reported: false,
+                    notify: Some(Box::new(notify)),
                 },
             );
             handle
@@ -568,11 +579,16 @@ fn worker_loop(
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if let Some(record) = state.jobs.get_mut(&handle) {
+        let notify = state.jobs.get_mut(&handle).and_then(|record| {
             record.phase = match result {
                 Ok(proof) => JobPhase::Completed(Arc::new(proof)),
                 Err(error) => JobPhase::Failed(error),
             };
+            record.notify.take()
+        });
+        drop(state);
+        if let Some(notify) = notify {
+            notify();
         }
     }
 }

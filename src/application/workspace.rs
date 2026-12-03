@@ -3,6 +3,11 @@
 
 //! The editor's state: the `Workspace` struct and the types it is made of.
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod notifications;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod watch;
+
 use crate::application::design::{controls::icon_button::CommandHintOwner, theme::Palette};
 use crate::application::editor::session::Session;
 use crate::application::editor::tools::{chat, graph, local_ai, scripts, sketch, voice};
@@ -234,9 +239,6 @@ pub(crate) struct PreviewState {
     pub(crate) panel_proof_size: f64,
     /// Lay out East Asian proof samples in vertical columns.
     pub(crate) panel_vertical: bool,
-    /// The document whose proof files a background task watches, and whether the proof view,
-    /// which also reads reference fonts, is open. Updated on each interface rebuild.
-    pub(crate) proof_watch: Arc<std::sync::Mutex<(std::path::PathBuf, bool)>>,
     /// What the proof strip shows for a neural source: the outline, or the labeled pieces.
     pub(crate) preview_view: crate::application::pieces::PreviewView,
 }
@@ -276,6 +278,10 @@ pub(crate) struct AiToolsState {
 }
 
 pub(crate) struct Workspace {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) notifications: notifications::Notifications,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) disk_watch: watch::DiskWatch,
     /// Native full-screen windows do not need a traffic-light inset.
     pub(crate) fullscreen: bool,
     /// Identity of this particular in-memory document session. Reopening or
@@ -414,9 +420,6 @@ pub(crate) struct Workspace {
     pub(crate) graph: graph::GraphState,
     #[cfg(unix)]
     pub(crate) live_graph: Option<graph::workspace::LiveGraphState>,
-    /// Shared wake flag for the long-lived live mailbox task while Graph work is active.
-    #[cfg(unix)]
-    pub(crate) live_graph_pending: Arc<std::sync::atomic::AtomicBool>,
     /// The Weight debt block: what the active master owes, and its measurements.
     pub(crate) debt: crate::application::editor::tools::weight_debt::WeightDebtState,
     /// The non-executing script draft opened explicitly from Chat or the library.
@@ -470,6 +473,8 @@ impl Workspace {
 /// Keeping that distinction outside `Workspace` preserves the latter's
 /// invariant that every font-facing operation has a live core project.
 pub(crate) struct AppState {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) background_inbox: notifications::BackgroundInbox,
     /// The active font workspace, absent on the welcome screen.
     pub(crate) workspace: Option<Workspace>,
     /// The theme used when no document is open.
@@ -482,6 +487,8 @@ pub(crate) struct AppState {
     pub(crate) opening: Option<PendingOpen>,
     #[cfg(not(target_arch = "wasm32"))]
     after_save: Option<AfterSave>,
+    #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+    pub(crate) update_restart_ready: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -496,21 +503,21 @@ pub(crate) struct PendingOpen {
     pub(crate) job: crate::application::font_model::DocumentJob<OpenedFont>,
     pub(crate) replaced: Option<(u64, u64)>,
     pub(crate) replaced_feature_draft: Option<String>,
+    pub(crate) replaced_modified: bool,
     pub(crate) apply_launch_options: bool,
+    pub(crate) startup_notice: Option<String>,
 }
 
-    pub(crate) replaced_modified: bool,
 #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) startup_notice: Option<String>,
 pub(crate) struct PendingWorkspaceIo {
     pub(crate) job: crate::application::font_model::DocumentJob<WorkspaceIoResult>,
     pub(crate) revision: u64,
     pub(crate) save: bool,
     pub(crate) feature_draft: Option<String>,
+    pub(crate) allow_dirty_reload: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) allow_dirty_reload: bool,
 pub(crate) enum WorkspaceIoResult {
     Reload(Option<Box<OpenedFont>>),
     Conflict(u64),
@@ -532,11 +539,11 @@ enum AfterSave {
     Open(std::path::PathBuf),
     NewFont,
     Quit,
+    #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+    RestartAfterUpdate,
 }
 
 impl AsRef<Palette> for Workspace {
-    #[cfg(all(target_os = "macos", feature = "macos-updater"))]
-    RestartAfterUpdate,
     fn as_ref(&self) -> &Palette {
         &self.palette
     }
@@ -579,6 +586,8 @@ impl AppState {
     pub(crate) fn open(path: Option<&std::path::Path>) -> Self {
         let theme_id = crate::application::platform::themes::catalog().initial_id();
         let mut app = Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            background_inbox: notifications::BackgroundInbox::default(),
             workspace: None,
             welcome_palette: Arc::new(Palette::load(theme_id)),
             notice: None,
@@ -587,6 +596,8 @@ impl AppState {
             opening: None,
             #[cfg(not(target_arch = "wasm32"))]
             after_save: None,
+            #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+            update_restart_ready: false,
         };
         if let Some(path) = path {
             #[cfg(not(target_arch = "wasm32"))]
@@ -658,11 +669,11 @@ impl AppState {
     /// The font engine owns format dispatch and conversion through [`Workspace::open`].
     /// This application boundary only changes which workspace the window shows.
     pub(crate) fn open_path(&mut self, path: &std::path::Path) -> bool {
-        if self
-            .workspace
-            .as_ref()
-            .is_some_and(|workspace| workspace.modified || workspace.inspector.features_edited || workspace.session.gesture_in_progress())
-        {
+        if self.workspace.as_ref().is_some_and(|workspace| {
+            workspace.modified
+                || workspace.inspector.features_edited
+                || workspace.session.gesture_in_progress()
+        }) {
             let error = "Save or discard changes before opening another font".to_string();
             if let Some(workspace) = self.workspace.as_mut() {
                 workspace.note = error.clone();
@@ -715,17 +726,20 @@ impl AppState {
             if opening.replaced != self.document_identity()
                 || self.workspace.as_ref().is_some_and(|workspace| {
                     let draft = workspace
-                        .inspector.features_edited
+                        .inspector
+                        .features_edited
                         .then_some(workspace.inspector.features_buf.as_str());
                     draft != opening.replaced_feature_draft.as_deref()
+                        || workspace.modified != opening.replaced_modified
                         || workspace.session.gesture_in_progress()
                         || workspace.file_save_running()
                 })
             {
                 self.file_notice("The current document changed while the other font opened".into());
-                        || workspace.modified != opening.replaced_modified
             } else {
-                match result.and_then(|font| Workspace::from_opened(font, opening.apply_launch_options)) {
+                match result
+                    .and_then(|font| Workspace::from_opened(font, opening.apply_launch_options))
+                {
                     Ok(mut workspace) => {
                         if let Some(notice) = opening.startup_notice {
                             workspace.note = notice;
@@ -757,7 +771,11 @@ impl AppState {
             self.file_notice(format!("Wait for the save to finish before {label}"));
             return false;
         }
-        if self.workspace.as_ref().is_some_and(|workspace| workspace.session.gesture_in_progress()) {
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.session.gesture_in_progress())
+        {
             self.file_notice(format!("Finish the current edit before {label}"));
             return false;
         }
@@ -774,6 +792,9 @@ impl AppState {
             DirtyDecision::Save => {
                 if self.workspace.as_mut().is_some_and(Workspace::request_save) {
                     self.after_save = Some(action);
+                    true
+                } else {
+                    false
                 }
             }
             DirtyDecision::Discard => {
@@ -782,9 +803,6 @@ impl AppState {
             }
             DirtyDecision::Cancel => false,
         }
-                    true
-                } else {
-                    false
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -800,16 +818,16 @@ impl AppState {
                     Err(error) => self.file_notice(error),
                 }
             }
+            #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+            AfterSave::RestartAfterUpdate => {
+                self.opening = None;
+                self.update_restart_ready = true;
+            }
             AfterSave::Quit => {
                 self.opening = None;
                 self.running = false;
             }
         }
-            #[cfg(all(target_os = "macos", feature = "macos-updater"))]
-            AfterSave::RestartAfterUpdate => {
-                self.opening = None;
-                crate::application::platform::updates::continue_restart();
-            }
     }
 
     /// The base colour of whichever window state is active.
@@ -883,7 +901,9 @@ impl AppState {
         }
         if action == AppAction::NewFont && self.workspace.is_none() {
             #[cfg(not(target_arch = "wasm32"))]
-            { self.opening = None; }
+            {
+                self.opening = None;
+            }
             match Workspace::untitled() {
                 Ok(workspace) => self.install_workspace(workspace),
                 Err(error) => self.notice = Some(format!("could not create new font: {error}")),

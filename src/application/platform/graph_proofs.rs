@@ -55,6 +55,7 @@ impl NodeProofJobs {
         document_epoch: String,
         input: CompileProofInput,
         recipe: CompiledProofRecipe,
+        notify: impl FnOnce() + Send + 'static,
     ) -> Result<(), String> {
         if self.jobs.contains_key(&(run, node)) {
             return Err("graph node already owns a specimen job".into());
@@ -72,11 +73,14 @@ impl NodeProofJobs {
         service.collect();
         let handle = service
             .queue
-            .submit(ProofJobRequest {
-                lineage: lineage.clone(),
-                input,
-                recipe: recipe.clone(),
-            })
+            .submit_with_completion(
+                ProofJobRequest {
+                    lineage: lineage.clone(),
+                    input,
+                    recipe: recipe.clone(),
+                },
+                notify,
+            )
             .map_err(|error| format!("specimen submission failed: {error:?}"))?;
         self.jobs.insert(
             (run, node),
@@ -243,9 +247,16 @@ mod tests {
             specimen_script: None,
         };
         let mut jobs = NodeProofJobs::default();
-        jobs.submit_node(7, 1, "node-proof-test".into(), baseline, recipe.clone())
-            .unwrap();
-        jobs.submit_node(7, 2, "node-proof-test".into(), changed, recipe)
+        jobs.submit_node(
+            7,
+            1,
+            "node-proof-test".into(),
+            baseline,
+            recipe.clone(),
+            || {},
+        )
+        .unwrap();
+        jobs.submit_node(7, 2, "node-proof-test".into(), changed, recipe, || {})
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(30);
         let completed = loop {

@@ -285,6 +285,11 @@ impl Server {
     /// Creates a private directory and socket in the system temporary directory.
     /// No source data is written there. The path identifies this document lifetime.
     pub fn start() -> io::Result<Self> {
+        Self::start_notifying(|| {})
+    }
+
+    /// Start a socket and call `notify` after a request joins the host mailbox.
+    pub fn start_notifying(notify: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {
         // Each start tidies what earlier editors left; 376 dead sockets had
         // piled up for one live editor on 2026-10-17.
         let _ = prune_stale();
@@ -331,7 +336,10 @@ impl Server {
         let worker_cancellations = cancellations.clone();
         let active_connections = Arc::new(AtomicUsize::new(0));
         let worker_connections = active_connections.clone();
-        let worker_pending = pending.clone();
+        let wake = Arc::new(MailboxWake {
+            pending: pending.clone(),
+            notify: Box::new(notify),
+        });
         let listener_worker = std::thread::spawn(move || {
             while !stopping.load(Ordering::Relaxed) {
                 match listener.accept() {
@@ -360,7 +368,7 @@ impl Server {
                         let sender = sender.clone();
                         let epoch = worker_epoch.clone();
                         let cancellations = worker_cancellations.clone();
-                        let pending = worker_pending.clone();
+                        let wake = wake.clone();
                         let stop = stopping.clone();
                         let active = worker_connections.clone();
                         std::thread::spawn(move || {
@@ -370,7 +378,7 @@ impl Server {
                                 &epoch,
                                 &token,
                                 &cancellations,
-                                &pending,
+                                &wake,
                                 &stop,
                             );
                             active.fetch_sub(1, Ordering::AcqRel);
@@ -489,6 +497,11 @@ impl LiveError {
     }
 }
 
+struct MailboxWake {
+    pending: Arc<AtomicBool>,
+    notify: Box<dyn Fn() + Send + Sync>,
+}
+
 /// Serve one connection and write exactly one response frame, success or error.
 /// A write error may occur after partial bytes, so it is not retried.
 fn answer(
@@ -497,10 +510,10 @@ fn answer(
     epoch: &str,
     token: &str,
     cancellations: &AgentCancellationRegistry,
-    pending: &AtomicBool,
+    wake: &MailboxWake,
     stop: &AtomicBool,
 ) {
-    let result = serve(stream, sender, epoch, token, cancellations, pending, stop)
+    let result = serve(stream, sender, epoch, token, cancellations, wake, stop)
         .unwrap_or_else(LiveError::into_value);
     let _ = write_envelope(stream, result, epoch);
 }
@@ -515,7 +528,7 @@ fn serve(
     epoch: &str,
     token: &str,
     cancellations: &AgentCancellationRegistry,
-    pending: &AtomicBool,
+    wake: &MailboxWake,
     stop: &AtomicBool,
 ) -> Result<Value, LiveError> {
     let frame = read_frame(stream, MAX_FRAME_BYTES)
@@ -641,7 +654,8 @@ fn serve(
             }
         });
     }
-    pending.store(true, Ordering::Release);
+    wake.pending.store(true, Ordering::Release);
+    (wake.notify)();
     let deadline = Instant::now() + TIMEOUT;
     loop {
         match receive.recv_timeout(STOP_POLL) {

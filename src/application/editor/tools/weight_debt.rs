@@ -237,7 +237,8 @@ impl Workspace {
         }
         if self.ai_tools.ai.dir.is_none() {
             let bolden: Vec<_> = self
-                .ai_tools.ai
+                .ai_tools
+                .ai
                 .installed
                 .iter()
                 .filter(|(name, _)| name.contains(MODEL_TASK))
@@ -298,9 +299,13 @@ impl Workspace {
         };
         self.debt.eval_job = Some(job.clone());
         self.debt.eval_busy = Some(format!("Measuring the model on {drawn} drawn glyphs…"));
+        #[cfg(not(target_arch = "wasm32"))]
+        let notifications = self.notifications.clone();
         std::thread::spawn(move || {
             let result = run_eval(&font_ml, &model, &light, &heavy, drawn, &device, &job);
             *job.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+            #[cfg(not(target_arch = "wasm32"))]
+            notifications.ready(crate::application::workspace::notifications::BackgroundJob::Debt);
         });
     }
 
@@ -617,7 +622,8 @@ mod tests {
 
         workspace.draft_debt_with_offset(script);
         let proposal = workspace
-            .ai_tools.ai
+            .ai_tools
+            .ai
             .proposals
             .iter()
             .find(|p| p.task == OFFSET_TASK)
@@ -625,7 +631,10 @@ mod tests {
         assert!(!proposal.glyphs.is_empty() && proposal.glyphs.len() <= BATCH);
         assert!(proposal.glyphs.contains(&first));
         assert_eq!(proposal.compatible.len(), proposal.glyphs.len());
-        assert_eq!(workspace.ai_tools.ai.preview_task.as_deref(), Some(OFFSET_TASK));
+        assert_eq!(
+            workspace.ai_tools.ai.preview_task.as_deref(),
+            Some(OFFSET_TASK)
+        );
 
         workspace.install_proposal(OFFSET_TASK, Some(vec![first.clone()]));
         let after: Vec<_> = workspace

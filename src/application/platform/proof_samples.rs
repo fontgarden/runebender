@@ -9,7 +9,7 @@
 use super::reference_fonts::project_root;
 use runebender::text::proof_samples::{self, ProofSample};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::SystemTime;
 
 /// The name of the sample file of a project.
 const FILE_NAME: &str = "proof-samples.toml";
@@ -17,11 +17,10 @@ const FILE_NAME: &str = "proof-samples.toml";
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 
 /// The sample file's path, length and modification time; `None` without a file.
-pub(crate) type Signature = Option<(PathBuf, u64, Option<SystemTime>)>;
+type Signature = Option<(PathBuf, u64, Option<SystemTime>)>;
 
 /// What is on disk for a document's sample file now.
-/// A background task compares this once a second, so the interface is woken only on a change.
-pub(crate) fn disk_signature(document: &Path) -> Signature {
+fn disk_signature(document: &Path) -> Signature {
     file(document).map(|path| {
         let metadata = std::fs::metadata(&path).ok();
         let len = metadata.as_ref().map_or(0, std::fs::Metadata::len);
@@ -38,7 +37,6 @@ pub(crate) struct ProofSamples {
     pub(crate) error: Option<String>,
     document: Option<PathBuf>,
     signature: Signature,
-    checked: Option<Instant>,
 }
 
 impl Default for ProofSamples {
@@ -48,7 +46,6 @@ impl Default for ProofSamples {
             error: None,
             document: None,
             signature: None,
-            checked: None,
         }
     }
 }
@@ -68,18 +65,10 @@ pub(crate) fn file(document: &Path) -> Option<PathBuf> {
 }
 
 impl ProofSamples {
-    /// Read the file again when it was added, changed or removed, at most once a second.
+    /// Read the file again when it was added, changed or removed.
     /// Returns whether the samples or the error changed.
     pub(crate) fn refresh(&mut self, document: &Path) -> bool {
         let document = (!document.as_os_str().is_empty()).then(|| document.to_path_buf());
-        if self.document == document
-            && self
-                .checked
-                .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
-        {
-            return false;
-        }
-        self.checked = Some(Instant::now());
         let signature: Signature = document.as_deref().and_then(disk_signature);
         if self.document == document && self.signature == signature {
             return false;
@@ -212,20 +201,17 @@ mod tests {
             "defaults = false\n[sample.own]\nlabel = \"Own\"\ntext = \"o\"\n",
         )
         .unwrap();
-        samples.checked = None;
         assert!(samples.refresh(&doc));
         assert_eq!(samples.samples.len(), 1);
         assert_eq!(samples.error, None);
 
         std::fs::write(&path, "[sample.broken\n").unwrap();
-        samples.checked = None;
         assert!(samples.refresh(&doc));
         assert_eq!(samples.samples, defaults);
         let error = samples.error.clone().unwrap();
         assert!(error.starts_with("sources/proof-samples.toml: "), "{error}");
 
         std::fs::remove_file(&path).unwrap();
-        samples.checked = None;
         assert!(samples.refresh(&doc));
         assert_eq!(samples.error, None);
         std::fs::remove_dir_all(root).unwrap();

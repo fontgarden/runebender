@@ -45,9 +45,12 @@ type CompileResult = Result<Arc<CompiledFont>, String>;
 pub(crate) struct CompileJob(Arc<Mutex<Option<CompileResult>>>);
 impl CompileJob {
     /// Compile in the compile mode of this process.
-    pub(crate) fn new(input: Result<proof::CompileProofInput, String>) -> Self {
+    pub(crate) fn new(
+        input: Result<proof::CompileProofInput, String>,
+        _notify: impl FnOnce() + Send + 'static,
+    ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        return Self::with_mode(input, CompileMode::current());
+        return Self::with_mode(input, CompileMode::current(), _notify);
         #[cfg(target_arch = "wasm32")]
         Self::in_browser(input, false)
     }
@@ -57,17 +60,21 @@ impl CompileJob {
     pub(crate) fn with_mode(
         input: Result<proof::CompileProofInput, String>,
         mode: CompileMode,
+        notify: impl FnOnce() + Send + 'static,
     ) -> Self {
-        Self::run(mode, move || {
+        Self::run(mode, notify, move || {
             input
                 .and_then(proof::compile)
                 .map(|snapshot| snapshot.compiled_font())
         })
     }
 
-    fn proposal_preview(input: Result<proof::CompileProofInput, String>) -> Self {
+    fn proposal_preview(
+        input: Result<proof::CompileProofInput, String>,
+        _notify: impl FnOnce() + Send + 'static,
+    ) -> Self {
         #[cfg(not(target_arch = "wasm32"))]
-        return Self::run(CompileMode::current(), move || {
+        return Self::run(CompileMode::current(), _notify, move || {
             input.and_then(proof::CompileProofInput::compile_preview)
         });
         #[cfg(target_arch = "wasm32")]
@@ -94,12 +101,19 @@ impl CompileJob {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn run(mode: CompileMode, compile: impl FnOnce() -> CompileResult + Send + 'static) -> Self {
+    fn run(
+        mode: CompileMode,
+        notify: impl FnOnce() + Send + 'static,
+        compile: impl FnOnce() -> CompileResult + Send + 'static,
+    ) -> Self {
         let job = Self(Arc::new(Mutex::new(None)));
         let result = job.0.clone();
         let work = move || {
             let compiled = compile();
             *result.lock().unwrap_or_else(|e| e.into_inner()) = Some(compiled);
+            if mode == CompileMode::Background {
+                notify();
+            }
         };
         match mode {
             CompileMode::Blocking => work(),
@@ -148,16 +162,6 @@ impl Default for ReadingState {
         }
     }
 }
-impl ReadingState {
-    pub(crate) fn pending(&self) -> bool {
-        self.proposal
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|(_, job)| job.pending())
-    }
-}
-
 pub(crate) struct ReadingFont {
     pub(crate) label: String,
     pub(crate) bytes: Option<Arc<Vec<u8>>>,
@@ -374,7 +378,9 @@ impl Workspace {
                 .references
                 .refresh(self.font.document_source());
         }
-        self.preview.proof_samples.refresh(self.font.document_source());
+        self.preview
+            .proof_samples
+            .refresh(self.font.document_source());
     }
     pub(crate) fn review_reference_weight(&self) -> f32 {
         let reading = matches!(
@@ -398,6 +404,15 @@ impl Workspace {
             });
         crate::application::view::render::px32(weight)
     }
+    pub(super) fn review_compiler_notification(&self) -> impl FnOnce() + Send + 'static + use<> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let notifications = self.notifications.clone();
+        move || {
+            #[cfg(not(target_arch = "wasm32"))]
+            notifications.ready(crate::application::workspace::notifications::BackgroundJob::Proof);
+        }
+    }
+
     pub(crate) fn review_reading_fonts(&self) -> Vec<ReadingFont> {
         let working = || ReadingFont::compiled("Working", self.font.preview_font().transpose());
         let mut fonts = if let Some(task) = &self.ai_tools.ai.preview_task {
@@ -420,7 +435,10 @@ impl Workspace {
                 .is_none_or(|(old, job)| old != &key && !job.pending())
             {
                 let input = self.review_proposal_input(task);
-                *cache = Some((key.clone(), CompileJob::proposal_preview(input)));
+                *cache = Some((
+                    key.clone(),
+                    CompileJob::proposal_preview(input, self.review_compiler_notification()),
+                ));
             }
             vec![
                 working(),
@@ -496,7 +514,8 @@ mod tests {
 
     #[test]
     fn a_background_compile_reports_from_a_worker_thread() {
-        let job = CompileJob::with_mode(Err("no proof input".into()), CompileMode::Background);
+        let job =
+            CompileJob::with_mode(Err("no proof input".into()), CompileMode::Background, || {});
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         let result = loop {
             if let Some(result) = job.result() {
@@ -511,7 +530,7 @@ mod tests {
 
     #[test]
     fn a_blocking_compile_reports_before_it_returns() {
-        let job = CompileJob::with_mode(Err("no proof input".into()), CompileMode::Blocking);
+        let job = CompileJob::with_mode(Err("no proof input".into()), CompileMode::Blocking, || {});
         assert!(!job.pending());
     }
 
@@ -570,7 +589,10 @@ mod tests {
         assert!(samples.iter().any(|sample| sample.key == JOINING_PAIRS_KEY));
 
         app.show_joining_contexts();
-        assert_eq!(app.preview.panel_sample.as_deref(), Some(JOINING_CONTEXTS_KEY));
+        assert_eq!(
+            app.preview.panel_sample.as_deref(),
+            Some(JOINING_CONTEXTS_KEY)
+        );
         assert_eq!(app.review_sample_text(), contexts.text);
     }
 

@@ -25,9 +25,12 @@ impl Workspace {
         let finished = Arc::new(Mutex::new(None));
         let worker = finished.clone();
         #[cfg(not(target_arch = "wasm32"))]
+        let notifications = self.notifications.clone();
+        #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
             let result = input.run().0;
             *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(Ok(result));
+            notifications.ready(crate::application::workspace::notifications::BackgroundJob::Qa);
         });
         #[cfg(target_arch = "wasm32")]
         {
