@@ -5,6 +5,8 @@
 
 use super::*;
 
+const VERTICAL_ORIGIN_KEY: &str = "public.verticalOrigin";
+
 /// Read-only access to one canonical glyph layer.
 #[derive(Clone, Copy, Debug)]
 pub struct LayerView<'a> {
@@ -38,6 +40,15 @@ impl<'a> LayerView<'a> {
     /// The exact vertical advance from the document extension.
     pub fn height(self) -> f64 {
         self.preserved.height
+    }
+
+    /// The glyph's authored vertical origin from its preserved UFO lib.
+    pub fn vertical_origin(self) -> Option<f64> {
+        let value = self.preserved.lib.get(VERTICAL_ORIGIN_KEY)?;
+        value
+            .as_real()
+            .or_else(|| value.as_signed_integer().map(|value| value as f64))
+            .filter(|value| value.is_finite())
     }
 
     /// The source glyph name attached to this layer.

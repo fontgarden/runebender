@@ -1212,6 +1212,7 @@ fn buffer_with_shaping_font() -> TextBuffer {
         unicode,
         widths,
         heights: HashMap::new(),
+        vertical_metrics: VerticalShapingMetrics::default(),
         outlines: HashMap::new(),
         features,
         units_per_em: 1000.0,

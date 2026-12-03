@@ -129,11 +129,14 @@ impl TextBuffer {
             })
             .collect();
 
-        let built = ShapingFont::build(&ShapingSource {
-            units_per_em: self.glyph_inventory.units_per_em,
-            glyphs,
-            features: self.glyph_inventory.features.clone(),
-        })
+        let built = ShapingFont::build_with_vertical_metrics(
+            &ShapingSource {
+                units_per_em: self.glyph_inventory.units_per_em,
+                glyphs,
+                features: self.glyph_inventory.features.clone(),
+            },
+            &self.glyph_inventory.vertical_metrics,
+        )
         .map(Arc::new)
         .map_err(|e| {
             // Expected while the feature file is being edited; the old

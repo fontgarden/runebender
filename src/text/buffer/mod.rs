@@ -43,7 +43,10 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 use unicode_bidi::{BidiInfo, Level};
 
-use crate::text::shape::{ShapingFont, ShapingGlyph, ShapingSource, log_shaping_failure};
+use crate::text::shape::{
+    ShapingFont, ShapingGlyph, ShapingSource, VerticalGlyphMetrics, VerticalShapingMetrics,
+    log_shaping_failure,
+};
 
 mod bidi;
 mod kerning;
@@ -278,6 +281,8 @@ pub struct TextGlyphInventory {
     outlines: HashMap<String, String>,
     #[serde(default)]
     heights: HashMap<String, f64>,
+    #[serde(skip)]
+    vertical_metrics: VerticalShapingMetrics,
     /// The master's features.fea. Empty means shape with the built-in
     /// joining rules instead of the font's own.
     #[serde(default)]
@@ -333,6 +338,7 @@ impl TextGlyphInventory {
             unicode,
             widths,
             heights,
+            vertical_metrics: VerticalShapingMetrics::default(),
             outlines: HashMap::new(),
             // The file plus the mark features its anchors imply, so a
             // mark typed after a base lands where the built font puts it.
@@ -351,6 +357,8 @@ impl TextGlyphInventory {
         source: crate::font::variable::SourceId,
     ) -> Option<Self> {
         let layer_id = project.document_source(source)?.default_layer();
+        let info = project.document_font_info(source)?;
+        let mut vertical_metrics = VerticalShapingMetrics::from_font_info(info);
         let mut unicode = HashMap::new();
         let mut widths = HashMap::new();
         let mut heights = HashMap::new();
@@ -367,18 +375,19 @@ impl TextGlyphInventory {
                 heights.insert(name.to_owned(), layer.height());
             }
             widths.insert(name.to_owned(), layer.width());
+            if let Some(metric) = VerticalGlyphMetrics::from_layer(project, name, &layer_id, layer)
+            {
+                vertical_metrics.glyphs.insert(name.to_owned(), metric);
+            }
         }
         Some(Self {
             unicode,
             widths,
             heights,
+            vertical_metrics,
             outlines: HashMap::new(),
             features: crate::text::features::with_generated_project(project, source)?,
-            units_per_em: project
-                .document_font_info(source)?
-                .metrics
-                .resolved()
-                .units_per_em,
+            units_per_em: info.metrics.resolved().units_per_em,
         })
     }
 }

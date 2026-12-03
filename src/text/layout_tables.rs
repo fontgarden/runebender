@@ -12,8 +12,8 @@
 //! policy that a feature block without a marker gets no generated lookups.
 //!
 //! The values are written at one "default" location of a font with no axes.
-//! No outline, no variation data and no other master is read, so a glyph that does not
-//! interpolate cannot stop the build.
+//! An outline is resolved only to derive a top side bearing from an authored vertical origin.
+//! Unresolved or incompatible outlines do not stop the layout build.
 //! A composite without anchors takes the anchors of its components, as the compiler snapshot
 //! gives them to fontc, so the editor and the export attach marks in the same way.
 //!
@@ -72,7 +72,7 @@ use crate::font::project::Project;
 use crate::font::var_model::{Location, VariationModel, locations_match, squared_distance};
 use crate::font::variable::{GlyphSource, LayerId, SourceId};
 use crate::text::layout_variation::LocationVariationInfo;
-use crate::text::shape::{ShapingFont, ShapingGlyph};
+use crate::text::shape::{ShapingFont, ShapingGlyph, VerticalGlyphMetrics, VerticalShapingMetrics};
 
 /// The GDEF glyph class of a glyph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -120,6 +120,8 @@ pub struct LayoutGlyph {
 pub struct LayoutInputs {
     /// Units per em.
     pub units_per_em: f64,
+    /// Authored vertical metrics of this source and location.
+    pub vertical_metrics: VerticalShapingMetrics,
     /// The glyph order. The index is the glyph id, so `.notdef` belongs first.
     pub glyphs: Vec<LayoutGlyph>,
     /// Kerning groups by UFO name (`public.kern1.*` and `public.kern2.*`).
@@ -167,6 +169,7 @@ impl LayoutInputs {
         let mut names = vec![".notdef"];
         names.extend(project.glyph_names().filter(|name| *name != ".notdef"));
         let mut glyphs = Vec::with_capacity(names.len());
+        let mut vertical_metrics = VerticalShapingMetrics::from_font_info(info);
         for name in names {
             let glyph_metadata = project.document_source_glyph_metadata(source, name);
             let Some(layer) = project.document_layer(name, &source_layer) else {
@@ -200,6 +203,11 @@ impl LayoutInputs {
                 babelfont::GlyphCategory::Custom(name) if name == "unassigned" => None,
                 _ => Some(LayoutCategory::Base),
             };
+            if let Some(metric) =
+                VerticalGlyphMetrics::from_layer(project, name, &source_layer, layer)
+            {
+                vertical_metrics.glyphs.insert(name.to_owned(), metric);
+            }
             glyphs.push(LayoutGlyph {
                 name: name.to_string(),
                 codepoints: layer.codepoints().map(u32::from).collect(),
@@ -234,6 +242,7 @@ impl LayoutInputs {
             axes,
             location,
             units_per_em: info.metrics.units_per_em.unwrap_or(1000.0),
+            vertical_metrics,
             glyphs,
             groups: metadata
                 .groups()
@@ -332,6 +341,15 @@ impl LayoutInputs {
             {
                 glyph.advance = layer.width();
                 glyph.height = layer.height();
+                inputs.vertical_metrics.glyphs.remove(&glyph.name);
+                if let Some(metric) =
+                    VerticalGlyphMetrics::from_layer(project, &glyph.name, &exact.layer, *layer)
+                {
+                    inputs
+                        .vertical_metrics
+                        .glyphs
+                        .insert(glyph.name.clone(), metric);
+                }
                 glyph.anchors = anchors_of(*layer, &exact.layer)
                     .into_iter()
                     .map(|(name, at)| (name, at.x, at.y))
@@ -384,6 +402,46 @@ impl LayoutInputs {
                 } else {
                     heights[nearest]
                 };
+            }
+
+            inputs.vertical_metrics.glyphs.remove(&glyph.name);
+            if layers
+                .iter()
+                .any(|(_, layer)| layer.vertical_origin().is_some())
+            {
+                let metrics = layers
+                    .iter()
+                    .map(|(source, layer)| {
+                        VerticalGlyphMetrics::from_layer(
+                            project,
+                            &glyph.name,
+                            &source.layer,
+                            *layer,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                let interpolated = if glyph_weights.is_some() {
+                    metrics
+                        .iter()
+                        .map(|metric| metric.map(|metric| metric.origin))
+                        .collect::<Option<Vec<_>>>()
+                        .map(|origins| VerticalGlyphMetrics {
+                            origin: weighted(&origins),
+                            top_side_bearing: metrics
+                                .iter()
+                                .map(|metric| metric.and_then(|metric| metric.top_side_bearing))
+                                .collect::<Option<Vec<_>>>()
+                                .map(|bearings| weighted(&bearings)),
+                        })
+                } else {
+                    None
+                };
+                if let Some(metric) = interpolated.or(metrics[nearest]) {
+                    inputs
+                        .vertical_metrics
+                        .glyphs
+                        .insert(glyph.name.clone(), metric);
+                }
             }
 
             let per_layer: Vec<Vec<(String, kurbo::Point)>> = layers
@@ -1171,7 +1229,7 @@ struct LayoutAssembly {
     compilation: Compilation,
     font: ShapingFont,
     units_per_em: f64,
-    heights_key: u64,
+    vertical_key: u64,
 }
 
 impl std::fmt::Debug for LayoutTables {
@@ -1704,11 +1762,12 @@ impl LayoutTables {
         let mark_key = inputs.mark_key(first_key);
         let kerning_key = inputs.kerning_key(first_key);
         let assembly_key = (first_key, mark_key, kerning_key);
-        let mut heights = std::collections::hash_map::DefaultHasher::new();
+        let mut vertical = std::collections::hash_map::DefaultHasher::new();
         for glyph in &inputs.base.glyphs {
-            glyph.height.to_bits().hash(&mut heights);
+            glyph.height.to_bits().hash(&mut vertical);
         }
-        let heights_key = heights.finish();
+        inputs.base.vertical_metrics.hash_for_layout(&mut vertical);
+        let vertical_key = vertical.finish();
         if let Some(assembled) = self
             .assembled
             .as_ref()
@@ -1716,7 +1775,7 @@ impl LayoutTables {
         {
             let start = Instant::now();
             let font = if assembled.units_per_em == inputs.base.units_per_em
-                && assembled.heights_key == heights_key
+                && assembled.vertical_key == vertical_key
             {
                 assembled
                     .font
@@ -1804,7 +1863,7 @@ impl LayoutTables {
             compilation,
             font: font.clone(),
             units_per_em: inputs.base.units_per_em,
-            heights_key,
+            vertical_key,
         });
         timings.assemble = start.elapsed();
         Ok((font, timings))
@@ -1824,7 +1883,12 @@ fn assemble_font(
             height: glyph.height,
         })
         .collect();
-    ShapingFont::from_tables(inputs.base.units_per_em, &glyphs, compilation)
+    ShapingFont::from_tables_with_vertical_metrics(
+        inputs.base.units_per_em,
+        &glyphs,
+        compilation,
+        &inputs.base.vertical_metrics,
+    )
 }
 
 /// Build a shaping font from `inputs` with nothing cached.

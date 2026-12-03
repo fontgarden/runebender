@@ -1143,6 +1143,7 @@ mod tests {
         let block = joining_features(names, fea);
         let inputs = LayoutInputs {
             units_per_em: 1000.0,
+            vertical_metrics: crate::text::shape::VerticalShapingMetrics::default(),
             glyphs: vec![
                 glyph(".notdef", None),
                 glyph("beh-ar", Some(0x0628)),
@@ -1370,6 +1371,7 @@ mod tests {
         let block = ccmp_decomposition(&teh_parts(), skeleton_letters(), base);
         let inputs = |features: String| LayoutInputs {
             units_per_em: 1000.0,
+            vertical_metrics: crate::text::shape::VerticalShapingMetrics::default(),
             glyphs: vec![
                 glyph(".notdef", None, &[], LayoutCategory::Base),
                 glyph(

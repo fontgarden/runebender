@@ -139,6 +139,12 @@ pub struct CanonicalOpenTypeMetrics {
     pub hhea_caret_slope_run: Option<i32>,
     /// hhea caret offset.
     pub hhea_caret_offset: Option<i32>,
+    /// vhea vertical typographic ascender.
+    pub vhea_ascender: Option<i32>,
+    /// vhea vertical typographic descender.
+    pub vhea_descender: Option<i32>,
+    /// vhea vertical typographic line gap.
+    pub vhea_line_gap: Option<i32>,
     /// OS/2 typo ascender.
     pub typo_ascender: Option<i32>,
     /// OS/2 typo descender.
@@ -277,6 +283,9 @@ impl CanonicalFontInfo {
                 hhea_caret_slope_rise: info.open_type_hhea_caret_slope_rise,
                 hhea_caret_slope_run: info.open_type_hhea_caret_slope_run,
                 hhea_caret_offset: info.open_type_hhea_caret_offset,
+                vhea_ascender: info.open_type_vhea_vert_typo_ascender,
+                vhea_descender: info.open_type_vhea_vert_typo_descender,
+                vhea_line_gap: info.open_type_vhea_vert_typo_line_gap,
                 typo_ascender: info.open_type_os2_typo_ascender,
                 typo_descender: info.open_type_os2_typo_descender,
                 typo_line_gap: info.open_type_os2_typo_line_gap,
@@ -386,6 +395,9 @@ impl CanonicalFontInfo {
         output.open_type_hhea_caret_slope_rise = metrics.hhea_caret_slope_rise;
         output.open_type_hhea_caret_slope_run = metrics.hhea_caret_slope_run;
         output.open_type_hhea_caret_offset = metrics.hhea_caret_offset;
+        output.open_type_vhea_vert_typo_ascender = metrics.vhea_ascender;
+        output.open_type_vhea_vert_typo_descender = metrics.vhea_descender;
+        output.open_type_vhea_vert_typo_line_gap = metrics.vhea_line_gap;
         output.open_type_os2_typo_ascender = metrics.typo_ascender;
         output.open_type_os2_typo_descender = metrics.typo_descender;
         output.open_type_os2_typo_line_gap = metrics.typo_line_gap;
@@ -484,5 +496,30 @@ fn width_class_to_ufo(value: OpenTypeWidthClass) -> norad::fontinfo::Os2WidthCla
         OpenTypeWidthClass::Expanded => Ufo::Expanded,
         OpenTypeWidthClass::ExtraExpanded => Ufo::ExtraExpanded,
         OpenTypeWidthClass::UltraExpanded => Ufo::UltraExpanded,
+    }
+}
+
+#[cfg(test)]
+mod vertical_tests {
+    use super::*;
+
+    #[test]
+    fn authored_vertical_header_values_round_trip() {
+        let original = norad::FontInfo {
+            open_type_vhea_vert_typo_ascender: Some(575),
+            open_type_vhea_vert_typo_descender: Some(-425),
+            open_type_vhea_vert_typo_line_gap: Some(90),
+            ..norad::FontInfo::default()
+        };
+        let model = CanonicalFontInfo::from_ufo(&original).unwrap();
+        assert_eq!(model.open_type_metrics.vhea_ascender, Some(575));
+        assert_eq!(model.open_type_metrics.vhea_descender, Some(-425));
+        assert_eq!(model.open_type_metrics.vhea_line_gap, Some(90));
+
+        let mut written = norad::FontInfo::default();
+        assert!(model.write_to_ufo(&mut written).unwrap());
+        assert_eq!(written.open_type_vhea_vert_typo_ascender, Some(575));
+        assert_eq!(written.open_type_vhea_vert_typo_descender, Some(-425));
+        assert_eq!(written.open_type_vhea_vert_typo_line_gap, Some(90));
     }
 }

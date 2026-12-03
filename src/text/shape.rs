@@ -9,7 +9,8 @@
 //! `ShapingSource` also supports a lightweight single-master font for standalone
 //! feature checks and fallback while a new document revision is compiling.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
@@ -33,7 +34,7 @@ use write_fonts::{
         vhea::Vhea,
         vmtx::Vmtx,
     },
-    types::GlyphId,
+    types::{GlyphId, Tag},
 };
 
 /// One glyph as the shaper needs to see it.
@@ -58,6 +59,74 @@ pub struct ShapingSource {
     pub glyphs: Vec<ShapingGlyph>,
     /// The master's features.fea, verbatim.
     pub features: String,
+}
+
+/// The vertical metrics authored by the source for a shaping font.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VerticalShapingMetrics {
+    /// Vertical typographic ascender, in font units.
+    pub ascender: Option<i32>,
+    /// Vertical typographic descender, in font units.
+    pub descender: Option<i32>,
+    /// Vertical typographic line gap, in font units.
+    pub line_gap: Option<i32>,
+    /// Origins and top side bearings for glyphs with authored vertical origins.
+    pub glyphs: BTreeMap<String, VerticalGlyphMetrics>,
+}
+
+/// The authored vertical origin and its distance from the glyph outline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VerticalGlyphMetrics {
+    /// Vertical origin in the outline's Y-up coordinate system.
+    pub origin: f64,
+    /// Distance from the origin to the top of the outline, when it resolves.
+    pub top_side_bearing: Option<f64>,
+}
+
+impl VerticalShapingMetrics {
+    pub(crate) fn from_font_info(info: &crate::font::model::font_info::CanonicalFontInfo) -> Self {
+        Self {
+            ascender: info.open_type_metrics.vhea_ascender,
+            descender: info.open_type_metrics.vhea_descender,
+            line_gap: info.open_type_metrics.vhea_line_gap,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn hash_for_layout(&self, state: &mut impl Hasher) {
+        self.ascender.hash(state);
+        self.descender.hash(state);
+        self.line_gap.hash(state);
+        for (name, metric) in &self.glyphs {
+            name.hash(state);
+            metric.origin.to_bits().hash(state);
+            metric.top_side_bearing.map(f64::to_bits).hash(state);
+        }
+    }
+}
+
+impl VerticalGlyphMetrics {
+    pub(crate) fn from_layer(
+        project: &crate::font::project::Project,
+        name: &str,
+        id: &crate::font::variable::LayerId,
+        layer: crate::font::LayerView<'_>,
+    ) -> Option<Self> {
+        use kurbo::Shape as _;
+        let origin = layer.vertical_origin()?;
+        let address = crate::font::variable::GlyphLayerAddress {
+            glyph: name.to_owned(),
+            layer: id.clone(),
+        };
+        let top_side_bearing = project
+            .document_layer_path(&address)
+            .ok()
+            .map(|path| origin - path.bounding_box().y1);
+        Some(Self {
+            origin,
+            top_side_bearing,
+        })
+    }
 }
 
 /// One glyph the shaper produced.
@@ -297,6 +366,22 @@ impl ShapingFont {
         source: &ShapingSource,
         provider: &impl fea_rs::compile::FeatureProvider,
     ) -> Result<Self, String> {
+        Self::build_with_metrics(source, provider, &VerticalShapingMetrics::default())
+    }
+
+    /// Build a shaping font with the source's authored vertical metrics.
+    pub fn build_with_vertical_metrics(
+        source: &ShapingSource,
+        metrics: &VerticalShapingMetrics,
+    ) -> Result<Self, String> {
+        Self::build_with_metrics(source, &NopFeatureProvider, metrics)
+    }
+
+    fn build_with_metrics(
+        source: &ShapingSource,
+        provider: &impl fea_rs::compile::FeatureProvider,
+        metrics: &VerticalShapingMetrics,
+    ) -> Result<Self, String> {
         if source.glyphs.is_empty() {
             return Err("no glyphs to shape with".into());
         }
@@ -311,7 +396,12 @@ impl ShapingFont {
             })
             .compile()
             .map_err(|e| format!("features.fea: {e}"))?;
-        Self::from_tables(source.units_per_em, &source.glyphs, &compilation)
+        Self::from_tables_with_vertical_metrics(
+            source.units_per_em,
+            &source.glyphs,
+            &compilation,
+            metrics,
+        )
     }
 
     /// Build a shaping font from layout tables that `fea-rs` has already compiled.
@@ -322,6 +412,20 @@ impl ShapingFont {
         units_per_em: f64,
         glyphs: &[ShapingGlyph],
         compilation: &fea_rs::compile::Compilation,
+    ) -> Result<Self, String> {
+        Self::from_tables_with_vertical_metrics(
+            units_per_em,
+            glyphs,
+            compilation,
+            &VerticalShapingMetrics::default(),
+        )
+    }
+
+    pub(crate) fn from_tables_with_vertical_metrics(
+        units_per_em: f64,
+        glyphs: &[ShapingGlyph],
+        compilation: &fea_rs::compile::Compilation,
+        metrics: &VerticalShapingMetrics,
     ) -> Result<Self, String> {
         if glyphs.is_empty() {
             return Err("no glyphs to shape with".into());
@@ -355,7 +459,7 @@ impl ShapingFont {
             .add_table(&Maxp::new(glyph_count))
             .map_err(|e| e.to_string())?;
 
-        let metrics: Vec<LongMetric> = glyphs
+        let horizontal: Vec<LongMetric> = glyphs
             .iter()
             .map(|glyph| LongMetric {
                 advance: u16::try_from(round_units(glyph.advance.clamp(0.0, f64::from(u16::MAX))))
@@ -372,7 +476,7 @@ impl ShapingFont {
         hhea.descender = (-(upem_i16 / 5)).into();
         builder.add_table(&hhea).map_err(|e| e.to_string())?;
         builder
-            .add_table(&Hmtx::new(metrics, Vec::new()))
+            .add_table(&Hmtx::new(horizontal, Vec::new()))
             .map_err(|e| e.to_string())?;
 
         let vertical: Vec<_> = glyphs
@@ -384,11 +488,27 @@ impl ShapingFont {
                 } else {
                     upem_u16
                 },
-                side_bearing: 0,
+                side_bearing: metrics
+                    .glyphs
+                    .get(&glyph.name)
+                    .and_then(|metric| metric.top_side_bearing)
+                    .map_or(0, signed_font_units),
             })
             .collect();
         builder
             .add_table(&Vhea {
+                ascender: metrics
+                    .ascender
+                    .map_or(0, |value| signed_font_units(f64::from(value)))
+                    .into(),
+                descender: metrics
+                    .descender
+                    .map_or(0, |value| signed_font_units(f64::from(value)))
+                    .into(),
+                line_gap: metrics
+                    .line_gap
+                    .map_or(0, |value| signed_font_units(f64::from(value)))
+                    .into(),
                 number_of_long_ver_metrics: glyph_count,
                 advance_height_max: vertical
                     .iter()
@@ -403,6 +523,31 @@ impl ShapingFont {
         builder
             .add_table(&Vmtx::new(vertical, Vec::new()))
             .map_err(|e| e.to_string())?;
+
+        // Harfrust can recover origins from glyf extents plus vmtx in a complete
+        // TrueType font. This internal shaping font omits outlines, so carry
+        // the same origins in VORG instead.
+        let origins = glyphs
+            .iter()
+            .enumerate()
+            .filter_map(|(gid, glyph)| {
+                let metric = metrics.glyphs.get(&glyph.name)?;
+                Some((u16::try_from(gid).ok()?, signed_font_units(metric.origin)))
+            })
+            .collect::<Vec<_>>();
+        if !origins.is_empty() {
+            // write-fonts does not expose a VORG writer.
+            let mut data = Vec::with_capacity(8 + 4 * origins.len());
+            data.extend_from_slice(&[0, 1, 0, 0]);
+            data.extend_from_slice(&(upem_i16 / 5 * 4).to_be_bytes());
+            let count = u16::try_from(origins.len()).expect("origin records are bounded by maxp");
+            data.extend_from_slice(&count.to_be_bytes());
+            for (gid, origin) in origins {
+                data.extend_from_slice(&gid.to_be_bytes());
+                data.extend_from_slice(&origin.to_be_bytes());
+            }
+            builder.add_raw(Tag::new(b"VORG"), data);
+        }
 
         let mappings: Vec<(char, GlyphId)> = glyphs
             .iter()
@@ -490,7 +635,13 @@ impl ShapingFont {
         script: Option<&str>,
         language: Option<&str>,
     ) -> Result<Vec<ShapedGlyph>, String> {
-        self.shape_direction(text, Direction::TopToBottom, features, script, language)
+        if features.iter().any(|(tag, _)| tag == "vkrn") {
+            return self.shape_direction(text, Direction::TopToBottom, features, script, language);
+        }
+        let mut features = features.to_vec();
+        // Harfrust enables vert for vertical text. vkrn is opt-in.
+        features.push(("vkrn".to_owned(), true));
+        self.shape_direction(text, Direction::TopToBottom, &features, script, language)
     }
 
     fn shape_direction(
@@ -572,6 +723,11 @@ impl ShapingFont {
     pub fn glyph_name(&self, glyph_id: u16) -> Option<&str> {
         self.names.get(glyph_id as usize).map(String::as_str)
     }
+}
+
+fn signed_font_units(value: f64) -> i16 {
+    let value = value.clamp(f64::from(i16::MIN), f64::from(i16::MAX));
+    i16::try_from(round_units(value)).expect("the metric is clamped to i16")
 }
 
 /// The UTF-8 ranges of the script runs within one directional span, in visual order.
@@ -827,9 +983,8 @@ mod tests {
 mod vertical_tests {
     use super::*;
 
-    #[test]
-    fn cjk_proof_uses_vertical_advances() {
-        let font = ShapingFont::build(&ShapingSource {
+    fn cjk_source() -> ShapingSource {
+        ShapingSource {
             units_per_em: 1000.0,
             glyphs: vec![
                 ShapingGlyph {
@@ -846,8 +1001,12 @@ mod vertical_tests {
                 },
             ],
             features: String::new(),
-        })
-        .unwrap();
+        }
+    }
+
+    #[test]
+    fn cjk_proof_uses_vertical_advances() {
+        let font = ShapingFont::build(&cjk_source()).unwrap();
         let glyphs = font.shape_vertical("一一", &[], None, None).unwrap();
         assert_eq!(glyphs.len(), 2);
         assert!(
@@ -855,5 +1014,47 @@ mod vertical_tests {
                 .iter()
                 .all(|glyph| (glyph.x_advance, glyph.y_advance) == (0.0, -925.0))
         );
+    }
+
+    #[test]
+    fn authored_header_top_side_bearing_and_origin_reach_vertical_shaping() {
+        use skrifa::raw::TableProvider as _;
+        let metrics = VerticalShapingMetrics {
+            ascender: Some(550),
+            descender: Some(-450),
+            line_gap: Some(120),
+            glyphs: BTreeMap::from([(
+                "uni4E00".into(),
+                VerticalGlyphMetrics {
+                    origin: 910.0,
+                    top_side_bearing: Some(75.0),
+                },
+            )]),
+        };
+        let font = ShapingFont::build_with_vertical_metrics(&cjk_source(), &metrics).unwrap();
+        let tables = skrifa::FontRef::new(font.bytes()).unwrap();
+        let header = tables.vhea().unwrap();
+        assert_eq!(header.ascender().to_i16(), 550);
+        assert_eq!(header.descender().to_i16(), -450);
+        assert_eq!(header.line_gap().to_i16(), 120);
+        assert_eq!(
+            tables.vmtx().unwrap().side_bearing(GlyphId::new(1)),
+            Some(75)
+        );
+        let glyph = &font.shape_vertical("一", &[], None, None).unwrap()[0];
+        assert_eq!(glyph.y_offset, -910.0);
+        assert_eq!(glyph.y_advance, -925.0);
+    }
+
+    #[test]
+    fn vertical_kerning_defaults_on_and_accepts_a_feature_override() {
+        let mut source = cjk_source();
+        source.features = "feature vkrn { pos uni4E00 <0 0 0 -40>; } vkrn;".into();
+        let font = ShapingFont::build(&source).unwrap();
+        let shaped = font.shape_vertical("一", &[], None, None).unwrap();
+        let unkerned = font
+            .shape_vertical("一", &[("vkrn".into(), false)], None, None)
+            .unwrap();
+        assert_eq!(shaped[0].y_advance - unkerned[0].y_advance, -40.0);
     }
 }
