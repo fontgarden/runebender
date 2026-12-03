@@ -126,18 +126,23 @@ async function exercise(engine) {
       await session.detach();
     }
     // iOS can shrink only the visual viewport when the software keyboard opens.
+    const viewportFits = height => {
+      const canvas = document.querySelector('#app').getBoundingClientRect();
+      const notices = document.querySelector('#browser-notices').getBoundingClientRect();
+      return Math.abs(canvas.height + notices.height - height) < 1 &&
+        document.activeElement.getBoundingClientRect().bottom <= canvas.bottom;
+    };
     await page.evaluate(() => {
       Object.defineProperty(visualViewport, 'height', { configurable: true, value: 480 });
       visualViewport.dispatchEvent(new Event('resize'));
     });
-    await page.waitForFunction(() => document.querySelector('#app').height === 480 &&
-      document.activeElement.getBoundingClientRect().bottom <= 480);
+    await page.waitForFunction(viewportFits, 480);
     await focused('Glyph name');
     await page.evaluate(() => {
       delete visualViewport.height;
       visualViewport.dispatchEvent(new Event('resize'));
     });
-    await page.waitForFunction(() => document.querySelector('#app').height === 800);
+    await page.waitForFunction(viewportFits, 800);
     await page.keyboard.press('Tab');
     await focused('Width');
     await page.keyboard.press('Shift+Tab');

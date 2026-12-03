@@ -22,9 +22,10 @@ if (output) fs.mkdirSync(output, { recursive: true });
         window.addEventListener('securitypolicyviolation', event => window.cspViolations.push(event.violatedDirective));
         const send = Worker.prototype.postMessage;
         const workers = new Set();
-        const probe = window.fontOutputProbe = { workers, hold: false, release: null };
+        const probe = window.fontOutputProbe = { workers, hold: false, release: null, snapshot: null };
         Worker.prototype.postMessage = function (message, ...transfer) {
           if (['ttf', 'woff2', 'qa'].includes(message.operation)) workers.add(this);
+          if (message.operation === 'ttf' && !probe.snapshot) probe.snapshot = message.snapshot.slice();
           if (message.operation === 'ttf' && probe.hold) {
             probe.hold = false;
             probe.release = () => send.call(this, message, ...transfer);
@@ -165,6 +166,18 @@ if (output) fs.mkdirSync(output, { recursive: true });
           try { await window.runebender.checkGoogleFonts(new Uint8Array([0])); return false; }
           catch { return true; }
         }), true, 'an invalid QA request is rejected independently');
+        const checks = await frame.evaluate(async () => {
+          const font = JSON.parse(new TextDecoder().decode(window.fontOutputProbe.snapshot));
+          const snapshot = new TextEncoder().encode(JSON.stringify({
+            font, incompatible: [], has_masters: false, glyphset: null, profile: 'googlefonts',
+          }));
+          const report = await window.runebender.checkGoogleFonts(snapshot);
+          return JSON.parse(new TextDecoder().decode(report)).findings;
+        });
+        assert.ok(checks.some(check => check.id.startsWith('googlefonts/')),
+          'the output worker runs the embedded Google Fonts profile in Wasm');
+        assert.ok(!checks.some(check => check.id === 'fontspector' && check.severity === 'error'),
+          'embedded Fontspector completes successfully');
         await exportFont('woff2');
         assert.equal(await frame.evaluate(() => window.fontOutputProbe.workers.size), 1,
           'QA, TrueType and WOFF2 all reuse the output worker');
