@@ -531,7 +531,7 @@ impl CompiledFont {
             Some(plan) => plan.finish(bytes)?,
             None => bytes,
         };
-        Ok(Self::from_bytes(stable_modified_timestamp(bytes)?)?)
+        Self::from_bytes(stable_modified_timestamp(bytes)?)
     }
 
     /// Index the glyphs and variation axes of a compiled OpenType font for proofing.

@@ -40,7 +40,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use glyphslib::Font as GlyphsFont;
-use glyphslib::common::NodeType;
+use glyphslib::common::{Attributes, NodeType};
 use glyphslib::glyphs3::{
     Anchor, Component, Glyph, Glyphs3, Layer, Node, Path as GlyphsPath, Shape,
 };
@@ -685,7 +685,7 @@ fn apply(layer: &mut Layer, glyph: &norad::Glyph, imported: Option<&norad::Glyph
                         name: name.to_owned(),
                         orientation: glyphslib::common::Orientation::default(),
                         pos,
-                        attr: Default::default(),
+                        attr: Attributes::default(),
                     }
                 }
             })

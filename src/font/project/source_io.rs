@@ -79,7 +79,7 @@ impl Project {
         Self {
             sources: self.sources.clone(),
             variable: self.variable.clone(),
-            edit_transaction_history: Default::default(),
+            edit_transaction_history: edit_transactions::EditTransactionHistory::default(),
             active: self.active,
             master_names: self.master_names.clone(),
             axes: self.axes.clone(),
@@ -91,7 +91,7 @@ impl Project {
             instances: self.instances.clone(),
             ds_dirty: self.ds_dirty,
             brace: self.brace.clone(),
-            experiments: Default::default(),
+            experiments: crate::font::experiments::Experiments::default(),
             foreign_source: self.foreign_source.clone(),
             foreign_document: self.foreign_document.clone(),
             import_warnings: self.import_warnings.clone(),

@@ -1186,7 +1186,7 @@ impl std::fmt::Debug for LayoutTables {
                 &self.good_features.as_ref().map(String::len),
             )
             .field("counts", &self.counts)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

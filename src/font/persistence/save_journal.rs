@@ -627,9 +627,7 @@ mod tests {
             .unwrap();
         drop(recovery);
 
-        let error = Project::load(&document)
-            .err()
-            .expect("forged journal must fail");
+        let error = Project::load(&document).expect_err("forged journal must fail");
         assert!(
             error.to_string().contains("non-symlink project directory"),
             "{error}"
@@ -658,9 +656,7 @@ mod tests {
         recovery.install_journal(&journal).unwrap();
         drop(recovery);
 
-        let error = Project::load(&document)
-            .err()
-            .expect("forged journal must fail");
+        let error = Project::load(&document).expect_err("forged journal must fail");
         assert!(
             error
                 .to_string()

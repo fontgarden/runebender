@@ -284,7 +284,9 @@ pub fn import_project(path: &Path) -> Result<crate::font::project::Project, Stri
             })
             .collect();
         let mut project = Project::from_imported_designspace_boundary(doc, sources)?;
-        assert!(project.set_initial_designspace_path(destination.join("font.designspace")));
+        if !project.set_initial_designspace_path(destination.join("font.designspace")) {
+            return Err("imported Babelfont did not yield a writable Designspace".into());
+        }
         project
     };
     Ok(project)
