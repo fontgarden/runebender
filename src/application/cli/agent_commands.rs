@@ -443,9 +443,9 @@ fn agent_call_value(
         {
             return json!({"ok": false, "error": "glyphset must be a string"});
         }
-        return document(super::font_commands::qa::qa_font(
+        return document(font_commands::qa::qa_font(
             font,
-            args.get("glyphset").and_then(serde_json::Value::as_str),
+            args.get("glyphset").and_then(|value| value.as_str()),
             false,
         ));
     }

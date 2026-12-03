@@ -350,7 +350,7 @@ See the [spacing review workflow](guides/AGENT-SPACING.md) for a sample request.
 ### 3.3 Disk tools
 
 <!-- check: disk-tools -->
-The saved-file server publishes 12 tools: `project_info`, `font_info`,
+The saved-file server publishes 13 tools: `project_info`, `font_info`, `google_fonts_qa`,
 `read_glyph`, `design_context`, `analyze_glyph`, `proof`, `propose`, `graph_run`,
 `proposal_list`, `proposal_discard`, `docs`, `propose_edits`.
 <!-- end -->

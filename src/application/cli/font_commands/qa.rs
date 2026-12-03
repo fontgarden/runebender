@@ -186,7 +186,7 @@ mod tests {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         for (path, glyphset) in [
             ("core/Core.designspace", "GF_Latin_Core"),
-            ("arabic/Arabic.designspace", "GF_Arabic_Core"),
+            ("arabic/Arabic-Regular.ufo", "GF_Arabic_Core"),
         ] {
             let result = qa_font(&fixtures.join(path), Some(glyphset), false).unwrap();
             assert_eq!(result.value["ok"], true);
@@ -197,5 +197,15 @@ mod tests {
             );
             assert!(result.text.contains(glyphset), "{}", result.text);
         }
+        let unfinished = qa_font(
+            &fixtures.join("arabic/Arabic.designspace"),
+            Some("GF_Arabic_Core"),
+            false,
+        )
+        .unwrap();
+        assert_eq!(unfinished.code, exit::FAILED);
+        assert_eq!(unfinished.value["ok"], true);
+        assert_eq!(unfinished.value["passed"], false);
+        assert!(unfinished.text.contains("Fail compile"));
     }
 }

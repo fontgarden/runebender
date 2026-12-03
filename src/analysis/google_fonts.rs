@@ -443,7 +443,7 @@ mod tests {
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
         for (path, glyphset) in [
             ("core/Core.designspace", "GF_Latin_Core"),
-            ("arabic/Arabic.designspace", "GF_Arabic_Core"),
+            ("arabic/Arabic-Regular.ufo", "GF_Arabic_Core"),
         ] {
             let font = Project::load(&fixtures.join(path)).unwrap();
             let (report, compiled) = QaInput::capture(&font, Some(glyphset.into()))
@@ -479,6 +479,25 @@ mod tests {
                         .any(|finding| finding.id == "gpos" && finding.severity == Severity::Pass)
                 );
             }
+        }
+    }
+
+    #[test]
+    fn reports_compile_and_interpolation_failures_for_unfinished_arabic_family() {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/arabic/Arabic.designspace");
+        let font = Project::load(&path).unwrap();
+        let (report, compiled) = QaInput::capture(&font, Some("GF_Arabic_Core".into()))
+            .unwrap()
+            .run();
+        assert!(compiled.is_none());
+        for id in ["interpolation", "compile"] {
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|finding| finding.id == id && finding.severity == Severity::Fail)
+            );
         }
     }
 }
