@@ -286,6 +286,10 @@ The `design_context` tool and the Chat prompt read these files.
 `runebender agent tools` does not list the three host tools `editor_sessions`,
 `editor_connect` and `export_proof`. MCP `tools/list` lists all of them.
 
+To enable file export, start the live MCP host with `--proof-output-dir DIR`, where DIR is an existing directory chosen by the user.
+Pass a single new filename such as `latin.png` or `spacing.pdf` to `export_proof`, with a matching `format`.
+The host rejects paths, symlinks and existing files and returns the full path after writing.
+
 See the [Antigravity setup and spacing test](guides/ANTIGRAVITY.md) to run these tools from a Gemini session in the App or CLI.
 
 ### 3.2 Live tools

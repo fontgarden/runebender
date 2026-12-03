@@ -21,6 +21,9 @@ pub(super) struct McpArgs {
     /// Discover and connect to editor sessions through tools, without changing client config.
     #[arg(long, conflicts_with = "session")]
     live: bool,
+    /// Existing directory that may receive new files from the live export_proof tool.
+    #[arg(long, conflicts_with_all = ["font", "install"])]
+    proof_output_dir: Option<PathBuf>,
     /// The font-ml binary, for propose.
     #[arg(long)]
     tool: Option<PathBuf>,
@@ -43,6 +46,7 @@ pub(super) fn mcp_command(args: &McpArgs, json: bool) -> i32 {
             args.session.as_deref(),
             args.live,
             args.tool.as_deref(),
+            args.proof_output_dir.as_deref(),
         ),
     }
 }
@@ -79,14 +83,34 @@ fn install_server(clients: &[McpClient], dry_run: bool) -> CommandResult {
 /// "method not found". Operation descriptors are shared with CLI discovery;
 /// the live host adds connection selection and explicit proof export.
 /// Guarded live mutations remain owned by the editor.
-fn mcp_serve(font: Option<&Path>, session: Option<&Path>, live: bool, tool: Option<&Path>) -> i32 {
+fn mcp_serve(
+    font: Option<&Path>,
+    session: Option<&Path>,
+    live: bool,
+    tool: Option<&Path>,
+    proof_output_dir: Option<&Path>,
+) -> i32 {
     use std::io::BufRead as _;
     if font.is_some_and(|font| !font.exists()) {
         // The server prints this as text with or without `--json`.
         return emit(false, Err(CliError::usage("font not found")));
     }
     let live_mode = live || session.is_some();
+    #[cfg(unix)]
+    let proofs = match proof_output_dir.map(ProofDirectory::open).transpose() {
+        Ok(proofs) => proofs,
+        Err(error) => {
+            return emit(
+                false,
+                Err(CliError::usage(format!("proof output directory: {error}"))),
+            );
+        }
+    };
+    #[cfg(not(unix))]
+    let _ = proof_output_dir;
     let connected = std::sync::Arc::new(McpSession {
+        #[cfg(unix)]
+        proofs,
         #[cfg(unix)]
         endpoint: std::sync::Mutex::new(session.map(Path::to_path_buf)),
         protocol: std::sync::Mutex::new(McpProtocol::V20251125),
@@ -324,7 +348,58 @@ impl McpProtocol {
     }
 }
 
+#[cfg(unix)]
+struct ProofDirectory {
+    path: PathBuf,
+    directory: std::fs::File,
+}
+
+#[cfg(unix)]
+impl ProofDirectory {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        use rustix::fs::{Mode, OFlags, open};
+        let directory = open(
+            path,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )?;
+        Ok(Self {
+            path: path.canonicalize()?,
+            directory: directory.into(),
+        })
+    }
+
+    fn filename<'a>(&self, output: &'a str, format: &str) -> Result<&'a Path, String> {
+        let name = Path::new(output);
+        if name.file_name() != Some(name.as_os_str()) || name.extension() != Some(format.as_ref()) {
+            return Err(format!(
+                "output must be a single filename ending in .{format}"
+            ));
+        }
+        Ok(name)
+    }
+
+    fn write(&self, filename: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        use rustix::fs::{AtFlags, Mode, OFlags, openat, unlinkat};
+        use std::io::Write as _;
+        let fd = openat(
+            &self.directory,
+            filename,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )?;
+        let mut file = std::fs::File::from(fd);
+        if let Err(error) = file.write_all(bytes) {
+            let _ = unlinkat(&self.directory, filename, AtFlags::empty());
+            return Err(error);
+        }
+        Ok(self.path.join(filename))
+    }
+}
+
 struct McpSession {
+    #[cfg(unix)]
+    proofs: Option<ProofDirectory>,
     #[cfg(unix)]
     endpoint: std::sync::Mutex<Option<PathBuf>>,
     protocol: std::sync::Mutex<McpProtocol>,
@@ -560,7 +635,6 @@ fn live_client_call(
         use runebender::automation::live_socket;
         if name == "export_proof" {
             let run = (|| -> Result<serde_json::Value, String> {
-                use std::io::Write as _;
                 let path = args
                     .get("output")
                     .and_then(|v| v.as_str())
@@ -571,6 +645,11 @@ fn live_client_call(
                     Some("png") => false,
                     _ => return Err("format must be png or pdf".into()),
                 };
+                let proofs = connected
+                    .proofs
+                    .as_ref()
+                    .ok_or("start the MCP host with --proof-output-dir to export a proof")?;
+                let filename = proofs.filename(path, if pdf { "pdf" } else { "png" })?;
                 if args.get("text").is_some() == args.get("glyphs").is_some() {
                     return Err("supply exactly one of text or glyphs".into());
                 }
@@ -591,16 +670,9 @@ fn live_client_call(
                 }
                 let scene = value.get("scene").ok_or("proof has no scene")?;
                 let bytes = runebender::formats::designbot::render(scene, pdf)?;
-                let mut file = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(path)
-                    .map_err(|e| e.to_string())?;
-                if let Err(e) = file.write_all(&bytes) {
-                    drop(file);
-                    let _ = std::fs::remove_file(path);
-                    return Err(e.to_string());
-                }
+                let path = proofs
+                    .write(filename, &bytes)
+                    .map_err(|error| error.to_string())?;
                 Ok(
                     json!({"ok":true,"output":path,"bytes":bytes.len(),"source_id":value["source_id"],"document_epoch":value["document_epoch"],"document_revision":value["document_revision"],"branch":value["branch"]}),
                 )
@@ -657,4 +729,48 @@ fn mcp_instructions(font: &Path) -> String {
          talk about its shape.",
         font.display()
     )
+}
+
+#[cfg(all(test, unix))]
+mod proof_export_tests {
+    use super::ProofDirectory;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    use std::time::SystemTime;
+
+    #[test]
+    fn proof_exports_create_only_new_matching_files_in_the_selected_directory() {
+        let stamp = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("rb-proof-output-{}-{stamp}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let proofs = ProofDirectory::open(&root).unwrap();
+        for (output, format) in [
+            ("/tmp/escape.txt", "png"),
+            ("../outside.png", "png"),
+            ("a/b.png", "png"),
+            ("test.png", "pdf"),
+        ] {
+            assert!(proofs.filename(output, format).is_err(), "{output}");
+        }
+        for (output, format) in [("test.png", "png"), ("test.pdf", "pdf")] {
+            let name = proofs.filename(output, format).unwrap();
+            let saved = proofs.write(name, b"proof").unwrap();
+            assert_eq!(fs::read(saved).unwrap(), b"proof");
+            assert!(proofs.write(name, b"replacement").is_err());
+        }
+        symlink("test.pdf", root.join("link.pdf")).unwrap();
+        assert!(
+            proofs
+                .write(proofs.filename("link.pdf", "pdf").unwrap(), b"replacement")
+                .is_err()
+        );
+        assert_eq!(fs::read(root.join("test.pdf")).unwrap(), b"proof");
+        symlink(&root, root.join("directory-link")).unwrap();
+        assert!(ProofDirectory::open(&root.join("directory-link")).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

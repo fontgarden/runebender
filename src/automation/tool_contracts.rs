@@ -353,7 +353,7 @@ pub fn live_host_tools() -> Vec<agent::Tool> {
     vec![
         agent::Tool {
             name: "export_proof".into(),
-            description: "Export an explicit live or branch glyph/text proof using Designbot. Writes a new PNG or PDF file; refuses overwrite. Does not save the font. Supply either glyphs or text, an explicit output path, and format.".into(),
+            description: "Export an explicit live or branch glyph/text proof using Designbot. Writes a new PNG or PDF file; refuses overwrite. Does not save the font. Supply either glyphs or text, a new filename ending in .png or .pdf inside the host-configured proof directory, and the matching format.".into(),
             parameters: json!({"type":"object","properties":{"source":{"type":"integer","minimum":0},"expected_document_epoch":{"type":"string"},"branch":{"type":"string"},"layer":{"type":"string"},"glyphs":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"output":{"type":"string"},"format":{"enum":["png","pdf"]}},"required":["output","format"],"additionalProperties":false}),
         },
         agent::Tool {
