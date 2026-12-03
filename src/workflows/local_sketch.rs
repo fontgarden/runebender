@@ -10,7 +10,6 @@
 use std::fs::{self, File};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -19,6 +18,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::process::{self, ProcessCancellation, ProcessLimits, ProcessOutcome};
 use crate::formats::image_trace::TraceCalibration;
+use crate::helper_process;
 use crate::outline::drawing::{DrawingContour, DrawingPointType};
 
 const MAX_PNG_BYTES: usize = 4 * 1024 * 1024;
@@ -233,14 +233,11 @@ pub fn run(
         .map_err(|error| format!("scratch image: {error}"))?;
     file.sync_all()
         .map_err(|error| format!("scratch image: {error}"))?;
-    let mut command = Command::new(&current.python_path);
+    let mut command = helper_process::command(&current.python_path, &[]);
     command
         .current_dir(&current.repository)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONNOUSERSITE", "1")
-        .env_remove("PYTHONPATH")
-        .env_remove("PYTHONHOME")
-        .env_remove("GLYPHLAB_FAST_TRACE")
         .env("HOME", &current.script_home)
         .env("TMPDIR", &scratch.path)
         .env("XDG_CACHE_HOME", &scratch.path)
@@ -736,6 +733,38 @@ mod tests {
         ));
         let xml = String::from_utf8(glyph.encode_xml().unwrap()).unwrap();
         serde_json::json!({"glif":xml,"score":123.5}).to_string()
+    }
+
+    #[test]
+    fn sketch_helper_discards_arbitrary_parent_secrets() {
+        const SECRET: &str = "RUNEBENDER_TEST_SKETCH_SECRET";
+        const TEST_NAME: &str = concat!(
+            module_path!(),
+            "::sketch_helper_discards_arbitrary_parent_secrets"
+        );
+        if std::env::var(SECRET).as_deref() == Ok("fixture") {
+            let (root, runtime, request) = fixture(&glif_result());
+            let script = root.path.join("fake-python-target");
+            let body = fs::read_to_string(&script).unwrap().replacen(
+                "#!/bin/sh",
+                "#!/bin/sh\ntest -z \"${RUNEBENDER_TEST_SKETCH_SECRET+x}\" || exit 91",
+                1,
+            );
+            fs::write(script, body).unwrap();
+            let pinned = inspect_runtime(&runtime).unwrap();
+            run(&runtime, &pinned, &request, &ProcessCancellation::default()).unwrap();
+            return;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST_NAME.strip_prefix("runebender::").unwrap()])
+            .env(SECRET, "fixture")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
     }
 
     #[test]

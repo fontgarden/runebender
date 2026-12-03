@@ -15,10 +15,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-#[cfg(not(target_arch = "wasm32"))]
-#[path = "process_child.rs"]
-mod child;
-
 /// A cloneable request to stop one process before it produces a terminal result.
 #[derive(Clone, Debug, Default)]
 pub struct ProcessCancellation(Arc<AtomicBool>);
@@ -252,8 +248,8 @@ mod native {
 
     use crate::helper_process::TemporaryDirectory;
 
-    use super::child::ProcessTree;
     use super::*;
+    use crate::helper_process::ProcessTree;
 
     const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -419,11 +415,8 @@ mod native {
     }
 
     fn stop(child: &mut ProcessTree, outcome: ProcessOutcome) -> ProcessOutcome {
-        match child.kill() {
-            Ok(()) => match child.wait() {
-                Ok(_) => outcome,
-                Err(error) => ProcessOutcome::IoFailed(format!("could not reap child: {error}")),
-            },
+        match child.stop() {
+            Ok(_) => outcome,
             Err(error) => ProcessOutcome::IoFailed(format!("could not stop process tree: {error}")),
         }
     }

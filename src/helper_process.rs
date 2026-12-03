@@ -1,7 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Shared environment and private scratch files for installed helpers.
+//! Process ownership, environment construction and private scratch files for installed helpers.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -10,16 +10,50 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+mod process_tree;
+pub(crate) use process_tree::ProcessTree;
+
+#[cfg(windows)]
+const PLATFORM_ENVIRONMENT: &[&str] = &[
+    "SYSTEMROOT",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "COMSPEC",
+];
+#[cfg(not(windows))]
+const PLATFORM_ENVIRONMENT: &[&str] = &[];
+
 /// Launch an installed helper with an explicit environment allowlist.
 pub(crate) fn command(program: impl AsRef<OsStr>, extra_environment: &[&str]) -> Command {
     let mut command = Command::new(program);
     command.env_clear();
-    for name in ["PATH", "HOME", "TMPDIR"].iter().chain(extra_environment) {
+    for name in ["PATH", "HOME", "TMPDIR"]
+        .iter()
+        .chain(PLATFORM_ENVIRONMENT)
+        .chain(extra_environment)
+    {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);
         }
     }
     command
+}
+
+/// Read at most one byte past a renderer's output limit, even when the file grows.
+pub(crate) fn read_output(file: fs::File, limit: u64, too_large: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read as _;
+
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large.into());
+    }
+    Ok(bytes)
 }
 
 /// Create a new directory without opening an existing path, using mode `0o700` on Unix.
@@ -100,6 +134,21 @@ mod tests {
     }
 
     #[test]
+    fn output_limit_accepts_exact_size_and_rejects_one_extra_byte() {
+        let scratch = TemporaryDirectory::new("runebender-output-limit").unwrap();
+        let path = scratch.path().join("output");
+        fs::write(&path, b"abcd").unwrap();
+        assert_eq!(
+            read_output(fs::File::open(&path).unwrap(), 4, "too large").unwrap(),
+            b"abcd"
+        );
+        assert_eq!(
+            read_output(fs::File::open(&path).unwrap(), 3, "too large").unwrap_err(),
+            "too large"
+        );
+    }
+
+    #[test]
     fn helper_environment_discards_secret_and_injection_variables() {
         const SECRET: &str = "HELPER_SECRET_TEST_TOKEN";
         const TEST_VALUE: &str = "runebender helper environment fixture";
@@ -136,5 +185,21 @@ mod tests {
             output.status.success() && stdout.contains("1 passed"),
             "{stdout}"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[test]
+    fn helper_preserves_windows_runtime_paths() {
+        let helper = command("cmd.exe", &[]);
+        for name in ["SYSTEMROOT", "TEMP", "USERPROFILE"] {
+            let value = std::env::var_os(name).expect("Windows runtime environment");
+            assert!(helper.get_envs().any(|(key, retained)| {
+                key.eq_ignore_ascii_case(OsStr::new(name)) && retained == Some(value.as_os_str())
+            }));
+        }
     }
 }

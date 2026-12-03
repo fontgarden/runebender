@@ -12,7 +12,7 @@ use crate::font::canonical_metadata::CanonicalFontMetadata;
 use crate::font::experiments::Experiment;
 use crate::font::project::Project;
 use crate::font::variable::{GlyphLayerAddress, LayerId, SourceId};
-use crate::helper_process::{self, TemporaryDirectory};
+use crate::helper_process::{self, ProcessTree, TemporaryDirectory};
 
 /// Build an isolated-glyph scene directly from one canonical Project source.
 pub fn scene_project(
@@ -176,16 +176,16 @@ pub fn render_with_identity(scene: &Value, pdf: bool) -> Result<RenderedScene, S
         .map_err(|e| e.to_string())?;
     let executable = resolve_executable()?;
     let executable_sha256 = hash_executable(&executable)?;
-    let mut child = helper_process::command(&executable, &[])
+    let mut command = helper_process::command(&executable, &[]);
+    command
         .args(["render-scene", if pdf { "--pdf" } else { "--png" }])
         .arg(&output)
         .stdin(fs::File::open(input).map_err(|e| e.to_string())?)
         .stdout(Stdio::null())
-        .stderr(fs::File::create(&errors).map_err(|e| e.to_string())?)
-        .spawn()
-        .map_err(|e| {
-            format!("Designbot unavailable: {e}; install a version supporting render-scene")
-        })?;
+        .stderr(fs::File::create(&errors).map_err(|e| e.to_string())?);
+    let mut child = ProcessTree::spawn(&mut command).map_err(|e| {
+        format!("Designbot unavailable: {e}; install a version supporting render-scene")
+    })?;
     let start = Instant::now();
     loop {
         match child.try_wait().map_err(|e| e.to_string())? {
@@ -199,17 +199,14 @@ pub fn render_with_identity(scene: &Value, pdf: bool) -> Result<RenderedScene, S
                 break;
             }
             None if start.elapsed() > Duration::from_secs(30) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.stop().map_err(|error| error.to_string())?;
                 return Err("Designbot rendering timed out".into());
             }
             None => std::thread::sleep(Duration::from_millis(10)),
         }
     }
-    if fs::metadata(&output).map_err(|e| e.to_string())?.len() > 32 * 1024 * 1024 {
-        return Err("proof exceeds 32 MiB".into());
-    }
-    let bytes = fs::read(output).map_err(|e| e.to_string())?;
+    let file = fs::File::open(output).map_err(|error| error.to_string())?;
+    let bytes = helper_process::read_output(file, 32 * 1024 * 1024, "proof exceeds 32 MiB")?;
     if hash_executable(&executable)? != executable_sha256 {
         return Err("Designbot executable changed during rendering".into());
     }

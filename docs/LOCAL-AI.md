@@ -20,10 +20,12 @@ preview and `cpal` for the microphone.
 | FontGarden `glyphlab.sketch2glyph` (Python) | Brush, Draft with Virtua | `runtime.json` or `RUNEBENDER_SKETCH_REPOSITORY` |
 | post-opentype `train-nufo.sh` and `neuraltype-core` | Neural training, Model preview | `[neural]` in `~/.config/runebender/config.toml` |
 
-Editor-managed chat and voice servers inherit only `PATH`, `HOME`, and `TMPDIR` when set.
+Editor-managed chat and voice servers inherit `PATH`, `HOME`, and `TMPDIR` when set.
+On Windows, helpers also inherit `SYSTEMROOT`, `WINDIR`, `TEMP`, `TMP`, `USERPROFILE`, `LOCALAPPDATA`, and `COMSPEC`.
 Each startup creates a private temporary directory and an exclusive log file, with Unix permissions `0700` and `0600`.
-Cancelling a job during model loading stops and reaps its child.
-Failed startup messages name the retained log for diagnosis.
+Cancelling a job during model loading terminates its process tree and reaps the child.
+Failed startups remove their logs by default.
+Enabling debug logging for `runebender::workflows::model_server` with `RUST_LOG` retains the log and includes its path in the startup error.
 Successful sessions remove their logs when the server closes.
 
 The MCP server (`runebender mcp`) runs no model. The connected client supplies it.

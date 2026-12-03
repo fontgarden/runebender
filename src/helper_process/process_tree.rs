@@ -7,18 +7,18 @@ use std::io;
 use std::process::{Command, ExitStatus};
 
 /// One root child and the native process tree that was created with it.
-pub(super) struct ProcessTree {
+pub(crate) struct ProcessTree {
     #[cfg(not(windows))]
     child: std::process::Child,
     #[cfg(windows)]
     child: Box<dyn process_wrap::std::ChildWrapper>,
     #[cfg(unix)]
     group: rustix::process::Pid,
-    stopped: bool,
+    finished: Option<ExitStatus>,
 }
 
 impl ProcessTree {
-    pub(super) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt as _;
@@ -49,57 +49,77 @@ impl ProcessTree {
             child,
             #[cfg(unix)]
             group,
-            stopped: false,
+            finished: None,
         })
     }
 
-    pub(super) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+    pub(crate) fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        if let Some(status) = self.finished {
+            return Ok(Some(status));
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         {
-            // Leave the root waitable until group termination so a reused PID cannot be signaled.
+            // Keep the leader waitable until signaling the group, so its ID cannot be reused.
             if root_exited(self.group)? {
-                self.kill()?;
-                self.wait().map(Some)
+                self.stop().map(Some)
             } else {
                 Ok(None)
             }
         }
         #[cfg(windows)]
         {
-            let status = self.child.inner_mut().try_wait()?;
-            if status.is_some() {
-                self.kill()?;
+            if self.child.inner_mut().try_wait()?.is_some() {
+                self.stop().map(Some)
+            } else {
+                Ok(None)
             }
-            Ok(status)
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
-            let status = self.child.try_wait()?;
-            self.stopped |= status.is_some();
-            Ok(status)
+            self.finished = self.child.try_wait()?;
+            Ok(self.finished)
         }
     }
 
-    pub(super) fn kill(&mut self) -> io::Result<()> {
-        if self.stopped {
-            return Ok(());
+    /// Terminate the tree and reap the root, including when the group signal fails.
+    pub(crate) fn stop(&mut self) -> io::Result<ExitStatus> {
+        if let Some(status) = self.finished {
+            return Ok(status);
         }
         #[cfg(unix)]
-        kill_group(self.group)?;
+        let signal = kill_group(self.group);
         #[cfg(windows)]
-        self.child.start_kill()?;
+        let signal = self.child.start_kill();
         #[cfg(not(any(unix, windows)))]
-        self.child.kill()?;
-        self.stopped = true;
-        Ok(())
-    }
+        let signal = self.child.kill();
 
-    pub(super) fn wait(&mut self) -> io::Result<ExitStatus> {
         #[cfg(windows)]
         let root = self.child.inner_mut();
         #[cfg(not(windows))]
         let root = &mut self.child;
-        root.wait()
+        if signal.is_err() {
+            let _ = root.kill();
+        }
+        let status = root.wait()?;
+        self.finished = Some(status);
+
+        #[cfg(target_os = "macos")]
+        if let Err(error) = &signal
+            && error.raw_os_error() == Some(rustix::io::Errno::PERM.raw_os_error())
+        {
+            // Darwin excludes zombies from group signals but holds their group until wait.
+            // A signal-zero probe after reaping distinguishes a vanished group from a
+            // permission failure. Never terminate a group by this potentially reused ID.
+            if rustix::process::test_kill_process_group(self.group) == Err(rustix::io::Errno::SRCH)
+            {
+                return Ok(status);
+            }
+        }
+        signal.map(|()| status)
     }
 }
 
@@ -107,17 +127,16 @@ impl ProcessTree {
 fn kill_group(group: rustix::process::Pid) -> io::Result<()> {
     use rustix::process::{Signal, kill_process_group};
 
-    #[cfg(target_os = "macos")]
-    let started = std::time::Instant::now();
     let result = kill_process_group(group, Signal::KILL);
-    // Darwin can reject a signal once the leader starts exiting, before waitid
-    // makes its status available. Keep the leader unreaped while retrying the group.
     #[cfg(target_os = "macos")]
     let result = {
         let mut result = result;
+        let started = std::time::Instant::now();
         while result == Err(rustix::io::Errno::PERM) {
             if root_exited(group)? {
-                return Ok(());
+                // Retry even after waitid observes exit: there can still be live descendants.
+                result = kill_process_group(group, Signal::KILL);
+                break;
             }
             if started.elapsed() >= std::time::Duration::from_millis(100) {
                 break;
@@ -132,6 +151,7 @@ fn kill_group(group: rustix::process::Pid) -> io::Result<()> {
         Err(error) => Err(error.into()),
     }
 }
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn root_exited(group: rustix::process::Pid) -> io::Result<bool> {
     use rustix::process::{WaitId, WaitIdOptions, waitid};
@@ -147,8 +167,45 @@ fn root_exited(group: rustix::process::Pid) -> io::Result<bool> {
 impl Drop for ProcessTree {
     fn drop(&mut self) {
         // A progress callback can unwind. The stack still owns termination and reaping.
-        if self.kill().is_ok() {
-            let _ = self.wait();
-        }
+        let _ = self.stop();
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use std::io::Read as _;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    #[test]
+    fn reaping_an_exited_leader_stops_its_sleeping_child() {
+        let (mut reader, output) = UnixStream::pair().unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 8 & echo $!; exit 17"])
+            .stdout(OwnedFd::from(output));
+        let mut process = ProcessTree::spawn(&mut command).unwrap();
+        drop(command);
+
+        let start = Instant::now();
+        let status = loop {
+            if let Some(status) = process.try_wait().unwrap() {
+                break status;
+            }
+            assert!(start.elapsed() < Duration::from_secs(2));
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        assert_eq!(status.code(), Some(17));
+        // EOF requires the sleeping descendant to have closed its inherited descriptor.
+        let mut pid = String::new();
+        reader.read_to_string(&mut pid).unwrap();
+        assert!(pid.trim().parse::<u32>().is_ok());
+        assert_eq!(process.try_wait().unwrap(), Some(status));
     }
 }

@@ -7,11 +7,11 @@ use std::fs::OpenOptions;
 use std::io::{Read as _, Write as _};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::process::ProcessCancellation;
-use crate::helper_process::TemporaryDirectory;
+use crate::helper_process::{ProcessTree, TemporaryDirectory};
 
 pub(super) fn random_token() -> Result<String, String> {
     #[cfg(not(target_arch = "wasm32"))]
@@ -51,7 +51,7 @@ pub(super) fn status(address: SocketAddr, request: &[u8]) -> Option<u16> {
 }
 
 pub(super) struct ServerProcess {
-    pub child: Child,
+    pub child: ProcessTree,
     pub log: PathBuf,
     _directory: TemporaryDirectory,
 }
@@ -82,12 +82,9 @@ impl ServerProcess {
             .open(&log)
             .map_err(|error| format!("server log {}: {error}", log.display()))?;
         let errors = output.try_clone().map_err(|error| error.to_string())?;
-        let mut child = command
-            .stdin(Stdio::null())
-            .stdout(output)
-            .stderr(errors)
-            .spawn()
-            .map_err(|error| format!("start {name}: {error}"))?;
+        command.stdin(Stdio::null()).stdout(output).stderr(errors);
+        let mut child =
+            ProcessTree::spawn(command).map_err(|error| format!("start {name}: {error}"))?;
         let started = Instant::now();
         let reason = loop {
             if cancel.is_cancelled() {
@@ -110,19 +107,53 @@ impl ServerProcess {
             }
             std::thread::sleep(Duration::from_millis(100));
         };
-        let _ = child.kill();
-        let _ = child.wait();
+        child
+            .stop()
+            .map_err(|error| format!("{reason}; stopping {name}: {error}"))?;
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        directory.keep();
-        Err(format!("{reason}; see {}", log.display()))
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            directory.keep();
+            return Err(format!("{reason}; see {}", log.display()));
+        }
+        Err(reason)
     }
 }
 
-impl Drop for ServerProcess {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_startup_removes_private_log() {
+        const TEST: &str = "workflows::model_server::tests::failed_startup_removes_private_log";
+        const CHILD: &str = "RUNEBENDER_TEST_STARTUP_TEMP";
+        if let Some(root) = std::env::var_os(CHILD) {
+            let error = ServerProcess::start(
+                Command::new("/bin/sh").args(["-c", "exit 23"]),
+                "startup-test",
+                Duration::from_secs(3),
+                &ProcessCancellation::default(),
+                || false,
+            )
+            .err()
+            .unwrap();
+            assert!(error.contains("exited before it was ready"), "{error}");
+            assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
+            return;
+        }
+        let scratch = TemporaryDirectory::new("runebender-startup-test").unwrap();
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST])
+            .env(CHILD, scratch.path())
+            .env("TMPDIR", scratch.path())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
     }
 }

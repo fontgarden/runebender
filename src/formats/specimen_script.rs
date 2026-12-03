@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::helper_process::{self, TemporaryDirectory, create_private_directory};
+use crate::helper_process::{self, ProcessTree, TemporaryDirectory, create_private_directory};
 
 use super::designbot::{RendererIdentity, hash_executable, resolve_tool};
 
@@ -232,13 +232,14 @@ pub fn render(script: &SpecimenScript, font: &[u8]) -> Result<RenderedSpecimenSc
     };
     let executable_sha256 = hash_executable(&executable)?;
     let errors = dir.join("errors.txt");
-    let mut child = helper_process::command(&executable, extra_environment)
+    let mut command = helper_process::command(&executable, extra_environment);
+    command
         .args(&arguments)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(File::create(&errors).map_err(|error| error.to_string())?)
-        .spawn()
+        .stderr(File::create(&errors).map_err(|error| error.to_string())?);
+    let mut child = ProcessTree::spawn(&mut command)
         .map_err(|error| format!("{label} unavailable: {error}"))?;
     let start = Instant::now();
     loop {
@@ -246,8 +247,7 @@ pub fn render(script: &SpecimenScript, font: &[u8]) -> Result<RenderedSpecimenSc
             Some(status) if status.success() => break,
             Some(_) => return Err(format!("{label} script failed: {}", diagnostics(&errors))),
             None if start.elapsed() > limit => {
-                let _ = child.kill();
-                let _ = child.wait();
+                child.stop().map_err(|error| error.to_string())?;
                 return Err(format!(
                     "{label} script exceeded {} seconds",
                     limit.as_secs()
@@ -256,13 +256,13 @@ pub fn render(script: &SpecimenScript, font: &[u8]) -> Result<RenderedSpecimenSc
             None => std::thread::sleep(Duration::from_millis(20)),
         }
     }
-    let size = fs::metadata(&output)
-        .map_err(|_| format!("{label} script wrote no image: {}", diagnostics(&errors)))?
-        .len();
-    if size > MAX_SCRIPT_PNG_BYTES {
-        return Err("the script image exceeds 32 MiB".into());
-    }
-    let png = fs::read(&output).map_err(|error| error.to_string())?;
+    let file = File::open(&output)
+        .map_err(|_| format!("{label} script wrote no image: {}", diagnostics(&errors)))?;
+    let png = helper_process::read_output(
+        file,
+        MAX_SCRIPT_PNG_BYTES,
+        "the script image exceeds 32 MiB",
+    )?;
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(format!("{label} script did not write a PNG"));
     }

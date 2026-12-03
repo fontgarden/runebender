@@ -48,7 +48,7 @@ Library order: `helper_process`, `ui`, `outline`, `font`, `text`, `formats`, `an
 
 | Order | Module | Responsibility | Can depend on |
 |---|---|---|---|
-| 0 | `src/helper_process.rs` | Private scratch directories and environment construction for native helpers. | Standard library. |
+| 0 | `src/helper_process.rs`, `src/helper_process` | Private scratch directories, process-tree ownership and environment construction for installed helpers. | Standard library and platform process APIs. |
 | 1 | `src/ui` | Interface data that each front end shares: the color type, the theme parser, the viewport, the sidebar filter data, icon geometry, node-graph layout, the Vim key model and syntax highlighting. | No library module. |
 | 2 | `src/outline` | Geometry: the path types, point and segment edits, the knife, effects, emboldening, metaballs, and the builders that make a `kurbo::BezPath` from a layer. | `ui` |
 | 3 | `src/font` | Document, interpolation, history, persistence and compilation. | `outline` and platform-neutral helper infrastructure. The font engine has no UI dependency. |
@@ -231,7 +231,7 @@ The other files in the row are the next ones that the change touches.
 | Canvas interaction | `src/application/view/canvas/editor/pointer.rs` | `src/application/view/canvas/editor/tools` for each tool, `src/application/view/canvas/editor/keyboard.rs`, `src/application/view/canvas/editor/paint.rs`, `src/application/view/canvas/editor/text_line.rs` for the text line during a gesture, and `src/application/editor/session.rs` for the edit. |
 | A panel section | `src/application/design/recipes/rows.rs` and `docs/UI-DESIGN.md` | The panel file in `src/application/view/panels`. `src/application/view/panels/info.rs` selects the sections of the info panel. |
 | Colors and sizes | The theme files in `assets/themes/default` | `src/ui/theme.rs` for the parser, `src/application/design/theme.rs` for the `Palette`, `src/application/design/tokens.rs` for the scales, `src/application/design/areas.rs` for an exception. |
-| A background job | `with_events` in `src/application/view/background.rs` | `src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/platform/script_jobs.rs`, and `src/workflows/process.rs` with `src/workflows/process_child.rs` for a supervised process tree. |
+| A background job | `with_events` in `src/application/view/background.rs` | `src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/platform/script_jobs.rs`, and `src/workflows/process.rs` with `src/helper_process/process_tree.rs` for a supervised process tree. |
 | An agent tool | `tools` in `src/automation/agent.rs` for a disk tool, `tools` and `call` in `src/automation/live.rs` for a live tool | `src/automation/tool_contracts.rs` for effects, `handle_live` in `src/application/platform/live.rs` for dispatch, `docs/LOCAL-AI.md` for the reference. |
 | The MCP transport | `src/application/cli/mcp.rs` for the stdio host | `src/automation/live_socket.rs` for the socket mailbox, `src/application/platform/live.rs` for the editor side, `src/application/cli/mcp_install.rs` for client registration. |
 | A CLI subcommand | The `Command` enum in `src/application/cli.rs` | The file of the command group in `src/application/cli`. |
