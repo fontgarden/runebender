@@ -267,19 +267,19 @@ function readFiles(directory, files = []) {
     await page.evaluate(async () => {
       const root = await navigator.storage.getDirectory();
       window.testFontDirectory = await root.getDirectoryHandle('partial-copy', { create: true });
-      const getFile = FileSystemDirectoryHandle.prototype.getFileHandle;
+      const writable = FileSystemFileHandle.prototype.createWritable;
       let created = 0;
-      FileSystemDirectoryHandle.prototype.getFileHandle = function (name, options) {
-        if (options?.create && ++created === 2) {
-          FileSystemDirectoryHandle.prototype.getFileHandle = getFile;
+      FileSystemFileHandle.prototype.createWritable = function (...args) {
+        if (++created === 2) {
+          FileSystemFileHandle.prototype.createWritable = writable;
           throw new DOMException('fixture write interrupted', 'NotAllowedError');
         }
-        return getFile.call(this, name, options);
+        return writable.apply(this, args);
       };
     });
     await fileCommand('Control+Shift+s', 'Save failed: The folder was partially saved');
     assert.match((await page.evaluate(() => window.runebender.state())).note,
-      /partially saved \(1 file.*Could not save.*fixture write interrupted/);
+      /partially saved \(2 files.*Could not save.*fixture write interrupted/);
     assert.equal((await page.evaluate(() => window.runebender.state())).modified, true);
     await fileCommand('Control+Shift+s', `Saved ${master}`);
     assert.equal((await page.evaluate(() => window.runebender.state())).modified, false);

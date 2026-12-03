@@ -90,18 +90,25 @@ async function readTree(directory, prefix, input, depth = 0) {
 }
 // Include project sidecars and nested masters, leaving out Git internals and Finder metadata.
 const skipEntry = name => name === '.git' || name === '.DS_Store';
-async function writeFile(directory, path, bytes) {
+async function writeFile(directory, path, bytes, before, progress) {
   const parts = path.split('/');
   let at = directory;
   for (const part of parts.slice(0, -1)) at = await at.getDirectoryHandle(part, { create: true });
-  const file = await at.getFileHandle(parts.at(-1), { create: true });
-  const writable = await file.createWritable();
+  const newFile = before === undefined;
+  const file = await at.getFileHandle(parts.at(-1), { create: newFile });
+  let writable;
   try {
+    writable = await file.createWritable();
     await writable.write(bytes);
     await writable.close();
   } catch (error) {
     // Release the handle so a subsequent Save can retry this file.
-    await writable.abort().catch(() => {});
+    if (writable) await writable.abort().catch(() => {});
+    // A new file handle can leave an empty file even if the first content write fails.
+    if (newFile && (await file.getFile().catch(() => null))?.size === 0) {
+      progress.baseline.set(path, new Uint8Array());
+      progress.published.add(path);
+    }
     throw error;
   }
 }
@@ -110,7 +117,9 @@ async function existingFile(directory, path) {
   try {
     for (const part of parts.slice(0, -1)) directory = await directory.getDirectoryHandle(part);
     const file = await directory.getFileHandle(parts.at(-1));
-    return new Uint8Array(await (await file.getFile()).arrayBuffer());
+    const current = await file.getFile();
+    if (current.size > MAX_FOLDER_BYTES) throw new Error(`${path} exceeds the 256 MiB source file limit`);
+    return new Uint8Array(await current.arrayBuffer());
   } catch (error) {
     if (error.name === 'NotFoundError') return undefined;
     throw error;
@@ -170,7 +179,7 @@ async function writeChanges(directory, files, prune, progress) {
           for (const part of parts.slice(0, -1)) parent = await parent.getDirectoryHandle(part);
           await parent.removeEntry(parts.at(-1));
         } else {
-          await writeFile(directory, path, bytes);
+          await writeFile(directory, path, bytes, current, progress);
         }
         published.add(path);
       }
