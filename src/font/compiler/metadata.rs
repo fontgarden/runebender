@@ -131,8 +131,9 @@ pub(crate) fn glyph_category_from_values<'a>(
         Some(OpenTypeGlyphCategory::Base) => return Ok(GlyphCategory::Base),
         Some(OpenTypeGlyphCategory::Mark) => return Ok(GlyphCategory::Mark),
         Some(OpenTypeGlyphCategory::Ligature) => return Ok(GlyphCategory::Ligature),
-        // The pinned Babelfont IR adapter coerces Unknown and Custom to Base.
-        // Reject unsupported explicit classes rather than silently changing GDEF semantics.
+        Some(category @ (OpenTypeGlyphCategory::Unassigned | OpenTypeGlyphCategory::Component)) => {
+            return Ok(GlyphCategory::Custom(category.as_source().to_owned()));
+        }
         Some(category) => {
             return Err(format!(
                 "{glyph_name}: unsupported OpenType category {}",
@@ -295,7 +296,10 @@ pub(super) fn rules(
     structure: Option<&super::super::model::designspace::CanonicalCompilerStructure>,
     font: &mut babelfont::Font,
 ) -> Result<(), String> {
-    use std::fmt::Write as _;
+    use fontdrasil::coords::DesignCoord;
+    use fontdrasil::types::GlyphName;
+    use fontir::ir::{Condition, Rule, Substitution, VariableFeature};
+    use std::collections::BTreeMap;
     let Some(structure) = structure else {
         return Ok(());
     };
@@ -374,60 +378,87 @@ pub(super) fn rules(
             })
             .collect();
     }
-    let mut fea = String::new();
-    for (index, rule) in structure.rules.iter().enumerate() {
-        if rule.substitutions.is_empty() {
+    // Preserve document order in overlapping regions by composing the active maps.
+    // Typed IR references glyph names directly, including FEA keywords and leading digits.
+    let mut grouped = BTreeMap::<BTreeMap<&str, &str>, Vec<fontir::ir::ConditionSet>>::new();
+    for cell in cells {
+        let mut substitutions = BTreeMap::new();
+        for (rule, sets) in structure.rules.iter().zip(&regions) {
+            if !sets.iter().any(|bounds| {
+                bounds
+                    .iter()
+                    .zip(&cell)
+                    .all(|((lo, hi), (point, _))| lo <= point && point <= hi)
+            }) {
+                continue;
+            }
+            let step: BTreeMap<_, _> = rule
+                .substitutions
+                .iter()
+                .map(|sub| (sub.name.as_str(), sub.replacement.as_str()))
+                .collect();
+            for current in substitutions.values_mut() {
+                if let Some(next) = step.get(current) {
+                    *current = *next;
+                }
+            }
+            for (from, to) in step {
+                substitutions.entry(from).or_insert(to);
+            }
+        }
+        substitutions.retain(|from, to| from != to);
+        if substitutions.is_empty() {
             continue;
         }
-        writeln!(fea, "lookup RunebenderRule{index} {{").expect("write to string");
-        for sub in &rule.substitutions {
-            writeln!(fea, "sub {} by {};", sub.name, sub.replacement).expect("write to string");
-        }
-        writeln!(fea, "}} RunebenderRule{index};").expect("write to string");
+        let conditions = structure
+            .axes
+            .iter()
+            .zip(&cell)
+            .map(|(axis, (lo, hi))| {
+                let design = |value| {
+                    DesignCoord::new(super::super::var_model::denormalize_value(
+                        f64::from(value) / 16384.0,
+                        axis.design_minimum(),
+                        axis.design_default(),
+                        axis.design_maximum(),
+                    ))
+                };
+                Ok(Condition::new(
+                    axis.coordinates
+                        .tag
+                        .parse()
+                        .map_err(|_| "invalid rule axis tag")?,
+                    Some(design(*lo)),
+                    Some(design(*hi)),
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        grouped.entry(substitutions).or_default().push(conditions);
     }
     let feature = match structure.rule_processing {
-        super::super::model::designspace::RuleProcessing::First => "rvrn",
-        super::super::model::designspace::RuleProcessing::Last => "rclt",
+        super::super::model::designspace::RuleProcessing::First => babelfont::Tag::new(b"rvrn"),
+        super::super::model::designspace::RuleProcessing::Last => babelfont::Tag::new(b"rclt"),
     };
-    for (cell_index, cell) in cells.iter().enumerate() {
-        let active: Vec<_> = regions
-            .iter()
-            .enumerate()
-            .filter_map(|(index, sets)| {
-                (!structure.rules[index].substitutions.is_empty()
-                    && sets.iter().any(|bounds| {
-                        bounds
-                            .iter()
-                            .zip(cell)
-                            .all(|((lo, hi), (point, _))| lo <= point && point <= hi)
-                    }))
-                .then_some(index)
+    let variations = VariableFeature {
+        features: vec![feature],
+        rules: grouped
+            .into_iter()
+            .map(|(map, conditions)| Rule {
+                conditions,
+                substitutions: map
+                    .into_iter()
+                    .map(|(from, to)| Substitution {
+                        replace: GlyphName::new(from),
+                        with: GlyphName::new(to),
+                    })
+                    .collect(),
             })
-            .collect();
-        if active.is_empty() {
-            continue;
-        }
-        let name = format!("RunebenderRegion{cell_index}");
-        writeln!(fea, "conditionset {name} {{").expect("write to string");
-        for (axis, (lo, hi)) in structure.axes.iter().zip(cell) {
-            let min = axis
-                .coordinates
-                .normalized_to_user(f64::from(*lo) / 16384.0);
-            let max = axis
-                .coordinates
-                .normalized_to_user(f64::from(*hi) / 16384.0);
-            writeln!(fea, "{} {min} {max};", axis.coordinates.tag).expect("write to string");
-        }
-        writeln!(fea, "}} {name};\nvariation {feature} {name} {{").expect("write to string");
-        for index in active {
-            writeln!(fea, "lookup RunebenderRule{index};").expect("write to string");
-        }
-        writeln!(fea, "}} {feature};").expect("write to string");
-    }
-    if !fea.is_empty() {
-        font.features =
-            babelfont::Features::from_fea(&format!("{}\n{fea}", font.features.to_fea()));
-    }
+            .collect(),
+    };
+    font.format_specific.insert(
+        super::source::VARIATIONS_KEY.into(),
+        serde_json::to_value(variations).map_err(|error| error.to_string())?,
+    );
     Ok(())
 }
 
@@ -480,18 +511,13 @@ mod tests {
             )
             .is_err()
         );
-        for unsupported in [
+        for category in [
             OpenTypeGlyphCategory::Unassigned,
             OpenTypeGlyphCategory::Component,
         ] {
-            assert!(
-                glyph_category_from_values(
-                    "unsupported",
-                    Some(&unsupported),
-                    [],
-                    std::iter::empty()
-                )
-                .is_err()
+            assert_eq!(
+                glyph_category_from_values("part", Some(&category), [], []).unwrap(),
+                babelfont::GlyphCategory::Custom(category.as_source().to_owned())
             );
         }
         // Explicit classes override inference; mark evidence overrides ligature anchors.

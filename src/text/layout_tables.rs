@@ -188,11 +188,14 @@ impl LayoutInputs {
                 layer.codepoints(),
                 layer.anchors().map(|anchor| anchor.name()),
             )?;
-            // The Babelfont adapter of fontc maps every other category to Base.
             let category = match category {
-                babelfont::GlyphCategory::Mark => LayoutCategory::Mark,
-                babelfont::GlyphCategory::Ligature => LayoutCategory::Ligature,
-                _ => LayoutCategory::Base,
+                babelfont::GlyphCategory::Mark => Some(LayoutCategory::Mark),
+                babelfont::GlyphCategory::Ligature => Some(LayoutCategory::Ligature),
+                babelfont::GlyphCategory::Custom(name) if name == "component" => {
+                    Some(LayoutCategory::Component)
+                }
+                babelfont::GlyphCategory::Custom(name) if name == "unassigned" => None,
+                _ => Some(LayoutCategory::Base),
             };
             glyphs.push(LayoutGlyph {
                 name: name.to_string(),
@@ -206,7 +209,7 @@ impl LayoutInputs {
                 .into_iter()
                 .map(|(name, at)| (name, at.x, at.y))
                 .collect(),
-                category: Some(category),
+                category,
             });
         }
         let features = project
@@ -216,20 +219,14 @@ impl LayoutInputs {
             .filter(|line| line.trim() != crate::text::features::INCLUDE_LINE)
             .collect::<Vec<_>>()
             .join("\n");
+        let features = project.resolved_feature_text(view.path(), &features)?;
         let axes = project
             .axes
             .iter()
             .map(|axis| axis.user.fontdrasil_axis())
             .collect::<Result<Vec<_>, _>>()?;
-        let location = match project
-            .document_sources()
-            .position(|view| view.id() == source)
-            .and_then(|index| project.master_locations().get(index))
-        {
-            Some(master) => tagged_location(project, master)?,
-            None => NormalizedLocation::new(),
-        };
-        Ok(Self {
+        let location = tagged_location(project, view.location())?;
+        let mut inputs = Self {
             axes,
             location,
             units_per_em: info.metrics.units_per_em.unwrap_or(1000.0),
@@ -251,7 +248,14 @@ impl LayoutInputs {
                 })
                 .collect(),
             features,
-        })
+        };
+        if inputs.kerning.is_empty()
+            && view.location().values().any(|value| value.abs() >= 1e-9)
+            && let Some(ds) = project.document_designspace()
+        {
+            inputs.kerning = kerning_at(project, ds, view.location())?;
+        }
+        Ok(inputs)
     }
 
     /// Read the layout values of `project` at a normalized designspace location.
@@ -316,11 +320,8 @@ impl LayoutInputs {
             if layers.is_empty() {
                 continue;
             }
-            let anchors_of = |layer: LayerView<'_>, at: &LayerId| {
-                crate::font::composites::effective_document_anchors(layer, |name| {
-                    project.document_layer(name, at)
-                })
-            };
+            let anchors_of =
+                |layer: LayerView<'_>, at: &LayerId| project.layer_component_anchors(layer, at);
             if let Some((exact, layer)) = layers
                 .iter()
                 .find(|(glyph_source, _)| locations_match(&glyph_source.location, location))
@@ -424,7 +425,7 @@ impl LayoutInputs {
             glyph.anchors = anchors;
         }
 
-        match kerning_at(project, designspace, location, source, &inputs) {
+        match kerning_at(project, designspace, location) {
             Ok(kerning) => inputs.kerning = kerning,
             Err(error) => diagnostics.push(LayoutDiagnostic {
                 glyph: String::new(),
@@ -606,36 +607,40 @@ impl MasterKerning {
     }
 }
 
+/// Use the default and each source that contributes kerning, including a pending new pair.
+fn kerning_masters(
+    project: &Project,
+    designspace: &CanonicalDesignspace,
+    edited: Option<SourceId>,
+) -> Result<Vec<(SourceId, Location, MasterKerning)>, String> {
+    let mut masters = Vec::new();
+    for source in designspace.sources() {
+        let id = source.id();
+        let location = source.location.to_normalized(designspace.axes())?;
+        let table = MasterKerning::read(project, id).ok_or("a source has no kerning metadata")?;
+        if !table.pairs.is_empty()
+            || edited == Some(id)
+            || location.values().all(|value| value.abs() < 1e-9)
+        {
+            masters.push((id, location, table));
+        }
+    }
+    Ok(masters)
+}
+
 /// The kerning pairs of every master at `location`.
 fn kerning_at(
     project: &Project,
     designspace: &CanonicalDesignspace,
     location: &Location,
-    source: SourceId,
-    inputs: &LayoutInputs,
 ) -> Result<Vec<(String, String, f64)>, String> {
-    let masters: Vec<(SourceId, Location)> = designspace
-        .sources()
-        .iter()
-        .map(|descriptor| {
-            Ok((
-                descriptor.id(),
-                descriptor.location.to_normalized(designspace.axes())?,
-            ))
-        })
-        .collect::<Result<_, String>>()?;
-    let tables: Vec<MasterKerning> = masters
-        .iter()
-        .map(|(id, _)| MasterKerning::read(project, *id).ok_or("a source has no kerning metadata"))
-        .collect::<Result<_, _>>()?;
+    let masters = kerning_masters(project, designspace, None)?;
     if let Some(index) = masters
         .iter()
-        .position(|(_, at)| locations_match(at, location))
+        .position(|(_, at, _)| locations_match(at, location))
     {
-        if masters[index].0 == source {
-            return Ok(inputs.kerning.clone());
-        }
-        let mut pairs: Vec<_> = tables[index]
+        let mut pairs: Vec<_> = masters[index]
+            .2
             .pairs
             .iter()
             .map(|((left, right), value)| (left.clone(), right.clone(), *value))
@@ -643,17 +648,19 @@ fn kerning_at(
         pairs.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         return Ok(pairs);
     }
-    let locations: Vec<Location> = masters.iter().map(|(_, at)| at.clone()).collect();
+    let locations: Vec<Location> = masters.iter().map(|(_, at, _)| at.clone()).collect();
     let weights = VariationModel::new(&locations)?.weights(location)?;
-    let names: BTreeSet<&(String, String)> =
-        tables.iter().flat_map(|table| table.pairs.keys()).collect();
+    let names: BTreeSet<&(String, String)> = masters
+        .iter()
+        .flat_map(|(_, _, table)| table.pairs.keys())
+        .collect();
     Ok(names
         .into_iter()
         .map(|(left, right)| {
-            let value: f64 = tables
+            let value: f64 = masters
                 .iter()
                 .zip(&weights)
-                .map(|(table, weight)| weight * table.value(left, right))
+                .map(|((_, _, table), weight)| weight * table.value(left, right))
                 .sum();
             (left.clone(), right.clone(), value.round())
         })
@@ -874,30 +881,19 @@ impl OverrideBasis {
             basis.weights.insert(name, weight);
         }
         if let Some(designspace) = project.document_designspace() {
-            let masters: Vec<(SourceId, Location)> = designspace
-                .sources()
-                .iter()
-                .map(|descriptor| {
-                    Ok((
-                        descriptor.id(),
-                        descriptor.location.to_normalized(designspace.axes())?,
-                    ))
-                })
-                .collect::<Result<_, String>>()?;
-            let locations: Vec<Location> = masters.iter().map(|(_, at)| at.clone()).collect();
+            let masters = kerning_masters(project, designspace, Some(source))?;
+            let locations: Vec<Location> = masters.iter().map(|(_, at, _)| at.clone()).collect();
             let master_weights = match masters
                 .iter()
-                .position(|(_, at)| locations_match(at, location))
+                .position(|(_, at, _)| locations_match(at, location))
             {
                 Some(index) => (0..masters.len())
                     .map(|i| if i == index { 1.0 } else { 0.0 })
                     .collect(),
                 None => VariationModel::new(&locations)?.weights(location)?,
             };
-            for ((id, _), weight) in masters.iter().zip(master_weights) {
-                let table =
-                    MasterKerning::read(project, *id).ok_or("a source has no kerning metadata")?;
-                basis.kerning.push((weight, table, *id == source));
+            for ((id, _, table), weight) in masters.into_iter().zip(master_weights) {
+                basis.kerning.push((weight, table, id == source));
             }
         }
         Ok(basis)
@@ -1259,7 +1255,7 @@ fn first_pass(inputs: &LayoutInputs, key: u64) -> Result<FirstPass, String> {
                 path.to_path_buf(),
                 std::io::Error::new(
                     std::io::ErrorKind::NotFound,
-                    "include() is not supported in layout tables",
+                    "unresolved feature include in the layout snapshot",
                 ),
             ))
         }

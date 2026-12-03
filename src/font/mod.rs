@@ -29,7 +29,7 @@ pub mod compiler;
 pub mod compose;
 pub mod composites;
 pub mod edit_batch;
-mod feature_includes;
+pub(crate) mod feature_includes;
 pub mod font_ops;
 pub mod generated;
 pub mod history;

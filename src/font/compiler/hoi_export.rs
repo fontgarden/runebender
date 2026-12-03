@@ -53,6 +53,7 @@ impl Project {
         options: HoiBakeOptions,
     ) -> Result<(babelfont::Font, HoiBakeReport), String> {
         let mut font = self.source_snapshot_with_features(None)?;
+        self.propagate_component_anchors(&mut font);
         let report = self.bake_hoi_snapshot(&mut font, options)?;
         Ok((font, report))
     }
@@ -73,6 +74,15 @@ impl Project {
         self.require_evaluable_hoi(None)?;
         let records = self.hoi_trajectories()?;
         let mut report = HoiBakeReport::default();
+        if records.is_empty() {
+            return Ok(report);
+        }
+        let glyph_indices: HashMap<_, _> = font
+            .glyphs
+            .iter()
+            .enumerate()
+            .map(|(index, glyph)| (glyph.name.clone(), index))
+            .collect();
         for (index, record) in records.iter().enumerate() {
             let same_interval = |other: &&crate::font::model::hoi_trajectories::HoiTrajectory| {
                 other.glyph == record.glyph
@@ -125,6 +135,10 @@ impl Project {
                     .try_into()
                     .map_err(|_| "invalid HOI axis tag")?,
             );
+            let glyph_index = glyph_indices
+                .get(record.glyph.as_str())
+                .ok_or("HOI compiler glyph is missing")?;
+            let glyph = &mut font.glyphs.0[*glyph_index];
             for step in 1..segments {
                 let design = record.lower.location
                     + (record.upper.location - record.lower.location) * f64::from(step)
@@ -137,12 +151,6 @@ impl Project {
                 );
                 let location = Location::from([(axis.coordinates.name.clone(), normalized)]);
                 let mut layer = self.evaluated_backend_layer(&record.glyph, &location)?;
-                let glyph = font
-                    .glyphs
-                    .0
-                    .iter_mut()
-                    .find(|glyph| glyph.name == record.glyph)
-                    .ok_or("HOI compiler glyph is missing")?;
                 let mut suffix = report.generated_layers;
                 let id = loop {
                     let candidate = format!("runebender-hoi-sample-{suffix}");

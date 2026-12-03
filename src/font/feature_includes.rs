@@ -24,7 +24,39 @@ pub(super) struct CapturedFeatures {
     pub files: BTreeMap<PathBuf, Arc<str>>,
 }
 
+/// Read an optional Babelfont package feature file and inline its package-local includes.
+pub(crate) fn package_feature_text(root: &Path) -> Result<String, String> {
+    let dirs = Directories::new(root, root)?;
+    let path = match dirs.target(&dirs.source, Path::new("features.fea")) {
+        Ok(path) => path,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let file = dirs.open(&path).map_err(|error| error.to_string())?;
+    if !file
+        .metadata()
+        .map_err(|error| error.to_string())?
+        .is_file()
+    {
+        return Err("features.fea must be a regular file".into());
+    }
+    let mut text = String::new();
+    file.take(MAX_BYTES as u64 + 1)
+        .read_to_string(&mut text)
+        .map_err(|error| error.to_string())?;
+    Ok(capture(root, root, &text)?.text)
+}
+
 impl Project {
+    /// Resolve the include directives in a source's in-memory feature text.
+    pub(crate) fn resolved_feature_text(
+        &self,
+        source: &Path,
+        text: &str,
+    ) -> Result<String, String> {
+        Ok(self.capture_features(source, text)?.text)
+    }
+
     pub(super) fn capture_features(
         &self,
         source: &Path,
@@ -42,14 +74,14 @@ impl Project {
 }
 
 fn capture(root: &Path, source: &Path, text: &str) -> Result<CapturedFeatures, String> {
+    if text.len() > MAX_BYTES {
+        return Err("feature source exceeds the byte limit".into());
+    }
     if !text.contains("include") {
         return Ok(CapturedFeatures {
             text: text.to_owned(),
             files: BTreeMap::new(),
         });
-    }
-    if text.len() > MAX_BYTES {
-        return Err("feature source exceeds the byte limit".into());
     }
     let state = Rc::new(RefCell::new(Reads {
         inputs: vec![Input {

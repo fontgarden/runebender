@@ -551,13 +551,7 @@ fn import_master(
             .insert(side(right, "public.kern2.")?, *value);
     }
     crate::font::model::glyph_metadata::set_skipped_exports(&mut font, skipped);
-    let features = path.join("features.fea");
-    if features.exists() {
-        font.features = std::fs::read_to_string(features).map_err(|e| e.to_string())?;
-        if font.features.contains("include") {
-            return Err("Babelfont features with includes are not supported yet".into());
-        }
-    }
+    font.features = crate::font::feature_includes::package_feature_text(path)?;
     Ok((font, intermediates))
 }
 
@@ -624,6 +618,24 @@ mod tests {
         }
         copy(&fixture(), &root.join("Basic.babelfont"));
         Scratch(root)
+    }
+
+    #[test]
+    fn package_features_keep_comments_and_resolve_nested_includes() {
+        let scratch = scratch();
+        let path = scratch.0.join("Basic.babelfont");
+        let comment = "# include is a word in this comment";
+        std::fs::write(path.join("features.fea"), comment).unwrap();
+        assert_eq!(import_babelfont(&path).unwrap().features, comment);
+        std::fs::write(path.join("features.fea"), "include(layout.fea);").unwrap();
+        std::fs::write(path.join("layout.fea"), "include(kern.fea);").unwrap();
+        std::fs::write(path.join("kern.fea"), "feature kern { pos A V -24; } kern;").unwrap();
+        assert!(
+            import_babelfont(&path)
+                .unwrap()
+                .features
+                .contains("pos A V -24")
+        );
     }
 
     #[test]

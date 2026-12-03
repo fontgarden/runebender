@@ -88,6 +88,13 @@ fn designspace() -> norad::designspace::DesignSpaceDocument {
 }
 
 fn project_from_designspace(doc: norad::designspace::DesignSpaceDocument) -> Project {
+    project_with_sources(doc, |_, _| {})
+}
+
+fn project_with_sources(
+    doc: norad::designspace::DesignSpaceDocument,
+    edit: impl Fn(&mut Font, bool),
+) -> Project {
     Project::from_designspace(doc, |name| {
         let bold = name == "Bold.ufo";
         let mut font = Font::new();
@@ -122,6 +129,7 @@ fn project_from_designspace(doc: norad::designspace::DesignSpaceDocument) -> Pro
             .entry(Name::new("A").unwrap())
             .or_default()
             .insert(Name::new("V").unwrap(), if bold { -150.0 } else { -50.0 });
+        edit(&mut font, bold);
         Ok(SourceInput::from_font(font, name.into()))
     })
     .unwrap()
@@ -556,6 +564,162 @@ fn designspace_rules_are_present_in_the_compiled_variable_shaper() {
         let shaped = shaping.shape("A", false).unwrap();
         assert_eq!(shaping.glyph_name(shaped[0].glyph_id), Some(name));
     }
+}
+
+#[test]
+fn rules_address_keyword_and_digit_prefixed_names() {
+    let mut doc = designspace();
+    doc.rules.rules.push(norad::designspace::Rule {
+        name: None,
+        condition_sets: vec![norad::designspace::ConditionSet {
+            conditions: vec![norad::designspace::Condition {
+                name: "Weight".into(),
+                minimum: Some(700.0),
+                maximum: None,
+            }],
+        }],
+        substitutions: vec![norad::designspace::Substitution {
+            name: Name::new("table").unwrap(),
+            with: Name::new("3alt").unwrap(),
+        }],
+    });
+    let project = project_with_sources(doc, |font, _| {
+        let mut base = Glyph::new("table");
+        base.codepoints.insert('T');
+        base.width = 500.0;
+        font.default_layer_mut().insert_glyph(base);
+        let mut alternate = Glyph::new("3alt");
+        alternate.width = 700.0;
+        font.default_layer_mut().insert_glyph(alternate);
+    });
+    let compiled = project.compile().unwrap();
+    let font = ShapingFont::from_bytes((*compiled.bytes).clone()).unwrap();
+    for (at, expected) in [(0.0, "table"), (1.0, "3alt")] {
+        let located = font.clone().at_normalized(vec![at]);
+        let shaped = located.shape("T", false).unwrap();
+        assert_eq!(located.glyph_name(shaped[0].glyph_id), Some(expected));
+    }
+}
+
+#[test]
+fn compiled_and_live_gdef_classes_preserve_unassigned_and_component() {
+    use runebender::text::layout_tables::{LayoutInputs, build_shaping_font};
+    let project = project_with_sources(designspace(), |font, _| {
+        let mut classes = plist::Dictionary::new();
+        classes.insert("A".into(), "unassigned".into());
+        classes.insert("V".into(), "component".into());
+        font.lib
+            .insert("public.openTypeCategories".into(), classes.into());
+    });
+    let live =
+        build_shaping_font(&LayoutInputs::from_project(&project, SourceId(0)).unwrap()).unwrap();
+    let compiled = project.compile().unwrap();
+    let exported = ShapingFont::from_bytes((*compiled.bytes).clone()).unwrap();
+    for font in [live, exported] {
+        assert_eq!(font.glyph_class("A"), Some(0));
+        assert_eq!(font.glyph_class("V"), Some(4));
+    }
+}
+
+#[test]
+fn live_shaping_uses_nested_feature_includes() {
+    use runebender::text::layout_tables::{LayoutInputs, build_shaping_font};
+    let fixture = SavedSource::new(None);
+    let path = fixture.path();
+    std::fs::write(path.join("features.fea"), "include(layout.fea);").unwrap();
+    std::fs::write(path.join("layout.fea"), "include(ligatures.fea);").unwrap();
+    std::fs::write(
+        path.join("ligatures.fea"),
+        "feature liga { sub A V by AV; } liga;",
+    )
+    .unwrap();
+    let project = Project::load(&path).unwrap();
+    let inputs = LayoutInputs::from_project(&project, SourceId(0)).unwrap();
+    let font = build_shaping_font(&inputs).unwrap();
+    let shaped = font.shape("AV", false).unwrap();
+    assert_eq!(shaped.len(), 1);
+    assert_eq!(font.glyph_name(shaped[0].glyph_id), Some("AV"));
+}
+
+#[test]
+fn empty_nondefault_kerning_matches_static_export_at_and_between_masters() {
+    use runebender::text::layout_tables::{LayoutInputs, build_shaping_font};
+    let project = project_with_sources(designspace(), |font, bold| {
+        font.features.clear();
+        if bold {
+            font.kerning.clear();
+        }
+    });
+    for (at, expected) in [(0.5, 600.0), (1.0, 750.0)] {
+        let location = [("Weight".to_owned(), at)].into();
+        let inputs = if at == 1.0 {
+            LayoutInputs::from_project(&project, SourceId(1)).unwrap()
+        } else {
+            LayoutInputs::at_location(&project, &location, SourceId(1))
+                .unwrap()
+                .0
+        };
+        let live = build_shaping_font(&inputs).unwrap();
+        let compiled = project.compile_static(&location).unwrap();
+        let exported = ShapingFont::from_bytes((*compiled.bytes).clone()).unwrap();
+        for font in [live, exported] {
+            assert_eq!(font.shape("AV", false).unwrap()[0].x_advance, expected);
+        }
+    }
+}
+
+#[test]
+fn sparse_composites_inherit_the_transformed_anchor_at_their_layer() {
+    use runebender::text::layout_tables::LayoutInputs;
+    let mut doc = designspace();
+    let mut sparse = doc.sources[0].clone();
+    sparse.layer = Some("brace".into());
+    sparse.name = Some("intermediate".into());
+    sparse.location[0].xvalue = Some(650.0);
+    doc.sources.push(sparse);
+    let project = project_with_sources(doc, |font, bold| {
+        let component = norad::Component::new(
+            Name::new("A").unwrap(),
+            norad::AffineTransform {
+                x_offset: 12.0,
+                ..Default::default()
+            },
+            None,
+        );
+        let anchor = |x| norad::Anchor::new(x, 700.0, Some(Name::new("top").unwrap()), None, None);
+        font.default_layer_mut()
+            .get_glyph_mut("A")
+            .unwrap()
+            .anchors
+            .push(anchor(100.0));
+        let glyph = font.default_layer_mut().get_glyph_mut("AV").unwrap();
+        glyph.contours.clear();
+        glyph.components.push(component.clone());
+        if !bold {
+            let mut base = font.get_glyph("A").unwrap().clone();
+            base.anchors = vec![anchor(200.0)];
+            let composite = font.get_glyph("AV").unwrap().clone();
+            let layer = font.layers.new_layer("brace").unwrap();
+            layer.insert_glyph(base);
+            layer.insert_glyph(composite);
+        }
+    });
+    let snapshot = project.babelfont_snapshot().unwrap();
+    let glyph = snapshot.glyphs.iter().find(|g| g.name == "AV").unwrap();
+    let layer = glyph
+        .layers
+        .iter()
+        .find(|layer| layer.location.is_some())
+        .unwrap();
+    assert_eq!(layer.anchors[0].x, 212.0);
+    let (inputs, _) =
+        LayoutInputs::at_location(&project, &[("Weight".into(), 0.5)].into(), SourceId(0)).unwrap();
+    let glyph = inputs
+        .glyphs
+        .iter()
+        .find(|glyph| glyph.name == "AV")
+        .unwrap();
+    assert_eq!(glyph.anchors, [("top".into(), 212.0, 700.0)]);
 }
 
 #[test]

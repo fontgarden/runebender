@@ -11,6 +11,7 @@ mod arabic_fixture_tests;
 mod hoi_export;
 mod metadata;
 mod preview_tolerance;
+mod source;
 pub use hoi_export::{HoiBakeOptions, HoiBakeReport};
 pub(crate) use metadata::glyph_category_from_values;
 pub use preview_tolerance::{PreviewChange, PreviewException};
@@ -21,7 +22,7 @@ pub mod proof_jobs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use babelfont::convertors::fontir::{BabelfontIrSource, CompilationOptions};
+use babelfont::convertors::fontir::CompilationOptions;
 use fontdrasil::coords::{DesignCoord, DesignLocation};
 
 use super::project::Project;
@@ -437,7 +438,7 @@ impl CompiledFont {
         // Disable fontc filesystem resolution even for snapshots supplied by other callers.
         font.source = None;
         font.features.include_paths.clear();
-        let source = BabelfontIrSource::new(font, options);
+        let source = source::CompilerSource::from_snapshot(font, options)?;
         let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())?;
         Ok(Self::from_bytes(stable_modified_timestamp(bytes)?)?)
     }
@@ -620,8 +621,15 @@ impl Project {
     ///
     /// [`effective_document_anchors`]: super::composites::effective_document_anchors
     fn propagate_component_anchors(&self, font: &mut babelfont::Font) {
-        for source in self.document_sources() {
-            let layer_id = source.default_layer();
+        let layers = self
+            .document_sources()
+            .map(|source| source.default_layer())
+            .chain(self.document_designspace().into_iter().flat_map(|ds| {
+                ds.sparse_sources()
+                    .iter()
+                    .map(|source| source.layer.clone())
+            }));
+        for layer_id in layers {
             let key = super::babelfont::layer_key(&layer_id);
             for glyph in &mut font.glyphs.0 {
                 let Some(view) = self.document_layer(&glyph.name, &layer_id) else {
@@ -630,9 +638,7 @@ impl Project {
                 if view.anchors().next().is_some() || view.components().next().is_none() {
                     continue;
                 }
-                let anchors = super::composites::effective_document_anchors(view, |name| {
-                    self.document_layer(name, &layer_id)
-                });
+                let anchors = self.layer_component_anchors(view, &layer_id);
                 if let Some(layer) = glyph.get_layer_mut(&key) {
                     layer.anchors = anchors
                         .into_iter()

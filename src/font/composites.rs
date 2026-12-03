@@ -157,6 +157,23 @@ pub fn effective_document_anchors<'a>(
     recurse(layer, &mut resolve, 0)
 }
 
+impl super::project::Project {
+    /// Resolve anchors of a composite through its source layer and the owning UFO's default layer.
+    pub(crate) fn layer_component_anchors(
+        &self,
+        layer: LayerView<'_>,
+        at: &super::variable::LayerId,
+    ) -> Vec<(String, Point)> {
+        let default = self
+            .document_source(at.source)
+            .map(|source| source.default_layer());
+        effective_document_anchors(layer, |name| {
+            self.document_layer(name, at)
+                .or_else(|| self.document_layer(name, default.as_ref()?))
+        })
+    }
+}
+
 /// Alignment inputs with each base glyph's anchors supplied by `base_anchors`.
 fn align_inputs_with(
     layer: LayerView<'_>,
