@@ -16,7 +16,11 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
 
     #[test]
-    fn glif_geometry_survives_ufo_and_nufo_loading(width in 1_u16..4000, x in -800_i16..800, y in 1_i16..1600) {
+    fn glif_geometry_survives_ufo_and_nufo_loading(
+        width in 1_u16..4000,
+        x in -800_i16..800,
+        y in 1_i16..1600,
+    ) {
         let xml = format!(r#"<glyph name="sample" format="2"><advance width="{width}"/><outline><contour>
             <point x="0" y="0" type="line"/><point x="{x}" y="{y}" type="line"/>
             <point x="{width}" y="0" type="line"/></contour></outline></glyph>"#);
@@ -37,7 +41,12 @@ proptest! {
     }
 
     #[test]
-    fn designspace_and_variation_reproduce_their_masters(high in 401_u16..999, a in -400_i16..400, b in -400_i16..400, tick in 0_u16..=256) {
+    fn designspace_and_variation_reproduce_their_masters(
+        high in 401_u16..999,
+        a in -400_i16..400,
+        b in -400_i16..400,
+        tick in 0_u16..=256,
+    ) {
         let xml = format!(r#"<designspace format="5.0">
           <axes><axis name="Weight" tag="wght" minimum="400" default="400" maximum="{high}"/></axes>
           <sources><source filename="A.ufo"><location><dimension name="Weight" xvalue="400"/></location></source>
@@ -65,15 +74,26 @@ proptest! {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir(root.join("glyphs")).unwrap();
-        fs::write(root.join("font-data.json"), r#"{"unitsPerEm":1000,"fontInfo":{"familyName":"Sample"},"sources":{"m":{"name":"Regular","location":{}}}}"#).unwrap();
+        let metadata = json!({
+            "unitsPerEm": 1000,
+            "fontInfo": {"familyName": "Sample"},
+            "sources": {"m": {"name": "Regular", "location": {}}}
+        });
+        fs::write(root.join("font-data.json"), metadata.to_string()).unwrap();
         fs::write(root.join("glyph-info.csv"), "glyph name;code points\nA;U+0041\n").unwrap();
-        let glyph = json!({"name":"A","sources":[{"name":"Regular","layerName":"m","location":{},"locationBase":"m"}],"layers":{"m":{"glyph":{"xAdvance":width}}}});
+        let glyph = json!({
+            "name": "A",
+            "sources": [{"name": "Regular", "layerName": "m", "location": {}, "locationBase": "m"}],
+            "layers": {"m": {"glyph": {"xAdvance": width}}}
+        });
         fs::write(root.join("glyphs/A^1.json"), glyph.to_string()).unwrap();
         let fontra = fontra::to_ufo_files(root).unwrap();
         for conversion in [glyphs, fontra] {
-            let a = conversion.files.iter().filter(|file| file.path.ends_with(".glif"))
+            let a = conversion.files.iter()
+                .filter(|file| file.path.ends_with(".glif"))
                 .map(|file| norad::Glyph::parse_raw(file.text.as_bytes()).unwrap())
-                .find(|g| g.name().as_str() == "A").unwrap();
+                .find(|g| g.name().as_str() == "A")
+                .unwrap();
             prop_assert_eq!(a.width, f64::from(width));
             prop_assert!(a.codepoints.contains('A'));
         }
@@ -83,11 +103,17 @@ proptest! {
     fn feature_substitutions_keep_the_cluster_and_destination_width(width in 100_u16..1800) {
         let font = ShapingFont::build(&ShapingSource {
             units_per_em: 1000.,
-            glyphs: [(".notdef",None,500.), ("A",Some(65),500.), ("A.alt",None,f64::from(width))]
-                .into_iter().map(|(name, cp, advance)| ShapingGlyph { name: name.into(), advance, unicodes: cp.into_iter().collect() }).collect(),
-            features:"feature salt { sub A by A.alt; } salt;".into(),
+            glyphs: [(".notdef", None, 500.), ("A", Some(65), 500.), ("A.alt", None, f64::from(width))]
+                .into_iter()
+                .map(|(name, codepoint, advance)| ShapingGlyph {
+                    name: name.into(),
+                    advance,
+                    unicodes: codepoint.into_iter().collect(),
+                })
+                .collect(),
+            features: "feature salt { sub A by A.alt; } salt;".into(),
         }).unwrap();
-        let glyphs = font.shape_with_features("A", false, &[("salt".into(),true)]).unwrap();
+        let glyphs = font.shape_with_features("A", false, &[("salt".into(), true)]).unwrap();
         prop_assert_eq!(glyphs.len(), 1);
         prop_assert_eq!(font.glyph_name(glyphs[0].glyph_id), Some("A.alt"));
         prop_assert_eq!((glyphs[0].cluster, glyphs[0].x_advance), (0, f64::from(width)));

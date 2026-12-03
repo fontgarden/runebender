@@ -67,17 +67,6 @@ impl CanonicalSourceMetadataSnapshot {
         self.metadata.keys().copied()
     }
 
-    pub(super) fn changed_sources(&self, other: &Self) -> Vec<SourceId> {
-        self.metadata
-            .keys()
-            .chain(other.metadata.keys())
-            .copied()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .filter(|source| self.metadata.get(source) != other.metadata.get(source))
-            .collect()
-    }
-
     pub(super) fn metrics_changed(&self, other: &Self) -> bool {
         self.metadata.iter().any(|(source, metadata)| {
             other

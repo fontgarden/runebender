@@ -263,7 +263,7 @@ fn draw(
 impl crate::application::workspace::Workspace {
     /// The font the model view draws with: the chosen version's, else the newest with one.
     pub(crate) fn model_font(&self) -> Option<PathBuf> {
-        let versions = &self.train.versions;
+        let versions = &self.ai_tools.train.versions;
         match &self.model.version {
             Some(name) => versions
                 .iter()
@@ -338,7 +338,7 @@ impl crate::application::workspace::Workspace {
     /// Put the preview back as it starts: the open sample's own text, no pulls, the caret one
     /// letter in. Nothing here was ever saved; the source file is untouched either way.
     pub(crate) fn reset_model_preview(&mut self) {
-        self.preview_text.clear();
+        self.preview.preview_text.clear();
         self.model.offsets.clear();
         self.model.drag = None;
         // An empty text differs from any text, so the next refresh starts the caret afresh.
@@ -355,7 +355,7 @@ impl crate::application::workspace::Workspace {
         let range = (a.min(b).min(count), a.max(b).min(count));
         let caret = edit(&mut chars, range).min(chars.len());
         let text: String = chars.into_iter().collect();
-        self.preview_text = text.clone();
+        self.preview.preview_text = text.clone();
         self.model.text = text;
         self.model.offsets.clear();
         self.model.selection = (caret, caret);

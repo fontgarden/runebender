@@ -1262,8 +1262,11 @@ fn write_location(xml: &mut String, font: &Glyphs3, values: &[f32]) {
 
 fn named_instances(font: &Glyphs3) -> impl Iterator<Item = &glyphslib::glyphs3::Instance> {
     font.instances.iter().filter(|instance| {
-        instance.exports && matches!(instance.export_type,
-            glyphslib::glyphs3::ExportType::Static | glyphslib::glyphs3::ExportType::Single)
+        instance.exports
+            && matches!(
+                instance.export_type,
+                glyphslib::glyphs3::ExportType::Static | glyphslib::glyphs3::ExportType::Single
+            )
     })
 }
 
