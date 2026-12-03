@@ -920,6 +920,7 @@ mod native {
             let handle = ScriptJobHandle(1);
             let cancel = ProcessCancellation::default();
             let shared = SharedQueue {
+                notifications: Mutex::new(None),
                 state: Mutex::new(QueueState {
                     accepting: true,
                     next_handle: 2,

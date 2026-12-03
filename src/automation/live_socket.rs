@@ -856,8 +856,12 @@ mod tests {
     }
 
     #[test]
-    fn pending_signal_tracks_queued_requests_until_the_mailbox_is_drained() {
-        let server = Server::start().unwrap();
+    fn queued_request_notifies_the_host_until_the_mailbox_is_drained() {
+        let (send, received) = mpsc::channel();
+        let server = Server::start_notifying(move || {
+            let _ = send.send(());
+        })
+        .unwrap();
         let signal = server.pending_signal();
         assert!(!signal.load(Ordering::Acquire));
         let path = server.path().to_path_buf();
@@ -871,18 +875,9 @@ mod tests {
             )
             .unwrap()
         });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !signal.load(Ordering::Acquire) {
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let pending = loop {
-            if let Some(pending) = server.try_recv() {
-                break pending;
-            }
-            assert!(Instant::now() < deadline);
-            std::thread::sleep(Duration::from_millis(5));
-        };
+        received.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(signal.load(Ordering::Acquire));
+        let pending = server.try_recv().expect("the wake follows enqueue");
         pending.respond(|_| serde_json::json!({"ok":true}));
         assert!(signal.load(Ordering::Acquire));
         assert!(server.try_recv().is_none());

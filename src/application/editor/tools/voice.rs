@@ -114,14 +114,7 @@ mod tests {
         let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/core/Core-Regular.ufo");
         let mut app = Workspace::open(&font).unwrap();
-        let job = ChatJob {
-            #[cfg(not(target_arch = "wasm32"))]
-            wake: Some((
-                self.notifications.clone(),
-                crate::application::workspace::notifications::BackgroundJob::Voice,
-            )),
-            ..ChatJob::default()
-        };
+        let job = ChatJob::default();
         let capture = Capture {
             events: job.events.clone(),
             ..Capture::default()
@@ -471,7 +464,7 @@ mod real_microphone {
             std::thread::sleep(Duration::from_secs(2));
             stop.store(true, Ordering::Release);
         });
-        record(&capture).unwrap();
+        record(&capture, &ChatJob::default()).unwrap();
         let format = capture.format.lock().unwrap().unwrap();
         let samples = capture.samples.lock().unwrap();
         let mono = whisper_server::to_mono_16k(&samples, format.1, format.0);

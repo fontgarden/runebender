@@ -100,7 +100,7 @@ async fn wait_until(next: Option<Instant>) {
     if let Some(deadline) = next {
         tokio::time::sleep_until(deadline).await;
     } else {
-        std::future::pending().await;
+        std::future::pending::<()>().await;
     }
 }
 
