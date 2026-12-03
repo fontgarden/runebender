@@ -217,8 +217,11 @@ mod tests {
         let error = project
             .compile()
             .expect_err("export refuses the unfinished glyphs");
-        assert!(error.contains(PARTIAL_ANCHOR_GLYPH), "{error}");
-        assert!(error.contains("no value at default location"), "{error}");
+        assert!(error.message().contains(PARTIAL_ANCHOR_GLYPH), "{error}");
+        assert!(
+            error.message().contains("no value at default location"),
+            "{error}"
+        );
         assert!(project.preview_exceptions().is_empty());
 
         let working = project

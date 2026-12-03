@@ -22,7 +22,7 @@ use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use super::project::SourceInput;
+use super::project::{SourceError, SourceInput};
 use crate::formats::glyphs_import::ConversionResult;
 
 const MAX_PRESERVED_FILE_BYTES: u64 = 32 * 1024 * 1024;
@@ -188,7 +188,7 @@ pub(crate) enum ImportPlan {
 }
 
 impl ImportPlan {
-    pub(crate) fn read(path: &Path) -> Result<Self, String> {
+    pub(crate) fn read(path: &Path) -> Result<Self, SourceError> {
         let _import = tracing::info_span!(
             "import_font",
             format = path.extension().and_then(|ext| ext.to_str())
@@ -199,27 +199,32 @@ impl ImportPlan {
             .is_some_and(|extension| extension == "designspace")
         {
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            let _recovery = save_journal::Recovery::open(path)?;
+            let _recovery = save_journal::Recovery::open(path)
+                .map_err(|reason| SourceError::open(path, reason))?;
             let document = crate::formats::designspace::load(path)?;
             let directory = path
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .unwrap_or(Path::new("."));
-            let root = fs::canonicalize(directory)
-                .map_err(|error| format!("{}: {error}", directory.display()))?;
+            let root =
+                fs::canonicalize(directory).map_err(|error| SourceError::io(directory, error))?;
             let mut masters = BTreeMap::new();
             for source in &document.sources {
                 let filename = Path::new(&source.filename);
-                validate_relative_path(filename, "Designspace source")
-                    .map_err(|error| format!("{}: {error}", path.display()))?;
-                let resolved = fs::canonicalize(root.join(filename)).map_err(|error| {
-                    format!("{}: source {}: {error}", path.display(), filename.display())
+                validate_relative_path(filename, "Designspace source").map_err(|error| {
+                    SourceError::open(path, format!("{}: {error}", path.display()))
                 })?;
+                let master = root.join(filename);
+                let resolved =
+                    fs::canonicalize(&master).map_err(|error| SourceError::io(&master, error))?;
                 if resolved == root || !resolved.starts_with(&root) {
-                    return Err(format!(
-                        "{}: Designspace source {} resolves outside the project directory",
-                        path.display(),
-                        filename.display()
+                    return Err(SourceError::open(
+                        path,
+                        format!(
+                            "{}: Designspace source {} resolves outside the project directory",
+                            path.display(),
+                            filename.display()
+                        ),
                     ));
                 }
                 if source.layer.is_none() {
@@ -232,8 +237,7 @@ impl ImportPlan {
                     .into_iter()
                     .map(|(filename, source_path)| {
                         let worker = scope.spawn(move || {
-                            let imported = load_ufo(&source_path)
-                                .map_err(|error| format!("{}: {error}", source_path.display()))?;
+                            let imported = load_ufo(&source_path)?;
                             Ok((source_path, imported))
                         });
                         (filename, worker)
@@ -243,7 +247,10 @@ impl ImportPlan {
                     .into_iter()
                     .map(|(filename, worker)| {
                         let result = worker.join().unwrap_or_else(|_| {
-                            Err(format!("{filename}: reading the UFO stopped unexpectedly"))
+                            Err(SourceError::open(
+                                path,
+                                format!("{filename}: reading the UFO stopped unexpectedly"),
+                            ))
                         });
                         (filename, result)
                     })
@@ -260,17 +267,21 @@ impl ImportPlan {
         } else {
             Ok(Self::Ufo {
                 path: path.to_path_buf(),
-                source: Box::new(
-                    load_ufo(path).map_err(|error| format!("{}: {error}", path.display()))?,
-                ),
+                source: Box::new(load_ufo(path)?),
             })
         }
     }
 }
 
-pub(crate) fn load_ufo(path: &Path) -> Result<ImportedUfo, String> {
-    let font = norad::Font::load(path).map_err(|error| error.to_string())?;
-    let preserved = capture_preserved_files(path, &font)?;
+pub(crate) fn load_ufo(path: &Path) -> Result<ImportedUfo, SourceError> {
+    use norad::error::FontLoadError;
+    let font = norad::Font::load(path).map_err(|error| match error {
+        FontLoadError::AccessUfoDir(source) => SourceError::io(path, source),
+        FontLoadError::FeatureFile(source) => SourceError::io(&path.join("features.fea"), source),
+        other => SourceError::open(path, format!("{}: {other}", path.display())),
+    })?;
+    let preserved =
+        capture_preserved_files(path, &font).map_err(|reason| SourceError::open(path, reason))?;
     Ok(ImportedUfo { font, preserved })
 }
 
@@ -1180,7 +1191,7 @@ mod tests {
             .unwrap()
             .set_len(MAX_PRESERVED_FILE_BYTES + 1)
             .unwrap();
-        let error = ImportPlan::read(&ufo).unwrap_err();
+        let error = ImportPlan::read(&ufo).unwrap_err().to_string();
         assert!(
             error.contains("oversized.bin") && error.contains("32 MiB"),
             "{error}"
@@ -1220,7 +1231,7 @@ mod tests {
 
         for filename in [outside.to_str().unwrap(), "../Outside.ufo"] {
             write_single_source_designspace(&path, filename);
-            let error = ImportPlan::read(&path).unwrap_err();
+            let error = ImportPlan::read(&path).unwrap_err().to_string();
             assert!(error.contains("unsafe Designspace source path"), "{error}");
             assert!(error.contains(filename), "{error}");
         }
@@ -1238,7 +1249,7 @@ mod tests {
 </designspace>"#,
         )
         .unwrap();
-        let error = ImportPlan::read(&path).unwrap_err();
+        let error = ImportPlan::read(&path).unwrap_err().to_string();
         assert!(error.contains("unsafe Designspace source path"), "{error}");
         assert!(error.contains("../Outside.ufo"), "{error}");
     }
@@ -1261,7 +1272,7 @@ mod tests {
 
         for filename in ["Linked.ufo", "linked-dir/Outside.ufo"] {
             write_single_source_designspace(&path, filename);
-            let error = ImportPlan::read(&path).unwrap_err();
+            let error = ImportPlan::read(&path).unwrap_err().to_string();
             assert!(
                 error.contains("resolves outside the project directory"),
                 "{error}"

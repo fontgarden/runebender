@@ -8,10 +8,7 @@ use super::*;
 impl Project {
     /// Opens a designspace, UFO, Glyphs source, Babelfont package, or binary font. Sets `export_source` to `path` when the loader left it unset.
     pub fn load(path: &Path) -> Result<Self, SourceError> {
-        let mut project = Self::load_inner(path).map_err(|reason| SourceError::Open {
-            path: path.to_owned(),
-            reason,
-        })?;
+        let mut project = Self::load_inner(path)?;
         if project.export_source.is_none() {
             project.export_source = Some(path.to_path_buf());
         }
@@ -24,10 +21,13 @@ impl Project {
     }
 
     /// Loads a project by file type without filling in `export_source` or computing compatibility. Prefer [`Project::load`].
-    fn load_inner(path: &Path) -> Result<Self, String> {
-        if let Some((source, foreign, mut conversion)) = ForeignDocument::open(path)? {
+    fn load_inner(path: &Path) -> Result<Self, SourceError> {
+        if let Some((source, foreign, mut conversion)) =
+            ForeignDocument::open(path).map_err(|reason| SourceError::open(path, reason))?
+        {
             let warnings = std::mem::take(&mut conversion.warnings);
-            let open = super::super::persistence::publish_converted_import(path, conversion)?;
+            let open = super::super::persistence::publish_converted_import(path, conversion)
+                .map_err(|reason| SourceError::open(path, reason))?;
             let mut project = Self::load_inner(&open)?;
             project.export_source = Some(open);
             project.foreign_source = Some(source);
@@ -39,16 +39,20 @@ impl Project {
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("babelfont"))
         {
-            return crate::formats::babelfont_import::import_project(path);
+            return crate::formats::babelfont_import::import_project(path)
+                .map_err(|reason| SourceError::open(path, reason));
         }
         if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("otf"))
         {
-            let font = import_binary_font(path)?;
+            let font =
+                import_binary_font(path).map_err(|reason| SourceError::open(path, reason))?;
             let ufo_path =
-                super::super::persistence::unused_import_destination(&path.with_extension("ufo"))?;
-            let mut project = Self::from_imported_ufo_boundary(ufo_path.clone(), &font)?;
+                super::super::persistence::unused_import_destination(&path.with_extension("ufo"))
+                    .map_err(|reason| SourceError::open(path, reason))?;
+            let mut project = Self::from_imported_ufo_boundary(ufo_path.clone(), &font)
+                .map_err(|reason| SourceError::open(path, reason))?;
             project.export_source = Some(ufo_path);
             return Ok(project);
         }
@@ -61,10 +65,11 @@ impl Project {
                     .remove(filename)
                     .map(|(path, source)| source.into_source_input(path))
                     .ok_or_else(|| format!("missing validated source {filename}"))
-            }),
+            })
+            .map_err(|reason| SourceError::open(path, reason)),
             super::super::persistence::ImportPlan::Ufo { path, source } => {
-                Self::from_source((*source).into_source_input(path))
-                    .map_err(|error| error.to_string())
+                Self::from_source((*source).into_source_input(path.clone()))
+                    .map_err(|error| SourceError::open(&path, error.to_string()))
             }
         }
     }

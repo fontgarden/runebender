@@ -29,7 +29,7 @@ use fontdrasil::coords::{DesignCoord, DesignLocation};
 use super::project::Project;
 use super::variable::{LayerId, SourceId};
 
-type CompileResult = Result<Arc<CompiledFont>, String>;
+type CompileResult = Result<Arc<CompiledFont>, CompileError>;
 
 /// The revision and the designspace structure a compiled font was made from.
 type CompileKey = (
@@ -40,7 +40,7 @@ type CompileKey = (
 #[derive(Debug, Default)]
 pub(super) struct CompileCache {
     key: Option<CompileKey>,
-    result: Option<Result<Arc<CompiledFont>, String>>,
+    result: Option<CompileResult>,
     /// What the snapshot of `result` changed so that it compiles; see
     /// [`Project::preview_exceptions`].
     exceptions: Arc<[PreviewException]>,
@@ -126,7 +126,8 @@ impl PreviewJob {
         *self
             .finished
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(result);
+            .unwrap_or_else(|error| error.into_inner()) =
+            Some(result.map_err(CompileError::Backend));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -144,10 +145,8 @@ impl PreviewJob {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 CompiledFont::build(font)
             }))
-            .map_err(|_| {
-                "The font compiler stopped unexpectedly; check source compatibility".to_string()
-            })
-            .and_then(|result| result.map_err(Into::into))
+            .map_err(|_| CompileError::WorkerStopped)
+            .and_then(std::convert::identity)
             .map(Arc::new);
             *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
             if let Some(notifications) = notifications {
@@ -228,7 +227,7 @@ pub struct FeatureDiagnostic {
 }
 
 /// A production compilation failure with its full human-readable report.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum CompileError {
     /// The project snapshot could not be projected into compiler input.
@@ -242,14 +241,22 @@ pub enum CompileError {
     },
     /// The font compiler could not produce a binary.
     Backend(String),
+    /// The compiled OpenType binary could not be read.
+    InvalidBinary(String),
+    /// A compiler worker terminated unexpectedly.
+    WorkerStopped,
 }
 
 impl CompileError {
     /// Full human-readable context for this failure.
     pub fn message(&self) -> &str {
         match self {
-            Self::Input(message) | Self::Features { message, .. } | Self::Backend(message) => {
-                message
+            Self::Input(message)
+            | Self::Features { message, .. }
+            | Self::Backend(message)
+            | Self::InvalidBinary(message) => message,
+            Self::WorkerStopped => {
+                "The font compiler stopped unexpectedly; check source compatibility"
             }
         }
     }
@@ -464,9 +471,7 @@ impl CompiledFont {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 Self::build_inner(font, options)
             }))
-            .map_err(|_| {
-                "The font compiler stopped unexpectedly; check source compatibility".to_string()
-            })?
+            .map_err(|_| CompileError::WorkerStopped)?
         }
         #[cfg(target_arch = "wasm32")]
         Self::build_inner(font, options)
@@ -530,15 +535,16 @@ impl CompiledFont {
     }
 
     /// Index the glyphs and variation axes of a compiled OpenType font for proofing.
-    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, String> {
+    pub fn from_bytes(bytes: Vec<u8>) -> Result<Self, CompileError> {
         use skrifa::MetadataProvider as _;
-        let font = skrifa::FontRef::new(&bytes).map_err(|error| error.to_string())?;
+        let font = skrifa::FontRef::new(&bytes)
+            .map_err(|error| CompileError::InvalidBinary(error.to_string()))?;
         let axis_tags = font
             .axes()
             .iter()
             .map(|axis| axis.tag().to_string())
             .collect();
-        let glyph_order = compiled_glyph_order(&font)?;
+        let glyph_order = compiled_glyph_order(&font).map_err(CompileError::InvalidBinary)?;
         let glyph_ids = glyph_order
             .iter()
             .enumerate()
@@ -703,7 +709,7 @@ impl Project {
 
     /// Check a feature draft with all live masters, axes and Designspace rules.
     /// This does not apply the draft or change the cached preview revision.
-    pub fn check_features(&self, features: &str) -> Result<(), String> {
+    pub fn check_features(&self, features: &str) -> Result<(), CompileError> {
         CompiledFont::build(self.snapshot_with_features(Some(features))?).map(|_| ())
     }
 
@@ -997,16 +1003,15 @@ impl Project {
     }
 
     /// Reuse a compiled revision for headless callers and deterministic proofs.
-    pub fn compiled_preview(&self) -> Result<Arc<CompiledFont>, String> {
+    pub fn compiled_preview(&self) -> Result<Arc<CompiledFont>, CompileError> {
         let key = self.compile_key();
         let mut cache = self.compile_cache();
         if cache.key.as_ref() != Some(&key) || cache.result.is_none() {
             let (result, exceptions) = match self.preview_snapshot() {
-                Ok((font, exceptions)) => (
-                    CompiledFont::build(font).map(Arc::new).map_err(Into::into),
-                    exceptions.into(),
-                ),
-                Err(error) => (Err(error), Arc::from([])),
+                Ok((font, exceptions)) => {
+                    (CompiledFont::build(font).map(Arc::new), exceptions.into())
+                }
+                Err(error) => (Err(CompileError::Input(error)), Arc::from([])),
             };
             cache.result = Some(result);
             cache.exceptions = exceptions;
@@ -1057,7 +1062,7 @@ impl Project {
     /// Request the latest preview, scheduling compilation on the host's worker.
     /// One compile runs at a time. Edits during a compile wait for it to end, then one
     /// snapshot of the latest sources starts the next compile; stale results never publish.
-    pub fn request_preview(&self) -> Result<Option<Arc<CompiledFont>>, String> {
+    pub fn request_preview(&self) -> Result<Option<Arc<CompiledFont>>, CompileError> {
         #[cfg(target_arch = "wasm32")]
         if self.compile_cache().worker.is_none() {
             return self.compiled_preview().map(Some);
@@ -1121,10 +1126,12 @@ impl Project {
                             let worker = cache.worker.expect("browser worker installed");
                             worker(snapshot, job);
                         }
-                        Err(error) => cache.result = Some(Err(error.to_string())),
+                        Err(error) => {
+                            cache.result = Some(Err(CompileError::Input(error.to_string())))
+                        }
                     }
                 }
-                Err(error) => cache.result = Some(Err(error)),
+                Err(error) => cache.result = Some(Err(CompileError::Input(error))),
             }
         }
         cache.result.clone().transpose()

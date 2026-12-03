@@ -33,7 +33,7 @@ impl SourceInput {
     }
 
     /// Load a UFO as a transient project-construction input.
-    pub fn load(path: &Path) -> Result<Self, String> {
+    pub fn load(path: &Path) -> Result<Self, super::project::SourceError> {
         super::persistence::load_ufo(path)
             .map(|source| source.into_source_input(path.to_path_buf()))
     }

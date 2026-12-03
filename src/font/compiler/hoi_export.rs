@@ -296,8 +296,8 @@ impl Project {
     }
 
     /// Compile a static instance directly from exact evaluated outlines, then convert to OpenType.
-    pub fn compile_static(&self, location: &Location) -> Result<CompiledFont, String> {
-        CompiledFont::build(self.static_babelfont_snapshot(location)?).map_err(Into::into)
+    pub fn compile_static(&self, location: &Location) -> Result<CompiledFont, super::CompileError> {
+        CompiledFont::build(self.static_babelfont_snapshot(location)?)
     }
 }
 

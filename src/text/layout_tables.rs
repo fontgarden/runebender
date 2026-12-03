@@ -138,7 +138,7 @@ pub struct LayoutInputs {
 /// The normalized location, by axis tag, of a location by axis name.
 fn tagged_location(project: &Project, location: &Location) -> Result<NormalizedLocation, String> {
     let mut tagged = NormalizedLocation::new();
-    for axis in &project.axes {
+    for axis in project.axes() {
         let tag = axis.user.fontdrasil_axis()?.tag;
         let value = location.get(&axis.name).copied().unwrap_or(0.0);
         tagged.insert(tag, fontdrasil::coords::NormalizedCoord::new(value));
@@ -225,7 +225,7 @@ impl LayoutInputs {
             .join("\n");
         let features = project.resolved_feature_text(view.path(), &features)?;
         let axes = project
-            .axes
+            .axes()
             .iter()
             .map(|axis| axis.user.fontdrasil_axis())
             .collect::<Result<Vec<_>, _>>()?;

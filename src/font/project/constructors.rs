@@ -17,7 +17,9 @@ impl Project {
     ) -> Result<Self, String> {
         let specification = crate::font::new_font::specification(family, style, weight_class)?;
         let variable = VariableData::from_new_font(specification)?;
-        Self::from_canonical_single_source(variable, path, true)
+        let mut project = Self::from_canonical_single_source(variable, path.clone(), true)?;
+        project.export_source = Some(path);
+        Ok(project)
     }
 
     /// Finish an explicit UFO import boundary after its transient decoder has been validated.

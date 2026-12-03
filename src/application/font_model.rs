@@ -308,6 +308,7 @@ impl FontModel {
             CompileMode::Blocking => self.project.compiled_preview().map(Some),
             CompileMode::Background => self.project.request_preview(),
         }
+        .map_err(Into::into)
     }
 
     /// Normalized coordinates, in axis order, of these user-space axis values.

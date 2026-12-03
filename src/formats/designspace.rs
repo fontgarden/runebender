@@ -9,13 +9,14 @@
 use std::path::Path;
 
 use norad::designspace::DesignSpaceDocument;
+
+use crate::font::project::SourceError;
 use quick_xml::events::Event;
 
 /// Read a Designspace whose fields can be preserved by the source adapter.
-pub fn load(path: &Path) -> Result<DesignSpaceDocument, String> {
-    let xml =
-        std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    parse(&xml).map_err(|error| format!("{}: {error}", path.display()))
+pub fn load(path: &Path) -> Result<DesignSpaceDocument, SourceError> {
+    let xml = std::fs::read_to_string(path).map_err(|error| SourceError::io(path, error))?;
+    parse(&xml).map_err(|error| SourceError::open(path, format!("{}: {error}", path.display())))
 }
 
 /// Serialize a Designspace to the XML text norad writes to disk.

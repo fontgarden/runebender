@@ -1582,8 +1582,7 @@ mod tests {
         // A kerning edit regenerates fontinfo.plist but must keep the external feature files
         // as the sole source of their records.
         let mut working =
-            super::super::foreign::read_working_copy(reopened.export_source.as_deref().unwrap())
-                .unwrap();
+            super::super::foreign::read_working_copy(reopened.export_source().unwrap()).unwrap();
         let name = norad::Name::new("A").unwrap();
         working[0]
             .font

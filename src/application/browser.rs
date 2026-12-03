@@ -55,9 +55,9 @@ pub fn compile_export(snapshot: &[u8], preview: bool) -> Result<Vec<u8>, JsError
     let compiled = if preview {
         CompiledFont::build(font)
     } else {
-        CompiledFont::export(font, ExportCompileOptions::default()).map_err(|error| error.message)
+        CompiledFont::export(font, ExportCompileOptions::default())
     }
-    .map_err(|error| JsError::new(&error))?;
+    .map_err(|error| JsError::new(error.message()))?;
     Ok(Arc::unwrap_or_clone(compiled.bytes))
 }
 

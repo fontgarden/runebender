@@ -251,10 +251,14 @@ impl Project {
 
     /// Materialize interpolation at the current non-default preview location.
     pub fn encode_current_interpolated_ufo(&self, glyph_name: &str) -> Option<norad::Glyph> {
-        if self.location.values().all(|value| value.abs() < 1e-9) {
+        if self
+            .preview_location()
+            .values()
+            .all(|value| value.abs() < 1e-9)
+        {
             return None;
         }
-        self.encode_interpolated_ufo_at(glyph_name, &self.location)
+        self.encode_interpolated_ufo_at(glyph_name, self.preview_location())
     }
 }
 

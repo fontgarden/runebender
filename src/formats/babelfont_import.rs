@@ -271,8 +271,8 @@ pub fn import_project(path: &Path) -> Result<crate::font::project::Project, Stri
         });
         index += 1;
     }
-    let mut project = if single {
-        Project::from_imported_ufo_boundary(destination.clone(), &sources.remove(0))?
+    let project = if single {
+        Project::from_imported_ufo_boundary(destination, &sources.remove(0))?
     } else {
         let sources = sources
             .into_iter()
@@ -283,14 +283,10 @@ pub fn import_project(path: &Path) -> Result<crate::font::project::Project, Stri
                 (filename, font, source_path)
             })
             .collect();
-        Project::from_imported_designspace_boundary(doc, sources)?
+        let mut project = Project::from_imported_designspace_boundary(doc, sources)?;
+        assert!(project.set_initial_designspace_path(destination.join("font.designspace")));
+        project
     };
-    project.export_source = Some(if single {
-        destination
-    } else {
-        destination.join("font.designspace")
-    });
-    project.ds_dirty = !single;
     Ok(project)
 }
 
@@ -759,7 +755,7 @@ mod tests {
         originals.insert(info_path.clone(), std::fs::read(info_path).unwrap());
         let mut project = Project::load(&package).unwrap();
         assert_eq!(project.document_sources().count(), 2);
-        assert_eq!(project.instances[0].1["Weight"], 0.5);
+        assert_eq!(project.instances()[0].1["Weight"], 0.5);
         assert_eq!(
             project
                 .try_encode_interpolated_ufo_at("A", &[("Weight".into(), 0.5)].into())
@@ -777,7 +773,7 @@ mod tests {
             ),
             Some(("M1", Some("A-M1"), true))
         );
-        let destination = project.export_source.clone().unwrap();
+        let destination = project.export_source().unwrap().to_owned();
         assert!(!destination.exists());
         project.save().unwrap();
         let reloaded = Project::load(&destination).unwrap();

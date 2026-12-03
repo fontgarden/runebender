@@ -73,7 +73,7 @@ impl Workspace {
                 snapshot,
                 runebender::font::compiler::ExportCompileOptions::default(),
             )
-            .map_err(|error| error.message)
+            .map_err(String::from)
             .and_then(|compiled| run(source, compiled));
             *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
             notifications

@@ -239,6 +239,15 @@ struct LegacyItem {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NufoError {
+    /// The operating system could not access a source path.
+    Io {
+        /// The path involved.
+        path: std::path::PathBuf,
+        /// The filesystem error kind.
+        kind: std::io::ErrorKind,
+        /// The filesystem error message.
+        reason: String,
+    },
     /// The UFO source could not be read.
     Source {
         /// Location of the UFO.
@@ -251,7 +260,7 @@ pub enum NufoError {
         /// Glyph whose neural metadata was invalid.
         glyph: String,
         /// Cause in the metadata schema.
-        source: Box<NufoError>,
+        source: Box<Self>,
     },
     /// The stored property list could not decode as a neural item.
     UnreadableItem,
@@ -271,7 +280,9 @@ pub enum NufoError {
 impl std::fmt::Display for NufoError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Source { path, reason } => write!(f, "{}: {reason}", path.display()),
+            Self::Source { path, reason } | Self::Io { path, reason, .. } => {
+                write!(f, "{}: {reason}", path.display())
+            }
             Self::Canvas { glyph, source } => write!(f, "{glyph}: {source}"),
             Self::UnreadableItem => f.write_str("unreadable neural item"),
             Self::UnsupportedVersion(version) => {
@@ -363,9 +374,19 @@ impl Source {
     /// A canvas with an unreadable label is an error, not an empty canvas: training on a
     /// source must not quietly skip work.
     pub fn load(path: &std::path::Path) -> Result<Self, NufoError> {
-        let font = norad::Font::load(path).map_err(|error| NufoError::Source {
-            path: path.to_owned(),
-            reason: error.to_string(),
+        use norad::error::FontLoadError;
+        let font = norad::Font::load(path).map_err(|error| match error {
+            FontLoadError::AccessUfoDir(source) | FontLoadError::FeatureFile(source) => {
+                NufoError::Io {
+                    path: path.to_owned(),
+                    kind: source.kind(),
+                    reason: source.to_string(),
+                }
+            }
+            other => NufoError::Source {
+                path: path.to_owned(),
+                reason: other.to_string(),
+            },
         })?;
         let units_per_em = font
             .font_info

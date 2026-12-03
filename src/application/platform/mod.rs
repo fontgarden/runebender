@@ -42,7 +42,9 @@ pub(crate) mod font_worker {
         let bytes = compile_preview(snapshot)
             .await
             .map_err(|error| error.as_string().unwrap_or_else(|| format!("{error:?}")))?;
-        CompiledFont::from_bytes(bytes.to_vec()).map(Arc::new)
+        CompiledFont::from_bytes(bytes.to_vec())
+            .map(Arc::new)
+            .map_err(Into::into)
     }
 }
 

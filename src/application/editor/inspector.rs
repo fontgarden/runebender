@@ -894,7 +894,10 @@ impl Workspace {
     }
 
     fn feature_compile_verdict(&self, features: &str) -> Result<(), String> {
-        self.font.project.check_features(features)
+        self.font
+            .project
+            .check_features(features)
+            .map_err(Into::into)
     }
 
     fn feature_verdict_status(prefix: &str, verdict: Result<(), String>) -> String {

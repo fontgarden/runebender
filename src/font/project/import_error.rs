@@ -14,6 +14,13 @@ use crate::font::model::glyph_metadata::GlyphMetadataError;
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum SourceError {
+    /// An operating-system error occurred while accessing a source path.
+    Io {
+        /// Filesystem path involved in this operation.
+        path: PathBuf,
+        /// The underlying operating-system error.
+        source: std::io::Error,
+    },
     /// Reading or converting the selected source failed.
     Open {
         /// User-selected source path.
@@ -30,6 +37,7 @@ pub enum SourceError {
 impl fmt::Display for SourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
             Self::Open { reason, .. } | Self::Save(reason) | Self::SaveAs(reason) => {
                 f.write_str(reason)
             }
@@ -37,7 +45,30 @@ impl fmt::Display for SourceError {
     }
 }
 
-impl Error for SourceError {}
+impl Error for SourceError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Io { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+impl SourceError {
+    pub(crate) fn io(path: &std::path::Path, source: std::io::Error) -> Self {
+        Self::Io {
+            path: path.to_owned(),
+            source,
+        }
+    }
+
+    pub(crate) fn open(path: &std::path::Path, reason: String) -> Self {
+        Self::Open {
+            path: path.to_owned(),
+            reason,
+        }
+    }
+}
 
 impl From<SourceError> for String {
     fn from(error: SourceError) -> Self {
