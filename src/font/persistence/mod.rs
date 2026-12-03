@@ -18,11 +18,15 @@ pub(crate) mod ufo_codec;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
+use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::project::SourceInput;
 use crate::formats::glyphs_import::ConversionResult;
+
+const MAX_PRESERVED_FILE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PRESERVED_UFO_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Filesystem details outside canonical ownership that must survive an ordinary save.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -960,7 +964,8 @@ fn remove_any(path: &Path) {
 fn capture_preserved_files(root: &Path, font: &norad::Font) -> Result<PreservedFiles, String> {
     let managed = managed_ufo_files(font);
     let mut files = BTreeMap::new();
-    collect_preserved(root, root, &managed, &mut files)?;
+    let mut remaining = MAX_PRESERVED_UFO_BYTES;
+    collect_preserved(root, root, &managed, &mut files, &mut remaining)?;
     let glif_paths = font
         .layers
         .iter()
@@ -1018,6 +1023,7 @@ fn collect_preserved(
     directory: &Path,
     managed: &HashSet<PathBuf>,
     preserved: &mut BTreeMap<PathBuf, Vec<u8>>,
+    remaining: &mut u64,
 ) -> Result<(), String> {
     let entries =
         fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
@@ -1037,13 +1043,36 @@ fn collect_preserved(
             ));
         }
         if metadata.is_dir() {
-            collect_preserved(root, &path, managed, preserved)?;
+            collect_preserved(root, &path, managed, preserved, remaining)?;
         } else if metadata.is_file()
             && !managed.contains(&relative)
             && !relative.starts_with("data")
             && !relative.starts_with("images")
         {
-            let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let limit = MAX_PRESERVED_FILE_BYTES.min(*remaining);
+            let limit_error = || {
+                let scope = if *remaining < MAX_PRESERVED_FILE_BYTES {
+                    "128 MiB total preserved-file"
+                } else {
+                    "32 MiB per preserved file"
+                };
+                format!("{} exceeds the {scope} limit", relative.display())
+            };
+            if metadata.len() > limit {
+                return Err(limit_error());
+            }
+            let mut bytes = Vec::new();
+            let read = |error| format!("{}: {error}", path.display());
+            open_preserved_file(&path)
+                .map_err(read)?
+                .take(limit + 1)
+                .read_to_end(&mut bytes)
+                .map_err(read)?;
+            let length = bytes.len() as u64;
+            if length > limit {
+                return Err(limit_error());
+            }
+            *remaining -= length;
             preserved.insert(relative, bytes);
         } else if !metadata.is_file() {
             return Err(format!(
@@ -1053,6 +1082,25 @@ fn collect_preserved(
         }
     }
     Ok(())
+}
+
+fn open_preserved_file(path: &Path) -> std::io::Result<fs::File> {
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::{Mode, OFlags, open};
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        fs::File::from(open(path, flags, Mode::empty())?)
+    };
+    #[cfg(not(unix))]
+    let file = fs::File::open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "expected a regular UFO payload file",
+        ))
+    }
 }
 
 fn managed_ufo_files(font: &norad::Font) -> HashSet<PathBuf> {
@@ -1109,6 +1157,45 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn open_rejects_oversized_preserved_payloads() {
+        let scratch = Scratch::new("preserved-limits");
+        let ufo = scratch.0.join("Fixture.ufo");
+        write_ufo(&ufo, "Regular", false);
+        let payload = ufo.join("oversized.bin");
+        fs::File::create(payload)
+            .unwrap()
+            .set_len(MAX_PRESERVED_FILE_BYTES + 1)
+            .unwrap();
+        let error = ImportPlan::read(&ufo).unwrap_err();
+        assert!(
+            error.contains("oversized.bin") && error.contains("32 MiB"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn preserved_file_budget_is_shared_with_nested_directories() {
+        let scratch = Scratch::new("preserved-budget");
+        let nested = scratch.0.join("nested");
+        fs::create_dir(&nested).unwrap();
+        fs::write(scratch.0.join("one.bin"), [0; 4]).unwrap();
+        fs::write(nested.join("two.bin"), [0; 4]).unwrap();
+        let mut preserved = BTreeMap::new();
+        let mut remaining = 7;
+        let error = collect_preserved(
+            &scratch.0,
+            &scratch.0,
+            &HashSet::new(),
+            &mut preserved,
+            &mut remaining,
+        )
+        .unwrap_err();
+        assert!(error.contains("total preserved-file"), "{error}");
+        assert_eq!(remaining, 3);
+        assert_eq!(preserved.len(), 1);
     }
 
     #[test]

@@ -651,7 +651,7 @@ fn dropdown(
                             ),
                             move |app: &mut Workspace| {
                                 if !app.collapsed.remove(key) {
-                                    app.collapsed.insert(key);
+                                    app.collapsed.insert(key.into());
                                 }
                             },
                         )
@@ -720,7 +720,7 @@ fn details_view(
                     ),
                     move |app: &mut Workspace| {
                         if !app.collapsed.remove(key) {
-                            app.collapsed.insert(key);
+                            app.collapsed.insert(key.into());
                         }
                     },
                 )

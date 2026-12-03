@@ -183,7 +183,7 @@ where
                 height,
                 move |app: &mut Workspace| {
                     if !app.collapsed.remove(key) {
-                        app.collapsed.insert(key);
+                        app.collapsed.insert(key.into());
                     }
                 },
             ),
@@ -232,7 +232,7 @@ where
         ControlSize::Row.px(),
         move |app: &mut Workspace| {
             if !app.collapsed.remove(key) {
-                app.collapsed.insert(key);
+                app.collapsed.insert(key.into());
             }
         },
     ))

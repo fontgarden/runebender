@@ -763,7 +763,7 @@ mod tests {
         app.selected = app.font.index_of("A");
         app.set_theme("gray");
         assert!(!app.collapsed.contains("Sidebar Spacing"));
-        app.collapsed.insert("Sidebar Spacing");
+        app.collapsed.insert("Sidebar Spacing".into());
         let blocks = specimen(&app);
         assert!(blocks.blocks.len() >= 3);
         assert_eq!(blocks.blocks.last().unwrap().key, "Sidebar Spacing");
@@ -797,7 +797,7 @@ mod tests {
             ("Basic Latin", 2),
         ] {
             if !app.collapsed.remove(key) {
-                app.collapsed.insert(key);
+                app.collapsed.insert(key.into());
             }
             let next = proof_view(&app);
             harness.edit_root_widget(|root| {

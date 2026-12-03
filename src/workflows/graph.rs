@@ -878,12 +878,21 @@ impl NodeGraph {
 
     /// Adds a node and returns its id.
     pub fn add(&mut self, type_name: &str, pos: [f32; 2]) -> u32 {
+        self.add_with_values(type_name, pos, BTreeMap::new())
+    }
+
+    pub(crate) fn add_with_values(
+        &mut self,
+        type_name: &str,
+        pos: [f32; 2],
+        values: BTreeMap<String, Value>,
+    ) -> u32 {
         let id = self.next_id();
         self.nodes.push(Node {
             id,
             type_name: type_name.into(),
             pos,
-            values: BTreeMap::new(),
+            values,
         });
         id
     }

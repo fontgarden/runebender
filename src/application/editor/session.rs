@@ -17,6 +17,7 @@ use crate::application::platform::host;
 use crate::application::view::canvas::grid::cells_of;
 use crate::application::view::panels::sections::metric_bufs;
 use crate::application::workspace::{MetadataEdit, Mode, Tab, TextContext, Tool, Workspace};
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -2884,22 +2885,26 @@ impl Workspace {
         if !matches!(self.mode, Mode::Editor(_)) {
             self.collapsed.remove("Coordinates");
             self.collapsed.remove("Curves");
-            self.collapsed.extend([
-                "Proof",
-                "Transformations",
-                "Path Operations",
-                "Editor Glyph",
-                "Background",
-                "Mark",
-                "Shaping",
-                "Related",
-                "Measure",
-                "Samples",
-                "Neural",
-                "Local AI Shapes",
-            ]);
+            self.collapsed.extend(
+                [
+                    "Proof",
+                    "Transformations",
+                    "Path Operations",
+                    "Editor Glyph",
+                    "Background",
+                    "Mark",
+                    "Shaping",
+                    "Related",
+                    "Measure",
+                    "Samples",
+                    "Neural",
+                    "Local AI Shapes",
+                ]
+                .map(Cow::Borrowed),
+            );
             if self.font.master_count() == 1 {
-                self.collapsed.extend(["Editor Layers", "Editor Axes"]);
+                self.collapsed
+                    .extend(["Editor Layers", "Editor Axes"].map(Cow::Borrowed));
             }
         }
         self.mode = Mode::Editor(index);

@@ -776,19 +776,15 @@ impl Workspace {
         let Some(path) = dialogs::image(start) else {
             return;
         };
-        let traced = std::fs::read(&path)
-            .map_err(|error| error.to_string())
-            .and_then(|bytes| {
-                runebender::formats::image_trace::trace_image(
-                    &bytes,
-                    &runebender::formats::image_trace::TraceConfig {
-                        target_height: (self.font.ascender() - self.font.descender()).max(1.0),
-                        y_offset: self.font.descender(),
-                        advance: self.session.advance().max(1.0),
-                        ..Default::default()
-                    },
-                )
-            });
+        let traced = runebender::formats::image_trace::trace_image_file(
+            &path,
+            &runebender::formats::image_trace::TraceConfig {
+                target_height: (self.font.ascender() - self.font.descender()).max(1.0),
+                y_offset: self.font.descender(),
+                advance: self.session.advance().max(1.0),
+                ..Default::default()
+            },
+        );
         match traced {
             Ok(glyph) => {
                 let count = glyph.len();

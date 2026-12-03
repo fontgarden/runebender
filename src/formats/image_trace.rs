@@ -9,15 +9,20 @@
 //! [`trace_image_calibrated`] retains the tracer's structured points and maps
 //! the full source image into font coordinates without fitting the ink box.
 
+use std::io::{Cursor, Read as _};
+use std::path::Path;
+
+use img2bez::image::{ImageReader, guess_format};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::outline::drawing::{DrawingContour, DrawingPoint, DrawingPointType};
 
-const MAX_CALIBRATED_IMAGE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_CALIBRATED_IMAGE_EDGE: u32 = 1_024;
-const MAX_CALIBRATED_IMAGE_PIXELS: u64 = 262_144;
+const MAX_TRACE_IMAGE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_TRACE_IMAGE_EDGE: u32 = 1_024;
+const MAX_TRACE_IMAGE_PIXELS: u64 = 262_144;
 const TRACE_EM_HEIGHT: f64 = 1_088.0;
+const TRACE_IMAGE_SIZE_ERROR: &str = "trace needs 1 to 4194304 encoded image bytes";
 
 /// Explicit mapping from top-left image pixel boundaries into font coordinates.
 ///
@@ -96,23 +101,7 @@ pub fn trace_image_calibrated(
     invert: bool,
 ) -> Result<CalibratedTrace, String> {
     use img2bez::PointKind;
-    use img2bez::image::{ImageReader, guess_format};
-
-    if image_bytes.is_empty() || image_bytes.len() > MAX_CALIBRATED_IMAGE_BYTES {
-        return Err("calibrated trace needs 1 to 4194304 encoded image bytes".into());
-    }
-    let format = guess_format(image_bytes).map_err(|error| format!("image format: {error}"))?;
-    let (width, height) = ImageReader::with_format(std::io::Cursor::new(image_bytes), format)
-        .into_dimensions()
-        .map_err(|error| format!("image dimensions: {error}"))?;
-    if width == 0
-        || height == 0
-        || width > MAX_CALIBRATED_IMAGE_EDGE
-        || height > MAX_CALIBRATED_IMAGE_EDGE
-        || u64::from(width) * u64::from(height) > MAX_CALIBRATED_IMAGE_PIXELS
-    {
-        return Err("calibrated trace image exceeds 1024-pixel edge or 262144 pixels".into());
-    }
+    let (width, height) = trace_image_dimensions(image_bytes)?;
     calibration.validate(height)?;
 
     let mut options = img2bez::TraceOptions::for_profile(img2bez::Profile::Wild);
@@ -170,6 +159,29 @@ pub fn trace_image_calibrated(
     })
 }
 
+fn image_dimensions(image_bytes: &[u8]) -> Result<(u32, u32), String> {
+    let format = guess_format(image_bytes).map_err(|error| format!("image format: {error}"))?;
+    ImageReader::with_format(Cursor::new(image_bytes), format)
+        .into_dimensions()
+        .map_err(|error| format!("image dimensions: {error}"))
+}
+
+fn trace_image_dimensions(image_bytes: &[u8]) -> Result<(u32, u32), String> {
+    if image_bytes.is_empty() || image_bytes.len() > MAX_TRACE_IMAGE_BYTES {
+        return Err(TRACE_IMAGE_SIZE_ERROR.into());
+    }
+    let (width, height) = image_dimensions(image_bytes)?;
+    if width == 0
+        || height == 0
+        || width > MAX_TRACE_IMAGE_EDGE
+        || height > MAX_TRACE_IMAGE_EDGE
+        || u64::from(width) * u64::from(height) > MAX_TRACE_IMAGE_PIXELS
+    {
+        return Err("trace image exceeds 1024-pixel edge or 262144 pixels".into());
+    }
+    Ok((width, height))
+}
+
 /// Where the traced outline lands in the em.
 #[derive(Clone, Copy, Debug)]
 pub struct TraceConfig {
@@ -208,9 +220,7 @@ pub fn trace_image(
     image_bytes: &[u8],
     config: &TraceConfig,
 ) -> Result<crate::font::ImportedContours, String> {
-    if image_bytes.is_empty() {
-        return Err("image bytes are empty".to_string());
-    }
+    trace_image_dimensions(image_bytes)?;
     let mut opts = img2bez::TraceOptions::for_profile(img2bez::Profile::Wild);
     opts.verbose = false;
     opts.em_height = config.target_height.max(1.0);
@@ -226,6 +236,23 @@ pub fn trace_image(
     let glyph = norad::Glyph::parse_raw(glyph.to_glif().as_bytes())
         .map_err(|e| format!("parse traced glif: {e}"))?;
     crate::formats::ufo::decode_contours(&glyph.contours)
+}
+
+/// Read and trace an image file, limiting the encoded bytes before allocating the whole input.
+pub fn trace_image_file(
+    path: &Path,
+    config: &TraceConfig,
+) -> Result<crate::font::ImportedContours, String> {
+    let error = |error| format!("{}: {error}", path.display());
+    let file = std::fs::File::open(path).map_err(error)?;
+    if file.metadata().map_err(error)?.len() > MAX_TRACE_IMAGE_BYTES as u64 {
+        return Err(TRACE_IMAGE_SIZE_ERROR.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_TRACE_IMAGE_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(error)?;
+    trace_image(&bytes, config)
 }
 
 #[cfg(test)]
@@ -293,6 +320,25 @@ mod tests {
     }
 
     #[test]
+    fn trace_rejects_oversized_images_before_tracing() {
+        let configuration = TraceConfig::default();
+        let too_many_bytes = vec![0; MAX_TRACE_IMAGE_BYTES + 1];
+        assert_eq!(
+            trace_image(&too_many_bytes, &configuration).unwrap_err(),
+            TRACE_IMAGE_SIZE_ERROR
+        );
+        for (width, height) in [(1_025, 8), (513, 513)] {
+            let compressed = square_at(width, height, 0, 0, 2);
+            assert!(compressed.len() < MAX_TRACE_IMAGE_BYTES);
+            let error = trace_image(&compressed, &configuration).unwrap_err();
+            assert!(
+                error.contains("1024-pixel edge or 262144 pixels"),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
     fn calibrated_trace_preserves_padding_scale_translation_and_y_direction() {
         let calibration = TraceCalibration {
             font_units_per_pixel: 2.0,
@@ -336,7 +382,7 @@ mod tests {
         assert!(trace_image_calibrated(&[], calibration, false).is_err());
         assert!(trace_image_calibrated(b"not an image", calibration, false).is_err());
         assert!(
-            trace_image_calibrated(&vec![0; MAX_CALIBRATED_IMAGE_BYTES + 1], calibration, false)
+            trace_image_calibrated(&vec![0; MAX_TRACE_IMAGE_BYTES + 1], calibration, false)
                 .is_err()
         );
         assert!(
@@ -498,7 +544,6 @@ fn placed_contours(
     grid_spacing: f64,
 ) -> Result<Vec<norad::Contour>, String> {
     use img2bez::PointKind;
-    use img2bez::image::{ImageReader, guess_format};
 
     if image_bytes.is_empty() {
         return Err("image bytes are empty".into());
@@ -512,10 +557,7 @@ fn placed_contours(
     {
         return Err("a placed trace needs an image that is scaled evenly and not rotated".into());
     }
-    let format = guess_format(image_bytes).map_err(|error| format!("image format: {error}"))?;
-    let (width, height) = ImageReader::with_format(std::io::Cursor::new(image_bytes), format)
-        .into_dimensions()
-        .map_err(|error| format!("image dimensions: {error}"))?;
+    let (width, height) = image_dimensions(image_bytes)?;
     if width == 0 || height == 0 || u64::from(width) * u64::from(height) > MAX_PLACED_IMAGE_PIXELS {
         return Err("a placed trace needs an image of 1 to 64 million pixels".into());
     }

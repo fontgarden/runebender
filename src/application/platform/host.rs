@@ -19,6 +19,7 @@ use crate::application::view::panels::tabs::Rail;
 use crate::application::workspace::{Mode, Sel, Sort, Tab, TextContext, Tool, Workspace};
 use runebender::GlyphCategory;
 use runebender::outline::glyph_paths::round_units;
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::path::Path as FsPath;
 use std::sync::Arc;
@@ -239,37 +240,37 @@ impl Workspace {
             // Headless frames can start with sections folded:
             // `RUNEBENDER_COLLAPSED=Kerning,Groups`.
             collapsed: {
-                let mut set: std::collections::HashSet<&'static str> = options
-                    .collapsed
-                    .iter()
-                    .map(|t| &*Box::leak(t.clone().into_boxed_str()))
-                    .collect();
+                let mut set: std::collections::HashSet<_> =
+                    options.collapsed.iter().cloned().map(Cow::Owned).collect();
                 // Axes and Masters start expanded together in the Axes tab.
-                set.extend([
-                    "Global Scripts",
-                    "Filters",
-                    "Sidebar Waterfall",
-                    "Basic Latin",
-                    "Basic Arabic",
-                    "Basic Hebrew",
-                    "Coordinates",
-                    "Transformations",
-                    "Curves",
-                    "Font info",
-                    "Dimensions",
-                    "Advanced",
-                    "Kerning",
-                    "Groups",
-                    "Compare",
-                    "Features",
-                    "Layers",
-                    "Related",
-                    "Mark",
-                    "Shaping",
-                    "Path Operations",
-                    "Background",
-                    "Measure",
-                ]);
+                set.extend(
+                    [
+                        "Global Scripts",
+                        "Filters",
+                        "Sidebar Waterfall",
+                        "Basic Latin",
+                        "Basic Arabic",
+                        "Basic Hebrew",
+                        "Coordinates",
+                        "Transformations",
+                        "Curves",
+                        "Font info",
+                        "Dimensions",
+                        "Advanced",
+                        "Kerning",
+                        "Groups",
+                        "Compare",
+                        "Features",
+                        "Layers",
+                        "Related",
+                        "Mark",
+                        "Shaping",
+                        "Path Operations",
+                        "Background",
+                        "Measure",
+                    ]
+                    .map(Cow::Borrowed),
+                );
                 // A headless start on a script or category shows its group.
                 if start_script.is_some() {
                     set.remove("Global Scripts");

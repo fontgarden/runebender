@@ -83,18 +83,24 @@ fn start_preview(snapshot: Vec<u8>, job: runebender::font::compiler::PreviewJob)
     });
 }
 
-fn demo_state() -> (AppState, MemoryBookkeeping) {
+fn demo_state() -> Result<(AppState, MemoryBookkeeping), String> {
     let files = parse_bundle(include_bytes!("../../web/target/demo.bundle"))
-        .expect("the bundled Virtua Grotesk sources have a valid manifest");
-    let opened =
-        open_memory_project(None, &files).expect("the bundled Virtua Grotesk project opens");
+        .map_err(|error| format!("could not read the bundled Virtua Grotesk files: {error}"))?;
+    let opened = open_memory_project(None, &files)
+        .map_err(|error| format!("could not open the bundled Virtua Grotesk: {error}"))?;
     opened.project.set_preview_worker(start_preview);
-    let mut workspace = Workspace::from_model(FontModel::from_project(opened.project)).unwrap();
+    let mut workspace = Workspace::from_model(FontModel::from_project(opened.project))?;
     // Open a real, editable graph in memory so Graph is useful on first visit.
     workspace.new_graph_file();
-    let graph = serde_json::from_str(include_str!("../../web/demo.graph.json")).unwrap();
+    let graph = serde_json::from_str(include_str!("../../web/demo.graph.json"))
+        .map_err(|error| format!("could not read the example graph: {error}"))?;
     workspace.graph_changed(graph);
-    workspace.graph.open.as_mut().unwrap().path = "example.graph.json".into();
+    let graph = workspace
+        .graph
+        .open
+        .as_mut()
+        .ok_or("could not open the example graph")?;
+    graph.path = "example.graph.json".into();
     workspace.mode = Mode::Overview;
     workspace.note = "Browser session — Save As to keep an editable copy".into();
     let app = AppState {
@@ -103,7 +109,7 @@ fn demo_state() -> (AppState, MemoryBookkeeping) {
         notice: None,
         running: true,
     };
-    (app, opened.bookkeeping)
+    Ok((app, opened.bookkeeping))
 }
 
 trait BrowserApp {
@@ -113,7 +119,7 @@ trait BrowserApp {
     fn advance_animation(&mut self, elapsed_ms: f64) -> bool;
     fn scene(&mut self, elapsed_ms: f64) -> Scene;
     fn dimensions(&self) -> (u32, u32);
-    fn state(&self) -> String;
+    fn state(&self) -> Result<String, String>;
     fn feedback(&mut self) -> String;
     fn access_action(&mut self, id: &str, kind: &str, anchor: usize, focus: usize);
     fn text(&mut self, kind: u8, text: String);
@@ -676,9 +682,55 @@ where
             .handle_text_event(TextEvent::WindowFocusChange(focused));
         self.drain();
     }
-    fn state(&self) -> String {
-        let w = self.app.workspace.as_ref().unwrap();
-        serde_json::json!({"source":w.font.document_source().display().to_string(),"graph":w.graph.open.as_ref().map(|g| &g.graph),"simd":cfg!(target_feature="simd128"),"scale":self.scale,"mode":match w.mode { Mode::Overview=>"overview",Mode::Editor(_)=>"editor",Mode::Graph=>"graph" },"modified":w.modified,"tool":format!("{:?}",w.tool),"interpolation": if w.interpolation_is_active() {w.interpolation_canvas().ok().map(|data| serde_json::json!({"selected":data.selected,"progress":w.interpolation.progress,"interval":w.interpolation.interval,"records":w.font.project.hoi_trajectories().ok(),"comparison":data.comparison_status,"preview_only":data.preview_only}))} else {None},"glyph":w.session.glyph_name,"selected_points":w.selected_points(),"glyph_count":w.font.glyphs.len(),"note":w.note,"points":w.session.points().into_iter().map(|p|(p.point.x,p.point.y)).collect::<Vec<_>>(),"zoom":w.session.viewport.zoom}).to_string()
+    fn state(&self) -> Result<String, String> {
+        let workspace = self
+            .app
+            .workspace
+            .as_ref()
+            .ok_or("the browser editor has no open font")?;
+        let mode = match workspace.mode {
+            Mode::Overview => "overview",
+            Mode::Editor(_) => "editor",
+            Mode::Graph => "graph",
+        };
+        let interpolation = workspace
+            .interpolation_is_active()
+            .then(|| {
+                workspace.interpolation_canvas().ok().map(|data| {
+                    serde_json::json!({
+                        "selected": data.selected,
+                        "progress": workspace.interpolation.progress,
+                        "interval": workspace.interpolation.interval,
+                        "records": workspace.font.project.hoi_trajectories().ok(),
+                        "comparison": data.comparison_status,
+                        "preview_only": data.preview_only,
+                    })
+                })
+            })
+            .flatten();
+        let points: Vec<_> = workspace
+            .session
+            .points()
+            .into_iter()
+            .map(|point| (point.point.x, point.point.y))
+            .collect();
+        Ok(serde_json::json!({
+            "source": workspace.font.document_source().display().to_string(),
+            "graph": workspace.graph.open.as_ref().map(|graph| &graph.graph),
+            "simd": cfg!(target_feature="simd128"),
+            "scale": self.scale,
+            "mode": mode,
+            "modified": workspace.modified,
+            "tool": format!("{:?}", workspace.tool),
+            "interpolation": interpolation,
+            "glyph": workspace.session.glyph_name,
+            "selected_points": workspace.selected_points(),
+            "glyph_count": workspace.font.glyphs.len(),
+            "note": workspace.note,
+            "points": points,
+            "zoom": workspace.session.viewport.zoom,
+        })
+        .to_string())
     }
 }
 fn create<V, F>(
@@ -687,7 +739,7 @@ fn create<V, F>(
     width: u32,
     height: u32,
     scale: f64,
-) -> Box<dyn BrowserApp>
+) -> Result<Box<dyn BrowserApp>, JsError>
 where
     V: WidgetView<AppState, Widget: Sized> + 'static,
     F: Fn(&mut AppState) -> V + 'static,
@@ -695,7 +747,9 @@ where
     let runtime = Arc::new(
         tokio::runtime::Builder::new_current_thread()
             .build()
-            .unwrap(),
+            .map_err(|error| {
+                JsError::new(&format!("could not start the browser runtime: {error}"))
+            })?,
     );
     let mut ctx = xilem::ViewCtx::new(Arc::new(BrowserProxy), runtime);
     let view = logic(&mut app);
@@ -741,7 +795,7 @@ where
     host.drain();
     host.rebuild();
     host.drain();
-    Box::new(host)
+    Ok(Box::new(host))
 }
 #[wasm_bindgen]
 #[expect(
@@ -757,19 +811,19 @@ pub struct BrowserEditor {
 #[wasm_bindgen]
 impl BrowserEditor {
     #[wasm_bindgen(constructor)]
-    pub fn new(width: u32, height: u32, scale: f64) -> Self {
+    pub fn new(width: u32, height: u32, scale: f64) -> Result<Self, JsError> {
         console_error_panic_hook::set_once();
-        Self {
+        Ok(Self {
             software: imaging_vello_cpu::VelloCpuRenderer::new(1, 1),
             software_pixels: None,
             host: create(
-                demo_state(),
+                demo_state().map_err(|error| JsError::new(&error))?,
                 |app| sized_box(root_logic(app)),
                 width,
                 height,
                 scale,
-            ),
-        }
+            )?,
+        })
     }
     pub fn pointer(&mut self, event: &web_sys::PointerEvent, kind: &str, count: u8, scale: f64) {
         use ui_events_web::pointer as dom;
@@ -852,13 +906,13 @@ impl BrowserEditor {
         )?;
         context.put_image_data(&image, 0., 0.)
     }
-    pub fn frame(&mut self, elapsed_ms: f64) -> Vec<u8> {
+    pub fn frame(&mut self, elapsed_ms: f64) -> Result<Vec<u8>, JsError> {
         let (width, height) = self.host.dimensions();
         let mut scene = self.host.scene(elapsed_ms);
         self.software
             .render_source(&mut scene, width, height)
-            .unwrap()
-            .data
+            .map(|pixels| pixels.data)
+            .map_err(|error| JsError::new(&error.to_string()))
     }
     pub fn access_action(&mut self, id: &str, kind: &str, anchor: usize, focus: usize) {
         self.host.access_action(id, kind, anchor, focus);
@@ -872,8 +926,8 @@ impl BrowserEditor {
     pub fn focus(&mut self, focused: bool) {
         self.host.focus(focused);
     }
-    pub fn state(&self) -> String {
-        self.host.state()
+    pub fn state(&self) -> Result<String, JsError> {
+        self.host.state().map_err(|error| JsError::new(&error))
     }
     /// Open a UFO or designspace folder the page read: `ufo_name` when the folder is the UFO.
     /// Returns an empty string, or the error.

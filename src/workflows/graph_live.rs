@@ -191,37 +191,28 @@ fn specimen_script_type() -> NodeType {
 /// the graph never executes it.
 pub fn comparison_starter(source_id: SourceId) -> NodeGraph {
     let mut graph = NodeGraph::default();
-    let source = graph.add("live.font", [32.0, 32.0]);
-    graph
-        .node_mut(source)
-        .unwrap()
-        .values
-        .insert("source".into(), json!(source_id.0));
-    let unchanged = graph.add("live.proof", [640.0, 32.0]);
-    graph
-        .node_mut(unchanged)
-        .unwrap()
-        .values
-        .insert("recipe".into(), default_proof_recipe());
+    let source = graph.add_with_values(
+        "live.font",
+        [32.0, 32.0],
+        [("source".into(), json!(source_id.0))].into(),
+    );
+    let unchanged = graph.add_with_values(
+        "live.proof",
+        [640.0, 32.0],
+        [("recipe".into(), default_proof_recipe())].into(),
+    );
     graph.connect(source, "font", unchanged, "font");
-    let python = graph.add("live.python", [336.0, 32.0]);
-    graph
-        .node_mut(python)
-        .unwrap()
-        .values
-        .insert("code".into(), json!(""));
-    graph
-        .node_mut(python)
-        .unwrap()
-        .values
-        .insert("parameters".into(), json!({}));
+    let python = graph.add_with_values(
+        "live.python",
+        [336.0, 32.0],
+        [("code".into(), json!("")), ("parameters".into(), json!({}))].into(),
+    );
     graph.connect(source, "font", python, "font");
-    let changed = graph.add("live.proof", [928.0, 32.0]);
-    graph
-        .node_mut(changed)
-        .unwrap()
-        .values
-        .insert("recipe".into(), default_proof_recipe());
+    let changed = graph.add_with_values(
+        "live.proof",
+        [928.0, 32.0],
+        [("recipe".into(), default_proof_recipe())].into(),
+    );
     graph.connect(python, "font", changed, "font");
     graph
 }
@@ -392,21 +383,16 @@ pub fn specimen_starter(source_id: SourceId, recipes: Vec<Value>) -> NodeGraph {
     const NODE_CHROME: f32 = 80.0;
     const GAP: f32 = 32.0;
     let mut graph = NodeGraph::default();
-    let source = graph.add("live.font", [32.0, 32.0]);
-    graph
-        .node_mut(source)
-        .unwrap()
-        .values
-        .insert("source".into(), json!(source_id.0));
+    let source = graph.add_with_values(
+        "live.font",
+        [32.0, 32.0],
+        [("source".into(), json!(source_id.0))].into(),
+    );
     let mut y = 32.0_f32;
     for recipe in recipes {
         let height = recipe_raster(&recipe).map_or(144.0, |[w, h]| CONTENT_WIDTH * h / w.max(1.0));
-        let proof = graph.add("live.proof", [336.0, y]);
-        graph
-            .node_mut(proof)
-            .unwrap()
-            .values
-            .insert("recipe".into(), recipe);
+        let proof =
+            graph.add_with_values("live.proof", [336.0, y], [("recipe".into(), recipe)].into());
         graph.connect(source, "font", proof, "font");
         #[allow(
             clippy::cast_possible_truncation,

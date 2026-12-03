@@ -12,6 +12,7 @@ use crate::application::view::canvas;
 use crate::application::view::canvas::grid::Cell;
 use crate::application::view::panels::tabs::Rail;
 use runebender::GlyphCategory;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -276,7 +277,7 @@ pub(crate) struct Workspace {
     /// Whether the right column is folded away.
     pub(crate) right_collapsed: bool,
     /// Sidebar groups that are folded shut, by title.
-    pub(crate) collapsed: std::collections::HashSet<&'static str>,
+    pub(crate) collapsed: std::collections::HashSet<Cow<'static, str>>,
     pub(crate) sel: Sel,
     pub(crate) sort: Sort,
     /// Categories whose subfilter rows are open, by display name,
