@@ -29,19 +29,10 @@ pub(crate) enum Sort {
 type QaResult = Result<QaReport, String>;
 
 /// The profile and glyphset captured when a QA check starts.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct QaSettings {
     pub(crate) profile: QaProfile,
     pub(crate) glyphset: Option<&'static str>,
-}
-
-impl Default for QaSettings {
-    fn default() -> Self {
-        Self {
-            profile: QaProfile::default(),
-            glyphset: None,
-        }
-    }
 }
 
 /// Which findings the open QA panel displays.
