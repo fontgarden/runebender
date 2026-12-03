@@ -1055,6 +1055,7 @@ mod vertical_tests {
         let unkerned = font
             .shape_vertical("一", &[("vkrn".into(), false)], None, None)
             .unwrap();
-        assert_eq!(shaped[0].y_advance - unkerned[0].y_advance, -40.0);
+        // HarfRust subtracts the GPOS YAdvance from the signed top-to-bottom advance.
+        assert_eq!(shaped[0].y_advance - unkerned[0].y_advance, 40.0);
     }
 }
