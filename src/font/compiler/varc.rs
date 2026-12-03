@@ -89,7 +89,7 @@ pub(super) fn project_axes(
             }
             let components = layer.shapes.iter_mut().filter_map(|shape| match shape {
                 Shape::Component(component) => Some(component),
-                Shape::Path(_) => None,
+                Shape::Path(_) | Shape::FormatSpecific(_) => None,
             });
             for (component, authored) in components.zip(drawing.components()) {
                 if let Some(axes) = local_axes.get(&component.reference) {
@@ -170,7 +170,12 @@ impl Plan {
     /// Take the per-glyph variable placements before fontc consumes the source.
     pub(super) fn take(font: &mut Font) -> Result<Self, String> {
         // fontc assigns .notdef GID zero and appends generated glyphs after the source order.
-        if let Some(index) = font.glyphs.iter().position(|glyph| glyph.name == ".notdef") {
+        if let Some(index) = font
+            .glyphs
+            .0
+            .iter()
+            .position(|glyph| glyph.name == ".notdef")
+        {
             font.glyphs.0[..=index].rotate_right(1);
         }
         let offset = usize::from(font.glyphs.0.first().is_none_or(|g| g.name != ".notdef"));
@@ -187,7 +192,7 @@ impl Plan {
             if !glyph.layers.iter().any(|layer| layer.is_smart_composite()) {
                 continue;
             }
-            let mut layers = Vec::new();
+            let mut layers: Vec<LayerComponents> = Vec::new();
             let mut own_paths = false;
             for layer in &mut glyph.layers {
                 let location = layer.location.as_ref().or_else(|| match &layer.master {

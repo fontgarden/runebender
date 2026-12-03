@@ -1276,9 +1276,9 @@ mod canonical_render_tests {
         assert_eq!(actual.bounding_box().width(), 350.0);
         // TrueType can reverse a contour or choose a different start point.
         for point in [
-            kurbo::Point::new(50.0, 50.0),
-            kurbo::Point::new(350.0, 90.0),
-            kurbo::Point::new(400.0, 90.0),
+            Point::new(50.0, 50.0),
+            Point::new(350.0, 90.0),
+            Point::new(400.0, 90.0),
         ] {
             assert_eq!(actual.winding(point).abs(), expected.winding(point).abs());
         }
