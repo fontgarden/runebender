@@ -9,10 +9,9 @@ use std::collections::HashMap;
 use std::path::Path as FsPath;
 #[cfg(test)]
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{
-    OnceLock,
     atomic::{AtomicBool, Ordering},
     mpsc,
 };
@@ -202,7 +201,7 @@ type ParkedEntries = (u64, Vec<GlyphEntry>, Arc<HashMap<String, usize>>);
 
 /// The theme whose mark names label glyph entries, parsed once.
 fn mark_theme() -> Option<&'static Theme> {
-    static THEME: std::sync::OnceLock<Option<Theme>> = std::sync::OnceLock::new();
+    static THEME: OnceLock<Option<Theme>> = OnceLock::new();
     THEME.get_or_init(|| theme::load_theme("gray")).as_ref()
 }
 
@@ -1722,7 +1721,7 @@ pub(crate) type MasterOutlines = Arc<HashMap<String, Arc<BezPath>>>;
 pub(crate) struct LiveLayout {
     /// The shaping font, or the last one that could be built.
     pub(crate) font: Option<Arc<Vec<u8>>>,
-    layout_options: Arc<std::sync::OnceLock<runebender::text::layout_options::LayoutOptions>>,
+    layout_options: Arc<OnceLock<runebender::text::layout_options::LayoutOptions>>,
     /// Why the current font state could not be built.
     pub(crate) error: Option<String>,
     /// The values at the location that came from the nearest master instead of the
@@ -1889,7 +1888,7 @@ struct LiveLayoutCache {
     /// How a gesture on that layer reaches `inputs`.
     basis: Arc<runebender::text::layout_tables::OverrideBasis>,
     font: Option<Arc<Vec<u8>>>,
-    layout_options: Arc<std::sync::OnceLock<runebender::text::layout_options::LayoutOptions>>,
+    layout_options: Arc<OnceLock<runebender::text::layout_options::LayoutOptions>>,
     error: Option<String>,
     diagnostics: Arc<Vec<runebender::text::layout_tables::LayoutDiagnostic>>,
     advances: Arc<HashMap<String, f64>>,

@@ -484,7 +484,7 @@ pub(crate) struct AppState {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct OpenedFont {
-    pub(crate) font: crate::application::font_model::FontModel,
+    pub(crate) font: FontModel,
     pub(crate) roots: Vec<std::path::PathBuf>,
     pub(crate) fingerprint: u64,
 }
