@@ -36,6 +36,14 @@ html, body {
   height: 100%;
   pointer-events: none;
 }
+#drafts { min-inline-size: 0; }
+#drafts .checkpoint-choices {
+  display: grid;
+  gap: .25em;
+  max-block-size: 36vh;
+  overflow: auto;
+}
+#drafts label { overflow-wrap: anywhere; }
 #semantics {
   position: fixed;
   inset: 0;

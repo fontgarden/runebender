@@ -198,10 +198,14 @@ async function verifyRecoveryGovernance(browser) {
     await ephemeral.close();
 
     await page.goto(url);
-    const options = page.locator('#drafts option');
+    const options = page.getByRole('group', { name: 'Local checkpoint' }).getByRole('radio');
     await options.first().waitFor({ state: 'attached' });
     assert.deepEqual(await options.evaluateAll(elements => elements.map(el => el.value)),
       Array.from({ length: 8 }, (_, i) => `fixture-${i}`), 'only the latest unexpired checkpoints are offered');
+    assert.equal(await options.first().isChecked(), true, 'the most recent checkpoint is selected');
+    await options.first().focus();
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await options.nth(1).isChecked(), true, 'arrow keys select another checkpoint');
     page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button', { name: 'Clear local recovery data', exact: true }).click();
     await page.waitForFunction(checkpointAfter, 'empty');
@@ -330,7 +334,8 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     await reopened.goto(url);
     const dialog = reopened.locator('#recovery');
     await dialog.waitFor({ state: 'visible' });
-    assert.match(await dialog.locator('option').innerText(), /HOIShapes/);
+    assert.equal(await dialog.getByRole('radio', { name: /HOIShapes/ }).isChecked(), true,
+      'the recovered session is the selected checkpoint');
     await dialog.getByRole('button', { name: 'Recover', exact: true }).click();
     await reopened.waitForFunction(() => window.runebender);
     const recovered = await reopened.evaluate(() => window.runebender.state());

@@ -13,7 +13,10 @@
 <dialog id="recovery" aria-labelledby="recovery-title">
 <h2 id="recovery-title">Recover a font session</h2>
 <form method="dialog">
-<label>Local checkpoint <select id="drafts"></select></label>
+<fieldset id="drafts">
+<legend>Local checkpoint</legend>
+<div class="checkpoint-choices"></div>
+</fieldset>
 <p>Recover an editable copy. The original font folder will stay on disk.</p>
 <button value="restore" autofocus>Recover</button>
 <button value="later">Later</button>

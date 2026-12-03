@@ -15,7 +15,18 @@ async function exercise(engine) {
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
       window.policyViolations = [];
-      document.addEventListener('securitypolicyviolation', event => window.policyViolations.push(event.effectiveDirective));
+      document.addEventListener('securitypolicyviolation', event => {
+        window.policyViolations.push({
+          directive: event.effectiveDirective,
+          blockedUri: event.blockedURI,
+          source: event.sourceFile,
+          line: event.lineNumber,
+          column: event.columnNumber,
+          target: event.target instanceof Element
+            ? { tag: event.target.localName, id: event.target.id, className: event.target.className }
+            : null,
+        });
+      });
     });
     await page.goto(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
     await page.waitForFunction(() => window.runebender?.metrics().frames);
@@ -195,7 +206,10 @@ async function exercise(engine) {
 }
 
 (async () => {
-  for (const engine of [chromium, firefox, webkit]) {
+  const engines = [chromium, firefox, webkit];
+  const selected = process.env.RUNEBENDER_ENGINE;
+  if (selected) assert.ok(engines.some(engine => engine.name() === selected), `Unknown browser engine: ${selected}`);
+  for (const engine of engines.filter(engine => !selected || engine.name() === selected)) {
     console.log(`Checking accessibility in ${engine.name()}`);
     await exercise(engine);
   }

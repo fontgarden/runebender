@@ -180,17 +180,26 @@ export function fontRecovery({ capture, restore, warn, ephemeral = false }) {
     const choices = all.filter(item => !active.has(lock(item.id))).sort((a, b) => b.savedAt - a.savedAt);
     if (!choices.length) return false;
     const dialog = document.querySelector('#recovery');
-    const select = document.querySelector('#drafts');
-    select.replaceChildren(...choices.map(item => new Option(
-      item.name + ' · ' + new Date(item.savedAt).toLocaleString(), item.id)));
+    const picker = dialog.querySelector('#drafts');
+    picker.querySelector('.checkpoint-choices').replaceChildren(...choices.map((item, index) => {
+      const choice = document.createElement('input');
+      choice.type = 'radio';
+      choice.name = 'checkpoint';
+      choice.value = item.id;
+      choice.checked = index === 0;
+      const label = document.createElement('label');
+      label.append(choice, item.name + ' · ' + new Date(item.savedAt).toLocaleString());
+      return label;
+    }));
+    const selected = () => picker.querySelector('input:checked').value;
     // A checkpoint written without a lifetime lock may still belong to a running editor.
-    const canRemove = () => Boolean(locks && choices.find(item => item.id === select.value)?.lockProtected);
+    const canRemove = () => Boolean(locks && choices.find(item => item.id === selected())?.lockProtected);
     const discard = dialog.querySelector('[value="discard"]');
     const showActions = () => {
       discard.disabled = !canRemove();
       discard.title = discard.disabled ? 'Another tab may own this checkpoint. You can recover a copy.' : '';
     };
-    select.onchange = showActions;
+    picker.onchange = showActions;
     showActions();
     const decision = new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
     dialog.showModal();
@@ -203,7 +212,7 @@ export function fontRecovery({ capture, restore, warn, ephemeral = false }) {
       return false;
     }
     if (action !== 'restore' && action !== 'discard') return false;
-    const old = select.value;
+    const old = selected();
     async function use() {
       if (action === 'discard') {
         if (!canRemove()) return false;
