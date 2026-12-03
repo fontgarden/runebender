@@ -486,7 +486,8 @@ pub(crate) struct AppState {
     pub(crate) opening: Option<PendingOpen>,
     #[cfg(not(target_arch = "wasm32"))]
     after_save: Option<AfterSave>,
-    #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+    #[cfg(target_os = "macos")]
+    #[cfg(feature = "macos-updater")]
     pub(crate) update_restart_ready: bool,
 }
 
@@ -595,7 +596,8 @@ impl AppState {
             opening: None,
             #[cfg(not(target_arch = "wasm32"))]
             after_save: None,
-            #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+            #[cfg(target_os = "macos")]
+            #[cfg(feature = "macos-updater")]
             update_restart_ready: false,
         };
         if let Some(path) = path {
