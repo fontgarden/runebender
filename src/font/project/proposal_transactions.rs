@@ -35,6 +35,38 @@ impl Project {
         })
     }
 
+    /// Remove validated scratch glyphs without putting installation bookkeeping in the foreground history.
+    pub(in crate::font) fn consume_proposal_glyphs(
+        &mut self,
+        layer: &LayerId,
+        glyphs: &[String],
+    ) -> Result<bool, String> {
+        if glyphs.is_empty() {
+            return Ok(false);
+        }
+        let source = self
+            .source_index(layer.source)
+            .ok_or("unknown proposal source")?;
+        if self.variable.default_layer_name(layer.source) == Some(&layer.name)
+            || !self.variable.source_contains_layer(layer)
+            || glyphs
+                .iter()
+                .any(|glyph| self.document_layer(glyph, layer).is_none())
+        {
+            return Err("proposal layer changed before cleanup".into());
+        }
+        for glyph in glyphs {
+            let removed = self.variable.remove_layer(glyph, layer);
+            debug_assert!(removed, "validated unique proposal glyph");
+        }
+        let removed = self.variable.remove_empty_layer_container(layer);
+        if !removed {
+            self.variable.revision = self.variable.revision.wrapping_add(1);
+        }
+        self.sources[source].dirty = true;
+        Ok(removed)
+    }
+
     /// Commit a complete proposal layer if its captured source structure is still current.
     pub(in crate::font) fn commit_proposal_transaction(
         &mut self,

@@ -640,10 +640,6 @@ pub fn install_project(
             glyph: name.clone(),
             layer: foreground_layer.clone(),
         };
-        let proposal_address = GlyphLayerAddress {
-            glyph: name.clone(),
-            layer: proposal_layer.clone(),
-        };
         if let Err(error) =
             validate_project_glyph_install(project, source, task, name, keep_structure)
         {
@@ -657,13 +653,13 @@ pub fn install_project(
             .capture_document_layer(&address)
             .ok_or_else(|| project_error("foreground disappeared during validation"))?;
         let replacement = install_replacement(&address, proposed, &before);
-        staged.push((address, proposal_address, before, replacement));
+        staged.push((address, before, replacement));
     }
 
     let mut installed = Vec::new();
     let mut affected = Vec::new();
     let mut changes = Vec::new();
-    for (address, proposal_address, before, replacement) in staged {
+    for (address, before, replacement) in staged {
         match project
             .commit_document_layer_replacement(&address, &before, replacement)
             .map_err(|error| project_error(error.to_string()))?
@@ -674,18 +670,11 @@ pub fn install_project(
             }
             DocumentEditOutcome::Unchanged { .. } => {}
         }
-        project
-            .remove_glyph_layer(&proposal_address.glyph, &proposal_address.layer)
-            .map_err(project_error)?;
         installed.push(address.glyph);
     }
-    let layer_removed = if find_project(project, source, task).is_err() {
-        project
-            .remove_empty_auxiliary_layer(&proposal_layer)
-            .map_err(project_error)?
-    } else {
-        false
-    };
+    let layer_removed = project
+        .consume_proposal_glyphs(&proposal_layer, &installed)
+        .map_err(project_error)?;
     Ok(ProjectProposalInstall {
         affected,
         changes,
@@ -706,13 +695,8 @@ pub fn discard_project(
 ) -> Result<usize, ProposalError> {
     let summary = find_project(project, source, task)?;
     let layer = proposal_layer(source, task);
-    for glyph in &summary.glyphs {
-        project
-            .remove_glyph_layer(glyph, &layer)
-            .map_err(project_error)?;
-    }
     if !project
-        .remove_empty_auxiliary_layer(&layer)
+        .consume_proposal_glyphs(&layer, &summary.glyphs)
         .map_err(project_error)?
     {
         return Err(project_error(
@@ -781,17 +765,12 @@ pub fn adopt_external_project(
             task: task.to_owned(),
         });
     }
-    for (glyph, replacement) in staged {
-        project
-            .add_glyph_layer(&glyph, &foreground, &target.name)
-            .map_err(project_error)?;
-        project
-            .edit_document_layer(&glyph, &target, |draft| {
-                *draft = replacement;
-                Ok(())
-            })
-            .map_err(|error| project_error(error.to_string()))?;
-    }
+    let transaction = project
+        .begin_proposal_transaction(source, &foreground, &target, staged)
+        .map_err(project_error)?;
+    project
+        .commit_proposal_transaction(transaction)
+        .map_err(project_error)?;
     find_project(project, source, task)
 }
 

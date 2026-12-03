@@ -731,15 +731,8 @@ pub fn propose_project(
         ));
     }
 
-    for (glyph, replacement) in staged {
-        project.add_glyph_layer(&glyph, &foreground, &proposed.name)?;
-        project
-            .edit_document_layer(&glyph, &proposed, |draft| {
-                *draft = replacement;
-                Ok(())
-            })
-            .map_err(|error| error.to_string())?;
-    }
+    let transaction = project.begin_proposal_transaction(source, &foreground, &proposed, staged)?;
+    project.commit_proposal_transaction(transaction)?;
     proposal::find_project(project, source, &batch.task).map_err(|error| error.to_string())
 }
 

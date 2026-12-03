@@ -1838,9 +1838,10 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         runebender::font::edit_batch::propose_project(&mut workspace.font.project, source, &batch)
             .unwrap();
         workspace.refresh_proposals();
+        assert_eq!(workspace.history_step_count(false), 1);
         workspace.install_proposal(&batch.task, None);
         assert_eq!(workspace.session.advance(), 620.0);
-        assert_eq!(workspace.history_step_count(false), 1);
+        assert_eq!(workspace.history_step_count(false), 2);
 
         workspace.undo_open_glyph(false);
         assert_eq!(workspace.session.advance(), 510.0);

@@ -281,12 +281,19 @@ impl Workspace {
             }
         }
         self.modified = true;
-        let label = self
-            .font
-            .project
-            .document_edit_history_group_name(group)
-            .unwrap_or("edit");
-        self.note = format!("{} {label}", if redo { "Redid" } else { "Undid" });
+        let action = if redo { "Redid" } else { "Undid" };
+        self.note = match self.font.project.document_history_renamed_glyph(group) {
+            Some((before, after)) => {
+                format!("{action} rename to {}", if redo { after } else { before })
+            }
+            None => format!(
+                "{action} {}",
+                self.font
+                    .project
+                    .document_edit_history_group_name(group)
+                    .unwrap_or("edit")
+            ),
+        };
         Ok(result)
     }
 }

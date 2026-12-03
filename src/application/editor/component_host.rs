@@ -470,13 +470,16 @@ impl Workspace {
         group: runebender::font::project::EditHistoryGroupId,
     ) {
         let addresses = self.font.project.document_history_group_layers(group);
+        if addresses
+            .iter()
+            .any(|address| self.session.canonical_address() == Some(address))
+        {
+            return;
+        }
         let Some(target) = addresses.first() else {
             return;
         };
         let glyph = &target.glyph;
-        if *glyph == self.session.glyph_name {
-            return;
-        }
         let owner = if self
             .session
             .host
