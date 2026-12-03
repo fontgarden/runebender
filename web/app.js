@@ -367,22 +367,53 @@ async function saveSources(intoNewFolder) {
     downloadSources(true);
   }
 }
-async function compileSnapshot(snapshot, preview = true, qa = false) {
-  const worker = new Worker(wasm.exportWorkerUrl, { type: 'module' });
-  try {
-    return await new Promise((resolve, reject) => {
-      worker.onmessage = ({ data }) => data.error ? reject(data.error) : resolve(data.bytes);
-      worker.onerror = event => reject(event.message || 'Could not start the font compiler worker');
-      worker.onmessageerror = () => reject('Could not read the compiled font');
-      worker.postMessage({ bindingsUrl: wasm.bindingsUrl, snapshot, preview, qa }, [snapshot.buffer]);
-    });
-  } finally {
-    worker.terminate();
+function compilerWorker() {
+  let worker, nextId = 0;
+  const pending = new Map();
+
+  function start() {
+    const current = new Worker(wasm.exportWorkerUrl, { type: 'module' });
+    const stop = error => {
+      if (current !== worker) return;
+      worker = undefined;
+      current.terminate();
+      for (const request of pending.values()) request.reject(error);
+      pending.clear();
+    };
+    current.onmessage = ({ data: { id, bytes, error, fatal } }) => {
+      if (current !== worker) return;
+      if (fatal) { stop(error); return; }
+      const request = pending.get(id);
+      if (!request) return;
+      pending.delete(id);
+      if (error !== undefined) request.reject(error);
+      else request.resolve(bytes);
+    };
+    current.onerror = event => stop(event.message || 'The font compiler worker stopped');
+    current.onmessageerror = () => stop('Could not read the font compiler response');
+    return current;
   }
+
+  return (operation, snapshot) => new Promise((resolve, reject) => {
+    const current = worker ??= start();
+    const id = nextId++;
+    pending.set(id, { resolve, reject });
+    try {
+      current.postMessage({ id, operation, bindingsUrl: wasm.bindingsUrl, snapshot }, [snapshot.buffer]);
+    } catch (error) {
+      pending.delete(id);
+      reject(error);
+    }
+  });
 }
+// Background QA must leave the editor's preview queue responsive.
+const compilePreview = compilerWorker();
+const compileOutput = compilerWorker();
+
 async function downloadExport(name, snapshot) {
-  const bytes = await compileSnapshot(snapshot, false);
-  const url = URL.createObjectURL(new Blob([bytes], { type: 'font/ttf' }));
+  const format = name.endsWith('.woff2') ? 'woff2' : 'ttf';
+  const bytes = await compileOutput(format, snapshot);
+  const url = URL.createObjectURL(new Blob([bytes], { type: `font/${format}` }));
   const link = document.createElement('a');
   link.download = name;
   link.href = url;
@@ -861,8 +892,8 @@ try {
       if (await remembered.queryPermission({ mode: 'read' }) === 'granted') await openFolder(remembered);
     } catch (error) { editor.host_result('open', false, String(error?.message ?? error)); }
   }
-  window.runebender = { downloadExport, compilePreview: compileSnapshot, previewFinished: pollPreview,
-    checkGoogleFonts: snapshot => compileSnapshot(snapshot, false, true),
+  window.runebender = { downloadExport, compilePreview: snapshot => compilePreview('preview', snapshot),
+    previewFinished: pollPreview, checkGoogleFonts: snapshot => compileOutput('qa', snapshot),
     exportFinished: () => { editor.host_result('export-finished', true, ''); schedule(); },
     state: () => JSON.parse(editor.state()),
     metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }) };

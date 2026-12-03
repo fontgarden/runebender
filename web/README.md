@@ -15,9 +15,10 @@ Choose the project folder you want included in an editable copy.
 Runebender includes sidecar files and skips Git internals and Finder metadata.
 Local AI processes stay outside the browser version.
 File → Export compiles the current in-memory font in Rust and downloads a TTF.
-The editor snapshots the font on the main thread and sends the snapshot to a dedicated Web Worker for TTF compilation.
+File → Export WOFF2 wraps the same production font in a WOFF2 download.
+The editor snapshots the font on the main thread and sends exports and Google Fonts QA to one reusable Web Worker.
 Later edits belong to the next export.
-The browser also compiles working-font previews and pinned Proof specimens in module workers.
+The browser compiles working-font previews and pinned Proof specimens in a separate reusable module worker so QA and export run independently of proof updates.
 Working previews wait for an editing pause, keep at most one job outstanding per project, and discard a result when its source revision has changed.
 Preparing the snapshot and indexing the returned OpenType bytes still use the main thread.
 For project proofs, choose the folder that directly contains the designspace and the `reference-fonts/` directory.

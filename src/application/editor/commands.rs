@@ -1025,6 +1025,8 @@ impl Workspace {
             }
             A::ExportFont => self.command_export(),
             #[cfg(target_arch = "wasm32")]
+            A::ExportWoff2 => self.command_export_woff2(),
+            #[cfg(target_arch = "wasm32")]
             A::DownloadSources => unreachable!("source downloads are handled by the browser host"),
             A::Undo if self.preview.proof_view && self.review.pencil => {
                 let prefix = crate::application::widgets::proof_pencil::prefix(self);

@@ -287,6 +287,15 @@ impl Workspace {
 impl Workspace {
     /// Download a TrueType snapshot of unsaved edits without saving source files.
     pub(crate) fn command_export(&mut self) {
+        self.start_browser_export("ttf");
+    }
+
+    /// Download a WOFF2 snapshot of unsaved edits without saving source files.
+    pub(crate) fn command_export_woff2(&mut self) {
+        self.start_browser_export("woff2");
+    }
+
+    fn start_browser_export(&mut self, extension: &str) {
         if self.jobs.export_job.is_some() {
             self.note = "an export is already running".into();
             return;
@@ -307,7 +316,7 @@ impl Workspace {
         };
         let source = self.font.document_source();
         let name = format!(
-            "{}.ttf",
+            "{}.{extension}",
             source.file_stem().unwrap_or_default().to_string_lossy()
         );
         let finished = Arc::new(Mutex::new(None));

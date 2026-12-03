@@ -29,6 +29,8 @@ pub(crate) enum AppAction {
     RevertToSaved,
     ExportFont,
     #[cfg(target_arch = "wasm32")]
+    ExportWoff2,
+    #[cfg(target_arch = "wasm32")]
     DownloadSources,
     Save,
     Undo,

@@ -446,7 +446,7 @@ impl Workspace {
 pub(crate) fn command_allowed(action: crate::application::app_action::AppAction) -> bool {
     use crate::application::app_action::AppAction as A;
     #[cfg(target_arch = "wasm32")]
-    if action == A::DownloadSources {
+    if matches!(action, A::DownloadSources | A::ExportWoff2) {
         return true;
     }
     matches!(

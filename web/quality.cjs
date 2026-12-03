@@ -20,6 +20,18 @@ if (output) fs.mkdirSync(output, { recursive: true });
       await page.addInitScript(() => {
         window.cspViolations = [];
         window.addEventListener('securitypolicyviolation', event => window.cspViolations.push(event.violatedDirective));
+        const send = Worker.prototype.postMessage;
+        const workers = new Set();
+        const probe = window.fontOutputProbe = { workers, hold: false, release: null };
+        Worker.prototype.postMessage = function (message, ...transfer) {
+          if (['ttf', 'woff2', 'qa'].includes(message.operation)) workers.add(this);
+          if (message.operation === 'ttf' && probe.hold) {
+            probe.hold = false;
+            probe.release = () => send.call(this, message, ...transfer);
+            return;
+          }
+          return send.call(this, message, ...transfer);
+        };
       });
       const url = new URL(process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/');
       if (!process.env.RUNEBENDER_IFRAME) url.searchParams.set('test', '1');
@@ -40,13 +52,22 @@ if (output) fs.mkdirSync(output, { recursive: true });
       const state = () => frame.evaluate(() => window.runebender.state());
       const metrics = () => frame.evaluate(() => window.runebender.metrics());
       const shot = async name => { if (output) await page.screenshot({ path: path.join(output, `${name}-${dpr}x.png`) }); };
-      const exportFont = async () => {
+      const exportFont = async (format = 'ttf') => {
         const download = page.waitForEvent('download');
         await page.mouse.click(111, 15);
-        await page.mouse.click(146, 166);
+        const name = format === 'woff2' ? 'Export WOFF2…' : 'Export…';
+        const item = await frame.getByRole('menuitem', { name, exact: true }).boundingBox();
+        assert.ok(item, `the File menu shows ${name}`);
+        await page.mouse.click(item.x + item.width / 2, item.y + item.height / 2);
         const file = await download;
-        assert.ok(file.suggestedFilename().endsWith('.ttf'));
+        assert.ok(file.suggestedFilename().endsWith(`.${format}`));
         const bytes = fs.readFileSync(await file.path());
+        if (format === 'woff2') {
+          assert.equal(bytes.toString('ascii', 0, 4), 'wOF2');
+          assert.equal(bytes.readUInt32BE(4), 0x00010000, 'WOFF2 wraps a TrueType font');
+          assert.equal(bytes.readUInt32BE(8), bytes.length, 'WOFF2 header gives the file length');
+          return;
+        }
         assert.equal(bytes.readUInt32BE(0), 0x00010000, 'export is a TrueType font');
         const tables = new Map();
         for (let i = 0; i < bytes.readUInt16BE(4); i++) {
@@ -122,28 +143,31 @@ if (output) fs.mkdirSync(output, { recursive: true });
       await settle(); const edited = (await state()).points;
       assert.notDeepEqual(edited, original, 'drag changes actual font coordinates');
       if (beforeExport) {
-        // Hold the actual worker request after the edit has been snapshotted.
-        // Undo while it is pending, then verify the export retained the edited revision.
-        let release;
-        const gate = new Promise(resolve => { release = resolve; });
-        const pattern = '**/export-worker.js*';
-        const pause = async route => { await gate; await route.continue(); };
-        await page.context().route(pattern, pause);
-        const starting = page.waitForRequest(request => request.url().includes('/export-worker.js'));
+        // Hold the snapshot message itself because the output worker is already running.
+        await frame.evaluate(() => { window.fontOutputProbe.hold = true; });
         const pendingExport = exportFont();
         try {
-          await starting;
+          await frame.waitForFunction(() => window.fontOutputProbe.release);
           await page.keyboard.press('Control+z');
           assert.deepEqual((await state()).points, original, 'editing stays live while a worker export is pending');
         } finally {
-          release();
+          await frame.evaluate(() => {
+            window.fontOutputProbe.hold = false;
+            window.fontOutputProbe.release?.();
+          });
         }
         const snapshot = await pendingExport;
-        await page.context().unroute(pattern, pause);
         assert.notDeepEqual(snapshot.get('glyf'), beforeExport.get('glyf'), 'worker compiled the edited revision');
         await page.keyboard.press('Control+Shift+z');
         const afterExport = await exportFont();
         assert.deepEqual(snapshot.get('glyf'), afterExport.get('glyf'), 'a later undo did not alter the outstanding export');
+        assert.equal(await frame.evaluate(async () => {
+          try { await window.runebender.checkGoogleFonts(new Uint8Array([0])); return false; }
+          catch { return true; }
+        }), true, 'an invalid QA request is rejected independently');
+        await exportFont('woff2');
+        assert.equal(await frame.evaluate(() => window.fontOutputProbe.workers.size), 1,
+          'QA, TrueType and WOFF2 all reuse the output worker');
       }
       await page.keyboard.press('Meta+z'); assert.deepEqual((await state()).points, original, 'Cmd-Z restores outline');
       await page.keyboard.press('Control+Shift+z'); assert.deepEqual((await state()).points, edited, 'redo restores edit');

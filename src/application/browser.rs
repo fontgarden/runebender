@@ -49,15 +49,20 @@ thread_local! {
 /// Compile the immutable font snapshot in a dedicated browser worker.
 #[wasm_bindgen]
 #[expect(unreachable_pub, reason = "exported to JavaScript by wasm-bindgen")]
-pub fn compile_export(snapshot: &[u8], preview: bool) -> Result<Vec<u8>, JsError> {
+pub fn compile_export(snapshot: &[u8], operation: &str) -> Result<Vec<u8>, JsError> {
     let font = serde_json::from_slice(snapshot)?;
     use runebender::font::compiler::{CompiledFont, ExportCompileOptions};
-    let compiled = if preview {
-        CompiledFont::build(font)
-    } else {
-        CompiledFont::export(font, ExportCompileOptions::default())
+    let compiled = match operation {
+        "preview" => CompiledFont::build(font),
+        "ttf" | "woff2" => CompiledFont::export(font, ExportCompileOptions::default()),
+        _ => return Err(JsError::new("Unknown font compiler operation")),
     }
     .map_err(|error| JsError::new(error.message()))?;
+    if operation == "woff2" {
+        return compiled
+            .woff2_bytes()
+            .map_err(|error| JsError::new(error.message()));
+    }
     Ok(Arc::unwrap_or_clone(compiled.bytes))
 }
 

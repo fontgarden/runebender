@@ -181,7 +181,7 @@ impl Entry {
             #[cfg(not(target_arch = "wasm32"))]
             A::ExportFont => true,
             #[cfg(target_arch = "wasm32")]
-            A::ExportFont => app.jobs.export_job.is_none(),
+            A::ExportFont | A::ExportWoff2 => app.jobs.export_job.is_none(),
             #[cfg(target_arch = "wasm32")]
             A::DownloadSources => !app.inspector.features_edited,
             A::Undo if app.preview.proof_view && app.review.pencil => app
@@ -363,6 +363,8 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("File", "Save As…", Some("CmdOrCtrl+Shift+S"), A::SaveAs),
         item("File", "Revert to Saved…", None, A::RevertToSaved),
         item("File", "Export…", Some("CmdOrCtrl+Alt+E"), A::ExportFont),
+        #[cfg(target_arch = "wasm32")]
+        item("File", "Export WOFF2…", None, A::ExportWoff2),
         #[cfg(target_arch = "wasm32")]
         item("File", "Download Editable Sources (.zip)", None, A::DownloadSources),
         item("Graph", "New Graph", None, A::GraphNew),
