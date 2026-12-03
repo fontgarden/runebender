@@ -64,7 +64,7 @@ impl VariableData {
             let mut variable = VariableGlyph::new();
             variable
                 .layers
-                .insert(layer_id.clone(), Box::new(preserved));
+                .insert(layer_id.clone(), preserved.into());
             variable
                 .source_metadata
                 .insert(source, CanonicalSourceGlyphMetadata::default());

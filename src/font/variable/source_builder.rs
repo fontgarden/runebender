@@ -242,7 +242,7 @@ impl CanonicalSourceStructureSnapshot {
             let (layer, preserved) = snapshot.into_parts();
             glyph
                 .layers
-                .insert(address.layer.clone(), Box::new(preserved));
+                .insert(address.layer.clone(), preserved.into());
             glyph.source_metadata.insert(source, source_metadata);
             geometry.layers.push(layer);
         }

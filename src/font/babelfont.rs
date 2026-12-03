@@ -431,8 +431,8 @@ impl ImportedContours {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanonicalLayerSnapshot {
     address: super::variable::GlyphLayerAddress,
-    layer: Layer,
-    preserved: LayerPreservation,
+    layer: super::variable::shared::Shared<Layer>,
+    preserved: super::variable::shared::Shared<LayerPreservation>,
 }
 
 impl CanonicalLayerSnapshot {
@@ -443,8 +443,8 @@ impl CanonicalLayerSnapshot {
     ) -> Self {
         Self {
             address,
-            layer,
-            preserved,
+            layer: layer.into(),
+            preserved: preserved.into(),
         }
     }
 
@@ -454,7 +454,7 @@ impl CanonicalLayerSnapshot {
     }
 
     pub(super) fn matches_layer(&self, layer: &Layer, preserved: &LayerPreservation) -> bool {
-        self.layer == *layer && self.preserved == *preserved
+        self.layer.as_ref() == layer && self.preserved.as_ref() == preserved
     }
 
     pub(super) fn contours_only_at(&self, address: super::variable::GlyphLayerAddress) -> Self {
@@ -505,7 +505,7 @@ impl CanonicalLayerSnapshot {
             return None;
         }
         Some(
-            LayerEditDraft::new(self.layer.clone(), self.preserved.clone())
+            LayerEditDraft::new(self.layer.as_ref().clone(), self.preserved.as_ref().clone())
                 .delta_from(&previous.layer, &previous.preserved),
         )
     }
@@ -528,7 +528,7 @@ impl CanonicalLayerSnapshot {
     }
 
     pub(super) fn into_parts(self) -> (Layer, LayerPreservation) {
-        (self.layer, self.preserved)
+        (self.layer.into_owned(), self.preserved.into_owned())
     }
 }
 

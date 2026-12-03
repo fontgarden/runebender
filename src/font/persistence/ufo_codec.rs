@@ -122,7 +122,7 @@ pub(in crate::font) fn decode_sources<'a>(
                     .glyphs
                     .entry(name.to_owned())
                     .or_insert_with(VariableGlyph::new);
-                glyph.layers.insert(id.clone(), Box::new(preserved));
+                glyph.layers.insert(id.clone(), preserved.into());
                 if default {
                     glyph.source_metadata.insert(
                         source,

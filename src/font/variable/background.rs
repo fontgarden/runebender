@@ -385,7 +385,7 @@ impl VariableData {
             .get_mut(&edit.glyph)
             .expect("validated background glyph");
         let geometry = position
-            .and_then(|index| self.font.glyphs.0.get_mut(index))
+            .and_then(|index| self.geometry.0.get_mut(index))
             .expect("validated background geometry");
         for write in &edit.writes {
             let replacement = if forward { &write.after } else { &write.before };
@@ -400,7 +400,7 @@ impl VariableData {
                 );
                 glyph
                     .layers
-                    .insert(write.address.layer.clone(), Box::new(preserved));
+                    .insert(write.address.layer.clone(), preserved.into());
                 if let Some(existing) = geometry.get_layer_mut(&key) {
                     *existing = layer;
                 } else {

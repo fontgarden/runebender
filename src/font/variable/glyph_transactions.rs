@@ -66,7 +66,7 @@ impl CanonicalSourceStructureSnapshot {
         }
         if !present {
             self.glyphs.insert(name.to_owned(), VariableGlyph::new());
-            self.glyph_geometry.0.push(Glyph::new(name));
+            self.glyph_geometry.0.push(Glyph::new(name).into());
         }
         let default_layers = self
             .source_ids
@@ -82,7 +82,7 @@ impl CanonicalSourceStructureSnapshot {
             let (layer, preserved) = crate::font::babelfont::glyph_transactions::empty_layer(
                 name, &id, true, width, codepoint,
             );
-            glyph.layers.insert(id.clone(), Box::new(preserved));
+            glyph.layers.insert(id.clone(), preserved.into());
             glyph.source_metadata.insert(
                 source,
                 crate::font::model::glyph_metadata::CanonicalSourceGlyphMetadata::default(),
@@ -121,7 +121,7 @@ impl CanonicalSourceStructureSnapshot {
             .clone();
         let mut glyph = VariableGlyph {
             id: GlyphId::next(),
-            layers: BTreeMap::default(),
+            layers: Default::default(),
             source_metadata: source_glyph.source_metadata,
         };
         let mut geometry = Glyph::new(name);
@@ -141,7 +141,7 @@ impl CanonicalSourceStructureSnapshot {
                 id,
                 name,
             );
-            glyph.layers.insert(id.clone(), Box::new(preserved));
+            glyph.layers.insert(id.clone(), preserved.into());
             geometry.layers.push(layer);
             addresses.push(GlyphLayerAddress {
                 glyph: name.to_owned(),
@@ -149,7 +149,7 @@ impl CanonicalSourceStructureSnapshot {
             });
         }
         self.glyphs.insert(name.to_owned(), glyph);
-        self.glyph_geometry.0.push(geometry);
+        self.glyph_geometry.0.push(geometry.into());
         Ok(addresses)
     }
 
@@ -214,7 +214,7 @@ impl CanonicalSourceStructureSnapshot {
         for preserved in glyph.layers.values_mut() {
             crate::font::babelfont::glyph_transactions::rename_layer(preserved, new);
         }
-        for geometry in &mut self.glyph_geometry.0 {
+        for geometry in self.glyph_geometry.0.iter_mut() {
             if geometry.name == old {
                 continue;
             }

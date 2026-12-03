@@ -690,7 +690,7 @@ impl Project {
         &self,
         feature_text: Option<&str>,
     ) -> Result<babelfont::Font, String> {
-        let mut font = self.variable_font().clone();
+        let mut font = self.variable_font();
         let structure = self.compiler_structure();
         let axes = structure
             .as_ref()

@@ -14,6 +14,8 @@ pub(super) mod background;
 mod constructors;
 mod glyph_transactions;
 mod proposal_transactions;
+pub(in crate::font) mod shared;
+use shared::{GlyphGeometry, Shared};
 pub(super) mod source_builder;
 
 pub use glyph_transactions::GlyphId;
@@ -56,7 +58,7 @@ pub(super) struct SourceMetadata {
 /// Values are keyed by stable source identity and do not encode display order or UFO maps.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanonicalSourceMetadataSnapshot {
-    metadata: BTreeMap<SourceId, SourceMetadata>,
+    metadata: Shared<BTreeMap<SourceId, SourceMetadata>>,
 }
 
 impl CanonicalSourceMetadataSnapshot {
@@ -165,19 +167,18 @@ pub struct GlyphSource {
 #[derive(Clone, Debug, PartialEq)]
 pub struct VariableGlyph {
     id: GlyphId,
-    /// Boxed so that a B-tree node, which reserves room for eleven entries, stays small.
-    /// A glyph usually has one to three layers.
-    pub(super) layers: BTreeMap<LayerId, Box<super::babelfont::LayerPreservation>>,
+    /// Each immutable layer record and the map containing it can be shared by history snapshots.
+    pub(super) layers: Shared<BTreeMap<LayerId, Shared<super::babelfont::LayerPreservation>>>,
     pub(super) source_metadata:
-        BTreeMap<SourceId, super::model::glyph_metadata::CanonicalSourceGlyphMetadata>,
+        Shared<BTreeMap<SourceId, super::model::glyph_metadata::CanonicalSourceGlyphMetadata>>,
 }
 
 /// Cloneable canonical editing state without source-format preservation or Master projections.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DocumentSnapshot {
-    glyph_geometry: babelfont::GlyphList,
-    glyphs: BTreeMap<String, VariableGlyph>,
-    source_metadata: BTreeMap<SourceId, SourceMetadata>,
+    glyph_geometry: GlyphGeometry,
+    glyphs: Shared<BTreeMap<String, VariableGlyph>>,
+    source_metadata: Shared<BTreeMap<SourceId, SourceMetadata>>,
     source_ids: Vec<SourceId>,
     designspace: Option<super::model::designspace::CanonicalDesignspace>,
 }
@@ -190,11 +191,11 @@ pub struct DocumentSnapshot {
 /// source-id allocator.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanonicalSourceStructureSnapshot {
-    glyph_geometry: babelfont::GlyphList,
-    glyphs: BTreeMap<String, VariableGlyph>,
+    glyph_geometry: GlyphGeometry,
+    glyphs: Shared<BTreeMap<String, VariableGlyph>>,
     pub(super) source_formats:
-        BTreeMap<SourceId, super::persistence::source_format::SourceFormatData>,
-    pub(super) source_metadata: BTreeMap<SourceId, SourceMetadata>,
+        Shared<BTreeMap<SourceId, super::persistence::source_format::SourceFormatData>>,
+    pub(super) source_metadata: Shared<BTreeMap<SourceId, SourceMetadata>>,
     source_ids: Vec<SourceId>,
     designspace: Option<super::model::designspace::CanonicalDesignspace>,
 }
@@ -265,8 +266,8 @@ impl VariableGlyph {
     pub(super) fn new() -> Self {
         Self {
             id: GlyphId::next(),
-            layers: BTreeMap::new(),
-            source_metadata: BTreeMap::new(),
+            layers: Default::default(),
+            source_metadata: Default::default(),
         }
     }
 
@@ -310,12 +311,13 @@ impl<'a> GlyphView<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct VariableData {
     pub(super) font: babelfont::Font,
+    geometry: GlyphGeometry,
     pub(super) revision: u64,
     pub(super) compiled: std::sync::Mutex<super::compiler::CompileCache>,
     /// The layout revision as of revision `layout_tracked`; see [`Self::layout_revision`].
     layout_revision: u64,
     layout_tracked: u64,
-    pub(super) glyphs: BTreeMap<String, VariableGlyph>,
+    pub(super) glyphs: Shared<BTreeMap<String, VariableGlyph>>,
     /// Position of each glyph in `font.glyphs`, which is a plain list that finds a name by
     /// scanning. Kept current by [`Self::push_geometry`] and [`Self::reindex_geometry`].
     geometry_index: HashMap<String, usize>,
@@ -324,8 +326,8 @@ pub(crate) struct VariableData {
     /// A revision produced any other way has no entry; see [`Self::layer_changes_since`].
     layer_changes: std::collections::VecDeque<(u64, Vec<LayerChange>)>,
     pub(super) source_formats:
-        BTreeMap<SourceId, super::persistence::source_format::SourceFormatData>,
-    pub(super) source_metadata: BTreeMap<SourceId, SourceMetadata>,
+        Shared<BTreeMap<SourceId, super::persistence::source_format::SourceFormatData>>,
+    pub(super) source_metadata: Shared<BTreeMap<SourceId, SourceMetadata>>,
     designspace: Option<super::model::designspace::CanonicalDesignspace>,
     pub(super) source_ids: Vec<SourceId>,
     pub(super) next_source: usize,
@@ -429,12 +431,19 @@ impl VariableData {
         Some(changes)
     }
 
-    /// Where `name` is in `font.glyphs`.
+    /// Materialize the compiler transport only at the compiler or interchange boundary.
+    pub(super) fn compiler_font(&self) -> babelfont::Font {
+        let mut font = self.font.clone();
+        font.glyphs.0 = self.geometry.0.iter().map(|glyph|glyph.as_ref().clone()).collect();
+        font
+    }
+
+    /// Where `name` is in the glyph order.
     ///
     /// The index is trusted only when it points at a glyph with that name.
     /// A list changed without [`Self::reindex_geometry`] is still read correctly, by scanning.
     pub(super) fn geometry_position(&self, name: &str) -> Option<usize> {
-        let glyphs = &self.font.glyphs.0;
+        let glyphs = &self.geometry.0;
         match self.geometry_index.get(name) {
             Some(&index) if glyphs.get(index).is_some_and(|glyph| glyph.name == name) => {
                 Some(index)
@@ -447,28 +456,27 @@ impl VariableData {
     /// One glyph's Babelfont geometry, found without scanning the glyph list.
     pub(super) fn geometry(&self, name: &str) -> Option<&babelfont::Glyph> {
         self.geometry_position(name)
-            .and_then(|index| self.font.glyphs.0.get(index))
+            .and_then(|index| self.geometry.0.get(index)).map(AsRef::as_ref)
     }
 
     /// One glyph's Babelfont geometry for editing its layers.
     /// Do not rename the glyph through this reference.
     pub(super) fn geometry_mut(&mut self, name: &str) -> Option<&mut babelfont::Glyph> {
         self.geometry_position(name)
-            .and_then(|index| self.font.glyphs.0.get_mut(index))
+            .and_then(|index| self.geometry.0.get_mut(index)).map(std::ops::DerefMut::deref_mut)
     }
 
     /// Append a glyph's geometry and index it.
     pub(super) fn push_geometry(&mut self, glyph: babelfont::Glyph) {
         self.geometry_index
-            .insert(glyph.name.to_string(), self.font.glyphs.0.len());
-        self.font.glyphs.0.push(glyph);
+            .insert(glyph.name.to_string(), self.geometry.0.len());
+        self.geometry.0.push(glyph.into());
     }
 
     /// Rebuild the name index after glyphs were removed, reordered or replaced.
     pub(super) fn reindex_geometry(&mut self) {
         self.geometry_index = self
-            .font
-            .glyphs
+            .geometry
             .0
             .iter()
             .enumerate()
@@ -481,6 +489,7 @@ impl Clone for VariableData {
     fn clone(&self) -> Self {
         Self {
             font: self.font.clone(),
+            geometry:self.geometry.clone(),
             revision: self.revision,
             compiled: std::sync::Mutex::default(),
             layout_revision: self.layout_revision,
@@ -522,7 +531,7 @@ impl VariableData {
 
     pub(super) fn snapshot(&self) -> DocumentSnapshot {
         DocumentSnapshot {
-            glyph_geometry: self.font.glyphs.clone(),
+            glyph_geometry: self.geometry.clone(),
             glyphs: self.glyphs.clone(),
             source_metadata: self.source_metadata.clone(),
             source_ids: self.source_ids.clone(),
@@ -564,7 +573,7 @@ impl VariableData {
 
     pub(super) fn source_structure_snapshot(&self) -> CanonicalSourceStructureSnapshot {
         CanonicalSourceStructureSnapshot {
-            glyph_geometry: self.font.glyphs.clone(),
+            glyph_geometry: self.geometry.clone(),
             glyphs: self.glyphs.clone(),
             source_formats: self.source_formats.clone(),
             source_metadata: self.source_metadata.clone(),
@@ -577,7 +586,7 @@ impl VariableData {
         &self,
         snapshot: &CanonicalSourceStructureSnapshot,
     ) -> bool {
-        self.font.glyphs == snapshot.glyph_geometry
+        self.geometry == snapshot.glyph_geometry
             && self.glyphs == snapshot.glyphs
             && self.source_formats == snapshot.source_formats
             && self.source_metadata == snapshot.source_metadata
@@ -602,7 +611,7 @@ impl VariableData {
             .map(|source| source.0.saturating_add(1))
             .max()
             .unwrap_or(0);
-        self.font.glyphs = replacement.glyph_geometry;
+        self.geometry = replacement.glyph_geometry;
         self.reindex_geometry();
         self.glyphs = replacement.glyphs;
         self.rebuild_component_dependents();
@@ -828,7 +837,7 @@ impl VariableData {
             .get_mut(name)
             .and_then(|glyph| glyph.layers.get_mut(id))?;
         let layer = position
-            .and_then(|index| self.font.glyphs.0.get_mut(index))
+            .and_then(|index| self.geometry.0.get_mut(index))
             .and_then(|glyph| glyph.get_layer_mut(&key))?;
         let delta = draft.delta_from(layer, preserved);
         if delta.is_empty() {
@@ -887,7 +896,7 @@ impl VariableData {
                 let position = self
                     .geometry_position(&address.glyph)
                     .expect("validated glyph geometry");
-                let previous = self.font.glyphs.0[position]
+                let previous = self.geometry.0[position]
                     .get_layer_mut(&super::babelfont::layer_key(&address.layer))
                     .expect("validated glyph layer geometry");
                 if delta.mark_inputs {
@@ -940,7 +949,7 @@ impl VariableData {
             .get_mut(name)
             .expect("source layer retains its glyph")
             .layers
-            .insert(to.clone(), Box::new(preserved));
+            .insert(to.clone(), preserved.into());
         let address = GlyphLayerAddress {
             glyph: name.to_owned(),
             layer: to.clone(),
@@ -975,7 +984,7 @@ impl VariableData {
         let glyph = self.glyphs.get_mut(name).expect("validated glyph");
         glyph.layers.remove(id);
         let geometry = position
-            .and_then(|index| self.font.glyphs.0.get_mut(index))
+            .and_then(|index| self.geometry.0.get_mut(index))
             .expect("preserved layer retains its geometry");
         let address = GlyphLayerAddress {
             glyph: name.to_owned(),
@@ -992,7 +1001,7 @@ impl VariableData {
             .retain(|layer| layer.id.as_deref() != Some(key.as_str()));
         if glyph.layers.is_empty() {
             self.glyphs.remove(name);
-            self.font.glyphs.0.retain(|glyph| glyph.name != name);
+            self.geometry.0.retain(|glyph| glyph.name != name);
             self.reindex_geometry();
         }
         true
@@ -1100,7 +1109,7 @@ mod tests {
         auxiliary.insert_glyph(composite("B", "A"));
         auxiliary.insert_glyph(composite("C", "A"));
         let mut data = crate::font::persistence::ufo_codec::decode_source(&font).unwrap();
-        data.font.glyphs.reverse();
+        data.geometry.0.reverse();
         let address = |glyph: &str, layer: &str| GlyphLayerAddress {
             glyph: glyph.into(),
             layer: LayerId {

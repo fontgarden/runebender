@@ -493,8 +493,8 @@ impl Project {
     }
 
     /// The canonical Babelfont geometry shared by all sources and compiler snapshots.
-    pub(super) fn variable_font(&self) -> &babelfont::Font {
-        &self.variable.font
+    pub(super) fn variable_font(&self) -> babelfont::Font {
+        self.variable.compiler_font()
     }
 
     /// Put `location` back on a master, for a master switch.
