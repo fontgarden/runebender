@@ -8,6 +8,7 @@
 //! transient Norad value at a persistence boundary.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 
 use crate::formats::metadata::lib_keys;
 
@@ -18,8 +19,40 @@ pub(in crate::font) struct SourceFormatData {
     font_info: norad::FontInfo,
     layers: norad::LayerContents,
     lib: norad::Plist,
-    data: norad::datastore::DataStore,
-    images: norad::datastore::ImageStore,
+    data: SharedStore<norad::datastore::DataStore>,
+    images: SharedStore<norad::datastore::ImageStore>,
+}
+
+// Norad lazily loads these resources through RefCell even on read.
+// Serialize that cache access so project snapshots can share their source-format records.
+#[derive(Debug)]
+struct SharedStore<T>(Mutex<T>);
+
+impl<T> SharedStore<T> {
+    fn new(store: T) -> Self {
+        Self(Mutex::new(store))
+    }
+
+    fn lock(&self) -> MutexGuard<'_, T> {
+        self.0.lock().expect("resource store remains usable")
+    }
+
+    fn get_mut(&mut self) -> &mut T {
+        self.0.get_mut().expect("resource store remains usable")
+    }
+}
+
+impl<T: Clone> Clone for SharedStore<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.lock().clone())
+    }
+}
+
+impl<T: Clone + PartialEq> PartialEq for SharedStore<T> {
+    fn eq(&self, other: &Self) -> bool {
+        let store = self.lock().clone();
+        store.eq(&other.lock())
+    }
 }
 
 /// The one new, glyph-free layer container owned by a background history group.
@@ -50,8 +83,8 @@ impl SourceFormatData {
             font_info,
             layers,
             lib: font.lib.clone(),
-            data: font.data.clone(),
-            images: font.images.clone(),
+            data: SharedStore::new(font.data.clone()),
+            images: SharedStore::new(font.images.clone()),
         }
     }
 
@@ -62,8 +95,8 @@ impl SourceFormatData {
         font.font_info.clone_from(&self.font_info);
         font.layers.clone_from(&self.layers);
         font.lib.clone_from(&self.lib);
-        font.data.clone_from(&self.data);
-        font.images.clone_from(&self.images);
+        font.data.clone_from(&self.data.lock());
+        font.images.clone_from(&self.images.lock());
         font
     }
 
@@ -203,18 +236,20 @@ impl SourceFormatData {
         path: &Path,
     ) -> Result<Option<std::sync::Arc<[u8]>>, String> {
         self.images
+            .lock()
             .get(path)
             .transpose()
             .map_err(|error| error.to_string())
     }
 
     pub(in crate::font) fn image_paths(&self) -> Vec<PathBuf> {
-        self.images.iter().map(|(path, _)| path.clone()).collect()
+        self.images.lock().keys().cloned().collect()
     }
 
     pub(in crate::font) fn remove_image(&mut self, path: &Path) -> bool {
-        let present = self.images.contains_key(path);
-        self.images.remove(path);
+        let images = self.images.get_mut();
+        let present = images.contains_key(path);
+        images.remove(path);
         present
     }
 
@@ -224,6 +259,7 @@ impl SourceFormatData {
         bytes: Vec<u8>,
     ) -> Result<(), String> {
         self.images
+            .get_mut()
             .insert(path, bytes)
             .map_err(|error| error.to_string())
     }
@@ -237,6 +273,12 @@ mod tests {
 
     use super::SourceFormatData;
     use crate::formats::metadata::lib_keys::{GLYPH_ORDER_KEY, PSNAMES_KEY};
+
+    #[test]
+    fn source_format_can_be_shared_by_document_workers() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<SourceFormatData>();
+    }
 
     #[test]
     fn created_container_metadata_blocks_removal_without_losing_the_change() {
