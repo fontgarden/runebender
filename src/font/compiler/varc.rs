@@ -360,7 +360,7 @@ impl Plan {
                     condition_index: None,
                     axis_values: None,
                     axis_values_var_index: None,
-                    transform: Default::default(),
+                    transform: DecomposedTransform::default(),
                     transform_var_index: None,
                 });
             }

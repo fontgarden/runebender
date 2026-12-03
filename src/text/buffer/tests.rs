@@ -2754,7 +2754,7 @@ fn visual_arrows_and_selection_cross_hebrew_runs_on_a_latin_line() {
     ] {
         let mut buffer = TextBuffer::new();
         for ch in text.chars() {
-            buffer.insert_glyph(&ch.to_string(), Some(ch), 500.0);
+            buffer.insert_glyph(ch.to_string(), Some(ch), 500.0);
         }
         buffer.set_cursor(0);
         let mut x = buffer.layout(1000.0).cursor_x;
@@ -2780,7 +2780,7 @@ fn pointer_and_keyboard_reach_the_same_primary_carets_in_mixed_text() {
         let mut buffer = TextBuffer::new();
         for (index, ch) in text.chars().enumerate() {
             buffer.insert_glyph(
-                &ch.to_string(),
+                ch.to_string(),
                 Some(ch),
                 500.0 + f64::from(u16::try_from(index).unwrap()) * 70.0,
             );

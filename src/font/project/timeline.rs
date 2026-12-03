@@ -230,7 +230,10 @@ impl EditTransactionHistory {
                 };
                 let moved_before = before.rebind_glyph(&address, &new_address);
                 let moved_after = after.rebind_glyph(&address, &new_address);
-                debug_assert!(moved_before && moved_after);
+                debug_assert!(
+                    moved_before && moved_after,
+                    "both snapshots address the renamed glyph"
+                );
             }
         }
         true

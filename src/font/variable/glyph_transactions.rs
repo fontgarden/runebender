@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use babelfont::Glyph;
 
-use super::{CanonicalSourceStructureSnapshot, GlyphLayerAddress, VariableGlyph};
+use super::{CanonicalSourceStructureSnapshot, GlyphLayerAddress, Shared, VariableGlyph};
 
 /// Stable identity of one logical glyph in an open document.
 ///
@@ -120,7 +120,7 @@ impl CanonicalSourceStructureSnapshot {
             .clone();
         let mut glyph = VariableGlyph {
             id: GlyphId::next(),
-            layers: Default::default(),
+            layers: Shared::default(),
             source_metadata: source_glyph.source_metadata,
         };
         let mut geometry = Glyph::new(name);

@@ -388,12 +388,14 @@ impl TextBuffer {
     ) -> usize {
         let mut nearest_cursor = line_start;
         let mut nearest_distance = f64::INFINITY;
-        for candidate in line_start..=line_end {
-            let cursor_x = layout.caret_positions[candidate];
+        for (offset, cursor_x) in layout.caret_positions[line_start..=line_end]
+            .iter()
+            .enumerate()
+        {
             let distance = (x - cursor_x).abs();
             if distance < nearest_distance {
                 nearest_distance = distance;
-                nearest_cursor = candidate;
+                nearest_cursor = line_start + offset;
             }
         }
 

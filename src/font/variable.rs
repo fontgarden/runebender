@@ -255,8 +255,8 @@ impl VariableGlyph {
     pub(super) fn new() -> Self {
         Self {
             id: GlyphId::next(),
-            layers: Default::default(),
-            source_metadata: Default::default(),
+            layers: Shared::default(),
+            source_metadata: Shared::default(),
         }
     }
 
@@ -1162,7 +1162,10 @@ mod tests {
                 .is_some()
         );
         assert!(!data.dependent_component_layers("A").contains(&edited));
-        assert_eq!(data.dependent_component_layers("B"), [edited.clone()]);
+        assert_eq!(
+            data.dependent_component_layers("B"),
+            std::slice::from_ref(&edited)
+        );
         assert!(data.remove_layer(&edited.glyph, &edited.layer));
         assert!(data.dependent_component_layers("B").is_empty());
         let default = address("C", "public.default");
