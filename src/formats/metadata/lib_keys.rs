@@ -91,27 +91,16 @@ pub fn write_babelfont_layer(
     glyph.lib.insert(BABELFONT_LAYER_KEY.into(), value.into());
 }
 
-/// Proposal glyph lib key recording its foreground revision and design intent.
-pub const PROPOSAL_BASE_KEY: &str = "com.runebender.proposalBase";
+pub use crate::font::proposal::PROPOSAL_BASE_KEY;
 
-/// Read a proposal's base revision. `None` means a legacy, unguarded proposal.
-/// A malformed record returns an empty revision so installation fails closed.
+/// Read a proposal's base revision, including an empty revision for a malformed record.
 pub fn read_proposal_base(glyph: &norad::Glyph) -> Option<&str> {
-    glyph.lib.get(PROPOSAL_BASE_KEY).map(|value| {
-        value
-            .as_dictionary()
-            .and_then(|d| d.get("revision"))
-            .and_then(plist::Value::as_string)
-            .unwrap_or("")
-    })
+    crate::font::proposal::read_base_revision(&glyph.lib)
 }
 
 /// Record the original glyph revision and the reason for a proposed edit.
 pub fn write_proposal_base(glyph: &mut norad::Glyph, revision: &str, reason: &str) {
-    let mut record = plist::Dictionary::new();
-    record.insert("revision".into(), revision.into());
-    record.insert("reason".into(), reason.into());
-    glyph.lib.insert(PROPOSAL_BASE_KEY.into(), record.into());
+    crate::font::proposal::write_base_revision(&mut glyph.lib, revision, reason);
 }
 
 /// Glyph lib key for the contour indices marked as masks.

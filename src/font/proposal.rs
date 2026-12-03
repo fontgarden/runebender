@@ -40,6 +40,29 @@ mod detached;
 
 pub use detached::{DetachedProposalCandidate, DetachedProposalCapture};
 
+/// Proposal glyph lib key recording its foreground revision and design intent.
+pub const PROPOSAL_BASE_KEY: &str = "com.runebender.proposalBase";
+
+/// Read a proposal's base revision. `None` means a legacy, unguarded proposal.
+/// A malformed record returns an empty revision so installation fails closed.
+pub(crate) fn read_base_revision(lib: &plist::Dictionary) -> Option<&str> {
+    lib.get(PROPOSAL_BASE_KEY).map(|value| {
+        value
+            .as_dictionary()
+            .and_then(|d| d.get("revision"))
+            .and_then(plist::Value::as_string)
+            .unwrap_or("")
+    })
+}
+
+/// Record the original glyph revision and the reason for a proposed edit.
+pub(crate) fn write_base_revision(lib: &mut plist::Dictionary, revision: &str, reason: &str) {
+    let mut record = plist::Dictionary::new();
+    record.insert("revision".into(), revision.into());
+    record.insert("reason".into(), reason.into());
+    lib.insert(PROPOSAL_BASE_KEY.into(), record.into());
+}
+
 /// Every proposal layer starts with this.
 pub const LAYER_PREFIX: &str = "com.runebender.proposal.";
 

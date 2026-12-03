@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kurbo::Point;
 
-use super::{ProposalSummary, layer_name, validate_task};
+use super::{PROPOSAL_BASE_KEY, ProposalSummary, layer_name, validate_task};
 use crate::font::babelfont::glyph_transactions::proposal_base;
 use crate::font::edit_batch::canonical_glyph_revision;
 use crate::font::generated::{GeneratedContour, GeneratedPoint};
@@ -16,7 +16,6 @@ use crate::font::project::{
 };
 use crate::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 use crate::font::{CanonicalLayerSnapshot, LayerView};
-use crate::formats::metadata::lib_keys::PROPOSAL_BASE_KEY;
 use crate::formats::ufo::glyph_from_layer;
 
 const MAX_CAPTURED_LAYERS: usize = 64;

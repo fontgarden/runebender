@@ -10,8 +10,8 @@ use super::{
     PreservedComponent, PreservedContour, layer_key, write_id,
 };
 use crate::font::model::glyph_metadata::parse_metrics_key;
+use crate::font::proposal::{read_base_revision, write_base_revision};
 use crate::font::variable::{GlyphLayerAddress, LayerId};
-use crate::formats::metadata::lib_keys::PROPOSAL_BASE_KEY;
 
 /// Explicit semantic differences between layer cloning workflows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -302,24 +302,12 @@ pub(in crate::font) fn anchor_proposal_layer(
 ///
 /// A malformed record returns an empty revision so callers fail closed, matching the UFO codec.
 pub(in crate::font) fn proposal_base(layer: LayerView<'_>) -> Option<&str> {
-    layer.preserved.lib.get(PROPOSAL_BASE_KEY).map(|value| {
-        value
-            .as_dictionary()
-            .and_then(|dictionary| dictionary.get("revision"))
-            .and_then(plist::Value::as_string)
-            .unwrap_or("")
-    })
+    read_base_revision(&layer.preserved.lib)
 }
 
 /// Record the external foreground revision and design intent in canonical layer metadata.
 pub(in crate::font) fn set_proposal_base(draft: &mut LayerEditDraft, revision: &str, reason: &str) {
-    let mut record = plist::Dictionary::new();
-    record.insert("revision".into(), revision.into());
-    record.insert("reason".into(), reason.into());
-    draft
-        .preserved
-        .lib
-        .insert(PROPOSAL_BASE_KEY.into(), record.into());
+    write_base_revision(&mut draft.preserved.lib, revision, reason);
 }
 
 /// Whether an owned draft carries the exact requested canonical address.

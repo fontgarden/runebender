@@ -9,6 +9,7 @@
 use kurbo::Point;
 
 use super::{DocumentEditError, LayerPointType};
+use crate::outline::drawing::{DrawingContour, DrawingPointType};
 
 /// Maximum generated contours in one guarded transaction.
 pub const MAX_GENERATED_CONTOURS: usize = 256;
@@ -34,6 +35,46 @@ pub struct GeneratedPoint {
 pub struct GeneratedContour {
     /// Points in the order stored in the canonical layer.
     pub points: Vec<GeneratedPoint>,
+}
+
+impl From<LayerPointType> for DrawingPointType {
+    fn from(kind: LayerPointType) -> Self {
+        match kind {
+            LayerPointType::Move => Self::Move,
+            LayerPointType::Line => Self::Line,
+            LayerPointType::OffCurve => Self::Offcurve,
+            LayerPointType::Curve => Self::Curve,
+            LayerPointType::QCurve => Self::Qcurve,
+        }
+    }
+}
+
+impl From<DrawingPointType> for LayerPointType {
+    fn from(kind: DrawingPointType) -> Self {
+        match kind {
+            DrawingPointType::Move => Self::Move,
+            DrawingPointType::Line => Self::Line,
+            DrawingPointType::Offcurve => Self::OffCurve,
+            DrawingPointType::Curve => Self::Curve,
+            DrawingPointType::Qcurve => Self::QCurve,
+        }
+    }
+}
+
+impl From<&DrawingContour> for GeneratedContour {
+    fn from(contour: &DrawingContour) -> Self {
+        Self {
+            points: contour
+                .points
+                .iter()
+                .map(|point| GeneratedPoint {
+                    position: Point::new(point.x, point.y),
+                    point_type: point.kind.into(),
+                    smooth: point.smooth,
+                })
+                .collect(),
+        }
+    }
 }
 
 fn valid_segment(endpoint: LayerPointType, controls: usize) -> bool {
