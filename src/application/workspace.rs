@@ -131,6 +131,148 @@ pub(crate) struct PendingLiveApproval {
     pub(crate) approved: bool,
 }
 
+/// Uncommitted field values and selection bounds shown in the inspector.
+pub(crate) struct InspectorDrafts {
+    pub(crate) layer_name_buf: String,
+    pub(crate) advance_buf: String,
+    pub(crate) lsb_buf: String,
+    pub(crate) rsb_buf: String,
+    pub(crate) name_buf: String,
+    /// The label panel's text while it is typed, with the glyph and sample it belongs to.
+    pub(crate) label_buf: Option<(String, usize, String)>,
+    /// The image panel's height and lower-edge fields while they are typed.
+    pub(crate) image_height_buf: Option<String>,
+    pub(crate) image_x_buf: Option<String>,
+    pub(crate) image_y_buf: Option<String>,
+    /// The trace threshold as typed; empty means automatic.
+    pub(crate) trace_threshold_buf: String,
+    pub(crate) unicode_buf: String,
+    /// Kerning group names for the open glyph, left side then right.
+    pub(crate) kern1_buf: String,
+    pub(crate) kern2_buf: String,
+    /// A glyph name to show behind the drawing, empty for none.
+    pub(crate) reference_buf: String,
+    /// Base glyph typed in the Shapes panel when adding a component.
+    pub(crate) component_base_buf: String,
+    /// Uncommitted inspector text for the selected anchor.
+    pub(crate) anchor_name_draft: Option<(runebender::font::AnchorId, String)>,
+    /// Reference corner for the Coordinates fields (the 9-point picker).
+    pub(crate) coord_quadrant: runebender::outline::path::Quadrant,
+    /// The unrounded selection bounds used to populate the Coordinates inspector.
+    pub(crate) coord_bounds: Option<kurbo::Rect>,
+    pub(crate) coord_x_buf: String,
+    pub(crate) coord_y_buf: String,
+    pub(crate) coord_w_buf: String,
+    pub(crate) coord_h_buf: String,
+    /// Typed parameters shared by the Transformations fields and Filter menu.
+    pub(crate) slant_buf: String,
+    /// Width in font units for expanding selected contours into strokes.
+    pub(crate) stroke_buf: String,
+    pub(crate) offset_buf: String,
+    pub(crate) extrude_buf: String,
+    pub(crate) roughen_buf: String,
+    pub(crate) roughen_seed: u64,
+    /// The Kerning section's fields: filter, then the pair being
+    /// edited.
+    pub(crate) kern_filter_buf: String,
+    pub(crate) kern_first_buf: String,
+    pub(crate) kern_second_buf: String,
+    pub(crate) kern_value_buf: String,
+    /// The Groups section's name field.
+    pub(crate) group_name_buf: String,
+    /// The editable `features.fea` draft for the active master.
+    pub(crate) features_buf: String,
+    /// Whether `features_buf` differs from the active master's applied text.
+    pub(crate) features_edited: bool,
+    /// What the Features section last did.
+    pub(crate) features_status: Option<String>,
+}
+
+/// Sidebar search, category selection and cached grid results.
+pub(crate) struct FilterState {
+    /// The last result of `filtered_cells` with the inputs that made it.
+    /// The grid compares its cells by pointer, so the same inputs must give the same `Arc`.
+    pub(crate) filtered: std::cell::RefCell<Option<(FilteredKey, Arc<Vec<Cell>>)>>,
+    pub(crate) filter: String,
+    pub(crate) sel: Sel,
+    pub(crate) sort: Sort,
+    /// Categories whose subfilter rows are open, by display name,
+    /// since the category type carries no hash.
+    pub(crate) expanded_categories: std::collections::HashSet<&'static str>,
+    /// Language groups whose filter rows are open.
+    pub(crate) expanded_scripts: std::collections::HashSet<usize>,
+    /// Treat the search as a regular expression.
+    pub(crate) search_regex: bool,
+    /// The compiled search, when `search_regex` is on and it parses.
+    pub(crate) search_re: Option<regex::Regex>,
+    /// Search scope: 0 name and unicode, 1 name only, 2 unicode only.
+    pub(crate) search_mode: u8,
+    /// Case-sensitive search.
+    pub(crate) search_case: bool,
+}
+
+/// Proof content, presentation settings and retained rendering data.
+pub(crate) struct PreviewState {
+    /// Temporary visual boundary and snapped displacement during a text-tool kern drag.
+    pub(crate) proof_drag_gap: Option<(usize, f64)>,
+    /// Text rendered in the proof strip; empty shows the current glyph.
+    pub(crate) preview_text: String,
+    /// Gaussian blur radius for the proof strip in logical pixels.
+    pub(crate) preview_blur: f64,
+    /// Whether the proof strip is visible below the edit canvas.
+    pub(crate) preview_visible: bool,
+    /// Reverse the proof foreground and background contrast.
+    pub(crate) preview_invert: bool,
+    /// Show the proof view in the edit area instead of the canvas: the glyph
+    /// and the proposal waiting for it, as drawings and in running text.
+    pub(crate) proof_view: bool,
+    /// The proof samples of the project of the font: the defaults and its sample file.
+    pub(crate) proof_samples: crate::application::platform::proof_samples::ProofSamples,
+    /// The key of the sample of the Proof section; `None` is the first sample of the glyph.
+    pub(crate) panel_sample: Option<String>,
+    /// The em size of the Proof section's sample, in pixels.
+    pub(crate) panel_proof_size: f64,
+    /// The document whose proof files a background task watches, and whether the proof view,
+    /// which also reads reference fonts, is open. Updated on each interface rebuild.
+    pub(crate) proof_watch: Arc<std::sync::Mutex<(std::path::PathBuf, bool)>>,
+    /// What the proof strip shows for a neural source: the outline, or the labeled pieces.
+    pub(crate) preview_view: crate::application::pieces::PreviewView,
+}
+
+/// Pending document work and results shown by the editor.
+pub(crate) struct BackgroundJobs {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_job: Option<PendingWorkspaceIo>,
+    /// A font build running outside the UI thread.
+    pub(crate) export_job: Option<export::ExportJob>,
+    /// The current editor revision's Google Fonts preparation job and report.
+    pub(crate) qa: QaState,
+    /// The one native recipe queue shared by Scripts and Graph.
+    pub(crate) script_jobs: Option<script_jobs::ScriptJobQueue>,
+}
+
+/// Document-local state for sketch, training, chat and voice tools.
+pub(crate) struct AiToolsState {
+    /// Installed local sketch models presented by the Brush inspector.
+    pub(crate) sketch_models: Vec<crate::application::local_models::ModelEntry>,
+    /// Explicit model choice for new Virtua draft requests.
+    pub(crate) sketch_selected_model: String,
+    /// Session-only classifier-free letter identity strength, zero through 1.5.
+    pub(crate) sketch_identity: f64,
+    /// Retained native brush trace handle and its visible guarded status.
+    pub(crate) sketch_trace: Option<sketch::SketchTraceUi>,
+    /// Training a neural font from the open source: the run, its status, the versions.
+    pub(crate) train: crate::application::platform::train::TrainState,
+    /// The Local AI panel: models, tasks, a run, proposals.
+    pub(crate) ai: local_ai::LocalAiState,
+    /// The local AI shapes tool: its models, the box in hand, and training.
+    pub(crate) shapes: crate::application::editor::tools::ai_shapes::AiShapesState,
+    /// Local chat transcript, model choice, and current process.
+    pub(crate) chat: chat::ChatState,
+    /// Spoken requests for the Chat panel.
+    pub(crate) voice: voice::VoiceState,
+}
+
 pub(crate) struct Workspace {
     /// Native full-screen windows do not need a traffic-light inset.
     pub(crate) fullscreen: bool,
@@ -138,8 +280,6 @@ pub(crate) struct Workspace {
     /// reloading the same path creates a new session, so background work can
     /// never apply a result to a replacement document by accident.
     pub(crate) document_id: u64,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) file_job: Option<PendingWorkspaceIo>,
     /// The live document's private agent endpoint, serviced on the UI thread.
     #[cfg(unix)]
     pub(crate) live: Option<runebender::automation::live_socket::Server>,
@@ -160,16 +300,12 @@ pub(crate) struct Workspace {
     /// The last interpolated preview outline with its inputs: glyph, axis values, revision.
     /// The canvas compares the outline by pointer, so the same inputs must give the same `Arc`.
     pub(crate) interp_preview_cache: std::cell::RefCell<Option<InterpPreview>>,
-    /// The last result of `filtered_cells` with the inputs that made it.
-    /// The grid compares its cells by pointer, so the same inputs must give the same `Arc`.
-    pub(crate) filtered: std::cell::RefCell<Option<(FilteredKey, Arc<Vec<Cell>>)>>,
     pub(crate) mode: Mode,
     pub(crate) selected: Option<usize>,
     pub(crate) multi_selected: Arc<std::collections::HashSet<usize>>,
     /// Presentation associated with stable history handles; Project owns replay and ordering.
     pub(crate) history_views:
         std::collections::BTreeMap<runebender::font::project::EditHistoryGroupId, HistoryView>,
-    pub(crate) filter: String,
     /// The grid's Detail view: cells carry their category and advance.
     pub(crate) detail: bool,
     /// The List view in place of the grid, from the bottom bar's box.
@@ -187,24 +323,12 @@ pub(crate) struct Workspace {
     /// Optional shaping script and language selected in the preview controls.
     pub(crate) text_script: Option<String>,
     pub(crate) text_language: Option<String>,
-    pub(crate) layer_name_buf: String,
     /// Whether the left column is folded away.
     pub(crate) left_collapsed: bool,
     /// Whether the right column is folded away.
     pub(crate) right_collapsed: bool,
     /// Sidebar groups that are folded shut, by title.
     pub(crate) collapsed: std::collections::HashSet<Cow<'static, str>>,
-    pub(crate) sel: Sel,
-    pub(crate) sort: Sort,
-    /// Categories whose subfilter rows are open, by display name,
-    /// since the category type carries no hash.
-    pub(crate) expanded_categories: std::collections::HashSet<&'static str>,
-    /// Language groups whose filter rows are open.
-    pub(crate) expanded_scripts: std::collections::HashSet<usize>,
-    /// Treat the search as a regular expression.
-    pub(crate) search_regex: bool,
-    /// The compiled search, when `search_regex` is on and it parses.
-    pub(crate) search_re: Option<regex::Regex>,
     // Editor session, when a glyph is open. This is the live one: the
     // active tab's copy is only written back when tabs change.
     pub(crate) session: Arc<Session>,
@@ -220,12 +344,6 @@ pub(crate) struct Workspace {
     pub(crate) tool_before_space_pan: Option<Tool>,
     /// Session-only brush raster; never serialized into the font.
     pub(crate) sketch: Arc<std::sync::Mutex<sketch::SketchLayer>>,
-    /// Installed local sketch models presented by the Brush inspector.
-    pub(crate) sketch_models: Vec<crate::application::local_models::ModelEntry>,
-    /// Explicit model choice for new Virtua draft requests.
-    pub(crate) sketch_selected_model: String,
-    /// Session-only classifier-free letter identity strength, zero through 1.5.
-    pub(crate) sketch_identity: f64,
     /// The live edit canvas. Toolbar controls use this to transfer native
     /// keyboard/IME focus without making the view-owned text buffer `Send`.
     pub(crate) editor_focus: Arc<std::sync::Mutex<Option<masonry::core::WidgetId>>>,
@@ -256,97 +374,29 @@ pub(crate) struct Workspace {
     pub(crate) cell_size: f64,
     /// Independent thumbnail size for the editor's navigation rail.
     pub(crate) rail_cell_size: f64,
-    pub(crate) advance_buf: String,
-    pub(crate) lsb_buf: String,
-    pub(crate) rsb_buf: String,
-    pub(crate) name_buf: String,
-    /// The label panel's text while it is typed, with the glyph and sample it belongs to.
-    pub(crate) label_buf: Option<(String, usize, String)>,
     /// The placed picture of the open glyph, decoded once for the canvas.
     pub(crate) image_cache:
         Arc<std::sync::Mutex<Option<crate::application::editor::tools::trace::DecodedImage>>>,
-    /// The image panel's height and lower-edge fields while they are typed.
-    pub(crate) image_height_buf: Option<String>,
-    pub(crate) image_x_buf: Option<String>,
-    pub(crate) image_y_buf: Option<String>,
     /// How the placed picture is shown: brightness, contrast, saturation and opacity.
     pub(crate) image_adjust: crate::application::editor::tools::trace::ImageAdjust,
     /// How the placed picture is traced; the threshold comes from its own field.
     pub(crate) trace: runebender::formats::image_trace::PlacedTraceOptions,
-    /// The trace threshold as typed; empty means automatic.
-    pub(crate) trace_threshold_buf: String,
-    pub(crate) unicode_buf: String,
-    /// Kerning group names for the open glyph, left side then right.
-    pub(crate) kern1_buf: String,
-    pub(crate) kern2_buf: String,
     /// Copied contours. The system clipboard carries text, not outlines.
     pub(crate) clipboard: Vec<runebender::font::CopiedContour>,
     /// Draw the UFO background layer under the outline.
     pub(crate) show_background: bool,
     /// Ghost every attachable mark on the open glyph's anchors.
     pub(crate) show_mark_cloud: bool,
-    /// A glyph name to show behind the drawing, empty for none.
-    pub(crate) reference_buf: String,
-    /// Retained native brush trace handle and its visible guarded status.
-    pub(crate) sketch_trace: Option<sketch::SketchTraceUi>,
-    /// Base glyph typed in the Shapes panel when adding a component.
-    pub(crate) component_base_buf: String,
-    /// Uncommitted inspector text for the selected anchor.
-    pub(crate) anchor_name_draft: Option<(runebender::font::AnchorId, String)>,
     /// Current axis location in user units, one per designspace axis.
     pub(crate) axis_values: Vec<f64>,
     /// Last widget-owned text proof selection, bound to its tab and source.
     pub(crate) text_proof_selection: Option<TextProofCapture>,
-    /// Reference corner for the Coordinates fields (the 9-point picker).
-    pub(crate) coord_quadrant: runebender::outline::path::Quadrant,
-    /// The unrounded selection bounds used to populate the Coordinates inspector.
-    pub(crate) coord_bounds: Option<kurbo::Rect>,
-    pub(crate) coord_x_buf: String,
-    pub(crate) coord_y_buf: String,
-    pub(crate) coord_w_buf: String,
-    pub(crate) coord_h_buf: String,
-    /// Typed parameters shared by the Transformations fields and Filter menu.
-    pub(crate) slant_buf: String,
-    /// Width in font units for expanding selected contours into strokes.
-    pub(crate) stroke_buf: String,
-    pub(crate) offset_buf: String,
-    pub(crate) extrude_buf: String,
-    pub(crate) roughen_buf: String,
-    pub(crate) roughen_seed: u64,
-    /// Temporary visual boundary and snapped displacement during a text-tool kern drag.
-    pub(crate) proof_drag_gap: Option<(usize, f64)>,
-    /// Text rendered in the proof strip; empty shows the current glyph.
-    pub(crate) preview_text: String,
-    /// Gaussian blur radius for the proof strip in logical pixels.
-    pub(crate) preview_blur: f64,
-    /// Whether the proof strip is visible below the edit canvas.
-    pub(crate) preview_visible: bool,
-    /// Reverse the proof foreground and background contrast.
-    pub(crate) preview_invert: bool,
-    /// Show the proof view in the edit area instead of the canvas: the glyph
-    /// and the proposal waiting for it, as drawings and in running text.
-    pub(crate) proof_view: bool,
     /// Pinned drawing and explicit comparison preferences for the proof view.
     pub(crate) review: crate::application::editor::tools::review::ReviewState,
-    /// The proof samples of the project of the font: the defaults and its sample file.
-    pub(crate) proof_samples: crate::application::platform::proof_samples::ProofSamples,
-    /// The key of the sample of the Proof section; `None` is the first sample of the glyph.
-    pub(crate) panel_sample: Option<String>,
-    /// The em size of the Proof section's sample, in pixels.
-    pub(crate) panel_proof_size: f64,
-    /// The document whose proof files a background task watches, and whether the proof view,
-    /// which also reads reference fonts, is open. Updated on each interface rebuild.
-    pub(crate) proof_watch: Arc<std::sync::Mutex<(std::path::PathBuf, bool)>>,
-    /// What the proof strip shows for a neural source: the outline, or the labeled pieces.
-    pub(crate) preview_view: crate::application::pieces::PreviewView,
     /// The labeled pieces of every sample, for the piece view.
     pub(crate) pieces: crate::application::pieces::PieceCache,
     /// The trained font's drawing, for the model view.
     pub(crate) model: crate::application::platform::model::ModelState,
-    /// Search scope: 0 name and unicode, 1 name only, 2 unicode only.
-    pub(crate) search_mode: u8,
-    /// Case-sensitive search.
-    pub(crate) search_case: bool,
     /// Masters drawn as ghost outlines under the active one. The Layers
     /// section toggles these, one per thumbnail click.
     pub(crate) reference_layers: std::collections::HashSet<usize>,
@@ -365,40 +415,15 @@ pub(crate) struct Workspace {
     /// Shared wake flag for the long-lived live mailbox task while Graph work is active.
     #[cfg(unix)]
     pub(crate) live_graph_pending: Arc<std::sync::atomic::AtomicBool>,
-    /// A font build running outside the UI thread.
-    pub(crate) export_job: Option<export::ExportJob>,
-    /// The current editor revision's Google Fonts preparation job and report.
-    pub(crate) qa: QaState,
-    /// Training a neural font from the open source: the run, its status, the versions.
-    pub(crate) train: crate::application::platform::train::TrainState,
-    /// The Local AI panel: models, tasks, a run, proposals.
-    pub(crate) ai: local_ai::LocalAiState,
-    /// The local AI shapes tool: its models, the box in hand, and training.
-    pub(crate) shapes: crate::application::editor::tools::ai_shapes::AiShapesState,
     /// The Weight debt block: what the active master owes, and its measurements.
     pub(crate) debt: crate::application::editor::tools::weight_debt::WeightDebtState,
-    /// Local chat transcript, model choice, and current process.
-    pub(crate) chat: chat::ChatState,
-    /// Spoken requests for the Chat panel.
-    pub(crate) voice: voice::VoiceState,
     /// The non-executing script draft opened explicitly from Chat or the library.
     pub(crate) scripts: scripts::ScriptsState,
-    /// The one native recipe queue shared by Scripts and Graph.
-    pub(crate) script_jobs: Option<script_jobs::ScriptJobQueue>,
-    /// The Kerning section's fields: filter, then the pair being
-    /// edited.
-    pub(crate) kern_filter_buf: String,
-    pub(crate) kern_first_buf: String,
-    pub(crate) kern_second_buf: String,
-    pub(crate) kern_value_buf: String,
-    /// The Groups section's name field.
-    pub(crate) group_name_buf: String,
-    /// The editable `features.fea` draft for the active master.
-    pub(crate) features_buf: String,
-    /// Whether `features_buf` differs from the active master's applied text.
-    pub(crate) features_edited: bool,
-    /// What the Features section last did.
-    pub(crate) features_status: Option<String>,
+    pub(crate) inspector: InspectorDrafts,
+    pub(crate) filters: FilterState,
+    pub(crate) preview: PreviewState,
+    pub(crate) jobs: BackgroundJobs,
+    pub(crate) ai_tools: AiToolsState,
 }
 
 impl Workspace {
@@ -432,7 +457,7 @@ impl Workspace {
 
     /// Borrow the single shared recipe queue without draining another workflow's jobs.
     pub(crate) fn script_job_queue(&self) -> Option<&script_jobs::ScriptJobQueue> {
-        self.script_jobs.as_ref()
+        self.jobs.script_jobs.as_ref()
     }
 }
 
@@ -683,8 +708,8 @@ impl AppState {
             if opening.replaced != self.document_identity()
                 || self.workspace.as_ref().is_some_and(|workspace| {
                     let draft = workspace
-                        .features_edited
-                        .then_some(workspace.features_buf.as_str());
+                        .inspector.features_edited
+                        .then_some(workspace.inspector.features_buf.as_str());
                     draft != opening.replaced_feature_draft.as_deref()
                         || workspace.session.gesture_in_progress()
                         || workspace.file_save_running()
@@ -722,7 +747,7 @@ impl AppState {
         let dirty = self
             .workspace
             .as_ref()
-            .is_some_and(|workspace| workspace.modified || workspace.features_edited);
+            .is_some_and(|workspace| workspace.modified || workspace.inspector.features_edited);
         let decision = if dirty {
             dialogs::dirty_decision(label)
         } else {
@@ -1212,7 +1237,7 @@ mod tests {
             .expect("save the font fixture");
         let mut app = AppState::open(Some(&path));
         let workspace = app.workspace.as_mut().expect("open the font fixture");
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
 
         assert!(!app.resolve_update_restart(DirtyDecision::Cancel));
@@ -1226,7 +1251,7 @@ mod tests {
         assert!(norad::Font::load(&path).unwrap().get_glyph("A").is_some());
 
         let workspace = app.workspace.as_mut().unwrap();
-        workspace.filter = "B".into();
+        workspace.filters.filter = "B".into();
         workspace.new_glyph();
         assert!(app.resolve_update_restart(DirtyDecision::Discard));
         assert!(app.running);
@@ -1250,7 +1275,7 @@ mod tests {
             .expect("the source fixture saves");
         let mut app = AppState::open(Some(&path));
         let workspace = app.workspace.as_mut().expect("the source fixture opens");
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
 
         app.request_quit_with(DirtyDecision::Cancel);

@@ -212,7 +212,7 @@ impl Workspace {
     pub(crate) fn glyph_proof_samples(&self) -> Vec<ProofSample> {
         let character = self.proof_character();
         let mut samples: Vec<ProofSample> =
-            proof_samples::matching(&self.proof_samples.samples, character)
+            proof_samples::matching(&self.preview.proof_samples.samples, character)
                 .cloned()
                 .collect();
         if let Some(character) = character {
@@ -297,7 +297,7 @@ impl Workspace {
             );
             return;
         }
-        self.panel_sample = Some(JOINING_CONTEXTS_KEY.into());
+        self.preview.panel_sample = Some(JOINING_CONTEXTS_KEY.into());
         self.collapsed.remove(PROOF_SECTION_KEY);
         self.select_review_sample(Sample::Named(JOINING_CONTEXTS_KEY.into()));
         self.note = format!("Joining contexts of {}", self.session.glyph_name);
@@ -368,13 +368,13 @@ impl Workspace {
         if cfg!(target_arch = "wasm32") || self.untitled {
             return;
         }
-        if self.proof_view {
+        if self.preview.proof_view {
             self.review
                 .reading
                 .references
                 .refresh(self.font.document_source());
         }
-        self.proof_samples.refresh(self.font.document_source());
+        self.preview.proof_samples.refresh(self.font.document_source());
     }
     pub(crate) fn review_reference_weight(&self) -> f32 {
         let reading = matches!(
@@ -400,7 +400,7 @@ impl Workspace {
     }
     pub(crate) fn review_reading_fonts(&self) -> Vec<ReadingFont> {
         let working = || ReadingFont::compiled("Working", self.font.preview_font().transpose());
-        let mut fonts = if let Some(task) = &self.ai.preview_task {
+        let mut fonts = if let Some(task) = &self.ai_tools.ai.preview_task {
             let source = self.font.project.source_id(self.font.active());
             let key = format!(
                 "{}:{:?}:{}:{task}:{}",
@@ -570,7 +570,7 @@ mod tests {
         assert!(samples.iter().any(|sample| sample.key == JOINING_PAIRS_KEY));
 
         app.show_joining_contexts();
-        assert_eq!(app.panel_sample.as_deref(), Some(JOINING_CONTEXTS_KEY));
+        assert_eq!(app.preview.panel_sample.as_deref(), Some(JOINING_CONTEXTS_KEY));
         assert_eq!(app.review_sample_text(), contexts.text);
     }
 
@@ -585,7 +585,7 @@ mod tests {
                 .all(|sample| !sample.key.starts_with("joining-"))
         );
         app.show_joining_contexts();
-        assert_eq!(app.panel_sample, None);
+        assert_eq!(app.preview.panel_sample, None);
         assert!(app.note.contains("not an Arabic letter"), "{}", app.note);
     }
 

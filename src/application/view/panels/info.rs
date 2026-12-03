@@ -71,19 +71,19 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 recipes::field_column(recipes::field(
                     pal,
                     "Width",
-                    app.advance_buf.clone(),
+                    app.inspector.advance_buf.clone(),
                     |app: &mut Workspace, v| app.set_advance_from_buf(v),
                 )),
                 recipes::field_column(recipes::field(
                     pal,
                     "LSB",
-                    app.lsb_buf.clone(),
+                    app.inspector.lsb_buf.clone(),
                     |app: &mut Workspace, v| app.set_lsb_from_buf(v),
                 )),
                 recipes::field_column(recipes::field(
                     pal,
                     "RSB",
-                    app.rsb_buf.clone(),
+                    app.inspector.rsb_buf.clone(),
                     |app: &mut Workspace, v| app.set_rsb_from_buf(v),
                 )),
             ),
@@ -99,10 +99,10 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 recipes::field_enter(
                     pal,
                     "Name",
-                    app.name_buf.clone(),
-                    |app: &mut Workspace, v| app.name_buf = v,
+                    app.inspector.name_buf.clone(),
+                    |app: &mut Workspace, v| app.inspector.name_buf = v,
                     |app: &mut Workspace, v| {
-                        app.name_buf = v;
+                        app.inspector.name_buf = v;
                         app.commit_rename();
                     },
                 ),
@@ -110,7 +110,7 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                     recipes::field(
                         pal,
                         "Unicode",
-                        app.unicode_buf.clone(),
+                        app.inspector.unicode_buf.clone(),
                         |app: &mut Workspace, v| app.set_unicode_from_buf(v),
                     )
                 }),
@@ -129,13 +129,13 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                                 recipes::field_column(recipes::field(
                                     pal,
                                     "",
-                                    app.kern1_buf.clone(),
+                                    app.inspector.kern1_buf.clone(),
                                     |app: &mut Workspace, v| app.set_kern_group(true, v),
                                 )),
                                 recipes::field_column(recipes::field(
                                     pal,
                                     "",
-                                    app.kern2_buf.clone(),
+                                    app.inspector.kern2_buf.clone(),
                                     |app: &mut Workspace, v| app.set_kern_group(false, v),
                                 )),
                             ),
@@ -155,8 +155,8 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 recipes::field_enter(
                     pal,
                     "Glyph name",
-                    app.name_buf.clone(),
-                    |app: &mut Workspace, v| app.name_buf = v,
+                    app.inspector.name_buf.clone(),
+                    |app: &mut Workspace, v| app.inspector.name_buf = v,
                     |app: &mut Workspace, v| app.overview_rename(v),
                 ),
                 xrow(
@@ -165,14 +165,14 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                         recipes::field_column(recipes::field_enter(
                             pal,
                             "Width",
-                            app.advance_buf.clone(),
+                            app.inspector.advance_buf.clone(),
                             |app: &mut Workspace, v| app.overview_set_advance(v),
                             |_: &mut Workspace, _| {},
                         )),
                         recipes::field_column(recipes::field_enter(
                             pal,
                             "Unicode",
-                            app.unicode_buf.clone(),
+                            app.inspector.unicode_buf.clone(),
                             |app: &mut Workspace, v| app.overview_set_unicode(v),
                             |_: &mut Workspace, _| {},
                         )),
@@ -297,7 +297,7 @@ fn anchor_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>>
         .anchors()
         .find(|anchor| anchor.id() == id)?;
     let name = app
-        .anchor_name_draft
+        .inspector.anchor_name_draft
         .as_ref()
         .filter(|(draft, _)| *draft == id)
         .map_or_else(|| anchor.name().to_owned(), |(_, text)| text.clone());
@@ -306,7 +306,7 @@ fn anchor_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>>
         placeholder: "Unnamed",
         value: name,
         on_change: std::sync::Arc::new(move |app, value| {
-            app.anchor_name_draft = Some((id, value));
+            app.inspector.anchor_name_draft = Some((id, value));
         }),
         on_enter: std::sync::Arc::new(move |app, value| app.rename_anchor(id, &value)),
     };

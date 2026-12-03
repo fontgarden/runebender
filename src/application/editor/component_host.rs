@@ -545,8 +545,8 @@ impl Workspace {
             self.selected = Some(index);
             self.enter_editor_mode(index);
         }
-        self.name_buf = name;
-        self.unicode_buf = self
+        self.inspector.name_buf = name;
+        self.inspector.unicode_buf = self
             .session
             .codepoint()
             .map(|codepoint| format!("{:04X}", codepoint as u32))

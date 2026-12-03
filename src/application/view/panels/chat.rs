@@ -143,7 +143,7 @@ fn transcript_row(
                 if open { "Less" } else { "Detail" },
                 true,
                 move |app: &mut Workspace| {
-                    if let Some(ChatEntry::Detail { open, .. }) = app.chat.entries.get_mut(index) {
+                    if let Some(ChatEntry::Detail { open, .. }) = app.ai_tools.chat.entries.get_mut(index) {
                         *open = !*open;
                     }
                 },
@@ -196,18 +196,18 @@ const RHYTHM: Space = Space::Lg;
 
 pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
-    let busy = app.chat.job.is_some();
-    let external = app.chat.endpoint.is_some();
-    let empty = app.chat.entries.is_empty() && app.chat.streaming_artifacts.is_empty();
+    let busy = app.ai_tools.chat.job.is_some();
+    let external = app.ai_tools.chat.endpoint.is_some();
+    let empty = app.ai_tools.chat.entries.is_empty() && app.ai_tools.chat.streaming_artifacts.is_empty();
 
     // The conversation, newest at the bottom, or the note on how to start.
     let conversation: Box<xilem::AnyWidgetView<Workspace>> = if empty {
-        let note = match &app.chat.endpoint {
+        let note = match &app.ai_tools.chat.endpoint {
             Some(Err(error)) => format!("The local model server is not set up: {error}"),
             Some(Ok(_)) => "Ask about the open font below. The model can measure \
                             glyphs, read kerning, and propose edits for you to review."
                 .into(),
-            None if app.chat.installed.is_empty() => {
+            None if app.ai_tools.chat.installed.is_empty() => {
                 "No local chat model is installed. Add a GGUF model folder under \
                  the model root, then come back here."
                     .into()
@@ -229,21 +229,21 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         .boxed()
     } else {
         let mut rows: Vec<Box<xilem::AnyWidgetView<Workspace>>> = app
-            .chat
+            .ai_tools.chat
             .entries
             .iter()
             .enumerate()
             .filter_map(|(index, entry)| transcript_row(app, index, entry))
             .collect();
         rows.extend(
-            app.chat
+            app.ai_tools.chat
                 .streaming_artifacts
                 .iter()
                 .map(|artifact| script_artifact_row(app, artifact)),
         );
         // What the model is doing, as the last card of the conversation while
         // it works: the drifting wash says something is happening.
-        if let Some(text) = app.chat.busy.as_deref() {
+        if let Some(text) = app.ai_tools.chat.busy.as_deref() {
             let text = text
                 .strip_prefix("Running ")
                 .and_then(|rest| rest.strip_suffix('…'))
@@ -260,18 +260,18 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     let field = recipes::field_growing(
         pal,
         if empty { "Ask about the open font" } else { "" },
-        app.chat.prompt.clone(),
-        |app, value| app.chat.prompt = value,
+        app.ai_tools.chat.prompt.clone(),
+        |app, value| app.ai_tools.chat.prompt = value,
         // Return while the model works keeps the text for the next turn,
         // and a blank field sends nothing.
         |app, value| {
-            if app.chat.job.is_none() && !value.trim().is_empty() {
-                app.chat.prompt.clear();
+            if app.ai_tools.chat.job.is_none() && !value.trim().is_empty() {
+                app.ai_tools.chat.prompt.clear();
                 app.chat_send(value);
             }
         },
         |app| {
-            if app.chat.job.is_some() {
+            if app.ai_tools.chat.job.is_some() {
                 app.chat_cancel();
             }
         },
@@ -280,24 +280,24 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     // The installed models as a list, open while the person is choosing:
     // one row each, the chosen one inverted, in place of the chip that
     // opened it. Picking a row, the chosen one included, closes it.
-    let selected = app.chat.model.clone();
+    let selected = app.ai_tools.chat.model.clone();
     let model_name = app
-        .chat
+        .ai_tools.chat
         .installed
         .iter()
         .find(|(_, path)| selected.as_deref() == Some(path.as_path()))
         .map_or("No model", |(name, _)| name.as_str())
         .to_string();
-    let picking = app.chat.picking && !external;
+    let picking = app.ai_tools.chat.picking && !external;
     let picker = picking.then(|| {
         let names = app
-            .chat
+            .ai_tools.chat
             .installed
             .iter()
             .map(|(name, _)| name.clone())
             .collect();
         let chosen = app
-            .chat
+            .ai_tools.chat
             .installed
             .iter()
             .position(|(_, path)| selected.as_deref() == Some(path.as_path()));
@@ -306,12 +306,12 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
             names,
             chosen,
             std::sync::Arc::new(|app: &mut Workspace, i: usize| {
-                if app.chat.job.is_none()
-                    && let Some((_, path)) = app.chat.installed.get(i)
+                if app.ai_tools.chat.job.is_none()
+                    && let Some((_, path)) = app.ai_tools.chat.installed.get(i)
                 {
-                    app.chat.model = Some(path.clone());
+                    app.ai_tools.chat.model = Some(path.clone());
                 }
-                app.chat.picking = false;
+                app.ai_tools.chat.picking = false;
             }),
         )
     });
@@ -319,20 +319,20 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     // The controls under the field: the model on the left, actions on the right.
     let model_chip = (!external && !picking).then(|| {
         recipes::chip(pal, model_name, false, |app: &mut Workspace| {
-            app.chat.picking = true;
+            app.ai_tools.chat.picking = true;
         })
     });
     let endpoint_note = external.then(|| {
-        label(match &app.chat.endpoint {
+        label(match &app.ai_tools.chat.endpoint {
             Some(Ok(endpoint)) => endpoint.model().to_string(),
             _ => "Local server".to_string(),
         })
         .text_size(TextSize::Caption.px())
         .color(pal.text_muted)
     });
-    let listening = app.voice.capture.is_some();
-    let flowing = app.voice.capture.as_ref().is_some_and(|c| c.started);
-    let transcribing = !listening && app.voice.job.is_some();
+    let listening = app.ai_tools.voice.capture.is_some();
+    let flowing = app.ai_tools.voice.capture.as_ref().is_some_and(|c| c.started);
+    let transcribing = !listening && app.ai_tools.voice.job.is_some();
     // Clear is the quiet cross: the row has no room for a word beside the
     // model's name and the two voice controls.
     let clear = (!busy && !empty && !listening && !transcribing).then(|| {
@@ -362,9 +362,9 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         };
         let label = if listening { "Stop listening" } else { "Talk" };
         icon_button(style, icon, label, |app: &mut Workspace| {
-            if app.voice.capture.is_some() {
+            if app.ai_tools.voice.capture.is_some() {
                 app.voice_stop();
-            } else if app.voice.job.is_none() {
+            } else if app.ai_tools.voice.job.is_none() {
                 app.voice_start();
             }
         })
@@ -380,18 +380,18 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         .tile_size(ControlSize::Icon.px())
         .boxed()
     } else {
-        let ready = !app.chat.prompt.trim().is_empty() && !listening && !transcribing;
+        let ready = !app.ai_tools.chat.prompt.trim().is_empty() && !listening && !transcribing;
         icon_button(
             ControlStyle::new(pal, ControlKind::Primary).disabled(pal, !ready),
             "send",
             "Send",
             |app: &mut Workspace| {
-                if app.chat.job.is_none()
-                    && app.voice.capture.is_none()
-                    && app.voice.job.is_none()
-                    && !app.chat.prompt.trim().is_empty()
+                if app.ai_tools.chat.job.is_none()
+                    && app.ai_tools.voice.capture.is_none()
+                    && app.ai_tools.voice.job.is_none()
+                    && !app.ai_tools.chat.prompt.trim().is_empty()
                 {
-                    let prompt = std::mem::take(&mut app.chat.prompt);
+                    let prompt = std::mem::take(&mut app.ai_tools.chat.prompt);
                     app.chat_send(prompt);
                 }
             },

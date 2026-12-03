@@ -160,8 +160,8 @@ impl AppState {
                     replaced_feature_draft: self
                         .workspace
                         .as_ref()
-                        .filter(|workspace| workspace.features_edited)
-                        .map(|workspace| workspace.features_buf.clone()),
+                        .filter(|workspace| workspace.inspector.features_edited)
+                        .map(|workspace| workspace.inspector.features_buf.clone()),
                 });
                 self.file_notice(label);
                 true
@@ -341,13 +341,11 @@ impl Workspace {
             font,
             palette,
             cells,
-            filtered: std::cell::RefCell::new(None),
             interp_preview_cache: std::cell::RefCell::new(None),
             mode,
             selected: open.or(first),
             multi_selected: Arc::new(std::collections::HashSet::new()),
             history_views: Default::default(),
-            filter: String::new(),
             detail: false,
             list: options.list,
             rail: Rail::Glyphs,
@@ -360,7 +358,6 @@ impl Workspace {
             panel_shape_feature: None,
             text_script: options.text_script.clone(),
             text_language: options.text_language.clone(),
-            layer_name_buf: "sketch".into(),
             // Headless frames can start with a dock folded away:
             // `RUNEBENDER_HIDDEN_DOCKS=left,right`.
             left_collapsed: options.hidden_docks.iter().any(|d| d == "left"),
@@ -408,43 +405,12 @@ impl Workspace {
                 }
                 set
             },
-            sel: match start_script {
-                Some(index) => Sel::Language(index),
-                None => Sel::Category(match start_cat {
-                    Some("Number") => GlyphCategory::Number,
-                    Some("Symbol") => GlyphCategory::Symbol,
-                    Some("Mark") => GlyphCategory::Mark,
-                    _ => GlyphCategory::All,
-                }),
-            },
-            sort: Sort::Name,
-            expanded_categories: std::collections::HashSet::new(),
-            // Headless frames can start with a script group open:
-            // `RUNEBENDER_SCRIPT=Hebrew`. The selection follows below.
-            expanded_scripts: start_script.into_iter().collect(),
-            search_regex: false,
-            search_re: None,
-            advance_buf: format!("{}", round_units(session.advance())),
-            lsb_buf: metric_bufs(&session).0,
-            rsb_buf: metric_bufs(&session).1,
-            kern1_buf: kern1,
-            kern2_buf: kern2,
             clipboard: Vec::new(),
             show_background,
             show_mark_cloud: options.mark_cloud,
-            reference_buf,
-            sketch_trace: None,
-            component_base_buf: String::new(),
-            name_buf: first_name,
-            label_buf: None,
             image_cache: Arc::default(),
-            image_height_buf: None,
-            image_x_buf: None,
-            image_y_buf: None,
             image_adjust: crate::application::editor::tools::trace::ImageAdjust::default(),
             trace: runebender::formats::image_trace::PlacedTraceOptions::default(),
-            trace_threshold_buf: String::new(),
-            unicode_buf: first_uni,
             tabs: first
                 .map(|_| Tab {
                     text_context_id: NEXT_TEXT_CONTEXT_ID.fetch_add(1, Ordering::Relaxed),
@@ -455,16 +421,50 @@ impl Workspace {
                 .into_iter()
                 .collect(),
             active_tab: 0,
+            inspector: crate::application::workspace::InspectorDrafts {
+                layer_name_buf: "sketch".into(),
+                advance_buf: format!("{}", round_units(session.advance())),
+                lsb_buf: metric_bufs(&session).0,
+                rsb_buf: metric_bufs(&session).1,
+                kern1_buf: kern1,
+                kern2_buf: kern2,
+                reference_buf,
+                component_base_buf: String::new(),
+                name_buf: first_name,
+                label_buf: None,
+                image_height_buf: None,
+                image_x_buf: None,
+                image_y_buf: None,
+                trace_threshold_buf: String::new(),
+                unicode_buf: first_uni,
+                coord_quadrant: runebender::outline::path::Quadrant::Center,
+                coord_bounds: None,
+                coord_x_buf: String::new(),
+                anchor_name_draft: None,
+                coord_y_buf: String::new(),
+                coord_w_buf: String::new(),
+                coord_h_buf: String::new(),
+                slant_buf: String::new(),
+                stroke_buf: String::new(),
+                offset_buf: String::new(),
+                extrude_buf: String::new(),
+                roughen_buf: String::new(),
+                roughen_seed: 0,
+                kern_filter_buf: String::new(),
+                kern_first_buf: String::new(),
+                kern_second_buf: String::new(),
+                kern_value_buf: String::new(),
+                group_name_buf: String::new(),
+                features_buf,
+                features_edited: false,
+                features_status: None,
+            },
             session,
             interpolation:
                 crate::application::editor::tools::interpolation::InterpolationState::default(),
             tool,
             tool_before_space_pan: None,
             sketch,
-            sketch_models: crate::application::local_models::discover(),
-            sketch_selected_model: "virtua-12m-v1".into(),
-            // A designer's sketch supplies the form; letter identity must not replace it.
-            sketch_identity: 0.0,
             editor_focus: Arc::new(std::sync::Mutex::new(None)),
             command_hint_owner: CommandHintOwner::default(),
             modified,
@@ -481,35 +481,7 @@ impl Workspace {
             rail_cell_size: design::RAIL_CELL_SIZE,
             axis_values,
             text_proof_selection: None,
-            coord_quadrant: runebender::outline::path::Quadrant::Center,
-            coord_bounds: None,
-            coord_x_buf: String::new(),
-            anchor_name_draft: None,
-            coord_y_buf: String::new(),
-            coord_w_buf: String::new(),
-            coord_h_buf: String::new(),
-            slant_buf: String::new(),
-            stroke_buf: String::new(),
-            offset_buf: String::new(),
-            extrude_buf: String::new(),
-            roughen_buf: String::new(),
-            roughen_seed: 0,
-            // An empty override previews the active glyph itself, which is
-            // GPUI's resting edit state. Shaping text remains opt-in through
-            // the inspector, sample commands, or the headless environment.
-            proof_drag_gap: None,
-            preview_text: options.preview_text.clone().unwrap_or_default(),
-            preview_blur: options.preview_blur,
-            preview_visible: true,
-            preview_invert: options.preview_invert,
-            proof_view: options.proof_view.is_some(),
             review: crate::application::editor::tools::review::ReviewState::default(),
-            proof_samples: crate::application::platform::proof_samples::ProofSamples::default(),
-            panel_sample: None,
-            panel_proof_size: canvas::specimen::LIVE_EM_DEFAULT,
-            proof_watch: Arc::default(),
-            search_mode: 0,
-            search_case: false,
             reference_layers: std::collections::HashSet::new(),
             visible_layers: std::collections::BTreeSet::new(),
             show_all_masters: false,
@@ -519,27 +491,10 @@ impl Workspace {
             live_graph: None,
             #[cfg(unix)]
             live_graph_pending: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            export_job: None,
-            qa: Default::default(),
-            train: crate::application::platform::train::TrainState::default(),
-            preview_view: crate::application::pieces::PreviewView::default(),
             pieces: crate::application::pieces::PieceCache::default(),
             model: crate::application::platform::model::ModelState::default(),
-            ai: local_ai::LocalAiState::default(),
-            shapes: crate::application::editor::tools::ai_shapes::AiShapesState::default(),
             debt: weight_debt::WeightDebtState::default(),
-            chat: chat::ChatState::default(),
-            voice: voice::VoiceState::default(),
             scripts: scripts::ScriptsState::default(),
-            script_jobs: None,
-            kern_filter_buf: String::new(),
-            kern_first_buf: String::new(),
-            kern_second_buf: String::new(),
-            kern_value_buf: String::new(),
-            group_name_buf: String::new(),
-            features_buf,
-            features_edited: false,
-            features_status: None,
             #[cfg(unix)]
             live: runebender::automation::live_socket::Server::start()
                 .map_err(|e| eprintln!("Live tools unavailable: {e}"))
@@ -550,8 +505,63 @@ impl Workspace {
             agent_sessions: std::collections::BTreeMap::new(),
             #[cfg(unix)]
             proof_jobs: super::live_proofs::LiveProofSession::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            file_job: None,
+            filters: crate::application::workspace::FilterState {
+                filtered: std::cell::RefCell::new(None),
+                filter: String::new(),
+                sel: match start_script {
+                    Some(index) => Sel::Language(index),
+                    None => Sel::Category(match start_cat {
+                        Some("Number") => GlyphCategory::Number,
+                        Some("Symbol") => GlyphCategory::Symbol,
+                        Some("Mark") => GlyphCategory::Mark,
+                        _ => GlyphCategory::All,
+                    }),
+                },
+                sort: Sort::Name,
+                expanded_categories: std::collections::HashSet::new(),
+                // Headless frames can start with a script group open:
+                // `RUNEBENDER_SCRIPT=Hebrew`. The selection follows below.
+                expanded_scripts: start_script.into_iter().collect(),
+                search_regex: false,
+                search_re: None,
+                search_mode: 0,
+                search_case: false,
+            },
+            preview: crate::application::workspace::PreviewState {
+                // An empty override previews the active glyph itself, which is
+                // GPUI's resting edit state. Shaping text remains opt-in through
+                // the inspector, sample commands, or the headless environment.
+                proof_drag_gap: None,
+                preview_text: options.preview_text.clone().unwrap_or_default(),
+                preview_blur: options.preview_blur,
+                preview_visible: true,
+                preview_invert: options.preview_invert,
+                proof_view: options.proof_view.is_some(),
+                proof_samples: crate::application::platform::proof_samples::ProofSamples::default(),
+                panel_sample: None,
+                panel_proof_size: canvas::specimen::LIVE_EM_DEFAULT,
+                proof_watch: Arc::default(),
+                preview_view: crate::application::pieces::PreviewView::default(),
+            },
+            jobs: crate::application::workspace::BackgroundJobs {
+                export_job: None,
+                qa: Default::default(),
+                script_jobs: None,
+                #[cfg(not(target_arch = "wasm32"))]
+                file_job: None,
+            },
+            ai_tools: crate::application::workspace::AiToolsState {
+                sketch_trace: None,
+                sketch_models: crate::application::local_models::discover(),
+                sketch_selected_model: "virtua-12m-v1".into(),
+                // A designer's sketch supplies the form; letter identity must not replace it.
+                sketch_identity: 0.0,
+                train: crate::application::platform::train::TrainState::default(),
+                ai: local_ai::LocalAiState::default(),
+                shapes: crate::application::editor::tools::ai_shapes::AiShapesState::default(),
+                chat: chat::ChatState::default(),
+                voice: voice::VoiceState::default(),
+            },
         };
         app.park();
         app.init_graph();
@@ -597,11 +607,11 @@ impl Workspace {
         directory: Option<std::path::PathBuf>,
         overwrite: Option<u64>,
     ) -> bool {
-        if self.features_edited {
+        if self.inspector.features_edited {
             self.note = "Apply or Revert feature edits before saving".into();
             return false;
         }
-        if self.file_job.as_ref().is_some_and(|job| job.save) {
+        if self.jobs.file_job.as_ref().is_some_and(|job| job.save) {
             self.note = "A save is already running".into();
             return false;
         }
@@ -636,7 +646,7 @@ impl Workspace {
         });
         match job {
             Ok(job) => {
-                self.file_job = Some(PendingWorkspaceIo {
+                self.jobs.file_job = Some(PendingWorkspaceIo {
                     job,
                     revision,
                     save: true,
@@ -655,19 +665,19 @@ impl Workspace {
     /// Whether a save must finish before this document can be replaced or the window closed.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn file_save_running(&self) -> bool {
-        self.file_job.as_ref().is_some_and(|job| job.save)
+        self.jobs.file_job.as_ref().is_some_and(|job| job.save)
     }
 
     /// Adopt matching I/O results. A save status is returned only when the save chain ended.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn poll_file_job(&mut self) -> Option<bool> {
-        let result = self.file_job.as_ref()?.job.take()?;
-        let pending = self.file_job.take().expect("just polled this file job");
+        let result = self.jobs.file_job.as_ref()?.job.take()?;
+        let pending = self.jobs.file_job.take().expect("just polled this file job");
         let current = self.font.project.document_revision() == pending.revision;
         match result {
             Ok(WorkspaceIoResult::Reload(opened)) => {
                 if let Some(opened) = opened {
-                    let draft = self.features_edited.then_some(self.features_buf.as_str());
+                    let draft = self.inspector.features_edited.then_some(self.inspector.features_buf.as_str());
                     if current
                         && !self.session.gesture_in_progress()
                         && draft == pending.feature_draft.as_deref()
@@ -722,7 +732,7 @@ impl Workspace {
             self.note = format!("Save failed: {error}");
             return false;
         }
-        if !current || self.session.gesture_in_progress() || self.features_edited {
+        if !current || self.session.gesture_in_progress() || self.inspector.features_edited {
             self.note = directory.map_or_else(
                 || "Saved an earlier revision; newer edits are still unsaved".into(),
                 |directory| {
@@ -786,7 +796,7 @@ impl Workspace {
             self.note = "Edits stay in this tab. Use the desktop app to save fonts.".into();
             return false;
         }
-        if self.features_edited {
+        if self.inspector.features_edited {
             self.note = "Apply or Revert feature edits before saving".into();
             return false;
         }
@@ -859,7 +869,7 @@ impl Workspace {
         let roots = self.source_roots.clone();
         let baseline = self.source_fingerprint;
         let revision = self.font.project.document_revision();
-        let dirty = self.modified || self.features_edited || self.session.gesture_in_progress();
+        let dirty = self.modified || self.inspector.features_edited || self.session.gesture_in_progress();
         let job = submit_document_job(move || {
             if !force && source_fingerprint(&roots) == baseline {
                 return Ok(WorkspaceIoResult::Reload(None));
@@ -871,11 +881,11 @@ impl Workspace {
         });
         match job {
             Ok(job) => {
-                self.file_job = Some(PendingWorkspaceIo {
+                self.jobs.file_job = Some(PendingWorkspaceIo {
                     job,
                     revision,
                     save: false,
-                    feature_draft: self.features_edited.then(|| self.features_buf.clone()),
+                    feature_draft: self.inspector.features_edited.then(|| self.inspector.features_buf.clone()),
                 })
             }
             Err(error) => self.note = format!("Could not start reload: {error}"),
@@ -926,26 +936,26 @@ impl Workspace {
         let detail = self.detail;
         let left_collapsed = self.left_collapsed;
         let right_collapsed = self.right_collapsed;
-        let preview_visible = self.preview_visible;
-        let search_mode = self.search_mode;
-        let search_case = self.search_case;
-        let search_regex = self.search_regex;
+        let preview_visible = self.preview.preview_visible;
+        let search_mode = self.filters.search_mode;
+        let search_case = self.filters.search_case;
+        let search_regex = self.filters.search_regex;
         match result {
             Ok(mut fresh) => {
                 fresh.font.set_active(active_master);
                 fresh.axis_values = fresh.font.master_axis_values(fresh.font.active());
                 fresh.set_palette(self.palette.clone());
-                fresh.sel = self.sel;
-                fresh.sort = self.sort;
-                fresh.filter = self.filter.clone();
+                fresh.filters.sel = self.filters.sel;
+                fresh.filters.sort = self.filters.sort;
+                fresh.filters.filter = self.filters.filter.clone();
                 fresh.list = list;
                 fresh.detail = detail;
                 fresh.left_collapsed = left_collapsed;
                 fresh.right_collapsed = right_collapsed;
-                fresh.preview_visible = preview_visible;
-                fresh.search_mode = search_mode;
-                fresh.search_case = search_case;
-                fresh.search_regex = search_regex;
+                fresh.preview.preview_visible = preview_visible;
+                fresh.filters.search_mode = search_mode;
+                fresh.filters.search_case = search_case;
+                fresh.filters.search_regex = search_regex;
                 fresh.rebuild_search_regex();
                 fresh.tabs.clear();
                 let mut active_tab = None;
@@ -1209,7 +1219,7 @@ mod tests {
     fn source_commands_preserve_glyph_history_across_removal_and_reorder() {
         let (dir, designspace) = two_master_designspace("source-commands");
         let mut app = Workspace::open(&designspace).unwrap();
-        app.filter = "A".into();
+        app.filters.filter = "A".into();
         app.new_glyph();
         app.set_master(1);
         app.mode = Mode::Overview;
@@ -1299,7 +1309,7 @@ mod tests {
         assert_eq!(workspace.selected, None);
         assert!(workspace.tabs.is_empty());
 
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
         assert_eq!(workspace.font.glyphs.len(), 1);
         assert_eq!(workspace.font.glyphs[0].name, "A");
@@ -1317,10 +1327,10 @@ mod tests {
         workspace.detail = true;
         workspace.left_collapsed = true;
         workspace.right_collapsed = true;
-        workspace.search_mode = 2;
-        workspace.search_case = true;
-        workspace.search_regex = true;
-        workspace.filter = "A".into();
+        workspace.filters.search_mode = 2;
+        workspace.filters.search_case = true;
+        workspace.filters.search_regex = true;
+        workspace.filters.filter = "A".into();
         workspace.rebuild_search_regex();
         workspace.revert_to_saved();
         assert_ne!(workspace.document_id, document_id);
@@ -1328,10 +1338,10 @@ mod tests {
         assert!(workspace.detail);
         assert!(workspace.left_collapsed);
         assert!(workspace.right_collapsed);
-        assert_eq!(workspace.search_mode, 2);
-        assert!(workspace.search_case);
-        assert!(workspace.search_regex);
-        assert!(workspace.search_re.is_some());
+        assert_eq!(workspace.filters.search_mode, 2);
+        assert!(workspace.filters.search_case);
+        assert!(workspace.filters.search_regex);
+        assert!(workspace.filters.search_re.is_some());
 
         std::fs::remove_dir_all(path).expect("the empty UFO fixture is removed");
     }
@@ -1352,11 +1362,11 @@ mod tests {
         let mut workspace = Workspace::open(&path).expect("the fixture opens");
         for name in ["A", "B", "C"] {
             workspace.mode = Mode::Overview;
-            workspace.filter = name.into();
+            workspace.filters.filter = name.into();
             workspace.new_glyph();
         }
         workspace.mode = Mode::Overview;
-        workspace.filter.clear();
+        workspace.filters.filter.clear();
 
         workspace.grid_select(0, false, false);
         workspace.grid_select(2, true, false);
@@ -1404,7 +1414,7 @@ mod tests {
             .position(|group| group.label == "Arabic")
             .expect("the Arabic script filter exists");
         assert!(workspace.language_count(arabic) >= 300);
-        workspace.sel = Sel::Language(arabic);
+        workspace.filters.sel = Sel::Language(arabic);
         let arabic_cells = workspace.filtered_cells();
         assert!(
             arabic_cells
@@ -1417,7 +1427,7 @@ mod tests {
                 .any(|cell| cell.name.as_ref() == "beh-ar.init")
         );
         assert!(!arabic_cells.iter().any(|cell| cell.name.as_ref() == "R"));
-        workspace.sel = Sel::Category(GlyphCategory::All);
+        workspace.filters.sel = Sel::Category(GlyphCategory::All);
 
         for (name, unicode) in [
             ("R", Some('R')),
@@ -1425,7 +1435,7 @@ mod tests {
             ("kasra-ar", Some('\u{0650}')),
             ("lam_alef-ar", None),
         ] {
-            workspace.filter = name.into();
+            workspace.filters.filter = name.into();
             let cells = workspace.filtered_cells();
             assert!(cells.iter().any(|cell| cell.name.as_ref() == name));
             let index = workspace.font.index_of(name).expect("the glyph is indexed");
@@ -1437,16 +1447,16 @@ mod tests {
                 .clone();
             workspace.open_glyph(index);
             assert_eq!(projected_glyph(&workspace.session), source_glyph);
-            assert_eq!(workspace.name_buf, name);
+            assert_eq!(workspace.inspector.name_buf, name);
             assert_eq!(
-                workspace.unicode_buf,
+                workspace.inspector.unicode_buf,
                 unicode
                     .map(|character| format!("{:04X}", character as u32))
                     .unwrap_or_default()
             );
             assert_eq!(workspace.session.advance(), source_glyph.width);
         }
-        workspace.filter.clear();
+        workspace.filters.filter.clear();
         workspace.set_master(1);
         assert_eq!(workspace.font.master_name(workspace.font.active()), "Bold");
         assert_eq!(workspace.session.glyph_name, "lam_alef-ar");
@@ -1556,18 +1566,18 @@ mod tests {
             .save(&path)
             .expect("the empty UFO fixture saves");
         let mut workspace = Workspace::open(&path).expect("the fixture opens");
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
         workspace.new_tab();
-        workspace.filter = "B".into();
+        workspace.filters.filter = "B".into();
         workspace.new_glyph();
         let mut session = (*workspace.session).clone();
         session.viewport.offset = kurbo::Vec2::new(40.0, 50.0);
         session.viewport.zoom = 2.0;
         workspace.session = Arc::new(session);
         workspace.set_editor_text("B beside beh \u{0628}".into());
-        workspace.preview_text = "B preview \u{0628}".into();
-        workspace.preview_visible = false;
+        workspace.preview.preview_text = "B preview \u{0628}".into();
+        workspace.preview.preview_visible = false;
         workspace.text_dir = Some(runebender::text::buffer::TextDirection::RightToLeft);
         workspace
             .text_feature_overrides
@@ -1598,8 +1608,8 @@ mod tests {
         assert_eq!(workspace.session.viewport.offset.y, 50.0);
         assert_eq!(workspace.session.viewport.zoom, 2.0);
         assert_eq!(workspace.initial_text, "B beside beh \u{0628}");
-        assert_eq!(workspace.preview_text, "B preview \u{0628}");
-        assert!(!workspace.preview_visible);
+        assert_eq!(workspace.preview.preview_text, "B preview \u{0628}");
+        assert!(!workspace.preview.preview_visible);
         assert_eq!(
             workspace.text_dir,
             Some(runebender::text::buffer::TextDirection::RightToLeft)
@@ -1705,7 +1715,7 @@ mod tests {
         std::fs::write(&dependency, "# original dependency\n")
             .expect("the dependency fixture saves");
         let mut workspace = Workspace::open(&source).expect("the source fixture opens");
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
         assert!(workspace.modified);
 
@@ -1807,11 +1817,11 @@ mod tests {
         workspace.set_lsb_from_buf("inf".into());
         workspace.set_rsb_from_buf("-inf".into());
         workspace.set_unicode_from_buf("not hex".into());
-        workspace.name_buf = "B".into();
+        workspace.inspector.name_buf = "B".into();
         workspace.commit_rename();
         assert_eq!(projected_glyph(&workspace.session), original);
         assert!(!workspace.modified, "invalid fields do not dirty the font");
-        assert_eq!(workspace.name_buf, "A");
+        assert_eq!(workspace.inspector.name_buf, "A");
         assert_eq!(workspace.note, "Cannot rename A to B");
 
         workspace.set_unicode_from_buf("U+0628".into());
@@ -1876,7 +1886,7 @@ mod tests {
             workspace.session.side_bearings().expect("A has ink").rsb,
             200
         );
-        workspace.name_buf = "A.alt".into();
+        workspace.inspector.name_buf = "A.alt".into();
         workspace.commit_rename();
         assert_eq!(workspace.session.glyph_name, "A.alt");
         assert_eq!(workspace.note, "Renamed A to A.alt");
@@ -1944,7 +1954,7 @@ mod tests {
             Some(vec![vec!['\u{0628}']; 2])
         );
 
-        workspace.name_buf = "beh.test".into();
+        workspace.inspector.name_buf = "beh.test".into();
         workspace.commit_rename();
         assert!(workspace.font.project.document_glyph("beh.test").is_some());
         workspace.undo_active_edit(false);
@@ -2059,7 +2069,7 @@ mod tests {
     fn off_master_status_distinguishes_incompatible_glyphs() {
         let (dir, designspace) = two_master_designspace("incompatible-axis-status");
         let mut workspace = Workspace::open(&designspace).expect("the designspace opens");
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
         workspace.set_axis(0, 550.0);
         assert_eq!(
@@ -2214,7 +2224,7 @@ mod tests {
         )
         .expect("the shared feature include is written");
         let mut workspace = Workspace::open(&original).expect("the original UFO opens");
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
         workspace.set_advance_from_buf("543".into());
 
@@ -2251,14 +2261,14 @@ mod tests {
     fn feature_draft_blocks_master_switch_reload_and_save() {
         let (dir, designspace) = two_master_designspace("feature-draft-safety");
         let mut workspace = Workspace::open(&designspace).expect("the designspace opens");
-        let original = workspace.features_buf.clone();
+        let original = workspace.inspector.features_buf.clone();
         workspace.edit_features(format!("{original}\n# pending review\n"));
 
         workspace.set_master(1);
         assert_eq!(workspace.font.active(), 0);
         assert!(workspace.note.contains("Apply or Revert"));
         workspace.reload_from_disk();
-        assert!(workspace.features_buf.ends_with("# pending review\n"));
+        assert!(workspace.inspector.features_buf.ends_with("# pending review\n"));
         assert!(workspace.note.contains("Apply or Revert"));
         assert!(!workspace.save());
         assert!(workspace.note.contains("Apply or Revert"));
@@ -2266,7 +2276,7 @@ mod tests {
         workspace.revert_features();
         workspace.set_master(1);
         assert_eq!(workspace.font.active(), 1);
-        assert_eq!(workspace.features_buf, workspace.font.feature_text());
+        assert_eq!(workspace.inspector.features_buf, workspace.font.feature_text());
         std::fs::remove_dir_all(dir).expect("the designspace fixture is removed");
     }
 
@@ -2387,7 +2397,7 @@ mod tests {
     fn save_reopen_keeps_a_new_glyph_in_every_master() {
         let (dir, designspace) = two_master_designspace("designspace-save");
         let mut workspace = Workspace::open(&designspace).expect("the designspace opens");
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
         assert!(workspace.modified);
         assert!(workspace.save());
@@ -2428,15 +2438,15 @@ mod tests {
         let mut workspace = Workspace::open(&path).expect("the component fixture opens");
         let target = workspace.font.index_of("target").unwrap();
         workspace.open_glyph(target);
-        workspace.component_base_buf = "missing".into();
+        workspace.inspector.component_base_buf = "missing".into();
         workspace.command_add_component();
         assert!(projected_glyph(&workspace.session).components.is_empty());
         assert!(workspace.history_step_count(false) == 0);
-        workspace.component_base_buf = "target".into();
+        workspace.inspector.component_base_buf = "target".into();
         workspace.command_add_component();
         assert!(projected_glyph(&workspace.session).components.is_empty());
         assert!(workspace.history_step_count(false) == 0);
-        workspace.component_base_buf = "base".into();
+        workspace.inspector.component_base_buf = "base".into();
         workspace.command_add_component();
         assert_eq!(projected_glyph(&workspace.session).components.len(), 1);
         assert_eq!(workspace.session.selected_component_aligned(), Some(true));
@@ -2665,7 +2675,7 @@ mod tests {
     fn save_reopen_keeps_kerning_groups_in_every_master() {
         let (dir, designspace) = two_master_designspace("designspace-kerning");
         let mut workspace = Workspace::open(&designspace).expect("the designspace opens");
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
         workspace.set_kern_group(true, "A".into());
         assert!(workspace.save());
@@ -2810,7 +2820,7 @@ mod tests {
     fn view_menu_commands_update_reference_masters_and_sample_text() {
         let (dir, designspace) = two_master_designspace("view-menu");
         let mut workspace = Workspace::open(&designspace).expect("the designspace opens");
-        workspace.filter = "A".into();
+        workspace.filters.filter = "A".into();
         workspace.new_glyph();
 
         workspace.dispatch(crate::application::app_action::AppAction::ShowAllMasters);
@@ -2830,10 +2840,10 @@ mod tests {
         );
         workspace.dispatch(crate::application::app_action::AppAction::NextSampleString);
         assert_eq!(workspace.sample_index, 1);
-        assert_eq!(workspace.preview_text, "nnonoonoo");
+        assert_eq!(workspace.preview.preview_text, "nnonoonoo");
         workspace.dispatch(crate::application::app_action::AppAction::PreviousSampleString);
         assert_eq!(workspace.sample_index, 0);
-        assert_eq!(workspace.preview_text, "HHOHOHOO");
+        assert_eq!(workspace.preview.preview_text, "HHOHOHOO");
 
         workspace.dispatch(crate::application::app_action::AppAction::GridLines);
         assert!(workspace.view.grid_lines);

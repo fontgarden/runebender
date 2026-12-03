@@ -333,7 +333,7 @@ pub(crate) fn status(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             })
             .unwrap_or_default(),
     };
-    let text = if (app.has_text_session || !app.preview_text.is_empty())
+    let text = if (app.has_text_session || !app.preview.preview_text.is_empty())
         // Text is shaped by layout tables built from live values at the slider location; the
         // complete preview has its own status under the axis sliders.
         && let Some(status) = {
@@ -488,22 +488,22 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                     sidebar_toggle(app),
                     icon_button(
                         ControlStyle::new(pal, ControlKind::Tool)
-                            .selected(pal, app.preview_visible),
-                        if app.preview_visible {
+                            .selected(pal, app.preview.preview_visible),
+                        if app.preview.preview_visible {
                             "eye-open"
                         } else {
                             "eye-closed"
                         },
                         "Show proof",
-                        |app: &mut Workspace| app.preview_visible = !app.preview_visible,
+                        |app: &mut Workspace| app.preview.preview_visible = !app.preview.preview_visible,
                     )
                     .icon_size(STATUS_ICON_SIZE)
                     .tile_size(STATUS_ICON_SIZE),
                     icon_button(
-                        ControlStyle::new(pal, ControlKind::Tool).selected(pal, app.preview_invert),
+                        ControlStyle::new(pal, ControlKind::Tool).selected(pal, app.preview.preview_invert),
                         "invert",
                         "Invert proof",
-                        |app: &mut Workspace| app.preview_invert = !app.preview_invert,
+                        |app: &mut Workspace| app.preview.preview_invert = !app.preview.preview_invert,
                     )
                     .icon_size(STATUS_ICON_SIZE)
                     .tile_size(STATUS_ICON_SIZE),
@@ -521,7 +521,7 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                     // The proof view in place of the canvas: the glyph and its
                     // proposal as drawings and in text.
                     icon_button(
-                        ControlStyle::new(pal, ControlKind::Tool).selected(pal, app.proof_view),
+                        ControlStyle::new(pal, ControlKind::Tool).selected(pal, app.preview.proof_view),
                         "text",
                         "Proof view",
                         |app: &mut Workspace| app.toggle_proof_view(),
@@ -533,11 +533,11 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                         use crate::application::pieces::PreviewView;
                         icon_button(
                             ControlStyle::new(pal, ControlKind::Tool)
-                                .selected(pal, app.preview_view == PreviewView::Pieces),
+                                .selected(pal, app.preview.preview_view == PreviewView::Pieces),
                             "shapes",
                             "Pieces",
                             |app: &mut Workspace| {
-                                app.preview_view = match app.preview_view {
+                                app.preview.preview_view = match app.preview.preview_view {
                                     PreviewView::Pieces => PreviewView::Outline,
                                     _ => PreviewView::Pieces,
                                 };
@@ -551,11 +551,11 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                         use crate::application::pieces::PreviewView;
                         icon_button(
                             ControlStyle::new(pal, ControlKind::Tool)
-                                .selected(pal, app.preview_view == PreviewView::Model),
+                                .selected(pal, app.preview.preview_view == PreviewView::Model),
                             "exclude",
                             "Model",
                             |app: &mut Workspace| {
-                                app.preview_view = match app.preview_view {
+                                app.preview.preview_view = match app.preview.preview_view {
                                     PreviewView::Model => PreviewView::Outline,
                                     _ => PreviewView::Model,
                                 };
@@ -575,8 +575,8 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                 pal,
                 0.0,
                 8.0,
-                app.preview_blur,
-                |app: &mut Workspace, value| app.preview_blur = value,
+                app.preview.preview_blur,
+                |app: &mut Workspace, value| app.preview.preview_blur = value,
             )
             .width(Length::px(STATUS_SLIDER_WIDTH)),
             inspector_toggle(app),

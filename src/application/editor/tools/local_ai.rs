@@ -414,9 +414,9 @@ impl Workspace {
 
     /// Look at the disk again: the model directories and the tasks.
     pub(crate) fn rescan_models(&mut self) {
-        self.ai.installed =
+        self.ai_tools.ai.installed =
             runebender::workflows::graph_run::installed(Self::models_dir().as_deref(), false);
-        self.ai.tasks = self
+        self.ai_tools.ai.tasks = self
             .graph
             .tasks_json
             .as_ref()
@@ -424,8 +424,8 @@ impl Workspace {
             .and_then(|t| t.as_array())
             .map(|list| list.iter().filter_map(TaskRow::from_value).collect())
             .unwrap_or_default();
-        if self.ai.strength == 0.0 {
-            self.ai.strength = 1.0;
+        if self.ai_tools.ai.strength == 0.0 {
+            self.ai_tools.ai.strength = 1.0;
         }
     }
 
@@ -458,14 +458,14 @@ impl Workspace {
             (Some(l), Some(d)) => format!(", {l} layers × {d}"),
             _ => String::new(),
         };
-        self.ai.summary = Some(format!("{name}: {kind}{shape}"));
-        self.ai.dir = Some(dir.to_path_buf());
+        self.ai_tools.ai.summary = Some(format!("{name}: {kind}{shape}"));
+        self.ai_tools.ai.dir = Some(dir.to_path_buf());
         self.note = "Model chosen".into();
     }
 
     /// What the active master has waiting, from any task.
     pub(crate) fn refresh_proposals(&mut self) {
-        self.ai.proposals = self
+        self.ai_tools.ai.proposals = self
             .font
             .project
             .source_id(self.font.active())
@@ -475,35 +475,35 @@ impl Workspace {
             .filter(|proposal| !proposal.glyphs.is_empty())
             .collect();
         let source = self.font.project.source_id(self.font.active());
-        self.ai
+        self.ai_tools.ai
             .pending
             .retain(|_, pending| pending.document_id == self.document_id);
         for pending in self
-            .ai
+            .ai_tools.ai
             .pending
             .values()
             .filter(|pending| Some(pending.source) == source)
         {
             let summary = pending.candidate.summary();
-            self.ai
+            self.ai_tools.ai
                 .proposals
                 .retain(|existing| existing.task != summary.task);
-            self.ai.proposals.push(summary.clone());
+            self.ai_tools.ai.proposals.push(summary.clone());
         }
         if self
-            .ai
+            .ai_tools.ai
             .preview_task
             .as_ref()
-            .is_some_and(|task| !self.ai.proposals.iter().any(|p| p.task == *task))
+            .is_some_and(|task| !self.ai_tools.ai.proposals.iter().any(|p| p.task == *task))
         {
-            self.ai.preview_task = None;
+            self.ai_tools.ai.preview_task = None;
         }
     }
 
     /// Resolve a session candidate without exposing it as a root proposal layer.
     pub(crate) fn model_proposal_outline(&self, task: &str, glyph: &str) -> Option<kurbo::BezPath> {
         let source = self.font.project.source_id(self.font.active())?;
-        let Some(pending) = self.ai.pending.get(&(source, task.to_owned())) else {
+        let Some(pending) = self.ai_tools.ai.pending.get(&(source, task.to_owned())) else {
             return self.font.proposal_outline(task, glyph);
         };
         if pending.document_id != self.document_id
@@ -535,7 +535,7 @@ impl Workspace {
             .project
             .source_id(self.font.active())
             .is_some_and(|source| {
-                self.ai
+                self.ai_tools.ai
                     .pending
                     .get(&(source, task.to_owned()))
                     .is_some_and(|pending| pending.document_id == self.document_id)
@@ -553,7 +553,7 @@ impl Workspace {
             .project
             .source_id(self.font.active())
             .ok_or("missing source")?;
-        if let Some(pending) = self.ai.pending.get(&(source, task.to_owned())) {
+        if let Some(pending) = self.ai_tools.ai.pending.get(&(source, task.to_owned())) {
             if pending.document_id != self.document_id || pending.source != source {
                 return Err("Proposal belongs to another document or source".into());
             }
@@ -566,7 +566,7 @@ impl Workspace {
     /// The advance from the same session candidate or persistent proposal as its outline.
     pub(crate) fn model_proposal_advance(&self, task: &str, glyph: &str) -> Option<f64> {
         let source = self.font.project.source_id(self.font.active())?;
-        if let Some(pending) = self.ai.pending.get(&(source, task.to_owned())) {
+        if let Some(pending) = self.ai_tools.ai.pending.get(&(source, task.to_owned())) {
             return pending
                 .candidate
                 .snapshots()
@@ -591,7 +591,7 @@ impl Workspace {
             .project
             .source_id(self.font.active())
             .ok_or("The active source is unavailable")?;
-        if let Some(pending) = self.ai.pending.get(&(source, task.to_owned())) {
+        if let Some(pending) = self.ai_tools.ai.pending.get(&(source, task.to_owned())) {
             if pending.document_id != self.document_id || pending.source != source {
                 return Err("This candidate belongs to another document or master".into());
             }
@@ -628,7 +628,7 @@ impl Workspace {
             return;
         };
         let key = (source, task.to_owned());
-        let pending = self.ai.pending.get(&key).expect("selected model candidate");
+        let pending = self.ai_tools.ai.pending.get(&key).expect("selected model candidate");
         if pending.document_id != self.document_id
             || Some(pending.source) != self.font.project.source_id(self.font.active())
         {
@@ -662,19 +662,19 @@ impl Workspace {
                     .collect();
                 self.remember_debt_install(task, &installed);
                 self.record_document_group(history_group, &change, DocumentGroupScope::Contextual);
-                self.ai.installed_order.push(InstalledProposalEdit {
+                self.ai_tools.ai.installed_order.push(InstalledProposalEdit {
                     layer_history_depth: 0,
                     address,
                     group: Some(history_group),
                 });
-                self.ai.pending.remove(&key);
-                self.ai.preview_task = None;
+                self.ai_tools.ai.pending.remove(&key);
+                self.ai_tools.ai.preview_task = None;
                 self.refresh_proposals();
                 self.note =
                     format!("Installed {task} as one edit. Undo restores the complete candidate.");
             }
             Ok(DocumentEditTransactionOutcome::Unchanged { .. }) => {
-                self.ai.pending.remove(&key);
+                self.ai_tools.ai.pending.remove(&key);
                 self.refresh_proposals();
                 self.note = "Model candidate has no changes".into();
             }
@@ -685,11 +685,11 @@ impl Workspace {
     /// Show or hide one proposal over the active glyph. This changes
     /// only review state; it never installs the proposed outline.
     pub(crate) fn toggle_proposal_preview(&mut self, task: &str) {
-        if self.ai.preview_task.as_deref() == Some(task) {
-            self.ai.preview_task = None;
+        if self.ai_tools.ai.preview_task.as_deref() == Some(task) {
+            self.ai_tools.ai.preview_task = None;
             self.note = "Proposal comparison hidden".into();
         } else {
-            self.ai.preview_task = Some(task.to_string());
+            self.ai_tools.ai.preview_task = Some(task.to_string());
             self.note = format!("Comparing {task} proposal with the current glyph");
         }
     }
@@ -734,7 +734,7 @@ impl Workspace {
             .font
             .project
             .source_id(self.font.active())
-            .is_some_and(|source| self.ai.pending.contains_key(&(source, task.to_owned())))
+            .is_some_and(|source| self.ai_tools.ai.pending.contains_key(&(source, task.to_owned())))
         {
             self.install_model_candidate(task, only.as_deref());
             return;
@@ -749,7 +749,7 @@ impl Workspace {
             Ok(result) => {
                 let done = result.installed;
                 self.remember_debt_install(task, &done.installed);
-                self.ai
+                self.ai_tools.ai
                     .installed_order
                     .extend(result.affected.into_iter().map(|address| {
                         InstalledProposalEdit {
@@ -775,28 +775,28 @@ impl Workspace {
             }
             Err(e) => self.note = format!("{e}"),
         }
-        if self.ai.preview_task.as_deref() == Some(task) {
-            self.ai.preview_task = None;
+        if self.ai_tools.ai.preview_task.as_deref() == Some(task) {
+            self.ai_tools.ai.preview_task = None;
         }
         self.refresh_proposals();
     }
 
     /// Take back the most recent install, one glyph.
     pub(crate) fn undo_install(&mut self) {
-        let Some(edit) = self.ai.installed_order.pop() else {
+        let Some(edit) = self.ai_tools.ai.installed_order.pop() else {
             self.note = "Nothing installed to undo".into();
             return;
         };
         #[cfg(target_arch = "wasm32")]
         if edit.group.is_some() {
-            self.ai.installed_order.push(edit);
+            self.ai_tools.ai.installed_order.push(edit);
             self.note = "Model candidate history is available in the desktop application.".into();
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(group) = edit.group {
             if let Err(error) = self.replay_document_group(group, HistoryDirection::Undo) {
-                self.ai.installed_order.push(edit);
+                self.ai_tools.ai.installed_order.push(edit);
                 self.note = format!("Cannot undo model install: {error}");
             } else {
                 self.note = "Undid model install".into();
@@ -813,7 +813,7 @@ impl Workspace {
                 .project
                 .can_replay_document_layer_history(&edit.address, HistoryDirection::Undo)
         {
-            self.ai.installed_order.push(edit);
+            self.ai_tools.ai.installed_order.push(edit);
             self.note = "The installed glyph changed before Undo install".into();
             return;
         }
@@ -827,7 +827,7 @@ impl Workspace {
             self.after_font_change(std::slice::from_ref(&name));
             self.note = format!("Undid install of {name}");
         } else {
-            self.ai.installed_order.push(edit);
+            self.ai_tools.ai.installed_order.push(edit);
             self.note = "The installed glyph could not be restored".into();
         }
     }
@@ -841,16 +841,16 @@ impl Workspace {
             .map(|source| (source, task.to_owned()));
         if key
             .as_ref()
-            .and_then(|key| self.ai.pending.get(key))
+            .and_then(|key| self.ai_tools.ai.pending.get(key))
             .is_some_and(|pending| {
                 pending.document_id == self.document_id
                     && Some(pending.source) == self.font.project.source_id(self.font.active())
             })
         {
-            self.ai
+            self.ai_tools.ai
                 .pending
                 .remove(key.as_ref().expect("selected active candidate"));
-            self.ai.preview_task = None;
+            self.ai_tools.ai.preview_task = None;
             self.refresh_proposals();
             self.note = "Discarded model candidate".into();
             return;
@@ -866,8 +866,8 @@ impl Workspace {
             }
             Err(e) => self.note = format!("{e}"),
         }
-        if self.ai.preview_task.as_deref() == Some(task) {
-            self.ai.preview_task = None;
+        if self.ai_tools.ai.preview_task.as_deref() == Some(task) {
+            self.ai_tools.ai.preview_task = None;
         }
         self.refresh_proposals();
     }
@@ -928,7 +928,7 @@ impl Workspace {
             self.note = "Finish the canvas gesture before running a model".into();
             return;
         }
-        let Some(model) = self.ai.dir.clone() else {
+        let Some(model) = self.ai_tools.ai.dir.clone() else {
             self.note = "Choose a model first".into();
             return;
         };
@@ -939,7 +939,7 @@ impl Workspace {
                     .into();
             return;
         };
-        if self.ai.job.is_some() {
+        if self.ai_tools.ai.job.is_some() {
             self.note = "A model is already running".into();
             return;
         }
@@ -947,7 +947,7 @@ impl Workspace {
         // Reference fitting remains an explicit Graph input. The
         // direct rail uses the visible strength control, which is the
         // dependable bounded workflow for a draft model.
-        let strength = self.ai.strength;
+        let strength = self.ai_tools.ai.strength;
         let device = self.graph.device.clone();
         let target_names = names;
         let foreground_revisions = match foreground_revisions(&self.font, &target_names) {
@@ -963,8 +963,8 @@ impl Workspace {
                 .project
                 .source_id(self.font.active())
                 .ok_or("missing active source")?;
-            if self.ai.pending.len() >= 16
-                && !self.ai.pending.contains_key(&(source_id, task.to_owned()))
+            if self.ai_tools.ai.pending.len() >= 16
+                && !self.ai_tools.ai.pending.contains_key(&(source_id, task.to_owned()))
             {
                 return Err(
                     "discard a pending model candidate before retaining another (limit 16)".into(),
@@ -1000,7 +1000,7 @@ impl Workspace {
                 return;
             }
         };
-        self.ai.busy = Some(match (&glyph_name, target_names.len()) {
+        self.ai_tools.ai.busy = Some(match (&glyph_name, target_names.len()) {
             (Some(name), _) => format!("Running {task} on {name}…"),
             (None, 0) => format!("Running {task} on every glyph…"),
             (None, count) => format!("Running {task} on {count} glyphs…"),
@@ -1020,7 +1020,7 @@ impl Workspace {
             _temporary: Some(temporary),
             ..AiJob::default()
         };
-        self.ai.job = Some(job.clone());
+        self.ai_tools.ai.job = Some(job.clone());
         let task = task.to_string();
         std::thread::spawn(move || {
             let result = run_font_ml(
@@ -1042,7 +1042,7 @@ impl Workspace {
     /// Stop the direct worker child and discard its detached result.
     /// Trusted programs may still have side effects outside their supplied capture.
     pub(crate) fn cancel_task(&mut self) {
-        let Some(job) = self.ai.job.as_ref() else {
+        let Some(job) = self.ai_tools.ai.job.as_ref() else {
             return;
         };
         job.cancellation.cancel();
@@ -1051,7 +1051,7 @@ impl Workspace {
 
     /// The pump: what the run thread has said since last time.
     pub(crate) fn ai_pump(&mut self) {
-        let Some(job) = self.ai.job.clone() else {
+        let Some(job) = self.ai_tools.ai.job.clone() else {
             return;
         };
         if !job.cancellation.is_cancelled()
@@ -1061,7 +1061,7 @@ impl Workspace {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
         {
-            self.ai.busy = Some(format!("{}: {done}/{total} ({glyph})", job.task));
+            self.ai_tools.ai.busy = Some(format!("{}: {done}/{total} ({glyph})", job.task));
         }
         let finished = job
             .finished
@@ -1069,8 +1069,8 @@ impl Workspace {
             .unwrap_or_else(|e| e.into_inner())
             .take();
         if let Some(result) = finished {
-            self.ai.busy = None;
-            self.ai.job = None;
+            self.ai_tools.ai.busy = None;
+            self.ai_tools.ai.job = None;
             // Cancel can arrive after the worker's success is retained but
             // before the UI pumps it. Never import that late candidate.
             if job.cancellation.is_cancelled() {
@@ -1132,7 +1132,7 @@ impl Workspace {
             .project
             .source_id(self.font.active())
             .expect("validated active source");
-        self.ai.pending.insert(
+        self.ai_tools.ai.pending.insert(
             (source, job.task.clone()),
             PendingModelProposal {
                 document_id: job.document_id,
@@ -1165,7 +1165,7 @@ impl Workspace {
                     }
                 );
                 self.refresh_proposals();
-                self.ai.preview_task = Some(job.task.clone());
+                self.ai_tools.ai.preview_task = Some(job.task.clone());
             }
             Some(name) => {
                 let moved = report.get("moved").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -1180,7 +1180,7 @@ impl Workspace {
                     job.task, name
                 );
                 self.refresh_proposals();
-                self.ai.preview_task = Some(job.task.clone());
+                self.ai_tools.ai.preview_task = Some(job.task.clone());
             }
             None => {
                 self.note = format!(
@@ -1199,7 +1199,7 @@ impl Workspace {
                     .iter()
                     .any(|glyph| glyph == &self.session.glyph_name)
                 {
-                    self.ai.preview_task = Some(job.task.clone());
+                    self.ai_tools.ai.preview_task = Some(job.task.clone());
                 }
             }
         }
@@ -1243,7 +1243,7 @@ mod tests {
         let external = Project::from_source(SourceInput::from_font(external, "Review.ufo".into()))
             .expect("valid source fixture");
         let candidate = capture.stage(&app.font.project, &external, source).unwrap();
-        app.ai.pending.insert(
+        app.ai_tools.ai.pending.insert(
             (source, "review-batch".into()),
             PendingModelProposal {
                 document_id: app.document_id,
@@ -1267,7 +1267,7 @@ mod tests {
         app.apply_review_glyph();
         assert_eq!(app.font.project.document_revision(), revision);
         assert!(app.note.contains("applied together"));
-        assert!(app.ai.installed_order.is_empty());
+        assert!(app.ai_tools.ai.installed_order.is_empty());
     }
 
     fn copy_tree(source: &Path, destination: &Path) {
@@ -1333,7 +1333,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         let started = std::time::Instant::now();
         loop {
             let job = workspace
-                .ai
+                .ai_tools.ai
                 .job
                 .as_ref()
                 .expect("model worker was launched");
@@ -1383,10 +1383,10 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             .unwrap();
         let revision = workspace.font.project.document_revision();
         let history = workspace.history_step_count(false);
-        workspace.ai.dir = Some(root.0.join("valid"));
+        workspace.ai_tools.ai.dir = Some(root.0.join("valid"));
         workspace.graph.font_ml = Some(offline_model_worker(&root.0));
         workspace.run_task("bolden", Some(index));
-        assert!(workspace.ai.job.is_some(), "{}", workspace.note);
+        assert!(workspace.ai_tools.ai.job.is_some(), "{}", workspace.note);
         let report = wait_model(&mut workspace);
         assert_eq!(report["input_width"], 540.0);
         let capture_source = PathBuf::from(report["capture_source"].as_str().unwrap());
@@ -1411,7 +1411,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             proposal::find_project(&workspace.font.project, address.layer.source, "bolden")
                 .is_err()
         );
-        assert_eq!(workspace.ai.proposals.len(), 1, "{}", workspace.note);
+        assert_eq!(workspace.ai_tools.ai.proposals.len(), 1, "{}", workspace.note);
         assert_eq!(norad::Font::load(&source).unwrap(), original);
         workspace.install_proposal("bolden", None);
         assert_eq!(
@@ -1477,13 +1477,13 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             let index = workspace.font.index_of("A").unwrap();
             workspace.open_glyph(index);
             let before = workspace.font.project.document_snapshot();
-            workspace.ai.dir = Some(root.0.join(mode));
+            workspace.ai_tools.ai.dir = Some(root.0.join(mode));
             workspace.graph.font_ml = Some(worker.clone());
             workspace.run_task("bolden", Some(index));
             wait_model(&mut workspace);
             assert!(workspace.note.contains(diagnostic), "{}", workspace.note);
             assert_eq!(workspace.font.project.document_snapshot(), before);
-            assert!(workspace.ai.pending.is_empty());
+            assert!(workspace.ai_tools.ai.pending.is_empty());
             assert!(!workspace.modified);
             assert!(workspace.history_step_count(false) == 0);
         }
@@ -1509,31 +1509,31 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
 </sources></designspace>"#).unwrap();
         let mut workspace = Workspace::open(&path).unwrap();
         workspace.graph.font_ml = Some(offline_model_worker(&root.0));
-        workspace.ai.dir = Some(root.0.join("valid"));
+        workspace.ai_tools.ai.dir = Some(root.0.join("valid"));
         for source in [0, 1] {
             workspace.font.set_active(source);
             let index = workspace.font.index_of("A").unwrap();
             workspace.open_glyph(index);
             workspace.run_task("bolden", Some(index));
             wait_model(&mut workspace);
-            assert_eq!(workspace.ai.proposals.len(), 1, "{}", workspace.note);
+            assert_eq!(workspace.ai_tools.ai.proposals.len(), 1, "{}", workspace.note);
         }
-        assert_eq!(workspace.ai.pending.len(), 2);
+        assert_eq!(workspace.ai_tools.ai.pending.len(), 2);
         workspace.install_proposal("bolden", None);
         assert_eq!(
             workspace.font.font_snapshot().get_glyph("A").unwrap().width,
             780.0
         );
-        assert_eq!(workspace.ai.pending.len(), 1);
+        assert_eq!(workspace.ai_tools.ai.pending.len(), 1);
         workspace.font.set_active(0);
         workspace.refresh_proposals();
-        assert_eq!(workspace.ai.proposals.len(), 1);
+        assert_eq!(workspace.ai_tools.ai.proposals.len(), 1);
         workspace.install_proposal("bolden", None);
         assert_eq!(
             workspace.font.font_snapshot().get_glyph("A").unwrap().width,
             580.0
         );
-        assert!(workspace.ai.pending.is_empty());
+        assert!(workspace.ai_tools.ai.pending.is_empty());
     }
 
     #[cfg(unix)]
@@ -1548,15 +1548,15 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         font.save(&source).unwrap();
         let mut workspace = Workspace::open(&source).unwrap();
         workspace.graph.font_ml = Some(offline_model_worker(&root.0));
-        workspace.ai.dir = Some(root.0.join("valid"));
+        workspace.ai_tools.ai.dir = Some(root.0.join("valid"));
         let index = workspace.font.index_of("A").unwrap();
         workspace.open_glyph(index);
         let before = workspace.font.project.document_snapshot();
         workspace.run_task("bolden", Some(index));
-        let capture_path = workspace.ai.job.as_ref().unwrap().source.clone();
+        let capture_path = workspace.ai_tools.ai.job.as_ref().unwrap().source.clone();
         let started = std::time::Instant::now();
         while workspace
-            .ai
+            .ai_tools.ai
             .job
             .as_ref()
             .unwrap()
@@ -1571,8 +1571,8 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         workspace.cancel_task();
         workspace.ai_pump();
         assert!(!capture_path.exists());
-        assert!(workspace.ai.pending.is_empty());
-        assert!(workspace.ai.job.is_none());
+        assert!(workspace.ai_tools.ai.pending.is_empty());
+        assert!(workspace.ai_tools.ai.job.is_none());
         assert_eq!(workspace.font.project.document_snapshot(), before);
         assert!(!workspace.modified);
     }
@@ -1703,9 +1703,9 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             workspace.font.font_snapshot().get_glyph("A"),
             Some(&original)
         );
-        assert!(workspace.ai.installed_order.is_empty());
-        assert_eq!(workspace.ai.proposals.len(), 1);
-        assert_eq!(workspace.ai.preview_task.as_deref(), Some("bolden"));
+        assert!(workspace.ai_tools.ai.installed_order.is_empty());
+        assert_eq!(workspace.ai_tools.ai.proposals.len(), 1);
+        assert_eq!(workspace.ai_tools.ai.preview_task.as_deref(), Some("bolden"));
         assert!(workspace.note.contains("Review the proposal"));
 
         workspace.open_glyph(0);
@@ -1729,8 +1729,8 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             workspace.font.font_snapshot().get_glyph("A"),
             Some(&installed)
         );
-        assert!(workspace.ai.preview_task.is_none());
-        assert!(workspace.ai.installed_order[0].group.is_some());
+        assert!(workspace.ai_tools.ai.preview_task.is_none());
+        assert!(workspace.ai_tools.ai.installed_order[0].group.is_some());
         workspace.undo_open_glyph(false);
         assert_eq!(
             workspace.font.font_snapshot().get_glyph("A"),
@@ -1975,12 +1975,12 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         std::fs::set_permissions(&tool, permissions).expect("the fake worker is executable");
 
         let mut workspace = Workspace::open(&source).expect("the fixture opens");
-        workspace.ai.dir = Some(model);
+        workspace.ai_tools.ai.dir = Some(model);
         workspace.graph.font_ml = Some(tool);
         let index = workspace.font.index_of("A").expect("A is indexed");
         workspace.run_task("bolden", Some(index));
         let started = std::time::Instant::now();
-        while workspace.ai.job.as_ref().is_some_and(|job| {
+        while workspace.ai_tools.ai.job.as_ref().is_some_and(|job| {
             job.progress
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1989,7 +1989,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(workspace.ai.job.as_ref().is_some_and(|job| {
+        assert!(workspace.ai_tools.ai.job.as_ref().is_some_and(|job| {
             job.progress
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1997,7 +1997,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         }));
         workspace.cancel_task();
         let cancelled = std::time::Instant::now();
-        while workspace.ai.job.as_ref().is_some_and(|job| {
+        while workspace.ai_tools.ai.job.as_ref().is_some_and(|job| {
             job.finished
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2008,8 +2008,8 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         }
         workspace.ai_pump();
 
-        assert!(workspace.ai.job.is_none());
-        assert!(workspace.ai.proposals.is_empty());
+        assert!(workspace.ai_tools.ai.job.is_none());
+        assert!(workspace.ai_tools.ai.proposals.is_empty());
         assert!(
             workspace
                 .font
@@ -2202,11 +2202,11 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         *job.finished
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(Ok(serde_json::json!({"moved": 1})));
-        workspace.ai.job = Some(job.clone());
+        workspace.ai_tools.ai.job = Some(job.clone());
         workspace.cancel_task();
         workspace.ai_pump();
-        assert!(workspace.ai.job.is_none());
-        assert!(workspace.ai.proposals.is_empty());
+        assert!(workspace.ai_tools.ai.job.is_none());
+        assert!(workspace.ai_tools.ai.proposals.is_empty());
         assert_eq!(workspace.note, "font-ml: cancelled");
         std::fs::remove_dir_all(path).expect("the fixture is removed");
     }
@@ -2250,7 +2250,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         workspace.open_glyph(index);
         workspace.run_task("bolden", Some(index));
         let started = std::time::Instant::now();
-        while workspace.ai.job.as_ref().is_some_and(|job| {
+        while workspace.ai_tools.ai.job.as_ref().is_some_and(|job| {
             job.finished
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2260,10 +2260,10 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         workspace.ai_pump();
-        assert!(workspace.ai.job.is_none(), "the bounded model run finishes");
+        assert!(workspace.ai_tools.ai.job.is_none(), "the bounded model run finishes");
         assert!(workspace.note.contains("points moved"));
-        assert_eq!(workspace.ai.preview_task.as_deref(), Some("bolden"));
-        assert_eq!(workspace.ai.proposals.len(), 1);
+        assert_eq!(workspace.ai_tools.ai.preview_task.as_deref(), Some("bolden"));
+        assert_eq!(workspace.ai_tools.ai.proposals.len(), 1);
 
         let on_disk = norad::Font::load(&disposable).expect("the proposal UFO reopens");
         assert_eq!(
@@ -2282,7 +2282,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
             .project
             .source_id(workspace.font.active())
             .unwrap();
-        let proposed = workspace.ai.pending[&(source_id, "bolden".into())]
+        let proposed = workspace.ai_tools.ai.pending[&(source_id, "bolden".into())]
             .candidate
             .snapshots()
             .iter()
@@ -2298,8 +2298,8 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
                 .unwrap(),
             proposed
         );
-        assert_eq!(workspace.ai.installed_order.len(), 1);
-        assert_eq!(workspace.ai.installed_order[0].address.glyph, "R");
+        assert_eq!(workspace.ai_tools.ai.installed_order.len(), 1);
+        assert_eq!(workspace.ai_tools.ai.installed_order[0].address.glyph, "R");
 
         workspace.undo_install();
         assert_eq!(
@@ -2310,7 +2310,7 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
                 .expect("restored R"),
             &original
         );
-        assert!(workspace.ai.installed_order.is_empty());
+        assert!(workspace.ai_tools.ai.installed_order.is_empty());
 
         std::fs::remove_dir_all(root).expect("the disposable AI fixture is removed");
     }

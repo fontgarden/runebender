@@ -500,17 +500,17 @@ mod tests {
         use crate::application::widgets::model_strip::ModelStripEvent as E;
         let path = Path::new("assets/font-sources/neural-fonts/NastaliqDemo.nufo");
         let mut app = crate::application::workspace::Workspace::open(path).unwrap();
-        app.preview_text = "بب".into();
+        app.preview.preview_text = "بب".into();
         app.model.text = "بب".into();
         app.model.selection = (1, 1);
         app.model.offsets.insert(1, (3.0, 0.0));
         // Space between the two letters breaks the join, and the pulls go with the old text.
         app.model_strip_event(E::Insert(" ".into()));
-        assert_eq!(app.preview_text, "ب ب");
+        assert_eq!(app.preview.preview_text, "ب ب");
         assert_eq!(app.model.selection, (2, 2));
         assert!(app.model.offsets.is_empty());
         app.model_strip_event(E::Erase { forward: false });
-        assert_eq!(app.preview_text, "بب");
+        assert_eq!(app.preview.preview_text, "بب");
         assert_eq!(app.model.selection, (1, 1));
         // Left goes on through the text; Shift extends; typing replaces the selection.
         app.model_strip_event(E::Step {
@@ -521,7 +521,7 @@ mod tests {
         app.model_strip_event(E::Home { extend: true });
         assert_eq!(app.model.selection, (2, 0));
         app.model_strip_event(E::Insert("ا".into()));
-        assert_eq!(app.preview_text, "ا");
+        assert_eq!(app.preview.preview_text, "ا");
         app.model_strip_event(E::End { extend: false });
         assert_eq!(app.model.selection, (1, 1));
     }
@@ -532,7 +532,7 @@ mod tests {
         let mut app = crate::application::workspace::Workspace::open(path).unwrap();
         app.open_glyph(app.font.index_of("ba-basic").unwrap());
         let start = app.piece_preview_text();
-        app.preview_text = "بببب".into();
+        app.preview.preview_text = "بببب".into();
         app.model.offsets.insert(2, (5.0, 1.0));
         app.model.selection = (3, 3);
         app.reset_model_preview();

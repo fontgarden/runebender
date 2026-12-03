@@ -981,7 +981,7 @@ mod tests {
         let mut app = Workspace::from_model(font).unwrap();
         options(&[("RUNEBENDER_GLYPH", "A"), ("RUNEBENDER_PROOF_SAMPLE", "1")]).apply(&mut app);
         app.open_glyph(app.font.index_of("B").unwrap());
-        app.proof_view = true;
+        app.preview.proof_view = true;
         let launch = options(&[
             ("RUNEBENDER_GLYPH", "A"),
             ("RUNEBENDER_PROPOSAL_PREVIEW", "wider-sample"),

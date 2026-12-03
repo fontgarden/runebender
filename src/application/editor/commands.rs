@@ -24,7 +24,7 @@ const SAMPLE_STRINGS: &[&str] = &[
 impl Workspace {
     /// Add the Shapes panel's named base glyph as an undoable component.
     pub(crate) fn command_add_component(&mut self) {
-        let base = self.component_base_buf.trim().to_string();
+        let base = self.inspector.component_base_buf.trim().to_string();
         let glyph = self.session.glyph_name.clone();
         if self.font.index_of(&glyph).is_none() {
             return;
@@ -698,7 +698,7 @@ impl Workspace {
 
     /// Copy this document into a new directory and make that copy current.
     pub(crate) fn save_as_to(&mut self, directory: &std::path::Path) -> bool {
-        if self.features_edited {
+        if self.inspector.features_edited {
             self.note = "Apply or Revert feature edits before saving".into();
             return false;
         }
@@ -814,7 +814,7 @@ impl Workspace {
             return;
         };
         self.load_model(&directory);
-        if self.ai.dir.as_deref() == Some(directory.as_path()) {
+        if self.ai_tools.ai.dir.as_deref() == Some(directory.as_path()) {
             self.run_task("bolden", Some(index));
         }
     }
@@ -833,11 +833,11 @@ impl Workspace {
     }
 
     pub(crate) fn new_glyph(&mut self) {
-        let name = self.filter.trim().to_string();
+        let name = self.filters.filter.trim().to_string();
         let upm = self.font.units_per_em();
         if self.font.add_glyph(&name, (upm * 0.5).round(), None) {
             self.cells = Arc::new(cells_of(&self.font, &self.palette));
-            self.filter.clear();
+            self.filters.filter.clear();
             if let Some(i) = self.font.index_of(&name) {
                 self.open_glyph(i);
             }
@@ -899,19 +899,19 @@ impl Workspace {
         if self.interp_preview().is_some() {
             return;
         }
-        if let Ok(width) = self.stroke_buf.trim().parse::<f64>() {
+        if let Ok(width) = self.inspector.stroke_buf.trim().parse::<f64>() {
             self.apply_op(|session| session.expand_stroke(width));
         }
     }
 
     pub(crate) fn command_filter_offset(&mut self) {
-        if let Ok(delta) = self.offset_buf.trim().parse::<f64>() {
+        if let Ok(delta) = self.inspector.offset_buf.trim().parse::<f64>() {
             self.apply_op(|session| session.offset(delta));
         }
     }
 
     pub(crate) fn command_filter_extrude(&mut self) {
-        let text = self.extrude_buf.trim();
+        let text = self.inspector.extrude_buf.trim();
         let keep_front = text.starts_with(['k', 'K']);
         let mut parts = text
             .trim_start_matches(['k', 'K'])
@@ -929,7 +929,7 @@ impl Workspace {
     }
 
     pub(crate) fn command_filter_roughen(&mut self) {
-        let mut parts = self.roughen_buf.trim().split(',').map(str::trim);
+        let mut parts = self.inspector.roughen_buf.trim().split(',').map(str::trim);
         let Some(segment) = parts.next().and_then(|value| value.parse::<f64>().ok()) else {
             return;
         };
@@ -941,13 +941,13 @@ impl Workspace {
             .next()
             .and_then(|value| value.parse::<f64>().ok())
             .unwrap_or(segment / 2.0);
-        self.roughen_seed = self.roughen_seed.wrapping_add(1);
-        let seed = self.roughen_seed;
+        self.inspector.roughen_seed = self.inspector.roughen_seed.wrapping_add(1);
+        let seed = self.inspector.roughen_seed;
         self.apply_op(|session| session.roughen(segment, horizontal, vertical, seed));
     }
 
     pub(crate) fn command_filter_slant(&mut self) {
-        if let Ok(degrees) = self.slant_buf.trim().parse::<f64>()
+        if let Ok(degrees) = self.inspector.slant_buf.trim().parse::<f64>()
             && degrees != 0.0
             && degrees.abs() < 89.0
         {
@@ -1026,11 +1026,11 @@ impl Workspace {
             A::ExportFont => self.command_export(),
             #[cfg(target_arch = "wasm32")]
             A::DownloadSources => unreachable!("source downloads are handled by the browser host"),
-            A::Undo if self.proof_view && self.review.pencil => {
+            A::Undo if self.preview.proof_view && self.review.pencil => {
                 let prefix = crate::application::widgets::proof_pencil::prefix(self);
                 self.review.annotations.lock().unwrap().undo(&prefix);
             }
-            A::Redo if self.proof_view && self.review.pencil => {}
+            A::Redo if self.preview.proof_view && self.review.pencil => {}
             // In the graph, Undo and Redo step the graph's own history first.
             A::Undo
                 if matches!(self.mode, Mode::Graph)
@@ -1127,8 +1127,8 @@ impl Workspace {
                 } else {
                     (self.sample_index + count - 1) % count
                 };
-                self.preview_text = SAMPLE_STRINGS[self.sample_index].into();
-                self.note = format!("Sample: {}", self.preview_text);
+                self.preview.preview_text = SAMPLE_STRINGS[self.sample_index].into();
+                self.note = format!("Sample: {}", self.preview.preview_text);
             }
             A::JoiningContexts => self.show_joining_contexts(),
             A::NextDraft => self.step_draft(true),
@@ -1162,7 +1162,7 @@ impl Workspace {
                 self.view.spans = false;
                 self.view.bearings = false;
             }
-            A::GenerateMissing => match self.sel {
+            A::GenerateMissing => match self.filters.sel {
                 Sel::Filter(i) => {
                     let missing = self.filter_missing(i);
                     if missing == 0 {
@@ -1187,8 +1187,8 @@ impl Workspace {
             A::PlaceImage => self.command_place_image(),
             A::ImportSvg => self.command_import_svg(),
             A::RemoveImage => self.command_remove_image(),
-            A::SortByName => self.sort = Sort::Name,
-            A::SortByUnicode => self.sort = Sort::Unicode,
+            A::SortByName => self.filters.sort = Sort::Name,
+            A::SortByUnicode => self.filters.sort = Sort::Unicode,
             A::GraphTab => self.enter_graph_mode(),
             A::GraphNew => self.new_graph_file(),
             A::GraphOpen => self.command_open_graph(),
@@ -1613,11 +1613,11 @@ mod tests {
         let index = app.font.index_of("curve").unwrap();
         app.open_glyph(index);
         for input in ["", "invalid", "NaN", "inf", "0", "-10"] {
-            app.stroke_buf = input.into();
+            app.inspector.stroke_buf = input.into();
             app.command_expand_stroke();
         }
         assert!(!app.modified);
-        app.stroke_buf = "20".into();
+        app.inspector.stroke_buf = "20".into();
         app.command_expand_stroke();
         assert_ne!(projected_glyph(&app.session).contours, original);
         assert_eq!(app.session.advance(), 500.0);

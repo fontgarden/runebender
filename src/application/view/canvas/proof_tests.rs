@@ -119,7 +119,7 @@ fn multi_glyph_proposal_actions_and_long_choices_fit_when_resized() {
 fn assert_controls_fit(mut app: Workspace) {
     // Proposal staging has already finished: subsequent changes are presentation only.
     let revision = app.font.project.document_revision();
-    let selected_proposal = app.ai.preview_task.clone();
+    let selected_proposal = app.ai_tools.ai.preview_task.clone();
     let mut ctx = context();
     let mut view = sized_box(proof_view(&app));
     let (pod, mut state) = view.build(&mut ctx, &mut app);
@@ -165,7 +165,7 @@ fn assert_controls_fit(mut app: Workspace) {
     }
 
     assert!(failures.is_empty(), "{}", failures.join("\n"));
-    assert_eq!(app.ai.preview_task, selected_proposal);
+    assert_eq!(app.ai_tools.ai.preview_task, selected_proposal);
     assert_eq!(
         app.font.project.document_revision(),
         revision,

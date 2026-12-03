@@ -64,8 +64,8 @@ fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         Region::Inline,
         (
             input_typography::input_typography(
-                text_input(app.filter.clone(), |app: &mut Workspace, v| {
-                    app.filter = v;
+                text_input(app.filters.filter.clone(), |app: &mut Workspace, v| {
+                    app.filters.filter = v;
                     app.rebuild_search_regex();
                 })
                 .placeholder("Search glyphs")
@@ -79,21 +79,21 @@ fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             )
             .flex(1.0),
             toggle(
-                match app.search_mode {
+                match app.filters.search_mode {
                     1 => "N",
                     2 => "U",
                     _ => "A",
                 }
                 .to_string(),
-                app.search_mode != 0,
-                |app: &mut Workspace| app.search_mode = (app.search_mode + 1) % 3,
+                app.filters.search_mode != 0,
+                |app: &mut Workspace| app.filters.search_mode = (app.filters.search_mode + 1) % 3,
             ),
-            toggle(".*".into(), app.search_regex, |app: &mut Workspace| {
-                app.search_regex = !app.search_regex;
+            toggle(".*".into(), app.filters.search_regex, |app: &mut Workspace| {
+                app.filters.search_regex = !app.filters.search_regex;
                 app.rebuild_search_regex();
             }),
-            toggle("Aa".into(), app.search_case, |app: &mut Workspace| {
-                app.search_case = !app.search_case;
+            toggle("Aa".into(), app.filters.search_case, |app: &mut Workspace| {
+                app.filters.search_case = !app.filters.search_case;
                 app.rebuild_search_regex();
             }),
         ),
@@ -151,9 +151,9 @@ fn shapes_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 (
                     input_typography::input_typography(
                         text_input(
-                            app.component_base_buf.clone(),
+                            app.inspector.component_base_buf.clone(),
                             |app: &mut Workspace, value| {
-                                app.component_base_buf = value;
+                                app.inspector.component_base_buf = value;
                             },
                         )
                         .placeholder("Base glyph")
@@ -608,9 +608,9 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     for c in cats.iter().copied().filter(|c| app.category_count(*c) > 0) {
         let subs = runebender::ui::sidebar::category_subfilters(c.display_name());
         let key = c.display_name();
-        let open = app.expanded_categories.contains(key);
+        let open = app.filters.expanded_categories.contains(key);
         let selected =
-            app.sel == Sel::Category(c) || matches!(app.sel, Sel::Subfilter(cat, _) if cat == c);
+            app.filters.sel == Sel::Category(c) || matches!(app.filters.sel, Sel::Subfilter(cat, _) if cat == c);
         let marker = if subs.is_empty() {
             recipes::Marker::Bullet
         } else if open {
@@ -623,12 +623,12 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             marker,
             c.display_name().to_string(),
             format!("{}", app.category_count(c)),
-            app.sel == Sel::Category(c),
+            app.filters.sel == Sel::Category(c),
             move |app: &mut Workspace| {
-                if selected && !subs.is_empty() && !app.expanded_categories.remove(key) {
-                    app.expanded_categories.insert(key);
+                if selected && !subs.is_empty() && !app.filters.expanded_categories.remove(key) {
+                    app.filters.expanded_categories.insert(key);
                 }
-                app.sel = Sel::Category(c);
+                app.filters.sel = Sel::Category(c);
             },
         )));
         if open {
@@ -638,8 +638,8 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                     recipes::Marker::Bullet,
                     (*sub_label).to_string(),
                     format!("{}", app.subfilter_count(c, sub)),
-                    app.sel == Sel::Subfilter(c, sub),
-                    move |app: &mut Workspace| app.sel = Sel::Subfilter(c, sub),
+                    app.filters.sel == Sel::Subfilter(c, sub),
+                    move |app: &mut Workspace| app.filters.sel = Sel::Subfilter(c, sub),
                 )));
             }
         }
@@ -651,9 +651,9 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         .iter()
         .enumerate()
     {
-        let open = app.expanded_scripts.contains(&i);
+        let open = app.filters.expanded_scripts.contains(&i);
         let selected =
-            app.sel == Sel::Language(i) || matches!(app.sel, Sel::LanguageFilter(gi, _) if gi == i);
+            app.filters.sel == Sel::Language(i) || matches!(app.filters.sel, Sel::LanguageFilter(gi, _) if gi == i);
         let marker = if g.filters.is_empty() {
             recipes::Marker::Bullet
         } else if open {
@@ -667,18 +667,18 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             marker,
             g.label.clone(),
             format!("{}", app.language_count(i)),
-            app.sel == Sel::Language(i),
+            app.filters.sel == Sel::Language(i),
             move |app: &mut Workspace| {
                 if expandable {
                     if selected {
-                        if !app.expanded_scripts.remove(&i) {
-                            app.expanded_scripts.insert(i);
+                        if !app.filters.expanded_scripts.remove(&i) {
+                            app.filters.expanded_scripts.insert(i);
                         }
                     } else {
-                        app.expanded_scripts.insert(i);
+                        app.filters.expanded_scripts.insert(i);
                     }
                 }
-                app.sel = Sel::Language(i);
+                app.filters.sel = Sel::Language(i);
             },
         )));
         if open {
@@ -693,8 +693,8 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                     recipes::Marker::Bullet,
                     f.label.clone(),
                     count,
-                    app.sel == Sel::LanguageFilter(i, fi),
-                    move |app: &mut Workspace| app.sel = Sel::LanguageFilter(i, fi),
+                    app.filters.sel == Sel::LanguageFilter(i, fi),
+                    move |app: &mut Workspace| app.filters.sel = Sel::LanguageFilter(i, fi),
                 )));
             }
         }
@@ -715,13 +715,13 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             // No plus in the row: filter rows are
             // plain, and generating the missing glyphs is a command.
             let count = format!("{}/{}", app.filter_present(i), expected);
-            let selected = app.sel == Sel::Filter(i);
+            let selected = app.filters.sel == Sel::Filter(i);
             Some(recipes::list_row(
                 pal,
                 b.label.clone(),
                 count,
                 selected,
-                move |app: &mut Workspace| app.sel = Sel::Filter(i),
+                move |app: &mut Workspace| app.filters.sel = Sel::Filter(i),
             ))
         })
         .collect();
@@ -763,11 +763,11 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             Region::List,
             (
                 glyph_search(app),
-                (!app.filter.trim().is_empty() && app.font.index_of(app.filter.trim()).is_none())
+                (!app.filters.filter.trim().is_empty() && app.font.index_of(app.filters.filter.trim()).is_none())
                     .then(|| {
                         recipes::action(
                             pal,
-                            format!("+ New {}", app.filter.trim()),
+                            format!("+ New {}", app.filters.filter.trim()),
                             |app: &mut Workspace| app.new_glyph(),
                         )
                     }),

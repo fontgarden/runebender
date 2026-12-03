@@ -56,12 +56,12 @@ impl LaunchOptions {
         }
         if let Some(task) = &self.proposal_preview
             && app
-                .ai
+                .ai_tools.ai
                 .proposals
                 .iter()
                 .any(|proposal| proposal.task == *task)
         {
-            app.ai.preview_task = Some(task.clone());
+            app.ai_tools.ai.preview_task = Some(task.clone());
         }
         if let Some(file) = &self.nodes {
             app.open_graph_file(file);
@@ -97,10 +97,10 @@ impl LaunchOptions {
             && let Some(index) = workspace.font.index_of(name)
         {
             workspace.open_glyph(index);
-            if workspace.proof_view {
+            if workspace.preview.proof_view {
                 // Pinning Before normally switches back to the working drawing. Restore the
                 // explicit launch selection after the requested glyph has its baseline.
-                let proposal = workspace.ai.preview_task.clone();
+                let proposal = workspace.ai_tools.ai.preview_task.clone();
                 workspace.pin_review_before();
                 if proposal.is_some() {
                     workspace.select_review_proposal(proposal);
@@ -153,12 +153,12 @@ impl LaunchOptions {
             workspace.grid_select(index, false, false);
         }
         if let Some(text) = &self.preview_text {
-            workspace.preview_text = text.clone();
+            workspace.preview.preview_text = text.clone();
         }
         // The model view of the proof strip waits for the worker's first drawing.
         if let Some(view) = self.preview {
-            workspace.preview_view = view;
-            if workspace.preview_view == PreviewView::Model {
+            workspace.preview.preview_view = view;
+            if workspace.preview.preview_view == PreviewView::Model {
                 workspace.refresh_model();
                 for _ in 0..400 {
                     workspace.model_pump();
@@ -170,7 +170,7 @@ impl LaunchOptions {
             }
         }
         if let Some(status) = &self.neural_status {
-            workspace.train.status = status.clone();
+            workspace.ai_tools.train.status = status.clone();
         }
         for key in &self.expand {
             workspace.collapsed.remove(key.as_str());
@@ -220,9 +220,9 @@ impl LaunchOptions {
 /// empty state.
 fn chat_sample(app: &mut Workspace, sample: ChatSample) {
     if sample == ChatSample::Listening {
-        app.voice.capture = Some(voice::Capture::sample());
+        app.ai_tools.voice.capture = Some(voice::Capture::sample());
     }
-    app.chat.entries = vec![
+    app.ai_tools.chat.entries = vec![
         ChatEntry::User("what is the upm?".into()),
         ChatEntry::Tool {
             name: "font_info".into(),
@@ -253,22 +253,22 @@ fn chat_sample(app: &mut Workspace, sample: ChatSample) {
             open: sample == ChatSample::Detail,
         },
     ];
-    app.chat.entries.push(ChatEntry::User(
+    app.ai_tools.chat.entries.push(ChatEntry::User(
         "How many off-curve points does U+0035 have?".into(),
     ));
-    app.chat.entries.push(ChatEntry::Error(
+    app.ai_tools.chat.entries.push(ChatEntry::Error(
         "chat response was cut off at the model's context limit".into(),
     ));
-    app.chat.prompt = "And which of the figures have the most points, and is \
+    app.ai_tools.chat.prompt = "And which of the figures have the most points, and is \
                        that a problem for interpolation?"
         .into();
     match sample {
         ChatSample::Busy => {
-            app.chat.entries.pop();
-            app.chat.prompt.clear();
-            app.chat.busy = Some("Running analyze_glyph…".into());
+            app.ai_tools.chat.entries.pop();
+            app.ai_tools.chat.prompt.clear();
+            app.ai_tools.chat.busy = Some("Running analyze_glyph…".into());
         }
-        ChatSample::Models => app.chat.picking = true,
+        ChatSample::Models => app.ai_tools.chat.picking = true,
         ChatSample::Exchange | ChatSample::Listening | ChatSample::Detail => {}
     }
 }

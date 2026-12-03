@@ -22,7 +22,7 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             build.sources.len()
         )));
     }
-    if app.qa.pending.is_some() {
+    if app.jobs.qa.pending.is_some() {
         rows.push(Row::Status {
             text: "Checking Google Fonts requirements…".into(),
             fraction: None,
@@ -33,7 +33,7 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             on_click: click(Workspace::start_google_fonts_qa),
         });
     }
-    if let Some((revision, result)) = &app.qa.report {
+    if let Some((revision, result)) = &app.jobs.qa.report {
         if *revision != app.font.project.document_revision() {
             rows.push(Row::Meta("Results are from an earlier edit".into()));
         }

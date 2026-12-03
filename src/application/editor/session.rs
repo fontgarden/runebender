@@ -2914,7 +2914,7 @@ impl Workspace {
         TextContext {
             editor_text: self.initial_text.clone(),
             has_text_session: self.has_text_session,
-            preview_text: self.preview_text.clone(),
+            preview_text: self.preview.preview_text.clone(),
             direction: self.text_dir,
             feature_overrides: self.text_feature_overrides.clone(),
             script: self.text_script.clone(),
@@ -2925,7 +2925,7 @@ impl Workspace {
     pub(crate) fn restore_text_context(&mut self, context: TextContext) {
         self.initial_text = context.editor_text;
         self.has_text_session = context.has_text_session;
-        self.preview_text = context.preview_text;
+        self.preview.preview_text = context.preview_text;
         self.text_dir = context.direction;
         self.text_feature_overrides = context.feature_overrides;
         self.text_script = context.script;
@@ -3059,8 +3059,8 @@ impl Workspace {
         }
         self.refresh_metric_bufs();
         self.refresh_coord_bufs();
-        self.name_buf = name;
-        self.unicode_buf = self
+        self.inspector.name_buf = name;
+        self.inspector.unicode_buf = self
             .selected
             .and_then(|i| self.font.glyphs.get(i))
             .and_then(|g| g.codepoint)
@@ -3149,12 +3149,12 @@ impl Workspace {
         {
             let context_changed = self.session.canonical_address() != session.canonical_address()
                 || !matches!(self.mode, Mode::Editor(_));
-            self.advance_buf = format!("{}", round_units(session.advance()));
+            self.inspector.advance_buf = format!("{}", round_units(session.advance()));
             let (l, r) = metric_bufs(&session);
-            self.lsb_buf = l;
-            self.rsb_buf = r;
-            self.name_buf = entry.name.clone();
-            self.unicode_buf = entry
+            self.inspector.lsb_buf = l;
+            self.inspector.rsb_buf = r;
+            self.inspector.name_buf = entry.name.clone();
+            self.inspector.unicode_buf = entry
                 .codepoint
                 .map(|c| format!("{:04X}", c as u32))
                 .unwrap_or_default();
@@ -3313,7 +3313,7 @@ impl Workspace {
             }
             return;
         }
-        if self.features_edited {
+        if self.inspector.features_edited {
             self.note = "Apply or Revert feature edits before switching masters".into();
             return;
         }
@@ -3326,8 +3326,8 @@ impl Workspace {
         let active_name =
             matches!(self.mode, Mode::Editor(_)).then(|| self.session.glyph_name.clone());
         let index = self.font.active();
-        self.features_buf = self.font.feature_text().to_owned();
-        self.features_status = None;
+        self.inspector.features_buf = self.font.feature_text().to_owned();
+        self.inspector.features_status = None;
         if self.show_all_masters {
             self.reference_layers = (0..self.font.master_count())
                 .filter(|master| *master != index)
@@ -3359,8 +3359,8 @@ impl Workspace {
                 self.session = self.tabs[tab].session.clone();
                 self.selected = Some(glyph);
                 self.enter_editor_mode(glyph);
-                self.name_buf = name;
-                self.unicode_buf = self
+                self.inspector.name_buf = name;
+                self.inspector.unicode_buf = self
                     .session
                     .codepoint()
                     .map(|codepoint| format!("{:04X}", codepoint as u32))

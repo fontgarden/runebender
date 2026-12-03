@@ -25,8 +25,8 @@ impl Workspace {
     /// What the proof strip sets in the piece view: the preview text, else the open sample's
     /// text, else the first sample's.
     pub(crate) fn piece_preview_text(&self) -> String {
-        if !self.preview_text.is_empty() {
-            return self.preview_text.clone();
+        if !self.preview.preview_text.is_empty() {
+            return self.preview.preview_text.clone();
         }
         let item = self.session.neural_item();
         self.session

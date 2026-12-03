@@ -107,7 +107,7 @@ impl Workspace {
             .flatten()
             .map(Arc::new);
         let reference = {
-            let name = self.reference_buf.trim();
+            let name = self.inspector.reference_buf.trim();
             (!name.is_empty() && name != self.session.glyph_name)
                 .then(|| self.font.glyph_outline(name))
                 .flatten()
@@ -120,7 +120,7 @@ impl Workspace {
         #[cfg(not(unix))]
         let brush_candidate = None;
         let proposal = self
-            .ai
+            .ai_tools.ai
             .preview_task
             .as_deref()
             .and_then(|task| self.model_proposal_outline(task, &self.session.glyph_name))
@@ -158,54 +158,54 @@ impl Workspace {
     /// The selection's reference point, at the picked corner.
     pub(crate) fn coord_point(&self) -> Option<kurbo::Point> {
         let bounds = self.session.selection_bounds()?;
-        Some(self.coord_quadrant.point_in_dspace_rect(bounds))
+        Some(self.inspector.coord_quadrant.point_in_dspace_rect(bounds))
     }
 
     /// Refill the Coordinates fields from the selection.
     pub(crate) fn refresh_coord_bufs(&mut self) {
-        self.anchor_name_draft = None;
+        self.inspector.anchor_name_draft = None;
         self.show_coord_bounds(self.session.selection_bounds());
     }
 
     /// Keep in-progress inspector text when a command leaves its geometry and anchor unchanged.
     pub(super) fn refresh_command_coordinates(&mut self) {
-        if let Some((id, _)) = &self.anchor_name_draft
+        if let Some((id, _)) = &self.inspector.anchor_name_draft
             && self.session.selected_anchor() != Some(*id)
         {
-            self.anchor_name_draft = None;
+            self.inspector.anchor_name_draft = None;
         }
         let bounds = self.session.selection_bounds();
-        if bounds != self.coord_bounds {
+        if bounds != self.inspector.coord_bounds {
             self.show_coord_bounds(bounds);
         }
     }
 
     /// Pick a reference without modifying the selection or its drawing.
     pub(crate) fn set_coord_reference(&mut self, reference: runebender::outline::path::Quadrant) {
-        self.coord_quadrant = reference;
-        self.show_coord_bounds(self.coord_bounds);
+        self.inspector.coord_quadrant = reference;
+        self.show_coord_bounds(self.inspector.coord_bounds);
     }
 
     /// Whether the selected dimension can scale about the chosen reference.
     pub(crate) fn can_resize_coords(&self, width: bool) -> bool {
-        self.coord_bounds
+        self.inspector.coord_bounds
             .and_then(|bounds| resizable_extent(bounds, width))
             .is_some()
     }
 
     fn show_coord_bounds(&mut self, bounds: Option<kurbo::Rect>) {
-        self.coord_bounds = bounds;
+        self.inspector.coord_bounds = bounds;
         if let Some(bounds) = bounds {
-            let p = self.coord_quadrant.point_in_dspace_rect(bounds);
-            self.coord_x_buf = format!("{}", round_units(p.x));
-            self.coord_y_buf = format!("{}", round_units(p.y));
-            self.coord_w_buf = format!("{}", round_units(bounds.width()));
-            self.coord_h_buf = format!("{}", round_units(bounds.height()));
+            let p = self.inspector.coord_quadrant.point_in_dspace_rect(bounds);
+            self.inspector.coord_x_buf = format!("{}", round_units(p.x));
+            self.inspector.coord_y_buf = format!("{}", round_units(p.y));
+            self.inspector.coord_w_buf = format!("{}", round_units(bounds.width()));
+            self.inspector.coord_h_buf = format!("{}", round_units(bounds.height()));
         } else {
-            self.coord_x_buf.clear();
-            self.coord_y_buf.clear();
-            self.coord_w_buf.clear();
-            self.coord_h_buf.clear();
+            self.inspector.coord_x_buf.clear();
+            self.inspector.coord_y_buf.clear();
+            self.inspector.coord_w_buf.clear();
+            self.inspector.coord_h_buf.clear();
         }
     }
 
@@ -227,7 +227,7 @@ impl Workspace {
                 self.note.clear();
             }
             Ok(None) => {
-                self.anchor_name_draft = None;
+                self.inspector.anchor_name_draft = None;
                 self.note.clear();
             }
             Err(error) => self.note = format!("Rename anchor: {error}"),
@@ -237,9 +237,9 @@ impl Workspace {
     /// Move the selection so its reference point lands on the typed value.
     pub(crate) fn set_coord(&mut self, axis: usize, v: String) {
         if axis == 0 {
-            self.coord_x_buf = v.clone();
+            self.inspector.coord_x_buf = v.clone();
         } else {
-            self.coord_y_buf = v.clone();
+            self.inspector.coord_y_buf = v.clone();
         }
         let (Ok(target), Some(now)) = (v.trim().parse::<f64>(), self.coord_point()) else {
             return;
@@ -258,9 +258,9 @@ impl Workspace {
     /// Resize selected points about the chosen reference, through the undoable transform path.
     pub(crate) fn set_coord_size(&mut self, width: bool, value: String) {
         if width {
-            self.coord_w_buf = value.clone();
+            self.inspector.coord_w_buf = value.clone();
         } else {
-            self.coord_h_buf = value.clone();
+            self.inspector.coord_h_buf = value.clone();
         }
         let (Ok(target), Some(bounds)) =
             (value.trim().parse::<f64>(), self.session.selection_bounds())
@@ -278,7 +278,7 @@ impl Workspace {
             return;
         }
         // The engine transform is in a frame centered on the selection bounds.
-        let reference = self.coord_quadrant.point_in_dspace_rect(bounds) - bounds.center();
+        let reference = self.inspector.coord_quadrant.point_in_dspace_rect(bounds) - bounds.center();
         let (sx, sy) = if width { (scale, 1.0) } else { (1.0, scale) };
         let transform = kurbo::Affine::translate(-reference)
             .then_scale_non_uniform(sx, sy)
@@ -287,31 +287,31 @@ impl Workspace {
     }
 
     fn apply_coordinate_edit(&mut self, edit: impl FnOnce(&mut Session) -> bool) {
-        let before = self.coord_bounds;
+        let before = self.inspector.coord_bounds;
         self.apply_op(edit);
-        if self.coord_bounds == before {
+        if self.inspector.coord_bounds == before {
             // A valid request can snap back to its original position or size.
             self.show_coord_bounds(before);
         }
     }
 
     pub(crate) fn refresh_metric_bufs(&mut self) {
-        self.advance_buf = format!("{}", round_units(self.session.advance()));
+        self.inspector.advance_buf = format!("{}", round_units(self.session.advance()));
         let (l, r) = metric_bufs(&self.session);
-        self.lsb_buf = l;
-        self.rsb_buf = r;
+        self.inspector.lsb_buf = l;
+        self.inspector.rsb_buf = r;
         let name = self.session.glyph_name.clone();
-        self.kern1_buf = self.font.kern_group(&name, true);
-        self.kern2_buf = self.font.kern_group(&name, false);
+        self.inspector.kern1_buf = self.font.kern_group(&name, true);
+        self.inspector.kern2_buf = self.font.kern_group(&name, false);
     }
 
     /// Put the open glyph in a kerning group on one side. An empty name
     /// takes it out of the group.
     pub(crate) fn set_kern_group(&mut self, first_side: bool, value: String) {
         if first_side {
-            self.kern1_buf = value.clone();
+            self.inspector.kern1_buf = value.clone();
         } else {
-            self.kern2_buf = value.clone();
+            self.inspector.kern2_buf = value.clone();
         }
         let name = self.session.glyph_name.clone();
         let history = self.font_data_history_context();
@@ -324,8 +324,8 @@ impl Workspace {
     /// Set the left sidebearing: shift the glyph so its ink left edge sits at
     /// `v` (advance unchanged, so the right sidebearing moves).
     pub(crate) fn set_lsb_from_buf(&mut self, v: String) {
-        self.lsb_buf = v;
-        if let Ok(t) = self.lsb_buf.trim().parse::<f64>()
+        self.inspector.lsb_buf = v;
+        if let Ok(t) = self.inspector.lsb_buf.trim().parse::<f64>()
             && t.is_finite()
         {
             let mut sess = (*self.session).clone();
@@ -338,9 +338,9 @@ impl Workspace {
                 sess.end_metric_drag();
                 self.session = Arc::new(sess);
                 self.refresh_open_glyph();
-                self.advance_buf = format!("{}", round_units(self.session.advance()));
+                self.inspector.advance_buf = format!("{}", round_units(self.session.advance()));
                 if let Some(sb2) = self.session.side_bearings() {
-                    self.rsb_buf = format!("{}", sb2.rsb);
+                    self.inspector.rsb_buf = format!("{}", sb2.rsb);
                 }
             }
         }
@@ -349,8 +349,8 @@ impl Workspace {
     /// Set the right sidebearing: change the advance so the gap past the ink
     /// right edge equals `v` (left sidebearing unchanged).
     pub(crate) fn set_rsb_from_buf(&mut self, v: String) {
-        self.rsb_buf = v;
-        if let Ok(t) = self.rsb_buf.trim().parse::<f64>()
+        self.inspector.rsb_buf = v;
+        if let Ok(t) = self.inspector.rsb_buf.trim().parse::<f64>()
             && t.is_finite()
         {
             let mut sess = (*self.session).clone();
@@ -362,13 +362,13 @@ impl Workspace {
                 sess.set_advance(advance);
                 self.session = Arc::new(sess);
                 self.refresh_open_glyph();
-                self.advance_buf = format!("{}", round_units(self.session.advance()));
+                self.inspector.advance_buf = format!("{}", round_units(self.session.advance()));
             }
         }
     }
 
     pub(crate) fn set_unicode_from_buf(&mut self, v: String) {
-        self.unicode_buf = v;
+        self.inspector.unicode_buf = v;
         let name = self.session.glyph_name.clone();
         self.set_unicode_across_masters(&name);
     }
@@ -378,7 +378,7 @@ impl Workspace {
             return;
         };
         let Ok(codepoints) =
-            runebender::font::model::glyph_metadata::parse_codepoints(self.unicode_buf.trim())
+            runebender::font::model::glyph_metadata::parse_codepoints(self.inspector.unicode_buf.trim())
         else {
             return;
         };
@@ -414,7 +414,7 @@ impl Workspace {
         {
             self.enter_editor_mode(index);
         }
-        self.unicode_buf = active
+        self.inspector.unicode_buf = active
             .first()
             .map(|codepoint| format!("{:04X}", *codepoint as u32))
             .unwrap_or_default();
@@ -424,7 +424,7 @@ impl Workspace {
     }
 
     pub(crate) fn commit_rename(&mut self) {
-        let new = self.name_buf.trim().to_string();
+        let new = self.inspector.name_buf.trim().to_string();
         self.rename_to(&self.session.glyph_name.clone(), &new);
     }
 
@@ -435,7 +435,7 @@ impl Workspace {
             return;
         }
         if !self.font.rename_glyph(old, new) {
-            self.name_buf = old.to_string();
+            self.inspector.name_buf = old.to_string();
             self.note = format!("Cannot rename {old} to {new}");
             return;
         }
@@ -470,7 +470,7 @@ impl Workspace {
     /// session: in that mode no glyph is open. Each of these is the
     /// overview twin of an editor field.
     pub(crate) fn overview_rename(&mut self, v: String) {
-        self.name_buf = v;
+        self.inspector.name_buf = v;
         let Some(old) = self
             .selected
             .and_then(|i| self.font.glyphs.get(i))
@@ -478,12 +478,12 @@ impl Workspace {
         else {
             return;
         };
-        let new = self.name_buf.trim().to_string();
+        let new = self.inspector.name_buf.trim().to_string();
         self.rename_to(&old, &new);
     }
 
     pub(crate) fn overview_set_unicode(&mut self, v: String) {
-        self.unicode_buf = v;
+        self.inspector.unicode_buf = v;
         let name = self
             .selected
             .and_then(|index| self.font.glyphs.get(index))
@@ -494,8 +494,8 @@ impl Workspace {
     }
 
     pub(crate) fn overview_set_advance(&mut self, v: String) {
-        self.advance_buf = v;
-        let Ok(width) = self.advance_buf.trim().parse::<f64>() else {
+        self.inspector.advance_buf = v;
+        let Ok(width) = self.inspector.advance_buf.trim().parse::<f64>() else {
             return;
         };
         if width.is_finite()
@@ -567,8 +567,8 @@ impl Workspace {
     }
 
     pub(crate) fn set_advance_from_buf(&mut self, v: String) {
-        self.advance_buf = v;
-        if let Ok(w) = self.advance_buf.trim().parse::<f64>()
+        self.inspector.advance_buf = v;
+        if let Ok(w) = self.inspector.advance_buf.trim().parse::<f64>()
             && w.is_finite()
             && w.max(0.0) != self.session.advance()
         {
@@ -638,9 +638,9 @@ impl Workspace {
     /// active master. Enter in any of its three fields.
     pub(crate) fn set_kern_pair_from_bufs(&mut self) {
         let history = self.font_data_history_context();
-        let first = self.kern_first_buf.trim().to_string();
-        let second = self.kern_second_buf.trim().to_string();
-        let Ok(value) = self.kern_value_buf.trim().parse::<f64>() else {
+        let first = self.inspector.kern_first_buf.trim().to_string();
+        let second = self.inspector.kern_second_buf.trim().to_string();
+        let Ok(value) = self.inspector.kern_value_buf.trim().parse::<f64>() else {
             self.note = "kerning value is not a number".into();
             return;
         };
@@ -801,7 +801,7 @@ impl Workspace {
     /// selection.
     pub(crate) fn new_group_from_buf(&mut self) {
         let group = self
-            .group_name_buf
+            .inspector.group_name_buf
             .trim()
             .trim_start_matches('@')
             .to_string();
@@ -809,29 +809,29 @@ impl Workspace {
             return;
         }
         self.add_selection_to_group(true, &group);
-        self.group_name_buf.clear();
+        self.inspector.group_name_buf.clear();
     }
 
     /// Update the font-wide feature draft without applying it.
     pub(crate) fn edit_features(&mut self, value: String) {
-        self.features_buf = value;
-        self.features_edited = self.features_buf != self.font.feature_text();
-        self.modified |= self.features_edited;
-        self.features_status = None;
+        self.inspector.features_buf = value;
+        self.inspector.features_edited = self.inspector.features_buf != self.font.feature_text();
+        self.modified |= self.inspector.features_edited;
+        self.inspector.features_status = None;
     }
 
     /// Discard the feature draft and restore the font's applied text.
     pub(crate) fn revert_features(&mut self) {
-        self.features_buf = self.font.feature_text().to_owned();
-        self.features_edited = false;
+        self.inspector.features_buf = self.font.feature_text().to_owned();
+        self.inspector.features_edited = false;
         self.modified = self.font.project.is_modified();
-        self.features_status = Some("Reverted feature draft".into());
+        self.inspector.features_status = Some("Reverted feature draft".into());
     }
 
     /// Put generated mark and mkmk lookups in the feature draft for review.
     pub(crate) fn generate_features(&mut self) {
         let Some(source) = self.font.project.source_id(self.font.active()) else {
-            self.features_status = Some("The active source is unavailable".into());
+            self.inspector.features_status = Some("The active source is unavailable".into());
             return;
         };
         let Some(layer) = self
@@ -840,23 +840,23 @@ impl Workspace {
             .document_source(source)
             .map(|source| source.default_layer())
         else {
-            self.features_status = Some("The active source layer is unavailable".into());
+            self.inspector.features_status = Some("The active source layer is unavailable".into());
             return;
         };
         let fea = runebender::text::features::with_generated_document(
-            &self.features_buf,
+            &self.inspector.features_buf,
             self.font
                 .project
                 .glyph_names()
                 .filter_map(|name| self.font.project.document_layer(name, &layer)),
             |name| self.font.project.document_layer(name, &layer),
         );
-        if fea == self.features_buf {
-            self.features_status = Some("Nothing to generate from anchors".into());
+        if fea == self.inspector.features_buf {
+            self.inspector.features_status = Some("Nothing to generate from anchors".into());
             return;
         }
         self.edit_features(fea);
-        self.features_status = Some("Generated mark and mkmk · review and Apply".into());
+        self.inspector.features_status = Some("Generated mark and mkmk · review and Apply".into());
     }
 
     /// Put the Arabic joining and ligature features of the glyph names, and the `ccmp`
@@ -865,24 +865,24 @@ impl Workspace {
     pub(crate) fn generate_joining_features(&mut self) {
         use runebender::text::arabic_features;
         let Some(source) = self.font.project.source_id(self.font.active()) else {
-            self.features_status = Some("The active source is unavailable".into());
+            self.inspector.features_status = Some("The active source is unavailable".into());
             return;
         };
         let block =
-            arabic_features::generate_project(&self.font.project, source, &self.features_buf);
-        let fea = match block.apply_to(&self.features_buf) {
+            arabic_features::generate_project(&self.font.project, source, &self.inspector.features_buf);
+        let fea = match block.apply_to(&self.inspector.features_buf) {
             Ok(fea) => fea,
             Err(error) => {
-                self.features_status = Some(format!("Cannot place the generated block: {error}"));
+                self.inspector.features_status = Some(format!("Cannot place the generated block: {error}"));
                 return;
             }
         };
-        if fea == self.features_buf {
-            self.features_status = Some(format!("{} · no change", block.summary()));
+        if fea == self.inspector.features_buf {
+            self.inspector.features_status = Some(format!("{} · no change", block.summary()));
             return;
         }
         self.edit_features(fea);
-        self.features_status = Some(format!("{} · review and Apply", block.summary()));
+        self.inspector.features_status = Some(format!("{} · review and Apply", block.summary()));
     }
 
     fn feature_compile_verdict(&self, features: &str) -> Result<(), String> {
@@ -904,25 +904,25 @@ impl Workspace {
 
     /// Compile-check the current draft without applying or dirtying it further.
     pub(crate) fn check_features(&mut self) {
-        let verdict = self.feature_compile_verdict(&self.features_buf);
-        self.features_status = Some(Self::feature_verdict_status("Checked", verdict));
+        let verdict = self.feature_compile_verdict(&self.inspector.features_buf);
+        self.inspector.features_status = Some(Self::feature_verdict_status("Checked", verdict));
     }
 
     /// Apply the shared feature draft to its default source and refresh shaping data.
     pub(crate) fn apply_features(&mut self) {
-        let verdict = self.feature_compile_verdict(&self.features_buf);
-        if !self.features_edited {
-            self.features_status = Some(Self::feature_verdict_status("Already applied", verdict));
+        let verdict = self.feature_compile_verdict(&self.inspector.features_buf);
+        if !self.inspector.features_edited {
+            self.inspector.features_status = Some(Self::feature_verdict_status("Already applied", verdict));
             return;
         }
         let history = self.font_data_history_context();
         self.font
             .project
-            .set_feature_text(self.features_buf.clone());
-        self.features_edited = false;
+            .set_feature_text(self.inspector.features_buf.clone());
+        self.inspector.features_edited = false;
         self.modified = true;
         self.finish_font_data_history(history, "feature text");
-        self.features_status = Some(Self::feature_verdict_status("Applied", verdict));
+        self.inspector.features_status = Some(Self::feature_verdict_status("Applied", verdict));
     }
 }
 
@@ -1190,7 +1190,7 @@ mod size_tests {
         let mut session = (*app.session).clone();
         session.select_all();
         app.session = Arc::new(session);
-        app.coord_quadrant = runebender::outline::path::Quadrant::TopRight;
+        app.inspector.coord_quadrant = runebender::outline::path::Quadrant::TopRight;
         let reference = app.coord_point().expect("selected points");
         app.set_coord_size(true, "250".into());
         assert_eq!(app.session.selection_bounds().unwrap().width(), 250.0);
@@ -1253,9 +1253,9 @@ mod size_tests {
         app.undo_active_edit(true);
         assert_eq!(app.font.kern_group("A", true), "public.kern1.A");
 
-        app.kern_first_buf = "public.kern1.A".into();
-        app.kern_second_buf = "V".into();
-        app.kern_value_buf = "-80".into();
+        app.inspector.kern_first_buf = "public.kern1.A".into();
+        app.inspector.kern_second_buf = "V".into();
+        app.inspector.kern_value_buf = "-80".into();
         app.set_kern_pair_from_bufs();
         let state = TextState::new(&TextInputs::new(&app.font).with_text("AV"));
         assert_eq!(state.buffer.layout(state.line_height).items[1].x, 420.0);
@@ -1267,7 +1267,7 @@ mod size_tests {
         assert_eq!(state.buffer.layout(state.line_height).items[1].x, 420.0);
 
         let history_len = app.history_step_count(false);
-        app.kern_value_buf = "NaN".into();
+        app.inspector.kern_value_buf = "NaN".into();
         app.set_kern_pair_from_bufs();
         assert_eq!(app.note, "kerning value must be finite");
         assert_eq!(
@@ -1278,7 +1278,7 @@ mod size_tests {
 
         assert!(app.save());
         assert!(!app.modified);
-        app.kern_value_buf = "-80".into();
+        app.inspector.kern_value_buf = "-80".into();
         app.set_kern_pair_from_bufs();
         assert!(!app.modified, "setting the existing value is a no-op");
         app.remove_from_group("public.kern1.A", "missing");
@@ -1321,7 +1321,7 @@ mod size_tests {
         app.check_features();
 
         assert!(
-            app.features_status
+            app.inspector.features_status
                 .as_deref()
                 .is_some_and(|status| status.starts_with("Checked, but does not compile:"))
         );
@@ -1356,24 +1356,24 @@ mod size_tests {
         app.open_glyph(app.font.index_of("A").expect("A"));
 
         app.generate_features();
-        let generated = app.features_buf.clone();
+        let generated = app.inspector.features_buf.clone();
         assert!(generated.contains("feature mark"));
         assert!(app.font.feature_text().is_empty());
-        assert!(app.features_edited);
+        assert!(app.inspector.features_edited);
         assert!(!app.save(), "an unapplied draft cannot be silently skipped");
         app.apply_features();
         assert_eq!(app.font.feature_text(), generated);
-        assert!(!app.features_edited);
+        assert!(!app.inspector.features_edited);
         app.undo_active_edit(false);
         assert!(app.font.feature_text().is_empty());
-        assert!(app.features_buf.is_empty());
+        assert!(app.inspector.features_buf.is_empty());
         app.undo_active_edit(true);
         assert_eq!(app.font.feature_text(), generated);
-        assert_eq!(app.features_buf, generated);
+        assert_eq!(app.inspector.features_buf, generated);
         assert!(app.save());
         let reopened = Workspace::open(&path).expect("reopen generated features");
         assert_eq!(reopened.font.feature_text(), generated);
-        assert_eq!(reopened.features_buf, generated);
+        assert_eq!(reopened.inspector.features_buf, generated);
         std::fs::remove_dir_all(path).expect("remove disposable font");
     }
 
@@ -1388,11 +1388,11 @@ mod size_tests {
         let mut app = Workspace::open(&path).expect("open test font");
 
         app.edit_features("feature liga { sub A A by A; } liga;\n".into());
-        assert!(app.features_edited);
+        assert!(app.inspector.features_edited);
         assert!(app.modified);
         app.revert_features();
-        assert_eq!(app.features_buf, "languagesystem DFLT dflt;\n");
-        assert!(!app.features_edited);
+        assert_eq!(app.inspector.features_buf, "languagesystem DFLT dflt;\n");
+        assert!(!app.inspector.features_edited);
         assert!(!app.modified);
         std::fs::remove_dir_all(path).expect("remove disposable font");
     }
@@ -1413,25 +1413,25 @@ mod size_tests {
         let mut app = Workspace::open(&path).expect("open test font");
 
         app.generate_joining_features();
-        let generated = app.features_buf.clone();
+        let generated = app.inspector.features_buf.clone();
         assert!(generated.contains(BLOCK_BEGIN), "{generated}");
         assert!(generated.contains("sub beh-ar by beh-ar.init;"));
-        assert!(app.features_edited);
+        assert!(app.inspector.features_edited);
         assert_eq!(app.font.feature_text(), font.features);
         // A second run on the draft changes nothing.
         app.generate_joining_features();
-        assert_eq!(app.features_buf, generated);
+        assert_eq!(app.inspector.features_buf, generated);
         app.revert_features();
-        assert_eq!(app.features_buf, font.features);
+        assert_eq!(app.inspector.features_buf, font.features);
         app.generate_joining_features();
         app.apply_features();
         assert_eq!(app.font.feature_text(), generated);
         assert!(
-            app.features_status
+            app.inspector.features_status
                 .as_deref()
                 .is_some_and(|status| status.contains("compiled clean")),
             "{:?}",
-            app.features_status
+            app.inspector.features_status
         );
         std::fs::remove_dir_all(path).expect("remove disposable font");
     }

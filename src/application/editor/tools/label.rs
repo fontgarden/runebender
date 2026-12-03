@@ -822,7 +822,7 @@ impl Workspace {
     /// The text field of the label panel: what is being typed, or the selected sample's text.
     pub(crate) fn label_text(&self) -> String {
         let sample = self.session.label.sample;
-        match &self.label_buf {
+        match &self.inspector.label_buf {
             Some((glyph, at, text)) if *glyph == self.session.glyph_name && Some(*at) == sample => {
                 text.clone()
             }

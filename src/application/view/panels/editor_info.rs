@@ -178,7 +178,7 @@ pub(crate) fn dimensions_section(app: &Workspace) -> impl WidgetView<Workspace> 
 pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
     const CAP: usize = 200;
-    let filter = app.kern_filter_buf.trim().to_lowercase();
+    let filter = app.inspector.kern_filter_buf.trim().to_lowercase();
     let mut pairs: Vec<(String, String, f64)> = Vec::new();
     let mut hidden = 0_usize;
     for (first, seconds) in app.font.font_metadata().raw_kerning() {
@@ -231,9 +231,9 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
                         ),
                         // The name and value both load the pair into the editor.
                         move |app: &mut Workspace| {
-                            app.kern_first_buf = f3.clone();
-                            app.kern_second_buf = s3.clone();
-                            app.kern_value_buf = format!("{v3}");
+                            app.inspector.kern_first_buf = f3.clone();
+                            app.inspector.kern_second_buf = s3.clone();
+                            app.inspector.kern_value_buf = format!("{v3}");
                         },
                     )
                     .padding(Space::None)
@@ -272,24 +272,24 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
             recipes::field_bare(
                 pal,
                 "First",
-                app.kern_first_buf.clone(),
-                |app: &mut Workspace, v| app.kern_first_buf = v,
+                app.inspector.kern_first_buf.clone(),
+                |app: &mut Workspace, v| app.inspector.kern_first_buf = v,
                 |app: &mut Workspace, _| app.set_kern_pair_from_bufs(),
             )
             .flex(1.0),
             recipes::field_bare(
                 pal,
                 "Second",
-                app.kern_second_buf.clone(),
-                |app: &mut Workspace, v| app.kern_second_buf = v,
+                app.inspector.kern_second_buf.clone(),
+                |app: &mut Workspace, v| app.inspector.kern_second_buf = v,
                 |app: &mut Workspace, _| app.set_kern_pair_from_bufs(),
             )
             .flex(1.0),
             recipes::field_bare(
                 pal,
                 "Value",
-                app.kern_value_buf.clone(),
-                |app: &mut Workspace, v| app.kern_value_buf = v,
+                app.inspector.kern_value_buf.clone(),
+                |app: &mut Workspace, v| app.inspector.kern_value_buf = v,
                 |app: &mut Workspace, _| app.set_kern_pair_from_bufs(),
             )
             .flex(1.0),
@@ -304,9 +304,9 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
                 recipes::field_bare(
                     pal,
                     "Filter pairs",
-                    app.kern_filter_buf.clone(),
+                    app.inspector.kern_filter_buf.clone(),
                     |app: &mut Workspace, v| {
-                        app.kern_filter_buf = v;
+                        app.inspector.kern_filter_buf = v;
                     },
                     |_: &mut Workspace, _| {},
                 ),
@@ -405,10 +405,10 @@ pub(crate) fn groups_section(app: &Workspace) -> impl WidgetView<Workspace> + us
                 recipes::field_bare(
                     pal,
                     "new group · o or |o",
-                    app.group_name_buf.clone(),
-                    |app: &mut Workspace, v| app.group_name_buf = v,
+                    app.inspector.group_name_buf.clone(),
+                    |app: &mut Workspace, v| app.inspector.group_name_buf = v,
                     |app: &mut Workspace, v| {
-                        app.group_name_buf = v;
+                        app.inspector.group_name_buf = v;
                         app.new_group_from_buf();
                     },
                 ),
@@ -577,7 +577,7 @@ pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + 
             Region::List,
             (
                 sized_box(portal(input_typography::input_typography(
-                    text_input(app.features_buf.clone(), |app: &mut Workspace, value| {
+                    text_input(app.inspector.features_buf.clone(), |app: &mut Workspace, value| {
                         app.edit_features(value);
                     })
                     .placeholder("OpenType feature code")
@@ -605,7 +605,7 @@ pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + 
                         chip(pal, "Check".into(), |app: &mut Workspace| {
                             app.check_features();
                         }),
-                        app.features_status.clone().map(|s| {
+                        app.inspector.features_status.clone().map(|s| {
                             label(s)
                                 .text_size(TextSize::Body.px())
                                 .color(pal.text_muted)

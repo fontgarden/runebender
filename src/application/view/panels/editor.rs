@@ -109,12 +109,12 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
                 app.set_kern_group(first, group);
             }
             canvas::editor::EditorEvent::RemoveKernPair(a, b) => app.delete_kern_pair(&a, &b),
-            canvas::editor::EditorEvent::PreviewKern(gap) => app.proof_drag_gap = gap,
+            canvas::editor::EditorEvent::PreviewKern(gap) => app.preview.proof_drag_gap = gap,
             canvas::editor::EditorEvent::KernPair(first, second, value) => {
-                app.proof_drag_gap = None;
-                app.kern_first_buf = first;
-                app.kern_second_buf = second;
-                app.kern_value_buf = value.to_string();
+                app.preview.proof_drag_gap = None;
+                app.inspector.kern_first_buf = first;
+                app.inspector.kern_second_buf = second;
+                app.inspector.kern_value_buf = value.to_string();
                 app.set_kern_pair_from_bufs();
             }
             canvas::editor::EditorEvent::TextChanged(text) => app.set_editor_text(text),

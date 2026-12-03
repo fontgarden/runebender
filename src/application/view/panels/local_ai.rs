@@ -18,10 +18,10 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
 
     // Each section here is one group, so the section title is its caption.
     // Model: which one, what it says about itself, how hard it pushes.
-    let names: Vec<String> = app.ai.installed.iter().map(|(n, _)| n.clone()).collect();
-    let paths: Vec<_> = app.ai.installed.iter().map(|(_, p)| p.clone()).collect();
+    let names: Vec<String> = app.ai_tools.ai.installed.iter().map(|(n, _)| n.clone()).collect();
+    let paths: Vec<_> = app.ai_tools.ai.installed.iter().map(|(_, p)| p.clone()).collect();
     let chosen = app
-        .ai
+        .ai_tools.ai
         .dir
         .as_ref()
         .and_then(|d| paths.iter().position(|p| p == d));
@@ -34,7 +34,7 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
             }
         }),
     }];
-    if app.ai.installed.is_empty() {
+    if app.ai_tools.ai.installed.is_empty() {
         let where_models = Workspace::models_dir()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/Runebender/models".into());
@@ -42,17 +42,17 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
             "Model folders in {where_models} appear here"
         )));
     }
-    if let Some(summary) = app.ai.summary.clone() {
+    if let Some(summary) = app.ai_tools.ai.summary.clone() {
         model_rows.push(Row::Meta(summary));
     }
-    if app.ai.dir.is_some() {
+    if app.ai_tools.ai.dir.is_some() {
         model_rows.push(Row::Slider {
-            caption: format!("Strength {:.2}\u{00d7}", app.ai.strength),
+            caption: format!("Strength {:.2}\u{00d7}", app.ai_tools.ai.strength),
             min: 0.0,
             max: 3.0,
-            value: app.ai.strength,
+            value: app.ai_tools.ai.strength,
             on_change: Arc::new(|app: &mut Workspace, v| {
-                app.ai.strength = (v * 20.0).round() / 20.0;
+                app.ai_tools.ai.strength = (v * 20.0).round() / 20.0;
             }),
         });
     }
@@ -63,7 +63,7 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
     let mut task_rows = Vec::new();
     let mut primary_taken = false;
     for task in app
-        .ai
+        .ai_tools.ai
         .tasks
         .iter()
         .filter(|t| t.implemented && !t.takes_text())
@@ -94,7 +94,7 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
     if let Some(error) = app.graph.tasks_error.clone() {
         task_rows.push(Row::Meta(error));
     }
-    if let Some(note) = app.ai.busy.clone() {
+    if let Some(note) = app.ai_tools.ai.busy.clone() {
         task_rows.push(Row::Status {
             text: note,
             fraction: None,
@@ -110,11 +110,11 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
 
     // Proposals: what each holds and the two answers.
     let mut proposal_rows = Vec::new();
-    for p in &app.ai.proposals {
+    for p in &app.ai_tools.ai.proposals {
         let compare_task = p.task.clone();
         let install_task = p.task.clone();
         let discard_task = p.task.clone();
-        let comparing = app.ai.preview_task.as_deref() == Some(p.task.as_str());
+        let comparing = app.ai_tools.ai.preview_task.as_deref() == Some(p.task.as_str());
         proposal_rows.push(Row::Prose(format!(
             "{}: {} glyph{}",
             p.task,
@@ -129,7 +129,7 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
             options: vec!["Compare".into(), "Hide".into()],
             chosen: usize::from(!comparing),
             on_pick: Arc::new(move |app: &mut Workspace, i| {
-                let showing = app.ai.preview_task.as_deref() == Some(compare_task.as_str());
+                let showing = app.ai_tools.ai.preview_task.as_deref() == Some(compare_task.as_str());
                 if (i == 0) != showing {
                     app.toggle_proposal_preview(&compare_task);
                 }
@@ -144,9 +144,9 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
             on_click: click(move |app| app.discard_proposal(&discard_task)),
         });
     }
-    if !app.ai.installed_order.is_empty() {
+    if !app.ai_tools.ai.installed_order.is_empty() {
         proposal_rows.push(Row::Quiet {
-            text: format!("Undo Install ({})", app.ai.installed_order.len()),
+            text: format!("Undo Install ({})", app.ai_tools.ai.installed_order.len()),
             on_click: click(|app| app.undo_install()),
         });
     }

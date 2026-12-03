@@ -17,7 +17,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let (width, erase, has_ink) = app.sketch.lock().map_or((96, false, false), |sketch| {
         (sketch.brush_units, sketch.erase, sketch.has_ink())
     });
-    let retained = app.sketch_trace.as_ref();
+    let retained = app.ai_tools.sketch_trace.as_ref();
     let terminal = retained.is_some_and(|trace| trace.terminal());
     let completed = retained.is_some_and(|trace| trace.phase == "completed");
     let proof_unavailable = completed && app.font.preview_font().is_err();
@@ -171,9 +171,9 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 
 fn model_controls(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
-    let selected = app.sketch_selected_model.clone();
+    let selected = app.ai_tools.sketch_selected_model.clone();
     let model_rows: Vec<_> = app
-        .sketch_models
+        .ai_tools.sketch_models
         .iter()
         .map(|model| {
             let id = model.id.clone();
@@ -186,7 +186,7 @@ fn model_controls(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             };
             recipes::toggle(pal, name, id == selected, move |app: &mut Workspace| {
                 if ready {
-                    app.sketch_selected_model.clone_from(&id);
+                    app.ai_tools.sketch_selected_model.clone_from(&id);
                 } else {
                     app.note = status.clone();
                 }
@@ -194,7 +194,7 @@ fn model_controls(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         })
         .collect();
     let selected_status: String = app
-        .sketch_models
+        .ai_tools.sketch_models
         .iter()
         .find(|model| model.id == selected)
         .map_or_else(
@@ -207,7 +207,7 @@ fn model_controls(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 }
             },
         );
-    let identity = app.sketch_identity;
+    let identity = app.ai_tools.sketch_identity;
     xcolumn(
         Region::Form,
         (
@@ -220,7 +220,7 @@ fn model_controls(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 Region::Inline,
                 (
                     recipes::action(pal, "Refresh".into(), |app: &mut Workspace| {
-                        app.sketch_models = crate::application::local_models::discover();
+                        app.ai_tools.sketch_models = crate::application::local_models::discover();
                         app.note = "Local Virtua models refreshed".into();
                     }),
                     recipes::action(pal, "Open folder".into(), |app: &mut Workspace| {
@@ -242,7 +242,7 @@ fn model_controls(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         1.5,
                         identity,
                         |app: &mut Workspace, value| {
-                            app.sketch_identity = (value * 10.0).round() / 10.0;
+                            app.ai_tools.sketch_identity = (value * 10.0).round() / 10.0;
                         },
                     )
                     .width(Length::px(200.0)),

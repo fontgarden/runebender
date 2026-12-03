@@ -13,7 +13,7 @@ use xilem::style::Style as _;
 
 pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
-    let train = &app.train;
+    let train = &app.ai_tools.train;
     let running = train.job.is_some();
     let status = (!train.status.is_empty()).then(|| {
         label(train.status.clone())
@@ -74,7 +74,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         active,
                         move |app: &mut Workspace| {
                             app.model.version = Some(name.clone());
-                            app.preview_view = crate::application::pieces::PreviewView::Model;
+                            app.preview.preview_view = crate::application::pieces::PreviewView::Model;
                         },
                     )
                     .boxed()
@@ -86,14 +86,14 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         .model
         .error
         .clone()
-        .filter(|_| app.preview_view == crate::application::pieces::PreviewView::Model)
+        .filter(|_| app.preview.preview_view == crate::application::pieces::PreviewView::Model)
         .map(|error| {
             label(error)
                 .text_size(TextSize::Body.px())
                 .color(pal.text_muted)
         });
     // The preview is a scratch pad: one click puts it back as it starts.
-    let reset = (app.preview_view == crate::application::pieces::PreviewView::Model).then(|| {
+    let reset = (app.preview.preview_view == crate::application::pieces::PreviewView::Model).then(|| {
         recipes::action(pal, "Reset preview".into(), |app: &mut Workspace| {
             app.reset_model_preview();
         })
@@ -104,8 +104,8 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             recipes::field(
                 pal,
                 "Text",
-                app.preview_text.clone(),
-                |app: &mut Workspace, value| app.preview_text = value,
+                app.preview.preview_text.clone(),
+                |app: &mut Workspace, value| app.preview.preview_text = value,
             ),
             versions,
             model_error,

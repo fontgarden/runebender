@@ -237,9 +237,9 @@ impl Workspace {
             .install_document_source_image(source, file_name.clone(), bytes)?;
         self.apply_op(move |session| session.set_image(Some(placed)));
         self.show_background = true;
-        self.image_height_buf = None;
-        self.image_x_buf = None;
-        self.image_y_buf = None;
+        self.inspector.image_height_buf = None;
+        self.inspector.image_x_buf = None;
+        self.inspector.image_y_buf = None;
         self.note = format!("Placed {} · {width}×{height}px", file_name.display());
         Ok(())
     }
@@ -314,7 +314,7 @@ impl Workspace {
     /// field, where an empty field means automatic.
     pub(crate) fn trace_options(&self) -> PlacedTraceOptions {
         PlacedTraceOptions {
-            threshold: self.trace_threshold_buf.trim().parse::<u8>().ok(),
+            threshold: self.inspector.trace_threshold_buf.trim().parse::<u8>().ok(),
             ..self.trace
         }
     }

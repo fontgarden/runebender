@@ -297,9 +297,9 @@ fn a_kerning_drag_shapes_with_the_dragged_value_and_the_commit_moves_nothing() {
         value > original + 30.0 && value < original + 50.0,
         "{value}"
     );
-    app.kern_first_buf = first;
-    app.kern_second_buf = second;
-    app.kern_value_buf = value.to_string();
+    app.inspector.kern_first_buf = first;
+    app.inspector.kern_second_buf = second;
+    app.inspector.kern_value_buf = value.to_string();
     app.set_kern_pair_from_bufs();
     refresh(&app, &mut editor, TEXT);
     assert_eq!(line(&editor), dragged, "the commit does not move the line");
@@ -528,9 +528,9 @@ fn a_kerning_drag_between_masters_shapes_with_the_dragged_value() {
         dragged,
         "the release keeps the dragged value"
     );
-    app.kern_first_buf = first;
-    app.kern_second_buf = second;
-    app.kern_value_buf = value.to_string();
+    app.inspector.kern_first_buf = first;
+    app.inspector.kern_second_buf = second;
+    app.inspector.kern_value_buf = value.to_string();
     app.set_kern_pair_from_bufs();
     refresh(&app, &mut editor, TEXT);
     assert_eq!(line(&editor), dragged, "the commit does not move the line");
@@ -869,9 +869,9 @@ fn drag_kerning(
     else {
         panic!("the drag commits a pair");
     };
-    app.kern_first_buf = first.clone();
-    app.kern_second_buf = second.clone();
-    app.kern_value_buf = value.to_string();
+    app.inspector.kern_first_buf = first.clone();
+    app.inspector.kern_second_buf = second.clone();
+    app.inspector.kern_value_buf = value.to_string();
     app.set_kern_pair_from_bufs();
     refresh(app, editor, text);
     assert_eq!(line(editor), dragged, "the commit does not move the line");

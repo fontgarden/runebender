@@ -17,13 +17,13 @@ pub(crate) const KEY: &str = crate::application::editor::tools::review_reading::
 
 pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let samples = app.glyph_proof_samples();
-    let shown = app.glyph_proof_sample(app.panel_sample.as_deref());
+    let shown = app.glyph_proof_sample(app.preview.panel_sample.as_deref());
     let mut rows = Vec::new();
     // A folded section shows nothing, so it does not shape the sample or read the font for it.
     let open = !app.collapsed.contains(KEY);
     if let Some(sample) = shown.as_ref().filter(|_| open) {
         let text = app.proof_sample_text(sample);
-        match specimen::live_block(app, &text, app.panel_proof_size) {
+        match specimen::live_block(app, &text, app.preview.panel_proof_size) {
             Some((block, ascender, descender)) => rows.push(Row::Specimen {
                 block,
                 ascender,
@@ -49,7 +49,7 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 .and_then(|shown| keys.iter().position(|key| *key == shown.key)),
             on_pick: Arc::new(move |app: &mut Workspace, index| {
                 if let Some(key) = keys.get(index) {
-                    app.panel_sample = Some(key.clone());
+                    app.preview.panel_sample = Some(key.clone());
                 }
             }),
         });
@@ -59,12 +59,12 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         caption: "Size".into(),
         min,
         max,
-        value: app.panel_proof_size,
-        on_change: Arc::new(|app: &mut Workspace, size| app.panel_proof_size = size),
+        value: app.preview.panel_proof_size,
+        on_change: Arc::new(|app: &mut Workspace, size| app.preview.panel_proof_size = size),
     });
     controls.extend(rows);
     let mut groups = vec![Group::new("", controls)];
-    if let Some(error) = &app.proof_samples.error {
+    if let Some(error) = &app.preview.proof_samples.error {
         groups.push(Group::new("", vec![Row::Prose(error.clone())]));
     }
     // The inspector frames each section itself, so this is the plain folding section.

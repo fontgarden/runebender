@@ -117,8 +117,8 @@ pub(crate) fn layers_section(app: &Workspace) -> Option<impl WidgetView<Workspac
         recipes::field_bare(
             pal,
             "Layer name",
-            app.layer_name_buf.clone(),
-            |app: &mut Workspace, value| app.layer_name_buf = value,
+            app.inspector.layer_name_buf.clone(),
+            |app: &mut Workspace, value| app.inspector.layer_name_buf = value,
             |app: &mut Workspace, value| app.rename_glyph_layer(&value),
         )
     });
@@ -387,8 +387,8 @@ pub(crate) fn shaping_section(app: &Workspace) -> impl WidgetView<Workspace> + u
                 recipes::field(
                     pal,
                     "Preview text",
-                    app.preview_text.clone(),
-                    |app: &mut Workspace, value| app.preview_text = value,
+                    app.preview.preview_text.clone(),
+                    |app: &mut Workspace, value| app.preview.preview_text = value,
                 ),
                 direction_chips(app),
                 xcolumn(
@@ -596,10 +596,10 @@ fn path_operations_controls(app: &Workspace) -> impl WidgetView<Workspace> + use
                 app,
                 "Slant °",
                 "",
-                app.slant_buf.clone(),
-                |app, value| app.slant_buf = value,
+                app.inspector.slant_buf.clone(),
+                |app, value| app.inspector.slant_buf = value,
                 |app, value| {
-                    app.slant_buf = value;
+                    app.inspector.slant_buf = value;
                     app.command_filter_slant();
                 },
             ),
@@ -607,10 +607,10 @@ fn path_operations_controls(app: &Workspace) -> impl WidgetView<Workspace> + use
                 app,
                 "Stroke width",
                 "",
-                app.stroke_buf.clone(),
-                |app, value| app.stroke_buf = value,
+                app.inspector.stroke_buf.clone(),
+                |app, value| app.inspector.stroke_buf = value,
                 |app, value| {
-                    app.stroke_buf = value;
+                    app.inspector.stroke_buf = value;
                     app.command_expand_stroke();
                 },
             ),
@@ -618,10 +618,10 @@ fn path_operations_controls(app: &Workspace) -> impl WidgetView<Workspace> + use
                 app,
                 "Offset ±",
                 "",
-                app.offset_buf.clone(),
-                |app, value| app.offset_buf = value,
+                app.inspector.offset_buf.clone(),
+                |app, value| app.inspector.offset_buf = value,
                 |app, value| {
-                    app.offset_buf = value;
+                    app.inspector.offset_buf = value;
                     app.command_filter_offset();
                 },
             ),
@@ -629,10 +629,10 @@ fn path_operations_controls(app: &Workspace) -> impl WidgetView<Workspace> + use
                 app,
                 "Extrude d,°",
                 "15,30",
-                app.extrude_buf.clone(),
-                |app, value| app.extrude_buf = value,
+                app.inspector.extrude_buf.clone(),
+                |app, value| app.inspector.extrude_buf = value,
                 |app, value| {
-                    app.extrude_buf = value;
+                    app.inspector.extrude_buf = value;
                     app.command_filter_extrude();
                 },
             ),
@@ -640,10 +640,10 @@ fn path_operations_controls(app: &Workspace) -> impl WidgetView<Workspace> + use
                 app,
                 "Roughen s,h,v",
                 "15,15,10",
-                app.roughen_buf.clone(),
-                |app, value| app.roughen_buf = value,
+                app.inspector.roughen_buf.clone(),
+                |app, value| app.inspector.roughen_buf = value,
                 |app, value| {
-                    app.roughen_buf = value;
+                    app.inspector.roughen_buf = value;
                     app.command_filter_roughen();
                 },
             ),
@@ -675,23 +675,23 @@ pub(crate) fn tbtn(
 pub(crate) fn coordinates_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use recipes::{BoundsEditor, BoundsField, Group, Row};
 
-    let positioned = app.coord_bounds.is_some();
+    let positioned = app.inspector.coord_bounds.is_some();
     let bounds = BoundsEditor {
-        reference: app.coord_quadrant,
+        reference: app.inspector.coord_quadrant,
         on_reference: Workspace::set_coord_reference,
-        x: BoundsField::new(&app.coord_x_buf, positioned, |app, value| {
+        x: BoundsField::new(&app.inspector.coord_x_buf, positioned, |app, value| {
             app.set_coord(0, value);
         }),
-        y: BoundsField::new(&app.coord_y_buf, positioned, |app, value| {
+        y: BoundsField::new(&app.inspector.coord_y_buf, positioned, |app, value| {
             app.set_coord(1, value);
         }),
         width: BoundsField::new(
-            &app.coord_w_buf,
+            &app.inspector.coord_w_buf,
             app.can_resize_coords(true),
             |app, value| app.set_coord_size(true, value),
         ),
         height: BoundsField::new(
-            &app.coord_h_buf,
+            &app.inspector.coord_h_buf,
             app.can_resize_coords(false),
             |app, value| app.set_coord_size(false, value),
         ),
@@ -891,9 +891,9 @@ pub(crate) fn background_section(app: &Workspace) -> impl WidgetView<Workspace> 
                         recipes::field_bare(
                             pal,
                             "glyph name",
-                            app.reference_buf.clone(),
-                            |app, value| app.reference_buf = value,
-                            |app, value| app.reference_buf = value,
+                            app.inspector.reference_buf.clone(),
+                            |app, value| app.inspector.reference_buf = value,
+                            |app, value| app.inspector.reference_buf = value,
                         )
                         .flex(1.0),
                     ),

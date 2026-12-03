@@ -18,41 +18,41 @@ impl Workspace {
     pub(crate) fn filtered_cells(&self) -> Arc<Vec<Cell>> {
         // The common unfiltered view can share the existing immutable cells.
         // This also lets the grid skip comparing an unchanged cell list.
-        if self.filter.is_empty()
-            && self.sel == Sel::Category(GlyphCategory::All)
-            && self.sort == Sort::Name
+        if self.filters.filter.is_empty()
+            && self.filters.sel == Sel::Category(GlyphCategory::All)
+            && self.filters.sort == Sort::Name
         {
             return self.cells.clone();
         }
         let key = FilteredKey {
             cells: self.cells.clone(),
             revision: self.font.project.document_revision(),
-            filter: self.filter.clone(),
-            sel: self.sel,
-            sort: self.sort,
-            regex: self.search_regex,
-            mode: self.search_mode,
-            case: self.search_case,
+            filter: self.filters.filter.clone(),
+            sel: self.filters.sel,
+            sort: self.filters.sort,
+            regex: self.filters.search_regex,
+            mode: self.filters.search_mode,
+            case: self.filters.search_case,
         };
-        if let Some((last, cells)) = self.filtered.borrow().as_ref()
+        if let Some((last, cells)) = self.filters.filtered.borrow().as_ref()
             && last.cells_are(&key)
         {
             return cells.clone();
         }
-        let q = if self.search_case {
-            self.filter.clone()
+        let q = if self.filters.search_case {
+            self.filters.filter.clone()
         } else {
-            self.filter.to_lowercase()
+            self.filters.filter.to_lowercase()
         };
         let unicode_query = q.to_lowercase();
         let unicode_query = unicode_query
             .trim_start_matches("u+")
             .trim_start_matches("0x");
-        let by_name = self.search_mode != 2;
-        let by_unicode = self.search_mode != 1;
+        let by_name = self.filters.search_mode != 2;
+        let by_unicode = self.filters.search_mode != 1;
         let re = self
-            .search_regex
-            .then_some(self.search_re.as_ref())
+            .filters.search_regex
+            .then_some(self.filters.search_re.as_ref())
             .flatten();
         let out: Vec<Cell> = self
             .cells
@@ -67,7 +67,7 @@ impl Workspace {
                 let name_hit = by_name
                     && match re {
                         Some(re) => re.is_match(&c.name),
-                        None if self.search_case => c.name.contains(&q),
+                        None if self.filters.search_case => c.name.contains(&q),
                         None => c.name.to_lowercase().contains(&q),
                     };
                 if name_hit {
@@ -81,14 +81,14 @@ impl Workspace {
             .cloned()
             .collect();
         let mut out = out;
-        match self.sort {
+        match self.filters.sort {
             Sort::Name => {}
             Sort::Unicode => {
                 out.sort_by_key(|c| c.codepoint.map(|cp| cp as u32).unwrap_or(u32::MAX));
             }
         }
         let out = Arc::new(out);
-        *self.filtered.borrow_mut() = Some((key, out.clone()));
+        *self.filters.filtered.borrow_mut() = Some((key, out.clone()));
         out
     }
 
@@ -101,7 +101,7 @@ impl Workspace {
     pub(crate) fn cell_matches_sel(&self, index: usize) -> bool {
         use runebender::ui::sidebar as sb;
         let entry = &self.font.glyphs[index];
-        match self.sel {
+        match self.filters.sel {
             Sel::Category(GlyphCategory::All) => true,
             Sel::Category(cat) => entry.category == cat,
             Sel::Subfilter(cat, sub) => {
@@ -239,11 +239,11 @@ impl Workspace {
     /// A pattern that does not parse leaves no expression, and the
     /// search matches nothing until it does.
     pub(crate) fn rebuild_search_regex(&mut self) {
-        self.search_re = if self.search_regex && !self.filter.is_empty() {
-            let pattern = if self.search_case {
-                self.filter.clone()
+        self.filters.search_re = if self.filters.search_regex && !self.filters.filter.is_empty() {
+            let pattern = if self.filters.search_case {
+                self.filters.filter.clone()
             } else {
-                format!("(?i){}", self.filter)
+                format!("(?i){}", self.filters.filter)
             };
             regex::Regex::new(&pattern).ok()
         } else {
@@ -350,12 +350,12 @@ impl Workspace {
         if matches!(self.mode, Mode::Overview)
             && let Some(entry) = self.font.glyphs.get(index)
         {
-            self.name_buf = entry.name.clone();
-            self.unicode_buf = entry
+            self.inspector.name_buf = entry.name.clone();
+            self.inspector.unicode_buf = entry
                 .codepoint
                 .map(|c| format!("{:04X}", c as u32))
                 .unwrap_or_default();
-            self.advance_buf = format!("{}", round_units(entry.advance));
+            self.inspector.advance_buf = format!("{}", round_units(entry.advance));
         }
     }
 }
@@ -371,13 +371,13 @@ mod tests {
         let mut app = Workspace::open(&path).expect("the fixture opens");
         let count = app.font.glyphs.len();
         for name in ["b", "c", "d"] {
-            app.filter = name.into();
+            app.filters.filter = name.into();
             app.new_glyph();
         }
         assert_eq!(app.font.glyphs.len(), count + 3);
-        app.sel = Sel::Category(GlyphCategory::All);
-        app.sort = Sort::Name;
-        app.filter.clear();
+        app.filters.sel = Sel::Category(GlyphCategory::All);
+        app.filters.sort = Sort::Name;
+        app.filters.filter.clear();
         let order: Vec<usize> = app.filtered_cells().iter().map(|c| c.index).collect();
         assert_eq!(order.len(), count + 3);
 
@@ -422,37 +422,37 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/incompatible/Regular.ufo");
         let mut app = Workspace::open(&path).expect("the fixture opens");
-        app.sel = Sel::Category(GlyphCategory::All);
-        app.sort = Sort::Name;
-        app.filter.clear();
+        app.filters.sel = Sel::Category(GlyphCategory::All);
+        app.filters.sort = Sort::Name;
+        app.filters.filter.clear();
         assert!(Arc::ptr_eq(&app.filtered_cells(), &app.cells));
         assert_eq!(app.filtered_cells().len(), 1);
 
-        app.filter = "a".into();
-        app.search_mode = 1;
-        app.search_case = false;
+        app.filters.filter = "a".into();
+        app.filters.search_mode = 1;
+        app.filters.search_case = false;
         assert_eq!(app.filtered_cells().len(), 1);
-        app.search_case = true;
+        app.filters.search_case = true;
         assert!(app.filtered_cells().is_empty());
 
-        app.search_mode = 2;
+        app.filters.search_mode = 2;
         for query in ["U+0041", "0x0041"] {
-            app.filter = query.into();
+            app.filters.filter = query.into();
             assert_eq!(app.filtered_cells().len(), 1);
         }
-        app.filter = "A".into();
+        app.filters.filter = "A".into();
         assert!(app.filtered_cells().is_empty());
-        app.search_mode = 0;
+        app.filters.search_mode = 0;
         assert_eq!(app.filtered_cells().len(), 1);
 
-        app.search_mode = 1;
-        app.search_regex = true;
-        app.filter = "^A$".into();
+        app.filters.search_mode = 1;
+        app.filters.search_regex = true;
+        app.filters.filter = "^A$".into();
         app.rebuild_search_regex();
         assert_eq!(app.filtered_cells().len(), 1);
-        app.sel = Sel::Category(GlyphCategory::Other);
+        app.filters.sel = Sel::Category(GlyphCategory::Other);
         assert!(app.filtered_cells().is_empty());
-        app.filter.clear();
+        app.filters.filter.clear();
         assert!(app.filtered_cells().is_empty());
     }
 }

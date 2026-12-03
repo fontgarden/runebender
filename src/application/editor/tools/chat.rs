@@ -274,7 +274,7 @@ fn core_binary() -> Option<PathBuf> {
 impl Workspace {
     /// Rescan local GGUF chat-model folders without loading any weights.
     pub(crate) fn scan_chat_models(&mut self) {
-        self.chat.endpoint = std::env::var_os("RUNEBENDER_CHAT_ENDPOINT").map(|url| {
+        self.ai_tools.chat.endpoint = std::env::var_os("RUNEBENDER_CHAT_ENDPOINT").map(|url| {
             let url = url
                 .into_string()
                 .map_err(|_| "endpoint URL is not UTF-8".to_string())?;
@@ -286,35 +286,35 @@ impl Workspace {
             };
             LocalChatEndpoint::parse(&url, &model).map_err(|error| error.to_string())
         });
-        self.chat.installed =
+        self.ai_tools.chat.installed =
             runebender::workflows::graph_run::installed_chat_models(Self::models_dir().as_deref());
         if self
-            .chat
+            .ai_tools.chat
             .model
             .as_ref()
-            .is_none_or(|selected| !self.chat.installed.iter().any(|(_, path)| path == selected))
+            .is_none_or(|selected| !self.ai_tools.chat.installed.iter().any(|(_, path)| path == selected))
         {
-            self.chat.model = self
-                .chat
+            self.ai_tools.chat.model = self
+                .ai_tools.chat
                 .installed
                 .iter()
                 .find(|(name, _)| name.contains("4b"))
-                .or_else(|| self.chat.installed.first())
+                .or_else(|| self.ai_tools.chat.installed.first())
                 .map(|(_, path)| path.clone());
         }
     }
 
     /// Forget the visible and model transcripts.
     pub(crate) fn chat_clear(&mut self) {
-        if self.chat.job.is_some() {
+        if self.ai_tools.chat.job.is_some() {
             self.note = "Cancel the current chat turn before clearing it".into();
             return;
         }
-        self.chat.entries.clear();
-        self.chat.messages.clear();
-        self.chat.last_speed = None;
-        self.chat.streaming_artifacts.clear();
-        self.chat.raw_assistant.clear();
+        self.ai_tools.chat.entries.clear();
+        self.ai_tools.chat.messages.clear();
+        self.ai_tools.chat.last_speed = None;
+        self.ai_tools.chat.streaming_artifacts.clear();
+        self.ai_tools.chat.raw_assistant.clear();
     }
 
     /// Start one local-model turn against this editor's live endpoint.
@@ -337,11 +337,11 @@ impl Workspace {
                 return;
             }
         };
-        if self.chat.job.is_some() {
+        if self.ai_tools.chat.job.is_some() {
             self.note = "The model is still answering".into();
             return;
         }
-        let endpoint = match self.chat.endpoint.clone() {
+        let endpoint = match self.ai_tools.chat.endpoint.clone() {
             Some(Ok(endpoint)) => Some(endpoint),
             Some(Err(error)) => {
                 self.note = format!("Local chat endpoint: {error}");
@@ -370,14 +370,14 @@ impl Workspace {
         // served by a supervised llama-server when that binary exists, and
         // failing that the older font-ml runtime runs it.
         let endpoint = endpoint.or_else(|| {
-            let folder = self.chat.model.as_deref()?;
+            let folder = self.ai_tools.chat.model.as_deref()?;
             let name = folder.file_name()?.to_str()?;
             let endpoint = shared_server_endpoint(name)?;
             eprintln!("chat uses the shared model server at {}", endpoint.url());
             Some(endpoint)
         });
         let llama = if endpoint.is_none() {
-            let Some(model) = self.chat.model.clone() else {
+            let Some(model) = self.ai_tools.chat.model.clone() else {
                 self.note = "Choose a local chat model first".into();
                 return;
             };
@@ -389,7 +389,7 @@ impl Workspace {
             None
         };
         let (font_ml, model, core) = if endpoint.is_none() && llama.is_none() {
-            let Some(model) = self.chat.model.clone() else {
+            let Some(model) = self.ai_tools.chat.model.clone() else {
                 self.note = "Choose a local chat model first".into();
                 return;
             };
@@ -408,23 +408,23 @@ impl Workspace {
             (None, None, None)
         };
 
-        self.chat.entries.push(ChatEntry::User(text.clone()));
-        self.chat
+        self.ai_tools.chat.entries.push(ChatEntry::User(text.clone()));
+        self.ai_tools.chat
             .messages
             .push(serde_json::json!({"role":"user", "content":text}));
-        self.chat.entries.push(ChatEntry::Assistant(String::new()));
-        self.chat.raw_assistant.clear();
-        self.chat.last_speed = None;
-        self.chat.busy = Some(if endpoint.is_some() {
+        self.ai_tools.chat.entries.push(ChatEntry::Assistant(String::new()));
+        self.ai_tools.chat.raw_assistant.clear();
+        self.ai_tools.chat.last_speed = None;
+        self.ai_tools.chat.busy = Some(if endpoint.is_some() {
             "Thinking…".into()
         } else {
             "Loading the model…".into()
         });
-        let conversation = match serde_json::to_string(&self.chat.messages) {
+        let conversation = match serde_json::to_string(&self.ai_tools.chat.messages) {
             Ok(value) => value,
             Err(error) => {
-                self.chat.busy = None;
-                self.chat.entries.push(ChatEntry::Error(error.to_string()));
+                self.ai_tools.chat.busy = None;
+                self.ai_tools.chat.entries.push(ChatEntry::Error(error.to_string()));
                 return;
             }
         };
@@ -445,8 +445,8 @@ impl Workspace {
             document_epoch: epoch.clone(),
             ..ChatJob::default()
         };
-        self.chat.job = Some(job.clone());
-        let server = self.chat.server.clone();
+        self.ai_tools.chat.job = Some(job.clone());
+        let server = self.ai_tools.chat.server.clone();
         std::thread::spawn(move || {
             let endpoint = match (endpoint, llama) {
                 (Some(endpoint), _) => Some(Ok(endpoint)),
@@ -490,16 +490,16 @@ impl Workspace {
 
     /// Cancel the current request or stop its supervised child process.
     pub(crate) fn chat_cancel(&mut self) {
-        let Some(job) = self.chat.job.as_ref() else {
+        let Some(job) = self.ai_tools.chat.job.as_ref() else {
             return;
         };
         job.cancellation.cancel();
-        self.chat.busy = Some("Cancelling…".into());
+        self.ai_tools.chat.busy = Some("Cancelling…".into());
     }
 
     /// Drain streamed events and finish a completed turn.
     pub(crate) fn chat_pump(&mut self) {
-        let Some(job) = self.chat.job.clone() else {
+        let Some(job) = self.ai_tools.chat.job.clone() else {
             return;
         };
         #[cfg(unix)]
@@ -512,15 +512,15 @@ impl Workspace {
             .is_some_and(|epoch| Some(epoch) != current_epoch)
         {
             job.cancellation.cancel();
-            self.chat.job = None;
-            self.chat.busy = None;
-            self.chat.messages.clear();
-            self.chat.streaming_artifacts.clear();
-            self.chat.raw_assistant.clear();
-            self.chat
+            self.ai_tools.chat.job = None;
+            self.ai_tools.chat.busy = None;
+            self.ai_tools.chat.messages.clear();
+            self.ai_tools.chat.streaming_artifacts.clear();
+            self.ai_tools.chat.raw_assistant.clear();
+            self.ai_tools.chat
                 .entries
                 .retain(|entry| !matches!(entry, ChatEntry::Assistant(text) if text.is_empty()));
-            self.chat.entries.push(ChatEntry::Error(
+            self.ai_tools.chat.entries.push(ChatEntry::Error(
                 "The open document changed; discarded the previous chat response and model context.".into(),
             ));
             return;
@@ -531,30 +531,30 @@ impl Workspace {
             }
         });
         if let Some(result) = finished {
-            self.chat.busy = None;
-            self.chat.job = None;
+            self.ai_tools.chat.busy = None;
+            self.ai_tools.chat.job = None;
             // Cancellation may arrive after the process exits but before this pump.
             // Do not publish its final messages or artifacts in that interval.
             if job.cancellation.is_cancelled() {
                 // A bounded event queue cancels the runner too; retain its
                 // specific terminal error instead of silently dropping it.
-                self.chat.entries.push(ChatEntry::Error(
+                self.ai_tools.chat.entries.push(ChatEntry::Error(
                     result.err().unwrap_or_else(|| "cancelled".into()),
                 ));
-                self.chat.streaming_artifacts.clear();
+                self.ai_tools.chat.streaming_artifacts.clear();
             } else if let Err(error) = result {
-                self.chat.entries.push(ChatEntry::Error(error));
+                self.ai_tools.chat.entries.push(ChatEntry::Error(error));
             }
-            let streaming_artifacts = std::mem::take(&mut self.chat.streaming_artifacts);
+            let streaming_artifacts = std::mem::take(&mut self.ai_tools.chat.streaming_artifacts);
             if !job.cancellation.is_cancelled() {
-                self.chat
+                self.ai_tools.chat
                     .entries
                     .extend(streaming_artifacts.into_iter().map(ChatEntry::Script));
             }
-            self.chat
+            self.ai_tools.chat
                 .entries
                 .retain(|entry| !matches!(entry, ChatEntry::Assistant(text) if text.is_empty()));
-            self.chat.raw_assistant.clear();
+            self.ai_tools.chat.raw_assistant.clear();
             self.refresh_proposals();
         }
     }
@@ -563,16 +563,16 @@ impl Workspace {
         match event.get("event").and_then(Value::as_str).unwrap_or("") {
             "loaded" => {
                 let device = event.get("device").and_then(Value::as_str).unwrap_or("cpu");
-                self.chat.busy = Some(format!("Thinking on {device}…"));
+                self.ai_tools.chat.busy = Some(format!("Thinking on {device}…"));
             }
             "token" => {
-                self.chat
+                self.ai_tools.chat
                     .raw_assistant
                     .push_str(event.get("text").and_then(Value::as_str).unwrap_or(""));
-                if let Some(ChatEntry::Assistant(text)) = self.chat.entries.last_mut() {
-                    *text = visible_text(&self.chat.raw_assistant);
+                if let Some(ChatEntry::Assistant(text)) = self.ai_tools.chat.entries.last_mut() {
+                    *text = visible_text(&self.ai_tools.chat.raw_assistant);
                 }
-                self.chat.streaming_artifacts = python_artifacts(&self.chat.raw_assistant);
+                self.ai_tools.chat.streaming_artifacts = python_artifacts(&self.ai_tools.chat.raw_assistant);
             }
             "tool_call" => {
                 let name = event.get("name").and_then(Value::as_str).unwrap_or("?");
@@ -580,8 +580,8 @@ impl Workspace {
                     "chat tool call {name} {}",
                     event.get("arguments").unwrap_or(&Value::Null)
                 );
-                self.chat.busy = Some(format!("Running {name}…"));
-                self.chat.entries.push(ChatEntry::Tool {
+                self.ai_tools.chat.busy = Some(format!("Running {name}…"));
+                self.ai_tools.chat.entries.push(ChatEntry::Tool {
                     name: name.into(),
                     ok: false,
                     note: "…".into(),
@@ -600,7 +600,7 @@ impl Workspace {
                     note: current_note,
                     ..
                 }) = self
-                    .chat
+                    .ai_tools.chat
                     .entries
                     .iter_mut()
                     .rev()
@@ -609,10 +609,10 @@ impl Workspace {
                     *current_ok = ok;
                     *current_note = note;
                 }
-                self.chat.entries.push(ChatEntry::Assistant(String::new()));
-                self.chat.raw_assistant.clear();
-                self.chat.streaming_artifacts.clear();
-                self.chat.busy = Some("Thinking…".into());
+                self.ai_tools.chat.entries.push(ChatEntry::Assistant(String::new()));
+                self.ai_tools.chat.raw_assistant.clear();
+                self.ai_tools.chat.streaming_artifacts.clear();
+                self.ai_tools.chat.busy = Some("Thinking…".into());
             }
             "image" => {
                 // The pictures the model was shown, kept beside the server
@@ -650,11 +650,11 @@ impl Workspace {
                     event.get("tokens").and_then(Value::as_u64),
                     event.get("tokens_per_second").and_then(Value::as_f64),
                 ) {
-                    self.chat.last_speed = Some(format!("{tokens} tokens, {speed:.1} tok/s"));
+                    self.ai_tools.chat.last_speed = Some(format!("{tokens} tokens, {speed:.1} tok/s"));
                 }
                 if let Some(text) = event.get("text").and_then(Value::as_str) {
                     let artifacts = python_artifacts(text);
-                    if let Some(ChatEntry::Assistant(current)) = self.chat.entries.last_mut() {
+                    if let Some(ChatEntry::Assistant(current)) = self.ai_tools.chat.entries.last_mut() {
                         *current = visible_text(text);
                     }
                     if let Some(draft) = event.get("draft").and_then(Value::as_str) {
@@ -666,20 +666,20 @@ impl Workspace {
                         .and_then(Value::as_str)
                         .filter(|detail| !detail.trim().is_empty())
                     {
-                        self.chat.entries.push(ChatEntry::Detail {
+                        self.ai_tools.chat.entries.push(ChatEntry::Detail {
                             text: detail.trim().to_owned(),
                             open: false,
                         });
                     }
-                    self.chat
+                    self.ai_tools.chat
                         .entries
                         .extend(artifacts.into_iter().map(ChatEntry::Script));
                 }
-                self.chat.streaming_artifacts.clear();
+                self.ai_tools.chat.streaming_artifacts.clear();
             }
             "messages" => {
                 if let Some(messages) = event.get("messages").and_then(Value::as_array) {
-                    self.chat.messages = messages.clone();
+                    self.ai_tools.chat.messages = messages.clone();
                 }
             }
             _ => {}
@@ -1127,13 +1127,13 @@ mod tests {
         *job.finished
             .lock()
             .unwrap_or_else(|error| error.into_inner()) = Some(Ok(()));
-        workspace.chat.job = Some(job.clone());
+        workspace.ai_tools.chat.job = Some(job.clone());
         workspace.chat_cancel();
         workspace.chat_pump();
-        assert!(workspace.chat.job.is_none());
-        assert!(workspace.chat.messages.is_empty());
+        assert!(workspace.ai_tools.chat.job.is_none());
+        assert!(workspace.ai_tools.chat.messages.is_empty());
         assert_eq!(
-            workspace.chat.entries,
+            workspace.ai_tools.chat.entries,
             vec![ChatEntry::Error("cancelled".into())]
         );
         std::fs::remove_dir_all(root).expect("remove chat fixture directory");

@@ -311,7 +311,7 @@ impl Workspace {
             if self.live_context()["context_revision"] != args["expected_context_revision"] {
                 return json!({"ok":false,"error_code":"stale_context"});
             }
-            if self.session.gesture_in_progress() || self.features_edited {
+            if self.session.gesture_in_progress() || self.inspector.features_edited {
                 return json!({"ok":false,"error":"Finish the current edit before switching sources","error_code":"busy"});
             }
             let Some(index) = self
@@ -359,7 +359,7 @@ impl Workspace {
                     address,
                 })
                 .collect::<Vec<_>>();
-            self.ai.installed_order.extend(edits);
+            self.ai_tools.ai.installed_order.extend(edits);
             self.after_font_change(&installed);
         }
         self.modified |= self.font.project.is_modified();
@@ -420,12 +420,12 @@ impl Workspace {
             },
             "tool": format!("{:?}", self.tool).to_lowercase(),
             "busy_gesture": self.session.gesture_in_progress(),
-            "review":{"visible":self.proof_view,"mode":format!("{:?}",self.review.mode).to_lowercase(),"show_before":self.review.show_before,"has_before":self.review_comparison().before.is_some(),
-                "proposal_task":self.ai.preview_task,"custom_text":self.review.reading.custom},
+            "review":{"visible":self.preview.proof_view,"mode":format!("{:?}",self.review.mode).to_lowercase(),"show_before":self.review.show_before,"has_before":self.review_comparison().before.is_some(),
+                "proposal_task":self.ai_tools.ai.preview_task,"custom_text":self.review.reading.custom},
             "text": {
                 "editor": self.initial_text,
                 "session_active": self.has_text_session,
-                "preview": self.preview_text,
+                "preview": self.preview.preview_text,
                 "direction": self.text_dir.map(|direction| match direction {
                     runebender::text::buffer::TextDirection::LeftToRight => "ltr",
                     runebender::text::buffer::TextDirection::RightToLeft => "rtl",
@@ -454,9 +454,9 @@ impl Workspace {
         };
         let ink_present = self.sketch.lock().ok().map(|sketch| sketch.has_ink());
         let model = self
-            .sketch_models
+            .ai_tools.sketch_models
             .iter()
-            .find(|entry| entry.id == self.sketch_selected_model);
+            .find(|entry| entry.id == self.ai_tools.sketch_selected_model);
         let text_selection = self.text_proof_selection.as_ref().map(|capture| {
             json!({
                 "source_id":capture.source.map(|source| source.0),
@@ -472,10 +472,10 @@ impl Workspace {
             "brush":{
                 "ink_present":ink_present,
                 "references":self.sketch_reference_names(),
-                "selected_model":self.sketch_selected_model,
+                "selected_model":self.ai_tools.sketch_selected_model,
                 "model_ready":model.is_some_and(|entry| entry.ready),
                 "model_status":model.map(|entry| &entry.status),
-                "trace":self.sketch_trace.as_ref().map(|trace| json!({
+                "trace":self.ai_tools.sketch_trace.as_ref().map(|trace| json!({
                     "handle":trace.handle,
                     "backend":trace.backend.label(),
                     "phase":trace.phase,
@@ -607,11 +607,11 @@ impl Workspace {
             return self.live_context();
         }
         if action == "edit" {
-            if self.proof_view {
+            if self.preview.proof_view {
                 self.toggle_proof_view();
             }
         } else {
-            if !self.proof_view {
+            if !self.preview.proof_view {
                 self.toggle_proof_view();
             }
             match action {
@@ -1015,14 +1015,14 @@ mod tests {
             430.0
         );
         assert_eq!(app.session.advance(), 430.0);
-        assert_eq!(app.ai.installed_order.len(), 1);
+        assert_eq!(app.ai_tools.ai.installed_order.len(), 1);
         app.undo_install();
         assert_eq!(app.session.advance(), 412.0);
         assert_eq!(
             app.font.glyphs[app.font.index_of("A").unwrap()].advance,
             412.0
         );
-        assert!(app.ai.installed_order.is_empty());
+        assert!(app.ai_tools.ai.installed_order.is_empty());
         let repeated = socket_call(&mut app, "editor_context", json!({}));
         let stable = socket_call(&mut app, "editor_context", json!({}));
         assert_eq!(repeated["context_revision"], stable["context_revision"]);
@@ -1083,7 +1083,7 @@ mod tests {
         app.tool = Tool::Text;
         app.has_text_session = true;
         app.set_editor_text("AB".into());
-        app.preview_text = "proof text".into();
+        app.preview.preview_text = "proof text".into();
         let tab = app.active_tab;
         let text_context = app.text_context_id();
         let document_revision = app.font.project.document_revision();

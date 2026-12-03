@@ -20,7 +20,7 @@ pub(crate) fn preview_strip(app: &Workspace) -> impl WidgetView<Workspace> + use
     use crate::application::pieces::PreviewView;
     use xilem::core::one_of::OneOf3;
     if app.font.project.is_neural() {
-        match app.preview_view {
+        match app.preview.preview_view {
             PreviewView::Pieces => return OneOf3::A(piece_strip(app)),
             PreviewView::Model => return OneOf3::B(model_strip_view(app)),
             PreviewView::Outline => {}
@@ -33,7 +33,7 @@ pub(crate) fn preview_strip(app: &Workspace) -> impl WidgetView<Workspace> + use
 fn model_strip_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use crate::application::widgets::model_strip::{StripInks, model_strip};
     let pal = &app.palette;
-    let (ink, background) = if app.preview_invert {
+    let (ink, background) = if app.preview.preview_invert {
         (pal.selected_ink(), pal.selected_bg())
     } else {
         (pal.proof_ink(), pal.proof_strip)
@@ -69,12 +69,12 @@ fn piece_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use masonry::imaging::Painter;
     use masonry::kurbo::{Shape, Size, Stroke};
     use runebender::outline::piece_assembly::assemble;
-    let fill = if app.preview_invert {
+    let fill = if app.preview.preview_invert {
         app.palette.selected_ink()
     } else {
         app.palette.proof_ink()
     };
-    let background = if app.preview_invert {
+    let background = if app.preview.preview_invert {
         app.palette.selected_bg()
     } else {
         app.palette.proof_strip
@@ -128,24 +128,24 @@ fn outline_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let has_components = interp.is_none() && !components.elements().is_empty();
     // Proof ink is independent of the drawing: Dark uses yellow proof type
     // while keeping the editable outlines neutral.
-    let fill = if app.preview_invert {
+    let fill = if app.preview.preview_invert {
         app.palette.selected_ink()
     } else {
         app.palette.proof_ink()
     };
-    let background = if app.preview_invert {
+    let background = if app.preview.preview_invert {
         app.palette.selected_bg()
     } else {
         app.palette.proof_strip
     };
-    let blur = app.preview_blur;
+    let blur = app.preview.preview_blur;
     // The proof strip follows the open text composition even while an outline
     // tool edits one sort in context. Tool choice and composition lifetime are
     // separate state in both GPUI and Web.
     let proof_text = if app.has_text_session {
         &app.initial_text
     } else {
-        &app.preview_text
+        &app.preview.preview_text
     };
     let has_preview_text = !hoi && !proof_text.is_empty();
     let (preview_paths, advance) = if !has_preview_text {
@@ -175,7 +175,7 @@ fn outline_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         };
         let mut text = text_tool::TextState::new(&inputs);
         if app.has_text_session {
-            text.buffer.preview_drag_gap(app.proof_drag_gap);
+            text.buffer.preview_drag_gap(app.preview.proof_drag_gap);
         }
         let placed = text.placed();
         let advance = placed

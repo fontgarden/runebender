@@ -88,10 +88,10 @@ fn coordinates_refresh_when_menu_commands_clear_or_invert_the_point_selection() 
     ] {
         app.dispatch(action);
         let values = [
-            &app.coord_x_buf,
-            &app.coord_w_buf,
-            &app.coord_y_buf,
-            &app.coord_h_buf,
+            &app.inspector.coord_x_buf,
+            &app.inspector.coord_w_buf,
+            &app.inspector.coord_y_buf,
+            &app.inspector.coord_h_buf,
         ];
         assert_eq!(values.map(String::as_str), expected, "{action:?}");
     }
@@ -298,7 +298,7 @@ fn coordinates_picker_accepts_clicks_beside_the_visible_reference_dot() {
     harness.mouse_button_release(Some(PointerButton::Primary));
     deliver_action(&mut harness, &view, &mut state, &ctx, &mut app, target);
     assert_eq!(
-        app.coord_quadrant,
+        app.inspector.coord_quadrant,
         runebender::outline::path::Quadrant::TopRight
     );
 }

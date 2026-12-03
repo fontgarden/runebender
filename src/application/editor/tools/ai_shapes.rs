@@ -306,19 +306,19 @@ impl Workspace {
     /// Look at the disk again for shapes models, and keep a sensible choice.
     pub(crate) fn shapes_rescan(&mut self) {
         let beside = self.font_models_dir();
-        self.shapes.installed =
+        self.ai_tools.shapes.installed =
             graph_run::installed_shapes(Self::models_dir().as_deref(), beside.as_deref());
-        self.shapes.scanned = true;
+        self.ai_tools.shapes.scanned = true;
         let still_there = self
-            .shapes
+            .ai_tools.shapes
             .model
             .as_ref()
-            .is_some_and(|m| self.shapes.installed.iter().any(|i| &i.path == m));
+            .is_some_and(|m| self.ai_tools.shapes.installed.iter().any(|i| &i.path == m));
         if !still_there {
-            self.shapes.model = self.shapes.installed.first().map(|m| m.path.clone());
+            self.ai_tools.shapes.model = self.ai_tools.shapes.installed.first().map(|m| m.path.clone());
         }
-        self.shapes.words = self
-            .shapes
+        self.ai_tools.shapes.words = self
+            .ai_tools.shapes
             .chosen()
             .map(|m| m.words.clone())
             .unwrap_or_default();
@@ -326,81 +326,81 @@ impl Workspace {
     }
 
     pub(crate) fn choose_shapes_model(&mut self, path: &Path) {
-        self.shapes.model = Some(path.to_path_buf());
-        self.shapes.words = self
-            .shapes
+        self.ai_tools.shapes.model = Some(path.to_path_buf());
+        self.ai_tools.shapes.words = self
+            .ai_tools.shapes
             .chosen()
             .map(|m| m.words.clone())
             .unwrap_or_default();
-        self.shapes.ghost = None;
-        self.shapes.note.clear();
+        self.ai_tools.shapes.ghost = None;
+        self.ai_tools.shapes.note.clear();
         self.shapes_default_pick();
     }
 
     /// Keep the picked shape one the model knows, so a dragged box
     /// always draws something.
     fn shapes_default_pick(&mut self) {
-        if !self.shapes.words.contains(&self.shapes.pick.0)
-            && let Some(first) = self.shapes.words.first()
+        if !self.ai_tools.shapes.words.contains(&self.ai_tools.shapes.pick.0)
+            && let Some(first) = self.ai_tools.shapes.words.first()
         {
-            self.shapes.pick = (first.clone(), self.shapes.pick.1 + 1);
+            self.ai_tools.shapes.pick = (first.clone(), self.ai_tools.shapes.pick.1 + 1);
         }
     }
 
     fn shapes_pump_token(&mut self) -> Arc<AtomicBool> {
-        if let Some(t) = &self.shapes.pump
+        if let Some(t) = &self.ai_tools.shapes.pump
             && t.load(Ordering::Relaxed)
         {
             return t.clone();
         }
         let t = Arc::new(AtomicBool::new(true));
-        self.shapes.pump = Some(t.clone());
+        self.ai_tools.shapes.pump = Some(t.clone());
         t
     }
 
     /// A new box was dragged: whatever was drawn before no longer applies.
     pub(crate) fn shapes_box_set(&mut self, rect: Rect) {
-        if let Some(job) = self.shapes.job.take() {
+        if let Some(job) = self.ai_tools.shapes.job.take() {
             job.cancellation.cancel();
         }
-        self.shapes.rect = Some(rect);
-        self.shapes.ghost = None;
-        self.shapes.note.clear();
+        self.ai_tools.shapes.rect = Some(rect);
+        self.ai_tools.shapes.ghost = None;
+        self.ai_tools.shapes.note.clear();
         // The picked shape goes in at once; typing is optional detail.
-        let shape = self.shapes.pick.0.clone();
+        let shape = self.ai_tools.shapes.pick.0.clone();
         if shape.is_empty() {
-            self.shapes.note = "Pick a shape in the panel".into();
+            self.ai_tools.shapes.note = "Pick a shape in the panel".into();
         } else {
             self.shapes_draw(rect, &shape, 0);
         }
-        if !self.shapes.scanned {
+        if !self.ai_tools.shapes.scanned {
             self.shapes_rescan();
         }
-        if self.shapes.model.is_none() {
-            self.shapes.note = "No shapes model yet. Train one in the panel.".into();
+        if self.ai_tools.shapes.model.is_none() {
+            self.ai_tools.shapes.note = "No shapes model yet. Train one in the panel.".into();
         }
     }
 
     pub(crate) fn shapes_drop(&mut self) {
         self.shapes_discard_drawing();
-        self.shapes.note.clear();
+        self.ai_tools.shapes.note.clear();
     }
 
     /// A shape was clicked in the panel. It stays picked; with a box
     /// open, it goes in there now.
     pub(crate) fn shapes_pick_word(&mut self, word: &str) {
-        self.shapes.pick = (word.to_owned(), self.shapes.pick.1 + 1);
-        match self.shapes.rect {
+        self.ai_tools.shapes.pick = (word.to_owned(), self.ai_tools.shapes.pick.1 + 1);
+        match self.ai_tools.shapes.rect {
             Some(rect) => self.shapes_draw(rect, word, 0),
-            None => self.shapes.note = format!("Drag a box on the glyph to place a {word}"),
+            None => self.ai_tools.shapes.note = format!("Drag a box on the glyph to place a {word}"),
         }
     }
 
     /// Draw the picked shape in `rect` again, with another seed.
     pub(crate) fn shapes_redraw(&mut self, rect: Rect, seed: u64) {
-        let shape = self.shapes.pick.0.clone();
+        let shape = self.ai_tools.shapes.pick.0.clone();
         if shape.is_empty() {
-            self.shapes.note = "Pick a shape in the panel".into();
+            self.ai_tools.shapes.note = "Pick a shape in the panel".into();
             return;
         }
         self.shapes_draw(rect, &shape, seed);
@@ -408,11 +408,11 @@ impl Workspace {
 
     /// Retire drawings only when their editing target or captured document revision changed.
     pub(crate) fn shapes_context_changed(&mut self) {
-        let has_drawing = self.shapes.job.is_some() || self.shapes.ghost.is_some();
-        let stale = self.shapes.job.as_ref().is_some_and(|job| {
+        let has_drawing = self.ai_tools.shapes.job.is_some() || self.ai_tools.shapes.ghost.is_some();
+        let stale = self.ai_tools.shapes.job.as_ref().is_some_and(|job| {
             job.cancellation.is_cancelled() || !job.origin.matches_context(self)
         }) || self
-            .shapes
+            .ai_tools.shapes
             .ghost
             .as_ref()
             .is_some_and(|ghost| !ghost.origin.matches_context(self));
@@ -423,19 +423,19 @@ impl Workspace {
 
     /// Cancel/drop drawing-only state without changing the independent training lifetime.
     fn shapes_discard_drawing(&mut self) {
-        if let Some(job) = self.shapes.job.take() {
+        if let Some(job) = self.ai_tools.shapes.job.take() {
             job.cancellation.cancel();
         }
-        self.shapes.rect = None;
-        self.shapes.ghost = None;
-        if self.shapes.training.is_none() {
-            self.shapes.note.clear();
+        self.ai_tools.shapes.rect = None;
+        self.ai_tools.shapes.ghost = None;
+        if self.ai_tools.shapes.training.is_none() {
+            self.ai_tools.shapes.note.clear();
         }
     }
 
     /// Offer previews using the cheap conservative document-revision and editing-target guard.
     pub(crate) fn shapes_current_ghost(&self) -> Option<Arc<ShapeGhost>> {
-        self.shapes
+        self.ai_tools.shapes
             .ghost
             .as_ref()
             .filter(|ghost| ghost.origin.matches_context(self))
@@ -445,7 +445,7 @@ impl Workspace {
     /// Enter accepts the exact published preview, never contours carried by another canvas.
     pub(crate) fn shapes_accept(&mut self, ghost: &Arc<ShapeGhost>) -> bool {
         let published = self
-            .shapes
+            .ai_tools.shapes
             .ghost
             .as_ref()
             .is_some_and(|current| Arc::ptr_eq(current, ghost));
@@ -462,9 +462,9 @@ impl Workspace {
         {
             return false;
         }
-        self.shapes.rect = None;
-        self.shapes.ghost = None;
-        self.shapes.note = format!("Added {}. Undo removes it.", ghost.word);
+        self.ai_tools.shapes.rect = None;
+        self.ai_tools.shapes.ghost = None;
+        self.ai_tools.shapes.note = format!("Added {}. Undo removes it.", ghost.word);
         self.finish_open_glyph_refresh();
         true
     }
@@ -472,25 +472,25 @@ impl Workspace {
     /// Ask the model for `word` in `rect`; `seed` 0 is the most likely
     /// drawing, any other seed another option.
     pub(crate) fn shapes_draw(&mut self, rect: Rect, word: &str, seed: u64) {
-        if !self.shapes.scanned {
+        if !self.ai_tools.shapes.scanned {
             self.shapes_rescan();
         }
-        let Some(model) = self.shapes.model.clone() else {
-            self.shapes.note = "No shapes model yet. Train one in the panel.".into();
+        let Some(model) = self.ai_tools.shapes.model.clone() else {
+            self.ai_tools.shapes.note = "No shapes model yet. Train one in the panel.".into();
             return;
         };
         let Some(font_ml) = self.graph.font_ml.clone() else {
-            self.shapes.note = "font-ml not found. Install it, or set RUNEBENDER_FONT_ML.".into();
+            self.ai_tools.shapes.note = "font-ml not found. Install it, or set RUNEBENDER_FONT_ML.".into();
             return;
         };
         let word = word.trim().to_lowercase();
         if word.is_empty() {
-            self.shapes.note = "Type a word first.".into();
+            self.ai_tools.shapes.note = "Type a word first.".into();
             return;
         }
-        let known = self.shapes.words.iter().any(|w| w == &word);
-        if !known && !self.shapes.words.is_empty() {
-            self.shapes.note = format!(
+        let known = self.ai_tools.shapes.words.iter().any(|w| w == &word);
+        if !known && !self.ai_tools.shapes.words.is_empty() {
+            self.ai_tools.shapes.note = format!(
                 "This model does not know “{word}”. Draw a glyph named {word} and train again."
             );
             return;
@@ -498,15 +498,15 @@ impl Workspace {
         let origin = match DrawOrigin::capture(self) {
             Ok(origin) => origin,
             Err(error) => {
-                self.shapes.note = error;
+                self.ai_tools.shapes.note = error;
                 return;
             }
         };
-        if let Some(job) = self.shapes.job.take() {
+        if let Some(job) = self.ai_tools.shapes.job.take() {
             job.cancellation.cancel();
         }
-        self.shapes.ghost = None;
-        self.shapes.note = if seed == 0 {
+        self.ai_tools.shapes.ghost = None;
+        self.ai_tools.shapes.note = if seed == 0 {
             format!("Drawing {word}…")
         } else {
             format!("Another {word}…")
@@ -520,7 +520,7 @@ impl Workspace {
             finished: Arc::new(Mutex::new(None)),
             cancellation: ProcessCancellation::default(),
         };
-        self.shapes.job = Some(job.clone());
+        self.ai_tools.shapes.job = Some(job.clone());
         let token = self.shapes_pump_token();
         std::thread::spawn(move || {
             let mut cmd = std::process::Command::new(font_ml);
@@ -575,26 +575,26 @@ impl Workspace {
     /// The pump: take what the worker threads have finished.
     pub(crate) fn shapes_pump(&mut self) {
         if self
-            .shapes
+            .ai_tools.shapes
             .job
             .as_ref()
             .is_some_and(|job| job.cancellation.is_cancelled() || !job.origin.matches_context(self))
             || self
-                .shapes
+                .ai_tools.shapes
                 .ghost
                 .as_ref()
                 .is_some_and(|ghost| !ghost.origin.matches_context(self))
         {
             self.shapes_context_changed();
         }
-        if let Some(job) = self.shapes.job.clone() {
+        if let Some(job) = self.ai_tools.shapes.job.clone() {
             let finished = job
                 .finished
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
             if let Some(result) = finished {
-                self.shapes.job = None;
+                self.ai_tools.shapes.job = None;
                 if job.cancellation.is_cancelled() || !job.origin.is_current(self) {
                     job.cancellation.cancel();
                     self.shapes_discard_drawing();
@@ -604,60 +604,60 @@ impl Workspace {
                             fit_contours(&mut contours, job.rect);
                             let points: usize = contours.iter().map(|c| c.points.len()).sum();
                             let path = contours_path(&contours);
-                            self.shapes.ghost = Some(Arc::new(ShapeGhost {
+                            self.ai_tools.shapes.ghost = Some(Arc::new(ShapeGhost {
                                 word: job.word.clone(),
                                 seed: job.seed,
                                 contours,
                                 path,
                                 origin: job.origin.clone(),
                             }));
-                            self.shapes.note = format!(
+                            self.ai_tools.shapes.note = format!(
                                 "{}: {points} points. Enter keeps it, Tab draws another, Esc drops it.",
                                 job.word
                             );
                         }
                         Err(e) if e == "cancelled" => {}
-                        Err(e) => self.shapes.note = format!("Could not draw: {e}"),
+                        Err(e) => self.ai_tools.shapes.note = format!("Could not draw: {e}"),
                     }
                 }
             }
         }
-        if let Some(train) = self.shapes.training.clone() {
+        if let Some(train) = self.ai_tools.shapes.training.clone() {
             let finished = train
                 .finished
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
             if let Some(result) = finished {
-                self.shapes.training = None;
+                self.ai_tools.shapes.training = None;
                 match result {
                     Ok(_) => {
                         self.shapes_rescan();
-                        if let Some(m) = self.shapes.installed.iter().find(|m| m.path == train.out)
+                        if let Some(m) = self.ai_tools.shapes.installed.iter().find(|m| m.path == train.out)
                         {
                             let path = m.path.clone();
                             self.choose_shapes_model(&path);
                         }
                         let mins = train.started.elapsed().as_secs() / 60;
-                        self.shapes.note = format!(
+                        self.ai_tools.shapes.note = format!(
                             "{} is ready after {mins} min. Drag a box and type a word.",
                             train.name
                         );
-                        self.note = self.shapes.note.clone();
+                        self.note = self.ai_tools.shapes.note.clone();
                     }
                     Err(e) if e == "cancelled" => {
-                        self.shapes.note = "Training stopped.".into();
+                        self.ai_tools.shapes.note = "Training stopped.".into();
                     }
                     Err(e) => {
-                        self.shapes.note = format!("Training failed: {e}");
-                        self.note = self.shapes.note.clone();
+                        self.ai_tools.shapes.note = format!("Training failed: {e}");
+                        self.note = self.ai_tools.shapes.note.clone();
                     }
                 }
             }
         }
-        if self.shapes.job.is_none()
-            && self.shapes.training.is_none()
-            && let Some(t) = self.shapes.pump.take()
+        if self.ai_tools.shapes.job.is_none()
+            && self.ai_tools.shapes.training.is_none()
+            && let Some(t) = self.ai_tools.shapes.pump.take()
         {
             t.store(false, Ordering::Relaxed);
         }
@@ -667,18 +667,18 @@ impl Workspace {
     /// with spare word slots; from this font it adds the font's words to
     /// the chosen model, or makes a fresh one when there is none.
     pub(crate) fn shapes_train(&mut self, source: TrainSource) {
-        if self.shapes.training.is_some() {
-            self.shapes.note = "A training run is already going.".into();
+        if self.ai_tools.shapes.training.is_some() {
+            self.ai_tools.shapes.note = "A training run is already going.".into();
             return;
         }
         let Some(font_ml) = self.graph.font_ml.clone() else {
-            self.shapes.note = "font-ml not found. Install it, or set RUNEBENDER_FONT_ML.".into();
+            self.ai_tools.shapes.note = "font-ml not found. Install it, or set RUNEBENDER_FONT_ML.".into();
             return;
         };
         let (ufo, name, init) = match source {
             TrainSource::SampleFont => {
                 let Some(ufo) = sample_shapes_ufo() else {
-                    self.shapes.note = "The sample shapes font was not found.".into();
+                    self.ai_tools.shapes.note = "The sample shapes font was not found.".into();
                     return;
                 };
                 (ufo, "shapes-base".to_string(), None)
@@ -686,7 +686,7 @@ impl Workspace {
             TrainSource::ThisFont => {
                 let source = self.font.source().to_path_buf();
                 if source.extension().is_none_or(|e| e != "ufo") {
-                    self.shapes.note = "Open a UFO master to train from its drawings.".into();
+                    self.ai_tools.shapes.note = "Open a UFO master to train from its drawings.".into();
                     return;
                 }
                 let stem = source
@@ -694,7 +694,7 @@ impl Workspace {
                     .and_then(|s| s.to_str())
                     .unwrap_or("font")
                     .to_string();
-                let init = self.shapes.model.clone().filter(|m| {
+                let init = self.ai_tools.shapes.model.clone().filter(|m| {
                     // Continuing from the font's own earlier model is the
                     // same as training it again with its spare slots.
                     graph_run::shapes_model_at(m).is_some_and(|model| model.spare > 0)
@@ -707,7 +707,7 @@ impl Workspace {
             TrainSource::ThisFont => self.font_models_dir().map(|d| d.join("shapes")),
         };
         let Some(out_root) = out_root else {
-            self.shapes.note = "No place to write the model: no home directory.".into();
+            self.ai_tools.shapes.note = "No place to write the model: no home directory.".into();
             return;
         };
         let mut out = out_root.join(&name);
@@ -721,9 +721,9 @@ impl Workspace {
             .and_then(|n| n.to_str())
             .unwrap_or("shapes")
             .to_string();
-        let steps = match (source, self.shapes.thorough, init.is_some()) {
+        let steps = match (source, self.ai_tools.shapes.thorough, init.is_some()) {
             (_, _, true) => {
-                if self.shapes.thorough {
+                if self.ai_tools.shapes.thorough {
                     3000
                 } else {
                     1000
@@ -758,8 +758,8 @@ impl Workspace {
             finished: Arc::new(Mutex::new(None)),
             cancellation: ProcessCancellation::default(),
         };
-        self.shapes.training = Some(job.clone());
-        self.shapes.note = format!("Training {name}…");
+        self.ai_tools.shapes.training = Some(job.clone());
+        self.ai_tools.shapes.note = format!("Training {name}…");
         let token = self.shapes_pump_token();
         std::thread::spawn(move || {
             let mut cmd = std::process::Command::new(font_ml);
@@ -840,9 +840,9 @@ impl Workspace {
     }
 
     pub(crate) fn shapes_cancel_training(&mut self) {
-        if let Some(job) = &self.shapes.training {
+        if let Some(job) = &self.ai_tools.shapes.training {
             job.cancellation.cancel();
-            self.shapes.note = "Stopping…".into();
+            self.ai_tools.shapes.note = "Stopping…".into();
         }
     }
 }
@@ -926,9 +926,9 @@ mod tests {
             finished: Arc::new(Mutex::new(None)),
             cancellation: ProcessCancellation::default(),
         };
-        app.shapes.rect = Some(rect);
-        app.shapes.ghost = None;
-        app.shapes.job = Some(job.clone());
+        app.ai_tools.shapes.rect = Some(rect);
+        app.ai_tools.shapes.ghost = None;
+        app.ai_tools.shapes.job = Some(job.clone());
         job
     }
 
@@ -1017,8 +1017,8 @@ mod tests {
 
             app.shapes_pump();
 
-            assert!(app.shapes.ghost.is_none(), "{change:?}");
-            assert!(app.shapes.job.is_none(), "{change:?}");
+            assert!(app.ai_tools.shapes.ghost.is_none(), "{change:?}");
+            assert!(app.ai_tools.shapes.job.is_none(), "{change:?}");
             assert!(job.cancellation.is_cancelled(), "{change:?}");
             assert_eq!(app.font.project.document_snapshot(), before, "{change:?}");
             assert_eq!(app.font.project.document_revision(), revision, "{change:?}");
@@ -1059,8 +1059,8 @@ mod tests {
             1
         );
         assert_eq!(app.session.point_count(), 4);
-        assert!(app.shapes.ghost.is_none());
-        assert!(app.shapes.rect.is_none());
+        assert!(app.ai_tools.shapes.ghost.is_none());
+        assert!(app.ai_tools.shapes.rect.is_none());
 
         app.undo_active_edit(false);
 
@@ -1094,7 +1094,7 @@ mod tests {
             }
             assert!(!app.shapes_accept(&ghost), "{change:?}");
 
-            assert!(app.shapes.ghost.is_none(), "{change:?}");
+            assert!(app.ai_tools.shapes.ghost.is_none(), "{change:?}");
             assert_eq!(app.font.project.document_snapshot(), before, "{change:?}");
             assert_eq!(app.font.project.document_revision(), revision, "{change:?}");
             assert_eq!(app.history_step_count(false), history, "{change:?}");
@@ -1109,7 +1109,7 @@ mod tests {
         finish_drawing(&job);
         app.shapes_pump();
         assert!(job.cancellation.is_cancelled());
-        assert!(app.shapes.ghost.is_none());
+        assert!(app.ai_tools.shapes.ghost.is_none());
         app.open_glyph(app.font.index_of("A").unwrap());
         let job = pending_drawing(&mut app);
         finish_drawing(&job);
@@ -1118,8 +1118,8 @@ mod tests {
 
         app.open_glyph(app.font.index_of("B").unwrap());
 
-        assert!(app.shapes.ghost.is_none());
-        assert!(app.shapes.rect.is_none());
+        assert!(app.ai_tools.shapes.ghost.is_none());
+        assert!(app.ai_tools.shapes.rect.is_none());
         assert!(!app.shapes_accept(&ghost));
         assert_eq!(app.session.point_count(), 0);
     }
@@ -1134,9 +1134,9 @@ mod tests {
 
         app.shapes_pump();
 
-        assert!(app.shapes.job.is_none());
-        assert!(app.shapes.ghost.is_none());
-        assert!(app.shapes.rect.is_none());
+        assert!(app.ai_tools.shapes.job.is_none());
+        assert!(app.ai_tools.shapes.ghost.is_none());
+        assert!(app.ai_tools.shapes.rect.is_none());
         assert_eq!(app.font.project.document_snapshot(), before);
         assert!(app.history_step_count(false) == 0);
     }
@@ -1155,7 +1155,7 @@ mod tests {
 
         assert!(!app.shapes_accept(&old_ghost));
 
-        assert!(Arc::ptr_eq(app.shapes.ghost.as_ref().unwrap(), &current));
+        assert!(Arc::ptr_eq(app.ai_tools.shapes.ghost.as_ref().unwrap(), &current));
         assert_eq!(app.session.point_count(), 0);
         assert!(app.shapes_accept(&current));
         assert!(!app.shapes_accept(&current));
@@ -1175,7 +1175,7 @@ mod tests {
             finished: Arc::new(Mutex::new(None)),
             cancellation: ProcessCancellation::default(),
         };
-        app.shapes.training = Some(train.clone());
+        app.ai_tools.shapes.training = Some(train.clone());
         assert!(!job.cancellation.is_cancelled());
         assert!(!train.cancellation.is_cancelled());
 
@@ -1198,10 +1198,10 @@ mod tests {
             finished: Arc::new(Mutex::new(None)),
             cancellation: ProcessCancellation::default(),
         };
-        app.shapes.training = Some(train.clone());
-        app.shapes.note = "Training".into();
-        app.shapes.model = Some(PathBuf::from("selected-model"));
-        app.shapes.thorough = true;
+        app.ai_tools.shapes.training = Some(train.clone());
+        app.ai_tools.shapes.note = "Training".into();
+        app.ai_tools.shapes.model = Some(PathBuf::from("selected-model"));
+        app.ai_tools.shapes.thorough = true;
         app.document_id += 1;
 
         app.shapes_context_changed();
@@ -1210,12 +1210,12 @@ mod tests {
         assert!(job.cancellation.is_cancelled());
         assert!(!train.cancellation.is_cancelled());
         assert!(Arc::ptr_eq(
-            &app.shapes.training.as_ref().unwrap().progress,
+            &app.ai_tools.shapes.training.as_ref().unwrap().progress,
             &train.progress
         ));
-        assert_eq!(app.shapes.note, "Training");
-        assert_eq!(app.shapes.model, Some(PathBuf::from("selected-model")));
-        assert!(app.shapes.thorough);
+        assert_eq!(app.ai_tools.shapes.note, "Training");
+        assert_eq!(app.ai_tools.shapes.model, Some(PathBuf::from("selected-model")));
+        assert!(app.ai_tools.shapes.thorough);
     }
 
     #[test]
@@ -1228,10 +1228,10 @@ mod tests {
 
         assert!(!job.cancellation.is_cancelled());
         assert!(Arc::ptr_eq(
-            &app.shapes.job.as_ref().unwrap().finished,
+            &app.ai_tools.shapes.job.as_ref().unwrap().finished,
             &job.finished
         ));
-        assert_eq!(app.shapes.rect, Some(job.rect));
+        assert_eq!(app.ai_tools.shapes.rect, Some(job.rect));
         finish_drawing(&job);
         app.shapes_pump();
         let ghost = app.shapes_current_ghost().unwrap();
@@ -1239,8 +1239,8 @@ mod tests {
         app.shapes_context_changed();
         app.activate_tab(app.active_tab);
 
-        assert!(Arc::ptr_eq(app.shapes.ghost.as_ref().unwrap(), &ghost));
-        assert_eq!(app.shapes.rect, Some(job.rect));
+        assert!(Arc::ptr_eq(app.ai_tools.shapes.ghost.as_ref().unwrap(), &ghost));
+        assert_eq!(app.ai_tools.shapes.rect, Some(job.rect));
         assert!(app.shapes_accept(&ghost));
         assert_eq!(app.session.point_count(), 4);
     }

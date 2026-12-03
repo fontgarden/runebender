@@ -68,30 +68,30 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         recipes::field_column(recipes::field_enter(
                             pal,
                             "X",
-                            shown(&app.image_x_buf, x),
-                            |app: &mut Workspace, text| app.image_x_buf = Some(text),
+                            shown(&app.inspector.image_x_buf, x),
+                            |app: &mut Workspace, text| app.inspector.image_x_buf = Some(text),
                             |app: &mut Workspace, text| {
-                                app.image_x_buf = None;
+                                app.inspector.image_x_buf = None;
                                 app.set_image_frame(text.trim().parse().ok(), None, None);
                             },
                         )),
                         recipes::field_column(recipes::field_enter(
                             pal,
                             "Y",
-                            shown(&app.image_y_buf, y),
-                            |app: &mut Workspace, text| app.image_y_buf = Some(text),
+                            shown(&app.inspector.image_y_buf, y),
+                            |app: &mut Workspace, text| app.inspector.image_y_buf = Some(text),
                             |app: &mut Workspace, text| {
-                                app.image_y_buf = None;
+                                app.inspector.image_y_buf = None;
                                 app.set_image_frame(None, text.trim().parse().ok(), None);
                             },
                         )),
                         recipes::field_column(recipes::field_enter(
                             pal,
                             "Height",
-                            shown(&app.image_height_buf, height),
-                            |app: &mut Workspace, text| app.image_height_buf = Some(text),
+                            shown(&app.inspector.image_height_buf, height),
+                            |app: &mut Workspace, text| app.inspector.image_height_buf = Some(text),
                             |app: &mut Workspace, text| {
-                                app.image_height_buf = None;
+                                app.inspector.image_height_buf = None;
                                 app.set_image_frame(None, None, text.trim().parse().ok());
                             },
                         )),
@@ -122,8 +122,8 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         recipes::field_column(recipes::field(
                             pal,
                             "Threshold",
-                            app.trace_threshold_buf.clone(),
-                            |app: &mut Workspace, text| app.trace_threshold_buf = text,
+                            app.inspector.trace_threshold_buf.clone(),
+                            |app: &mut Workspace, text| app.inspector.trace_threshold_buf = text,
                         )),
                         recipes::field_column(recipes::labeled_control(
                             pal,

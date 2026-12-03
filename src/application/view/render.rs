@@ -333,16 +333,16 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         Mode::Graph => "graph".into(),
     });
     // Tell the proof-file watcher which document and view are open.
-    if let Ok(mut watch) = app.proof_watch.lock() {
+    if let Ok(mut watch) = app.preview.proof_watch.lock() {
         let document = app.font.document_source();
-        if watch.0 != document || watch.1 != app.proof_view {
-            *watch = (document.to_path_buf(), app.proof_view);
+        if watch.0 != document || watch.1 != app.preview.proof_view {
+            *watch = (document.to_path_buf(), app.preview.proof_view);
         }
     }
     // The piece view cuts its pieces, and the model view asks its worker, before any view
     // borrows the workspace.
-    if matches!(app.mode, Mode::Editor(_)) && app.preview_visible && app.font.project.is_neural() {
-        match app.preview_view {
+    if matches!(app.mode, Mode::Editor(_)) && app.preview.preview_visible && app.font.project.is_neural() {
+        match app.preview.preview_view {
             crate::application::pieces::PreviewView::Pieces => app.refresh_pieces(),
             crate::application::pieces::PreviewView::Model => app.refresh_model(),
             crate::application::pieces::PreviewView::Outline => {}
@@ -356,13 +356,13 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         Mode::Overview => OneOf3::A(overview(app)),
         // The proof view takes the canvas's place, and brings its own text,
         // so the strip under it is not shown.
-        Mode::Editor(_) if app.proof_view => {
+        Mode::Editor(_) if app.preview.proof_view => {
             OneOf3::B(Either::A(super::canvas::proof::proof_view(app)))
         }
         Mode::Editor(_) => OneOf3::B(Either::B(editor_pane(app))),
         Mode::Graph => OneOf3::C(graph_pane(app)),
     };
-    let body = if matches!(app.mode, Mode::Editor(_)) && app.preview_visible && !app.proof_view {
+    let body = if matches!(app.mode, Mode::Editor(_)) && app.preview.preview_visible && !app.preview.proof_view {
         Either::A(proof_split(body, preview_strip(app), pal.divider))
     } else {
         Either::B(body)
@@ -453,7 +453,7 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
     #[cfg(target_arch = "wasm32")]
     return content;
     #[cfg(not(target_arch = "wasm32"))]
-    let content = qa_pump(content.boxed(), app.qa.pending.clone()).boxed();
+    let content = qa_pump(content.boxed(), app.jobs.qa.pending.clone()).boxed();
     #[cfg(not(target_arch = "wasm32"))]
     watch::with_watch(
         debt_eval_pump(
@@ -466,11 +466,11 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
                                     export_pump(
                                         graph_pump(
                                             preview_pump(
-                                                shapes_pump(content, app.shapes.pump.clone())
+                                                shapes_pump(content, app.ai_tools.shapes.pump.clone())
                                                     .boxed(),
                                                 app.font.project.preview_pending()
                                                     || app.review_compile_pending(),
-                                                app.proof_view
+                                                app.preview.proof_view
                                                     || (matches!(app.mode, Mode::Editor(_))
                                                         && !app.collapsed.contains(
                                                             crate::application::view::panels::live_proof::KEY,
@@ -479,25 +479,25 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
                                             .boxed(),
                                             app.graph.job.clone(),
                                         ),
-                                        app.export_job.clone(),
+                                        app.jobs.export_job.clone(),
                                     )
                                     // Boxed: another nested pump makes a symbol name the linker refuses.
                                     .boxed(),
-                                    app.train.job.clone(),
+                                    app.ai_tools.train.job.clone(),
                                 )
                                 .boxed(),
                                 app.model.job.is_some()
-                                    && app.preview_view
+                                    && app.preview.preview_view
                                         == crate::application::pieces::PreviewView::Model,
                             ),
-                            app.chat.job.clone(),
+                            app.ai_tools.chat.job.clone(),
                         )
                         .boxed(),
-                        app.voice.job.clone(),
+                        app.ai_tools.voice.job.clone(),
                     ),
                     app.scripts.running.is_some(),
                 ),
-                app.ai.job.clone(),
+                app.ai_tools.ai.job.clone(),
             )
             .boxed(),
             app.debt.eval_job.clone(),
@@ -894,7 +894,7 @@ fn preview_pump<V: WidgetView<Workspace>>(
         proof_files.then(|| {
             task(
                 |proxy: MessageProxy<()>, app: &mut Workspace| {
-                    let watch = app.proof_watch.clone();
+                    let watch = app.preview.proof_watch.clone();
                     async move {
                         use crate::application::platform::{proof_samples, reference_fonts};
                         // The files are checked here, off the interface thread, and the
@@ -1047,7 +1047,7 @@ mod tab_tests {
         let a = app.font.index_of("A").expect("A");
         app.open_glyph(a);
         app.set_editor_text("first editor".into());
-        app.preview_text = "first preview".into();
+        app.preview.preview_text = "first preview".into();
         app.text_dir = Some(TextDirection::RightToLeft);
         app.text_feature_overrides.insert("rlig".into(), false);
         app.text_script = Some("arab".into());
@@ -1056,7 +1056,7 @@ mod tab_tests {
         app.new_tab();
         assert_ne!(app.tabs[0].text_context_id, app.tabs[1].text_context_id);
         app.set_editor_text("second editor".into());
-        app.preview_text = "second preview".into();
+        app.preview.preview_text = "second preview".into();
         app.text_dir = Some(TextDirection::LeftToRight);
         app.text_feature_overrides.clear();
         app.text_script = None;
@@ -1065,7 +1065,7 @@ mod tab_tests {
         app.activate_tab(0);
         assert_eq!(app.initial_text, "first editor");
         assert!(app.has_text_session);
-        assert_eq!(app.preview_text, "first preview");
+        assert_eq!(app.preview.preview_text, "first preview");
         assert_eq!(app.text_dir, Some(TextDirection::RightToLeft));
         assert_eq!(app.text_feature_overrides.get("rlig"), Some(&false));
         assert_eq!(app.text_script.as_deref(), Some("arab"));
@@ -1074,7 +1074,7 @@ mod tab_tests {
         app.activate_tab(1);
         assert_eq!(app.initial_text, "second editor");
         assert!(app.has_text_session);
-        assert_eq!(app.preview_text, "second preview");
+        assert_eq!(app.preview.preview_text, "second preview");
         assert_eq!(app.text_dir, Some(TextDirection::LeftToRight));
         assert!(app.text_feature_overrides.is_empty());
         assert_eq!(app.text_script, None);
@@ -1148,7 +1148,7 @@ mod tab_tests {
         let a = app.font.index_of("A").expect("A");
         app.open_glyph(a);
         let masters = app.font.master_names().len();
-        app.name_buf = "Alpha".into();
+        app.inspector.name_buf = "Alpha".into();
         app.commit_rename();
         assert_eq!(app.font.master_names().len(), masters);
         assert!(app.font.index_of("Alpha").is_some());
@@ -1161,7 +1161,7 @@ mod tab_tests {
         let mut app = app();
         let a = app.font.index_of("A").expect("A");
         app.open_glyph(a);
-        app.name_buf = "Alpha".into();
+        app.inspector.name_buf = "Alpha".into();
         app.commit_rename();
         assert_eq!(app.session.glyph_name, "Alpha");
         assert!(
@@ -2308,10 +2308,10 @@ mod rail_width_tests {
             .iter()
             .enumerate()
         {
-            app.expanded_scripts.insert(index);
+            app.filters.expanded_scripts.insert(index);
         }
         for category in runebender::GlyphCategory::all_categories() {
-            app.expanded_categories.insert(category.display_name());
+            app.filters.expanded_categories.insert(category.display_name());
         }
         let mut ctx = context();
         let view = sized_box(super::left_column(&app));
@@ -2365,7 +2365,7 @@ mod rail_width_tests {
             typed.push_str(chunk);
             failures.extend(overflow("chat field after the key", &harness, width));
             // The key's text reaches the state, and the view rebuilds.
-            app.chat.prompt.clone_from(&typed);
+            app.ai_tools.chat.prompt.clone_from(&typed);
             let next = sized_box(super::left_column(&app));
             harness.edit_root_widget(|root| {
                 next.rebuild(&view, &mut state, &mut ctx, root, &mut app);
@@ -2380,7 +2380,7 @@ mod rail_width_tests {
         assert_eq!(area.text().to_string(), typed, "the keys reached the field");
         // While the model works, the panel reports what it is doing, and the
         // longest of those reports must fit beside the controls.
-        app.chat.busy = Some("Running glyph_inventory…".into());
+        app.ai_tools.chat.busy = Some("Running glyph_inventory…".into());
         let next = sized_box(super::left_column(&app));
         harness.edit_root_widget(|root| {
             next.rebuild(&view, &mut state, &mut ctx, root, &mut app);
@@ -2480,7 +2480,7 @@ mod idle_tests {
         use crate::application::workspace::Sel;
         let mut app = workspace_for_layout();
         app.back_to_overview();
-        app.sel = Sel::Category(runebender::GlyphCategory::Letter);
+        app.filters.sel = Sel::Category(runebender::GlyphCategory::Letter);
         settles(app);
     }
 

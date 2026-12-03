@@ -30,7 +30,7 @@ pub(crate) fn rows(app: &Workspace) -> Option<Vec<Row>> {
     } else {
         format!("{total} glyphs still match {light_name}")
     };
-    let model_ready = app.ai.dir.is_some() && app.graph.font_ml.is_some();
+    let model_ready = app.ai_tools.ai.dir.is_some() && app.graph.font_ml.is_some();
     let model_fresh = app
         .debt
         .measured_path

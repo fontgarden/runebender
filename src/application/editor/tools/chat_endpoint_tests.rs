@@ -137,8 +137,8 @@ fn workspace(endpoint: LocalChatEndpoint, name: &str) -> Workspace {
         })
         .unwrap();
     let mut app = Workspace::from_model(FontModel::from_project(project)).unwrap();
-    app.chat.endpoint = Some(Ok(endpoint));
-    app.chat.model = None;
+    app.ai_tools.chat.endpoint = Some(Ok(endpoint));
+    app.ai_tools.chat.model = None;
     app.graph.font_ml = None;
     app
 }
@@ -146,7 +146,7 @@ fn workspace(endpoint: LocalChatEndpoint, name: &str) -> Workspace {
 fn pump(app: &mut Workspace) -> Vec<String> {
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut dispatched = Vec::new();
-    while app.chat.job.is_some() {
+    while app.ai_tools.chat.job.is_some() {
         if let Some(pending) = app.live.as_ref().unwrap().try_recv() {
             pending.respond(|call| {
                 dispatched.push(call.name.clone());
@@ -241,20 +241,20 @@ fn persistent_chat_reads_unsaved_font_proposes_and_reuses_server_across_turns() 
     assert_eq!(pump(&mut app), ["read_glyph", "propose_edits"]);
     // The person sees the restated answer and can open its detail; the
     // model's own reply is what the next turn carries.
-    assert!(app.chat.entries.iter().any(
+    assert!(app.ai_tools.chat.entries.iter().any(
         |entry| matches!(entry, ChatEntry::Assistant(text) if text == "A wider A is ready to review.")
     ));
-    assert!(app.chat.entries.iter().any(|entry| matches!(
+    assert!(app.ai_tools.chat.entries.iter().any(|entry| matches!(
         entry,
         ChatEntry::Detail { text, open: false } if text == "The advance goes from 412 to 500."
     )));
     assert!(
-        app.chat
+        app.ai_tools.chat
             .entries
             .iter()
             .all(|entry| !matches!(entry, ChatEntry::Error(_))),
         "{:?}",
-        app.chat.entries
+        app.ai_tools.chat.entries
     );
     let foreground = app.call_live(&runebender::automation::agent::ToolCall {
         name: "read_glyph".into(),
@@ -262,7 +262,7 @@ fn persistent_chat_reads_unsaved_font_proposes_and_reuses_server_across_turns() 
     });
     assert_eq!(foreground["advance"], 412.0);
     assert!(
-        app.ai
+        app.ai_tools.ai
             .proposals
             .iter()
             .any(|p| p.task.starts_with("persistent-width-"))
@@ -271,12 +271,12 @@ fn persistent_chat_reads_unsaved_font_proposes_and_reuses_server_across_turns() 
     assert!(pump(&mut app).is_empty());
     server.join().unwrap();
     assert!(
-        app.chat
+        app.ai_tools.chat
             .entries
             .iter()
             .all(|entry| !matches!(entry, ChatEntry::Error(_))),
         "{:?}",
-        app.chat.entries
+        app.ai_tools.chat.entries
     );
     assert!(
         !app.font.document_source().exists(),
@@ -303,13 +303,13 @@ fn cancelling_persistent_chat_before_inference_returns_never_dispatches_its_tool
     assert!(pump(&mut app).is_empty());
     server.join().unwrap();
     assert!(
-        app.chat
+        app.ai_tools.chat
             .entries
             .iter()
             .any(|entry| matches!(entry,ChatEntry::Error(text) if text.contains("cancel")))
     );
     assert_eq!(
-        app.chat.messages.len(),
+        app.ai_tools.chat.messages.len(),
         1,
         "no late inference conversation published"
     );
@@ -335,7 +335,7 @@ fn replacing_document_after_inference_discards_reply_and_context() {
     app.chat_send("Describe this font.".into());
     let deadline = Instant::now() + Duration::from_secs(5);
     while app
-        .chat
+        .ai_tools.chat
         .job
         .as_ref()
         .unwrap()
@@ -353,16 +353,16 @@ fn replacing_document_after_inference_discards_reply_and_context() {
     server.join().unwrap();
     app.live = Some(runebender::automation::live_socket::Server::start().unwrap());
     app.chat_pump();
-    assert!(app.chat.job.is_none());
+    assert!(app.ai_tools.chat.job.is_none());
     assert!(
-        app.chat.messages.is_empty(),
+        app.ai_tools.chat.messages.is_empty(),
         "old context must not enter the new document"
     );
-    assert!(!app.chat.entries.iter().any(
+    assert!(!app.ai_tools.chat.entries.iter().any(
         |entry| matches!(entry,ChatEntry::Assistant(text) if text.contains("previous document"))
     ));
     assert!(
-        app.chat.entries.iter().any(
+        app.ai_tools.chat.entries.iter().any(
             |entry| matches!(entry,ChatEntry::Error(text) if text.contains("document changed"))
         )
     );
@@ -466,7 +466,7 @@ fn a_real_model_checks_its_proposal_with_proof_images() {
     };
     let model = std::env::var("RUNEBENDER_REAL_CHAT_MODEL").unwrap_or("qwen3.6-35b-a3b".into());
     let mut app = Workspace::open(Path::new(&font)).unwrap();
-    app.chat.endpoint = Some(Ok(LocalChatEndpoint::parse(
+    app.ai_tools.chat.endpoint = Some(Ok(LocalChatEndpoint::parse(
         "http://127.0.0.1:8080/v1",
         &model,
     )
@@ -480,7 +480,7 @@ fn a_real_model_checks_its_proposal_with_proof_images() {
     );
     let deadline = Instant::now() + Duration::from_secs(600);
     let mut dispatched = Vec::new();
-    while app.chat.job.is_some() {
+    while app.ai_tools.chat.job.is_some() {
         if let Some(pending) = app.live.as_ref().unwrap().try_recv() {
             pending.respond(|call| {
                 dispatched.push(call.name.clone());
@@ -494,7 +494,7 @@ fn a_real_model_checks_its_proposal_with_proof_images() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    for entry in &app.chat.entries {
+    for entry in &app.ai_tools.chat.entries {
         eprintln!("{entry:?}");
     }
     eprintln!("dispatched: {dispatched:?}");
@@ -503,7 +503,7 @@ fn a_real_model_checks_its_proposal_with_proof_images() {
         "{dispatched:?}"
     );
     assert!(
-        app.chat
+        app.ai_tools.chat
             .entries
             .iter()
             .any(|entry| matches!(entry, ChatEntry::Assistant(text) if !text.is_empty()))

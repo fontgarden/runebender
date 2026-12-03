@@ -380,7 +380,7 @@ impl Workspace {
         let Some(state) = self.live_graph.as_mut() else {
             return;
         };
-        let Some(queue) = self.script_jobs.as_ref() else {
+        let Some(queue) = self.jobs.script_jobs.as_ref() else {
             return;
         };
         let current = GraphDocumentState {
@@ -704,7 +704,7 @@ impl Workspace {
                 )?;
                 let baseline = compiled_proof::capture(&self.font.project)?;
                 let queue = self
-                    .script_jobs
+                    .jobs.script_jobs
                     .as_ref()
                     .ok_or("Python runner is unavailable")?;
                 let submitted = state
@@ -765,7 +765,7 @@ impl Workspace {
                 request.validate()?;
                 let handle = request.request.handle;
                 let queue = self
-                    .script_jobs
+                    .jobs.script_jobs
                     .as_ref()
                     .ok_or("Python runner is unavailable")?;
                 let response = state
@@ -799,7 +799,7 @@ impl Workspace {
                 request.validate()?;
                 check_identity(&state.session, &request.identity)?;
                 let queue = self
-                    .script_jobs
+                    .jobs.script_jobs
                     .as_ref()
                     .ok_or("Python runner is unavailable")?;
                 let released = state
@@ -1238,7 +1238,7 @@ mod tests {
         let mut app = Workspace::from_model(FontModel::from_project(project)).unwrap();
         let document_revision = app.font.project.document_revision();
         let modified = app.font.project.is_modified();
-        let queue_was_initialized = app.script_jobs.is_some();
+        let queue_was_initialized = app.jobs.script_jobs.is_some();
         app.ensure_live_graph().unwrap();
         let before = app.live_graph_session().unwrap().snapshot();
         let python = before
@@ -1294,7 +1294,7 @@ mod tests {
         let saved = app.save_live_graph_file(&path).unwrap();
         assert_eq!(app.font.project.document_revision(), document_revision);
         assert_eq!(app.font.project.is_modified(), modified);
-        assert_eq!(app.script_jobs.is_some(), queue_was_initialized);
+        assert_eq!(app.jobs.script_jobs.is_some(), queue_was_initialized);
 
         let metadata = app.open_live_graph_file(&path, source).unwrap();
         assert_eq!(metadata, saved);
@@ -1340,7 +1340,7 @@ mod tests {
         assert!(app.graph.proof_images.is_empty());
         assert_eq!(app.font.project.document_revision(), document_revision);
         assert_eq!(app.font.project.is_modified(), modified);
-        assert_eq!(app.script_jobs.is_some(), queue_was_initialized);
+        assert_eq!(app.jobs.script_jobs.is_some(), queue_was_initialized);
 
         let mut oversized = reopened.graph.clone();
         while oversized.nodes.len() <= 64 {

@@ -178,16 +178,16 @@ impl Entry {
         match self.action {
             A::Save => app.untitled || (app.modified && app.font.is_writable()),
             A::RevertToSaved => !app.untitled,
-            A::ExportFont => app.export_job.is_none(),
+            A::ExportFont => app.jobs.export_job.is_none(),
             #[cfg(target_arch = "wasm32")]
-            A::DownloadSources => !app.features_edited,
-            A::Undo if app.proof_view && app.review.pencil => app
+            A::DownloadSources => !app.inspector.features_edited,
+            A::Undo if app.preview.proof_view && app.review.pencil => app
                 .review
                 .annotations
                 .lock()
                 .unwrap()
                 .can_undo(&crate::application::widgets::proof_pencil::prefix(app)),
-            A::Redo if app.proof_view && app.review.pencil => false,
+            A::Redo if app.preview.proof_view && app.review.pencil => false,
             A::Undo => match app.mode {
                 Mode::Editor(_) => app.can_editor_history_step(false),
                 Mode::Overview => app.can_overview_history_step(false),
@@ -252,12 +252,12 @@ impl Entry {
             | A::CubicsToQuads
             | A::ZoomToFit => editor,
             A::FilterOffset | A::FilterExtrude | A::FilterRoughen | A::FilterSlant => editor,
-            A::GenerateMissing => matches!(app.sel, Sel::Filter(_)),
+            A::GenerateMissing => matches!(app.filters.sel, Sel::Filter(_)),
             A::DuplicateGlyph | A::RemoveGlyph | A::BakeMasks | A::ExportGlyphSvg => {
                 app.selected.is_some()
             }
             A::TraceImage | A::PlaceImage | A::ImportSvg => editor,
-            A::BoldenWithModel => editor && app.ai.job.is_none(),
+            A::BoldenWithModel => editor && app.ai_tools.ai.job.is_none(),
             A::RemoveImage => editor && app.session.has_image(),
             A::Reinterpolate => app.selected.is_some() && app.font.master_count() > 1,
             A::NextMaster | A::PreviousMaster => app.font.master_count() > 1,
@@ -271,7 +271,7 @@ impl Entry {
             | A::GradeRed
             | A::GradeOrange
             | A::GradeYellow
-            | A::GradeGreen => editor && app.proof_view,
+            | A::GradeGreen => editor && app.preview.proof_view,
             A::GraphSave => app.graph.open.is_some(),
             // Always available while a font is open.
             // The match has no wildcard, so a new action must choose its arm.
@@ -316,8 +316,8 @@ impl Entry {
         use AppAction as A;
         let workspace = app.workspace.as_ref();
         match self.action {
-            A::SortByName => workspace.map(|app| app.sort == Sort::Name),
-            A::SortByUnicode => workspace.map(|app| app.sort == Sort::Unicode),
+            A::SortByName => workspace.map(|app| app.filters.sort == Sort::Name),
+            A::SortByUnicode => workspace.map(|app| app.filters.sort == Sort::Unicode),
             A::Theme(id) => Some(app.active_palette().id == id),
             A::ToggleTranslucency => Some(app.active_palette().blur_background),
             A::ShowAllMasters => workspace.map(|app| app.show_all_masters),

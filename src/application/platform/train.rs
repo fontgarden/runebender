@@ -200,7 +200,7 @@ impl Workspace {
     /// Read the versions beside the open source.
     pub(crate) fn refresh_model_versions(&mut self) {
         let source = self.font.document_source().to_path_buf();
-        self.train.versions = versions(&models_dir(&source));
+        self.ai_tools.train.versions = versions(&models_dir(&source));
     }
 
     /// Start a training run on the saved source. Unsaved edits are saved first, because the
@@ -227,7 +227,7 @@ impl Workspace {
 
     /// Start a run of `epochs`, on `only` one sample ("canvas #n") or on every sample.
     fn start_training(&mut self, epochs: u32, only: Option<String>) {
-        if self.train.job.is_some() {
+        if self.ai_tools.train.job.is_some() {
             self.note = "a training run is already going".into();
             return;
         }
@@ -289,23 +289,23 @@ impl Workspace {
             );
             *worker.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
         });
-        self.train.status = "Starting…".into();
-        self.train.job = Some(job);
+        self.ai_tools.train.status = "Starting…".into();
+        self.ai_tools.train.job = Some(job);
         self.note = "Training…".into();
     }
 
     /// Stop the run. A remote trainer that was started keeps going on its machine.
     pub(crate) fn cancel_train(&mut self) {
-        let Some(job) = self.train.job.as_ref() else {
+        let Some(job) = self.ai_tools.train.job.as_ref() else {
             return;
         };
         job.cancel.cancel();
-        self.train.status = "Cancelled".into();
+        self.ai_tools.train.status = "Cancelled".into();
     }
 
     /// Drain the script's lines into the status, and finish the run when it has exited.
     pub(crate) fn train_pump(&mut self) {
-        let Some(job) = self.train.job.as_ref() else {
+        let Some(job) = self.ai_tools.train.job.as_ref() else {
             return;
         };
         let lines: Vec<String> =
@@ -313,7 +313,7 @@ impl Workspace {
         let place = job.place.lock().unwrap_or_else(|e| e.into_inner()).clone();
         for line in lines {
             if let Some(status) = status_of(&line, &place) {
-                self.train.status = status;
+                self.ai_tools.train.status = status;
             }
         }
         let finished = job
@@ -325,14 +325,14 @@ impl Workspace {
             match result {
                 Ok(message) => {
                     self.note = message;
-                    self.train.status.clear();
+                    self.ai_tools.train.status.clear();
                 }
                 Err(error) => {
                     self.note = format!("Training failed: {error}");
-                    self.train.status = error;
+                    self.ai_tools.train.status = error;
                 }
             }
-            self.train.job = None;
+            self.ai_tools.train.job = None;
             self.refresh_model_versions();
         }
     }

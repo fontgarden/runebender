@@ -310,7 +310,7 @@ impl Workspace {
     }
 
     fn brush_candidate_contours(&self) -> Option<Vec<DrawingContour>> {
-        let brush = self.sketch_trace.as_ref()?;
+        let brush = self.ai_tools.sketch_trace.as_ref()?;
         let state = self.live_graph.as_ref()?;
         let trace = state.trace.as_ref()?;
         let mutation = trace.mutation.as_ref()?;
@@ -666,7 +666,7 @@ impl Workspace {
         // Keep them in step during the ordinary background pump; otherwise Brush can say
         // "queued" indefinitely even after the graph candidate has been published.
         let mut install_virtua = false;
-        if let Some(brush) = self.sketch_trace.as_mut()
+        if let Some(brush) = self.ai_tools.sketch_trace.as_mut()
             && brush.handle == trace.handle
             && brush.identity == trace.intent.graph.identity
         {
@@ -1302,7 +1302,7 @@ mod tests {
             mutation: Some(mutation),
             error: None,
         });
-        app.sketch_trace = Some(crate::application::editor::tools::sketch::SketchTraceUi {
+        app.ai_tools.sketch_trace = Some(crate::application::editor::tools::sketch::SketchTraceUi {
             handle: 7,
             backend: crate::application::editor::tools::sketch::SketchBackend::Virtua,
             identity: snapshot.identity,
@@ -1378,7 +1378,7 @@ mod tests {
                 mutation: None,
                 error: None,
             });
-            app.sketch_trace = Some(crate::application::editor::tools::sketch::SketchTraceUi {
+            app.ai_tools.sketch_trace = Some(crate::application::editor::tools::sketch::SketchTraceUi {
                 handle: 1,
                 backend: crate::application::editor::tools::sketch::SketchBackend::Trace,
                 identity: graph.identity.clone(),
@@ -1414,7 +1414,7 @@ mod tests {
             );
             events.send(TraceEvent::Finished(Ok(trace.into()))).unwrap();
             app.poll_live_trace();
-            assert_eq!(app.sketch_trace.as_ref().unwrap().phase, "cancelled");
+            assert_eq!(app.ai_tools.sketch_trace.as_ref().unwrap().phase, "cancelled");
             assert_eq!(
                 app.live_graph
                     .as_ref()

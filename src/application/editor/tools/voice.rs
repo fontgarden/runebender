@@ -120,8 +120,8 @@ mod tests {
             ..Capture::default()
         };
         let worker_capture = capture.thread_view();
-        app.voice.capture = Some(capture);
-        app.voice.job = Some(job.clone());
+        app.ai_tools.voice.capture = Some(capture);
+        app.ai_tools.voice.job = Some(job.clone());
         let (release, held) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             run_voice_job(
@@ -142,12 +142,12 @@ mod tests {
         });
         app.voice_stop();
         app.voice_pump();
-        assert!(app.voice.capture.is_none() && app.voice.job.is_some());
+        assert!(app.ai_tools.voice.capture.is_none() && app.ai_tools.voice.job.is_some());
         release.send(()).unwrap();
         worker.join().unwrap();
         app.voice_pump();
-        assert!(!app.voice.active());
-        assert!(app.chat.prompt.ends_with("wider"));
+        assert!(!app.ai_tools.voice.active());
+        assert!(app.ai_tools.chat.prompt.ends_with("wider"));
     }
 
     #[test]
@@ -326,7 +326,7 @@ impl Workspace {
 
     /// Talk: open the microphone.
     pub(crate) fn voice_start(&mut self) {
-        if self.voice.active() {
+        if self.ai_tools.voice.active() {
             return;
         }
         let Some(binary) = whisper_server::find_binary() else {
@@ -347,8 +347,8 @@ impl Workspace {
             ..Capture::default()
         };
         let thread_view = capture.thread_view();
-        self.voice.capture = Some(capture);
-        self.voice.job = Some(job.clone());
+        self.ai_tools.voice.capture = Some(capture);
+        self.ai_tools.voice.job = Some(job.clone());
         let family = self
             .font
             .font_info()
@@ -357,7 +357,7 @@ impl Workspace {
             .clone()
             .unwrap_or_default();
         let prompt = format!("{family}. {VOCABULARY}");
-        let server = self.voice.server.clone();
+        let server = self.ai_tools.voice.server.clone();
         std::thread::spawn(move || {
             run_voice_job(&thread_view, &job, record, |samples| {
                 let mut slot = server.lock().unwrap_or_else(|e| e.into_inner());
@@ -381,7 +381,7 @@ impl Workspace {
 
     /// Done: ask the capture worker to finish its last buffer before it transcribes.
     pub(crate) fn voice_stop(&mut self) {
-        if let Some(capture) = self.voice.capture.take() {
+        if let Some(capture) = self.ai_tools.voice.capture.take() {
             capture.stop.store(true, Ordering::Release);
         }
     }
@@ -389,17 +389,17 @@ impl Workspace {
     /// Follow the microphone, then put a finished transcription into the
     /// chat's text field.
     pub(crate) fn voice_pump(&mut self) {
-        let Some(job) = self.voice.job.clone() else {
+        let Some(job) = self.ai_tools.voice.job.clone() else {
             return;
         };
         let finished = job.drain_events(|event| {
             match event.get("event").and_then(serde_json::Value::as_str) {
                 Some("started") => {
-                    if let Some(capture) = &mut self.voice.capture {
+                    if let Some(capture) = &mut self.ai_tools.voice.capture {
                         capture.started = true;
                     }
                 }
-                Some("ended") => self.voice.capture = None,
+                Some("ended") => self.ai_tools.voice.capture = None,
                 Some("heard") => {
                     let text = event
                         .get("text")
@@ -412,16 +412,16 @@ impl Workspace {
                         return;
                     }
                     eprintln!("voice heard: {text}");
-                    if !self.chat.prompt.is_empty() && !self.chat.prompt.ends_with(' ') {
-                        self.chat.prompt.push(' ');
+                    if !self.ai_tools.chat.prompt.is_empty() && !self.ai_tools.chat.prompt.ends_with(' ') {
+                        self.ai_tools.chat.prompt.push(' ');
                     }
-                    self.chat.prompt.push_str(text);
+                    self.ai_tools.chat.prompt.push_str(text);
                 }
                 _ => {}
             }
         });
         if let Some(result) = finished {
-            self.voice.job = None;
+            self.ai_tools.voice.job = None;
             if let Err(error) = result {
                 self.note = error;
             }
@@ -490,7 +490,7 @@ mod real_voice {
         );
         app.voice_start();
         assert!(
-            app.voice.capture.is_some() && app.voice.job.is_some(),
+            app.ai_tools.voice.capture.is_some() && app.ai_tools.voice.job.is_some(),
             "{}",
             app.note
         );
@@ -500,25 +500,25 @@ mod real_voice {
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(
-            app.voice.capture.as_ref().is_some_and(|c| c.started),
+            app.ai_tools.voice.capture.as_ref().is_some_and(|c| c.started),
             "samples flow within five seconds"
         );
         app.voice_stop();
         assert!(
-            app.voice.capture.is_none() && app.voice.job.is_some(),
+            app.ai_tools.voice.capture.is_none() && app.ai_tools.voice.job.is_some(),
             "{}",
             app.note
         );
         let started = std::time::Instant::now();
-        while app.voice.job.is_some() && started.elapsed() < Duration::from_secs(60) {
+        while app.ai_tools.voice.job.is_some() && started.elapsed() < Duration::from_secs(60) {
             app.voice_pump();
             std::thread::sleep(Duration::from_millis(100));
         }
         assert!(
-            app.voice.job.is_none(),
+            app.ai_tools.voice.job.is_none(),
             "the transcription ends; note: {}",
             app.note
         );
-        eprintln!("field: {:?}; note: {:?}", app.chat.prompt, app.note);
+        eprintln!("field: {:?}; note: {:?}", app.ai_tools.chat.prompt, app.note);
     }
 }

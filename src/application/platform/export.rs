@@ -51,7 +51,7 @@ fn run(
 impl Workspace {
     /// Compile an immutable snapshot of unsaved edits without saving source files.
     pub(crate) fn command_export(&mut self) {
-        if self.export_job.is_some() {
+        if self.jobs.export_job.is_some() {
             self.note = "an export is already running".into();
             return;
         }
@@ -97,13 +97,13 @@ impl Workspace {
                 font_worker::export_finished();
             });
         }
-        self.export_job = Some(ExportJob { finished });
+        self.jobs.export_job = Some(ExportJob { finished });
         self.note = "Exporting…".into();
     }
 
     /// Consume the worker result posted by the Xilem pump.
     pub(crate) fn export_pump(&mut self) {
-        let Some(job) = self.export_job.as_ref() else {
+        let Some(job) = self.jobs.export_job.as_ref() else {
             return;
         };
         let result = job
@@ -113,7 +113,7 @@ impl Workspace {
             .take();
         if let Some(result) = result {
             self.note = result.unwrap_or_else(|error| format!("Export failed: {error}"));
-            self.export_job = None;
+            self.jobs.export_job = None;
         }
     }
 }

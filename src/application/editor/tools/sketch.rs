@@ -324,13 +324,13 @@ impl Workspace {
             self.note = match self.sketch_trace_call("graph_trace_status") {
                 Ok(status) => {
                     self.update_sketch_trace(&status);
-                    self.sketch_trace.as_ref().map_or_else(
+                    self.ai_tools.sketch_trace.as_ref().map_or_else(
                         || "No retained brush trace".into(),
                         |trace| format!("Brush trace {}: {}", trace.handle, trace.phase),
                     )
                 }
                 Err(error) => {
-                    if let Some(trace) = self.sketch_trace.as_mut() {
+                    if let Some(trace) = self.ai_tools.sketch_trace.as_mut() {
                         trace.error = Some(error.clone());
                     }
                     error
@@ -380,7 +380,7 @@ impl Workspace {
     pub(crate) fn retry_sketch_trace(&mut self) {
         #[cfg(unix)]
         {
-            let Some(backend) = self.sketch_trace.as_ref().map(|trace| trace.backend) else {
+            let Some(backend) = self.ai_tools.sketch_trace.as_ref().map(|trace| trace.backend) else {
                 self.note = "No retained brush candidate to retry".into();
                 return;
             };
@@ -402,7 +402,7 @@ impl Workspace {
     pub(crate) fn open_sketch_comparison(&mut self) {
         self.refresh_sketch_trace();
         if self
-            .sketch_trace
+            .ai_tools.sketch_trace
             .as_ref()
             .is_some_and(|trace| trace.phase == "completed")
         {
@@ -415,7 +415,7 @@ impl Workspace {
     fn sketch_trace_call(&mut self, name: &str) -> Result<serde_json::Value, String> {
         let request = {
             let trace = self
-                .sketch_trace
+                .ai_tools.sketch_trace
                 .as_ref()
                 .ok_or("No retained brush trace")?;
             serde_json::json!({
@@ -441,7 +441,7 @@ impl Workspace {
 
     #[cfg(unix)]
     fn update_sketch_trace(&mut self, status: &serde_json::Value) {
-        if let Some(trace) = self.sketch_trace.as_mut() {
+        if let Some(trace) = self.ai_tools.sketch_trace.as_mut() {
             trace.phase = status["phase"].as_str().unwrap_or("unknown").into();
             trace.error = status["error"].as_str().map(str::to_owned);
         }
@@ -450,20 +450,20 @@ impl Workspace {
     #[cfg(unix)]
     fn release_sketch_trace_result(&mut self) -> Result<(), String> {
         if self
-            .sketch_trace
+            .ai_tools.sketch_trace
             .as_ref()
             .is_none_or(|trace| !trace.terminal())
         {
             return Err("Wait for the brush trace to settle before releasing it".into());
         }
         self.sketch_trace_call("graph_trace_release")?;
-        self.sketch_trace = None;
+        self.ai_tools.sketch_trace = None;
         Ok(())
     }
 
     #[cfg(unix)]
     fn submit_sketch_trace(&mut self, backend: SketchBackend) -> Result<u64, String> {
-        if self.sketch_trace.is_some() {
+        if self.ai_tools.sketch_trace.is_some() {
             return Err("Release the retained brush trace before submitting another".into());
         }
         let glyph = self.session.glyph_name.clone();
@@ -483,12 +483,12 @@ impl Workspace {
             sketch.export()?
         };
         let local_sketch = if backend == SketchBackend::Virtua {
-            let selected = self.sketch_selected_model.trim();
+            let selected = self.ai_tools.sketch_selected_model.trim();
             if selected.is_empty() {
                 return Err("Choose an installed Virtua model before drafting".into());
             }
             if !self
-                .sketch_models
+                .ai_tools.sketch_models
                 .iter()
                 .any(|entry| entry.id == selected && entry.ready)
             {
@@ -497,7 +497,7 @@ impl Workspace {
                         .into(),
                 );
             }
-            if !self.sketch_identity.is_finite() || !(0.0..=1.5).contains(&self.sketch_identity) {
+            if !self.ai_tools.sketch_identity.is_finite() || !(0.0..=1.5).contains(&self.ai_tools.sketch_identity) {
                 return Err("Virtua identity must be between 0 and 1.5".into());
             }
             Some(GraphLocalSketchSettings {
@@ -515,7 +515,7 @@ impl Workspace {
                 // deterministic until candidates can be compared visually by the designer.
                 candidates: 1,
                 temperature: 0.0,
-                identity: Some(self.sketch_identity),
+                identity: Some(self.ai_tools.sketch_identity),
                 seed: 0,
                 timeout_seconds: 120,
             })
@@ -587,7 +587,7 @@ impl Workspace {
         let handle = response["handle"]
             .as_u64()
             .ok_or("trace worker did not return a handle")?;
-        self.sketch_trace = Some(SketchTraceUi {
+        self.ai_tools.sketch_trace = Some(SketchTraceUi {
             handle,
             backend,
             identity: snapshot.identity,

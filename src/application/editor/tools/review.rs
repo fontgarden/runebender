@@ -124,16 +124,16 @@ impl Workspace {
     }
 
     pub(crate) fn review_compile_pending(&self) -> bool {
-        self.proof_view
+        self.preview.proof_view
             && (self.review_before_font().is_some_and(|font| font.pending())
                 || self.review.reading.pending())
     }
 
     /// Open review with an initial Before, or return to editing without losing that snapshot.
     pub(crate) fn toggle_proof_view(&mut self) {
-        self.proof_view = !self.proof_view;
+        self.preview.proof_view = !self.preview.proof_view;
         self.refresh_proof_files();
-        if self.proof_view
+        if self.preview.proof_view
             && self
                 .review
                 .baseline
@@ -153,21 +153,21 @@ impl Workspace {
         };
         self.review.baseline = Some(baseline);
         self.review.show_before = false;
-        self.ai.preview_task = None;
+        self.ai_tools.ai.preview_task = None;
         self.note = format!("Before pinned for {}", self.session.glyph_name);
     }
 
     /// Choose a proposal by identity, or return to the pinned Before and Working comparison.
     pub(crate) fn select_review_proposal(&mut self, task: Option<String>) {
         if let Some(task) = &task
-            && !self.ai.proposals.iter().any(|proposal| {
+            && !self.ai_tools.ai.proposals.iter().any(|proposal| {
                 proposal.task == *task && proposal.glyphs.contains(&self.session.glyph_name)
             })
         {
             self.note = "That proposal does not include this glyph in the active source".into();
             return;
         }
-        self.ai.preview_task = task;
+        self.ai_tools.ai.preview_task = task;
         self.review.show_before = false;
     }
 
@@ -210,7 +210,7 @@ impl Workspace {
         }
         self.refresh_proposals();
         let proposal = self
-            .ai
+            .ai_tools.ai
             .proposals
             .iter()
             .find(|proposal| proposal.task == task)
@@ -219,7 +219,7 @@ impl Workspace {
             return Err("Choose a proposal for the open glyph alone".into());
         }
         self.review_proposal_eligibility(task, &self.session.glyph_name)?;
-        if !self.proof_view {
+        if !self.preview.proof_view {
             self.toggle_proof_view();
         }
         self.select_review_proposal(Some(task.to_owned()));
@@ -273,9 +273,9 @@ impl Workspace {
             result.message = Some("Return to the active master to compare drawings".into());
             return result;
         }
-        if let Some(task) = &self.ai.preview_task {
+        if let Some(task) = &self.ai_tools.ai.preview_task {
             let summary =
-                self.ai.proposals.iter().find(|proposal| {
+                self.ai_tools.ai.proposals.iter().find(|proposal| {
                     proposal.task == *task && proposal.glyphs.contains(&result.glyph)
                 });
             let Some((summary, outline)) =
@@ -335,14 +335,14 @@ impl Workspace {
             self.review.baseline = before;
             self.review.show_before = false;
         } else if self
-            .ai
+            .ai_tools.ai
             .proposals
             .iter()
             .any(|proposal| proposal.task == task)
         {
             // The installer rechecks eligibility. A failed attempt must not erase the earlier
             // pinned Before or dismiss the proposal the designer was inspecting.
-            self.ai.preview_task = Some(task);
+            self.ai_tools.ai.preview_task = Some(task);
         }
     }
 }
@@ -392,9 +392,9 @@ impl Workspace {
         .copied()
         .filter(|index| Some(*index) != current);
         if let Some(index) = next {
-            let proof = self.proof_view;
+            let proof = self.preview.proof_view;
             self.open_glyph(index);
-            if proof && !self.proof_view {
+            if proof && !self.preview.proof_view {
                 self.toggle_proof_view();
             } else if proof {
                 // The comparison belongs to the glyph that is now open.
@@ -421,7 +421,7 @@ mod tests {
 
     fn workspace() -> Workspace {
         let mut app = Workspace::untitled().expect("a new font opens");
-        app.proof_view = false;
+        app.preview.proof_view = false;
         let index = app.font.index_of("A").expect("Latin Core contains A");
         app.open_glyph(index);
         app
@@ -525,11 +525,11 @@ mod tests {
             app.open_spacing_review("spacing", &["other".into()])
                 .is_err()
         );
-        assert!(!app.proof_view);
+        assert!(!app.preview.proof_view);
         assert_eq!(app.review.mode, ReviewMode::Compare);
         app.open_spacing_review("spacing", &["Atlas".into(), "Avenue".into()])
             .unwrap();
-        assert!(app.proof_view);
+        assert!(app.preview.proof_view);
         assert_eq!(app.review.mode, ReviewMode::Text);
         assert_eq!(app.review_sample_text(), "Atlas Avenue");
         let comparison = app.review_comparison();
@@ -547,7 +547,7 @@ mod tests {
         app.pin_review_before();
         propose(&mut app, "first", &["A"], 20.0);
         propose(&mut app, "second", &["A"], 60.0);
-        app.ai.preview_task = None;
+        app.ai_tools.ai.preview_task = None;
         assert!(app.review_comparison().proposal_task.is_none());
         app.select_review_proposal(Some("first".into()));
         let comparison = app.review_comparison();
@@ -581,13 +581,13 @@ mod tests {
         let revision = app.font.project.document_revision();
         app.apply_review_glyph();
         assert_eq!(app.font.project.document_revision(), revision);
-        assert_eq!(app.ai.preview_task.as_deref(), Some("stale"));
+        assert_eq!(app.ai_tools.ai.preview_task.as_deref(), Some("stale"));
         assert_eq!(
             app.review.baseline.as_ref().unwrap().drawing.advance,
             before
         );
         assert_eq!(app.session.advance(), before + 80.0);
-        assert!(app.ai.installed_order.is_empty());
+        assert!(app.ai_tools.ai.installed_order.is_empty());
     }
 
     #[cfg(unix)]
@@ -606,7 +606,7 @@ mod tests {
             original_b
         );
         assert_eq!(app.review_comparison().before.unwrap().advance, original_a);
-        assert_eq!(app.ai.proposals[0].glyphs, vec!["B"]);
+        assert_eq!(app.ai_tools.ai.proposals[0].glyphs, vec!["B"]);
     }
 
     /// Mark the named glyphs as drafts in the active master.
@@ -629,7 +629,7 @@ mod tests {
         let graded = app.font.index_of("A").unwrap();
         assert_eq!(app.font.glyphs[graded].mark.as_deref(), Some("yellow"));
         assert_eq!(app.session.glyph_name, "C");
-        assert!(app.proof_view, "the proof page stays open");
+        assert!(app.preview.proof_view, "the proof page stays open");
         assert_eq!(app.review_comparison().glyph, "C");
         assert!(app.note.starts_with("2 drafts left"), "{}", app.note);
     }

@@ -11,14 +11,14 @@ use crate::application::workspace::{QaJob, Workspace};
 
 impl Workspace {
     pub(crate) fn start_google_fonts_qa(&mut self) {
-        if self.qa.pending.is_some() {
+        if self.jobs.qa.pending.is_some() {
             return;
         }
         let revision = self.font.project.document_revision();
         let input = match QaInput::capture(&self.font.project, None) {
             Ok(input) => input,
             Err(error) => {
-                self.qa.report = Some((revision, Err(error)));
+                self.jobs.qa.report = Some((revision, Err(error)));
                 return;
             }
         };
@@ -34,7 +34,7 @@ impl Workspace {
             let input = match serde_json::to_vec(&input) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    self.qa.report = Some((revision, Err(error.to_string())));
+                    self.jobs.qa.report = Some((revision, Err(error.to_string())));
                     return;
                 }
             };
@@ -50,11 +50,11 @@ impl Workspace {
                 font_worker::preview_finished();
             });
         }
-        self.qa.pending = Some(QaJob { revision, finished });
+        self.jobs.qa.pending = Some(QaJob { revision, finished });
     }
 
     pub(crate) fn finish_google_fonts_qa(&mut self) {
-        let Some(job) = &self.qa.pending else {
+        let Some(job) = &self.jobs.qa.pending else {
             return;
         };
         let finished = job
@@ -63,8 +63,8 @@ impl Workspace {
             .unwrap_or_else(|error| error.into_inner())
             .take();
         if let Some(result) = finished {
-            self.qa.report = Some((job.revision, result));
-            self.qa.pending = None;
+            self.jobs.qa.report = Some((job.revision, result));
+            self.jobs.qa.pending = None;
         }
     }
 }

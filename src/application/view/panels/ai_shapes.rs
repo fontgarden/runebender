@@ -18,7 +18,7 @@ const QUICK_MINUTES: u32 = 12;
 const THOROUGH_MINUTES: u32 = 30;
 
 pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let st = &app.shapes;
+    let st = &app.ai_tools.shapes;
     let mut groups = Vec::new();
 
     // Which model: the list, the font's own first, as scanned.
@@ -114,7 +114,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 ],
                 chosen: usize::from(thorough),
                 on_pick: Arc::new(|app: &mut Workspace, i| {
-                    app.shapes.thorough = i == 1;
+                    app.ai_tools.shapes.thorough = i == 1;
                 }),
             }];
             rows.push(Row::Primary {

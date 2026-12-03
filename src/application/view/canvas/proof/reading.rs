@@ -150,7 +150,7 @@ pub(super) fn reading_view(app: &Workspace) -> impl WidgetView<Workspace> + use<
                         page::band(sample_controls(app, pal)),
                         (!app.font.axes.is_empty()).then(|| page::band(axis_controls(app, pal))),
                         reference_errors(app, pal).map(page::band),
-                        app.proof_samples.error.clone().map(|error| page::band(recipes::prose(pal, error))),
+                        app.preview.proof_samples.error.clone().map(|error| page::band(recipes::prose(pal, error))),
                         apply.map(page::band),
                         comparison.proposal_task.as_ref().map(|_| page::band(recipes::prose(
                             pal,

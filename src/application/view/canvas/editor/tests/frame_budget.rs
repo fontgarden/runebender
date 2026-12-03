@@ -436,7 +436,7 @@ fn frame_budget_report() {
     assert!(snapshot.is_ok());
 
     section_costs(&headless.app, true);
-    if !headless.app.preview_text.is_empty() {
+    if !headless.app.preview.preview_text.is_empty() {
         use crate::application::editor::tools::text::{TextInputs, TextState};
         let app = &headless.app;
         let start = Instant::now();
@@ -446,7 +446,7 @@ fn frame_budget_report() {
         let inputs = inputs.with_location(&app.font, &app.axis_values);
         let location = start.elapsed();
         let start = Instant::now();
-        let placed = TextState::new(&inputs.with_text(&app.preview_text)).placed();
+        let placed = TextState::new(&inputs.with_text(&app.preview.preview_text)).placed();
         let shaped = start.elapsed();
         println!();
         println!("proof text inputs            {:.2} ms", ms(new));

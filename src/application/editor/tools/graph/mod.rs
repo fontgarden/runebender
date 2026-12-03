@@ -734,7 +734,7 @@ impl Workspace {
                         .iter()
                         .any(|glyph| glyph == &self.session.glyph_name)
                     {
-                        self.ai.preview_task = Some(task.clone());
+                        self.ai_tools.ai.preview_task = Some(task.clone());
                     }
                 }
             }
@@ -1257,7 +1257,7 @@ mod tests {
         job.cancellation.cancel();
         workspace.graph_finished(&job, &report);
         assert!(
-            workspace.ai.proposals.is_empty(),
+            workspace.ai_tools.ai.proposals.is_empty(),
             "cancelled late result imported a proposal"
         );
         let job = NodeJob {
@@ -1270,9 +1270,9 @@ mod tests {
             workspace.font.font_snapshot().get_glyph("A"),
             Some(&original)
         );
-        assert_eq!(workspace.ai.proposals.len(), 1);
+        assert_eq!(workspace.ai_tools.ai.proposals.len(), 1);
         assert_eq!(
-            workspace.ai.preview_task.as_deref(),
+            workspace.ai_tools.ai.preview_task.as_deref(),
             Some("bolden"),
             "note: {}; rows: {:?}",
             workspace.note,
@@ -1454,7 +1454,7 @@ mod tests {
             "the proposal-only graph must not change the foreground"
         );
         assert_eq!(
-            workspace.ai.preview_task.as_deref(),
+            workspace.ai_tools.ai.preview_task.as_deref(),
             Some("bolden"),
             "note: {}; rows: {:?}",
             workspace.note,

@@ -128,10 +128,10 @@ impl Workspace {
         self.park();
         if master {
             self.font.edit_layers.remove(&glyph);
-            self.layer_name_buf.clear();
+            self.inspector.layer_name_buf.clear();
         } else {
             self.font.edit_layers.insert(glyph, layer.clone());
-            self.layer_name_buf.clone_from(&layer.name);
+            self.inspector.layer_name_buf.clone_from(&layer.name);
         }
         self.refresh_source_views();
     }
@@ -165,7 +165,7 @@ impl Workspace {
                     self.visible_layers.insert(new);
                 }
                 self.font.edit_layers.insert(glyph.clone(), renamed.clone());
-                self.layer_name_buf.clone_from(&renamed.name);
+                self.inspector.layer_name_buf.clone_from(&renamed.name);
                 // The renamed layer starts a new edit history, at depth 0.
                 self.font
                     .project
@@ -598,7 +598,7 @@ mod layer_tests {
         app.duplicate_glyph_layer();
         let backup = app.glyph_layer_rows()[1].layer.clone();
         app.edit_glyph_layer(&backup);
-        assert_eq!(app.layer_name_buf, backup.name);
+        assert_eq!(app.inspector.layer_name_buf, backup.name);
 
         app.rename_glyph_layer("  Narrow sketch ");
         let rows = app.glyph_layer_rows();

@@ -250,7 +250,7 @@ where
             .reading
             .references
             .load_project_files(project_files);
-        workspace.proof_samples.load_project_files(project_files);
+        workspace.preview.proof_samples.load_project_files(project_files);
         workspace.note = format!("Opened {label}");
         self.app.install_workspace(workspace);
         self.rebuild();
@@ -276,7 +276,7 @@ where
     fn begin_save(&mut self, full_copy: bool) -> Option<MemorySave> {
         self.pending_save = None;
         let workspace = self.app.workspace.as_ref()?;
-        if workspace.features_edited {
+        if workspace.inspector.features_edited {
             self.set_note("Apply or Revert feature edits before saving".into());
             return None;
         }
@@ -487,7 +487,7 @@ where
                 && w.font.project.preview_job().is_none()
                 && !w.font.project.preview_hold().load(std::sync::atomic::Ordering::Relaxed)),
             "revision": workspace.filter(|w| w.modified).map(|w| w.font.project.document_revision()),
-            "featureDraft": workspace.filter(|w| w.features_edited).map(|w| &w.features_buf),
+            "featureDraft": workspace.filter(|w| w.inspector.features_edited).map(|w| &w.inspector.features_buf),
             "master": workspace.map(|w| w.font.active()),
             "ime": self.ime_active, "imePosition": self.ime_position,
             "clipboard": self.clipboard.take(),
@@ -605,7 +605,7 @@ where
                 }
                 if pending.revision == workspace.font.project.document_revision() {
                     workspace.font.project.mark_saved();
-                    workspace.modified = workspace.features_edited;
+                    workspace.modified = workspace.inspector.features_edited;
                 }
                 let source = workspace.font.document_source();
                 let label = source

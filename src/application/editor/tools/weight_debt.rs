@@ -209,7 +209,7 @@ impl Workspace {
             Ok(summary) => {
                 self.modified = true;
                 self.refresh_proposals();
-                self.ai.preview_task = Some(OFFSET_TASK.into());
+                self.ai_tools.ai.preview_task = Some(OFFSET_TASK.into());
                 self.note = format!(
                     "{} {} glyphs drafted by offset. Review, then Install or Discard.",
                     summary.glyphs.len(),
@@ -235,9 +235,9 @@ impl Workspace {
             self.note = format!("{} has no debt left", script.display_name());
             return;
         }
-        if self.ai.dir.is_none() {
+        if self.ai_tools.ai.dir.is_none() {
             let bolden: Vec<_> = self
-                .ai
+                .ai_tools.ai
                 .installed
                 .iter()
                 .filter(|(name, _)| name.contains(MODEL_TASK))
@@ -257,7 +257,7 @@ impl Workspace {
             self.note = "Local AI is available in the desktop app.".into();
             return;
         }
-        let Some(model) = self.ai.dir.clone() else {
+        let Some(model) = self.ai_tools.ai.dir.clone() else {
             self.note = "Choose a model first".into();
             return;
         };
@@ -617,7 +617,7 @@ mod tests {
 
         workspace.draft_debt_with_offset(script);
         let proposal = workspace
-            .ai
+            .ai_tools.ai
             .proposals
             .iter()
             .find(|p| p.task == OFFSET_TASK)
@@ -625,7 +625,7 @@ mod tests {
         assert!(!proposal.glyphs.is_empty() && proposal.glyphs.len() <= BATCH);
         assert!(proposal.glyphs.contains(&first));
         assert_eq!(proposal.compatible.len(), proposal.glyphs.len());
-        assert_eq!(workspace.ai.preview_task.as_deref(), Some(OFFSET_TASK));
+        assert_eq!(workspace.ai_tools.ai.preview_task.as_deref(), Some(OFFSET_TASK));
 
         workspace.install_proposal(OFFSET_TASK, Some(vec![first.clone()]));
         let after: Vec<_> = workspace

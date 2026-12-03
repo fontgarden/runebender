@@ -245,8 +245,8 @@ impl Workspace {
         } else {
             self.refresh_document_group_change(&result.change);
             if !result.change.source_metadata().is_empty() {
-                self.features_buf = self.font.feature_text().to_owned();
-                self.features_edited = false;
+                self.inspector.features_buf = self.font.feature_text().to_owned();
+                self.inspector.features_edited = false;
                 self.refresh_metric_bufs();
             }
             if let Some(HistoryView::Selection(before, after)) = self.history_views.get(&group)
@@ -273,7 +273,7 @@ impl Workspace {
                     .iter()
                     .any(|address| self.session.canonical_address() == Some(address))
             {
-                self.unicode_buf = self
+                self.inspector.unicode_buf = self
                     .session
                     .codepoint()
                     .map(|value| format!("{:04X}", value as u32))
