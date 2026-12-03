@@ -128,7 +128,7 @@ mod tests {
     #[test]
     fn failed_startup_removes_private_log() {
         const TEST: &str = "workflows::model_server::tests::failed_startup_removes_private_log";
-        const CHILD: &str = "RUNEBENDER_TEST_STARTUP_TEMP";
+        const CHILD: &str = "MODEL_STARTUP_TEST_DIRECTORY";
         if let Some(root) = std::env::var_os(CHILD) {
             let error = ServerProcess::start(
                 Command::new("/bin/sh").args(["-c", "exit 23"]),

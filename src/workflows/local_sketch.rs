@@ -737,7 +737,7 @@ mod tests {
 
     #[test]
     fn sketch_helper_discards_arbitrary_parent_secrets() {
-        const SECRET: &str = "RUNEBENDER_TEST_SKETCH_SECRET";
+        const SECRET: &str = "SKETCH_HELPER_TEST_SECRET";
         const TEST_NAME: &str = concat!(
             module_path!(),
             "::sketch_helper_discards_arbitrary_parent_secrets"
@@ -747,7 +747,7 @@ mod tests {
             let script = root.path.join("fake-python-target");
             let body = fs::read_to_string(&script).unwrap().replacen(
                 "#!/bin/sh",
-                "#!/bin/sh\ntest -z \"${RUNEBENDER_TEST_SKETCH_SECRET+x}\" || exit 91",
+                "#!/bin/sh\ntest -z \"${SKETCH_HELPER_TEST_SECRET+x}\" || exit 91",
                 1,
             );
             fs::write(script, body).unwrap();
