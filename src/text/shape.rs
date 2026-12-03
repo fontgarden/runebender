@@ -327,7 +327,7 @@ impl ShapingFont {
     }
 
     /// Give the pinned shaper the already-resolved TrueType origins for one variable proof.
-    /// HarfRust 0.5 cannot resolve glyf extents at non-default coordinates.
+    /// `HarfRust` 0.5 cannot resolve `glyf` extents at non-default coordinates.
     /// The resulting font is private to shaping and does not replace any exported bytes.
     pub(crate) fn with_compiled_vertical_origins(
         &self,
@@ -356,7 +356,7 @@ impl ShapingFont {
         glyph_ids.dedup();
         let mut origins = Vec::with_capacity(glyph_ids.len());
         for id in glyph_ids {
-            let glyph_id = skrifa::GlyphId::new(u32::from(id));
+            let glyph_id = GlyphId::new(u32::from(id));
             let bbox_top = loca
                 .get_glyf(glyph_id, &glyf)
                 .map_err(|error| error.to_string())?

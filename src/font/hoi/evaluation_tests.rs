@@ -11,7 +11,7 @@ use super::tests::{
     assert_glifs_unchanged, files, fixture, open, record, root, saved_files, with_document,
 };
 use super::*;
-use crate::font::compiler::{CompiledFont, HoiBakeOptions};
+use crate::font::compiler::{CompiledFont, ExportCompileOptions, HoiBakeOptions};
 use crate::font::var_model::Location;
 
 fn location(value: f64) -> Location {
@@ -857,7 +857,7 @@ fn named_static_compiles_linked_names_sparse_metrics_and_ordered_rules() {
         input.insert(key.into(), info.into_bytes());
         let project = open(&input).project;
         let snapshot = project.named_instance_snapshot("Bold").unwrap();
-        let compiled = CompiledFont::export(snapshot, Default::default()).unwrap();
+        let compiled = CompiledFont::export(snapshot, ExportCompileOptions::default()).unwrap();
         let font = skrifa::FontRef::new(&compiled.bytes).unwrap();
         let os2 = font.os2().unwrap();
         assert_eq!(os2.us_weight_class(), 700);

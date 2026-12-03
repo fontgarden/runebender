@@ -99,7 +99,7 @@ impl CompiledProofDirection {
         })
     }
 
-    /// The direction tag used by proof manifests and HarfBuzz traces.
+    /// The direction tag used by proof manifests and `HarfBuzz` traces.
     pub fn tag(self) -> &'static str {
         match self {
             Self::LeftToRight => "ltr",
@@ -651,6 +651,10 @@ pub struct CompiledProofGlyph {
     pub y_offset: f64,
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "Serde passes a field reference to skip_serializing_if"
+)]
 fn is_zero(value: &f64) -> bool {
     value.classify() == std::num::FpCategory::Zero
 }

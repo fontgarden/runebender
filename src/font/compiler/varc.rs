@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use babelfont::{Component, Font, LayerType, Shape, Tag};
 use fontdrasil::{
-    coords::{DesignCoord, NormalizedLocation, UserCoord},
+    coords::{DesignCoord, NormalizedCoord, NormalizedLocation, UserCoord},
     variations::VariationModel,
 };
 use write_fonts::{
@@ -343,7 +343,7 @@ impl Plan {
                                 Some(value) => axis
                                     .normalize_designspace_value(*value)
                                     .map_err(|e| e.to_string())?,
-                                None if reset => Default::default(),
+                                None if reset => NormalizedCoord::default(),
                                 None => at.get(axis.tag).unwrap_or_default(),
                             };
                             Ok(f64::from(value.to_f2dot14().to_bits()))

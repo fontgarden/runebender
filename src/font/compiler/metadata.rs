@@ -759,7 +759,7 @@ mod tests {
         let project = crate::font::project::Project::load(&source).unwrap();
         let compiled = crate::font::compiler::CompiledFont::export(
             project.babelfont_snapshot().unwrap(),
-            Default::default(),
+            crate::font::compiler::ExportCompileOptions::default(),
         )
         .unwrap();
         let font = skrifa::FontRef::new(&compiled.bytes).unwrap();
