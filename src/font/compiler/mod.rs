@@ -538,7 +538,8 @@ impl CompiledFont {
             .then(|| varc::Plan::take(&mut font))
             .transpose()?;
         let static_rules = font.format_specific.contains_key(source::STATIC_RULES_KEY);
-        let source = source::CompilerSource::from_snapshot(font, options)?;
+        let mut source = source::CompilerSource::from_snapshot(font, options)?;
+        let varc = varc.map(|plan| (plan, source.capture_glyph_order()));
         let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())?;
         let bytes = if static_rules {
             source::materialize_static_rules(&bytes)?
@@ -546,7 +547,16 @@ impl CompiledFont {
             bytes
         };
         let bytes = match varc {
-            Some(plan) => plan.finish(bytes)?,
+            Some((plan, output)) => {
+                let order = output
+                    .try_recv()
+                    .ok()
+                    .and_then(|output| output.try_get())
+                    .ok_or_else(|| {
+                        "fontc did not produce a final glyph order for VARC".to_owned()
+                    })?;
+                plan.finish(bytes, &order)?
+            }
             None => bytes,
         };
         Self::from_bytes(stable_modified_timestamp(bytes)?)

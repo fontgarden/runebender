@@ -6,11 +6,10 @@
 //! Every entry point reads canonical document layers.
 //! The historical UFO conversions used as test oracles are in `crate::testing::ufo_oracle`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use kurbo::{Affine, BezPath, Point};
 
-use crate::font::model::smart_components::SmartComponentAxes;
 use crate::font::{ComponentView, ContourView, LayerPointType, LayerShapeView, LayerView};
 use crate::outline::drawing::{self, DrawingContour};
 
@@ -288,65 +287,6 @@ pub fn canonical_component_to_bezpath<'a>(
     Ok(path)
 }
 
-/// A sparse-layer pole: the axis tags it sits at the top of, and its
-/// point coordinates in that layer.
-pub(crate) type Pole = (BTreeSet<String>, Vec<(f64, f64)>);
-
-/// Blend smart-component pole coordinates at the given axis values.
-pub(crate) fn interpolate_smart_coordinates(
-    axes: &SmartComponentAxes,
-    values: &BTreeMap<String, f64>,
-    default_coords: Vec<(f64, f64)>,
-    mut poles: Vec<Pole>,
-) -> Option<Vec<(f64, f64)>> {
-    let mut normalized = BTreeMap::new();
-    for axis in axes.axes() {
-        let bottom = axis.bottom_value();
-        let top = axis.top_value();
-        if (top - bottom).abs() < 1e-9 {
-            continue;
-        }
-        let value = values.get(axis.name()).copied().unwrap_or(bottom);
-        normalized.insert(
-            axis.name().to_owned(),
-            ((value - bottom) / (top - bottom)).clamp(0.0, 1.0),
-        );
-    }
-    if normalized.is_empty() || poles.is_empty() {
-        return None;
-    }
-    poles.sort_by_key(|(tops, _)| tops.len());
-    let mut deltas: Vec<Pole> = Vec::new();
-    for (tops, coords) in &poles {
-        let mut delta: Vec<(f64, f64)> = coords
-            .iter()
-            .zip(&default_coords)
-            .map(|(candidate, default)| (candidate.0 - default.0, candidate.1 - default.1))
-            .collect();
-        for (previous_tops, previous_delta) in &deltas {
-            if previous_tops.is_subset(tops) && previous_tops != tops {
-                for (value, previous) in delta.iter_mut().zip(previous_delta) {
-                    value.0 -= previous.0;
-                    value.1 -= previous.1;
-                }
-            }
-        }
-        deltas.push((tops.clone(), delta));
-    }
-    let mut coords = default_coords;
-    for (tops, delta) in &deltas {
-        let weight: f64 = tops.iter().map(|axis| normalized[axis]).product();
-        if weight == 0.0 {
-            continue;
-        }
-        for (value, delta) in coords.iter_mut().zip(delta) {
-            value.0 += weight * delta.0;
-            value.1 += weight * delta.1;
-        }
-    }
-    Some(coords)
-}
-
 #[derive(Clone)]
 struct SmartContour {
     points: Vec<OutlinePoint>,
@@ -397,20 +337,11 @@ fn canonical_smart_contours(
         let Some(pole) = candidate.smart_component_pole() else {
             continue;
         };
-        let tops: BTreeSet<_> = axes
-            .axes()
-            .iter()
-            .filter(|axis| {
-                (axis.top_value() - axis.bottom_value()).abs() >= 1e-9 && pole.is_top(axis.name())
-            })
-            .map(|axis| axis.name().to_owned())
-            .collect();
-        if tops.is_empty() {
-            continue;
+        if let Some(location) = pole.normalized_location(axes) {
+            poles.push((location, flat(*candidate)?));
         }
-        poles.push((tops, flat(*candidate)?));
     }
-    let coords = interpolate_smart_coordinates(axes, &values, default_coords, poles)?;
+    let coords = axes.interpolate(&values, default_coords, poles)?;
     let mut cursor = 0;
     let mut contours = Vec::with_capacity(base_contours.len());
     for contour in base_contours {
@@ -1229,12 +1160,23 @@ mod canonical_render_tests {
 
     #[test]
     fn varc_outline_matches_live_smart_component_geometry() {
+        assert_varc_outline(false, 50.0, 350.0);
+        assert_varc_outline(true, -25.0, 150.0);
+    }
+
+    fn assert_varc_outline(bipolar: bool, placement: f64, width: f64) {
         use crate::font::compiler::{CompiledFont, ExportCompileOptions};
         use skrifa::raw::TableProvider as _;
         let mut part = rectangle("part", 200.0, 100.0);
+        let mut axis = smart_axis("Width");
+        if bipolar {
+            let bounds = axis.as_dictionary_mut().unwrap();
+            bounds.insert("bottomValue".into(), (-100.0).into());
+            bounds.insert("defaultValue".into(), 0.0.into());
+        }
         part.lib.insert(
             SMART_COMPONENT_AXES_KEY.into(),
-            plist::Value::Array(vec![smart_axis("Width")]),
+            plist::Value::Array(vec![axis]),
         );
         let mut wide = rectangle("part", 500.0, 100.0);
         wide.lib
@@ -1251,12 +1193,22 @@ mod canonical_render_tests {
         ));
         user.lib.insert(
             SMART_COMPONENT_VALUES_KEY.into(),
-            smart_values(&[("Width", 50.0)]),
+            smart_values(&[("Width", placement)]),
         );
         let mut font = Font::default();
         font.default_layer_mut().insert_glyph(part);
         font.default_layer_mut().insert_glyph(user);
         font.layers.new_layer("wide").unwrap().insert_glyph(wide);
+        if bipolar {
+            let mut mid = rectangle("part", 100.0, 100.0);
+            let mut location = plist::Dictionary::new();
+            let mut at = plist::Dictionary::new();
+            at.insert("coordinate".into(), (-50.0).into());
+            location.insert("Width".into(), at.into());
+            mid.lib
+                .insert(SMART_COMPONENT_POLE_KEY.into(), location.into());
+            font.layers.new_layer("narrow").unwrap().insert_glyph(mid);
+        }
         let project = Project::from_source(SourceInput::from_font(
             font,
             "VariableComponents.ufo".into(),
@@ -1289,7 +1241,7 @@ mod canonical_render_tests {
         assert!(raw.varc().is_ok());
         let actual = exported.outline("composite", &[]).unwrap().unwrap();
         assert_eq!(actual.bounding_box(), expected.bounding_box());
-        assert_eq!(actual.bounding_box().width(), 350.0);
+        assert_eq!(actual.bounding_box().width(), width);
         // TrueType can reverse a contour or choose a different start point.
         for point in [
             Point::new(50.0, 50.0),

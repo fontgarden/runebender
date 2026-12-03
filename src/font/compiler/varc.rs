@@ -21,7 +21,6 @@ use write_fonts::{
         },
         variations::mivs_builder::{MultiItemVariationStoreBuilder, SparseRegion},
     },
-    types::{GlyphId, GlyphId16},
 };
 
 use super::super::project::Project;
@@ -79,9 +78,9 @@ pub(super) fn project_axes(
                 .map(|axis| {
                     let mut backend =
                         babelfont::Axis::new(internal_name(axis.name()), Tag::new(b"V000"));
-                    backend.min = Some(UserCoord::new(0.0));
-                    backend.default = backend.min;
-                    backend.max = Some(UserCoord::new(1.0));
+                    backend.min = Some(UserCoord::new(axis.bottom_value().min(axis.top_value())));
+                    backend.default = Some(UserCoord::new(axis.default_value()));
+                    backend.max = Some(UserCoord::new(axis.bottom_value().max(axis.top_value())));
                     backend.hidden = true;
                     backend
                 })
@@ -99,7 +98,10 @@ pub(super) fn project_axes(
             };
             if let (Some(axes), Some(pole)) =
                 (local_axes.get(view.name()), drawing.smart_component_pole())
-                && axes.axes().iter().any(|axis| pole.is_top(axis.name()))
+                && axes
+                    .axes()
+                    .iter()
+                    .any(|axis| pole.coordinate(axis) != axis.default_value())
             {
                 let master = font
                     .masters
@@ -111,7 +113,7 @@ pub(super) fn project_axes(
                 for axis in axes.axes() {
                     layer.smart_component_location.insert(
                         internal_name(axis.name()),
-                        DesignCoord::new(if pole.is_top(axis.name()) { 1.0 } else { 0.0 }),
+                        DesignCoord::new(pole.coordinate(axis)),
                     );
                 }
             }
@@ -122,18 +124,18 @@ pub(super) fn project_axes(
             for (component, authored) in components.zip(drawing.components()) {
                 if let Some(axes) = local_axes.get(&component.reference) {
                     for axis in axes.axes() {
-                        let range = axis.top_value() - axis.bottom_value();
-                        if range.abs() < 1e-9 {
+                        if axis.top_value() == axis.bottom_value() {
                             continue;
                         }
                         let value = drawing
                             .smart_component_value(authored.id(), axis.name())
-                            .unwrap_or(axis.bottom_value());
+                            .unwrap_or(axis.default_value());
                         component.location.insert(
                             internal_name(axis.name()),
-                            DesignCoord::new(
-                                ((value - axis.bottom_value()) / range).clamp(0.0, 1.0),
-                            ),
+                            DesignCoord::new(value.clamp(
+                                axis.bottom_value().min(axis.top_value()),
+                                axis.bottom_value().max(axis.top_value()),
+                            )),
                         );
                     }
                 }
@@ -183,13 +185,12 @@ pub(super) fn validate_internal_axes(font: &Font) -> Result<(), String> {
 type LayerComponents = (NormalizedLocation, Vec<Component>);
 
 struct Composite {
-    id: GlyphId16,
+    name: String,
     layers: Vec<LayerComponents>,
     own_paths: bool,
 }
 
 pub(super) struct Plan {
-    glyph_ids: HashMap<String, GlyphId>,
     axes: Vec<babelfont::Axis>,
     composites: Vec<Composite>,
 }
@@ -197,26 +198,13 @@ pub(super) struct Plan {
 impl Plan {
     /// Take the per-glyph variable placements before fontc consumes the source.
     pub(super) fn take(font: &mut Font) -> Result<Self, String> {
-        // fontc assigns .notdef GID zero and appends generated glyphs after the source order.
-        if let Some(index) = font
-            .glyphs
-            .0
-            .iter()
-            .position(|glyph| glyph.name == ".notdef")
-        {
-            font.glyphs.0[..=index].rotate_right(1);
-        }
-        let offset = usize::from(font.glyphs.0.first().is_none_or(|g| g.name != ".notdef"));
-        let mut glyph_ids = HashMap::new();
         let mut composites = Vec::new();
         let masters: HashMap<_, _> = font
             .masters
             .iter()
             .map(|master| (&master.id, &master.location))
             .collect();
-        for (index, glyph) in font.glyphs.0.iter_mut().enumerate() {
-            let id = u16::try_from(index + offset).map_err(|_| "too many glyphs for VARC")?;
-            glyph_ids.insert(glyph.name.to_string(), GlyphId::new(u32::from(id)));
+        for glyph in &mut font.glyphs.0 {
             if !glyph.layers.iter().any(|layer| layer.is_smart_composite()) {
                 continue;
             }
@@ -266,20 +254,23 @@ impl Plan {
                 ));
             }
             composites.push(Composite {
-                id: GlyphId16::new(id),
+                name: glyph.name.to_string(),
                 layers,
                 own_paths,
             });
         }
         Ok(Self {
-            glyph_ids,
             axes: font.axes.clone(),
             composites,
         })
     }
 
     /// Write against the compiled fvar axis order, which can differ from the source order.
-    pub(super) fn finish(self, bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    pub(super) fn finish(
+        self,
+        bytes: Vec<u8>,
+        glyph_order: &fontir::ir::GlyphOrder,
+    ) -> Result<Vec<u8>, String> {
         let font = FontRef::new(&bytes).map_err(|error| error.to_string())?;
         let fvar = font.fvar().map_err(|error| error.to_string())?;
         let order: Vec<Tag> = fvar
@@ -289,20 +280,31 @@ impl Plan {
             .map(|axis| axis.axis_tag())
             .collect();
         let indices: BTreeMap<_, _> = order.iter().copied().zip(0_u16..).collect();
-        let mut glyphs = Vec::new();
-        let mut coverage = Vec::new();
+        let mut glyphs = BTreeMap::new();
         let mut store = MultiItemVariationStoreBuilder::new();
         for composite in self.composites {
+            let composite_id = glyph_order
+                .glyph_id(composite.name.as_str())
+                .ok_or_else(|| {
+                    format!(
+                        "VARC composite {} is missing from compiled glyph order",
+                        composite.name
+                    )
+                })?;
             let model = VariationModel::new(
                 composite.layers.iter().map(|(at, _)| at.clone()).collect(),
                 order.clone(),
             );
             let mut result = Vec::new();
             for (i, base) in composite.layers[0].1.iter().enumerate() {
-                let id = *self
-                    .glyph_ids
-                    .get(base.reference.as_str())
-                    .ok_or("VARC component refers to a missing glyph")?;
+                let id = glyph_order
+                    .glyph_id(base.reference.as_str())
+                    .ok_or_else(|| {
+                        format!(
+                            "VARC component {} is missing from compiled glyph order",
+                            base.reference
+                        )
+                    })?;
                 let mut locations = BTreeSet::new();
                 for (_, parts) in &composite.layers {
                     locations.extend(parts[i].location.keys());
@@ -362,7 +364,7 @@ impl Plan {
                     ..Default::default()
                 };
                 result.push(VarComponent {
-                    gid: id,
+                    gid: id.into(),
                     reset_unspecified_axes: false,
                     condition_index: None,
                     axis_values: (!axis_values.is_empty()).then_some(axis_values),
@@ -383,7 +385,7 @@ impl Plan {
             }
             if composite.own_paths {
                 result.push(VarComponent {
-                    gid: composite.id.into(),
+                    gid: composite_id.into(),
                     reset_unspecified_axes: false,
                     condition_index: None,
                     axis_values: None,
@@ -392,9 +394,9 @@ impl Plan {
                     transform_var_index: None,
                 });
             }
-            coverage.push(composite.id);
-            glyphs.push(VarCompositeGlyph(result));
+            glyphs.insert(composite_id, VarCompositeGlyph(result));
         }
+        let (coverage, glyphs) = glyphs.into_iter().unzip();
         let varc = Varc::new_from_composite_glyphs(
             CoverageTable::Format1(CoverageFormat1::new(coverage)),
             store,

@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::mpsc;
 
 use babelfont::convertors::fontir::{BabelfontIrSource, CompilationOptions};
 use fontdrasil::{coords::NormalizedLocation, orchestration::Work, types::GlyphName};
@@ -111,14 +112,24 @@ pub(super) struct InstanceStyle {
     pub(super) selection: u16,
 }
 
+type GlyphOrderOutput = fontir::orchestration::ContextItem<WorkId, fontir::ir::GlyphOrder>;
+
 pub(super) struct CompilerSource {
     inner: BabelfontIrSource,
     classes: Vec<(GlyphName, Option<GlyphClassDef>)>,
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
+    glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
 }
 
 impl CompilerSource {
+    /// Retain only the final glyph-order output for VARC to read after fontc finishes.
+    pub(super) fn capture_glyph_order(&mut self) -> mpsc::Receiver<GlyphOrderOutput> {
+        let (send, receive) = mpsc::channel();
+        self.glyph_order_output = Some(send);
+        receive
+    }
+
     pub(super) fn from_snapshot(
         mut font: babelfont::Font,
         options: CompilationOptions,
@@ -186,6 +197,7 @@ impl CompilerSource {
             classes,
             variations,
             instance_style,
+            glyph_order_output: None,
         })
     }
 }
@@ -196,6 +208,7 @@ struct MetadataWork {
     classes: Vec<(GlyphName, Option<GlyphClassDef>)>,
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
+    glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
 }
 
 impl Work<Context, WorkId, Error> for MetadataWork {
@@ -207,6 +220,10 @@ impl Work<Context, WorkId, Error> for MetadataWork {
     }
     fn exec(&self, context: &Context) -> Result<(), Error> {
         self.inner.exec(context)?;
+        if let Some(output) = &self.glyph_order_output {
+            // The order is populated later in compilation, after glyph generation and reordering.
+            let _ = output.send(context.read_only().glyph_order);
+        }
         // Read back only the outputs of the just-completed synchronous work item.
         let produced = context.copy_for_work(
             self.inner.write_access(),
@@ -280,7 +297,11 @@ impl Source for CompilerSource {
     }
     fn create_static_metadata_work(&self) -> Result<Box<IrWork>, Error> {
         let inner = self.inner.create_static_metadata_work()?;
-        if self.classes.is_empty() && self.variations.is_none() && self.instance_style.is_none() {
+        if self.classes.is_empty()
+            && self.variations.is_none()
+            && self.instance_style.is_none()
+            && self.glyph_order_output.is_none()
+        {
             return Ok(inner);
         }
         Ok(Box::new(MetadataWork {
@@ -288,6 +309,7 @@ impl Source for CompilerSource {
             classes: self.classes.clone(),
             variations: self.variations.clone(),
             instance_style: self.instance_style.clone(),
+            glyph_order_output: self.glyph_order_output.clone(),
         }))
     }
     fn create_global_metric_work(&self) -> Result<Box<IrWork>, Error> {

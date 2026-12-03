@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::font::ComponentId;
+use crate::font::var_model::{Location, VariationModel, normalize_value};
 
 /// UFO glyph-lib key for smart axes declared by a component source glyph.
 pub const SMART_COMPONENT_AXES_KEY: &str = "com.schriftgestaltung.Glyphs.smartComponentAxes";
@@ -25,6 +26,7 @@ pub const SMART_COMPONENT_POLE_KEY: &str = "com.runebender.partSelection";
 const AXIS_NAME_KEY: &str = "name";
 const AXIS_BOTTOM_KEY: &str = "bottomValue";
 const AXIS_TOP_KEY: &str = "topValue";
+const AXIS_DEFAULT_KEY: &str = "defaultValue";
 
 /// A structural or numeric error at the smart-component metadata boundary.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,6 +120,26 @@ impl SmartComponentAxis {
             .unwrap_or(100.0)
     }
 
+    /// The coordinate of the default layer, traditionally the bottom endpoint.
+    pub fn default_value(&self) -> f64 {
+        self.source
+            .get(AXIS_DEFAULT_KEY)
+            .and_then(number)
+            .unwrap_or_else(|| self.bottom_value())
+    }
+
+    /// Normalize a placement or pole around the authored default.
+    pub fn normalize(&self, value: f64) -> f64 {
+        let bottom = self.bottom_value();
+        let top = self.top_value();
+        normalize_value(
+            value,
+            bottom.min(top),
+            self.default_value(),
+            bottom.max(top),
+        )
+    }
+
     /// The exact source dictionary, including fields Runebender does not interpret.
     pub fn source(&self) -> &plist::Dictionary {
         &self.source
@@ -175,6 +197,7 @@ impl SmartComponentAxes {
             }
             validate_optional_number(&dictionary, SMART_COMPONENT_AXES_KEY, AXIS_BOTTOM_KEY)?;
             validate_optional_number(&dictionary, SMART_COMPONENT_AXES_KEY, AXIS_TOP_KEY)?;
+            validate_optional_number(&dictionary, SMART_COMPONENT_AXES_KEY, AXIS_DEFAULT_KEY)?;
             axes.push(SmartComponentAxis { source: dictionary });
         }
         Ok(Self { axes })
@@ -195,6 +218,49 @@ impl SmartComponentAxes {
     /// The declarations in their source order.
     pub fn axes(&self) -> &[SmartComponentAxis] {
         &self.axes
+    }
+
+    /// Interpolate point-compatible contours at a local component placement.
+    pub(crate) fn interpolate(
+        &self,
+        values: &BTreeMap<String, f64>,
+        default_coords: Vec<(f64, f64)>,
+        poles: Vec<(Location, Vec<(f64, f64)>)>,
+    ) -> Option<Vec<(f64, f64)>> {
+        if poles.is_empty() {
+            return None;
+        }
+        let target = self
+            .axes
+            .iter()
+            .map(|axis| {
+                let at = values
+                    .get(axis.name())
+                    .copied()
+                    .unwrap_or_else(|| axis.default_value());
+                (axis.name().to_owned(), axis.normalize(at))
+            })
+            .collect();
+        let (locations, coordinates): (Vec<_>, Vec<_>) =
+            std::iter::once((Location::new(), default_coords))
+                .chain(poles)
+                .map(|(location, coords)| {
+                    (
+                        location,
+                        coords.into_iter().flat_map(|(x, y)| [x, y]).collect(),
+                    )
+                })
+                .unzip();
+        let interpolated = VariationModel::new(&locations)
+            .ok()?
+            .interpolate(&coordinates, &target)
+            .ok()?;
+        Some(
+            interpolated
+                .chunks_exact(2)
+                .map(|xy| (xy[0], xy[1]))
+                .collect(),
+        )
     }
 
     /// Encode the exact retained dictionaries in declaration order.
@@ -426,6 +492,40 @@ impl SmartComponentPole {
         self.source
             .get(axis)
             .and_then(plist::Value::as_signed_integer)
+    }
+
+    /// The authored local coordinate, including Fontra intermediate sources.
+    pub fn coordinate(&self, axis: &SmartComponentAxis) -> f64 {
+        if let Some(value) = self
+            .source
+            .get(axis.name())
+            .and_then(plist::Value::as_dictionary)
+            .and_then(|entry| entry.get("coordinate"))
+            .and_then(number)
+            .filter(|value| value.is_finite())
+        {
+            return value;
+        }
+        match self.selection(axis.name()) {
+            Some(1) => axis.bottom_value(),
+            Some(2) => axis.top_value(),
+            _ => axis.default_value(),
+        }
+    }
+
+    /// A non-default pole location for interpolating all the declared local axes.
+    pub(crate) fn normalized_location(&self, axes: &SmartComponentAxes) -> Option<Location> {
+        let location: Location = axes
+            .axes()
+            .iter()
+            .map(|axis| {
+                (
+                    axis.name().to_owned(),
+                    axis.normalize(self.coordinate(axis)),
+                )
+            })
+            .collect();
+        location.values().any(|&v| v != 0.0).then_some(location)
     }
 
     /// Whether this layer is a top pole for the named axis.

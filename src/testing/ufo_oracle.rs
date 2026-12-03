@@ -9,7 +9,7 @@
 //! These functions read `norad` glyphs the way the earlier editor did, so tests can check that
 //! the canonical code still draws the same outline.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use kurbo::{Affine, BezPath, Point};
 use norad::{Contour, ContourPoint, Font, Glyph, PointType};
@@ -172,9 +172,6 @@ fn metaball_preview(glyph: &Glyph) -> Result<BezPath, String> {
     Ok(path)
 }
 
-/// A sparse-layer pole: the axis tags it sits at the top of, and its point coordinates.
-type Pole = (BTreeSet<String>, Vec<(f64, f64)>);
-
 /// Interpolated contours for a smart part at the given axis values.
 ///
 /// Only point-compatible pole layers take part.
@@ -201,7 +198,7 @@ fn smart_contours(
         Some(coords)
     };
     let default_coords = flat(base)?;
-    let mut poles: Vec<Pole> = Vec::new();
+    let mut poles = Vec::new();
     for layer in font.layers.iter() {
         let Some(candidate) = layer.get_glyph(base.name()) else {
             continue;
@@ -213,21 +210,11 @@ fn smart_contours(
         else {
             continue;
         };
-        let tops: BTreeSet<String> = axes
-            .axes()
-            .iter()
-            .filter(|axis| {
-                (axis.top_value() - axis.bottom_value()).abs() >= 1e-9 && pole.is_top(axis.name())
-            })
-            .map(|axis| axis.name().to_owned())
-            .collect();
-        if tops.is_empty() {
-            continue;
+        if let Some(location) = pole.normalized_location(axes) {
+            poles.push((location, flat(candidate)?));
         }
-        let coords = flat(candidate)?;
-        poles.push((tops, coords));
     }
-    let coords = glyph_paths::interpolate_smart_coordinates(axes, values, default_coords, poles)?;
+    let coords = axes.interpolate(values, default_coords, poles)?;
     let mut out = Vec::with_capacity(base.contours.len());
     let mut cursor = 0_usize;
     for contour in &base.contours {

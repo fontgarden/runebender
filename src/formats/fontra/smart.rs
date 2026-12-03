@@ -42,18 +42,21 @@ fn axes(native: &Value) -> Option<SmartComponentAxes> {
         let min = axis["minValue"].as_f64()?;
         let default = axis["defaultValue"].as_f64()?;
         let max = axis["maxValue"].as_f64()?;
-        // UFO smart axes are anchored at one end of the range.
-        let top = if default == min {
-            max
-        } else if default == max {
-            min
-        } else {
+        if !(min..=max).contains(&default) {
             return None;
+        }
+        let (bottom, top) = if default == max {
+            (max, min)
+        } else {
+            (min, max)
         };
         let mut declaration = plist::Dictionary::new();
         declaration.insert("name".into(), axis["name"].as_str()?.into());
-        declaration.insert("bottomValue".into(), default.into());
+        declaration.insert("bottomValue".into(), bottom.into());
         declaration.insert("topValue".into(), top.into());
+        if default != bottom {
+            declaration.insert("defaultValue".into(), default.into());
+        }
         declared.push(declaration.into());
     }
     SmartComponentAxes::from_plist(&plist::Value::Array(declared)).ok()
@@ -72,13 +75,18 @@ pub(super) fn pole(glyph: &Value, source: &Value) -> Option<SmartComponentPole> 
         let Some(at) = source["location"][axis.name()].as_f64() else {
             continue;
         };
-        if at == axis.bottom_value() {
-            continue;
+        if at != axis.default_value() {
+            let value = if at == axis.top_value() {
+                2_i64.into()
+            } else if at == axis.bottom_value() {
+                1_i64.into()
+            } else {
+                let mut intermediate = plist::Dictionary::new();
+                intermediate.insert("coordinate".into(), at.into());
+                intermediate.into()
+            };
+            values.insert(axis.name().into(), value);
         }
-        if at != axis.top_value() {
-            return None;
-        }
-        values.insert(axis.name().into(), 2_i64.into());
     }
     if values.is_empty() {
         return None;
@@ -112,7 +120,7 @@ pub(super) fn edited_axes(
             .unwrap_or_else(|| json!({"name":axis.name()}));
         native["minValue"] = super::number(axis.bottom_value().min(axis.top_value()));
         native["maxValue"] = super::number(axis.bottom_value().max(axis.top_value()));
-        native["defaultValue"] = super::number(axis.bottom_value());
+        native["defaultValue"] = super::number(axis.default_value());
         result.push(native);
     }
     Ok(Some(Value::Array(result)))
@@ -131,13 +139,9 @@ pub(super) fn write_pole(
         return Ok(());
     };
     for axis in axes.axes() {
-        let at = if pole.is_top(axis.name()) {
-            axis.top_value()
-        } else {
-            axis.bottom_value()
-        };
+        let at = pole.coordinate(axis);
         let loc = &mut glyph["sources"][index]["location"];
-        if loc[axis.name()].as_f64().unwrap_or(axis.bottom_value()) != at {
+        if loc[axis.name()].as_f64().unwrap_or(axis.default_value()) != at {
             loc[axis.name()] = super::number(at);
         }
     }

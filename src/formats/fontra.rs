@@ -13,7 +13,7 @@
 //! Read: continuous axes and their mappings, full font sources, outlines, components, anchors,
 //! advance widths, kerning groups and values, and feature text.
 //! A source's sub-layers (`<layer>^<name>`) are read and written as UFO layers named `<name>`.
-//! Component locations and endpoint-default glyph axes with corner pole sources enter the editable model.
+//! Component locations and glyph-local axes with endpoint and intermediate pole sources enter the editable model.
 //! Other sparse and intermediate sources stay in the native folder.
 //! They stay in the folder on write-back and are reported as warnings when the folder opens.
 //! The folder layout follows Fontra's own backend, `fontra/backends/fontra.py`.
@@ -27,7 +27,6 @@
 //!
 //! - Discrete axes open at their default value only, and sources at other values are skipped.
 //!   Cross-axis mappings are ignored.
-//! - Glyph-local axes with an interior default and sources between their corner poles remain native.
 //! - Only the `kern` kerning table is read. Kerning groups come from the first source and
 //!   other UFO groups are dropped. Pair rows are written in sorted order, not file order.
 //! - Feature text comes from the first source only. Conditional substitutions are not read.
@@ -1990,10 +1989,12 @@ mod tests {
         let folder = fixture("smart-glyph");
         let base_path = folder.join("glyphs/A^1.json");
         let mut base = read_json(&base_path).unwrap();
-        base["axes"] = json!([{"name":"Width","minValue":0,"defaultValue":0,"maxValue":100,"customData":{"unit":"test"}}]);
+        base["axes"] = json!([{"name":"Width","minValue":-100,"defaultValue":0,"maxValue":100,"customData":{"unit":"test"}}]);
         let wide = base["layers"]["regular"].clone();
+        base["layers"]["narrow-part"] = wide.clone();
         base["layers"]["wide-part"] = wide;
         base["sources"].as_array_mut().unwrap().insert(0,json!({"name":"Wide part","locationBase":"regular","location":{"Width":100},"layerName":"wide-part"}));
+        base["sources"].as_array_mut().unwrap().insert(1,json!({"name":"Intermediate","locationBase":"regular","location":{"Width":-25},"layerName":"narrow-part"}));
         write_text(&base_path, &fontra_json(&base)).unwrap();
         let user_path = folder.join("glyphs/Aacute^1.json");
         let mut user = read_json(&user_path).unwrap();
@@ -2022,6 +2023,21 @@ mod tests {
                 .as_signed_integer(),
             Some(2)
         );
+        let intermediate = font
+            .layers
+            .get(&smart::pole_name(1))
+            .unwrap()
+            .get_glyph("A")
+            .unwrap();
+        let axis = crate::font::model::smart_components::SmartComponentAxes::from_plist(
+            &font.get_glyph("A").unwrap().lib[SMART_COMPONENT_AXES_KEY],
+        )
+        .unwrap();
+        let pole = crate::font::model::smart_components::SmartComponentPole::from_plist(
+            &intermediate.lib[SMART_COMPONENT_POLE_KEY],
+        )
+        .unwrap();
+        assert_eq!(pole.coordinate(&axis.axes()[0]), -25.0);
         let edited = font.default_layer_mut().get_glyph_mut("Aacute").unwrap();
         let values = edited
             .lib
