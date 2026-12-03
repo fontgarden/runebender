@@ -10,9 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use runebender::font::font_ops::{
     CanonicalFontMetadata, CanonicalMetadataError, KerningParticipant, KerningSide,
 };
-use runebender::font::history::{
-    HistoryDirection, HistoryReplayError, HistoryReplayOutcome, SourceMetadataHistory,
-};
+use runebender::font::history::{HistoryDirection, HistoryReplayError};
 use runebender::font::model::glyph_metadata::{
     CanonicalLayerGlyphMetadata, CanonicalSourceGlyphMetadata, GlyphMetadataError,
     OpenTypeGlyphCategory, parse_codepoints,
@@ -494,8 +492,7 @@ fn source_metadata_history_replays_multiple_sources_across_reordering() {
     let (_scratch, mut project) = variable_metadata_project();
     let first = SourceId(0);
     let second = SourceId(2);
-    let before = SourceMetadataHistory::capture(&project);
-    let mut history = SourceMetadataHistory::default();
+    let before = project.capture_document_source_metadata();
 
     for (source, text, value) in [
         (first, "feature kern { pos A V -91.375; } kern;", -91.375),
@@ -517,53 +514,52 @@ fn source_metadata_history_replays_multiple_sources_across_reordering() {
             })
             .unwrap();
     }
-    assert!(history.record_completed(&project, before.clone()));
-    let after = SourceMetadataHistory::capture(&project);
+    assert!(project.record_document_source_metadata_history(before.clone()));
+    let after = project.capture_document_source_metadata();
     assert!(project.move_source(second, 0).unwrap());
     assert_eq!(project.source_index(second), Some(0));
 
     let revision = project.document_revision();
-    assert_eq!(
-        history.replay(&mut project, HistoryDirection::Undo),
-        Ok(HistoryReplayOutcome::Applied)
-    );
+    assert!(matches!(
+        project.replay_document_source_metadata_history(HistoryDirection::Undo),
+        Ok(runebender::font::project::DocumentHistoryReplayOutcome::Changed { .. })
+    ));
     assert_eq!(project.document_revision(), revision.wrapping_add(1));
-    assert_eq!(SourceMetadataHistory::capture(&project), before);
+    assert_eq!(project.capture_document_source_metadata(), before);
     assert_eq!(project.source_index(second), Some(0));
-    let no_op = SourceMetadataHistory::capture(&project);
-    assert!(!history.record_completed(&project, no_op));
-    assert!(history.can_replay(HistoryDirection::Redo));
+    let no_op = project.capture_document_source_metadata();
+    assert!(!project.record_document_source_metadata_history(no_op));
+    assert!(project.can_replay_document_source_metadata_history(HistoryDirection::Redo));
 
-    assert_eq!(
-        history.replay(&mut project, HistoryDirection::Redo),
-        Ok(HistoryReplayOutcome::Applied)
-    );
-    assert_eq!(SourceMetadataHistory::capture(&project), after);
+    assert!(matches!(
+        project.replay_document_source_metadata_history(HistoryDirection::Redo),
+        Ok(runebender::font::project::DocumentHistoryReplayOutcome::Changed { .. })
+    ));
+    assert_eq!(project.capture_document_source_metadata(), after);
     assert_eq!(
         project.encode_ufo_source(second).unwrap().kerning["A"]["V"],
         -113.625
     );
 
-    assert_eq!(
-        history.replay(&mut project, HistoryDirection::Undo),
-        Ok(HistoryReplayOutcome::Applied)
-    );
-    let new_before = SourceMetadataHistory::capture(&project);
+    assert!(matches!(
+        project.replay_document_source_metadata_history(HistoryDirection::Undo),
+        Ok(runebender::font::project::DocumentHistoryReplayOutcome::Changed { .. })
+    ));
+    let new_before = project.capture_document_source_metadata();
     project
         .edit_document_source_metadata(SourceId(3), |draft| {
             draft.set_feature_text("feature liga { sub A A by A; } liga;".into());
             Ok(())
         })
         .unwrap();
-    assert!(history.record_completed(&project, new_before));
-    assert!(!history.can_replay(HistoryDirection::Redo));
+    assert!(project.record_document_source_metadata_history(new_before));
+    assert!(!project.can_replay_document_source_metadata_history(HistoryDirection::Redo));
 }
 
 #[test]
 fn multi_source_metadata_history_rejects_stale_replay_atomically() {
     let (_scratch, mut project) = variable_metadata_project();
-    let before = SourceMetadataHistory::capture(&project);
-    let mut history = SourceMetadataHistory::default();
+    let before = project.capture_document_source_metadata();
     for (source, text) in [
         (SourceId(0), "feature kern { pos A V -90; } kern;"),
         (SourceId(1), "feature kern { pos A V -100; } kern;"),
@@ -575,7 +571,7 @@ fn multi_source_metadata_history_rejects_stale_replay_atomically() {
             })
             .unwrap();
     }
-    assert!(history.record_completed(&project, before));
+    assert!(project.record_document_source_metadata_history(before));
 
     project
         .edit_document_source_metadata(SourceId(3), |draft| {
@@ -583,14 +579,20 @@ fn multi_source_metadata_history_rejects_stale_replay_atomically() {
             Ok(())
         })
         .unwrap();
-    let live = SourceMetadataHistory::capture(&project);
+    let live = project.capture_document_source_metadata();
     let revision = project.document_revision();
     assert_eq!(
-        history.replay(&mut project, HistoryDirection::Undo),
+        project.replay_document_source_metadata_history(HistoryDirection::Undo),
         Err(HistoryReplayError::Stale)
     );
-    assert_eq!(SourceMetadataHistory::capture(&project), live);
+    assert_eq!(project.capture_document_source_metadata(), live);
     assert_eq!(project.document_revision(), revision);
-    assert_eq!(history.depth(HistoryDirection::Undo), 1);
-    assert_eq!(history.depth(HistoryDirection::Redo), 0);
+    assert_eq!(
+        project.document_source_metadata_history_depth(HistoryDirection::Undo),
+        1
+    );
+    assert_eq!(
+        project.document_source_metadata_history_depth(HistoryDirection::Redo),
+        0
+    );
 }

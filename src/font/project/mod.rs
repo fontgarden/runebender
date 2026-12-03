@@ -1814,7 +1814,7 @@ impl Project {
 
     /// Capture the complete canonical source-metadata set before a history transaction.
     pub fn begin_document_source_metadata_history(&self) -> CanonicalSourceMetadataSnapshot {
-        super::history::SourceMetadataHistory::capture(self)
+        self.capture_document_source_metadata()
     }
 
     /// Record the live source-metadata set after a completed transaction.
@@ -1939,7 +1939,8 @@ impl Project {
         &self,
         address: &GlyphLayerAddress,
     ) -> Result<super::CanonicalLayerSnapshot, DocumentHistoryError> {
-        super::history::DocumentHistory::capture(self, address)
+        self.capture_document_layer(address)
+            .ok_or_else(|| DocumentHistoryError::MissingLayer(address.clone()))
     }
 
     /// Record the live layer after a completed Project-owned history transaction.

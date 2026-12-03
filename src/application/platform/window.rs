@@ -36,7 +36,7 @@ pub(crate) fn backdrop_active() -> bool {
     })
 }
 
-/// Retry setup after winit has shown the window, then stop requesting redraws.
+/// Queue setup on the native event loop after winit creates the window.
 /// The first Xilem build and layout can both precede `AppKit`'s window registration.
 pub(crate) fn with_backdrop<V: xilem::WidgetView<AppState>>(
     view: V,
@@ -53,12 +53,8 @@ pub(crate) fn with_backdrop<V: xilem::WidgetView<AppState>>(
         pending.then(|| {
             task(
                 |proxy: MessageProxy<()>, _: &mut AppState| async move {
-                    loop {
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                        if proxy.message(()).is_err() {
-                            return;
-                        }
-                    }
+                    // The proxy event is handled after the current window-creation event.
+                    let _ = proxy.message(());
                 },
                 |app: &mut AppState, ()| set_backdrop(app.active_palette().backdrop_style()),
             )
