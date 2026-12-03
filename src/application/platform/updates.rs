@@ -61,7 +61,11 @@ mod native {
     }
 
     fn request_restart(app: &mut AppState) {
-        if !app.request_update_restart() {
+        if app.request_update_restart() {
+            if std::mem::take(&mut app.update_restart_ready) {
+                continue_restart();
+            }
+        } else {
             app.notice = Some(
                 "Update postponed. Save your work, then choose Runebender > Check for Updates… to continue."
                     .into(),
@@ -69,7 +73,7 @@ mod native {
         }
     }
 
-    pub(crate) fn continue_restart() {
+    fn continue_restart() {
         if let Some(main_thread) = MainThreadMarker::new()
             && let Some(continuation) = RESTART.with(|slot| slot.borrow_mut().take())
         {
@@ -80,6 +84,15 @@ mod native {
     /// Start after the event loop begins and handle deferred restart prompts.
     pub(crate) fn poll(app: &mut AppState) {
         start();
+        if std::mem::take(&mut app.update_restart_ready) {
+            if !app.workspace.as_ref().is_some_and(|workspace| {
+                workspace.modified
+                    || workspace.inspector.features_edited
+                    || workspace.session.gesture_in_progress()
+            }) {
+                continue_restart();
+            }
+        }
         if PROMPT.replace(false) {
             request_restart(app);
         }
@@ -113,7 +126,7 @@ mod native {
 }
 
 #[cfg(feature = "macos-updater")]
-pub(crate) use native::{can_check, check, continue_restart, poll};
+pub(crate) use native::{can_check, check, poll};
 
 #[cfg(not(feature = "macos-updater"))]
 pub(crate) fn can_check() -> bool {
