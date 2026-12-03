@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // Real browser input, with only the folder picker replaced by the package hook.
-// Coordinates target the shared Gray widget tree at 1280 x 800, DPR 1.
+// Control and canvas bounds come from the shared Gray widget tree.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -30,11 +30,24 @@ function readFiles(directory, files = []) {
     const files = readFiles(root);
     const state = () => page.evaluate(() => window.runebender.state());
     const pause = () => page.waitForTimeout(150);
+    const controls = page.locator('#semantics');
+    async function clickBounds(control, fraction = 0.5) {
+      const box = await control.boundingBox();
+      assert.ok(box, `the control has a canvas hit area: ${control}`);
+      await page.mouse.click(box.x + box.width * fraction, box.y + box.height / 2);
+    }
+    const clickControl = label => clickBounds(controls.getByRole('button', { name: label, exact: true }));
+    const scrub = () => clickBounds(
+      controls.getByRole('slider').and(controls.locator('[aria-valuemin="0"][aria-valuemax="100"]')), 0.85,
+    );
     async function open(bundle) {
       assert.equal(await page.evaluate(files => window.runebender.openFiles(
         null, files.map(([name, bytes]) => [name, new Uint8Array(bytes)])), bundle), '');
       await pause();
-      await page.mouse.dblclick(425, 150, { delay: 100 });
+      const cell = controls.getByRole('gridcell', { name: 'box', exact: true });
+      const bounds = await cell.boundingBox();
+      assert.ok(bounds, 'the box glyph is visible in the grid');
+      await page.mouse.dblclick(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2, { delay: 100 });
       await pause();
       assert.equal((await state()).glyph, 'box');
       await page.keyboard.press('i');
@@ -44,9 +57,20 @@ function readFiles(directory, files = []) {
     await open(files);
     const original = await state();
     assert.equal(original.interpolation.interval, 1);
-    await page.mouse.move(400, 442);
+    const canvas = controls.locator('[aria-description="Glyph editor: box"]');
+    const box = await canvas.boundingBox();
+    assert.ok(box, 'the glyph canvas has screen bounds');
+    // These are the known unbent Regular/Bold box bounds in the HOI Shapes fixture.
+    const zoom = Math.min((box.width - 64) / 440, (box.height - 64) / 140);
+    const point = (x, y) => [
+      box.x + box.width / 2 + (x - 610) * zoom,
+      box.y + box.height / 2 - (y - 350) * zoom,
+    ];
+    const lower = point(455, 280);
+    const upper = point(455, 420);
+    await page.mouse.move(...lower);
     await page.mouse.down();
-    await page.mouse.move(400, 385, { steps: 8 });
+    await page.mouse.move(lower[0], lower[1] - 57, { steps: 8 });
     assert.deepEqual((await state()).interpolation.records, [], 'pointer draft is not committed');
     assert.deepEqual((await state()).points, original.points, 'masters stay fixed while dragging');
     await page.mouse.up();
@@ -60,10 +84,7 @@ function readFiles(directory, files = []) {
     await pause();
     assert.deepEqual((await state()).interpolation.records, bent, 'Redo restores the curve');
 
-    // The fitted Regular/Bold interval spans x=390..830, with 32px canvas padding.
-    const zoom = 690 / 440;
-    const [cx, cy] = bent[0].controls[0];
-    const control = [295 + (cx - 390) * zoom, 442 - (cy - 280) * zoom];
+    const control = point(...bent[0].controls[0]);
     await page.mouse.move(...control); await page.mouse.down();
     await page.mouse.move(control[0] + 25, control[1] - 20, { steps: 4 });
     await page.keyboard.press('Escape'); await page.mouse.up();
@@ -77,18 +98,18 @@ function readFiles(directory, files = []) {
     assert.deepEqual(editedControl.controls[1], bent[0].controls[1], 'the other cubic control stays fixed');
     await page.keyboard.press('Meta+z'); await pause();
     assert.deepEqual((await state()).interpolation.records, bent);
-    await page.keyboard.down('Shift'); await page.mouse.click(400, 223); await page.keyboard.up('Shift');
+    await page.keyboard.down('Shift'); await page.mouse.click(...upper); await page.keyboard.up('Shift');
     await pause();
     assert.equal((await state()).interpolation.selected.length, 2, 'Shift adds a path');
-    await page.keyboard.down('Shift'); await page.mouse.click(400, 223); await page.keyboard.up('Shift');
+    await page.keyboard.down('Shift'); await page.mouse.click(...upper); await page.keyboard.up('Shift');
     await pause();
     assert.equal((await state()).interpolation.selected.length, 1, 'Shift removes a selected path');
 
 
-    await page.mouse.click(1127, 462); // Ease In.
+    await clickControl('Ease In');
     await pause();
     assert.equal((await state()).interpolation.records[0].easing, 'ease-in');
-    await page.mouse.click(1220, 283); // Scrub the exact preview.
+    await scrub();
     await pause();
     assert.ok((await state()).interpolation.progress > 0.5);
     // Hold completed worker responses while the normal UI changes the document.
@@ -105,7 +126,7 @@ function readFiles(directory, files = []) {
     });
     const waitForReply = count => page.waitForFunction(n => window.previewReplies.length === n, count);
     const release = index => page.evaluate(i => window.previewReplies[i](), index);
-    await page.mouse.click(1207, 314); // Compare Export.
+    await clickControl('Compare Export');
     await waitForReply(1);
     await page.keyboard.press('Meta+z');
     await page.keyboard.press('Meta+Shift+z');
@@ -117,10 +138,10 @@ function readFiles(directory, files = []) {
     await release(1);
     await page.waitForFunction(() => window.runebender.state().interpolation.comparison === 'Export overlay ready');
     await page.evaluate(() => { window.holdPreviewReplies = false; });
-    await page.mouse.click(1148, 556); // Select all paths.
+    await clickControl('Select All Paths');
     await pause();
     assert.equal((await state()).interpolation.selected.length, 4);
-    await page.mouse.click(400, 223); // Refocus an already-selected path.
+    await page.mouse.click(...upper); // Refocus an already-selected path.
     await page.keyboard.press('ArrowUp');
     await pause();
     const authored = (await state()).interpolation.records;
@@ -134,34 +155,34 @@ function readFiles(directory, files = []) {
     }
     // Clean preview uses the same coordinates and cannot edit hidden paths.
     const selected = (await state()).interpolation.selected;
-    await page.mouse.click(1207, 252);
+    await clickControl('Preview');
     await pause();
     assert.equal((await state()).interpolation.preview_only, true);
-    await page.mouse.click(1220, 283);
-    await page.mouse.move(400, 223); await page.mouse.down();
-    await page.mouse.move(420, 200, { steps: 4 }); await page.mouse.up();
+    await scrub();
+    await page.mouse.move(...upper); await page.mouse.down();
+    await page.mouse.move(upper[0] + 20, upper[1] - 23, { steps: 4 }); await page.mouse.up();
     await page.keyboard.press('ArrowUp');
     await page.keyboard.press('Backspace');
     await pause();
     assert.deepEqual((await state()).interpolation.records, authored);
     assert.deepEqual((await state()).interpolation.selected, selected);
     assert.deepEqual((await state()).points, original.points);
-    await page.mouse.click(1091, 252);
+    await clickControl('Edit Paths');
     await pause();
     assert.equal((await state()).interpolation.preview_only, false);
     assert.deepEqual((await state()).interpolation.selected, selected);
-    await page.mouse.click(1148, 524); // Reset Selected.
+    await clickControl('Reset Selected');
     await pause();
     assert.deepEqual((await state()).interpolation.records, []);
     await page.keyboard.press('Meta+z');
     await pause();
     assert.deepEqual((await state()).interpolation.records, authored);
-    await page.mouse.click(1148, 143); // Neighboring Light/Regular interval.
+    await clickControl('Light to Regular');
     await pause();
     assert.equal((await state()).interpolation.interval, 0);
     assert.deepEqual((await state()).interpolation.selected, []);
-    await page.mouse.click(1148, 556);
-    await page.mouse.click(1200, 462); // Ease Out in the other interval.
+    await clickControl('Select All Paths');
+    await clickControl('Ease Out');
     await pause();
     assert.equal((await state()).interpolation.records.length, 8);
     assert.deepEqual((await state()).interpolation.records.slice(0, 4), authored);
@@ -180,16 +201,16 @@ function readFiles(directory, files = []) {
     assert.deepEqual((await state()).points, original.points);
     // A newly opened document can already have a compiled font from another view.
     // Start each held job with a real edit after its initial overlay is ready.
-    async function editAndHoldPreview(count, easingX) {
-      await page.mouse.click(1207, 314);
+    async function editAndHoldPreview(count, easing) {
+      await clickControl('Compare Export');
       await page.waitForFunction(() => window.runebender.state().interpolation.comparison === 'Export overlay ready');
       await page.evaluate(() => { window.holdPreviewReplies = true; });
-      await page.mouse.click(1148, 556); // Select all paths.
-      await page.mouse.click(easingX, 462);
+      await clickControl('Select All Paths');
+      await clickControl(easing);
       await waitForReply(count);
       await page.evaluate(() => { window.holdPreviewReplies = false; });
     }
-    await editAndHoldPreview(3, 1200); // Ease Out.
+    await editAndHoldPreview(3, 'Ease Out');
     const reference = [...fs.readFileSync(path.join(__dirname, '../assets/fonts/VirtuaGrotesk-Regular.ttf'))];
     const samples = label => [...Buffer.from(`defaults = false\n[sample.package]\nlabel = "${label}"\ntext = "AAA"\n`)];
     await open([...files,
@@ -200,24 +221,17 @@ function readFiles(directory, files = []) {
       ['reference-fonts/invalid.otf', [0]],
       ['reference-fonts/.hidden/ignore.otf', [0]],
     ]);
-    await editAndHoldPreview(4, 1127); // Ease In.
+    await editAndHoldPreview(4, 'Ease In');
     await release(2);
     await pause();
     assert.match((await state()).interpolation.comparison, /Compiling/, 'replaced document cannot supply this preview');
     await release(3);
     await page.waitForFunction(() => window.runebender.state().interpolation.comparison === 'Export overlay ready');
     // Opening Proof pins a separate Before specimen while Working keeps its cached font.
-    async function clickControl(label) {
-      const control = page.locator('#semantics').getByRole('button', { name: label, exact: true });
-      const box = await control.boundingBox();
-      assert.ok(box, `the ${label} control has a canvas hit area`);
-      await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    }
     await page.evaluate(() => { window.holdPreviewReplies = true; });
     await clickControl('Proof view');
     await waitForReply(5);
     await clickControl('Waterfall');
-    const controls = page.locator('#semantics');
     await controls.getByText('Compiling this revision…', { exact: true }).waitFor({state: 'attached'});
     await release(4);
     await controls.getByText('Compiling this revision…', { exact: true }).waitFor({state: 'detached'});

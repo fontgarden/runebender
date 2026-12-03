@@ -240,10 +240,16 @@ function readFiles(directory, files = []) {
     assert.deepEqual(await openBox(), deniedEdit, 'the original received the retried edit');
 
     // File → Download Editable Sources is also available while the writable UFO is clean.
-    await page.mouse.click(112, 15);
+    const menuItem = name => page.locator('#semantics').getByRole('menuitem', { name, exact: true });
+    const clickMenuItem = async name => {
+      const bounds = await menuItem(name).boundingBox();
+      assert.ok(bounds, `the menu shows ${name}`);
+      await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    };
+    await clickMenuItem('File');
     const [explicitCopy] = await Promise.all([
       page.waitForEvent('download'),
-      page.mouse.click(146, 191),
+      clickMenuItem('Download Editable Sources (.zip)'),
     ]);
     assert.match(explicitCopy.suggestedFilename(), /\.zip$/);
     assert.equal((await page.evaluate(() => window.runebender.state())).modified, false);

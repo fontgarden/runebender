@@ -16,19 +16,24 @@ function readTree(root, directory, out) {
   }
 }
 // Open the first grid cell, type the mixed-script proof and select the joined glyph and marks.
-// At 1280 × 800 these coordinates lie inside the ink of the Regular master.
+// The fixture hit positions are measured relative to the Glyph editor canvas.
 async function checkOpeningProof(page) {
   await page.mouse.dblclick(362, 105, { delay: 100 });
   await page.waitForFunction(() => window.runebender.state().mode === 'editor');
   const text = await page.getByRole('button', { name: 'Text', exact: true }).boundingBox();
   await page.mouse.click(text.x + text.width / 2, text.y + text.height / 2);
-  await page.mouse.click(560, 387);
+  const canvas = await page.locator('#semantics [aria-description^="Glyph editor:"]').boundingBox();
+  assert.ok(canvas, 'the Glyph editor canvas has bounds');
+  const clickInk = (x, y) => page.mouse.click(
+    canvas.x + canvas.width * x, canvas.y + canvas.height * y,
+  );
+  await clickInk(0.39, 0.62);
   await page.waitForFunction(() => document.activeElement?.id === 'text-input');
   await page.keyboard.insertText('A بَبِ A');
   for (const [x, y, glyph] of [
-    [745, 245, 'fatha-ar'], [625, 338, 'beh-ar.fina'], [641, 427, 'kasra-ar'],
+    [0.645, 0.345, 'fatha-ar'], [0.48, 0.515, 'beh-ar.fina'], [0.5, 0.672, 'kasra-ar'],
   ]) {
-    await page.mouse.click(x, y);
+    await clickInk(x, y);
     await page.waitForFunction(expected => window.runebender.state().glyph === expected, glyph);
   }
   const weight = page.getByRole('group', { name: 'Weight', exact: true }).getByRole('slider');
