@@ -16,7 +16,7 @@ use crate::application::font_model::FontModel;
 use crate::application::platform::{dialogs, export, script_jobs};
 use crate::application::view::canvas::grid::Cell;
 use runebender::GlyphCategory;
-use runebender::analysis::google_fonts::QaReport;
+use runebender::analysis::google_fonts::{QaProfile, QaReport, Severity};
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -28,18 +28,79 @@ pub(crate) enum Sort {
 
 type QaResult = Result<QaReport, String>;
 
+/// The profile and glyphset captured when a QA check starts.
+#[derive(Clone, Copy)]
+pub(crate) struct QaSettings {
+    pub(crate) profile: QaProfile,
+    pub(crate) glyphset: Option<&'static str>,
+}
+
+impl Default for QaSettings {
+    fn default() -> Self {
+        Self {
+            profile: QaProfile::default(),
+            glyphset: None,
+        }
+    }
+}
+
+/// Which findings the open QA panel displays.
+pub(crate) struct QaFilter(Vec<Severity>);
+
+impl Default for QaFilter {
+    fn default() -> Self {
+        Self(vec![Severity::Error, Severity::Fail, Severity::Warn])
+    }
+}
+
+impl QaFilter {
+    pub(crate) fn matches(&self, severity: Severity) -> bool {
+        self.0.contains(&severity)
+    }
+
+    pub(crate) fn toggle_severity(&mut self, severity: Severity) {
+        if let Some(index) = self.0.iter().position(|&shown| shown == severity) {
+            self.0.swap_remove(index);
+        } else {
+            self.0.push(severity);
+        }
+    }
+}
+
 /// An editor revision and the result slot owned by its QA worker.
 #[derive(Clone)]
 pub(crate) struct QaJob {
     pub(crate) revision: u64,
+    pub(crate) settings: QaSettings,
     pub(crate) finished: Arc<std::sync::Mutex<Option<QaResult>>>,
+}
+
+/// The completed report and the settings it checked.
+pub(crate) struct QaCompletion {
+    pub(crate) revision: u64,
+    pub(crate) settings: QaSettings,
+    pub(crate) result: QaResult,
 }
 
 /// QA state belonging to one open document.
 #[derive(Default)]
 pub(crate) struct QaState {
+    pub(crate) settings: QaSettings,
+    pub(crate) filter: QaFilter,
+    pub(crate) expanded_finding: Option<usize>,
     pub(crate) pending: Option<QaJob>,
-    pub(crate) report: Option<(u64, QaResult)>,
+    pub(crate) report: Option<QaCompletion>,
+}
+
+impl QaState {
+    pub(crate) fn publish(&mut self, revision: u64, settings: QaSettings, result: QaResult) {
+        self.report = Some(QaCompletion {
+            revision,
+            settings,
+            result,
+        });
+        self.expanded_finding = None;
+    }
 }
 
 /// The active sidebar selection: a category chip, a language group, or a

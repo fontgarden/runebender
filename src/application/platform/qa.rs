@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use runebender::analysis::google_fonts::QaInput;
 
-use crate::application::workspace::{QaJob, Workspace};
+use crate::application::workspace::{QaJob, QaSettings, Workspace};
 
 impl Workspace {
     pub(crate) fn start_google_fonts_qa(&mut self) {
@@ -15,13 +15,14 @@ impl Workspace {
             return;
         }
         let revision = self.font.project.document_revision();
+        let settings = self.jobs.qa.settings;
         #[cfg(not(target_arch = "wasm32"))]
         let snapshot = self.font.project.snapshot_for_worker();
         #[cfg(target_arch = "wasm32")]
-        let input = match QaInput::capture(&self.font.project, None) {
+        let input = match capture(&self.font.project, settings) {
             Ok(input) => input,
             Err(error) => {
-                self.jobs.qa.report = Some((revision, Err(error)));
+                self.jobs.qa.publish(revision, settings, Err(error));
                 return;
             }
         };
@@ -31,7 +32,7 @@ impl Workspace {
         let notifications = self.notifications.clone();
         #[cfg(not(target_arch = "wasm32"))]
         std::thread::spawn(move || {
-            let result = QaInput::capture(&snapshot, None).map(|input| input.run().0);
+            let result = capture(&snapshot, settings).map(|input| input.run().0);
             *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
             notifications.ready(crate::application::workspace::notifications::BackgroundJob::Qa);
         });
@@ -40,7 +41,9 @@ impl Workspace {
             let input = match serde_json::to_vec(&input) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    self.jobs.qa.report = Some((revision, Err(error.to_string())));
+                    self.jobs
+                        .qa
+                        .publish(revision, settings, Err(error.to_string()));
                     return;
                 }
             };
@@ -56,7 +59,11 @@ impl Workspace {
                 font_worker::preview_finished();
             });
         }
-        self.jobs.qa.pending = Some(QaJob { revision, finished });
+        self.jobs.qa.pending = Some(QaJob {
+            revision,
+            settings,
+            finished,
+        });
     }
 
     pub(crate) fn finish_google_fonts_qa(&mut self) {
@@ -69,8 +76,16 @@ impl Workspace {
             .unwrap_or_else(|error| error.into_inner())
             .take();
         if let Some(result) = finished {
-            self.jobs.qa.report = Some((job.revision, result));
+            self.jobs.qa.publish(job.revision, job.settings, result);
             self.jobs.qa.pending = None;
         }
     }
+}
+
+fn capture(
+    project: &runebender::font::project::Project,
+    settings: QaSettings,
+) -> Result<QaInput, String> {
+    QaInput::capture(project, settings.glyphset.map(str::to_owned))
+        .map(|input| input.with_profile(settings.profile))
 }

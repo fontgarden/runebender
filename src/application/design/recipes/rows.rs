@@ -87,6 +87,15 @@ pub(crate) struct Tile {
 /// The side of a tile, in logical pixels.
 pub(crate) const TILE_PX: f64 = 56.0;
 
+/// The semantic emphasis of a disclosure marker.
+#[derive(Clone, Copy)]
+pub(crate) enum DisclosureTone {
+    Neutral,
+    Positive,
+    Warning,
+    Danger,
+}
+
 /// One line of a group. Each variant is a complete row with its own
 /// typography, height, and color; a caller supplies only content.
 pub(crate) enum Row {
@@ -122,6 +131,11 @@ pub(crate) enum Row {
         items: Vec<String>,
         chosen: Option<usize>,
         on_pick: Pick,
+    },
+    /// Independently selectable pills with their current pressed states.
+    ToggleChips {
+        items: Vec<(String, bool)>,
+        on_toggle: Pick,
     },
     /// Two or three exclusive options as one segmented control.
     Choice {
@@ -160,6 +174,14 @@ pub(crate) enum Row {
         reason = "the vocabulary is closed: a row nothing uses yet is still part of it"
     )]
     Details { key: &'static str, rows: Vec<Self> },
+    /// An expandable result whose label and state belong to the caller.
+    Disclosure {
+        label: String,
+        tone: DisclosureTone,
+        open: bool,
+        on_toggle: Click,
+        rows: Vec<Self>,
+    },
     /// One of many, in one row: the caption and the chosen name. Clicking the row opens the
     /// list under it, and picking closes it again. For a choice too long to keep on screen.
     Dropdown {
@@ -301,7 +323,16 @@ fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
             items,
             chosen,
             on_pick,
-        } => chips(pal, items, chosen, on_pick).boxed(),
+        } => chips(
+            pal,
+            items
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| (item, chosen == Some(index))),
+            on_pick,
+        )
+        .boxed(),
+        Row::ToggleChips { items, on_toggle } => chips(pal, items, on_toggle).boxed(),
         Row::Choice {
             options,
             chosen,
@@ -324,6 +355,13 @@ fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
         .gap(Space::None)
         .boxed(),
         Row::Details { key, rows } => details(app, key, rows).boxed(),
+        Row::Disclosure {
+            label,
+            tone,
+            open,
+            on_toggle,
+            rows,
+        } => disclosure_view(app, label, tone, open, on_toggle, rows).boxed(),
         Row::Dropdown {
             key,
             caption,
@@ -454,26 +492,25 @@ pub(crate) fn picker(
 /// here from the dock width and an average glyph width.
 fn chips(
     pal: &Palette,
-    items: Vec<String>,
-    chosen: Option<usize>,
+    items: impl IntoIterator<Item = (String, bool)>,
     on_pick: Pick,
 ) -> impl WidgetView<Workspace> + use<> {
     const GLYPH_PX: f64 = 6.5;
     let budget = DOCK_WIDTH - 2.0 * Space::Lg.px() - 2.0 * Space::Md.px();
     let width = |w: &str| w.chars().count() as f64 * GLYPH_PX + 2.0 * Space::Md.px();
-    let mut lines: Vec<Vec<(usize, String)>> = Vec::new();
+    let mut lines: Vec<Vec<(usize, String, bool)>> = Vec::new();
     let mut used = 0.0;
-    for (i, word) in items.into_iter().enumerate() {
+    for (i, (word, active)) in items.into_iter().enumerate() {
         let w = width(&word);
         if lines.is_empty() || used + w + Space::Sm.px() > budget {
-            lines.push(vec![(i, word)]);
+            lines.push(vec![(i, word, active)]);
             used = w;
         } else {
             used += w + Space::Sm.px();
             lines
                 .last_mut()
                 .expect("a line was just pushed")
-                .push((i, word));
+                .push((i, word, active));
         }
     }
     let rows: Vec<_> = lines
@@ -481,9 +518,9 @@ fn chips(
         .map(|line| {
             let chips: Vec<_> = line
                 .into_iter()
-                .map(|(i, w)| {
+                .map(|(i, w, active)| {
                     let on_pick = on_pick.clone();
-                    chip(pal, w, chosen == Some(i), move |app| on_pick(app, i))
+                    chip(pal, w, active, move |app| on_pick(app, i))
                 })
                 .collect();
             row(Region::Inline, chips)
@@ -698,13 +735,40 @@ fn details_view(
     key: &'static str,
     rows: Vec<Row>,
 ) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
     // Details start closed, so the key's presence means open.
     let key = details_key(key);
-    let open = app.collapsed.contains(key);
+    disclosure_view(
+        app,
+        String::from("Details"),
+        DisclosureTone::Neutral,
+        app.collapsed.contains(key),
+        click(move |app| {
+            if !app.collapsed.remove(key) {
+                app.collapsed.insert(key.into());
+            }
+        }),
+        rows,
+    )
+}
+
+fn disclosure_view(
+    app: &Workspace,
+    title: String,
+    tone: DisclosureTone,
+    open: bool,
+    on_toggle: Click,
+    rows: Vec<Row>,
+) -> impl WidgetView<Workspace> + use<> {
+    let pal = &app.palette;
     let disclosure = ControlStyle::new(pal, ControlKind::Disclosure);
-    let inner: Vec<Box<AnyWidgetView<Workspace>>> = if open {
-        rows.into_iter().map(|r| row_view(app, r)).collect()
+    let marker_color = match tone {
+        DisclosureTone::Neutral => disclosure.ink(),
+        DisclosureTone::Positive => pal.role("accent"),
+        DisclosureTone::Warning => pal.role("warning"),
+        DisclosureTone::Danger => pal.role("danger"),
+    };
+    let inner: Vec<_> = if open {
+        rows.into_iter().map(|row| row_view(app, row)).collect()
     } else {
         Vec::new()
     };
@@ -712,27 +776,24 @@ fn details_view(
         Region::List,
         (
             sized_box(
-                button(
+                super::control(
                     disclosure,
                     row(
                         Region::Inline,
                         (
                             marker(
                                 if open { Marker::Open } else { Marker::Closed },
-                                disclosure.ink(),
+                                marker_color,
                             ),
-                            label("Details")
+                            label(title.clone())
                                 .text_size(TextSize::Caption.px())
-                                .color(disclosure.ink()),
-                            FlexSpacer::Flex(1.0),
+                                .color(disclosure.ink())
+                                .flex(1.0),
                         ),
                     ),
-                    move |app: &mut Workspace| {
-                        if !app.collapsed.remove(key) {
-                            app.collapsed.insert(key.into());
-                        }
-                    },
+                    move |app| on_toggle(app),
                 )
+                .accessibility_summary(title, if open { "Expanded" } else { "Collapsed" }.into())
                 .padding(Space::None),
             )
             .dims(Dimensions::new(Dim::Stretch, Dim::from(ControlSize::Row))),

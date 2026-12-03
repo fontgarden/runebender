@@ -42,6 +42,7 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `Field` | Caption over an input | A value you type |
 | `Picker` | A visible list with the current choice highlighted | A short list of models or files that should stay visible |
 | `Chips` | Small outlined pills over as many lines as needed | A set of words or tags |
+| `ToggleChips` | Pills with independent pressed states | Filters that can be combined |
 | `Dropdown` | A caption and the chosen name in one row; the list opens under it and closes on a pick | One of many, where the list is too long to keep on screen |
 | `Choice` | Segmented control | Two or three exclusive options |
 | `Primary` | Filled button, full width | The one thing the section is for |
@@ -54,6 +55,7 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `Specimen` | Shaped font proof lines | Sidebar spacing, waterfall, and script previews |
 | `KeyValue` | Name left, value right | Facts: steps, loss, folder |
 | `Details` | Disclosure, closed by default | Rows nobody needs every day |
+| `Disclosure` | Named toggle with an optional semantic marker | A result with metadata and related actions |
 | `Slider` | Caption and a slider | A value on a range |
 
 If a feature needs a row that is not here, add it to `Row` once, with a reason in its doc comment.
