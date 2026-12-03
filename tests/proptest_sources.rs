@@ -13,7 +13,37 @@ use runebender::text::shape::{ShapingFont, ShapingGlyph, ShapingSource};
 use serde_json::json;
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(24))]
+    #![proptest_config(ProptestConfig::with_cases(128))]
+
+    #[test]
+    fn malformed_source_fragments_do_not_panic(
+        fragment in proptest::collection::vec(prop_oneof![
+            Just("<".to_owned()),
+            Just("=".to_owned()),
+            Just("(".to_owned()),
+            Just("\"".to_owned()),
+            "[[:alnum:][:space:]]{0,8}",
+        ], 0..64),
+    ) {
+        let fragment = fragment.concat();
+        let scene = format!(r#"<svg><path d="{fragment}"/></svg>"#);
+        let _ = svg::svg_to_contours(&scene, 800.0, -200.0);
+        let _ = norad::Glyph::parse_raw(fragment.as_bytes());
+        let _ = designspace_from_str(&fragment);
+        let _ = glyphs_import::glyphs_to_ufo_files(&fragment);
+        let _ = plist::from_bytes::<plist::Value>(fragment.as_bytes());
+        let source = ShapingSource {
+            units_per_em: 1000.0,
+            glyphs: vec![ShapingGlyph {
+                name: "A".into(),
+                advance: 500.0,
+                height: 0.0,
+                unicodes: vec![65],
+            }],
+            features: fragment,
+        };
+        let _ = ShapingFont::build(&source);
+    }
 
     #[test]
     fn glif_geometry_survives_ufo_and_nufo_loading(

@@ -76,6 +76,13 @@ Tool versions and platform-specific commands are in the [CI workflow](../.github
 For dependency changes, run the root and browser advisory checks described there and review both lockfiles when both workspaces are affected.
 On laptops and hosts with less than 24 GiB of RAM, set `CARGO_BUILD_JOBS=2` and run Cargo and browser checks one at a time across all agents.
 Follow the [repository instructions](../AGENTS.md#build-and-test) for final cleanup.
+
+### Fuzz untrusted font inputs
+
+The standalone `fuzz/` workspace exercises GLIF, Designspace, Glyphs, Fontra, FEA, SVG, and Nufo inputs with bounded payload sizes.
+Run `cargo check --manifest-path fuzz/Cargo.toml --locked` to check the harnesses on the pinned toolchain.
+With cargo-fuzz and nightly installed, use `cargo +nightly fuzz run fuzz_designspace -- -max_len=16384` from the repository root.
+Each target has its own corpus and artifacts under `fuzz/`.
 Shared editor changes also need the [browser build and smoke checks](../web/README.md#browser-quality-checks).
 Use [headless screenshots](UI-DESIGN.md#headless-screenshots) for visual work, but do not treat screenshots as proof of native input, accessibility, or GPU behavior.
 See [engine benchmarks](development/BENCHMARKS.md) for repeatable performance measurements rather than timing a debug build.

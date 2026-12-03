@@ -1,0 +1,62 @@
+[package]
+name = "runebender-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+norad = "0.18"
+nufo = { path = "../crates/nufo" }
+runebender = { path = "..", default-features = false }
+tempfile = "3"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[[bin]]
+name = "fuzz_ufo_glif"
+path = "fuzz_targets/fuzz_ufo_glif.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_designspace"
+path = "fuzz_targets/fuzz_designspace.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_glyphs"
+path = "fuzz_targets/fuzz_glyphs.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_fontra"
+path = "fuzz_targets/fuzz_fontra.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_fea"
+path = "fuzz_targets/fuzz_fea.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_svg"
+path = "fuzz_targets/fuzz_svg.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "fuzz_nufo"
+path = "fuzz_targets/fuzz_nufo.rs"
+test = false
+doc = false

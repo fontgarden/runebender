@@ -16,6 +16,10 @@
 
 # Build artifacts and local review output.
 /target/
+/fuzz/target/
+/fuzz/artifacts/
+/fuzz/corpus/
+/fuzz/coverage/
 /web/node_modules/
 /output/
 
