@@ -134,7 +134,7 @@ The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work 
   Pinned full-font coverage remains available through `--features integration-fonts` and is required in CI.
 - CI separates production, auxiliary, and headless checks, audits both Cargo workspaces and browser packages weekly, and checks TOML formatting and spelling.
   Normal browser builds validate dependency pins without rewriting tracked manifests; pin updates are explicit.
-- Added a [contributor guide](CONTRIBUTING.md), [worker contract](WORKER-CONTRACT.md), and [reproducible engine benchmarks](BENCHMARKS.md).
+- Added a [contributor guide](CONTRIBUTING.md), [worker contract](development/WORKER-CONTRACT.md), and [reproducible engine benchmarks](development/BENCHMARKS.md).
 
 ## 0.1.0-alpha.1 — 2026-10-28
 

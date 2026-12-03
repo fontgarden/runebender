@@ -10,7 +10,7 @@
 //! the hand-written lookups is the order of the exported font.
 //! The values are those of one designspace location; no other master and no outline is read.
 //!
-//! This is the first part of the layout engine in `docs/ARABIC-TEXT-LAYOUT-PLAN.md`.
+//! This is the first part of the layout engine in `docs/design-notes/ARABIC-TEXT-LAYOUT-PLAN.md`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 

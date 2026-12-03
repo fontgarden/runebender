@@ -265,7 +265,7 @@ impl FontModel {
     /// changes; moving contour points changes none of them.
     /// When the feature code does not compile, `font` is built from the last feature code that
     /// compiled with the current values, and `error` says why on one line; see
-    /// `docs/ARABIC-TEXT-LAYOUT-PLAN.md`.
+    /// `docs/design-notes/ARABIC-TEXT-LAYOUT-PLAN.md`.
     /// `source` lets the edit canvas build the same font with the values of a gesture that is
     /// not committed yet; see [`LiveLayoutSource`].
     pub(crate) fn live_layout(&self, values: &[f64]) -> LiveLayout {

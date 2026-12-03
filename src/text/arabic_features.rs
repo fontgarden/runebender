@@ -42,7 +42,7 @@
 //! otherwise from `assets/data/arabic-skeletons.toml`.
 //! No mark class or anchor is written here: the mark features come from the anchors.
 //!
-//! See items 6.2 and 6.3 in `docs/ARABIC-TEXT-LAYOUT-PLAN.md`.
+//! See items 6.2 and 6.3 in `docs/design-notes/ARABIC-TEXT-LAYOUT-PLAN.md`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;

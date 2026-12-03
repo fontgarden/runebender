@@ -8,8 +8,8 @@ The command runs headlessly and leaves the sources and expectations untouched.
 runebender check-proof tests/fixtures/core/Core.designspace tests/fixtures/core/proofs.json
 ```
 
-The [Core manifest](../tests/fixtures/core/proofs.json) checks the same pair at weight 550 with kerning enabled and disabled.
-The [Arabic manifest](../tests/fixtures/arabic/proofs.json) checks a mark between two joining letters and includes a reference image.
+The [Core manifest](../../tests/fixtures/core/proofs.json) checks the same pair at weight 550 with kerning enabled and disabled.
+The [Arabic manifest](../../tests/fixtures/arabic/proofs.json) checks a mark between two joining letters and includes a reference image.
 Its reference drawings are geometric test fixtures.
 
 ## Record a case
@@ -39,7 +39,7 @@ Optional `rendering` settings set the proof dimensions, scale, margins, and base
 To protect an outline or mark from a visual regression even when advances and offsets stay the same, keep the reviewed PNG next to the manifest and set `reference_png` to its filename.
 The check compares decoded RGBA pixels and dimensions.
 When an output directory is requested, it includes both images for reference cases.
-Image checks use the [project's pinned Designbot renderer](CONTRIBUTING.md#native-test-prerequisites).
+Image checks use the [project's pinned Designbot renderer](../CONTRIBUTING.md#native-test-prerequisites).
 Placement-only checks run without it.
 
 ```sh

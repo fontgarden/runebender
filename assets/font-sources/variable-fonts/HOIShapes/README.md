@@ -60,7 +60,7 @@ It shows the source drawings, not a curved-interpolation preview.
 
 ## Validation and use
 
-Created on 2026-10-29 alongside the [HOI implementation plan](../../../../docs/HOI-RESEARCH-PLAN.md).
+Created on 2026-10-29 alongside the [HOI implementation plan](../../../../docs/design-notes/HOI-RESEARCH-PLAN.md).
 UFO validation and compatibility checking passed through `fontmake`, and a scratch TrueType variable font compiled successfully.
 Additional checks verified consistent point identities, contour topology, endpoint locations, unchanged fixed-square geometry, and compiled glyph bounds and widths at ten weights, including interior locations.
 The initial fixture validation used FontTools/ufo2ft/fontmake.

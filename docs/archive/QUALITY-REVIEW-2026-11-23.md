@@ -88,7 +88,7 @@ The posts are at <https://raphlinus.github.io/>.
 
 ## Measured baseline
 
-Record these in [the benchmark guide](../BENCHMARKS.md) when item 9.3 is done.
+Record these in [the benchmark guide](../development/BENCHMARKS.md) when item 9.3 is done.
 The machine is an Apple M4 Pro with 12 cores.
 
 | Measure | Value |

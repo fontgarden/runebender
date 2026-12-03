@@ -25,16 +25,16 @@ Finding a subtle fault without a reference, choosing the right number of font un
 
 - A live editor or a Unix headless session supplies `project_info`, `glyph_inventory`, `read_glyph` and `read_kerning`.
   The last two return revisions that can guard subsequent edits.
-  The headless host keeps changes in memory for the life of its process. [Agent reference](LOCAL-AI.md)
+  The headless host keeps changes in memory for the life of its process. [Agent reference](../LOCAL-AI.md)
 - A single `propose_edits` call can stage sidebearing changes to several glyphs in one source.
   The spacing prompt uses `translate` to move outlines, component offsets and anchors together, and `adjust_width` to change the advance.
   In a disposable copy of the Core Regular fixture, the CLI read A at 64 units on each side with an advance of 640.
   Translating by +8 and increasing the advance by 8 produced 72 left, 64 right and an advance of 648 in the proposal.
-  The foreground stayed at 64/64. [Spacing prompt](../skills/runebender-spacing-pass/SKILL.md) · [Operations](../src/font/edit_batch.rs)
+  The foreground stayed at 64/64. [Spacing prompt](../../skills/runebender-spacing-pass/SKILL.md) · [Operations](../../src/font/edit_batch.rs)
 - `experiment_fork` and `experiment_kern` can stage positive or negative pair values, explicit zeroes and deletions.
   The pair can use individual glyphs or existing left and right groups.
   The live API can read group membership but does not offer a group creation or membership edit.
-  Applying experimental kerning checks the revision of the whole root kerning table and groups, so two independently applied branches can conflict even if they worked on different pairs. [Kerning tools](../src/automation/live.rs) · [Experiment apply](../src/font/experiments.rs)
+  Applying experimental kerning checks the revision of the whole root kerning table and groups, so two independently applied branches can conflict even if they worked on different pairs. [Kerning tools](../../src/automation/live.rs) · [Experiment apply](../../src/font/experiments.rs)
 - The live `proof` tool can return drawings and numeric metrics for up to 256 named glyphs.
   The live `specimen` provides a Latin text comparison, and compiled proofs can shape specified text, features and variation locations.
   The proposal-layer proof lays glyphs out in a grid.
@@ -74,7 +74,7 @@ Choose the native editor session for the font copy with `editor_sessions` and `e
 If several editors are open, check the project path and source before proposing.
 All tools below are also available as `runebender agent call TOOL --session SOCKET --args JSON`.
 
-Agents can use the live MCP prompt `spacing-pass` or follow its [tool-by-tool instructions](../skills/runebender-spacing-pass/SKILL.md).
+Agents can use the live MCP prompt `spacing-pass` or follow its [tool-by-tool instructions](../../skills/runebender-spacing-pass/SKILL.md).
 If the designer asks to review an existing proposal, use `proposal_list` to find its task and glyph, then open that glyph and show the pending change.
 After the decision, use `read_glyph` to confirm the foreground's left sidebearing, right sidebearing and advance.
 

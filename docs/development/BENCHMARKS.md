@@ -184,7 +184,7 @@ Each row has three discarded warmups and fifteen measured samples, and prints th
 Each change row changes the value by a different amount in each sample, so no build finds its value in the cache.
 Copying the inputs for a change is outside the timer.
 One edit of one line in the editor costs about the sum of `LayoutInputs::from_project`, one warm change row and `shape one line`.
-Item 5.3 of [the Arabic text layout plan](ARABIC-TEXT-LAYOUT-PLAN.md) sets the budgets for that sum: 4 ms at 6,000 glyphs and 1 ms at 1,000 glyphs.
+Item 5.3 of [the Arabic text layout plan](../design-notes/ARABIC-TEXT-LAYOUT-PLAN.md) sets the budgets for that sum: 4 ms at 6,000 glyphs and 1 ms at 1,000 glyphs.
 
 Measured on 2026-11-23 at `4d1eb56` with Rust 1.96.1, macOS arm64, Apple M4 Pro and 48 GiB RAM, medians in milliseconds.
 Builds of other worktrees ran on the same host, so the figures are upper values.
@@ -290,7 +290,7 @@ Before the work of 2026-11-16 and 2026-11-17, the rebuild after an edit took 4.0
 Most of the 83 ms was reading the compiled preview font's glyph names one at a time, which costs glyphs squared.
 It does not rasterize or present those scenes, so its paint measurements cannot establish native frame rate.
 Its test-only preview compilation is synchronous; the native window compiles that preview on a worker.
-Use `RUNEBENDER_FRAME_STATS=1` in an agreed native interactive session to observe display cadence, and use the browser checks in [web/README.md](../web/README.md) for browser input and rendering.
+Use `RUNEBENDER_FRAME_STATS=1` in an agreed native interactive session to observe display cadence, and use the browser checks in [web/README.md](../../web/README.md) for browser input and rendering.
 Browser `renderMs` excludes pointer handling before rendering and is not an input-to-display latency measurement.
 
 ### Frame times of a working session
@@ -399,7 +399,7 @@ Synchronous capture on the browser UI thread took 31.2 ms at the median across f
 This measures `BrowserEditor::recovery_bundle` through the JavaScript byte-array return, before the IndexedDB write.
 This full-package capture established the baseline for incremental recovery.
 
-The [recovery benchmark](../web/recovery-bench.cjs) repeats the same six right-arrow nudges on the bundled two-master, 863-glyph Virtua designspace, with all 18 points of `exclam` selected.
+The [recovery benchmark](../../web/recovery-bench.cjs) repeats the same six right-arrow nudges on the bundled two-master, 863-glyph Virtua designspace, with all 18 points of `exclam` selected.
 It measures the actual recovery calls in Chrome 158 on the M4 Pro, waits for each IndexedDB transaction to commit, and compares forced full capture with the normal incremental mode in separate browser sessions.
 The first checkpoint establishes a complete base in both sessions and is outside the five-sample medians.
 The ranges below show the medians from two independent paired runs.
@@ -415,7 +415,7 @@ The first full captures took 16.1 and 25.5 ms in the incremental sessions.
 Subsequent captures write the current bytes of each changed GLIF over the stored base, so repeated changes to one glyph occupy one replacement record.
 Master selection and unapplied feature text can change without rewriting GLIFs.
 When a structural edit or a gap in the 64-revision layer journal prevents a safe delta, the transaction replaces the base and clears its old file records.
-The [browser recovery test](../web/recovery.cjs) verifies closed-tab restoration across two masters, undo, previous-format drafts, and an interrupted IndexedDB write followed by a retry.
+The [browser recovery test](../../web/recovery.cjs) verifies closed-tab restoration across two masters, undo, previous-format drafts, and an interrupted IndexedDB write followed by a retry.
 
 The browser quality check passed on WebGPU at 1× and 2× display densities and confirmed idle repaints stopped.
 Its 95th-percentile `renderMs` was 6.9 ms at 1× and 8.5 ms at 2×.
@@ -428,7 +428,7 @@ The Canvas2D fallback reuses an RGBA buffer and passes a borrowed view of Wasm m
 At 1280 × 800 CSS pixels and 2× density, this eliminates a 15.625 MiB copy from Wasm to JavaScript on each software repaint.
 
 The table shows the 95th-percentile duration of the browser render call, in milliseconds, from two runs per build in headless Chrome 158 on the M4 Pro at 2× density.
-The [renderer benchmark](../web/renderer-bench.cjs) scrolls the bundled Virtua glyph grid and drags a visible outline point in `exclam` for 72 animation callbacks per workload, discarding eight warmup repaints.
+The [renderer benchmark](../../web/renderer-bench.cjs) scrolls the bundled Virtua glyph grid and drags a visible outline point in `exclam` for 72 animation callbacks per workload, discarding eight warmup repaints.
 The comparison uses the same input and package with and without the presenter changes.
 
 | Backend | Grid scroll before | Grid scroll after | Point drag before | Point drag after |
@@ -461,7 +461,7 @@ The [large-font List profile](#large-font-glyph-list) below measures the cost of
 
 ## Large-font glyph List
 
-On December 1, 2026, the [List benchmark](../web/list-bench.cjs) compared Grid and List on the same M4 Pro in Chrome 158 with WebGPU, a 1280 × 800 viewport and 1× display density.
+On December 1, 2026, the [List benchmark](../../web/list-bench.cjs) compared Grid and List on the same M4 Pro in Chrome 158 with WebGPU, a 1280 × 800 viewport and 1× display density.
 The two single-master synthetic UFOs use four-point outlines, one Unicode and two kerning group memberships per glyph.
 The real-font case imported [Source Sans 3 Regular](https://github.com/adobe-fonts/source-sans/tree/272b22b02e097e8eff1372111f88b5ab6063499f/Upright/Instances/Regular/font.ufo) through the browser’s source folder picker.
 The editor loaded all 2,492 default-layer glyphs, and the UFO also contains a processed layer and 472 kerning groups.
@@ -492,7 +492,7 @@ Grid held at 130 accessibility DOM elements for both synthetic sizes and 179 for
 
 ### Virtualized glyph List
 
-The [List viewport](../src/application/view/canvas/list_viewport.rs) mounts the visible rows and up to two neighbors on either side.
+The [List viewport](../../src/application/view/canvas/list_viewport.rs) mounts the visible rows and up to two neighbors on either side.
 Each glyph button exposes its name, position in the filtered font, and column values as a single browser accessibility control.
 The scrollbar covers the full filtered font, and rows that stay mounted retain their focus identities.
 

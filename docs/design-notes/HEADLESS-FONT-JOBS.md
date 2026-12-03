@@ -1,6 +1,6 @@
 # Headless font jobs in Runebender
 
-For a runnable command and a checked-in fixture, start with [project proofs](PROJECT-PROOFS.md).
+For a runnable command and a checked-in fixture, start with [project proofs](../guides/PROJECT-PROOFS.md).
 The November 30 trials and proposed CLI extensions below record the design work.
 
 A book designer could ask a layout assistant, “Build this variable font and show me whether the title still fits at the heavier weight.”
@@ -40,11 +40,11 @@ For type, that argues for investing early in checking what a model made. [Blende
 Runebender’s Rust library builds independently of the window system.
 The executable dispatches font commands before opening the editor, but building that executable still requires the application feature, including windowing, audio and clipboard dependencies.
 The Unix headless editor can host the real in-memory workspace and its unsaved edits, but requires an initial glyph and drops those edits at exit.
-The disk MCP server can stage proposals, and a separate shell command can install them. [Module boundaries](ARCHITECTURE.md) · [Cargo features](../Cargo.toml) · [Headless host](../src/application/cli/agent_commands.rs) · [Disk tools](LOCAL-AI.md#33-disk-tools) · [Shell proposal commands](../src/application/cli/font_commands/proposals.rs)
+The disk MCP server can stage proposals, and a separate shell command can install them. [Module boundaries](../ARCHITECTURE.md) · [Cargo features](../../Cargo.toml) · [Headless host](../../src/application/cli/agent_commands.rs) · [Disk tools](../LOCAL-AI.md#33-disk-tools) · [Shell proposal commands](../../src/application/cli/font_commands/proposals.rs)
 
 A trial on November 30, 2026 used the checkout’s existing debug executable on a disposable copy of the Core family.
 Zeroing the Bold master’s A/V class kern from −64 changed the interpolated result at weight 550.
-The values below are the advance of A in the shaped string `AV`, in font units. [Core proof cases](../tests/fixtures/core/proofs.json)
+The values below are the advance of A in the shaped string `AV`, in font units. [Core proof cases](../../tests/fixtures/core/proofs.json)
 
 | Source | Kerning on | Kerning off | `check-proof` exit |
 | --- | ---: | ---: | ---: |
@@ -54,20 +54,20 @@ The values below are the advance of A in the shaped string `AV`, in font units. 
 HarfBuzz independently reproduced all four advances from the exported TTFs.
 The repository’s separate Arabic fixture also passed its glyph placement and reference-pixel checks for a fatha on joining behs.
 These cases demonstrate a useful unattended task with a known answer.
-Judging whether new spacing reads well across unfamiliar words is a different experiment. [HarfBuzz utilities](https://harfbuzz.github.io/utilities.html) · [Arabic proof case](../tests/fixtures/arabic/proofs.json) · [Spacing trial and its limits](AGENT-SPACING.md#example-proof-sheet)
+Judging whether new spacing reads well across unfamiliar words is a different experiment. [HarfBuzz utilities](https://harfbuzz.github.io/utilities.html) · [Arabic proof case](../../tests/fixtures/arabic/proofs.json) · [Spacing trial and its limits](../guides/AGENT-SPACING.md#example-proof-sheet)
 
 ## Working from a shell
 
 An agent with a checkout can discover a subcommand through `--help`, pass a file or JSON on stdin, filter a report locally, and save the successful invocation in the project’s build.
 It can also talk directly to an explicitly selected live Unix editor with `runebender agent call NAME --session SOCKET --args-file -`.
 A chat client without a shell can use MCP to discover operations and receive structured results and proof images.
-Both adapters should call the same typed Rust operation in process, with the same targeting, edit validation and result semantics. [CLI dispatch](../src/application/cli/agent_commands.rs) · [MCP tools and resources](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
+Both adapters should call the same typed Rust operation in process, with the same targeting, edit validation and result semantics. [CLI dispatch](../../src/application/cli/agent_commands.rs) · [MCP tools and resources](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)
 
 For a shell-only edit trial, the agent copied the Arabic fixture, read the revision of `beh-ar.init`, and piped a typed `set_anchor` edit to `propose_edits` to raise its top anchor by 24 font units.
 The foreground revision stayed the same until the agent installed the proposal on the copy.
 After installation, `check-proof` reported that the fatha’s vertical offset in **بَب** had moved from 320 to 344.
 The glyph sequence and advances stayed the same, and the rendered word differed from the approved reference image.
-This exercised source inspection, an actual edit and verification in context using the existing executable. [Arabic fixture](../tests/fixtures/arabic/proofs.json) · [Typed edits](../src/font/edit_batch.rs)
+This exercised source inspection, an actual edit and verification in context using the existing executable. [Arabic fixture](../../tests/fixtures/arabic/proofs.json) · [Typed edits](../../src/font/edit_batch.rs)
 
 **Fix target selection before promoting the CLI.**
 On the two-master Core fixture, `info` asks the caller to open the editor, while the disk tool `project_info` already lists both masters.
@@ -76,7 +76,7 @@ Passing that ID to the family’s `spacing-scan --source 0` selects Regular.
 Accept one unambiguous family-scoped source selector throughout and return it on every relevant result.
 Give an explicit file or session target precedence over environment defaults.
 Today the inherited `RUNEBENDER_LIVE_SESSION` can redirect even an explicit `agent call --font`.
-Test both cases by feeding the output of one command directly to the next. [File and session selection](../src/application/cli/agent_commands.rs) · [Family spacing scan](../src/application/cli/font_commands.rs)
+Test both cases by feeding the output of one command directly to the next. [File and session selection](../../src/application/cli/agent_commands.rs) · [Family spacing scan](../../src/application/cli/font_commands.rs)
 
 **Design for the cost of the whole task.**
 On this checkout, requesting all disk tool contracts returns 54,886 bytes for 12 tools, their contracts and the agent prompt.
@@ -85,7 +85,7 @@ Give `info` the family and axes, let a glyph query select metrics or geometry fo
 Read a family once per batch and reuse the compiled snapshot for multiple words or locations.
 Return small, versioned JSON by default in machine mode, send progress to stderr, and return paths for large images and outlines with the option to request detail.
 Accept complex edits from a file or stdin, validate the whole batch before applying it and return enough detail to recover from a stale revision or unsupported operation.
-The shell can handle iteration and filtering while Runebender owns font semantics such as moving a sidebearing with its anchors and components. [Existing stdin and result handling](../src/application/cli/agent_commands.rs) · [Selectable JSON fields in GitHub CLI](https://cli.github.com/manual/gh_help_formatting)
+The shell can handle iteration and filtering while Runebender owns font semantics such as moving a sidebearing with its anchors and components. [Existing stdin and result handling](../../src/application/cli/agent_commands.rs) · [Selectable JSON fields in GitHub CLI](https://cli.github.com/manual/gh_help_formatting)
 
 For example, the following proposed command would answer a typesetter’s question in one call.
 The JSON would give glyphs, advances and mark offsets, and the PNG would show the same run.
@@ -109,7 +109,7 @@ Score the font and artifact first, then compare time, tool calls, retries and to
    Start with `info`, `compile` and `check-proof` on a clean Linux CI machine.
    Publish a versioned executable with a checksum and one working example using the Core fixture.
    Placement checks should run with no display, GPU or model installed.
-   Advertise optional renderers separately so a client requesting pixel checks can detect a missing dependency before starting. [Cargo targets](../Cargo.toml) · [Project proof requirements](PROJECT-PROOFS.md)
+   Advertise optional renderers separately so a client requesting pixel checks can detect a missing dependency before starting. [Cargo targets](../../Cargo.toml) · [Project proof requirements](../guides/PROJECT-PROOFS.md)
 
 2. **Give callers a complete job with a small, versioned result.**
    Start by extending `check-proof` to write the font, report and any requested images from one strict compiled snapshot.
@@ -117,7 +117,7 @@ Score the font and artifact first, then compare time, tool calls, retries and to
    A saved result should name the input digest, compiler and renderer when used, proof recipe, output digest and failing cases.
    A caller can then verify that the font it delivers is the one Runebender checked.
    Use the same request and result from shell and MCP, and keep the existing low-level tools available for unusual edits.
-   Test whether a new client can finish the ordinary job from a brief description and an example. [Compile command](../src/application/cli/font_commands.rs) · [Proof command](../src/application/cli/proof_check.rs) · [Existing proof metadata](../src/automation/agent_proof.rs) · [Agent tool evaluation](https://www.anthropic.com/research/writing-tools-for-agents)
+   Test whether a new client can finish the ordinary job from a brief description and an example. [Compile command](../../src/application/cli/font_commands.rs) · [Proof command](../../src/application/cli/proof_check.rs) · [Existing proof metadata](../../src/automation/agent_proof.rs) · [Agent tool evaluation](https://www.anthropic.com/research/writing-tools-for-agents)
 
 3. **Make a proposed change outlive its session.**
    For editing jobs, capture a named source revision, stage edits on a detached copy and return the editable candidate, a scoped change record and before/after word proofs.
@@ -127,20 +127,20 @@ Score the font and artifact first, then compare time, tool calls, retries and to
    Publish a completed manifest only when its artifacts are readable, and let an exact retry retrieve that result by job ID.
    Reuse of that ID with different inputs should report a conflict.
    Recheck the source and affected dependencies before applying to a live project, then apply the reviewed change as one undo step.
-   A stale result should still open for comparison. [Detached source export](../src/font/project/save_as.rs) · [Design context](../src/automation/context.rs) · [Workflow follow-up](BACKLOG.md#agent-and-model-workflows)
+   A stale result should still open for comparison. [Detached source export](../../src/font/project/save_as.rs) · [Design context](../../src/automation/context.rs) · [Workflow follow-up](../BACKLOG.md#agent-and-model-workflows)
 
 4. **Design the human handoff around the word.**
    A person coming from a layout app should first see their own text, weight and feature settings, with the difference highlighted.
    From that word they should be able to reach the affected glyph, anchor or kerning pair and keep drawing.
    Native Agent Proof already compares words for a single proposed glyph.
    Extend that interaction to a saved result with several related changes, then let the browser open the same result for lightweight review.
-   Prioritize a proof that can travel with the font over requiring two live editors to share a connection. [Current Agent Proof workflow](AGENT-SPACING.md#review-a-proposed-change-in-the-editor) · [Browser source handling](../web/README.md)
+   Prioritize a proof that can travel with the font over requiring two live editors to share a connection. [Current Agent Proof workflow](../guides/AGENT-SPACING.md#review-a-proposed-change-in-the-editor) · [Browser source handling](../../web/README.md)
 
 Keep model selection in the calling application.
 A layout assistant, a local model and a CI script can all request the same deterministic proof.
 For a later hosted service, start with the built-in operations and a caller-owned output directory.
 The present external-worker contract runs trusted local programs.
-Running uploaded jobs for unrelated users would require isolated workers and host-enforced access to inputs, outputs and source writes. [Worker contract](WORKER-CONTRACT.md) · [Existing tool effects](../src/automation/tool_contracts.rs)
+Running uploaded jobs for unrelated users would require isolated workers and host-enforced access to inputs, outputs and source writes. [Worker contract](../development/WORKER-CONTRACT.md) · [Existing tool effects](../../src/automation/tool_contracts.rs)
 
 ## How to decide what to build next
 
@@ -157,7 +157,7 @@ Include a clean control, an intentionally tight design choice, held-out words an
 Have the designer judge before/after words blind and compare the review time with doing the task by hand.
 Record false alarms, accepted corrections, unintended source changes and cost per accepted edit.
 Interrupt the job once and change the working source once to exercise recovery and stale review.
-If the chief failure is poor judgment, improve the evidence and evaluation corpus before adding more generators or parallel agents. [Existing Virtua experiments](AGENT-SPACING.md#an-initial-bounded-trial)
+If the chief failure is poor judgment, improve the evidence and evaluation corpus before adding more generators or parallel agents. [Existing Virtua experiments](../guides/AGENT-SPACING.md#an-initial-bounded-trial)
 
 The same contract would support a more creative brief such as “draw two alternate R legs for this title and keep the advance.”
 Each candidate could carry its contours, source revision and proof in the title alongside the original.

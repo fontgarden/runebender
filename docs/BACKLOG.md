@@ -23,9 +23,9 @@ The final section records substantial questions that still need a reproducer or 
 
 ## Agent and model workflows
 
-- Review Virtua draft quality with a known-sketch control and a fresh medial Arabic sample. Follow the [brush trial](VIRTUA-REGULAR-TESTING.md) and record which drafts preserve the intended joins and structure and how much correction they need.
+- Review Virtua draft quality with a known-sketch control and a fresh medial Arabic sample. Follow the [brush trial](guides/VIRTUA-REGULAR-TESTING.md) and record which drafts preserve the intended joins and structure and how much correction they need.
 - Make local chat server startup cancellable. [The llama.cpp launcher] polls until a deadline, so verify that cancelling during readiness waiting stops the owned child and clears the pending request.
-- Define recovery and authorization for detached headless jobs before adding durable execution. The [headless jobs design record](HEADLESS-FONT-JOBS.md#decisions-to-make-now) captures the proposed run identity, proof, and publication boundaries.
+- Define recovery and authorization for detached headless jobs before adding durable execution. The [headless jobs design record](design-notes/HEADLESS-FONT-JOBS.md#decisions-to-make-now) captures the proposed run identity, proof, and publication boundaries.
 
 ## Architecture and performance
 
@@ -36,7 +36,7 @@ The final section records substantial questions that still need a reproducer or 
 
 - Reproduce macOS Quit with a dirty font, unapplied text, and active jobs before changing the termination path. [Nov 23 data safety](archive/QUALITY-REVIEW-2026-11-23.md#phase-1-data-safety)
 - Recheck the reported canvas and graph input defects with real pointer and keyboard events, especially focus during metrics editing and cancellation during a drag. [Nov 9 canvas and graph findings](archive/AUDIT-2026-11-09.md#5-other-bugs)
-- Measure rebuild and background-job costs before scheduling broad state or supervisor refactors. [Nov 23 reactive architecture](archive/QUALITY-REVIEW-2026-11-23.md#phase-4-reactive-architecture) · [Baseline and recent measurements](BENCHMARKS.md)
+- Measure rebuild and background-job costs before scheduling broad state or supervisor refactors. [Nov 23 reactive architecture](archive/QUALITY-REVIEW-2026-11-23.md#phase-4-reactive-architecture) · [Baseline and recent measurements](development/BENCHMARKS.md)
 - Qualify persistence and interaction through the deployed browser iframe. The local browser tests cover core flows, and the [browser review](archive/ENGINEERING-REVIEW-2026-11-25.md#browser-usability-research--november-25-2026) records the deployment and input cases to exercise.
 - Recheck the [audit’s local tooling and file-handling findings](archive/AUDIT-2026-11-09.md#3-security) against the current code before treating individual reports as open defects.
 

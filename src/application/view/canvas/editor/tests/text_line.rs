@@ -5,7 +5,7 @@
 
 //! Tests of the text line during gestures and refreshes, on the repository-owned Arabic
 //! fixture: live values during a drag (rule 4) and the anchored view (rule 8) of section 5.2
-//! in `docs/ARABIC-TEXT-LAYOUT-PLAN.md`.
+//! in `docs/design-notes/ARABIC-TEXT-LAYOUT-PLAN.md`.
 
 use super::*;
 use crate::application::editor::tools::text::{TextInputs, TextState};

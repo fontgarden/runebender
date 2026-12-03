@@ -88,7 +88,7 @@ Native Linux and Windows execution, a physical microphone, native screen-reader 
 A designer can now check a specific word at a specific weight in the editor and keep its approved glyph positions or rendering in the font repository.
 The same compiler and proof code runs when the team reviews a change.
 For example, the Arabic case checks that two letters still join around a vowel mark and that the mark lands at the approved position.
-A lookup trace lets an engineer inspect which compiled substitution or positioning step produced the change. [Project-owned proofs](../PROJECT-PROOFS.md)
+A lookup trace lets an engineer inspect which compiled substitution or positioning step produced the change. [Project-owned proofs](../guides/PROJECT-PROOFS.md)
 
 The next competitor feature I would copy is a kerning review queue built from real words.
 The current proof command already supplies a regression check for a pair at a chosen weight.
@@ -107,4 +107,4 @@ Runebender's Fontra adapter preserves the native component payload in supported 
 The first milestone would be opening an existing variable component, changing one local axis, undoing the change, and reopening it in Fontra. [Fontra's variable-component design](https://fontra.xyz/Fontra_ATypI_2023.pdf) · [Adapter and its documented limits](../../src/formats/fontra.rs)
 
 Interactive performance needs its own evidence.
-Use the project's release-build benchmarks and compare two revisions on the same machine before making a latency claim. [Runebender benchmarks](../BENCHMARKS.md) · [Zed performance measurements](https://zed.dev/docs/development#performance-measurements)
+Use the project's release-build benchmarks and compare two revisions on the same machine before making a latency claim. [Runebender benchmarks](../development/BENCHMARKS.md) · [Zed performance measurements](https://zed.dev/docs/development#performance-measurements)

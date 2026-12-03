@@ -1,7 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! How font-engine operations scale with glyph count; see `docs/BENCHMARKS.md`.
+//! How font-engine operations scale with glyph count; see `docs/development/BENCHMARKS.md`.
 //!
 //! Each size is a two-master designspace on disk. Every operation runs once per size, because
 //! the point is the growth from one size to the next, not a precise time for one size.

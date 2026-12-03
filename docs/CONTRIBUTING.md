@@ -25,7 +25,7 @@ The clone and Cargo commands apply on macOS too; only the package installation i
 Use the [local native build instructions](../README.md#local-native-builds) to launch the editor.
 See the [installation guide](https://runebender.org/docs/install.html) for Windows prerequisites and support limits; Windows desktop support is not a release guarantee.
 The browser has a separate workspace and lockfile: follow [web/README.md](../web/README.md) for its tools, preparation, build, and Playwright checks.
-Local models are optional for ordinary development; follow the [local AI setup guide](https://runebender.org/docs/local-ai-setup.html), [model package reference](LOCAL-MODELS.md), and [worker contract](WORKER-CONTRACT.md) rather than installing model runtimes for every test.
+Local models are optional for ordinary development; follow the [local AI setup guide](https://runebender.org/docs/local-ai-setup.html), [model package reference](guides/LOCAL-MODELS.md), and [worker contract](development/WORKER-CONTRACT.md) rather than installing model runtimes for every test.
 
 ## Native test prerequisites
 
@@ -78,7 +78,7 @@ On laptops and hosts with less than 24 GiB of RAM, set `CARGO_BUILD_JOBS=2` and 
 Follow the [repository instructions](../AGENTS.md#build-and-test) for final cleanup.
 Shared editor changes also need the [browser build and smoke checks](../web/README.md#browser-quality-checks).
 Use [headless screenshots](UI-DESIGN.md#headless-screenshots) for visual work, but do not treat screenshots as proof of native input, accessibility, or GPU behavior.
-See [engine benchmarks](BENCHMARKS.md) for repeatable performance measurements rather than timing a debug build.
+See [engine benchmarks](development/BENCHMARKS.md) for repeatable performance measurements rather than timing a debug build.
 Report the commands actually run, their results, and any missing prerequisites; never silently skip a meaningful assertion to make a check pass.
 
 ## Dependency updates

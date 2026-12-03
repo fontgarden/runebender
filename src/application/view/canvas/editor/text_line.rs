@@ -3,7 +3,7 @@
 
 //! The text line of the edit canvas during gestures and refreshes.
 //!
-//! Two rules of section 5.2 in `docs/ARABIC-TEXT-LAYOUT-PLAN.md` are kept here.
+//! Two rules of section 5.2 in `docs/design-notes/ARABIC-TEXT-LAYOUT-PLAN.md` are kept here.
 //!
 //! - Rule 4: a gesture shows its values in the line in the same frame.
 //!   A point, anchor, sidebearing or kerning drag keeps its edit in a draft until the pointer is

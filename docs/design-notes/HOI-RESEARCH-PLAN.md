@@ -54,8 +54,8 @@ Initial Runebender tests found that FontTools had emitted unsupported legacy `so
 Those redundant default-master flags were removed from the synthetic Designspace without changing any source drawings or axis locations.
 ### Implemented contract
 
-The [scoped metadata model](../src/font/model/hoi_trajectories.rs) has one extension key, reader, and writer.
-The canonical Designspace owns its source payload, and [Project HOI operations](../src/font/hoi.rs) validate new or edited records before installation.
+The [scoped metadata model](../../src/font/model/hoi_trajectories.rs) has one extension key, reader, and writer.
+The canonical Designspace owns its source payload, and [Project HOI operations](../../src/font/hoi.rs) validate new or edited records before installation.
 Installing or removing supported records changes the document revision and Designspace dirty state without modifying endpoint layers.
 Unchanged suspended records can be retained while another record is removed.
 Malformed, unknown-version, and unknown-field payloads remain opaque and cannot be overwritten by the new editing API.
@@ -251,7 +251,7 @@ This preserves real spacing and positional changes; it does not conceal the box'
 Preview rejects trajectory edits from pointer input and editing commands; switching modes preserves selection and discards any unfinished pointer draft without committing it.
 The Preview controls stay above the editing controls so their position does not jump when changing mode.
 
-[HOI Shapes Letters](../assets/font-sources/variable-fonts/HOIShapesLetters/HOIShapesLetters.designspace) adds Virtua's real `a` to a separate demo beside the other font sources.
+[HOI Shapes Letters](../../assets/font-sources/variable-fonts/HOIShapesLetters/HOIShapesLetters.designspace) adds Virtua's real `a` to a separate demo beside the other font sources.
 The live playground had unsaved edits and the current live protocol cannot create glyphs, so it was left untouched.
 The copied Regular and Bold GLIFs are byte-identical to Virtua's originals, including advance widths and anchors; Bold remains an unfinished source drawing.
 Light repeats Regular, and the demo's Regular/Bold interval is 400–900 rather than Virtua's 400–700.
@@ -274,12 +274,12 @@ The earlier general browser splitter-cursor failure remains outside this follow-
 
 ### Try Phase 3 locally
 
-For a real glyph, open [HOI Shapes Letters](../assets/font-sources/variable-fonts/HOIShapesLetters/HOIShapesLetters.designspace), open `a`, and press `I`.
+For a real glyph, open [HOI Shapes Letters](../../assets/font-sources/variable-fonts/HOIShapesLetters/HOIShapesLetters.designspace), open `a`, and press `I`.
 Use **Regular to Bold**, bend a connection in **Edit Paths**, then choose **Preview** and move the Progress slider.
 The running application needs the updated build to display the new Preview choice.
 
 
-Open [HOI Shapes Playground](../assets/font-sources/variable-fonts/HOIShapesPlayground/HOIShapes.designspace) in Runebender, open `box`, and press `I`.
+Open [HOI Shapes Playground](../../assets/font-sources/variable-fonts/HOIShapesPlayground/HOIShapes.designspace) in Runebender, open `box`, and press `I`.
 Drag a connection to bend its path; use the easing buttons and Progress slider to try the transition.
 Save your experiments in this font.
 
@@ -453,9 +453,9 @@ Treat these observations as source inspection rather than runtime validation.
 | --- | --- |
 | Metadata | A typed HOI model, `src/font/model/hoi.rs`, stored per-point intermediate positions under `com.runebender.hoiIntermediate` (deleted 2026-11-17) |
 | Evaluation | `hoi_quad_at` in `src/formats/metadata/lib_keys.rs` evaluated a quadratic passing through the specified position at the midpoint (deleted 2026-11-17) |
-| Integration | [Project interpolation](../src/font/project.rs) applied a per-node quadratic override after ordinary interpolation and provides trajectory sampling |
+| Integration | [Project interpolation](../../src/font/project.rs) applied a per-node quadratic override after ordinary interpolation and provides trajectory sampling |
 | Mutation | The canonical draft API in `src/font/babelfont/edit_components.rs` provided `set_hoi_intermediates` (deleted 2026-11-17) |
-| Compilation | [Compiler snapshot](../src/font/compiler/mod.rs) consumes canonical geometry and registered sources; automatic HOI baking was not established by the inspection |
+| Compilation | [Compiler snapshot](../../src/font/compiler/mod.rs) consumes canonical geometry and registered sources; automatic HOI baking was not established by the inspection |
 
 The existing approach is restricted to the first axis, global endpoint sources, and one quadratic midpoint per marked point.
 It addresses points by contour and point indices, which require careful treatment when topology or ordering changes.
@@ -624,18 +624,18 @@ Independent easing proposed for Runebender must also be checked against the docu
 
 #### Runebender import support does not establish HOI support
 
-The current [foreign-source load path](../src/font/project.rs) calls Runebender's own Glyphs or Fontra adapter to create a working UFO/designspace representation.
+The current [foreign-source load path](../../src/font/project.rs) calls Runebender's own Glyphs or Fontra adapter to create a working UFO/designspace representation.
 It does not simply ask Babelfont to convert every input format losslessly.
 
-The [Glyphs importer](../src/formats/glyphs_import.rs) targets Glyphs 2/3 through Rust `glyphslib` 0.2.7.
+The [Glyphs importer](../../src/formats/glyphs_import.rs) targets Glyphs 2/3 through Rust `glyphslib` 0.2.7.
 Its point conversion creates UFO points from coordinates, type, and smoothness, without transferring node attributes or identifiers.
 The dependency's node type has user data but no explicit Glyphs 4 HOI attribute model.
 No Glyphs 4 HOI import mapping was found.
-The [write-back adapter](../src/formats/glyphs_export.rs) documents loss of node user data and path attributes on rebuilt edited layers.
+The [write-back adapter](../../src/formats/glyphs_export.rs) documents loss of node user data and path attributes on rebuilt edited layers.
 Keeping an unedited foreign-source payload is different from making its HOI usable in the UFO working copy.
 Whether particular Glyphs 4 files parse at all has not been tested here.
 
-The [Fontra adapter](../src/formats/fontra.rs) reads basic outlines and full font sources, but explicitly omits cross-axis mappings, sparse and intermediate glyph sources, local glyph axes, and variable-component locations.
+The [Fontra adapter](../../src/formats/fontra.rs) reads basic outlines and full font sources, but explicitly omits cross-axis mappings, sparse and intermediate glyph sources, local glyph axes, and variable-component locations.
 It bypasses the pinned Babelfont Fontra loader because that loader is incomplete, as documented in the module header.
 These gaps can affect both ordinary variations and a future linked-axis HOI conversion.
 Opening `.fontra` is therefore not a claim of complete variation interchange.
@@ -961,15 +961,15 @@ New small modules may be added within the owning area when they keep evaluation,
 
 | Concern | Existing entry points and planned responsibility |
 | --- | --- |
-| Canonical records and axes | [scoped HOI model](../src/font/model/hoi_trajectories.rs), [designspace model](../src/font/model/designspace.rs), [variable identities](../src/font/variable.rs): scoped records, persistent rebinding, source arrangement validation |
-| Evaluation and sampling | [HOI scope and binding](../src/font/hoi.rs), [Project](../src/font/project.rs), [interpolation](../src/font/interpolation.rs), [legacy evaluator](../src/formats/metadata/lib_keys.rs): one engine evaluation path and bounded bake preparation |
-| Mutations and history | [canonical draft operations](../src/font/babelfont/edit_components.rs), [point edits](../src/font/babelfont/edit_points.rs), [history](../src/font/history.rs): transactions, topology invalidation, undo/redo |
-| Native and browser persistence | [persistence](../src/font/persistence/mod.rs), [memory packages](../src/font/persistence/memory.rs), [UFO projection](../src/font/babelfont/ufo_projection.rs): versioned codec, exact preservation, no writes to protected GLIFs |
-| Foreign adapters | [Glyphs import](../src/formats/glyphs_import.rs), [Glyphs export](../src/formats/glyphs_export.rs), [Fontra](../src/formats/fontra.rs): capability diagnostics and opaque retention, later semantic conversions |
-| Static and variable compilation | [compiler](../src/font/compiler/mod.rs): immutable evaluated/baked snapshots, cache invalidation, shared preview/export behavior |
-| User intent | [commands](../src/application/editor/commands.rs), [tools](../src/application/editor/tools/mod.rs), [actions](../src/application/actions.rs): mode, gestures, selection, easing, joins, and target fitting |
-| Presentation | [canvas](../src/application/view/canvas/), [panels](../src/application/view/panels/), [design system](../src/application/design/mod.rs): endpoint ghosts, controls, progress, and export comparison |
-| Host integration | [browser guide](../web/README.md): shared behavior, package saves, build and interaction checks |
+| Canonical records and axes | [scoped HOI model](../../src/font/model/hoi_trajectories.rs), [designspace model](../../src/font/model/designspace.rs), [variable identities](../../src/font/variable.rs): scoped records, persistent rebinding, source arrangement validation |
+| Evaluation and sampling | [HOI scope and binding](../../src/font/hoi.rs), [Project](../../src/font/project.rs), [interpolation](../../src/font/interpolation.rs), [legacy evaluator](../../src/formats/metadata/lib_keys.rs): one engine evaluation path and bounded bake preparation |
+| Mutations and history | [canonical draft operations](../../src/font/babelfont/edit_components.rs), [point edits](../../src/font/babelfont/edit_points.rs), [history](../../src/font/history.rs): transactions, topology invalidation, undo/redo |
+| Native and browser persistence | [persistence](../../src/font/persistence/mod.rs), [memory packages](../../src/font/persistence/memory.rs), [UFO projection](../../src/font/babelfont/ufo_projection.rs): versioned codec, exact preservation, no writes to protected GLIFs |
+| Foreign adapters | [Glyphs import](../../src/formats/glyphs_import.rs), [Glyphs export](../../src/formats/glyphs_export.rs), [Fontra](../../src/formats/fontra.rs): capability diagnostics and opaque retention, later semantic conversions |
+| Static and variable compilation | [compiler](../../src/font/compiler/mod.rs): immutable evaluated/baked snapshots, cache invalidation, shared preview/export behavior |
+| User intent | [commands](../../src/application/editor/commands.rs), [tools](../../src/application/editor/tools/mod.rs), [actions](../../src/application/actions.rs): mode, gestures, selection, easing, joins, and target fitting |
+| Presentation | [canvas](../../src/application/view/canvas), [panels](../../src/application/view/panels), [design system](../../src/application/design/mod.rs): endpoint ghosts, controls, progress, and export comparison |
+| Host integration | [browser guide](../../web/README.md): shared behavior, package saves, build and interaction checks |
 
 Keep Babelfont/fontdrasil/Norad conversion behind existing adapters and keep UI state out of the engine.
 Use Project mutations and save paths rather than writing metadata directly from a canvas tool.
@@ -1012,8 +1012,8 @@ Phase 1, Phase 2, and Phase 3 application changes and runtime checks are recorde
 
 ### Prepared synthetic fixture
 
-At Eli's request, [HOI Shapes](../assets/font-sources/variable-fonts/HOIShapes/README.md) is the first development fixture.
-Open [HOIShapes.designspace](../assets/font-sources/variable-fonts/HOIShapes/HOIShapes.designspace) to load Light 100, Regular 400, and Bold 900.
+At Eli's request, [HOI Shapes](../../assets/font-sources/variable-fonts/HOIShapes/README.md) is the first development fixture.
+Open [HOIShapes.designspace](../../assets/font-sources/variable-fonts/HOIShapes/HOIShapes.designspace) to load Light 100, Regular 400, and Bold 900.
 The four visible glyphs are a moving square, a moving cubic circle, a two-contour ring, and a fixed square, mapped to `ABCD`.
 The unequal intervals exercise neighboring-span joins, while the fixed square provides an unaffected-glyph control and a coincident-endpoint case.
 Sources have explicit point identifiers and matching topology across masters.

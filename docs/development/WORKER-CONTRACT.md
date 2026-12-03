@@ -1,7 +1,7 @@
 # External workflow worker contract
 
 This is the offline worker protocol for Runebender's graph runner and native Local AI adapter.
-For model installation and feature limits, see the [local AI reference](LOCAL-AI.md) and [local model packages](LOCAL-MODELS.md).
+For model installation and feature limits, see the [local AI reference](../LOCAL-AI.md) and [local model packages](../guides/LOCAL-MODELS.md).
 
 ## Discovery, Rows inputs, and caching
 

@@ -234,4 +234,4 @@ Playwright/Chrome variables and `RUNEBENDER_PROOFS` set to a capture directory.
 The browser uses the shared in-window header; macOS normally keeps its OS menus.
 
 The HOI preservation check also compares scoped trajectory metadata when present.
-Set `RUNEBENDER_HOI_SOURCE` to the generated Phase 2 proof's `source/` directory to exercise the authored package; see `docs/HOI-RESEARCH-PLAN.md` for its generation command.
+Set `RUNEBENDER_HOI_SOURCE` to the generated Phase 2 proof's `source/` directory to exercise the authored package; see `docs/design-notes/HOI-RESEARCH-PLAN.md` for its generation command.

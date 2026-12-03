@@ -1,7 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Fixed synthetic font-engine workloads; see `docs/BENCHMARKS.md` for timing boundaries.
+//! Fixed synthetic font-engine workloads; see `docs/development/BENCHMARKS.md` for timing boundaries.
 
 use std::fs;
 use std::hint::black_box;

@@ -1,7 +1,7 @@
 # Local AI reference
 
 Look up in-editor features, agent tools, runtimes, and model locations here.
-For installation, see [local model packages](LOCAL-MODELS.md).
+For installation, see [local model packages](guides/LOCAL-MODELS.md).
 
 Update this reference when a feature, tool, prompt, model location, environment variable, or runtime changes.
 `tests/local_ai_reference.rs` checks the tool and prompt lists against the registries and verifies repository paths.
@@ -149,7 +149,7 @@ Sources: `src/application/view/canvas/proof.rs`, `src/application/editor/tools/r
   Files are grouped by family, width and slope, with real weight selection and no synthetic bold.
   The sample file is read again within a second of a change, as the reference folder is.
   Proof settings are session-only; reference choices persist as the files in that folder.
-  See [Proof reference fonts](PROOF-REFERENCES.md) for the shared native/live-web convention.
+  See [Proof reference fonts](guides/PROOF-REFERENCES.md) for the shared native/live-web convention.
 - Agents and local Chat can call `review_proof` after reading `editor_context`.
   It captures the same Before/Working or selected proposal and reference drawings, with a shared fit and explicit source/glyph/revision guards.
   Designbot renders the captured scene outside the editor thread; the model receives an image attachment, not base64 text.
@@ -286,7 +286,7 @@ The `design_context` tool and the Chat prompt read these files.
 `runebender agent tools` does not list the three host tools `editor_sessions`,
 `editor_connect` and `export_proof`. MCP `tools/list` lists all of them.
 
-See the [Antigravity setup and spacing test](ANTIGRAVITY.md) to run these tools from a Gemini session in the App or CLI.
+See the [Antigravity setup and spacing test](guides/ANTIGRAVITY.md) to run these tools from a Gemini session in the App or CLI.
 
 ### 3.2 Live tools
 
@@ -317,7 +317,7 @@ Agent Proof opens Text mode with the same sample in the Working and Proposal car
 The agent can accept or reject the proposal after the designer decides in the client.
 Send `expected_document_epoch` and the reviewed `expected_document_revision` on `proposal_install` or `proposal_discard` to bind that decision to the comparison.
 An accepted change takes effect in the live document and can be saved from the editor.
-See the [spacing review workflow](AGENT-SPACING.md) for a sample request.
+See the [spacing review workflow](guides/AGENT-SPACING.md) for a sample request.
 
 **Selection and review in the live editor**
 
@@ -407,7 +407,7 @@ Model roots: `RUNEBENDER_MODELS` or `~/Runebender/models`, the older
 
 A `presets.ini` at the model root holds each chat model's settings for a shared
 `llama-server` in router mode, one section per folder name; see
-[the shared model server](LOCAL-MODELS.md#one-server-for-every-local-agent).
+[the shared model server](guides/LOCAL-MODELS.md#one-server-for-every-local-agent).
 
 The editor downloads no models. `scripts/bundle_llama.py` copies a pinned
 `llama-server` build into the macOS app bundle.

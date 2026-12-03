@@ -287,7 +287,7 @@ Phases 1 to 4 are the new system; phases 5 to 7 build on it.
       Move to 0.15 or later, which has the message callback for the debugger, together with a later move to fontc 2.
       `parley` keeps its own `harfrust` 0.5.2 until it is updated.
 - [x] 0.4 Put the timing probe into `benches/` so every later phase can be measured.
-      Done in `benches/layout_tables.rs`; [the benchmark guide](BENCHMARKS.md#layout-tables) gives the rows and the current numbers.
+      Done in `benches/layout_tables.rs`; [the benchmark guide](../development/BENCHMARKS.md#layout-tables) gives the rows and the current numbers.
 
 ### Phase 1: layout tables from live values
 

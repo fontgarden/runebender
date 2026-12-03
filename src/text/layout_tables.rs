@@ -33,11 +33,11 @@
 //! A drag step calls it with the committed inputs and [`LayoutOverrides`], the values of the
 //! gesture that are not committed yet; the commit calls it with the committed inputs alone.
 //! Identical values give identical inputs, so the line cannot move at the moment of commit
-//! (rule 4 of section 5.2 in `docs/ARABIC-TEXT-LAYOUT-PLAN.md`).
+//! (rule 4 of section 5.2 in `docs/design-notes/ARABIC-TEXT-LAYOUT-PLAN.md`).
 //! When the feature text does not compile, `build_live` builds from the last feature text that
 //! compiled, with the current values, and reports the error with its line (rule 7).
 //!
-//! See items 0.1, 2.1 to 2.4 and 3.4 to 3.7 in `docs/ARABIC-TEXT-LAYOUT-PLAN.md`.
+//! See items 0.1, 2.1 to 2.4 and 3.4 to 3.7 in `docs/design-notes/ARABIC-TEXT-LAYOUT-PLAN.md`.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

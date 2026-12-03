@@ -1,7 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The cost of the live layout tables of the text line; see `docs/BENCHMARKS.md`.
+//! The cost of the live layout tables of the text line; see `docs/development/BENCHMARKS.md`.
 //!
 //! For each font, the harness reads the layout inputs of the first source, builds the tables
 //! cold, rebuilds them warm after one anchor change, after one kerning change and with no

@@ -1,7 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The cost of the collision test of one shaped line; see `docs/BENCHMARKS.md`.
+//! The cost of the collision test of one shaped line; see `docs/development/BENCHMARKS.md`.
 //!
 //! The line has 20 letters in right-to-left order.
 //! Each letter is a curved body with a dot above and a dot below, and carries a mark above;
