@@ -18,9 +18,15 @@ sudo apt-get install build-essential pkg-config \
 
 git clone https://github.com/fontgarden/runebender.git
 cd runebender
+export PROTOC="$(python3 scripts/locked_protoc.py)"
 cargo build --locked
 ```
 
+The embedded Fontspector profiles compile a bundled axis registry schema with a host protocol compiler.
+For direct Cargo builds on macOS or Linux, set `PROTOC` as shown above, or install `protoc` on your path.
+In PowerShell use `$env:PROTOC = python scripts/locked_protoc.py`.
+The locator uses the platform binary in locked Cargo dependencies and works with `CARGO_NET_OFFLINE=true` after `cargo fetch --locked`.
+The browser build script and macOS packager locate the compiler automatically.
 The clone and Cargo commands apply on macOS too; only the package installation is Linux-specific.
 Use the [local native build instructions](../README.md#local-native-builds) to launch the editor.
 See the [installation guide](https://runebender.org/docs/install.html) for Windows prerequisites and support limits; Windows desktop support is not a release guarantee.

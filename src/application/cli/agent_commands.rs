@@ -443,10 +443,22 @@ fn agent_call_value(
         {
             return json!({"ok": false, "error": "glyphset must be a string"});
         }
+        use runebender::analysis::google_fonts::QaProfile;
+        let profile = match args.get("profile") {
+            None => QaProfile::default(),
+            Some(value) => match serde_json::from_value(value.clone()) {
+                Ok(profile) => profile,
+                Err(_) => {
+                    return json!({"ok":false,"error":"profile must be googlefonts, universal, opentype, or preflight"});
+                }
+            },
+        };
         return document(font_commands::qa::qa_font(
             font,
             args.get("glyphset").and_then(|value| value.as_str()),
             false,
+            profile,
+            font_commands::qa::FailOn::Fail,
         ));
     }
     if name == "docs" {

@@ -1,0 +1,255 @@
+// Copyright 2026 the Runebender Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Offline Fontspector profiles on in-memory font binaries.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+
+use fontspector_checkapi::{
+    Context, Plugin as _, Registry, StatusCode, Testable, TestableCollection, TestableType,
+};
+use fontspector_profile_googlefonts::GoogleFonts;
+use fontspector_profile_opentype::OpenType;
+use fontspector_profile_universal::Universal;
+use skrifa::{FontRef, MetadataProvider as _, string::StringId};
+
+use super::google_fonts::{Finding, QaProfile, Severity};
+
+/// Propose a safe, meaningful filename for a compiled in-memory project.
+pub fn compiled_filename(bytes: &[u8]) -> PathBuf {
+    let name = FontRef::new(bytes)
+        .ok()
+        .and_then(|font| {
+            font.localized_strings(StringId::POSTSCRIPT_NAME)
+                .english_or_first()
+                .map(|name| name.chars().collect::<String>())
+        })
+        .filter(|name| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        });
+    PathBuf::from(name.as_deref().unwrap_or("font")).with_extension(if bytes.starts_with(b"OTTO") {
+        "otf"
+    } else {
+        "ttf"
+    })
+}
+
+/// Run the selected profile on individual font binaries and on their family as a collection.
+///
+/// File names label the results and select applicable checks.
+/// The implementation consumes supplied bytes and never opens the paths.
+pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec<Finding>, String> {
+    if fonts.is_empty() {
+        return Err("Fontspector needs at least one compiled font".into());
+    }
+    let mut registry = Registry::new();
+    OpenType.register(&mut registry)?;
+    let name = match profile {
+        QaProfile::GoogleFonts => {
+            Universal.register(&mut registry)?;
+            GoogleFonts.register(&mut registry)?;
+            "googlefonts"
+        }
+        QaProfile::Universal => {
+            Universal.register(&mut registry)?;
+            "universal"
+        }
+        QaProfile::OpenType => "opentype",
+        QaProfile::Preflight => return Ok(Vec::new()),
+    };
+    let profile = registry
+        .get_profile(name)
+        .ok_or_else(|| format!("Fontspector profile {name} is missing"))?;
+    let files = fonts
+        .into_iter()
+        .map(|(name, bytes)| {
+            // Upstream matches file extensions case-sensitively.
+            let mut name = name
+                .file_name()
+                .map(PathBuf::from)
+                .ok_or("missing font file name")?;
+            let suffix = if bytes.starts_with(b"OTTO") {
+                "otf"
+            } else {
+                "ttf"
+            };
+            name.set_extension(suffix);
+            Ok(Testable::new_with_contents(name, bytes))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let collection = TestableCollection::from_testables(files, Some("Family".into()));
+    let mut findings = Vec::new();
+    for testable in collection.collection_and_files() {
+        let font = match &testable {
+            TestableType::Single(file) => FontRef::new(&file.contents).ok(),
+            TestableType::Collection(_) => None,
+        };
+        let names: HashSet<String> = font
+            .as_ref()
+            .into_iter()
+            .flat_map(|font| font.glyph_names().iter().map(|(_, name)| name.to_string()))
+            .collect();
+        let context = Context {
+            skip_network: true,
+            ..Context::default()
+        };
+        for (section, testable, check, context) in profile.check_order(
+            &None,
+            &None,
+            &registry,
+            context,
+            serde_json::Map::new(),
+            std::slice::from_ref(&testable),
+        ) {
+            let Some(result) = check.run(testable, &context, Some(&section)) else {
+                continue;
+            };
+            for status in result.subresults {
+                let severity = match status.severity {
+                    StatusCode::Pass => Severity::Pass,
+                    StatusCode::Warn => Severity::Warn,
+                    StatusCode::Fail => Severity::Fail,
+                    StatusCode::Skip => Severity::Skip,
+                    StatusCode::Info => Severity::Info,
+                    StatusCode::Error => Severity::Error,
+                };
+                let mut finding = Finding::new(
+                    &result.check_id,
+                    severity,
+                    status.message.unwrap_or_else(|| result.check_name.clone()),
+                );
+                finding.section = Some(section.clone());
+                finding.rationale = Some(result.check_rationale.clone());
+                finding.file.clone_from(&result.filename);
+                if let Some(font) = &font
+                    && matches!(
+                        severity,
+                        Severity::Fail | Severity::Warn | Severity::Error | Severity::Info
+                    )
+                {
+                    collect_references(&mut finding, font, &names);
+                }
+                findings.push(finding);
+            }
+        }
+    }
+    Ok(findings)
+}
+
+// These pinned profiles report glyphs in prose, as quoted names, bullet items, and U+ scalars.
+// Require exact font names for navigation and retain missing Unicode scalars as information.
+fn collect_references(finding: &mut Finding, font: &FontRef<'_>, names: &HashSet<String>) {
+    const LIMIT: usize = 12;
+    let charmap = font.charmap();
+    let glyph_names = font.glyph_names();
+    for tail in finding.message.split("U+").skip(1) {
+        let length = tail.bytes().take_while(u8::is_ascii_hexdigit).count();
+        if !(4..=6).contains(&length) {
+            continue;
+        }
+        let Ok(code) = u32::from_str_radix(&tail[..length], 16) else {
+            continue;
+        };
+        if char::from_u32(code).is_none() || finding.codepoints.contains(&code) {
+            continue;
+        }
+        finding.codepoints.push(code);
+        if let Some(name) = charmap
+            .map(code)
+            .filter(|id| id.to_u32() != 0)
+            .and_then(|id| glyph_names.get(id))
+            .map(|name| name.to_string())
+            && !finding.glyphs.contains(&name)
+        {
+            finding.glyphs.push(name);
+        }
+        if finding.codepoints.len() == LIMIT {
+            break;
+        }
+    }
+    let quoted = ['\'', '`']
+        .into_iter()
+        .flat_map(|quote| finding.message.split(quote).skip(1).step_by(2));
+    let bullets = finding
+        .message
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("* ")?.split_whitespace().next());
+    for candidate in quoted.chain(bullets) {
+        if finding.glyphs.len() >= LIMIT {
+            break;
+        }
+        if names.contains(candidate) && !finding.glyphs.iter().any(|name| name == candidate) {
+            finding.glyphs.push(candidate.into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::compiler::{CompiledFont, ExportCompileOptions};
+    use crate::font::project::Project;
+    use write_fonts::{FontBuilder, tables::post::Post};
+
+    #[test]
+    fn checks_production_named_binaries_as_a_family_offline() {
+        let path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core/Core-Regular.ufo");
+        let project = Project::load(&path).unwrap();
+        let compiled = CompiledFont::export(
+            project.babelfont_snapshot().unwrap(),
+            ExportCompileOptions::default(),
+        )
+        .unwrap();
+        let font = FontRef::new(&compiled.bytes).unwrap();
+        let names = compiled.glyph_order.iter().map(|name| {
+            if name == "A" {
+                "uni0041"
+            } else {
+                name.as_str()
+            }
+        });
+        let mut builder = FontBuilder::new();
+        builder
+            .add_table(&Post::new_v2(names))
+            .unwrap()
+            .copy_missing_tables(font);
+        let renamed = builder.build();
+        let findings = inspect(
+            QaProfile::GoogleFonts,
+            vec![
+                ("Core-Regular.ttf".into(), renamed.clone()),
+                ("Other-Regular.ttf".into(), renamed.clone()),
+            ],
+        )
+        .unwrap();
+        assert!(findings.iter().any(|f| f.file.as_deref() == Some("Family")
+            && f.id == "googlefonts/family/equal_codepoint_coverage"));
+        for file in ["Core-Regular.ttf", "Other-Regular.ttf"] {
+            assert!(findings.iter().any(|f| f.file.as_deref() == Some(file)
+                && f.id == "googlefonts/glyphsets/shape_languages"));
+            #[cfg(not(target_family = "wasm"))]
+            assert!(findings.iter().any(|f| f.file.as_deref() == Some(file)
+                && f.id == "fontdata_namecheck"
+                && f.severity == Severity::Skip));
+        }
+        let font = FontRef::new(&renamed).unwrap();
+        let mut finding = Finding::new(
+            "empty_letters",
+            Severity::Fail,
+            "U+0041 should be visible, but its glyph ('uni0041') is empty.",
+        );
+        let names = font
+            .glyph_names()
+            .iter()
+            .map(|(_, name)| name.to_string())
+            .collect();
+        collect_references(&mut finding, &font, &names);
+        assert_eq!(finding.codepoints, [65]);
+        assert_eq!(finding.glyphs, ["uni0041"]);
+    }
+}

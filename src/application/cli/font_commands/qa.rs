@@ -7,7 +7,10 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use runebender::analysis::google_fonts::{OfflineQa, QaInput, QaReport, QaRunner, load_source};
+use runebender::analysis::fontspector;
+use runebender::analysis::google_fonts::{
+    OfflineQa, QaInput, QaProfile, QaReport, QaRunner, Severity, load_source,
+};
 use runebender::formats::gftools_config::{FamilyBuild, find_config};
 use runebender::workflows::google_fonts::{
     FamilyExportError, Fontspector, build_family, export_family, inspect_binaries,
@@ -17,6 +20,14 @@ use serde_json::json;
 
 use super::{CliError, CommandOutput, CommandResult, exit};
 
+/// Minimum finding severity that makes the CLI return a failed exit status.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::application::cli) enum FailOn {
+    #[default]
+    Fail,
+    Warn,
+}
+
 /// Arguments of `qa`.
 #[derive(clap::Args)]
 pub(in crate::application::cli) struct QaArgs {
@@ -25,6 +36,17 @@ pub(in crate::application::cli) struct QaArgs {
     /// Check this bundled Google Fonts glyphset instead of inferring the script.
     #[arg(long)]
     glyphset: Option<String>,
+    /// Select the embedded Fontspector profile to run alongside source preparation checks.
+    #[arg(
+        long,
+        value_enum,
+        default_value = "googlefonts",
+        conflicts_with = "fontspector"
+    )]
+    profile: QaProfile,
+    /// Minimum finding severity that makes QA return a failed exit status.
+    #[arg(long, value_enum, default_value = "fail")]
+    fail_on: FailOn,
     /// Also run the installed Fontspector Google Fonts profile without network checks.
     #[arg(long)]
     fontspector: bool,
@@ -89,7 +111,17 @@ fn binary(path: &Path) -> bool {
     })
 }
 
-fn inspect(path: &Path, glyphset: Option<&str>, fontspector: bool) -> Result<QaReport, CliError> {
+struct InspectedFont {
+    report: QaReport,
+    binary: Option<Vec<u8>>,
+}
+
+fn inspect(
+    path: &Path,
+    glyphset: Option<&str>,
+    fontspector: bool,
+    collect_binary: bool,
+) -> Result<InspectedFont, CliError> {
     if binary(path) {
         let (bytes, _) = guarded_file::read_regular(path, 128 * 1024 * 1024)
             .map_err(|error| CliError::usage(format!("{}: {error:?}", path.display())))?;
@@ -102,23 +134,42 @@ fn inspect(path: &Path, glyphset: Option<&str>, fontspector: bool) -> Result<QaR
                     .map_err(CliError::failed)?,
             );
         }
-        return Ok(report);
+        return Ok(InspectedFont {
+            report,
+            binary: collect_binary.then_some(bytes),
+        });
     }
     let project = load_source(path).map_err(CliError::usage)?;
     let (mut report, compiled) = QaInput::capture(&project, glyphset.map(str::to_owned))
         .map_err(CliError::usage)?
+        .with_profile(QaProfile::Preflight)
         .run();
-    if fontspector && let Some(compiled) = compiled {
+    if fontspector && let Some(compiled) = &compiled {
         report.fontspector = Fontspector
             .inspect(&compiled.bytes, None, &HashSet::new())
             .map_err(CliError::failed)?
             .fontspector;
     }
-    Ok(report)
+    Ok(InspectedFont {
+        report,
+        binary: compiled
+            .filter(|_| collect_binary)
+            .map(|font| std::sync::Arc::unwrap_or_clone(font.bytes)),
+    })
 }
 
 pub(in crate::application::cli) fn qa(args: &QaArgs) -> CommandResult {
-    qa_font(&args.font, args.glyphset.as_deref(), args.fontspector)
+    qa_font(
+        &args.font,
+        args.glyphset.as_deref(),
+        args.fontspector,
+        if args.fontspector {
+            QaProfile::Preflight
+        } else {
+            args.profile
+        },
+        args.fail_on,
+    )
 }
 
 /// Read and check font sources without changing disk or invoking builder recipes.
@@ -126,45 +177,117 @@ pub(in crate::application::cli) fn qa_font(
     path: &Path,
     glyphset: Option<&str>,
     fontspector: bool,
+    profile: QaProfile,
+    fail_on: FailOn,
 ) -> CommandResult {
-    let paths = if let Some(config) = find_config(path) {
+    let mut paths = if let Some(config) = find_config(path) {
         FamilyBuild::read(&config).map_err(CliError::usage)?.sources
     } else {
         vec![path.to_path_buf()]
     };
+    if paths == [path]
+        && path.is_dir()
+        && path.extension().is_none_or(|ext| {
+            !ext.eq_ignore_ascii_case("ufo")
+                && !ext.eq_ignore_ascii_case("glyphspackage")
+                && !ext.eq_ignore_ascii_case("fontra")
+        })
+    {
+        let mut binaries = Vec::new();
+        for entry in std::fs::read_dir(path).map_err(CliError::usage)? {
+            let entry = entry.map_err(CliError::usage)?;
+            if entry.file_type().map_err(CliError::usage)?.is_file() && binary(&entry.path()) {
+                binaries.push(entry.path());
+            }
+        }
+        if !binaries.is_empty() {
+            binaries.sort();
+            paths = binaries;
+        }
+    }
+    let mut sources = Vec::new();
+    let mut files = Vec::new();
+    let mut total = 0_usize;
+    for source in paths {
+        let inspected = inspect(
+            &source,
+            glyphset,
+            fontspector,
+            profile != QaProfile::Preflight,
+        )?;
+        if let Some(bytes) = inspected.binary {
+            total = total.saturating_add(bytes.len());
+            if total > 128 * 1024 * 1024 {
+                return Err(CliError::usage(
+                    "Font family exceeds 128 MiB of compiled binaries",
+                ));
+            }
+            let name = if binary(&source) {
+                source.clone()
+            } else {
+                fontspector::compiled_filename(&bytes)
+            };
+            files.push((name, bytes));
+        }
+        sources.push((source, inspected.report));
+    }
+    let mut family = QaReport::default();
+    if !files.is_empty() {
+        let findings = fontspector::inspect(profile, files).map_err(CliError::failed)?;
+        if let [(_, report)] = sources.as_mut_slice() {
+            report.findings.extend(findings);
+        } else {
+            family.findings = findings;
+        }
+    }
     let mut reports = Vec::new();
     let mut display = String::new();
     let mut failed = false;
-    for source in paths {
-        let report = inspect(&source, glyphset, fontspector)?;
+    for (source, report) in &sources {
         let _ = writeln!(display, "{}", source.display());
-        for finding in &report.findings {
-            let _ = writeln!(
-                display,
-                "{:?} {} — {}",
-                finding.severity, finding.id, finding.message
-            );
-        }
-        if let Some(summary) = report
-            .fontspector
-            .as_ref()
-            .and_then(|report| report.get("summary"))
-        {
-            let _ = writeln!(display, "Fontspector googlefonts {summary}");
-            failed |= ["FAIL", "FATAL", "ERROR"]
-                .into_iter()
-                .any(|key| summary[key].as_u64().is_some_and(|count| count > 0));
-        }
-        failed |= report.failed();
+        failed |= write_report(report, &mut display, fail_on);
         reports.push(json!({ "source": source, "report": report }));
+    }
+    if !family.findings.is_empty() {
+        let _ = writeln!(display, "Fontspector {profile:?} family");
+        failed |= write_report(&family, &mut display, fail_on);
     }
     // The tool completed even when the report found problems.
     let code = if failed { exit::FAILED } else { exit::OK };
     Ok(CommandOutput::new(
-        json!({"ok": true, "passed": !failed, "sources": reports}),
+        json!({"ok": true, "passed": !failed, "profile":profile, "sources": reports, "family":family}),
         display,
     )
     .with_code(code))
+}
+
+fn write_report(report: &QaReport, display: &mut String, fail_on: FailOn) -> bool {
+    for finding in &report.findings {
+        let _ = writeln!(
+            display,
+            "{:?} {} — {}",
+            finding.severity, finding.id, finding.message
+        );
+    }
+    let warn = fail_on == FailOn::Warn;
+    let external_failed = report
+        .fontspector
+        .as_ref()
+        .and_then(|report| report.get("summary"))
+        .is_some_and(|summary| {
+            let _ = writeln!(display, "Fontspector googlefonts {summary}");
+            ["FAIL", "FATAL", "ERROR"]
+                .into_iter()
+                .any(|key| summary[key].as_u64().unwrap_or(0) > 0)
+                || warn && summary["WARN"].as_u64().unwrap_or(0) > 0
+        });
+    report.failed()
+        || external_failed
+        || warn
+            && report
+                .findings
+                .iter()
+                .any(|finding| finding.severity == Severity::Warn)
 }
 
 pub(in crate::application::cli) fn config(args: &GfConfigArgs) -> CommandResult {
@@ -227,8 +350,25 @@ mod tests {
             ("core/Core.designspace", "GF_Latin_Core"),
             ("arabic/Arabic-Regular.ufo", "GF_Arabic_Core"),
         ] {
-            let result = qa_font(&fixtures.join(path), Some(glyphset), false).unwrap();
+            let result = qa_font(
+                &fixtures.join(path),
+                Some(glyphset),
+                false,
+                QaProfile::GoogleFonts,
+                FailOn::Fail,
+            )
+            .unwrap();
             assert_eq!(result.value["ok"], true);
+            assert!(
+                result
+                    .text
+                    .contains("googlefonts/glyphsets/shape_languages")
+            );
+            assert!(
+                result.text.contains("opentype/unitsperem"),
+                "{}",
+                result.text
+            );
             assert!(
                 result.value["sources"][0]["report"]["findings"]
                     .as_array()
@@ -240,6 +380,8 @@ mod tests {
             &fixtures.join("arabic/Arabic.designspace"),
             Some("GF_Arabic_Core"),
             false,
+            QaProfile::Preflight,
+            FailOn::Fail,
         )
         .unwrap();
         assert_eq!(unfinished.code, exit::FAILED);

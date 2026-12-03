@@ -95,6 +95,8 @@ jobs:
       - name: Prepare browser adapter
         if: runner.os == 'Linux'
         run: python3 web/prepare.py
+      - name: Locate the locked protocol compiler for font QA
+        run: python3 scripts/locked_protoc.py --github-env
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: runner.os == 'Linux'
         with:
@@ -187,6 +189,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
+      - name: Locate the locked protocol compiler for font QA
+        run: python3 scripts/locked_protoc.py --github-env
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # Explicit +stable overrides the repository's pinned rust-toolchain.toml.
       - name: Production compatibility

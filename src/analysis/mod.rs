@@ -10,6 +10,7 @@ pub mod category;
 pub mod collisions;
 pub mod curve;
 pub mod dimensions;
+pub mod fontspector;
 pub mod glyph;
 pub mod google_fonts;
 pub mod measure;

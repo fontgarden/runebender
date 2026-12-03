@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 
+import locked_protoc
 import sparkle
 
 
@@ -143,6 +144,7 @@ def package(args):
         command += ["--target", target]
         binary_dir /= target
     env = os.environ.copy()
+    env["PROTOC"] = locked_protoc.locked_protoc()
     if vendor:
         env["SPARKLE_FRAMEWORK_PATH"] = str(vendor)
     try:

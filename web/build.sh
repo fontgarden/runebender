@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 # Validate tracked pins and generate the adapter and demo source bundle under web/target.
 # Pin updates are explicit: python3 web/prepare.py --update-pins
 python3 web/prepare.py
+PROTOC=$(python3 scripts/locked_protoc.py)
+export PROTOC
 # Vello CPU selects its SIMD pipeline at compile time on WebAssembly.
 case "${1:-}" in
   ""|--gpu) set -- --features gpu ;;

@@ -18,7 +18,7 @@ use skrifa::{
 use crate::font::compiler::{CompiledFont, ExportCompileOptions};
 use crate::font::project::Project;
 use crate::formats::foreign::ForeignDocument;
-use crate::ui::sidebar::gf_glyphsets;
+use crate::ui::sidebar::{GfGlyphset, gf_glyphsets};
 
 const EXAMPLE_LIMIT: usize = 12;
 
@@ -37,12 +37,34 @@ pub fn load_source(path: &Path) -> Result<Project, String> {
     Ok(project)
 }
 
+/// The additional checks to run alongside source and binary preparation checks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "application", derive(clap::ValueEnum))]
+pub enum QaProfile {
+    /// Runebender's offline source and binary preparation checks.
+    Preflight,
+    /// Include the embedded Fontspector Google Fonts profile and its inherited checks.
+    #[default]
+    #[cfg_attr(feature = "application", value(name = "googlefonts"))]
+    GoogleFonts,
+    /// Include the embedded Fontspector Universal profile and its OpenType checks.
+    Universal,
+    /// Include the embedded Fontspector OpenType specification profile.
+    #[cfg_attr(feature = "application", value(name = "opentype"))]
+    OpenType,
+}
+
 /// Severity of a Google Fonts preparation check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Severity {
     /// The font met the check.
     Pass,
+    /// The check returned supporting information.
+    Info,
+    /// The check could not complete.
+    Error,
     /// Review the issue before submitting the font.
     Warn,
     /// Correct the issue before submitting the font.
@@ -60,6 +82,36 @@ pub struct Finding {
     pub severity: Severity,
     /// Human-readable finding.
     pub message: String,
+    /// Glyph names that can be opened in the source document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub glyphs: Vec<String>,
+    /// Unicode scalar values identified by the check.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub codepoints: Vec<u32>,
+    /// Section within the selected specification profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
+    /// Why the profile checks this aspect of a font.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rationale: Option<String>,
+    /// Input file or family inspected by Fontspector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+impl Finding {
+    pub(super) fn new(id: &str, severity: Severity, message: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            severity,
+            message: message.into(),
+            glyphs: Vec::new(),
+            codepoints: Vec::new(),
+            section: None,
+            rationale: None,
+            file: None,
+        }
+    }
 }
 
 /// A bounded offline report, with an optional external Fontspector report.
@@ -77,15 +129,11 @@ impl QaReport {
     pub fn failed(&self) -> bool {
         self.findings
             .iter()
-            .any(|finding| finding.severity == Severity::Fail)
+            .any(|finding| matches!(finding.severity, Severity::Fail | Severity::Error))
     }
 
     fn add(&mut self, id: &str, severity: Severity, message: impl Into<String>) {
-        self.findings.push(Finding {
-            id: id.into(),
-            severity,
-            message: message.into(),
-        });
+        self.findings.push(Finding::new(id, severity, message));
     }
 
     fn check(&mut self, id: &str, passed: bool, pass: &'static str, warning: &'static str) {
@@ -104,6 +152,8 @@ pub struct QaInput {
     incompatible: Vec<String>,
     has_masters: bool,
     glyphset: Option<String>,
+    #[serde(default)]
+    profile: QaProfile,
 }
 
 impl std::fmt::Debug for QaInput {
@@ -111,6 +161,7 @@ impl std::fmt::Debug for QaInput {
         f.debug_struct("QaInput")
             .field("glyphs", &self.font.glyphs.len())
             .field("glyphset", &self.glyphset)
+            .field("profile", &self.profile)
             .finish_non_exhaustive()
     }
 }
@@ -134,7 +185,14 @@ impl QaInput {
             incompatible,
             has_masters: project.document_sources().count() > 1,
             glyphset,
+            profile: QaProfile::default(),
         })
+    }
+
+    /// Select the checks that should run on the compiled binary in the worker.
+    pub fn with_profile(mut self, profile: QaProfile) -> Self {
+        self.profile = profile;
+        self
     }
 
     /// Compile a detached source snapshot and run preparation checks.
@@ -151,11 +209,13 @@ impl QaInput {
                 "Master outlines are compatible",
             );
         } else {
-            report.add(
+            let mut finding = Finding::new(
                 "interpolation",
                 Severity::Fail,
                 format_examples("incompatible glyphs", &self.incompatible),
             );
+            finding.glyphs = self.incompatible.into_iter().take(EXAMPLE_LIMIT).collect();
+            report.findings.push(finding);
         }
         let names = self
             .font
@@ -173,6 +233,16 @@ impl QaInput {
                 match OfflineQa.inspect(&compiled.bytes, self.glyphset.as_deref(), &names) {
                     Ok(checks) => report.findings.extend(checks.findings),
                     Err(error) => report.add("opentype", Severity::Fail, error),
+                }
+                if self.profile != QaProfile::Preflight {
+                    let filename = super::fontspector::compiled_filename(&compiled.bytes);
+                    match super::fontspector::inspect(
+                        self.profile,
+                        vec![(filename, compiled.bytes.as_ref().clone())],
+                    ) {
+                        Ok(findings) => report.findings.extend(findings),
+                        Err(error) => report.add("fontspector", Severity::Error, error),
+                    }
                 }
                 (report, Some(compiled))
             }
@@ -213,7 +283,7 @@ impl QaRunner for OfflineQa {
         check_names(&font, &mut report);
         check_metrics(&font, &mut report);
         check_layout(&font, &mut report);
-        check_outlines(&font, count, &mut report);
+        check_outlines(&font, count, source_names, &mut report);
         Ok(report)
     }
 }
@@ -236,36 +306,54 @@ fn check_coverage(
     report: &mut QaReport,
 ) -> Result<(), String> {
     let charmap = font.charmap();
-    let id = glyphset.unwrap_or_else(|| {
-        if charmap.map('ا').is_some() {
-            "GF_Arabic_Core"
-        } else {
-            "GF_Latin_Core"
-        }
-    });
-    let set = gf_glyphsets()
-        .iter()
-        .find(|set| set.id == id)
-        .ok_or_else(|| format!("unknown Google Fonts glyphset {id}"))?;
+    let sets = gf_glyphsets();
+    let selected = if let Some(id) = glyphset {
+        vec![
+            sets.iter()
+                .find(|set| set.id == id)
+                .ok_or_else(|| format!("unknown Google Fonts glyphset {id}"))?,
+        ]
+    } else {
+        inferred_glyphsets(font)
+    };
     let names: HashSet<_> = font
         .glyph_names()
         .iter()
         .map(|(_, name)| name.to_string())
         .collect();
-    let missing = set
-        .glyph_names
-        .iter()
-        .filter(|name| !source_names.contains(*name) && !names.contains(*name))
-        .cloned()
-        .collect::<Vec<_>>();
-    if missing.is_empty() {
-        report.add("glyphset", Severity::Pass, format!("Covers {id}"));
-    } else {
-        report.add(
-            "glyphset",
-            Severity::Warn,
-            format!("{id}: {}", format_examples("missing glyph names", &missing)),
-        );
+    let data = glyphs_reader::glyphdata::GlyphData::default();
+    for set in selected {
+        let mut missing = Vec::new();
+        let mut codepoints = Vec::new();
+        for name in &set.glyph_names {
+            let info = data.query(name, None);
+            if let Some(cp) = info.as_ref().and_then(|info| info.codepoint) {
+                if charmap.map(cp).is_none_or(|gid| gid.to_u32() == 0) {
+                    codepoints.push(cp);
+                    missing.push(format!("{name} (U+{cp:04X})"));
+                }
+            } else if !names.contains(name)
+                && !source_names.contains(name)
+                && !info
+                    .and_then(|info| info.production_name)
+                    .is_some_and(|alias| names.contains(&alias.to_string()))
+            {
+                // Unencoded alternates and ligatures are named targets in the GF dataset.
+                missing.push(name.clone());
+            }
+        }
+        let id = &set.id;
+        if missing.is_empty() {
+            report.add("glyphset", Severity::Pass, format!("Covers {id}"));
+        } else {
+            let mut finding = Finding::new(
+                "glyphset",
+                Severity::Warn,
+                format!("{id}: {}", format_examples("missing glyphs", &missing)),
+            );
+            finding.codepoints = codepoints.into_iter().take(EXAMPLE_LIMIT).collect();
+            report.findings.push(finding);
+        }
     }
     let notdef = charmap.mappings().find(|(_, glyph)| glyph.to_u32() == 0);
     report.check(
@@ -275,6 +363,85 @@ fn check_coverage(
         "A character maps to .notdef",
     );
     Ok(())
+}
+
+fn inferred_glyphsets(font: &FontRef<'_>) -> Vec<&'static GfGlyphset> {
+    use icu_properties::{CodePointMapData, props::Script};
+
+    let scripts = CodePointMapData::<Script>::new();
+    let encoded: HashSet<_> = font
+        .charmap()
+        .mappings()
+        .filter(|(_, gid)| gid.to_u32() != 0)
+        .filter_map(|(cp, _)| char::from_u32(cp))
+        .collect();
+    let covered: HashSet<_> = encoded.iter().map(|&ch| scripts.get(ch)).collect();
+    let mut sets: Vec<_> = gf_glyphsets()
+        .iter()
+        .filter(|set| {
+            let script = match set.script.as_str() {
+                "Arabic" => Script::Arabic,
+                "Cyrillic" => Script::Cyrillic,
+                "Greek" => Script::Greek,
+                "Latin" => Script::Latin,
+                _ => return false,
+            };
+            set.id.ends_with("_Core") && covered.contains(&script)
+        })
+        .collect();
+    // Phonetics and transliteration are collections of characters from several Unicode scripts.
+    // Infer a specialist set only from a character unique to that collection in the catalog.
+    for set in gf_glyphsets()
+        .iter()
+        .filter(|set| matches!(set.script.as_str(), "Phonetics" | "TransLatin"))
+    {
+        let distinctive = set.glyph_names.iter().any(|name| {
+            specialist_targets()
+                .get(name.as_str())
+                .is_some_and(|&(script, ch)| script == set.script && encoded.contains(&ch))
+        });
+        if distinctive {
+            sets.push(set);
+        }
+    }
+    if sets.is_empty()
+        && let Some(latin) = gf_glyphsets().iter().find(|set| set.id == "GF_Latin_Core")
+    {
+        sets.push(latin);
+    }
+    sets
+}
+
+fn specialist_targets() -> &'static std::collections::HashMap<&'static str, (&'static str, char)> {
+    use std::collections::HashMap;
+    use std::sync::OnceLock;
+
+    static TARGETS: OnceLock<HashMap<&str, (&str, char)>> = OnceLock::new();
+    TARGETS.get_or_init(|| {
+        let mut scripts = HashMap::new();
+        for set in gf_glyphsets() {
+            for name in &set.glyph_names {
+                let script = scripts
+                    .entry(name.as_str())
+                    .or_insert(Some(set.script.as_str()));
+                if *script != Some(set.script.as_str()) {
+                    *script = None;
+                }
+            }
+        }
+        let data = glyphs_reader::glyphdata::GlyphData::default();
+        scripts
+            .into_iter()
+            .filter_map(|(name, script)| {
+                let script = script?;
+                if !matches!(script, "Phonetics" | "TransLatin") {
+                    return None;
+                }
+                let ch = char::from_u32(data.query(name, None)?.codepoint?)?;
+                Some((name, (script, ch)))
+            })
+            .collect()
+    })
 }
 
 fn check_names(font: &FontRef<'_>, report: &mut QaReport) {
@@ -431,7 +598,12 @@ impl OutlinePen for ContourCheck {
     }
 }
 
-fn check_outlines(font: &FontRef<'_>, count: u16, report: &mut QaReport) {
+fn check_outlines(
+    font: &FontRef<'_>,
+    count: u16,
+    source_names: &HashSet<String>,
+    report: &mut QaReport,
+) {
     let outlines = font.outline_glyphs();
     let mut invalid = Vec::new();
     for index in 0..count {
@@ -439,7 +611,7 @@ fn check_outlines(font: &FontRef<'_>, count: u16, report: &mut QaReport) {
             let mut pen = ContourCheck::default();
             let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
             if outline.draw(settings, &mut pen).is_err() || pen.invalid || pen.open {
-                invalid.push(index.to_string());
+                invalid.push(u32::from(index));
             }
         }
     }
@@ -450,11 +622,22 @@ fn check_outlines(font: &FontRef<'_>, count: u16, report: &mut QaReport) {
             "Contours are readable at the default location",
         );
     } else {
-        report.add(
+        let gids: Vec<_> = invalid.iter().map(ToString::to_string).collect();
+        let mut finding = Finding::new(
             "outlines",
             Severity::Fail,
-            format_examples("unreadable glyph outlines (GID)", &invalid),
+            format_examples("unreadable glyph outlines (GID)", &gids),
         );
+        finding.glyphs = font
+            .glyph_names()
+            .iter()
+            .filter(|(id, name)| {
+                invalid.binary_search(&id.to_u32()).is_ok() && source_names.contains(name.as_str())
+            })
+            .take(EXAMPLE_LIMIT)
+            .map(|(_, name)| name.to_string())
+            .collect();
+        report.findings.push(finding);
     }
 }
 
@@ -463,6 +646,56 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn production_names_use_cmap_and_detect_greek_coverage() {
+        use write_fonts::FontBuilder;
+        use write_fonts::tables::{cmap::Cmap, maxp::Maxp, post::Post};
+
+        let set = gf_glyphsets()
+            .iter()
+            .find(|set| set.id == "GF_Greek_Core")
+            .unwrap();
+        let database = glyphs_reader::glyphdata::GlyphData::default();
+        let names: HashSet<_> = set.glyph_names.iter().cloned().collect();
+        let codepoints: Vec<_> = set
+            .glyph_names
+            .iter()
+            .filter_map(|name| char::from_u32(database.query(name, None)?.codepoint?))
+            .collect();
+        assert!(codepoints.contains(&'Α'));
+        for omit_alpha in [false, true] {
+            let cmap = Cmap::from_mappings(
+                codepoints
+                    .iter()
+                    .copied()
+                    .filter(|&cp| !omit_alpha || cp != 'Α')
+                    .map(|ch| (ch, GlyphId::new(1))),
+            )
+            .unwrap();
+            let mut builder = FontBuilder::new();
+            builder.add_table(&cmap).unwrap();
+            builder.add_table(&Maxp::new(2)).unwrap();
+            builder
+                .add_table(&Post::new_v2([".notdef", "uni0391"]))
+                .unwrap();
+            let bytes = builder.build();
+            let font = FontRef::new(&bytes).unwrap();
+            let mut report = QaReport::default();
+            check_coverage(&font, None, &names, &mut report).unwrap();
+            let greek = report
+                .findings
+                .iter()
+                .find(|finding| finding.message.contains("GF_Greek_Core"))
+                .unwrap();
+            if omit_alpha {
+                assert_eq!(greek.severity, Severity::Warn);
+                assert_eq!(greek.codepoints, [u32::from('Α')]);
+            } else {
+                assert_eq!(greek.severity, Severity::Pass);
+            }
+        }
+    }
 
     #[test]
     fn checks_latin_and_arabic_source_families() {
@@ -475,6 +708,20 @@ mod tests {
             let (report, compiled) = QaInput::capture(&font, Some(glyphset.into()))
                 .unwrap()
                 .run();
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|finding| finding.id == "opentype/unitsperem"
+                        && finding.section.is_some()
+                        && finding.rationale.is_some())
+            );
+            for check in ["linegaps", "googlefonts/glyphsets/shape_languages"] {
+                assert!(
+                    report.findings.iter().any(|finding| finding.id == check),
+                    "{path}: missing {check}"
+                );
+            }
             assert!(compiled.is_some(), "{path}: {:?}", report.findings);
             for id in [
                 "interpolation",

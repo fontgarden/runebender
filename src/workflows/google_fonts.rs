@@ -345,23 +345,9 @@ impl QaRunner for Fontspector {
     ) -> Result<QaReport, String> {
         let temporary =
             TemporaryDirectory::new("runebender-fontspector").map_err(|error| error.to_string())?;
-        let name = skrifa::FontRef::new(bytes)
-            .ok()
-            .and_then(|font| {
-                use skrifa::MetadataProvider as _;
-                font.localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME)
-                    .english_or_first()
-                    .map(|name| name.chars().collect::<String>())
-            })
-            .filter(|name| {
-                !name.is_empty()
-                    && name
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
-            });
         let input = temporary
             .path()
-            .join(format!("{}.ttf", name.as_deref().unwrap_or("font")));
+            .join(crate::analysis::fontspector::compiled_filename(bytes));
         fs::write(&input, bytes).map_err(|error| error.to_string())?;
         let report = run_fontspector(&input, temporary.path())?;
         Ok(QaReport {
