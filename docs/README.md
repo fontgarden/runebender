@@ -14,7 +14,7 @@ Use the [editor manual](https://runebender.org/docs/) to learn Runebender or the
 ## Develop
 
 - [Set up a checkout and run checks](CONTRIBUTING.md).
-- [Find code in the architecture map](ARCHITECTURE.md) or [read the project rationale](design-notes/why-runebender.md).
+- [Find code in the architecture map](ARCHITECTURE.md), [read the project rationale](design-notes/why-runebender.md), or [read why Runebender uses Xilem instead of GPUI](design-notes/xilem-vs-gpui.md).
 - [Build and test the browser editor](../web/README.md) or [work on the interface](UI-DESIGN.md).
 - [Evaluate agent edits with deterministic fixtures or live models](development/AI-EVALS.md).
 - [Run benchmarks](development/BENCHMARKS.md), [look up the external worker protocol](development/WORKER-CONTRACT.md), or [prepare an upstream change](upstream/README.md).
