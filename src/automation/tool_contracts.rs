@@ -251,7 +251,7 @@ pub fn published_schema(schema: &Value) -> Value {
         }
         for (key, value) in node {
             match key.as_str() {
-                "$ref" | "$defs" | "$schema" | "not" => {}
+                "$ref" | "$defs" | "$schema" | "not" | "uniqueItems" => {}
                 "const" => {
                     output.insert("enum".into(), json!([value]));
                 }
@@ -291,13 +291,28 @@ pub fn published_schema(schema: &Value) -> Value {
                         properties.map_or_else(|| value.clone(), Value::Object),
                     );
                 }
-                "anyOf" | "allOf" | "oneOf" | "prefixItems" => {
+                "anyOf" | "allOf" | "oneOf" => {
                     if let Some(items) = value.as_array() {
                         let items = items
                             .iter()
                             .map(|item| normalize(item, root, depth))
                             .collect();
                         output.insert(key.clone(), Value::Array(items));
+                    }
+                }
+                "prefixItems" => {
+                    if let Some(items) = value.as_array() {
+                        let normalized: Vec<Value> = items
+                            .iter()
+                            .map(|item| normalize(item, root, depth))
+                            .collect();
+                        if let Some(first) = normalized.first() {
+                            if normalized.iter().all(|item| item == first) {
+                                output.insert("items".into(), first.clone());
+                            } else {
+                                output.insert("items".into(), json!({"anyOf": normalized}));
+                            }
+                        }
                     }
                 }
                 "items" | "additionalProperties" | "contains" => {

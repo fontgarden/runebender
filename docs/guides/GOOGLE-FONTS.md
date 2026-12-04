@@ -32,7 +32,7 @@ Runebender checks the staged TrueType binaries with the embedded Google Fonts pr
 A completed report with failures still publishes the binaries for inspection and exits with code 4.
 In the desktop Export Font panel, enable Google Fonts QA to see the failure and warning counts for the exported binary.
 
-Use the saved-file MCP tool `google_fonts_qa` for the same built-in report.
+Use the live or saved-file MCP tool `google_fonts_qa` (or local Chat) for the same built-in report.
 
 ```sh
 runebender gf-config sources/config.yaml --out sources/config-review.yaml

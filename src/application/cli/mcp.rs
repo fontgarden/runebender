@@ -816,7 +816,15 @@ mod schema_tests {
     fn disk_and_live_schemas_use_gemini_compatible_keywords() {
         fn check(value: &serde_json::Value) {
             if let Some(object) = value.as_object() {
-                for key in ["$ref", "$defs", "$schema", "not", "const"] {
+                for key in [
+                    "$ref",
+                    "$defs",
+                    "$schema",
+                    "not",
+                    "const",
+                    "prefixItems",
+                    "uniqueItems",
+                ] {
                     assert!(!object.contains_key(key), "{key} in {value}");
                 }
                 assert!(!value["type"].is_array(), "{value}");

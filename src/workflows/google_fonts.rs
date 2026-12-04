@@ -188,6 +188,7 @@ pub fn inspect_config(input: &Path, args: &serde_json::Value) -> Result<serde_js
     } else {
         source_folder
     };
+    let root = root.canonicalize().map_err(|error| error.to_string())?;
     let path = if let Some(path) = options.config_path {
         if path.is_absolute() {
             path
@@ -196,7 +197,7 @@ pub fn inspect_config(input: &Path, args: &serde_json::Value) -> Result<serde_js
         }
     } else {
         find_config(&input)
-            .or_else(|| find_config(root))
+            .or_else(|| find_config(&root))
             .ok_or("no builder config found")?
     };
     let parent = path
@@ -204,11 +205,15 @@ pub fn inspect_config(input: &Path, args: &serde_json::Value) -> Result<serde_js
         .ok_or("builder config has no parent directory")?
         .canonicalize()
         .map_err(|error| error.to_string())?;
-    if !parent.starts_with(root) {
+    let resolved = path.canonicalize().map_err(|error| error.to_string())?;
+    if !parent.starts_with(&root) || !resolved.starts_with(&root) {
         return Err("builder config must be inside the project directory".into());
     }
     let family =
         FamilyBuild::read(&parent.join(path.file_name().ok_or("builder config has no filename")?))?;
+    if !family.path.starts_with(&root) {
+        return Err("builder config must be inside the project directory".into());
+    }
     let config = &family.config;
     let static_fonts = config.build_static.unwrap_or(true);
     Ok(serde_json::json!({
@@ -537,5 +542,16 @@ mod tests {
         let outside = temp.path().join("config.yaml");
         fs::write(&outside, contents).unwrap();
         assert!(inspect_config(&root, &json!({"config_path":outside})).is_err());
+        #[cfg(unix)]
+        {
+            let external = temp.path().join("external");
+            fs::create_dir_all(&external).unwrap();
+            fs::write(external.join("config.yaml"), contents).unwrap();
+            std::os::unix::fs::symlink(&external, root.join("escape")).unwrap();
+            assert!(
+                inspect_config(&root, &json!({"config_path": "escape"})).is_err(),
+                "symlinked directory pointing outside the project must be rejected"
+            );
+        }
     }
 }
