@@ -47,6 +47,7 @@ where
         contents,
         on_changed: Box::new(on_changed),
         text_color: None,
+        accessibility_name: None,
         phantom: PhantomData,
     }
 }
@@ -57,6 +58,7 @@ pub(crate) struct SourceTextAreaView<State: 'static, Action> {
     contents: String,
     on_changed: Callback<State, Action>,
     text_color: Option<Color>,
+    accessibility_name: Option<&'static str>,
     phantom: PhantomData<fn(State) -> Action>,
 }
 
@@ -64,6 +66,12 @@ impl<State: 'static, Action: 'static> SourceTextAreaView<State, Action> {
     /// Set the editable text color.
     pub(crate) fn text_color(mut self, color: Color) -> Self {
         self.text_color = Some(color);
+        self
+    }
+
+    /// Give the focused editor the same accessible name as its visible caption.
+    pub(crate) fn accessibility_name(mut self, name: &'static str) -> Self {
+        self.accessibility_name = (!name.is_empty()).then_some(name);
         self
     }
 }
@@ -81,10 +89,9 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx>
         if let Some(color) = self.text_color {
             props.insert(ContentColor { color });
         }
-        let pod = Pod::new_with_props(
-            SourceTextArea::new(&self.contents).with_text_size(TextSize::Body.px()),
-            props,
-        );
+        let mut editor = SourceTextArea::new(&self.contents).with_text_size(TextSize::Body.px());
+        editor.accessibility_name = self.accessibility_name;
+        let pod = Pod::new_with_props(editor, props);
         ctx.record_action_source(pod.new_widget.id());
         (pod, ())
     }
@@ -103,6 +110,10 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx>
             } else {
                 element.remove_prop::<ContentColor>();
             }
+        }
+        if self.accessibility_name != prev.accessibility_name {
+            element.widget.accessibility_name = self.accessibility_name;
+            element.ctx.request_accessibility_update();
         }
         SourceTextArea::replace_external_content(&mut element, &self.contents);
     }
@@ -142,6 +153,7 @@ pub(crate) struct SourceTextArea {
     inner: TextArea<true>,
     text_size: f32,
     history: TextHistory,
+    accessibility_name: Option<&'static str>,
 }
 
 impl SourceTextArea {
@@ -152,6 +164,7 @@ impl SourceTextArea {
             inner: Self::text_area(contents, text_size),
             text_size,
             history: TextHistory::default(),
+            accessibility_name: None,
         }
     }
 
@@ -381,6 +394,9 @@ impl Widget for SourceTextArea {
         node: &mut Node,
     ) {
         self.inner.accessibility(ctx, props, node);
+        if let Some(name) = self.accessibility_name {
+            node.set_label(name);
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {
@@ -450,13 +466,25 @@ mod tests {
 
     #[test]
     fn focused_source_area_has_local_bounded_history_without_font_actions() {
-        let area = SourceTextArea::new("").prepare();
+        let area = SourceTextArea {
+            accessibility_name: Some("OpenType Feature Code"),
+            ..SourceTextArea::new("")
+        }
+        .prepare();
         let area_id = area.id();
         let host = ShortcutHost::new(area)
             .prepare()
             .with_props(Dimensions::MAX);
         let mut harness = TestHarness::create_with_size(default_property_set(), host, (160, 40));
         harness.focus_on(Some(area_id));
+        harness.redraw();
+        assert_eq!(
+            harness
+                .access_node(area_id)
+                .and_then(|node| node.label())
+                .as_deref(),
+            Some("OpenType Feature Code")
+        );
 
         let mut modifiers = Modifiers::empty();
         modifiers.set(

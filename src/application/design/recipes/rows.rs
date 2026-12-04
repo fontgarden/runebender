@@ -714,7 +714,8 @@ fn text_area(
             pal,
             portal(
                 source_text_area(value, move |app, value| on_change(app, value))
-                    .text_color(pal.text),
+                    .text_color(pal.text)
+                    .accessibility_name(caption),
             )
             .must_fill(true),
         )
