@@ -75,6 +75,12 @@ pub(super) struct McpArgs {
     /// With --install, report what would change and write nothing.
     #[arg(long, requires = "install")]
     dry_run: bool,
+    /// Install bundled workflows into each selected client's skills directory.
+    #[arg(long, requires = "install")]
+    install_skills: bool,
+    /// Replace customized skill files with the bundled versions.
+    #[arg(long, requires = "install_skills")]
+    force: bool,
 }
 
 /// `mcp`: install the server into client settings, or serve until standard input ends.
@@ -87,6 +93,8 @@ pub(super) fn mcp_command(args: &McpArgs, json: bool) -> i32 {
                 args.dry_run,
                 args.proof_output_dir.as_deref(),
                 args.toolset,
+                args.install_skills,
+                args.force,
             ),
         ),
         None => mcp_serve(
@@ -106,6 +114,8 @@ fn install_server(
     dry_run: bool,
     proof_output_dir: Option<&Path>,
     toolset: McpToolset,
+    install_skills: bool,
+    force: bool,
 ) -> CommandResult {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -129,6 +139,11 @@ fn install_server(
     if matches!(toolset, McpToolset::Core) {
         extra.extend(["--toolset".into(), "core".into()]);
     }
+    let skills = if install_skills {
+        mcp_install::sync_skills(clients, &home, dry_run, force).map_err(CliError::failed)?
+    } else {
+        Vec::new()
+    };
     let reports =
         mcp_install::install(clients, dry_run, &home, &binary, &extra).map_err(CliError::failed)?;
     let mut text = String::new();
@@ -140,9 +155,12 @@ fn install_server(
         };
         push_line!(text, "{}: {verb} {}", report.client, report.path);
     }
+    for (path, action) in &skills {
+        push_line!(text, "{action} {}", path.display());
+    }
     push_line!(text, "server: {} mcp --live", binary.display());
     Ok(CommandOutput::new(
-        json!({"ok": true, "command": binary, "clients": reports}),
+        json!({"ok": true, "command": binary, "clients": reports, "skills": skills}),
         text,
     ))
 }

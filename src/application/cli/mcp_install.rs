@@ -165,6 +165,90 @@ pub(crate) fn install(
     Ok(reports)
 }
 
+/// Install the same bundled documents the live host serves as prompts.
+pub(crate) fn sync_skills(
+    clients: &[McpClient],
+    home: &Path,
+    dry_run: bool,
+    force: bool,
+) -> Result<Vec<(PathBuf, &'static str)>, String> {
+    let clients = if clients.is_empty() {
+        &McpClient::ALL
+    } else {
+        clients
+    };
+    let roots: std::collections::BTreeSet<_> = clients
+        .iter()
+        .filter_map(|client| match client {
+            McpClient::GeminiCli => Some(".gemini/skills"),
+            McpClient::Antigravity | McpClient::AntigravityDesktop => Some(".gemini/config/skills"),
+            McpClient::Codex => Some(".agents/skills"),
+            McpClient::ClaudeCode => Some(".claude/skills"),
+            McpClient::Cursor => Some(".cursor/skills"),
+            McpClient::ClaudeDesktop => None,
+        })
+        .collect();
+    let mut reports = Vec::new();
+    for root in roots {
+        for skill in runebender::automation::prompts::prompts() {
+            let name = if skill.name == "runebender" {
+                skill.name.to_owned()
+            } else {
+                format!("runebender-{}", skill.name)
+            };
+            let mut parent = home.to_owned();
+            for component in root.split('/').chain([name.as_str()]) {
+                parent.push(component);
+                match std::fs::symlink_metadata(&parent) {
+                    Ok(metadata) if metadata.is_dir() => (),
+                    Ok(_) => return Err(format!("expected a directory at {}", parent.display())),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        if !dry_run {
+                            std::fs::create_dir(&parent)
+                                .map_err(|e| format!("{}: {e}", parent.display()))?;
+                        }
+                    }
+                    Err(error) => return Err(format!("{}: {error}", parent.display())),
+                }
+            }
+            let path = parent.join("SKILL.md");
+            let before = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) if metadata.is_file() => Some(
+                    guarded_file::read_regular(&path, 8 << 20)
+                        .map_err(|e| format!("{}: {e:?}", path.display()))?
+                        .0,
+                ),
+                Ok(_) => return Err(format!("expected a regular file at {}", path.display())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            };
+            let bytes = skill.file.as_bytes();
+            let action = if before.as_deref() == Some(bytes) {
+                "current"
+            } else if before.is_some() && !force {
+                "kept customized"
+            } else if dry_run {
+                "would install"
+            } else {
+                let revision = before.as_deref().map(guarded_file::revision);
+                guarded_file::write_guarded(
+                    &parent,
+                    &path,
+                    bytes,
+                    revision.as_deref(),
+                    8 << 20,
+                    ".runebender-skill",
+                    guarded_file::FileMode::Secret,
+                )
+                .map_err(|e| format!("{}: {e:?}", path.display()))?;
+                "installed"
+            };
+            reports.push((path, action));
+        }
+    }
+    Ok(reports)
+}
+
 /// The file with `mcpServers.runebender` set, every other key kept.
 fn with_json_entry(client: McpClient, before: &str, entry: &Value) -> Result<String, String> {
     let mut root = if before.trim().is_empty() {
@@ -254,6 +338,34 @@ fn with_toml_entry(before: &str, binary: &Path, extra: &[String]) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_skills_preview_preserve_and_replace_customizations() {
+        let home = tempfile::tempdir().unwrap();
+        let sync =
+            |dry_run, force| sync_skills(&[McpClient::GeminiCli], home.path(), dry_run, force);
+        let preview = sync(true, false).unwrap();
+        let file = &preview[0].0;
+        assert!(!file.exists());
+        let installed = sync(false, false).unwrap();
+        assert_eq!(preview.len(), installed.len());
+        let original = std::fs::read(file).unwrap();
+        std::fs::write(file, "custom").unwrap();
+        sync(false, false).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"custom");
+        sync(false, true).unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bundled_skills_reject_redirected_parent() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), home.path().join(".gemini")).unwrap();
+        assert!(sync_skills(&[McpClient::GeminiCli], home.path(), false, true).is_err());
+        assert_eq!(outside.path().read_dir().unwrap().count(), 0);
+    }
 
     #[test]
     fn json_entry_keeps_other_keys_and_servers() {

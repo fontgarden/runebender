@@ -45,13 +45,8 @@ runebender mcp --install gemini-cli --toolset core --proof-output-dir ~/Runebend
 runebender mcp --install gemini-cli --toolset core --proof-output-dir ~/Runebender/proofs
 ```
 
-To expose the bundled skills to Gemini CLI or the shared Antigravity CLI skills folder, copy them from this checkout.
-The command preserves existing customized files.
-
-```sh
-mkdir -p ~/.gemini/skills
-cp -Rn skills/runebender* ~/.gemini/skills/
-```
+Install the bundled workflows with `runebender mcp --install antigravity --install-skills`.
+See [Editing fonts with Gemini](GEMINI.md) for skill updates and client selection.
 
 ## Test one spacing proposal
 

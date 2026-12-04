@@ -18,7 +18,8 @@ pub struct Prompt {
     /// Named arguments spliced into `{{name}}` placeholders, with a
     /// description and whether the client must supply them.
     pub arguments: &'static [(&'static str, &'static str, bool)],
-    file: &'static str,
+    /// Complete bundled skill document, including its client discovery metadata.
+    pub file: &'static str,
 }
 
 /// The tool contract these skills are written for. A skill file that

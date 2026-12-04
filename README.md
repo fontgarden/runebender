@@ -49,6 +49,9 @@ To register Runebender with Codex, run the installer once.
 runebender mcp --install codex
 ```
 
+For Gemini CLI, install the live tools and bundled font-editing skills together with `runebender mcp --install gemini-cli --install-skills`.
+See [Editing fonts with Gemini](docs/guides/GEMINI.md) for Antigravity and local Gemma setup.
+
 Use `runebender mcp --install` for all supported clients or add `--dry-run` to preview changes.
 See the [MCP guide](https://runebender.org/docs/mcp.html) for other clients, manual setup, and document selection.
 

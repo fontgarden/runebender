@@ -494,3 +494,6 @@ Local Chat accepts up to 8 MiB of serialized request data for attached proof ima
 Gemma thinking markup and structured reasoning are omitted from the displayed answer.
 Editor runtime diagnostics use application tracing, while CLI command output is unchanged.
 See [Gemma and Ollama setup](guides/LOCAL-MODELS.md#gemma-3-and-gemma-4) for the sampling preset, projector layout and local endpoint.
+
+The MCP installer accepts `--install-skills` to install the bundled workflow files and `--force` to replace customized copies.
+See [Editing fonts with Gemini](guides/GEMINI.md) for client setup.
