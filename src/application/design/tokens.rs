@@ -195,6 +195,8 @@ pub(crate) const PROOF_STRIP_HEIGHT: f64 = 140.0;
 pub(crate) const SEARCH_TOGGLE_WIDTH: f64 = 24.0;
 /// Width shared by the proof-blur and zoom sliders in the editor footer.
 pub(crate) const STATUS_SLIDER_WIDTH: f64 = 96.0;
+/// Intrinsic width of a panel slider before the flexible row allocates its track.
+pub(crate) const PANEL_SLIDER_MIN_WIDTH: f64 = ControlSize::Control.px() * 2.0;
 /// Width of panel slider readouts in ems, including room for a unit suffix.
 pub(crate) const SLIDER_READOUT_EM: f64 = 4.5;
 /// Radius shared by stock sliders and the separate thumb keyline drawn over them.

@@ -49,7 +49,8 @@ use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::typography::label;
 use crate::application::design::{
-    ControlKind, ControlStyle, Region, SLIDER_READOUT_EM, Space, column, row,
+    ControlKind, ControlStyle, PANEL_SLIDER_MIN_WIDTH, Region, SLIDER_READOUT_EM, Space, column,
+    row,
 };
 use crate::application::widgets::gesture_slider::gesture_slider;
 use crate::application::widgets::scroll_viewport::portal;
@@ -1290,7 +1291,12 @@ fn slider(
         Region::Inline,
         (
             inline_label(pal, caption_text),
-            slider.flex(1.0),
+            slider
+                .dims(Dimensions::new(
+                    Dim::Fixed(Length::px(PANEL_SLIDER_MIN_WIDTH)),
+                    Dim::Auto,
+                ))
+                .flex(1.0),
             sized_box(
                 label(readout.unwrap_or_else(|| format!("{value:.2}")))
                     .text_size(pal.typography.body_size)
