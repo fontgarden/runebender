@@ -34,7 +34,9 @@
 //! - Feature edits can update inline classes, prefixes and features that follow Glyphs record order.
 //!   Existing external records can receive code edits when the package keeps layout code in files.
 //! - Master ascenders, descenders, cap heights, x-heights and italic angles are merged.
-//! - Tagged axis visibility, named instance styles, design locations, and removals are merged.
+//! - Guarded Designspace saves merge axes, named instances, brace layers and bracket substitutions.
+//!   Ambiguous source identities or unsupported rules stop publication and retain the working copy.
+//! - Shared versions and name fields and per-master OpenType vertical metrics are merged.
 //!   Instance slots retain original Glyphs metadata and order across deletion and undo.
 //! - Export flags, production names, supported GDEF categories and vertical advances are merged.
 //! - A new master layer copies the first layer in the file as a template.
@@ -105,9 +107,25 @@ pub(super) fn write_back_document(
     let GlyphsFont::Glyphs3(mut font) = loaded else {
         return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
     };
-    let mut changes = merge(&mut font, sources)?;
+    let baseline = original.is_dir().then(|| font.clone());
+    let mut changes = merge(&mut font, sources, designspace)?;
     if let Some(document) = designspace {
         changes.designspace = merge_designspace(&mut font, document)?;
+        for (i, axis) in document.axes.iter().enumerate() {
+            let sparse = document
+                .sources
+                .iter()
+                .filter(|s| s.layer.is_some())
+                .filter_map(|s| s.location.iter().find(|d| d.name == axis.name)?.xvalue);
+            let mapping = super::glyphs_import::axis_mapping(&font, i);
+            let (min, default, max) = super::glyphs_import::axis_limits(&font, i, sparse, &mapping);
+            if (Some(min), default, Some(max)) != (axis.minimum, axis.default, axis.maximum) {
+                return Err(format!(
+                    "{} limits require a matching Glyphs master, origin, sparse location or virtual master",
+                    axis.name
+                ));
+            }
+        }
     }
     if !external_features {
         let before = super::glyphs_import::feature_text(&font);
@@ -121,6 +139,12 @@ pub(super) fn write_back_document(
         .map_err(|error| format!("{}: {error}", stage.display()))?;
     end_with_newlines(stage)?;
     if original.is_dir() {
+        if let Some(mut baseline) = baseline {
+            baseline
+                .glyphs
+                .retain(|glyph| changes.glyphs.contains(&glyph.name));
+            preserve_package_records(original, stage, baseline, &changes)?;
+        }
         restore_unchanged_package_files(original, stage, &changes)?;
         for (relative, code) in external_updates {
             let path = stage.join(relative);
@@ -137,30 +161,83 @@ fn merge_designspace(
     use super::glyphs_import::{INSTANCE_RECORDS, INSTANCE_SLOT, projected_instance};
     use glyphslib::glyphs3::Instance;
 
-    let mut changed = false;
-    let mut axis_names = Vec::new();
-    for axis in &mut font.axes {
-        let Some(working) = document.axes.iter().find(|working| working.tag == axis.tag) else {
-            return Err(format!(
-                "the working Designspace has no Glyphs axis {}",
-                axis.tag
-            ));
-        };
-        axis_names.push(working.name.as_str());
-        changed |= axis.hidden != working.hidden;
-        axis.hidden = working.hidden;
-    }
+    let mut changed = merge_axes(font, document)?;
+    let axis_names: Vec<_> = document
+        .axes
+        .iter()
+        .map(|axis| axis.name.as_str())
+        .collect();
     let Some(snapshot) = document
         .lib
         .get(INSTANCE_RECORDS)
         .and_then(plist::Value::as_string)
     else {
+        let native: Vec<_> = font
+            .instances
+            .iter()
+            .enumerate()
+            .filter(|(_, instance)| projected_instance(instance))
+            .collect();
+        let matches_native = native.len() == document.instances.len()
+            && native
+                .iter()
+                .zip(&document.instances)
+                .all(|((slot, instance), edited)| {
+                    edited
+                        .lib
+                        .get(INSTANCE_SLOT)
+                        .and_then(plist::Value::as_unsigned_integer)
+                        .and_then(|value| usize::try_from(value).ok())
+                        == Some(*slot)
+                        && edited.stylename.as_ref().or(edited.name.as_ref())
+                            == Some(&instance.name)
+                        && design_location(&axis_names, &edited.location).is_ok_and(|location| {
+                            location.iter().enumerate().all(|(i, value)| {
+                                instance.axes_values.get(i).copied().unwrap_or_default() == *value
+                            })
+                        })
+                });
+        if !matches_native {
+            return Err(
+                "instance edits need a lossless opening snapshot of the native Glyphs records"
+                    .into(),
+            );
+        }
         return Ok(changed);
     };
     let original: Vec<Instance> = serde_json::from_str(snapshot)
         .map_err(|e| format!("invalid original Glyphs instances: {e}"))?;
     let mut by_slot = BTreeMap::new();
+    let mut additions = Vec::new();
     for edited in &document.instances {
+        if !edited.lib.contains_key(INSTANCE_SLOT) {
+            if !edited.lib.is_empty()
+                || edited.filename.is_some()
+                || edited.stylemapfamilyname.is_some()
+                || edited.stylemapstylename.is_some()
+                || edited.postscriptfontname.is_some()
+                || edited
+                    .familyname
+                    .as_ref()
+                    .is_some_and(|family| family != &font.family_name)
+            {
+                return Err("a new Glyphs instance with independent naming, files or lib fields cannot be represented by a style and location".into());
+            }
+            let name = edited
+                .stylename
+                .as_ref()
+                .or(edited.name.as_ref())
+                .filter(|name| !name.trim().is_empty())
+                .ok_or("a new Glyphs instance needs a style name")?;
+            let location = design_location(&axis_names, &edited.location)?;
+            additions.push(Instance {
+                exports: true,
+                name: name.clone(),
+                axes_values: location,
+                ..Default::default()
+            });
+            continue;
+        }
         let slot = edited
             .lib
             .get(INSTANCE_SLOT)
@@ -214,11 +291,205 @@ fn merge_designspace(
         }
         instances.push(instance);
     }
+    instances.extend(additions);
     if instances != font.instances {
         font.instances = instances;
         changed = true;
     }
     Ok(changed)
+}
+
+fn merge_axes(
+    font: &mut Glyphs3,
+    document: &norad::designspace::DesignSpaceDocument,
+) -> Result<bool, String> {
+    use super::glyphs_import::axis_mapping;
+    use glyphslib::Plist;
+    let original_count = font.axes.len();
+    if original_count > document.axes.len()
+        || !font
+            .axes
+            .iter()
+            .zip(&document.axes)
+            .all(|(native, working)| native.tag == working.tag)
+    {
+        return Err("removing, reordering or retagging native Glyphs axes requires remapping positional layer data".into());
+    }
+    let axes: Vec<_> = document
+        .axes
+        .iter()
+        .map(|axis| axis.name.as_str())
+        .collect();
+    let mut changed = false;
+    let names: Vec<_> = font
+        .masters
+        .iter()
+        .map(|master| master_ufo_name(font, master))
+        .collect();
+    let mut map_edits = Vec::new();
+    for (index, working) in document.axes.iter().enumerate() {
+        if working.values.is_some() || !working.label_names.is_empty() {
+            return Err(format!(
+                "{} has discrete or localized Designspace fields outside the Glyphs projection",
+                working.name
+            ));
+        }
+        if index == font.axes.len() {
+            font.axes.push(glyphslib::glyphs3::Axis {
+                tag: working.tag.clone(),
+                name: working.name.clone(),
+                ..Default::default()
+            });
+            changed = true;
+        }
+        let old_map = axis_mapping(font, index);
+        let axis = &mut font.axes[index];
+        if axis.name != working.name {
+            let named_parameters = font
+                .custom_parameters
+                .iter()
+                .chain(font.masters.iter().flat_map(|m| &m.custom_parameters))
+                .chain(font.instances.iter().flat_map(|i| &i.custom_parameters));
+            if named_parameters
+                .into_iter()
+                .any(|p| matches!(p.name.as_str(), "Axis Location" | "Virtual Master"))
+            {
+                return Err(format!(
+                    "renaming {} requires updating name-based Glyphs custom parameters",
+                    axis.name
+                ));
+            }
+            axis.name.clone_from(&working.name);
+            changed = true;
+        }
+        changed |= axis.hidden != working.hidden;
+        axis.hidden = working.hidden;
+        let requested: Vec<_> = working
+            .map
+            .iter()
+            .flatten()
+            .map(|pair| (pair.input, pair.output))
+            .collect();
+        if old_map != requested {
+            if requested
+                .iter()
+                .any(|(u, d)| !u.is_finite() || !d.is_finite())
+                || requested
+                    .windows(2)
+                    .any(|w| w[0].0 >= w[1].0 || w[0].1 >= w[1].1)
+            {
+                return Err(format!(
+                    "{} needs a strictly increasing Glyphs axis map",
+                    working.name
+                ));
+            }
+            map_edits.push((axis.tag.clone(), requested));
+        }
+    }
+    for (master, filename) in font.masters.iter_mut().zip(&names) {
+        let working = document
+            .sources
+            .iter()
+            .find(|s| s.layer.is_none() && s.filename == *filename)
+            .ok_or_else(|| format!("missing full source {filename}"))?;
+        for (i, value) in design_location(&axes, &working.location)?
+            .into_iter()
+            .enumerate()
+        {
+            if master.axes_values.get(i).copied().unwrap_or_default() != value
+                || i >= original_count
+            {
+                master
+                    .axes_values
+                    .resize(master.axes_values.len().max(i + 1), 0.);
+                master.axes_values[i] = value;
+                changed = true;
+            }
+        }
+    }
+    if font
+        .masters
+        .iter()
+        .zip(&names)
+        .any(|(master, before)| master_ufo_name(font, master) != *before)
+    {
+        return Err(
+            "an unnamed Glyphs master's coordinate edit would change its working-copy filename"
+                .into(),
+        );
+    }
+    if !map_edits.is_empty() {
+        let slot = font
+            .custom_parameters
+            .iter()
+            .position(|p| !p.disabled && p.name == "Axis Mappings");
+        let mut mappings = if let Some(i) = slot {
+            font.custom_parameters[i]
+                .value
+                .as_dict()
+                .ok_or("malformed Glyphs Axis Mappings")?
+                .clone()
+        } else {
+            // A global Axis Mappings parameter takes priority over Axis Location in Glyphs.
+            font.axes
+                .iter()
+                .enumerate()
+                .filter_map(|(i, axis)| {
+                    let mapping = axis_mapping(font, i);
+                    (!mapping.is_empty())
+                        .then(|| (axis.tag.clone().into(), axis_map_value(&mapping)))
+                })
+                .collect()
+        };
+        for (tag, map) in map_edits {
+            mappings.insert(tag.into(), axis_map_value(&map));
+        }
+        let value = Plist::Dictionary(mappings);
+        if let Some(i) = slot {
+            font.custom_parameters[i].value = value;
+        } else {
+            font.custom_parameters
+                .push(glyphslib::common::CustomParameter {
+                    name: "Axis Mappings".into(),
+                    value,
+                    disabled: false,
+                });
+        }
+        changed = true;
+    }
+    Ok(changed)
+}
+
+fn axis_map_value(map: &[(f32, f32)]) -> glyphslib::Plist {
+    glyphslib::Plist::Dictionary(
+        map.iter()
+            .map(|(user, design)| (user.to_string().into(), f64::from(*design).into()))
+            .collect(),
+    )
+}
+
+fn design_location(
+    axis_names: &[&str],
+    location: &[norad::designspace::Dimension],
+) -> Result<Vec<f32>, String> {
+    if location.len() != axis_names.len() {
+        return Err("a Glyphs location needs one design coordinate per axis".into());
+    }
+    axis_names
+        .iter()
+        .map(|name| {
+            location
+                .iter()
+                .find(|dimension| {
+                    dimension.name == *name
+                        && dimension.yvalue.is_none()
+                        && dimension.uservalue.is_none()
+                })
+                .and_then(|dimension| dimension.xvalue)
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| format!("missing finite Glyphs design coordinate for {name}"))
+        })
+        .collect()
 }
 
 fn external_feature_record(path: &str) -> bool {
@@ -499,6 +770,174 @@ struct Changes {
     designspace: bool,
 }
 
+/// Apply changes to a native package record while retaining fields outside glyphslib's model.
+fn preserve_package_records(
+    original: &Path,
+    stage: &Path,
+    baseline: Glyphs3,
+    changes: &Changes,
+) -> Result<(), String> {
+    use glyphslib::Plist;
+    if changes.glyphs.is_empty()
+        && !(changes.kerning || changes.features || changes.master_metrics || changes.designspace)
+    {
+        return Ok(());
+    }
+    let scratch = crate::helper_process::TemporaryDirectory::new("glyphs-package-records")
+        .map_err(|e| e.to_string())?;
+    let before = scratch.path().join("Before.glyphspackage");
+    GlyphsFont::Glyphs3(baseline)
+        .save(&before)
+        .map_err(|e| e.to_string())?;
+    let glyphs = before.join("glyphs");
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(&glyphs).map_err(|e| e.to_string())? {
+        paths.push(Path::new("glyphs").join(entry.map_err(|e| e.to_string())?.file_name()));
+    }
+    if changes.kerning || changes.features || changes.master_metrics || changes.designspace {
+        paths.push("fontinfo.plist".into());
+    }
+    let parse = |path: &Path| -> Result<Plist, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Plist::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    for relative in paths {
+        let target = stage.join(&relative);
+        let source = original.join(&relative);
+        if !source.is_file() || !target.is_file() {
+            continue;
+        }
+        let mut raw = parse(&source)?;
+        let old = parse(&before.join(&relative))?;
+        let new = parse(&target)?;
+        patch_native_record(&mut raw, &old, &new)
+            .map_err(|e| format!("{}: {e}", relative.display()))?;
+        let encoded = raw.to_string();
+        let decoded = Plist::parse(&encoded).map_err(|e| e.to_string())?;
+        if !same_native_value(&raw, &decoded) {
+            return Err(format!(
+                "{} contains values the Glyphs serializer cannot preserve exactly",
+                relative.display()
+            ));
+        }
+        std::fs::write(&target, format!("{}\n", encoded.trim_end()))
+            .map_err(|e| format!("{}: {e}", target.display()))?;
+    }
+    Ok(())
+}
+
+fn same_native_value(left: &glyphslib::Plist, right: &glyphslib::Plist) -> bool {
+    use glyphslib::Plist;
+    match (left, right) {
+        (Plist::Float(a), Plist::Float(b)) => a == b,
+        (Plist::Array(a), Plist::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_native_value(a, b))
+        }
+        (Plist::Dictionary(a), Plist::Dictionary(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, value)| {
+                    b.get(key)
+                        .is_some_and(|other| same_native_value(value, other))
+                })
+        }
+        _ => left == right,
+    }
+}
+
+fn patch_native_record(
+    raw: &mut glyphslib::Plist,
+    before: &glyphslib::Plist,
+    after: &glyphslib::Plist,
+) -> Result<(), String> {
+    use glyphslib::Plist;
+    if same_native_value(before, after) {
+        return Ok(());
+    }
+    match (raw, before, after) {
+        (Plist::Dictionary(raw), Plist::Dictionary(before), Plist::Dictionary(after)) => {
+            for key in before.keys().filter(|k| !after.contains_key(*k)) {
+                raw.remove(key);
+            }
+            for (key, new) in after {
+                match (raw.get_mut(key), before.get(key)) {
+                    (Some(value), Some(old)) => patch_native_record(value, old, new)?,
+                    (_, Some(old)) if same_native_value(old, new) => {}
+                    _ => {
+                        raw.insert(key.clone(), new.clone());
+                    }
+                }
+            }
+        }
+        (Plist::Array(raw), Plist::Array(before), Plist::Array(after)) => {
+            if raw.len() != before.len() {
+                return Err("cannot match the original array to the Glyphs projection".into());
+            }
+            let mut next = Vec::with_capacity(after.len());
+            let mut used = HashSet::new();
+            let mut unmatched = false;
+            for (index, new) in after.iter().enumerate() {
+                let keys = ["layerId", "id", "tag", "key", "name", "language"];
+                let strong_identity = keys[..3].iter().any(|key| new.get(key).is_some());
+                let identity = keys
+                    .into_iter()
+                    .take(if strong_identity { 3 } else { keys.len() })
+                    .find_map(|key| {
+                        let value = new.get(key)?;
+                        if after
+                            .iter()
+                            .filter(|other| other.get(key) == Some(value))
+                            .take(2)
+                            .count()
+                            != 1
+                        {
+                            return None;
+                        }
+                        let mut matching = before
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, old)| old.get(key) == Some(value));
+                        let (index, _) = matching.next()?;
+                        matching.next().is_none().then_some(index)
+                    });
+                let slot = identity
+                    .or_else(|| {
+                        before
+                            .iter()
+                            .enumerate()
+                            .find(|(i, old)| !used.contains(i) && same_native_value(old, new))
+                            .map(|(i, _)| i)
+                    })
+                    .or_else(|| (!strong_identity && before.len() == after.len()).then_some(index));
+                if let Some(slot) = slot {
+                    if !used.insert(slot) {
+                        return Err("ambiguous native records in an edited array".into());
+                    }
+                    let mut value = raw[slot].clone();
+                    patch_native_record(&mut value, &before[slot], new)?;
+                    next.push(value);
+                } else {
+                    unmatched = true;
+                    next.push(new.clone());
+                }
+            }
+            if unmatched
+                && before
+                    .iter()
+                    .zip(raw.iter())
+                    .enumerate()
+                    .any(|(i, (native, source))| {
+                        !used.contains(&i) && !same_native_value(native, source)
+                    })
+            {
+                return Err("cannot identify edited records with opaque native values".into());
+            }
+            *raw = next;
+        }
+        (raw, _, new) => raw.clone_from(new),
+    }
+    Ok(())
+}
+
 /// glyphslib writes every file of a package in its own layout; put back the original file
 /// wherever Runebender changed nothing, so a version-controlled package shows only real edits.
 fn restore_unchanged_package_files(
@@ -571,7 +1010,11 @@ fn glyph_name_in(text: &str) -> Option<String> {
     )
 }
 
-fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, String> {
+fn merge(
+    font: &mut Glyphs3,
+    sources: &[WorkingSource],
+    document: Option<&norad::designspace::DesignSpaceDocument>,
+) -> Result<Changes, String> {
     let mut changes = Changes::default();
     let by_file: HashMap<&str, &WorkingSource> = sources
         .iter()
@@ -602,8 +1045,13 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
             )
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(document) = document {
+        changes.glyphs = merge_bracket_structure(font, &masters, document)?;
+    }
     let original = font.clone();
     changes.master_metrics = merge_master_metrics(font, &masters)?;
+    changes.master_metrics |= merge_font_info(font, &masters)?;
+    let sparse = sparse_layers(&masters, document)?;
     let brackets = bracket_alternates(&original);
     let alternate_names: HashSet<_> = brackets
         .iter()
@@ -758,7 +1206,19 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
                     glyph.layers.push(layer);
                 }
             }
-            sync_backup_layers(&original, before, glyph, master, working, template.as_ref());
+            let sparse_layers = sparse.get(master.as_str()).map_or(&[][..], Vec::as_slice);
+            sync_backup_layers(
+                &original,
+                before,
+                glyph,
+                master,
+                working,
+                template.as_ref(),
+                sparse_layers,
+            );
+            if document.is_some() {
+                sync_brace_layers(&original, before, glyph, master, working, sparse_layers)?;
+            }
             if let (Some(before), Some(master)) = (
                 before,
                 original
@@ -891,6 +1351,264 @@ fn merge(font: &mut Glyphs3, sources: &[WorkingSource]) -> Result<Changes, Strin
     Ok(changes)
 }
 
+fn shared_info<T: PartialEq>(
+    masters: &[(String, &WorkingSource)],
+    key: &str,
+    read: impl Fn(&norad::FontInfo) -> Option<T>,
+) -> Result<Option<T>, String> {
+    let value = read(&masters[0].1.font.font_info);
+    if masters
+        .iter()
+        .skip(1)
+        .any(|(_, working)| read(&working.font.font_info) != value)
+    {
+        return Err(format!(
+            "Glyphs has one {key} value; the working masters disagree"
+        ));
+    }
+    Ok(value)
+}
+
+fn merge_font_info(
+    font: &mut Glyphs3,
+    masters: &[(String, &WorkingSource)],
+) -> Result<bool, String> {
+    use glyphslib::glyphs3::{
+        LocalizedPropertyKey as L, LocalizedValue, Property, SingularPropertyKey as S,
+    };
+    let mut changed = false;
+    let major = shared_info(masters, "versionMajor", |info| info.version_major)?
+        .ok_or("Glyphs needs a major version")?;
+    let minor = shared_info(masters, "versionMinor", |info| info.version_minor)?
+        .ok_or("Glyphs needs a minor version")?;
+    let minor =
+        i32::try_from(minor).map_err(|_| "versionMinor exceeds the Glyphs integer range")?;
+    changed |= major != font.version.major || minor != font.version.minor.max(0);
+    font.version.major = major;
+    if minor != font.version.minor.max(0) {
+        font.version.minor = minor;
+    }
+
+    type ReadText = fn(&norad::FontInfo) -> Option<String>;
+    let fields: [(_, _, _, ReadText); 4] = [
+        ("copyright", Some(L::Copyrights), None, |i| {
+            i.copyright.clone()
+        }),
+        ("designer", Some(L::Designers), Some(S::Designer), |i| {
+            i.open_type_name_designer.clone()
+        }),
+        (
+            "manufacturer",
+            Some(L::Manufacturers),
+            Some(S::Manufacturer),
+            |i| i.open_type_name_manufacturer.clone(),
+        ),
+        ("license URL", None, Some(S::LicenseUrl), |i| {
+            i.open_type_name_license_url.clone()
+        }),
+    ];
+    for (name, localized, singular, read) in fields {
+        let edited = shared_info(masters, name, read)?;
+        // Import prefers the last nonempty localized record, then the first singular record.
+        let slot = font.properties.iter().rposition(|p| matches!(p, Property::LocalizedProperty{key, values} if Some(*key) == localized && !values.is_empty()))
+            .or_else(|| font.properties.iter().position(|p| matches!(p, Property::SingularProperty{key, ..} if Some(*key) == singular)));
+        if let Some(slot) = slot {
+            match &mut font.properties[slot] {
+                Property::LocalizedProperty { values, .. } => {
+                    let default = values.iter().position(|v| v.language == "dflt");
+                    if edited.as_ref() == Some(&values[default.unwrap_or(0)].value) {
+                        continue;
+                    }
+                    let Some(value) = edited else {
+                        return Err(format!(
+                            "removing localized Glyphs {name} needs an explicit language edit"
+                        ));
+                    };
+                    if let Some(i) = default {
+                        values[i].value = value;
+                    } else {
+                        values.push(LocalizedValue {
+                            language: "dflt".into(),
+                            value,
+                        });
+                    }
+                }
+                Property::SingularProperty { value, .. } => {
+                    if edited.as_ref() == Some(value) {
+                        continue;
+                    }
+                    if let Some(new) = edited {
+                        *value = new;
+                    } else {
+                        if font.properties.iter().skip(slot+1).any(|p| matches!(p, Property::SingularProperty{key,..} if Some(*key) == singular)) {
+                            return Err(format!("removing the first Glyphs {name} would expose another value"));
+                        }
+                        font.properties.remove(slot);
+                    }
+                }
+                Property::Junk(_) => unreachable!("only projected property kinds match"),
+            }
+        } else if let Some(value) = edited {
+            let property = if let Some(key) = singular {
+                Property::singular(key, value)
+            } else {
+                Property::localized_with_default(
+                    localized.expect("field has a localized key"),
+                    value,
+                )
+            };
+            font.properties.push(property);
+        } else {
+            continue;
+        }
+        changed = true;
+    }
+
+    type ReadNumber = fn(&norad::FontInfo) -> Option<i64>;
+    let fields: [(&str, ReadNumber); 8] = [
+        ("typoAscender", |i| {
+            i.open_type_os2_typo_ascender.map(i64::from)
+        }),
+        ("typoDescender", |i| {
+            i.open_type_os2_typo_descender.map(i64::from)
+        }),
+        ("typoLineGap", |i| {
+            i.open_type_os2_typo_line_gap.map(i64::from)
+        }),
+        ("hheaAscender", |i| i.open_type_hhea_ascender.map(i64::from)),
+        ("hheaDescender", |i| {
+            i.open_type_hhea_descender.map(i64::from)
+        }),
+        ("hheaLineGap", |i| i.open_type_hhea_line_gap.map(i64::from)),
+        ("winAscent", |i| i.open_type_os2_win_ascent.map(i64::from)),
+        ("winDescent", |i| i.open_type_os2_win_descent.map(i64::from)),
+    ];
+    for (name, read) in fields {
+        changed |= merge_parameter(
+            font,
+            masters,
+            name,
+            read,
+            |value| value.and_then(glyphslib::Plist::as_i64),
+            Into::into,
+        )?;
+    }
+    changed |= merge_parameter(
+        font,
+        masters,
+        "vendorID",
+        |info| info.open_type_os2_vendor_id.clone(),
+        |value| value.and_then(glyphslib::Plist::as_str).map(str::to_owned),
+        Into::into,
+    )?;
+    if masters.iter().any(|(_, source)| {
+        source
+            .font
+            .font_info
+            .open_type_os2_selection
+            .iter()
+            .flatten()
+            .any(|bit| *bit != 7)
+    }) {
+        return Err("only the USE_TYPO_METRICS selection bit is projected from Glyphs".into());
+    }
+    changed |= merge_parameter(
+        font,
+        masters,
+        "Use Typo Metrics",
+        |info| {
+            Some(
+                info.open_type_os2_selection
+                    .as_ref()
+                    .is_some_and(|bits| bits.contains(&7)),
+            )
+        },
+        |value| Some(value.is_some_and(super::glyphs_import::use_typo_metrics)),
+        |value| i64::from(value).into(),
+    )?;
+    if masters.iter().any(|(_, source)| {
+        source
+            .font
+            .font_info
+            .open_type_os2_type
+            .iter()
+            .flatten()
+            .any(|bit| *bit > 15)
+    }) {
+        return Err(
+            "Glyphs embedding restrictions need OS/2 bits in the range 0 through 15".into(),
+        );
+    }
+    changed |= merge_parameter(
+        font,
+        masters,
+        "fsType",
+        |info| {
+            info.open_type_os2_type
+                .as_ref()
+                .map(|bits| bits.iter().copied().map(i64::from).collect::<Vec<_>>())
+        },
+        |value| value.map(super::glyphs_import::embedding_bits),
+        |bits| glyphslib::Plist::Array(bits.into_iter().map(Into::into).collect()),
+    )?;
+    Ok(changed)
+}
+
+fn merge_parameter<T: PartialEq>(
+    font: &mut Glyphs3,
+    masters: &[(String, &WorkingSource)],
+    name: &str,
+    read: impl Fn(&norad::FontInfo) -> Option<T>,
+    projected: impl Fn(Option<&glyphslib::Plist>) -> Option<T>,
+    encode: impl Fn(T) -> glyphslib::Plist,
+) -> Result<bool, String> {
+    let family = font
+        .custom_parameters
+        .iter()
+        .find(|p| !p.disabled && p.name == name);
+    let mut changed = false;
+    for (master, (_, working)) in font.masters.iter_mut().zip(masters) {
+        let local = master
+            .custom_parameters
+            .iter()
+            .position(|p| !p.disabled && p.name == name);
+        let old = local.map(|slot| &master.custom_parameters[slot]).or(family);
+        let value = read(&working.font.font_info);
+        if value == projected(old.map(|p| &p.value)) {
+            continue;
+        }
+        match (local, value) {
+            (Some(slot), Some(value)) => master.custom_parameters[slot].value = encode(value),
+            (None, Some(value)) => {
+                master
+                    .custom_parameters
+                    .push(glyphslib::common::CustomParameter {
+                        name: name.into(),
+                        value: encode(value),
+                        disabled: false,
+                    });
+            }
+            (Some(slot), None)
+                if family.is_none()
+                    && !master
+                        .custom_parameters
+                        .iter()
+                        .skip(slot + 1)
+                        .any(|p| !p.disabled && p.name == name) =>
+            {
+                master.custom_parameters.remove(slot);
+            }
+            (_, None) => {
+                return Err(format!(
+                    "cannot remove inherited or repeated Glyphs {name} from a single master"
+                ));
+            }
+        }
+        changed = true;
+    }
+    Ok(changed)
+}
+
 fn merge_master_metrics(
     font: &mut Glyphs3,
     masters: &[(String, &WorkingSource)],
@@ -980,6 +1698,361 @@ fn merge_master_metrics(
         changed = true;
     }
     Ok(changed)
+}
+
+struct SparseLayer {
+    name: String,
+    location: Vec<f32>,
+}
+
+fn sparse_layers(
+    masters: &[(String, &WorkingSource)],
+    document: Option<&norad::designspace::DesignSpaceDocument>,
+) -> Result<HashMap<String, Vec<SparseLayer>>, String> {
+    let mut result: HashMap<String, Vec<SparseLayer>> = HashMap::new();
+    let Some(document) = document else {
+        return Ok(result);
+    };
+    let axes: Vec<_> = document
+        .axes
+        .iter()
+        .map(|axis| axis.name.as_str())
+        .collect();
+    for source in &document.sources {
+        let Some(name) = &source.layer else {
+            continue;
+        };
+        let (master, working) = masters
+            .iter()
+            .find(|(_, working)| working.filename == source.filename)
+            .ok_or_else(|| format!("sparse layer {name} has no Glyphs master"))?;
+        let layer = working
+            .font
+            .layers
+            .get(name)
+            .ok_or_else(|| format!("missing sparse UFO layer {name}"))?;
+        if layer.name() == working.font.default_layer().name()
+            || name.starts_with("com.runebender.glyphs.layer.smart.")
+        {
+            return Err(format!("cannot convert {name} into a Glyphs brace layer"));
+        }
+        if layer
+            .iter()
+            .any(|glyph| working.font.get_glyph(glyph.name().as_str()).is_none())
+        {
+            return Err(format!("a glyph in {name} has no master layer"));
+        }
+        let location = design_location(&axes, &source.location)?;
+        let layers = result.entry(master.clone()).or_default();
+        if layers
+            .iter()
+            .any(|layer| layer.name == *name || layer.location == location)
+        {
+            return Err(format!(
+                "ambiguous sparse source {name} in {}",
+                working.filename
+            ));
+        }
+        layers.push(SparseLayer {
+            name: name.clone(),
+            location,
+        });
+    }
+    Ok(result)
+}
+
+fn sync_brace_layers(
+    font: &Glyphs3,
+    before: Option<&Glyph>,
+    glyph: &mut Glyph,
+    master_id: &str,
+    working: &WorkingSource,
+    sparse: &[SparseLayer],
+) -> Result<(), String> {
+    let master = font
+        .masters
+        .iter()
+        .find(|master| master.id == master_id)
+        .ok_or("unknown Glyphs master")?;
+    let mut kept = HashSet::new();
+    for descriptor in sparse {
+        let Some(edited) = working
+            .font
+            .layers
+            .get(&descriptor.name)
+            .and_then(|layer| layer.get_glyph(glyph.name.as_str()))
+        else {
+            continue;
+        };
+        let mut matches = glyph.layers.iter().enumerate().filter(|(_, layer)| {
+            projected_layer(font, master, layer).is_some_and(|(name, location)| {
+                location.is_some()
+                    && (name == descriptor.name || location.as_ref() == Some(&descriptor.location))
+            }) || (is_backup_layer(layer, master_id)
+                && layer.name.as_ref() == Some(&descriptor.name))
+        });
+        let slot = matches.next().map(|(slot, _)| slot);
+        if matches.next().is_some() {
+            return Err(format!(
+                "ambiguous brace layer {} for {}",
+                descriptor.name, glyph.name
+            ));
+        }
+        let slot = if let Some(slot) = slot {
+            slot
+        } else {
+            let template = glyph
+                .layers
+                .iter()
+                .find(|layer| layer.layer_id == master_id)
+                .ok_or("missing Glyphs master layer")?;
+            let mut layer = blank_layer(template, master_id);
+            layer.layer_id = backup_layer_id(master_id, &glyph.name, &descriptor.name);
+            if glyph
+                .layers
+                .iter()
+                .any(|existing| existing.layer_id == layer.layer_id)
+            {
+                return Err(format!("brace layer ID collision for {}", glyph.name));
+            }
+            layer.associated_master_id = Some(master_id.to_owned());
+            glyph.layers.push(layer);
+            glyph.layers.len() - 1
+        };
+        let layer = &mut glyph.layers[slot];
+        if !kept.insert(layer.layer_id.clone()) {
+            return Err(format!(
+                "multiple sparse sources match a Glyphs layer of {}",
+                glyph.name
+            ));
+        }
+        let imported = before.and_then(|glyph| layer_to_norad(font, glyph, layer).ok());
+        let old = projected_layer(font, master, layer).and_then(|(_, location)| location);
+        if old.as_ref() != Some(&descriptor.location) {
+            layer.attr.insert(
+                "coordinates".into(),
+                glyphslib::Plist::Array(
+                    descriptor
+                        .location
+                        .iter()
+                        .map(|v| f64::from(*v).into())
+                        .collect(),
+                ),
+            );
+        }
+        apply(layer, edited, imported.as_ref());
+    }
+    glyph.layers.retain(|layer| {
+        kept.contains(&layer.layer_id)
+            || projected_layer(font, master, layer).is_none_or(|(_, location)| location.is_none())
+            || before.is_none_or(|glyph| layer_to_norad(font, glyph, layer).is_err())
+    });
+    Ok(())
+}
+
+fn merge_bracket_structure(
+    font: &mut Glyphs3,
+    masters: &[(String, &WorkingSource)],
+    document: &norad::designspace::DesignSpaceDocument,
+) -> Result<HashSet<String>, String> {
+    use super::glyphs_import::AxisBounds;
+    let mut wanted = BTreeMap::<String, (String, Vec<AxisBounds>)>::new();
+    if !document.rules.rules.is_empty()
+        && document.rules.processing != norad::designspace::RuleProcessing::First
+    {
+        return Err("Glyphs bracket rules need first-pass substitutions".into());
+    }
+    for rule in &document.rules.rules {
+        let ([sub], [set]) = (&rule.substitutions[..], &rule.condition_sets[..]) else {
+            return Err(
+                "Glyphs bracket layers need one substitution and one condition set per rule".into(),
+            );
+        };
+        let name = sub.with.to_string();
+        if !name
+            .strip_prefix(sub.name.as_str())
+            .and_then(|s| s.strip_prefix(".BRACKET."))
+            .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
+        {
+            return Err(format!(
+                "{name} is not a Glyphs bracket alternate of {}",
+                sub.name
+            ));
+        }
+        let mut bounds = vec![(None, None); document.axes.len()];
+        for condition in &set.conditions {
+            let index = document
+                .axes
+                .iter()
+                .position(|axis| axis.name == condition.name)
+                .ok_or_else(|| format!("unknown bracket axis {}", condition.name))?;
+            if bounds[index] != (None, None)
+                || (condition.minimum.is_none() && condition.maximum.is_none())
+                || condition
+                    .minimum
+                    .zip(condition.maximum)
+                    .is_some_and(|(lo, hi)| lo > hi)
+                || condition
+                    .minimum
+                    .into_iter()
+                    .chain(condition.maximum)
+                    .any(|v| !v.is_finite())
+            {
+                return Err(format!("ambiguous bracket bounds for {name}"));
+            }
+            bounds[index] = (condition.minimum, condition.maximum);
+        }
+        while bounds.last() == Some(&(None, None)) {
+            bounds.pop();
+        }
+        if bounds.is_empty()
+            || wanted
+                .insert(name.clone(), (sub.name.to_string(), bounds))
+                .is_some()
+        {
+            return Err(format!("missing or repeated bracket condition for {name}"));
+        }
+    }
+    let has_original = font.glyphs.iter().any(|glyph| {
+        glyph
+            .layers
+            .iter()
+            .any(|layer| layer.associated_master_id.is_some())
+    });
+    if wanted.is_empty() && !has_original {
+        return Ok(HashSet::new());
+    }
+    let existing: BTreeMap<_, _> = bracket_alternates(font)
+        .into_iter()
+        .map(|alt| {
+            let mut bounds = alt.bounds;
+            while bounds.last() == Some(&(None, None)) {
+                bounds.pop();
+            }
+            (
+                alt.name,
+                (
+                    alt.glyph.name.clone(),
+                    bounds,
+                    alt.layers
+                        .into_iter()
+                        .map(|(master, layer)| (master.to_owned(), layer.layer_id.clone()))
+                        .collect::<BTreeMap<_, _>>(),
+                ),
+            )
+        })
+        .collect();
+    let mut changed = HashSet::new();
+    for (name, (base, bounds, layers)) in &existing {
+        let Some(glyph) = font.glyphs.iter_mut().find(|g| g.name == *base) else {
+            continue;
+        };
+        let requested = wanted.get(name);
+        if requested.is_some_and(|(b, _)| b != base) {
+            return Err(format!(
+                "bracket alternate {name} has a different base glyph"
+            ));
+        }
+        if requested.is_none()
+            && masters
+                .iter()
+                .any(|(_, s)| s.font.get_glyph(name).is_some())
+        {
+            return Err(format!(
+                "remove the projected glyph {name} together with its bracket rule"
+            ));
+        }
+        for (master, working) in masters {
+            let Some(id) = layers.get(master) else {
+                continue;
+            };
+            if requested.is_none() || working.font.get_glyph(name).is_none() {
+                glyph.layers.retain(|layer| layer.layer_id != *id);
+                changed.insert(base.clone());
+            } else if let Some((_, new_bounds)) = requested
+                && bounds != new_bounds
+            {
+                let layer = glyph
+                    .layers
+                    .iter_mut()
+                    .find(|layer| layer.layer_id == *id)
+                    .expect("projected bracket layer");
+                layer
+                    .attr
+                    .insert("axisRules".into(), bracket_rules(new_bounds));
+                changed.insert(base.clone());
+            }
+        }
+    }
+    for (name, (base, bounds)) in &wanted {
+        if existing.contains_key(name) {
+            continue;
+        }
+        let glyph = font
+            .glyphs
+            .iter_mut()
+            .find(|g| g.name == *base)
+            .ok_or_else(|| format!("bracket rule has unknown base glyph {base}"))?;
+        for (master, working) in masters {
+            let Some(edited) = working.font.get_glyph(name) else {
+                continue;
+            };
+            let template = glyph
+                .layers
+                .iter()
+                .find(|layer| layer.layer_id == *master)
+                .ok_or_else(|| format!("missing master layer for bracket {name}"))?;
+            let mut layer = blank_layer(template, master);
+            layer.layer_id = backup_layer_id(master, base, name);
+            if glyph
+                .layers
+                .iter()
+                .any(|existing| existing.layer_id == layer.layer_id)
+            {
+                return Err(format!("duplicate layer ID for {name}"));
+            }
+            layer.associated_master_id = Some(master.clone());
+            layer.attr.insert("axisRules".into(), bracket_rules(bounds));
+            apply(&mut layer, edited, None);
+            glyph.layers.push(layer);
+        }
+        changed.insert(base.clone());
+    }
+    // Names are synthetic and derived from native layer order; reject edits that would rebind them.
+    if !changed.is_empty() {
+        let projected: BTreeMap<_, _> = bracket_alternates(font)
+            .into_iter()
+            .map(|alt| {
+                let mut bounds = alt.bounds;
+                while bounds.last() == Some(&(None, None)) {
+                    bounds.pop();
+                }
+                (alt.name, (alt.glyph.name.clone(), bounds))
+            })
+            .collect();
+        if projected != wanted {
+            return Err(
+                "the bracket edit would change the identity of another projected alternate".into(),
+            );
+        }
+    }
+    Ok(changed)
+}
+
+fn bracket_rules(bounds: &[super::glyphs_import::AxisBounds]) -> glyphslib::Plist {
+    glyphslib::Plist::Array(
+        bounds
+            .iter()
+            .map(|(min, max)| {
+                glyphslib::Plist::Dictionary(
+                    [("min", min), ("max", max)]
+                        .into_iter()
+                        .filter_map(|(k, v)| v.map(|v| (k.into(), f64::from(v).into())))
+                        .collect(),
+                )
+            })
+            .collect(),
+    )
 }
 
 fn apply_bracket_layer(
@@ -1083,12 +2156,14 @@ fn sync_backup_layers(
     master: &str,
     working: &WorkingSource,
     template: Option<&Layer>,
+    sparse: &[SparseLayer],
 ) {
     let name = glyph.name.clone();
     let default_name = working.font.default_layer().name().to_string();
     let mut kept: HashSet<String> = HashSet::new();
     let reserved = |name: &str| {
         name == default_name
+            || sparse.iter().any(|s| s.name == name)
             || name == "public.background"
             || name.eq_ignore_ascii_case("background")
             || name.starts_with("com.runebender.proposal.")
@@ -1440,6 +2515,221 @@ feature liga { sub A B by AB; } liga;";
         );
     }
 
+    #[test]
+    fn os2_parameters_keep_inherited_values_and_preserve_unedited_encodings() {
+        let source = SOURCE.replace("unitsPerEm = 1000;", r#"unitsPerEm = 1000; customParameters = ({ name = vendorID; value = TEST; }, {name = fsType; value = 4;}, {name = "Use Typo Metrics"; value = "true";});"#);
+        let (mut font, mut sources) = convert_source("glyphs-os2-writeback", &source);
+        let original = font.clone();
+        assert!(!merge(&mut font, &sources, None).unwrap().master_metrics);
+        assert_eq!(font, original);
+        let info = &mut sources[0].font.font_info;
+        info.open_type_os2_vendor_id = Some("EDIT".into());
+        info.open_type_os2_type = Some(vec![3, 8]);
+        info.open_type_os2_selection = None;
+        assert!(merge(&mut font, &sources, None).unwrap().master_metrics);
+        assert_eq!(font.custom_parameters, original.custom_parameters);
+        let params = &font.masters[0].custom_parameters;
+        assert!(
+            params
+                .iter()
+                .any(|p| p.name == "vendorID" && p.value.as_str() == Some("EDIT"))
+        );
+        assert!(params.iter().any(|p| p.name == "fsType"
+            && super::super::glyphs_import::embedding_bits(&p.value) == [3, 8]));
+        assert!(
+            params
+                .iter()
+                .any(|p| p.name == "Use Typo Metrics" && p.value.as_i64() == Some(0))
+        );
+    }
+
+    #[test]
+    fn bracket_rule_addition_and_removal_preserve_the_base_glyph() {
+        let text = SOURCE.replace(
+            "fontMaster = (",
+            "axes = ({name = Weight; tag = wght;}); fontMaster = (",
+        );
+        let (mut font, mut working) = convert_source("glyphs-bracket-structure", &text);
+        let base = font.glyphs[0].clone();
+        let mut ds = crate::font::persistence::memory::designspace_from_str(r#"<designspace format="4.1">
+            <axes><axis name="Weight" tag="wght" minimum="100" default="100" maximum="900"/></axes>
+            <rules><rule><conditionset><condition name="Weight" minimum="550"/></conditionset><sub name="A" with="A.BRACKET.1"/></rule></rules>
+            <sources><source filename="TestSans-Regular.ufo"><location><dimension name="Weight" xvalue="100"/></location></source></sources></designspace>"#).unwrap();
+        let mut alternate = norad::Glyph::new("A.BRACKET.1");
+        alternate.width = 630.0;
+        working[0].font.default_layer_mut().insert_glyph(alternate);
+        let changes = merge(&mut font, &working, Some(&ds)).unwrap();
+        assert!(changes.glyphs.contains("A"));
+        assert_eq!(font.glyphs.len(), 2);
+        assert_eq!(font.glyphs[0].layers[0], base.layers[0]);
+        let brackets = bracket_alternates(&font);
+        assert_eq!(brackets[0].bounds, [(Some(550.), None)]);
+        assert_eq!(brackets[0].layers["m01"].width, 630.);
+        ds.rules.rules.clear();
+        assert!(merge(&mut font, &working, Some(&ds)).is_err());
+        working[0]
+            .font
+            .default_layer_mut()
+            .remove_glyph("A.BRACKET.1");
+        merge(&mut font, &working, Some(&ds)).unwrap();
+        assert_eq!(font.glyphs[0], base);
+    }
+
+    #[test]
+    fn appended_axis_and_explicit_map_project_native_master_locations() {
+        let (mut font, _) = convert("glyphs-new-axis");
+        let ds = crate::font::persistence::memory::designspace_from_str(r#"<designspace format="4.1">
+            <axes><axis name="Weight" tag="wght" minimum="100" default="400" maximum="900">
+            <map input="100" output="10"/><map input="400" output="50"/><map input="900" output="100"/></axis></axes>
+            <sources><source filename="TestSans-Regular.ufo"><location><dimension name="Weight" xvalue="50"/></location></source></sources></designspace>"#).unwrap();
+        assert!(merge_axes(&mut font, &ds).unwrap());
+        assert_eq!(font.axes[0].tag, "wght");
+        assert_eq!(font.masters[0].axes_values, [50.]);
+        assert_eq!(
+            super::super::glyphs_import::axis_mapping(&font, 0),
+            vec![(100., 10.), (400., 50.), (900., 100.)]
+        );
+        assert!(!merge_axes(&mut font, &ds).unwrap());
+    }
+
+    #[test]
+    fn guarded_structural_package_save_reopens_compiles_and_runs_fontspector() {
+        use crate::analysis::{
+            fontspector,
+            google_fonts::{QaProfile, Severity},
+        };
+        use crate::formats::foreign::ForeignDocument;
+        use norad::designspace::{DesignSpaceDocument, Dimension, Instance, Source};
+        let scratch = crate::helper_process::TemporaryDirectory::new("structural-glyphs").unwrap();
+        let path = scratch.path().join("TestSans.glyphspackage");
+        let GlyphsFont::Glyphs3(mut native) = GlyphsFont::load_str(SOURCE).unwrap() else {
+            unreachable!()
+        };
+        native.axes.push(glyphslib::glyphs3::Axis {
+            name: "Weight".into(),
+            tag: "wght".into(),
+            ..Default::default()
+        });
+        native.masters[0].axes_values = vec![400.0];
+        let mut bold = native.masters[0].clone();
+        bold.id = "m02".into();
+        bold.name = "Bold".into();
+        bold.axes_values = vec![900.0];
+        native.masters.push(bold);
+        for glyph in &mut native.glyphs {
+            let mut layer = glyph.layers[0].clone();
+            layer.layer_id = "m02".into();
+            layer.width += 100.0;
+            glyph.layers.push(layer);
+        }
+        GlyphsFont::Glyphs3(native).save(&path).unwrap();
+        let info_file = path.join("fontinfo.plist");
+        let raw = std::fs::read_to_string(&info_file).unwrap();
+        std::fs::write(
+            &info_file,
+            raw.replacen('{', "{ opaqueVendorMeta = { nested = 42; };", 1),
+        )
+        .unwrap();
+        let (foreign, mut opened, conversion) = ForeignDocument::open(&path).unwrap().unwrap();
+        for file in conversion.files {
+            let file_path = scratch.path().join(file.path);
+            std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
+            std::fs::write(&file_path, file.text).unwrap();
+        }
+        let ds_path = scratch.path().join("TestSans.designspace");
+        let mut ds = DesignSpaceDocument::load(&ds_path).unwrap();
+        let location = vec![Dimension {
+            name: "Weight".into(),
+            xvalue: Some(600.0),
+            ..Default::default()
+        }];
+        ds.instances.push(Instance {
+            stylename: Some("Semibold".into()),
+            location: location.clone(),
+            ..Default::default()
+        });
+        for source in &ds.sources {
+            let ufo_path = scratch.path().join(&source.filename);
+            let mut ufo = norad::Font::load(&ufo_path).unwrap();
+            ufo.font_info.open_type_name_designer = Some("Design team".into());
+            ufo.font_info.version_minor = Some(123);
+            ufo.font_info.open_type_os2_typo_ascender = Some(870);
+            if source.filename == "TestSans-Regular.ufo" {
+                let mut intermediate = ufo.get_glyph("A").unwrap().clone();
+                intermediate.width = 575.0;
+                ufo.layers
+                    .new_layer("Intermediate")
+                    .unwrap()
+                    .insert_glyph(intermediate);
+            }
+            ufo.save(&ufo_path).unwrap();
+        }
+        ds.sources.push(Source {
+            filename: "TestSans-Regular.ufo".into(),
+            layer: Some("Intermediate".into()),
+            location,
+            ..Default::default()
+        });
+        ds.save(&ds_path).unwrap();
+        opened.save(Some(&foreign), Some(&ds_path), true).unwrap();
+        let after = crate::font::project::read_glyphspackage(&path).unwrap();
+        opened.save(Some(&foreign), Some(&ds_path), true).unwrap();
+        assert_eq!(
+            crate::font::project::read_glyphspackage(&path).unwrap(),
+            after
+        );
+        assert!(after["fontinfo.plist"].contains("opaqueVendorMeta"));
+        let native = GlyphsFont::load_package_entries(&after).unwrap();
+        let native = native.as_glyphs3().unwrap();
+        assert_eq!(native.version.minor, 123);
+        assert_eq!(native.instances.len(), 1);
+        assert_eq!(native.instances[0].name, "Semibold");
+        assert_eq!(native.instances[0].axes_values, [600.]);
+        assert!(
+            native.glyphs[0]
+                .layers
+                .iter()
+                .any(|layer| layer.associated_master_id.as_deref() == Some("m01")
+                    && layer.width == 575.0)
+        );
+        let project = crate::font::project::Project::load(&path).unwrap();
+        let compiled = project.compile().unwrap();
+        assert_eq!(compiled.axis_tags, ["wght"]);
+        let findings = fontspector::inspect(
+            QaProfile::OpenType,
+            vec![(
+                fontspector::compiled_filename(&compiled.bytes),
+                compiled.bytes.as_ref().clone(),
+            )],
+        )
+        .unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.severity == Severity::Pass)
+        );
+
+        ds.sources.pop();
+        ds.instances.clear();
+        ds.save(&ds_path).unwrap();
+        let ufo_path = scratch.path().join("TestSans-Regular.ufo");
+        let mut ufo = norad::Font::load(&ufo_path).unwrap();
+        ufo.layers.remove("Intermediate");
+        ufo.save(&ufo_path).unwrap();
+        opened.save(Some(&foreign), Some(&ds_path), true).unwrap();
+        let native = GlyphsFont::load_package_entries(
+            &crate::font::project::read_glyphspackage(&path).unwrap(),
+        )
+        .unwrap();
+        assert!(native.as_glyphs3().unwrap().instances.is_empty());
+        assert!(
+            native.as_glyphs3().unwrap().glyphs[0]
+                .layers
+                .iter()
+                .all(|layer| layer.associated_master_id.is_none())
+        );
+    }
+
     const SOURCE: &str = r#"{
 .appVersion = "3260";
 .formatVersion = 3;
@@ -1525,7 +2815,7 @@ unitsPerEm = 1000;
             );
         let (mut font, mut sources) = convert_source("master-metric", &text);
         sources[0].font.font_info.ascender = Some(850.0);
-        let changes = merge(&mut font, &sources).unwrap();
+        let changes = merge(&mut font, &sources, None).unwrap();
         assert!(changes.master_metrics);
         assert_eq!(font.metrics.len(), 1);
         assert_eq!(font.masters[0].metric_values[0].pos, 850.0);
@@ -1536,7 +2826,7 @@ unitsPerEm = 1000;
     fn an_unedited_working_copy_changes_nothing() {
         let (mut font, sources) = convert("same");
         let original = font.clone();
-        let changes = merge(&mut font, &sources).unwrap();
+        let changes = merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, original);
         assert!(changes.glyphs.is_empty() && !changes.glyph_set && !changes.kerning);
     }
@@ -1553,7 +2843,7 @@ unitsPerEm = 1000;
             .get_glyph_mut("A")
             .unwrap()
             .width = 525.;
-        merge(&mut font, &sources).unwrap();
+        merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, expected);
     }
 
@@ -1574,7 +2864,7 @@ unitsPerEm = 1000;
             .get_glyph_mut("A")
             .unwrap()
             .width = 525.0;
-        merge(&mut font, &sources).unwrap();
+        merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, expected, "a width edit changes only the width");
 
         sources[0]
@@ -1585,7 +2875,7 @@ unitsPerEm = 1000;
             .anchors[0]
             .x = 60.0;
         expected.glyphs[0].layers[0].anchors[0].pos.0 = 60.0;
-        merge(&mut font, &sources).unwrap();
+        merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, expected, "moving top retains its lock and user data");
     }
 
@@ -1631,7 +2921,7 @@ shapes = ("#,
         assert_eq!(backup.get_glyph("A").unwrap().width, 620.0);
         assert!(ufo.layers.get("{500}").is_none());
         assert_eq!(ufo.default_layer().get_glyph("A").unwrap().width, 500.0);
-        let changes = merge(&mut font, &sources).unwrap();
+        let changes = merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, before, "an unedited backup layer changes nothing");
         assert!(changes.glyphs.is_empty());
 
@@ -1654,7 +2944,7 @@ shapes = ("#,
             .new_layer("Wide sketch")
             .unwrap()
             .insert_glyph(edited);
-        merge(&mut font, &sources).unwrap();
+        merge(&mut font, &sources, None).unwrap();
         let glyph = font.glyphs.iter().find(|glyph| glyph.name == "A").unwrap();
         let layer = |name: &str| {
             glyph
@@ -1682,7 +2972,7 @@ shapes = ("#,
 
         // Deleting the UFO layer deletes the backup layer, and only that.
         sources[0].font.layers.remove("Nov 15, 26 at 16:00");
-        merge(&mut font, &sources).unwrap();
+        merge(&mut font, &sources, None).unwrap();
         let glyph = font.glyphs.iter().find(|glyph| glyph.name == "A").unwrap();
         let names: Vec<_> = glyph
             .layers
@@ -1720,14 +3010,14 @@ layers = ({ layerId = m01; width = 400; shapes = ({ ref = B; }); });
         assert!(sources[0].font.get_glyph("Broken").is_none());
         assert!(sources[0].font.get_glyph("Composite").is_some());
         let before = font.clone();
-        let changes = merge(&mut font, &sources).unwrap();
+        let changes = merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, before);
         assert!(!changes.glyph_set);
 
         let layer = sources[0].font.default_layer_mut();
         layer.remove_glyph("B");
         layer.insert_glyph(norad::Glyph::new("New"));
-        merge(&mut font, &sources).unwrap();
+        merge(&mut font, &sources, None).unwrap();
         assert!(!font.glyphs.iter().any(|glyph| glyph.name == "B"));
         assert!(font.glyphs.iter().any(|glyph| glyph.name == "New"));
 
@@ -1736,7 +3026,7 @@ layers = ({ layerId = m01; width = 400; shapes = ({ ref = B; }); });
         let layer = sources[0].font.default_layer_mut();
         layer.remove_glyph("Composite");
         layer.remove_glyph("New");
-        merge(&mut font, &sources).unwrap();
+        merge(&mut font, &sources, None).unwrap();
         let names: Vec<_> = font
             .glyphs
             .iter()
@@ -1782,7 +3072,7 @@ layers = ({ layerId = m01; width = 400; shapes = ({ ref = B; }); });
         ));
         layer.insert_glyph(c);
         layer.remove_glyph("B");
-        merge(&mut font, &sources).unwrap();
+        merge(&mut font, &sources, None).unwrap();
 
         let names: Vec<_> = font
             .glyphs
@@ -1929,7 +3219,7 @@ unitsPerEm = 1000;
         // An unedited working copy changes nothing.
         let (mut font, sources) = convert_source("rtl-same", RTL_SOURCE);
         let original = font.clone();
-        let changes = merge(&mut font, &sources).unwrap();
+        let changes = merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, original);
         assert!(!changes.kerning);
 
@@ -1950,7 +3240,7 @@ unitsPerEm = 1000;
             .entry(name("A"))
             .or_default()
             .insert(name("A"), -5.0);
-        let changes = merge(&mut font, &sources).unwrap();
+        let changes = merge(&mut font, &sources, None).unwrap();
         assert!(changes.kerning);
         let table = |kerning: &BTreeMap<String, BTreeMap<String, BTreeMap<String, f32>>>| {
             kerning

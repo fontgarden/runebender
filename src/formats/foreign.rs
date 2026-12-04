@@ -25,11 +25,11 @@
 //!   the edited working copy and reports a conflict before publishing the original.
 //! - Masters or sources added in Runebender cannot be written back; `write_back` refuses
 //!   and only the UFO working copy is saved.
-//! - Glyphs additionally merges supported master metrics, shared features, axis visibility and named instance edits.
-//!   Other font-wide values and Designspace rules stay in the working copy.
+//! - Glyphs additionally merges projected font metadata, master metrics, shared features, axes and named instances.
+//!   Family-wide metadata must agree across the working masters.
 //! - Backup layers made in the Layers panel are written back: to Glyphs as backup layers of
-//!   their master, and to Fontra as sub-layers of their source. Brace layers made in
-//!   Runebender are not written back, and Glyphs files do not get the background layer.
+//!   their master, and to Fontra as sub-layers of their source.
+//!   A guarded Glyphs save also merges registered sparse layers and representable bracket rules.
 //! - Save As writes UFOs; there is no "save as Glyphs" or "save as Fontra" for a font that
 //!   started as UFO.
 //! - These formats have not been tried in the browser host.

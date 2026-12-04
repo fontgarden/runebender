@@ -693,29 +693,11 @@ fn fontinfo_plist(font: &Glyphs3, master: &Master, family: &str, master_name: &s
             xml_escape(value),
         ));
     }
-    if parameter("Use Typo Metrics").is_some_and(|parameter| {
-        parameter.value.as_i64().is_some_and(|value| value != 0)
-            || parameter
-                .value
-                .as_str()
-                .is_some_and(|value| value.eq_ignore_ascii_case("true"))
-    }) {
+    if parameter("Use Typo Metrics").is_some_and(|parameter| use_typo_metrics(&parameter.value)) {
         body.push_str("  <key>openTypeOS2Selection</key><array><integer>7</integer></array>\n");
     }
     if let Some(parameter) = parameter("fsType") {
-        let bits = if let Some(values) = parameter.value.as_array() {
-            values
-                .iter()
-                .filter_map(|value| value.as_i64())
-                .filter(|bit| (0..=15).contains(bit))
-                .collect()
-        } else if let Some(value) = parameter.value.as_i64() {
-            (0..16)
-                .filter(|bit| value & (1 << bit) != 0)
-                .collect::<Vec<_>>()
-        } else {
-            Vec::new()
-        };
+        let bits = embedding_bits(&parameter.value);
         body.push_str("  <key>openTypeOS2Type</key><array>");
         for bit in bits {
             body.push_str(&format!("<integer>{bit}</integer>"));
@@ -724,6 +706,27 @@ fn fontinfo_plist(font: &Glyphs3, master: &Master, family: &str, master_name: &s
     }
     body.push_str("</dict>");
     plist_doc(&body)
+}
+
+pub(super) fn use_typo_metrics(value: &glyphslib::Plist) -> bool {
+    value.as_i64().is_some_and(|value| value != 0)
+        || value
+            .as_str()
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+pub(super) fn embedding_bits(value: &glyphslib::Plist) -> Vec<i64> {
+    if let Some(values) = value.as_array() {
+        values
+            .iter()
+            .filter_map(glyphslib::Plist::as_i64)
+            .filter(|bit| (0..=15).contains(bit))
+            .collect()
+    } else if let Some(mask) = value.as_i64() {
+        (0..16).filter(|bit| mask & (1 << bit) != 0).collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Whether `layer` is a plain backup layer of `master`: a named layer associated with the
@@ -821,7 +824,7 @@ fn brace_location(font: &Glyphs3, master: &Master, layer: &Layer) -> Option<Vec<
     Some(location)
 }
 
-type AxisBounds = (Option<f32>, Option<f32>);
+pub(super) type AxisBounds = (Option<f32>, Option<f32>);
 
 fn bracket_bounds(font: &Glyphs3, layer: &Layer) -> Option<Vec<AxisBounds>> {
     let rules = if let Some(rules) = layer.attr.get("axisRules") {
@@ -873,7 +876,7 @@ pub(crate) struct BracketAlternate<'a> {
     pub(crate) glyph: &'a Glyph,
     pub(crate) name: String,
     pub(crate) layers: BTreeMap<&'a str, &'a Layer>,
-    bounds: Vec<AxisBounds>,
+    pub(super) bounds: Vec<AxisBounds>,
 }
 
 pub(crate) fn bracket_alternates(font: &Glyphs3) -> Vec<BracketAlternate<'_>> {
@@ -1314,8 +1317,32 @@ fn axis_parameter_values<'a>(
         })
 }
 
-fn axis_mapping(font: &Glyphs3, index: usize) -> Vec<(f32, f32)> {
+pub(super) fn axis_mapping(font: &Glyphs3, index: usize) -> Vec<(f32, f32)> {
     let axis = &font.axes[index];
+    if let Some(dict) = font
+        .custom_parameters
+        .iter()
+        .find(|param| !param.disabled && param.name == "Axis Mappings")
+        .and_then(|param| param.value.as_dict())
+        .and_then(|axes| axes.get(axis.tag.as_str()))
+        .and_then(glyphslib::Plist::as_dict)
+        && let Some(mut pairs) = dict
+            .iter()
+            .map(|(key, value)| {
+                Some((
+                    key.parse::<f32>().ok()?,
+                    design_coordinate(value.as_f64()?)?,
+                ))
+            })
+            .collect::<Option<Vec<_>>>()
+    {
+        pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if pairs.iter().all(|(user, _)| user.is_finite())
+            && pairs.windows(2).all(|w| w[0].0 < w[1].0 && w[0].1 < w[1].1)
+        {
+            return pairs;
+        }
+    }
     let coordinates = font
         .masters
         .iter()
@@ -1401,13 +1428,12 @@ fn named_instances(font: &Glyphs3) -> impl Iterator<Item = (usize, &glyphslib::g
         .filter(|(_, instance)| projected_instance(instance))
 }
 
-fn designspace_xml(
+pub(super) fn axis_limits(
     font: &Glyphs3,
-    family: &str,
-    brace_sources: &BTreeMap<(String, String), Vec<f32>>,
-    brackets: &[BracketAlternate<'_>],
-) -> String {
-    use std::fmt::Write as _;
+    i: usize,
+    sparse: impl Iterator<Item = f32>,
+    mapping: &[(f32, f32)],
+) -> (f32, f32, f32) {
     // Default master: "Variable Font Origin" custom parameter when
     // present, else the first master.
     let origin_id = font
@@ -1424,36 +1450,55 @@ fn designspace_xml(
         .find(|m| m.id == origin_id)
         .unwrap_or(&font.masters[0]);
 
+    let axis = &font.axes[i];
+    let values = font
+        .masters
+        .iter()
+        .map(|m| m.axes_values.get(i).copied().unwrap_or_default())
+        .chain(sparse)
+        .chain(axis_parameter_values(
+            &font.custom_parameters,
+            "Virtual Master",
+            &axis.name,
+        ));
+    let (min, max) = values.fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), value| {
+        (min.min(value), max.max(value))
+    });
+    let default = default_master.axes_values.get(i).copied().unwrap_or(min);
+    (
+        user_coordinate(min, mapping),
+        user_coordinate(default, mapping),
+        user_coordinate(max, mapping),
+    )
+}
+
+fn designspace_xml(
+    font: &Glyphs3,
+    family: &str,
+    brace_sources: &BTreeMap<(String, String), Vec<f32>>,
+    brackets: &[BracketAlternate<'_>],
+) -> String {
+    use std::fmt::Write as _;
     let mut xml = String::from(
         "<?xml version='1.0' encoding='UTF-8'?>\n<designspace format=\"4.1\">\n  <axes>\n",
     );
     for (i, axis) in font.axes.iter().enumerate() {
-        let values = font
-            .masters
-            .iter()
-            .map(|m| m.axes_values.get(i).copied().unwrap_or(0.0))
-            .chain(
-                brace_sources
-                    .values()
-                    .filter_map(|location| location.get(i).copied()),
-            )
-            .chain(axis_parameter_values(
-                &font.custom_parameters,
-                "Virtual Master",
-                &axis.name,
-            ));
-        let (min, max) = values.fold((f32::INFINITY, f32::NEG_INFINITY), |(min, max), value| {
-            (min.min(value), max.max(value))
-        });
-        let default = default_master.axes_values.get(i).copied().unwrap_or(min);
         let mapping = axis_mapping(font, i);
+        let (min, default, max) = axis_limits(
+            font,
+            i,
+            brace_sources
+                .values()
+                .filter_map(|values| values.get(i).copied()),
+            &mapping,
+        );
         writeln!(xml,
             "    <axis tag=\"{}\" name=\"{}\" minimum=\"{}\" maximum=\"{}\" default=\"{}\" hidden=\"{}\">",
             xml_escape(&axis.tag),
             xml_escape(&axis.name),
-            fmt_f32(user_coordinate(min, &mapping)),
-            fmt_f32(user_coordinate(max, &mapping)),
-            fmt_f32(user_coordinate(default, &mapping)),
+            fmt_f32(min),
+            fmt_f32(max),
+            fmt_f32(default),
             if axis.hidden { 1 } else { 0 },
         ).expect("writing to a String succeeds");
         for (user, design) in mapping {
@@ -1541,19 +1586,19 @@ fn designspace_xml(
             writeln!(xml, "    </location><lib><dict><key>{INSTANCE_SLOT}</key><integer>{slot}</integer></dict></lib></instance>").expect("writing to a String succeeds");
         }
         xml.push_str("  </instances>\n");
-        // Slots refer to the opening records even when a deletion is saved and then undone.
-        // Only advertise records whose opaque native data survives this representation.
-        if let Ok(snapshot) = serde_json::to_string(&font.instances)
-            && serde_json::from_str::<Vec<glyphslib::glyphs3::Instance>>(&snapshot)
-                .is_ok_and(|decoded| decoded == font.instances)
-        {
-            writeln!(
-                xml,
-                "  <lib><dict><key>{INSTANCE_RECORDS}</key><string>{}</string></dict></lib>",
-                xml_escape(&snapshot)
-            )
-            .expect("writing to a String succeeds");
-        }
+    }
+    // Slots refer to the opening records even when a deletion is saved and then undone.
+    // Only advertise records whose opaque native data survives this representation.
+    if let Ok(snapshot) = serde_json::to_string(&font.instances)
+        && serde_json::from_str::<Vec<glyphslib::glyphs3::Instance>>(&snapshot)
+            .is_ok_and(|decoded| decoded == font.instances)
+    {
+        writeln!(
+            xml,
+            "  <lib><dict><key>{INSTANCE_RECORDS}</key><string>{}</string></dict></lib>",
+            xml_escape(&snapshot)
+        )
+        .expect("writing to a String succeeds");
     }
     xml.push_str("</designspace>\n");
     xml
