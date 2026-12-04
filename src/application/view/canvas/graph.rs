@@ -1712,6 +1712,9 @@ impl<F: Fn(&mut Workspace, GraphEvent) + 'static> View<Workspace, (), ViewCtx> f
             dirty = true;
         }
         if !Arc::ptr_eq(&self.palette, &prev.palette) {
+            if self.palette.typography.caption_size != prev.palette.typography.caption_size {
+                element.ctx.request_layout();
+            }
             let colors = self.palette.code();
             for editor in element.widget.code_editors.values_mut() {
                 let mut editor = element.ctx.get_mut(editor);
