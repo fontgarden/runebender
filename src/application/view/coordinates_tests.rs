@@ -149,6 +149,36 @@ fn coordinates_allow_position_edits_and_only_scale_nonzero_dimensions() {
 }
 
 #[test]
+fn large_type_keeps_four_digits_visible_in_the_minimum_dock() {
+    let mut app = workspace_for_layout();
+    app.collapsed.remove("Coordinates");
+    app.dispatch(AppAction::SelectAll);
+    let palette = std::sync::Arc::make_mut(&mut app.palette);
+    palette.typography.body_size = 36.0;
+    palette.layout.panel_inset = 48.0;
+    palette.layout.control_height = 108.0;
+    let digits =
+        crate::application::widgets::text_label::width("0000", palette.typography.body_size);
+    let properties = crate::application::design::stock::widget_properties(palette);
+    let view = sized_box(coordinates_section(&app));
+    let (pod, _) = view.build(&mut context(), &mut app);
+    let mut harness = TestHarness::create_with_size(properties, pod.new_widget, (246, 800));
+    let mut previous_bottom = 0.0;
+    for (_, area) in fields(&mut harness) {
+        let rect = bounds(&harness, area);
+        assert!(
+            rect.width() >= digits,
+            "field text area {rect:?} cannot fit four digits"
+        );
+        assert!(
+            rect.y0 >= previous_bottom,
+            "fields must stack in the narrow dock"
+        );
+        previous_bottom = rect.y1;
+    }
+}
+
+#[test]
 fn coordinates_fields_and_reference_targets_hold_their_layout_across_selection() {
     for width in [246, 384] {
         let mut app = workspace_for_layout();

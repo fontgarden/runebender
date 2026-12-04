@@ -15,8 +15,11 @@ use super::{Workspace, column, icon_paint, input_typography, label, row, text_in
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    COORD_LABEL_WIDTH, COORD_PICKER_INSET, ControlKind, ControlSize, ControlStyle, Region, Space,
+    COORD_LABEL_WIDTH, COORD_PICKER_INSET, ControlKind, ControlSize, ControlStyle, DOCK_WIDTH,
+    INPUT_HORIZONTAL_INSET, Region, Space,
 };
+use crate::application::widgets::text_label;
+use xilem::core::one_of::Either;
 
 /// A displayed coordinate and the existing live editor operation that changes it.
 pub(crate) struct BoundsField {
@@ -47,23 +50,35 @@ pub(crate) struct BoundsEditor {
 
 impl BoundsEditor {
     pub(super) fn view(self, pal: &Palette) -> impl WidgetView<Workspace> + use<> {
-        let picker = reference_picker(pal, self.reference, self.on_reference);
+        let content_width = DOCK_WIDTH - 2.0 * pal.layout.panel_inset;
+        let picker_edge =
+            (pal.layout.control_height * 2.0 + pal.layout.caption_gap).min(content_width / 3.0);
+        let picker = reference_picker(pal, self.reference, self.on_reference, picker_edge);
+        let size = pal.typography.body_size;
+        let label_width = text_label::width("W", size).max(COORD_LABEL_WIDTH);
+        let field_width = label_width
+            + Space::Sm.px()
+            + 2.0 * (INPUT_HORIZONTAL_INSET + pal.stroke)
+            + text_label::width("0000", size);
+        let x = field(pal, "X", "X position", self.x, label_width);
+        let y = field(pal, "Y", "Y position", self.y, label_width);
+        let w = field(pal, "W", "Width", self.width, label_width);
+        let h = field(pal, "H", "Height", self.height, label_width);
+        if content_width < picker_edge + 2.0 * (Space::Md.px() + field_width) {
+            return Either::A(
+                column(Region::List, (picker, x, w, y, h)).gap(Length::px(pal.layout.caption_gap)),
+            );
+        }
         let pair = |a, b| row(Region::Inline, (a, b)).gap(Space::Md);
         let fields = column(
             Region::List,
             (
-                pair(
-                    field(pal, "X", "X position", self.x).flex(1.0),
-                    field(pal, "W", "Width", self.width).flex(1.0),
-                ),
-                pair(
-                    field(pal, "Y", "Y position", self.y).flex(1.0),
-                    field(pal, "H", "Height", self.height).flex(1.0),
-                ),
+                pair(x.flex(1.0), w.flex(1.0)),
+                pair(y.flex(1.0), h.flex(1.0)),
             ),
         )
         .gap(Length::px(pal.layout.caption_gap));
-        row(Region::Inline, (picker, fields.flex(1.0))).gap(Space::Md)
+        Either::B(row(Region::Inline, (picker, fields.flex(1.0))).gap(Space::Md))
     }
 }
 
@@ -71,6 +86,7 @@ fn reference_picker(
     pal: &Palette,
     reference: Quadrant,
     on_reference: fn(&mut Workspace, Quadrant),
+    edge: f64,
 ) -> impl WidgetView<Workspace> + use<> {
     let choices = [
         [
@@ -89,9 +105,6 @@ fn reference_picker(
             (Quadrant::BottomRight, "Bottom right reference"),
         ],
     ];
-    // Leave the two field columns space at the dock's minimum width, including in a dense or large-type theme.
-    let content_width = crate::application::design::DOCK_WIDTH - 2.0 * pal.layout.panel_inset;
-    let edge = (pal.layout.control_height * 2.0 + pal.layout.caption_gap).min(content_width / 3.0);
     let target = edge / 3.0;
     let mark = ControlSize::Dot.px().min(target);
     let near = COORD_PICKER_INSET + mark / 2.0;
@@ -125,6 +138,7 @@ fn field(
     letter: &'static str,
     name: &'static str,
     field: BoundsField,
+    label_width: f64,
 ) -> impl WidgetView<Workspace> + use<> {
     let caption = sized_box(
         label(letter)
@@ -133,7 +147,7 @@ fn field(
             .color(pal.text_muted),
     )
     .dims(Dimensions::new(
-        Dim::Fixed(Length::px(COORD_LABEL_WIDTH)),
+        Dim::Fixed(Length::px(label_width)),
         Dim::Auto,
     ));
     let input = text_input(field.value, field.on_change)
