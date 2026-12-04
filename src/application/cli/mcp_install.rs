@@ -26,15 +26,21 @@ pub(crate) enum McpClient {
     Cursor,
     /// The shared user MCP configuration for Google Antigravity and its CLI.
     Antigravity,
+    /// The Gemini CLI user settings.
+    GeminiCli,
+    /// The app-specific Antigravity Desktop settings.
+    AntigravityDesktop,
 }
 
 impl McpClient {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 7] = [
         Self::ClaudeCode,
         Self::Codex,
         Self::ClaudeDesktop,
         Self::Cursor,
         Self::Antigravity,
+        Self::GeminiCli,
+        Self::AntigravityDesktop,
     ];
 
     fn name(self) -> &'static str {
@@ -44,6 +50,8 @@ impl McpClient {
             Self::ClaudeDesktop => "claude-desktop",
             Self::Cursor => "cursor",
             Self::Antigravity => "antigravity",
+            Self::GeminiCli => "gemini-cli",
+            Self::AntigravityDesktop => "antigravity-desktop",
         }
     }
 
@@ -54,7 +62,9 @@ impl McpClient {
             Self::Codex => home.join(".codex").join("config.toml"),
             Self::ClaudeDesktop => claude_desktop_config(home),
             Self::Cursor => home.join(".cursor").join("mcp.json"),
-            Self::Antigravity => home.join(".gemini").join("config").join("mcp_config.json"),
+            Self::Antigravity => home.join(".gemini/config/mcp_config.json"),
+            Self::GeminiCli => home.join(".gemini/settings.json"),
+            Self::AntigravityDesktop => home.join(".gemini/antigravity/mcp_config.json"),
         }
     }
 }
@@ -80,11 +90,10 @@ fn claude_desktop_config(home: &Path) -> PathBuf {
 
 /// The server entry every client gets: this binary, by absolute path,
 /// in live mode.
-fn server_entry(binary: &Path) -> Value {
-    json!({
-        "command": binary.to_string_lossy(),
-        "args": ["mcp", "--live"],
-    })
+fn server_entry(binary: &Path, extra: &[String]) -> Value {
+    let mut args = vec!["mcp", "--live"];
+    args.extend(extra.iter().map(String::as_str));
+    json!({"command": binary.to_string_lossy(), "args": args})
 }
 
 /// The outcome for one client, also serialized by the CLI.
@@ -104,13 +113,14 @@ pub(crate) fn install(
     dry_run: bool,
     home: &Path,
     binary: &Path,
+    extra: &[String],
 ) -> Result<Vec<InstallReport>, String> {
     let clients = if clients.is_empty() {
         &McpClient::ALL[..]
     } else {
         clients
     };
-    let entry = server_entry(binary);
+    let entry = server_entry(binary, extra);
     let mut reports = Vec::new();
     for client in clients {
         let path = client.config_path(home);
@@ -123,7 +133,7 @@ pub(crate) fn install(
         let before = std::str::from_utf8(before_bytes.as_deref().unwrap_or_default())
             .map_err(|error| format!("{}: {error}", path.display()))?;
         let after = match client {
-            McpClient::Codex => with_toml_entry(before, binary),
+            McpClient::Codex => with_toml_entry(before, binary, extra),
             _ => with_json_entry(*client, before, &entry),
         }
         .map_err(|error| format!("{}: {error}", path.display()))?;
@@ -167,14 +177,19 @@ fn with_json_entry(client: McpClient, before: &str, entry: &Value) -> Result<Str
     };
     let servers = object.entry("mcpServers").or_insert_with(|| json!({}));
     if !servers.is_object() {
-        if client == McpClient::Antigravity {
+        if matches!(
+            client,
+            McpClient::Antigravity | McpClient::AntigravityDesktop | McpClient::GeminiCli
+        ) {
             return Err("mcpServers must be an object".into());
         }
         *servers = json!({});
     }
     let server = &mut servers["runebender"];
-    if client == McpClient::Antigravity
-        && let Some(options) = server.as_object_mut()
+    if matches!(
+        client,
+        McpClient::Antigravity | McpClient::AntigravityDesktop | McpClient::GeminiCli
+    ) && let Some(options) = server.as_object_mut()
     {
         // Retain settings such as disabled and enabledTools when updating the command.
         // Remove remote transport settings when switching an existing entry to stdio.
@@ -200,7 +215,7 @@ fn with_json_entry(client: McpClient, before: &str, entry: &Value) -> Result<Str
 
 /// The file with a `[mcp_servers.runebender]` table set. The text is
 /// edited, not reserialized, so comments and ordering survive.
-fn with_toml_entry(before: &str, binary: &Path) -> Result<String, String> {
+fn with_toml_entry(before: &str, binary: &Path, extra: &[String]) -> Result<String, String> {
     use toml_edit::{Array, Document, Item, Table, value};
     let mut document = before
         .parse::<Document>()
@@ -228,7 +243,10 @@ fn with_toml_entry(before: &str, binary: &Path) -> Result<String, String> {
         server.remove(key);
     }
     server.insert("command", value(binary.to_string_lossy().as_ref()));
-    let args: Array = ["mcp", "--live"].into_iter().collect();
+    let args: Array = ["mcp", "--live"]
+        .into_iter()
+        .chain(extra.iter().map(String::as_str))
+        .collect();
     server.insert("args", value(args));
     Ok(document.to_string())
 }
@@ -240,7 +258,7 @@ mod tests {
     #[test]
     fn json_entry_keeps_other_keys_and_servers() {
         let before = r#"{"theme":"dark","mcpServers":{"other":{"command":"x"}}}"#;
-        let entry = server_entry(Path::new("/opt/rb"));
+        let entry = server_entry(Path::new("/opt/rb"), &[]);
         let after = with_json_entry(McpClient::Cursor, before, &entry).unwrap();
         let value: Value = serde_json::from_str(&after).unwrap();
         assert_eq!(value["theme"], "dark");
@@ -261,6 +279,41 @@ mod tests {
     }
 
     #[test]
+    fn google_clients_preserve_settings_and_accept_export_arguments() {
+        let args = ["--proof-output-dir", "/tmp/proofs", "--toolset", "core"].map(str::to_owned);
+        let entry = server_entry(Path::new("/opt/rb"), &args);
+        let before = r#"{"theme":"dark","mcpServers":{"runebender":{"disabled":true},"other":{"command":"other"}}}"#;
+        for (client, path) in [
+            (McpClient::GeminiCli, ".gemini/settings.json"),
+            (
+                McpClient::AntigravityDesktop,
+                ".gemini/antigravity/mcp_config.json",
+            ),
+        ] {
+            assert_eq!(
+                client.config_path(Path::new("/home/user")),
+                Path::new("/home/user").join(path)
+            );
+            let output: Value =
+                serde_json::from_str(&with_json_entry(client, before, &entry).unwrap()).unwrap();
+            assert_eq!(output["theme"], "dark");
+            assert_eq!(output["mcpServers"]["other"]["command"], "other");
+            assert_eq!(output["mcpServers"]["runebender"]["disabled"], true);
+            assert_eq!(
+                output["mcpServers"]["runebender"]["args"],
+                json!([
+                    "mcp",
+                    "--live",
+                    "--proof-output-dir",
+                    "/tmp/proofs",
+                    "--toolset",
+                    "core"
+                ])
+            );
+        }
+    }
+
+    #[test]
     fn antigravity_keeps_user_tool_settings_when_replacing_the_transport() {
         let before = json!({"mcpServers": {
             "runebender": {
@@ -271,7 +324,7 @@ mod tests {
             },
             "other": {"command": "tool"}
         }});
-        let entry = server_entry(Path::new("/opt/rb"));
+        let entry = server_entry(Path::new("/opt/rb"), &[]);
         let after = with_json_entry(McpClient::Antigravity, &before.to_string(), &entry).unwrap();
         let value: Value = serde_json::from_str(&after).unwrap();
         assert_eq!(
@@ -291,7 +344,7 @@ mod tests {
     #[test]
     fn toml_entry_replaces_its_table_and_keeps_comments() {
         let before = "# mine\nmodel = \"o3\"\n\n[mcp_servers.runebender]\ncommand = \"old\"\nargs = [\"mcp\"]\n\n[mcp_servers.other]\ncommand = \"y\"\n";
-        let after = with_toml_entry(before, Path::new("/opt/rb")).unwrap();
+        let after = with_toml_entry(before, Path::new("/opt/rb"), &[]).unwrap();
         assert!(after.starts_with("# mine\nmodel = \"o3\"\n"));
         assert!(after.contains(
             "[mcp_servers.runebender]\ncommand = \"/opt/rb\"\nargs = [\"mcp\", \"--live\"]\n"
@@ -304,11 +357,12 @@ mod tests {
             parsed["mcp_servers"]["runebender"]["args"][1].as_str(),
             Some("--live")
         );
-        let fresh = with_toml_entry("", Path::new("/opt/rb")).unwrap();
+        let fresh = with_toml_entry("", Path::new("/opt/rb"), &[]).unwrap();
         assert!(fresh.starts_with("[mcp_servers.runebender]\n"));
         let nested = with_toml_entry(
             "[mcp_servers.runebender.env]\nSPECIAL = 'keep'\n",
             Path::new("/opt/rb"),
+            &[],
         )
         .unwrap();
         let parsed: toml::Table = toml::from_str(&nested).unwrap();
@@ -316,7 +370,7 @@ mod tests {
             parsed["mcp_servers"]["runebender"]["env"]["SPECIAL"].as_str(),
             Some("keep")
         );
-        assert!(with_toml_entry("incomplete = ", Path::new("/opt/rb")).is_err());
+        assert!(with_toml_entry("incomplete = ", Path::new("/opt/rb"), &[]).is_err());
     }
 
     #[test]
@@ -325,14 +379,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         let binary = Path::new("/opt/rb");
-        let dry = install(&[McpClient::Cursor], true, &home, binary).unwrap();
+        let dry = install(&[McpClient::Cursor], true, &home, binary, &[]).unwrap();
         assert!(dry[0].changed);
         assert!(!dry[0].written);
         assert!(!home.join(".cursor").exists());
-        let first = install(&[], false, &home, binary).unwrap();
-        assert_eq!(first.len(), 5);
+        let first = install(&[], false, &home, binary, &[]).unwrap();
+        assert_eq!(first.len(), 7);
         assert!(first.iter().all(|report| report.written));
-        let second = install(&[], false, &home, binary).unwrap();
+        let second = install(&[], false, &home, binary, &[]).unwrap();
         assert!(second.iter().all(|report| !report.changed));
         let codex = std::fs::read_to_string(home.join(".codex/config.toml")).unwrap();
         assert!(codex.contains("command = \"/opt/rb\""));

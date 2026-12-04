@@ -29,6 +29,30 @@ The server should offer `spacing_scan` and `editor_review`.
 If either is missing, check the configured executable and reload the server.
 [Google MCP setup](https://antigravity.google/docs/mcp)
 
+## Gemini CLI and proof files
+
+The `gemini-cli` installer target registers the server in `~/.gemini/settings.json`.
+Use `antigravity-desktop` for an app installation configured to read `~/.gemini/antigravity/mcp_config.json`.
+The `antigravity` target uses Google's documented shared path for current App and CLI releases.
+[Gemini CLI MCP docs](https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md)
+[Antigravity MCP docs](https://antigravity.google/docs/mcp)
+
+Create a private folder and preview the settings change before enabling the core toolset and proof file exports.
+
+```sh
+mkdir -p -m 700 ~/Runebender/proofs
+runebender mcp --install gemini-cli --toolset core --proof-output-dir ~/Runebender/proofs --dry-run
+runebender mcp --install gemini-cli --toolset core --proof-output-dir ~/Runebender/proofs
+```
+
+To expose the bundled skills to Gemini CLI or the shared Antigravity CLI skills folder, copy them from this checkout.
+The command preserves existing customized files.
+
+```sh
+mkdir -p ~/.gemini/skills
+cp -Rn skills/runebender* ~/.gemini/skills/
+```
+
 ## Test one spacing proposal
 
 Open a disposable copy of the Core fixture with the prepared native editor.

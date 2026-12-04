@@ -290,7 +290,7 @@ The `design_context` tool and the Chat prompt read these files.
 
 | Command | Purpose |
 | --- | --- |
-| `runebender mcp --install [clients] [--dry-run]` | Registers `runebender mcp --live` by absolute path in Claude Code, Codex, Claude Desktop, Cursor and Google Antigravity |
+| `runebender mcp --install [clients] [--dry-run]` | Registers `runebender mcp --live` by absolute path in Claude Code, Codex, Claude Desktop, Cursor, Gemini CLI and both Antigravity settings locations |
 | `runebender mcp --live` | Live server for open editors |
 | `runebender mcp --font <path>` | Server for saved files |
 | `runebender qa <font>` | Offline Google Fonts preparation report for a saved font or builder family |
@@ -304,7 +304,9 @@ The `design_context` tool and the Chat prompt read these files.
 `runebender agent tools` does not list the three host tools `editor_sessions`,
 `editor_connect` and `export_proof`. MCP `tools/list` lists all of them.
 
-To enable file export, start the live MCP host with `--proof-output-dir DIR`, where DIR is an existing directory chosen by the user.
+To enable file export, pass `--proof-output-dir DIR` to the live host or installer, where DIR is an existing directory chosen by the user.
+The installer passes `--toolset core` through to the client entry.
+The [Antigravity and Gemini CLI guide](guides/ANTIGRAVITY.md#gemini-cli-and-proof-files) includes the optional skill copy command.
 Pass a single new filename such as `latin.png` or `spacing.pdf` to `export_proof`, with a matching `format`.
 The host rejects paths, symlinks and existing files and returns the full path after writing.
 
@@ -326,7 +328,7 @@ The live server publishes 53 tools.
 | Group | Tools |
 | --- | --- |
 | Connection and state | `editor_sessions`, `editor_connect`, `project_info`, `editor_context`, `editor_set_source`, `editor_open_glyph`, `editor_review`, `editor_select_points`, `editor_set_text` |
-| Read and analysis | `font_info`, `read_glyph`, `glyph_inventory`, `design_context`, `analyze_glyph`, `analyze_font`, `spacing_scan`, `read_kerning`, `proof`, `specimen`, `review_proof`, `export_proof` |
+| Read and analysis | `google_fonts_qa`, `font_info`, `read_glyph`, `glyph_inventory`, `design_context`, `analyze_glyph`, `analyze_font`, `spacing_scan`, `read_kerning`, `proof`, `specimen`, `review_proof`, `export_proof` |
 | Proposals and marks | `propose_edits`, `proposal_list`, `proposal_discard`, `proposal_install`, `flag_glyph` |
 | Experiments | `experiment_fork`, `experiment_list`, `experiment_kern`, `experiment_apply`, `experiment_undo_apply` |
 | Guarded apply | `agent_apply`, `agent_receipt`, `agent_cancel`, `agent_history` |

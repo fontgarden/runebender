@@ -1704,7 +1704,7 @@ fn mcp_install_writes_every_client_config_with_the_binary_path() {
     };
     let (code, dry) = run_home(&["mcp", "--install", "--dry-run"]);
     assert_eq!(code, 0, "{dry}");
-    assert_eq!(dry["clients"].as_array().expect("list").len(), 5);
+    assert_eq!(dry["clients"].as_array().expect("list").len(), 7);
     assert!(!home.join(".cursor/mcp.json").exists());
     assert!(!home.join(".gemini").exists());
 

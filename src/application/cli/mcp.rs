@@ -59,7 +59,7 @@ pub(super) struct McpArgs {
     #[arg(long, conflicts_with = "session")]
     live: bool,
     /// Existing directory that may receive new files from the live `export_proof` tool.
-    #[arg(long, conflicts_with_all = ["font", "install"])]
+    #[arg(long, conflicts_with = "font")]
     proof_output_dir: Option<PathBuf>,
     /// Curated operations for font design and QA, or the complete tool surface.
     #[arg(long, default_value = "full")]
@@ -80,7 +80,15 @@ pub(super) struct McpArgs {
 /// `mcp`: install the server into client settings, or serve until standard input ends.
 pub(super) fn mcp_command(args: &McpArgs, json: bool) -> i32 {
     match &args.install {
-        Some(clients) => emit(json, install_server(clients, args.dry_run)),
+        Some(clients) => emit(
+            json,
+            install_server(
+                clients,
+                args.dry_run,
+                args.proof_output_dir.as_deref(),
+                args.toolset,
+            ),
+        ),
         None => mcp_serve(
             args.font.as_deref(),
             args.session.as_deref(),
@@ -93,15 +101,36 @@ pub(super) fn mcp_command(args: &McpArgs, json: bool) -> i32 {
 }
 
 /// `mcp --install`: one line per client, or the reports as JSON.
-fn install_server(clients: &[McpClient], dry_run: bool) -> CommandResult {
+fn install_server(
+    clients: &[McpClient],
+    dry_run: bool,
+    proof_output_dir: Option<&Path>,
+    toolset: McpToolset,
+) -> CommandResult {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| CliError::failed("HOME is not set"))?;
     let binary = std::env::current_exe()
         .and_then(std::fs::canonicalize)
         .map_err(|error| CliError::failed(format!("this binary's path: {error}")))?;
+    let mut extra = Vec::new();
+    if let Some(directory) = proof_output_dir {
+        let directory = directory.canonicalize().map_err(CliError::usage)?;
+        if !directory.is_dir() {
+            return Err(CliError::usage(
+                "proof output must be an existing directory",
+            ));
+        }
+        let directory = directory
+            .to_str()
+            .ok_or_else(|| CliError::usage("proof output path must be UTF-8"))?;
+        extra.extend(["--proof-output-dir".into(), directory.into()]);
+    }
+    if matches!(toolset, McpToolset::Core) {
+        extra.extend(["--toolset".into(), "core".into()]);
+    }
     let reports =
-        mcp_install::install(clients, dry_run, &home, &binary).map_err(CliError::failed)?;
+        mcp_install::install(clients, dry_run, &home, &binary, &extra).map_err(CliError::failed)?;
     let mut text = String::new();
     for report in &reports {
         let verb = match (report.written, report.changed) {
