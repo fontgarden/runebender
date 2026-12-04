@@ -231,6 +231,86 @@ fn effects_for(name: &str, surface: ToolSurface) -> Option<ToolEffects> {
     Some(effects)
 }
 
+/// Convert schema dialects for clients while keeping server validation in the tool.
+pub fn published_schema(schema: &Value) -> Value {
+    fn normalize(value: &Value, root: &Value, depth: usize) -> Value {
+        let Some(node) = value.as_object() else {
+            return value.clone();
+        };
+        let mut output = serde_json::Map::new();
+        if depth < 64
+            && let Some(reference) = node.get("$ref").and_then(Value::as_str)
+            && let Some(target) = reference
+                .strip_prefix('#')
+                .and_then(|path| root.pointer(path))
+            && let Value::Object(resolved) = normalize(target, root, depth + 1)
+        {
+            output = resolved;
+        }
+        for (key, value) in node {
+            match key.as_str() {
+                "$ref" | "$defs" | "$schema" | "not" => {}
+                "const" => {
+                    output.insert("enum".into(), json!([value]));
+                }
+                "type" if value.is_array() => {
+                    let types = value.as_array().expect("array type");
+                    let mut concrete = types.iter().filter(|kind| **kind != "null");
+                    match (concrete.next(), concrete.next()) {
+                        (Some(kind), None) => {
+                            output.insert(key.clone(), kind.clone());
+                        }
+                        _ => {
+                            output.insert(
+                                "anyOf".into(),
+                                json!(
+                                    types
+                                        .iter()
+                                        .filter(|kind| **kind != "null")
+                                        .map(|kind| json!({"type":kind}))
+                                        .collect::<Vec<_>>()
+                                ),
+                            );
+                        }
+                    }
+                    if types.iter().any(|kind| kind == "null") {
+                        output.insert("nullable".into(), json!(true));
+                    }
+                }
+                "properties" | "patternProperties" => {
+                    let properties = value.as_object().map(|properties| {
+                        properties
+                            .iter()
+                            .map(|(name, shape)| (name.clone(), normalize(shape, root, depth)))
+                            .collect()
+                    });
+                    output.insert(
+                        key.clone(),
+                        properties.map_or_else(|| value.clone(), Value::Object),
+                    );
+                }
+                "anyOf" | "allOf" | "oneOf" | "prefixItems" => {
+                    if let Some(items) = value.as_array() {
+                        let items = items
+                            .iter()
+                            .map(|item| normalize(item, root, depth))
+                            .collect();
+                        output.insert(key.clone(), Value::Array(items));
+                    }
+                }
+                "items" | "additionalProperties" | "contains" => {
+                    output.insert(key.clone(), normalize(value, root, depth));
+                }
+                _ => {
+                    output.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        Value::Object(output)
+    }
+    normalize(schema, schema, 0)
+}
+
 fn error_schema() -> Value {
     json!({
         "type":"object",

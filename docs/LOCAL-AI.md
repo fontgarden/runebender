@@ -374,6 +374,10 @@ The saved-file server publishes 13 tools: `project_info`, `font_info`, `google_f
 
 There is no install tool for saved files. Registry: `src/automation/agent.rs`.
 
+The MCP server advertises Gemini-compatible schemas while retaining the runtime tool checks.
+Use `runebender mcp --live --toolset core` for the curated design and QA tools.
+The default `--toolset full` includes graph and advanced editing tools.
+
 ### 3.4 Prompts
 
 <!-- check: prompts -->

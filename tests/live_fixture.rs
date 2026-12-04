@@ -121,7 +121,7 @@ impl Fixture {
                 .unwrap();
             assert_eq!(
                 published["outputSchema"],
-                descriptor.output_schema.unwrap(),
+                tool_contracts::published_schema(&descriptor.output_schema.unwrap()),
                 "MCP must publish the shared result contract for {name}"
             );
         }
@@ -530,7 +530,7 @@ fn compiled_proof_mcp_delivers_original_png_after_live_edit() {
             .unwrap();
         assert_eq!(
             listed_tool["outputSchema"],
-            descriptor.output_schema.unwrap(),
+            tool_contracts::published_schema(&descriptor.output_schema.unwrap()),
             "MCP must publish the shared proof result contract"
         );
     }

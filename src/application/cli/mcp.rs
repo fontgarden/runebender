@@ -9,6 +9,43 @@ use super::mcp_install::{self, McpClient};
 use super::*;
 use runebender::automation::tool_contracts::{self, ToolSurface};
 
+/// Published and callable operations for one MCP session.
+#[derive(Clone, Copy, Debug, Default, clap::ValueEnum)]
+pub(crate) enum McpToolset {
+    Core,
+    #[default]
+    Full,
+}
+
+impl McpToolset {
+    fn allows(self, name: &str) -> bool {
+        matches!(self, Self::Full)
+            || matches!(
+                name,
+                "editor_sessions"
+                    | "editor_connect"
+                    | "editor_context"
+                    | "project_info"
+                    | "font_info"
+                    | "design_context"
+                    | "glyph_inventory"
+                    | "read_glyph"
+                    | "read_kerning"
+                    | "analyze_glyph"
+                    | "analyze_font"
+                    | "google_fonts_qa"
+                    | "gf_config_inspect"
+                    | "proof"
+                    | "review_proof"
+                    | "export_proof"
+                    | "editor_open_glyph"
+                    | "proposal_list"
+                    | "proposal_discard"
+                    | "propose_edits"
+            )
+    }
+}
+
 /// Arguments of `mcp`.
 #[derive(clap::Args)]
 pub(super) struct McpArgs {
@@ -24,6 +61,9 @@ pub(super) struct McpArgs {
     /// Existing directory that may receive new files from the live `export_proof` tool.
     #[arg(long, conflicts_with_all = ["font", "install"])]
     proof_output_dir: Option<PathBuf>,
+    /// Curated operations for font design and QA, or the complete tool surface.
+    #[arg(long, default_value = "full")]
+    toolset: McpToolset,
     /// The font-ml binary, for propose.
     #[arg(long)]
     tool: Option<PathBuf>,
@@ -47,6 +87,7 @@ pub(super) fn mcp_command(args: &McpArgs, json: bool) -> i32 {
             args.live,
             args.tool.as_deref(),
             args.proof_output_dir.as_deref(),
+            args.toolset,
         ),
     }
 }
@@ -89,6 +130,7 @@ fn mcp_serve(
     live: bool,
     tool: Option<&Path>,
     proof_output_dir: Option<&Path>,
+    toolset: McpToolset,
 ) -> i32 {
     use std::io::BufRead as _;
     if font.is_some_and(|font| !font.exists()) {
@@ -114,6 +156,7 @@ fn mcp_serve(
         #[cfg(unix)]
         endpoint: std::sync::Mutex::new(session.map(Path::to_path_buf)),
         protocol: std::sync::Mutex::new(McpProtocol::V20251125),
+        toolset,
     });
     let output = std::sync::Arc::new(std::sync::Mutex::new(std::io::stdout()));
     let inflight = std::sync::Arc::new(std::sync::Mutex::new(std::collections::BTreeMap::<
@@ -403,6 +446,7 @@ struct McpSession {
     #[cfg(unix)]
     endpoint: std::sync::Mutex<Option<PathBuf>>,
     protocol: std::sync::Mutex<McpProtocol>,
+    toolset: McpToolset,
 }
 
 impl McpSession {
@@ -474,12 +518,13 @@ fn mcp_response(
             };
             let tools = mcp_tools(live_mode)
                 .into_iter()
+                .filter(|tool| connected.toolset.allows(&tool.name))
                 .map(|tool| {
                     let descriptor = tool_contracts::describe(tool, surface);
                     let mut result = json!({
                         "name": descriptor.tool.name,
                         "description": descriptor.tool.description,
-                        "inputSchema": descriptor.tool.parameters,
+                        "inputSchema": tool_contracts::published_schema(&descriptor.tool.parameters),
                     });
                     if protocol.annotations() {
                         result["annotations"] = descriptor.annotations();
@@ -487,7 +532,7 @@ fn mcp_response(
                     if protocol.structured_results()
                         && let Some(schema) = descriptor.output_schema
                     {
-                        result["outputSchema"] = schema;
+                        result["outputSchema"] = tool_contracts::published_schema(&schema);
                     }
                     result
                 })
@@ -497,7 +542,9 @@ fn mcp_response(
         "tools/call" => {
             let name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
-            let value = if live_mode {
+            let value = if !connected.toolset.allows(name) {
+                json!({"ok":false,"error":"tool is unavailable in the selected toolset"})
+            } else if live_mode {
                 live_client_call(name, &args, connected)
             } else {
                 dispatch_call(name, font, None, &args, tool)
@@ -730,6 +777,49 @@ fn mcp_instructions(font: &Path) -> String {
          talk about its shape.",
         font.display()
     )
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    #[test]
+    fn disk_and_live_schemas_use_gemini_compatible_keywords() {
+        fn check(value: &serde_json::Value) {
+            if let Some(object) = value.as_object() {
+                for key in ["$ref", "$defs", "$schema", "not", "const"] {
+                    assert!(!object.contains_key(key), "{key} in {value}");
+                }
+                assert!(!value["type"].is_array(), "{value}");
+                for value in object.values() {
+                    check(value);
+                }
+            } else if let Some(values) = value.as_array() {
+                for value in values {
+                    check(value);
+                }
+            }
+        }
+        for (live, surface) in [(false, ToolSurface::Disk), (true, ToolSurface::Live)] {
+            for tool in mcp_tools(live) {
+                let descriptor = tool_contracts::describe(tool, surface);
+                check(&tool_contracts::published_schema(
+                    &descriptor.tool.parameters,
+                ));
+                if let Some(output) = descriptor.output_schema {
+                    check(&tool_contracts::published_schema(&output));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn core_exposes_qa_and_proposals_with_graph_tools_reserved_for_full() {
+        assert!(McpToolset::Core.allows("google_fonts_qa"));
+        assert!(McpToolset::Core.allows("propose_edits"));
+        assert!(!McpToolset::Core.allows("graph_run"));
+        assert!(McpToolset::Full.allows("graph_run"));
+    }
 }
 
 #[cfg(all(test, unix))]

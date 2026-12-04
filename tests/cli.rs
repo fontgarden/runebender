@@ -1065,7 +1065,12 @@ else:
 
 /// Drives the MCP server over its stdio: one JSON-RPC message per
 /// line in, one per line out.
-fn mcp_session(font: &Path, tool: &Path, requests: &[serde_json::Value]) -> Vec<serde_json::Value> {
+fn mcp_session(
+    font: &Path,
+    tool: &Path,
+    requests: &[serde_json::Value],
+    extra: &[&str],
+) -> Vec<serde_json::Value> {
     use std::io::{BufRead as _, BufReader, Write as _};
     let mut child = Command::new(env!("CARGO_BIN_EXE_runebender"))
         .arg("mcp")
@@ -1073,6 +1078,7 @@ fn mcp_session(font: &Path, tool: &Path, requests: &[serde_json::Value]) -> Vec<
         .arg(font)
         .arg("--tool")
         .arg(tool)
+        .args(extra)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
@@ -1097,6 +1103,39 @@ fn mcp_session(font: &Path, tool: &Path, requests: &[serde_json::Value]) -> Vec<
 }
 
 #[test]
+fn mcp_core_lists_and_dispatches_only_curated_tools() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core/Core-Regular.ufo");
+    let requests = [
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"graph_run"}}),
+    ];
+    let core = mcp_session(
+        &source,
+        Path::new("unused"),
+        &requests,
+        &["--toolset", "core"],
+    );
+    let full = mcp_session(
+        &source,
+        Path::new("unused"),
+        &requests[..1],
+        &["--toolset", "full"],
+    );
+    let includes = |tool_list: &serde_json::Value, name: &str| {
+        tool_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == name)
+    };
+    assert!(includes(&core[0], "google_fonts_qa"));
+    assert!(!includes(&core[0], "graph_run"));
+    assert!(includes(&full[0], "graph_run"));
+    assert_eq!(core[1]["result"]["isError"], true);
+    assert!(core[1].to_string().contains("selected toolset"));
+}
+
+#[test]
 fn mcp_lists_the_agent_tools_and_calls_them() {
     let (dir, ufo) = scratch_ufo();
     let tool = stand_in_font_ml(dir.path());
@@ -1116,6 +1155,7 @@ fn mcp_lists_the_agent_tools_and_calls_them() {
                             "arguments": { "task": "bolden", "model": "/nowhere", "glyphs": ["H"] } } }),
             serde_json::json!({ "jsonrpc": "2.0", "id": 5, "method": "nothing/here" }),
         ],
+        &[],
     );
     assert_eq!(replies.len(), 5);
     let init = &replies[0]["result"];
@@ -1211,6 +1251,7 @@ fn mcp_protocol_versions_keep_disk_results_in_step_with_the_cli() {
                 json!({"jsonrpc":"2.0","id":4,"method":"tools/call",
                     "params":{"name":"read_glyph","arguments":{}}}),
             ],
+            &[],
         );
         assert_eq!(replies[0]["result"]["protocolVersion"], negotiated);
         let tools = replies[1]["result"]["tools"].as_array().unwrap();
@@ -1249,7 +1290,12 @@ fn mcp_protocol_versions_keep_disk_results_in_step_with_the_cli() {
             for (descriptor, contract) in tools.iter().zip(contracts) {
                 assert_eq!(descriptor["name"], contract["tool"]["name"]);
                 assert_eq!(descriptor["description"], contract["tool"]["description"]);
-                assert_eq!(descriptor["inputSchema"], contract["tool"]["parameters"]);
+                assert_eq!(
+                    descriptor["inputSchema"],
+                    runebender::automation::tool_contracts::published_schema(
+                        &contract["tool"]["parameters"]
+                    )
+                );
                 let effects = &contract["effects"];
                 let read_only = [
                     "mutates_document",
@@ -1275,7 +1321,12 @@ fn mcp_protocol_versions_keep_disk_results_in_step_with_the_cli() {
                 if contract["output_schema"].is_null() {
                     assert!(descriptor.get("outputSchema").is_none());
                 } else {
-                    assert_eq!(descriptor["outputSchema"], contract["output_schema"]);
+                    assert_eq!(
+                        descriptor["outputSchema"],
+                        runebender::automation::tool_contracts::published_schema(
+                            &contract["output_schema"]
+                        )
+                    );
                 }
             }
             let project = tools
@@ -1318,6 +1369,7 @@ fn mcp_protocol_versions_keep_disk_results_in_step_with_the_cli() {
         &tool,
         &[json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":"font_info","arguments":{}}})],
+        &[],
     );
     assert_eq!(
         replies[0]["result"]["structuredContent"],
