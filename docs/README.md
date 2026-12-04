@@ -23,5 +23,6 @@ Use the [editor manual](https://runebender.org/docs/) to learn Runebender or the
 
 ## Release
 
+- [Make, sign, test, and publish a macOS release manually](guides/MANUAL-MACOS-RELEASE.md).
 - [Release runbook](RELEASING.md) and [macOS installation checklist](TESTING-MACOS.md).
 - [Changelog](CHANGELOG.md) and [published release notes](releases/).

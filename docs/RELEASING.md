@@ -1,5 +1,7 @@
 # Releasing Runebender
 
+For the complete human-operated procedure, including Keychain setup, private-key backups, GitHub drafts, and website deployment, follow [the manual macOS release guide](guides/MANUAL-MACOS-RELEASE.md).
+
 Runebender `0.1.0-alpha.1` was published on October 28, 2026 as an Apple Silicon macOS prerelease.
 The canonical repository is [fontgarden/runebender](https://github.com/fontgarden/runebender).
 It was transferred from `eliheuer/runebender-xilem`; keep the old path unused so its redirects continue to work.
