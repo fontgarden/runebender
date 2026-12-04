@@ -23,6 +23,79 @@ use crate::font::{
 /// Common live-document guidance for CLI-generated prompts and MCP initialization.
 pub const INSTRUCTIONS: &str = "Live unsaved editor documents. Use editor_sessions then editor_connect if not connected. Verify the project and document_epoch, read editor_context, and choose an explicit stable source ID. Read glyphs before proposing; apply only within the user's granted authorization. Do not save font files. When multiple editors are open, choose the project the user requested. A closed endpoint never reconnects automatically. For agent_apply, reuse exactly the same actor, operation_key and complete payload after a lost response, or inspect agent_receipt. Use agent_cancel with that exact identity to prevent a pending apply before commit; cancellation never undoes a committed edit. These in-memory receipts do not cover legacy proposal/experiment mutations or survive document closure; inspect state before retrying those operations.";
 
+/// Internal socket operation used by the MCP resource reader.
+pub const RESOURCE_READ: &str = "editor_resource";
+
+/// An available read-only snapshot from the connected editor.
+#[derive(Clone, Copy, Debug)]
+pub enum LiveResource {
+    /// The active glyph's identity, layer revision, and metrics.
+    ActiveGlyph,
+    /// IDs selected on the edit canvas.
+    Selection,
+    /// Profile, revision, and counts from the editor's latest QA report.
+    QaSummary,
+    /// Family, variable axes, and stable document sources.
+    FontInfo,
+}
+
+impl LiveResource {
+    const ALL: [Self; 4] = [
+        Self::ActiveGlyph,
+        Self::Selection,
+        Self::QaSummary,
+        Self::FontInfo,
+    ];
+
+    /// Find a resource by its exact MCP URI.
+    pub fn from_uri(uri: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|resource| resource.uri() == uri)
+    }
+
+    /// Stable resource identifier for MCP discovery and reads.
+    pub fn uri(self) -> &'static str {
+        match self {
+            Self::ActiveGlyph => "runebender://active-glyph",
+            Self::Selection => "runebender://selection",
+            Self::QaSummary => "runebender://qa-summary",
+            Self::FontInfo => "runebender://font-info",
+        }
+    }
+
+    /// MCP resource descriptors. Their contents require a connected editor.
+    pub fn list() -> Value {
+        let resources = Self::ALL.map(|resource| {
+            let (name, description) = match resource {
+                Self::ActiveGlyph => ("Active glyph", "Active glyph, layer revision, and metrics."),
+                Self::Selection => (
+                    "Selection",
+                    "Selected point and anchor IDs and contour indices.",
+                ),
+                Self::QaSummary => (
+                    "QA summary",
+                    "Profile, revision, and counts from the latest QA report.",
+                ),
+                Self::FontInfo => ("Font info", "Family name, axes, and stable sources."),
+            };
+            json!({"uri": resource.uri(), "name": name, "description": description,
+                "mimeType": "application/json"})
+        });
+        json!({"resources": resources})
+    }
+}
+
+/// Stable source identities and current display indices for a live document.
+pub fn source_rows(project: &Project) -> Vec<Value> {
+    project
+        .document_sources()
+        .enumerate()
+        .map(|(index, source)| {
+            json!({"index": index, "id": source.id().0,
+            "path": source.path(), "name": source.name(), "location": source.location()})
+        })
+        .collect()
+}
+
 /// A text-client prompt containing only the live tool schemas and live authorization rules.
 pub fn system_prompt(tools: &[agent::Tool]) -> String {
     let mut prompt = format!(
@@ -300,12 +373,13 @@ pub fn tools() -> Vec<agent::Tool> {
 }
 
 /// Recent unfiltered QA snapshots belonging to one live editor document.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct LiveQa {
     snapshots: VecDeque<QaSnapshot>,
 }
 
 /// The exact document and options checked by a live QA run.
+#[derive(Debug)]
 pub struct QaSnapshot {
     /// The editor's document revision at the time of the run.
     pub revision: u64,
@@ -600,10 +674,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             .map(|source| source.0);
         return Ok(
             json!({"ok": true, "live": true, "project": project.export_source(),
-            "active_source": active_source, "sources": project.document_sources().enumerate()
-                .map(|(index, source)| json!({"index": index, "id": source.id().0,
-                    "path": source.path(), "name": source.name(), "location": source.location()}))
-                .collect::<Vec<_>>()}),
+            "active_source": active_source, "sources": source_rows(project)}),
         );
     }
     if name == "design_context" {

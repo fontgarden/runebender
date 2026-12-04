@@ -74,21 +74,17 @@ fn read_canonical_layer(
     glyph: crate::font::LayerView<'_>,
     path: kurbo::BezPath,
 ) -> serde_json::Value {
-    let drawn = !path.is_empty();
-    let bounds = {
-        use kurbo::Shape as _;
-        path.bounding_box()
-    };
+    let metrics = layer_metrics(glyph, &path);
     let joins = join_rows(crate::analysis::curve::cubics_from_layer(glyph));
     json!({
         "ok": true,
         "glyph": name,
         "layer": layer_name,
         "revision": crate::font::edit_batch::canonical_glyph_revision(glyph).ok(),
-        "advance": glyph.width(),
-        "lsb": if drawn { Some(bounds.x0.round()) } else { None },
-        "rsb": if drawn { Some((glyph.width() - bounds.x1).round()) } else { None },
-        "bounds": if drawn { Some([bounds.x0, bounds.y0, bounds.x1, bounds.y1]) } else { None },
+        "advance": metrics["advance"],
+        "lsb": metrics["lsb"],
+        "rsb": metrics["rsb"],
+        "bounds": metrics["bounds"],
         "points": glyph.contours().map(|contour| contour.points().count()).sum::<usize>(),
         "contour_count": glyph.contours().count(),
         "unicodes": glyph.codepoints().map(|codepoint| format!("U+{:04X}", codepoint as u32)).collect::<Vec<_>>(),
@@ -115,6 +111,23 @@ fn read_canonical_layer(
             let position = anchor.position();
             json!({"id": anchor.id().to_wire(), "name": anchor.name(), "x": position.x, "y": position.y})
         }).collect::<Vec<_>>(),
+    })
+}
+
+/// Advance, sidebearings, and resolved ink bounds in font units for a canonical layer.
+pub fn layer_metrics(
+    glyph: crate::font::LayerView<'_>,
+    path: &kurbo::BezPath,
+) -> serde_json::Value {
+    use kurbo::Shape as _;
+
+    let drawn = !path.is_empty();
+    let bounds = path.bounding_box();
+    json!({
+        "advance": glyph.width(),
+        "lsb": drawn.then(|| bounds.x0.round()),
+        "rsb": drawn.then(|| (glyph.width() - bounds.x1).round()),
+        "bounds": drawn.then_some([bounds.x0, bounds.y0, bounds.x1, bounds.y1]),
     })
 }
 

@@ -271,6 +271,9 @@ impl Workspace {
         if call.name == "google_fonts_qa" {
             return self.live_google_fonts_qa(&call.arguments);
         }
+        if call.name == runebender::automation::live::RESOURCE_READ {
+            return self.live_resource(&call.arguments);
+        }
         if call.name == "gf_config_inspect" {
             let path = self.font.family_build.as_ref().map_or_else(
                 || self.font.document_source(),
@@ -384,6 +387,142 @@ impl Workspace {
             qa.publish(snapshot.revision, settings, Ok(snapshot.report.clone()));
         }
         result
+    }
+
+    fn live_resource(&self, args: &serde_json::Value) -> serde_json::Value {
+        use crate::application::workspace::Mode;
+        use runebender::automation::live::{LiveResource, source_rows};
+        use serde_json::{Value, json};
+
+        let Some(resource) = args
+            .as_object()
+            .filter(|object| object.len() == 1)
+            .and_then(|object| object.get("uri"))
+            .and_then(Value::as_str)
+            .and_then(LiveResource::from_uri)
+        else {
+            return json!({"ok": false, "error": "unknown editor resource"});
+        };
+        let project = &self.font.project;
+        let editing = matches!(self.mode, Mode::Editor(_));
+        let mut value = match resource {
+            LiveResource::ActiveGlyph => {
+                use runebender::{
+                    analysis::glyph::layer_metrics, font::edit_batch::canonical_glyph_revision,
+                };
+
+                let mut glyph = json!({"glyph": null, "glyph_id": null, "layer": null,
+                    "revision": null, "metrics": null});
+                if editing {
+                    let name = &self.session.glyph_name;
+                    glyph["glyph"] = json!(name);
+                    glyph["glyph_id"] = json!(
+                        project
+                            .document_glyph(name)
+                            .map(|glyph| glyph.id().to_wire())
+                    );
+                    if let Some(address) = self.font.active_layer_address(name)
+                        && let Some(layer) = project.document_layer(name, &address.layer)
+                    {
+                        glyph["layer"] =
+                            json!({"source_id":address.layer.source.0,"name":address.layer.name});
+                        glyph["revision"] = json!(canonical_glyph_revision(layer).ok());
+                        if let Ok(path) = project.document_layer_path(&address) {
+                            glyph["metrics"] = layer_metrics(layer, &path);
+                        }
+                    }
+                }
+                glyph
+            }
+            LiveResource::Selection => {
+                let on_canvas = editing && !self.preview.proof_view;
+                let mut points = Vec::new();
+                let mut anchors = Vec::new();
+                let mut contours = Vec::new();
+                if on_canvas {
+                    points.extend(self.session.selection.iter().map(|point| point.to_wire()));
+                    anchors.extend(
+                        self.session
+                            .selected_anchors
+                            .iter()
+                            .map(|anchor| anchor.to_wire()),
+                    );
+                    if let Some(layer) = self.session.current_layer() {
+                        contours.extend(layer.contours().enumerate().filter_map(
+                            |(index, contour)| {
+                                contour
+                                    .points()
+                                    .any(|point| self.session.selection.contains(&point.id()))
+                                    .then_some(index)
+                            },
+                        ));
+                    }
+                }
+                points.sort();
+                anchors.sort();
+                json!({"glyph": on_canvas.then_some(&self.session.glyph_name), "point_ids": points,
+                    "anchor_ids": anchors, "contour_indices": contours,
+                    "busy_gesture": on_canvas && self.session.gesture_in_progress()})
+            }
+            LiveResource::QaSummary => self.live_qa_summary(),
+            LiveResource::FontInfo => {
+                let axes = project
+                    .axes()
+                    .iter()
+                    .map(|axis| {
+                        json!({
+                            "name": axis.name, "tag": axis.tag, "min": axis.user.min,
+                            "default": axis.user.default, "max": axis.user.max, "map": axis.user.map
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                json!({
+                    "family_name": self.font.font_info().names.family_name,
+                    "axes": axes,
+                    "sources": source_rows(project),
+                    "active_source": project.source_id(project.active_source_index()).map(|source| source.0)
+                })
+            }
+        };
+        value["ok"] = json!(true);
+        value
+    }
+
+    fn live_qa_summary(&self) -> serde_json::Value {
+        use runebender::analysis::google_fonts::Severity;
+        use serde_json::json;
+
+        let qa = &self.jobs.qa;
+        let pending = qa.pending.is_some();
+        let Some(completed) = &qa.report else {
+            return json!({"status": "unavailable", "pending": pending, "profile": null,
+                "glyphset": null, "report_revision": null, "fail_count": null,
+                "warn_count": null, "error_count": null});
+        };
+        let mut summary = json!({
+            "pending": pending, "profile": completed.settings.profile, "glyphset": completed.settings.glyphset,
+            "report_revision": completed.revision, "current": completed.revision == self.font.project.document_revision()
+        });
+        match &completed.result {
+            Ok(report) => {
+                let count = |severity| {
+                    report
+                        .findings
+                        .iter()
+                        .filter(|item| item.severity == severity)
+                        .count()
+                };
+                summary["status"] = json!("ready");
+                summary["fail_count"] = json!(count(Severity::Fail));
+                summary["warn_count"] = json!(count(Severity::Warn));
+                summary["error_count"] = json!(count(Severity::Error));
+            }
+            Err(error) => {
+                summary["status"] = json!("error");
+                summary["error"] = json!(error);
+            }
+        }
+        summary
     }
 
     fn live_context(&self) -> serde_json::Value {
@@ -1003,6 +1142,7 @@ mod tests {
         project
             .edit_document_layer("A", &layer, |draft| {
                 draft.add_shape_contour(kurbo::Rect::new(20.0, 0.0, 300.0, 700.0), false)?;
+                draft.add_anchor("top".into(), kurbo::Point::new(150.0, 720.0))?;
                 Ok(())
             })
             .unwrap();
@@ -1026,6 +1166,15 @@ mod tests {
         );
         assert_eq!(selected["ok"], true);
         assert_eq!(selected["context"]["selection"]["points"], json!([id]));
+        let anchor = app.session.anchor_points()[0].0;
+        Arc::make_mut(&mut app.session)
+            .selected_anchors
+            .insert(anchor);
+        let resource = app.live_resource(&json!({"uri":"runebender://selection"}));
+        assert_eq!(resource["anchor_ids"], json!([anchor.to_wire()]));
+        assert_eq!(resource["point_ids"], json!([id]));
+        assert_eq!(resource["contour_indices"], json!([0]));
+        Arc::make_mut(&mut app.session).selected_anchors.clear();
         let stale = app.live_select_points(
             &json!({"point_ids":[],"expected_context_revision":context["context_revision"]}),
         );

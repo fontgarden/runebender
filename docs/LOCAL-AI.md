@@ -363,6 +363,22 @@ Send `expected_document_epoch` and the reviewed `expected_document_revision` on 
 An accepted change takes effect in the live document and can be saved from the editor.
 See the [spacing review workflow](guides/AGENT-SPACING.md) for a sample request.
 
+**Live MCP resources**
+
+Use `resources/list` for the available URIs and `resources/read` for the current JSON snapshot in a connected editor.
+Each resource includes the document epoch and revision.
+
+| URI | Snapshot |
+| --- | --- |
+| `runebender://active-glyph` | Active glyph name, glyph ID, exact source and layer, layer revision, and metrics in font units |
+| `runebender://selection` | Selected point and anchor IDs and zero-based indices of contours containing selected points |
+| `runebender://qa-summary` | Latest QA profile, glyphset, report revision, and failure, warning, and error counts |
+| `runebender://font-info` | Family name, axes in user coordinates, and stable sources |
+
+The selection is empty outside the edit canvas.
+Use `report_revision` or `current` in the QA summary to identify results from an earlier edit.
+Resource reads observe the current editor state.
+
 **Selection and review in the live editor**
 
 - Pass canonical point IDs from `read_glyph` and a fresh `editor_context` revision to `editor_select_points`.

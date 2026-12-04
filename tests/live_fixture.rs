@@ -136,6 +136,95 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn mcp_resources_track_the_live_glyph_selection_and_qa_without_editing() {
+    let mut host = Fixture::start();
+    let ready = host.read();
+    let state = host.control("state");
+    let mut mcp = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
+        "mcp",
+        "--session",
+        ready["session"].as_str().unwrap(),
+    ]));
+    let initialized = mcp.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+    assert_eq!(initialized["capabilities"]["resources"], json!({}));
+    let listed = mcp.rpc("resources/list", json!({}));
+    let resources = listed["resources"].as_array().unwrap();
+    let uris: Vec<_> = resources
+        .iter()
+        .map(|item| item["uri"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        uris,
+        [
+            "runebender://active-glyph",
+            "runebender://selection",
+            "runebender://qa-summary",
+            "runebender://font-info"
+        ]
+    );
+    assert!(
+        resources
+            .iter()
+            .all(|item| item["mimeType"] == "application/json")
+    );
+    let resource = |mcp: &mut Fixture, uri: &str| -> Value {
+        let result = mcp.rpc("resources/read", json!({"uri":uri}));
+        let item = &result["contents"][0];
+        assert_eq!(item["uri"], uri);
+        assert_eq!(item["mimeType"], "application/json");
+        serde_json::from_str(item["text"].as_str().unwrap()).unwrap()
+    };
+    let read = mcp.tool("read_glyph", json!({"source":0,"glyph":"A"}));
+    let glyph = resource(&mut mcp, "runebender://active-glyph");
+    assert_eq!(glyph["glyph"], "A");
+    assert_eq!(glyph["glyph_id"], read["glyph_id"]);
+    assert_eq!(glyph["revision"], read["revision"]);
+    assert_eq!(glyph["layer"], json!({"source_id":0,"name":read["layer"]}));
+    assert_eq!(glyph["metrics"]["advance"], read["advance"]);
+    assert_eq!(glyph["metrics"]["bounds"], read["bounds"]);
+    let selection = resource(&mut mcp, "runebender://selection");
+    assert_eq!(selection["point_ids"], json!([]));
+    let point = &read["contours"][0][0]["id"];
+    let context = mcp.tool("editor_context", json!({}));
+    let selected = mcp.tool(
+        "editor_select_points",
+        json!({"point_ids":[point],
+        "expected_context_revision":context["context_revision"]}),
+    );
+    let selection = resource(&mut mcp, "runebender://selection");
+    assert_eq!(selection["point_ids"], json!([point]));
+    assert_eq!(selection["anchor_ids"], json!([]));
+    assert_eq!(selection["contour_indices"], json!([0]));
+    assert_eq!(selection["document_epoch"], ready["document_epoch"]);
+    assert_eq!(selection["document_revision"], read["document_revision"]);
+    assert_eq!(resource(&mut mcp, "runebender://active-glyph"), glyph);
+
+    let summary = resource(&mut mcp, "runebender://qa-summary");
+    assert_eq!(summary["status"], "unavailable");
+    let qa = mcp.tool(
+        "google_fonts_qa",
+        json!({"profile":"preflight","severity":"skip"}),
+    );
+    let summary = resource(&mut mcp, "runebender://qa-summary");
+    assert_eq!(summary["status"], "ready");
+    assert_eq!(summary["profile"], "preflight");
+    assert_eq!(summary["report_revision"], qa["document_revision"]);
+    assert_eq!(summary["current"], true);
+    assert!(summary["warn_count"].is_u64());
+    assert!(summary["fail_count"].is_u64());
+
+    let font = resource(&mut mcp, "runebender://font-info");
+    let project = mcp.tool("project_info", json!({}));
+    assert_eq!(font["sources"], project["sources"]);
+    assert_eq!(font["axes"], json!([]));
+    assert_eq!(font["document_epoch"], ready["document_epoch"]);
+    assert_eq!(font["document_revision"], read["document_revision"]);
+    let after = mcp.tool("editor_context", json!({}));
+    assert_eq!(after["context_revision"], selected["context_revision"]);
+    assert_eq!(host.control("state"), state);
+}
+
+#[test]
 fn live_qa_delta_reports_a_fontspector_failure_fixed_by_an_agent_edit() {
     use runebender::font::project::Project;
 

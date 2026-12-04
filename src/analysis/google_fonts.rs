@@ -148,7 +148,7 @@ pub struct QaReport {
 }
 
 /// Changes in the actionable results of two runs with the same QA settings.
-#[derive(Default, Serialize)]
+#[derive(Debug, Default, Serialize)]
 pub struct QaDelta {
     /// Issues cleared or reduced in severity, represented by their baseline findings.
     pub fixed: Vec<Finding>,

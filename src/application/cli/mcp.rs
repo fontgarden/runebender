@@ -165,11 +165,9 @@ fn install_server(
     ))
 }
 
-/// The MCP server: JSON-RPC 2.0 over stdio, one message per line,
-/// the way the protocol's stdio transport works. Handles what a
-/// client needs to list and call tools; everything else answers
-/// "method not found". Operation descriptors are shared with CLI discovery;
-/// the live host adds connection selection and explicit proof export.
+/// Serve JSON-RPC 2.0 over stdio using one message per line.
+/// Operation descriptors are shared with CLI discovery.
+/// The live host adds connection selection, resources, prompts, and explicit proof export.
 /// Guarded live mutations remain owned by the editor.
 fn mcp_serve(
     font: Option<&Path>,
@@ -539,7 +537,11 @@ fn mcp_response(
                 .lock()
                 .expect("MCP protocol mutex poisoned") = protocol;
             let capabilities = if live_mode {
-                json!({ "tools": {}, "prompts": {} })
+                let mut capabilities = json!({ "tools": {}, "prompts": {} });
+                if cfg!(unix) {
+                    capabilities["resources"] = json!({});
+                }
+                capabilities
             } else {
                 json!({ "tools": {} })
             };
@@ -607,7 +609,14 @@ fn mcp_response(
             }
             Ok(result)
         }
+        "resources/list" if live_mode && cfg!(unix) => {
+            Ok(runebender::automation::live::LiveResource::list())
+        }
         "resources/list" => Ok(json!({ "resources": [] })),
+        "resources/read" if live_mode && cfg!(unix) => read_live_resource(&params, connected),
+        "resources/templates/list" if live_mode && cfg!(unix) => {
+            Ok(json!({ "resourceTemplates": [] }))
+        }
         // Workflows are written against the live tool list; the saved-file host has none.
         "prompts/list" if live_mode => Ok(runebender::automation::prompts::list()),
         "prompts/list" => Ok(json!({ "prompts": [] })),
@@ -626,6 +635,32 @@ fn mcp_response(
         Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
         Err(error) => json!({"jsonrpc":"2.0","id":id,"error":error}),
     }
+}
+
+fn read_live_resource(
+    params: &serde_json::Value,
+    connected: &std::sync::Arc<McpSession>,
+) -> Result<serde_json::Value, serde_json::Value> {
+    use runebender::automation::live::{LiveResource, RESOURCE_READ};
+
+    let uri = params
+        .get("uri")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| json!({"code": -32602, "message": "Resource URI is required"}))?;
+    let resource = LiveResource::from_uri(uri).ok_or_else(
+        || json!({"code": -32002, "message": "Resource not found", "data": {"uri": uri}}),
+    )?;
+    let value = live_client_call(RESOURCE_READ, &json!({"uri": resource.uri()}), connected);
+    if value["ok"] != true {
+        return Err(json!({
+            "code": -32603,
+            "message": value["error"].as_str().unwrap_or("Editor resource unavailable"),
+            "data": {"uri": uri}
+        }));
+    }
+    Ok(
+        json!({"contents": [{"uri": uri, "mimeType": "application/json", "text": value.to_string()}]}),
+    )
 }
 
 fn write_mcp(output: &std::sync::Arc<std::sync::Mutex<std::io::Stdout>>, value: serde_json::Value) {
