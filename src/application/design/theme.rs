@@ -837,8 +837,8 @@ mod tests {
 
     #[test]
     fn divider_and_outline_follow_independent_surfaces() {
-        let theme = runebender::ui::theme::load_theme("light").expect("Light theme");
-        let palette = Palette::from_theme("light", &theme);
+        let theme = runebender::ui::theme::load_theme("gray").expect("Gray theme");
+        let palette = Palette::from_theme("gray", &theme);
         assert_ne!(theme.surface("divider"), theme.surface("outline"));
         assert_eq!(palette.divider, color(theme.surface("divider")));
         assert_eq!(palette.outline, color(theme.surface("outline")));

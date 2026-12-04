@@ -270,15 +270,20 @@ mod tests {
 
     #[test]
     fn buttons_and_choices_show_keyboard_focus() {
-        fn check<W: masonry::core::Widget>(widget: W, palette: &Palette) {
-            let widget = NewWidget::new(widget);
-            let id = widget.id();
+        fn check<W: masonry::core::Widget>(
+            root: NewWidget<W>,
+            id: masonry::core::WidgetId,
+            palette: &Palette,
+        ) {
             let mut harness =
-                TestHarness::create_with_size(widget_properties(palette), widget, (120, 40));
+                TestHarness::create_with_size(widget_properties(palette), root, (120, 40));
             let rest = harness.render();
             harness.focus_on(Some(id));
             assert_eq!(
-                harness.root_widget().get_prop::<BorderColor>().color,
+                harness
+                    .get_widget_with_id(id)
+                    .get_prop::<BorderColor>()
+                    .color,
                 palette.focus_ring
             );
             assert_ne!(harness.render(), rest);
@@ -286,9 +291,19 @@ mod tests {
             assert_eq!(harness.render(), rest);
         }
         let palette = Palette::load("gray");
-        check(Button::new(Label::new("Save").prepare()), &palette);
-        check(Checkbox::new(true, "Hinting"), &palette);
-        check(RadioButton::new(true, "Outline"), &palette);
+        let button = Button::new(Label::new("Save").prepare()).prepare();
+        let id = button.id();
+        check(button, id, &palette);
+        let checkbox = Checkbox::new(true, "Hinting").prepare();
+        let id = checkbox.id();
+        check(checkbox, id, &palette);
+        let radio = RadioButton::new(true, "Outline").prepare();
+        let id = radio.id();
+        check(
+            masonry::widgets::RadioGroup::new(radio).prepare(),
+            id,
+            &palette,
+        );
     }
 
     #[test]
