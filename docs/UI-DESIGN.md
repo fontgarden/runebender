@@ -158,7 +158,10 @@ The separate Toggle action changes only the visible revision, keeping its contro
 
 The optional `[layout]` table sets `panelInset`, `sectionGap`, `groupGap`, `rowGap`, `captionGap`, `labelWidth`, `compactHeight`, `rowHeight`, and `controlHeight` in logical pixels.
 The `density` multiplier accepts 0.75–1.5 and scales insets, gaps, and heights while preserving the width of the label column.
-The optional `[typography]` table sets `microSize`, `captionSize`, `bodySize`, `titleSize`, and `headingSize`.
+The 246-pixel minimum dock supports a `panelInset` of 0–12 and a `labelWidth` of 32–80 before density scaling.
+The compact, row, and control height ranges are 16–28, 16–32, and 18–36 respectively.
+The optional `[typography]` table accepts `microSize` 8–13, `captionSize` 8–14, `bodySize` 8–15, `titleSize` 8–16, and `headingSize` 10–24.
+These limits reserve room for values in the narrowest inspector and fit the 20-pixel toolbar and metrics-card controls.
 Section titles use Virtua Grotesk Medium, and interface values use tabular digits.
 Rows and fields grow to fit the chosen type size and border, even when the density multiplier requests a shorter height.
 The Gray theme lists the default measurements.

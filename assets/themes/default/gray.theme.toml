@@ -309,7 +309,7 @@ radius = 6.0
 # If omitted, it follows radius; it does not change glyph tiles or buttons.
 radiusPanel = 10.0
 # Enable floating panel drop shadows; false removes them without moving the panels.
-# Shadow color is surfaces.panelShadow; offset and opacity are currently fixed in code.
+# Shadow color comes from surfaces.panelShadow.
 shadowPanel = true
 shadowOffset = 2.0
 shadowOpacity = 0.5

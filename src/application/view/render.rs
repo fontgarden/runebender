@@ -1046,6 +1046,50 @@ mod panel_resize_tests {
     }
 
     #[test]
+    fn large_theme_keeps_export_labels_and_values_inside_the_minimum_dock() {
+        use crate::application::design::stock;
+        use crate::application::widgets::text_label;
+        use masonry::widgets::Label;
+        use xilem::core::View;
+
+        let source = include_str!("../../../assets/themes/default/dark.theme.toml");
+        let custom = runebender::ui::theme::parse_theme(&format!(
+            "{source}\n[layout]\ndensity = 1.5\npanelInset = 12\nlabelWidth = 80\ncontrolHeight = 36\n[typography]\nbodySize = 15\ntitleSize = 16\n"
+        ))
+        .unwrap();
+        let mut app = super::panel_resize_tests_support::workspace_for_layout();
+        let palette = Arc::make_mut(&mut app.palette);
+        palette.layout = custom.layout;
+        palette.typography = custom.typography;
+        let props = stock::widget_properties(palette);
+        let view = xilem::view::sized_box(crate::application::view::panels::export::panel(&app));
+        let (pod, _) = view.build(&mut context(), &mut app);
+        let mut harness = TestHarness::create_with_size(props, pod.new_widget, (246, 640));
+        let mut found = std::collections::BTreeMap::new();
+        harness.inspect_widgets(|widget| {
+            if let Some(label) = widget.downcast::<Label>() {
+                let text = label.text().to_string();
+                let rect = widget
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(widget.ctx().border_box());
+                found.insert(text, rect);
+            }
+        });
+        for (caption, value) in [("Format", "TrueType (.ttf)"), ("Instance", "Variable Font")] {
+            let caption_box = found[caption];
+            let value_box = found[value];
+            let size = app.palette.typography.body_size;
+            assert!(caption_box.x0 + text_label::width(caption, size) <= value_box.x0);
+            assert!(
+                value_box.width() + 0.5 >= text_label::width(value, size),
+                "{value}: {value_box:?}"
+            );
+            assert!(value_box.x1 <= 246.0 - app.palette.layout.panel_inset);
+        }
+    }
+
+    #[test]
     fn mounted_inspector_groups_share_the_full_dock_and_one_inset() {
         use crate::application::view::panels::{export, info};
         use masonry::core::{Widget, WidgetRef};

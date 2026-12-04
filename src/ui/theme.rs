@@ -817,15 +817,15 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
     }
     for (name, value, min, max) in [
         ("density", file.layout.density, 0.75, 1.5),
-        ("panelInset", file.layout.panel_inset, 0.0, 32.0),
+        ("panelInset", file.layout.panel_inset, 0.0, 12.0),
         ("sectionGap", file.layout.section_gap, 0.0, 32.0),
         ("groupGap", file.layout.group_gap, 0.0, 32.0),
         ("rowGap", file.layout.row_gap, 0.0, 32.0),
         ("captionGap", file.layout.caption_gap, 0.0, 24.0),
-        ("labelWidth", file.layout.label_width, 32.0, 128.0),
-        ("compactHeight", file.layout.compact_height, 16.0, 48.0),
-        ("rowHeight", file.layout.row_height, 16.0, 64.0),
-        ("controlHeight", file.layout.control_height, 18.0, 72.0),
+        ("labelWidth", file.layout.label_width, 32.0, 80.0),
+        ("compactHeight", file.layout.compact_height, 16.0, 28.0),
+        ("rowHeight", file.layout.row_height, 16.0, 32.0),
+        ("controlHeight", file.layout.control_height, 18.0, 36.0),
     ] {
         if !(min..=max).contains(&value) {
             return Err(format!(
@@ -834,11 +834,11 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         }
     }
     for (name, value, min, max) in [
-        ("microSize", file.typography.micro_size, 8.0, 24.0),
-        ("captionSize", file.typography.caption_size, 8.0, 32.0),
-        ("bodySize", file.typography.body_size, 8.0, 36.0),
-        ("titleSize", file.typography.title_size, 8.0, 36.0),
-        ("headingSize", file.typography.heading_size, 10.0, 48.0),
+        ("microSize", file.typography.micro_size, 8.0, 13.0),
+        ("captionSize", file.typography.caption_size, 8.0, 14.0),
+        ("bodySize", file.typography.body_size, 8.0, 15.0),
+        ("titleSize", file.typography.title_size, 8.0, 16.0),
+        ("headingSize", file.typography.heading_size, 10.0, 24.0),
     ] {
         if !(min..=max).contains(&value) {
             return Err(format!(
@@ -1660,7 +1660,7 @@ mod geometry_tests {
         assert_eq!(theme.typography.body_size, 15.0);
         assert_eq!(theme.typography.title_size, legacy.typography.title_size);
         let tall_type = parse_theme(&format!(
-            "{source}\n[layout]\ndensity = 0.75\n[typography]\nbodySize = 36\n"
+            "{source}\n[layout]\ndensity = 0.75\n[typography]\nbodySize = 15\n"
         ))
         .unwrap();
         assert!(tall_type.layout.compact_height >= tall_type.typography.body_line_height());
@@ -1668,7 +1668,12 @@ mod geometry_tests {
         for (table, entry) in [
             ("layout", "rowHeight = -1"),
             ("layout", "density = nan"),
-            ("typography", "bodySize = 500"),
+            ("layout", "panelInset = 32"),
+            ("layout", "labelWidth = 128"),
+            ("layout", "rowHeight = 64"),
+            ("layout", "controlHeight = 72"),
+            ("typography", "bodySize = 36"),
+            ("typography", "titleSize = 36"),
         ] {
             assert!(parse_theme(&format!("{source}\n[{table}]\n{entry}")).is_err());
         }

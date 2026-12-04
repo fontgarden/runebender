@@ -817,12 +817,14 @@ impl<V: WidgetView<Workspace>> View<Workspace, (), ViewCtx> for RowAvailability<
 }
 
 fn command_grid(app: &Workspace, commands: Vec<IconCommand>) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::design::COMMAND_GRID_ICON_SIZE;
+    use crate::application::design::{COMMAND_GRID_ICON_SIZE, DOCK_WIDTH};
     use xilem::view::{GridTrackSize, grid, repeat_tracks};
 
     const COLUMNS: usize = 5;
     let pal = &app.palette;
     let n_rows = commands.len().div_ceil(COLUMNS);
+    let usable = DOCK_WIDTH - 2.0 * (pal.layout.panel_inset + pal.stroke);
+    let max_tile = (usable - (COLUMNS - 1) as f64 * Space::Sm.px()) / COLUMNS as f64;
     let controls: Vec<_> = commands
         .into_iter()
         .map(|command| {
@@ -831,7 +833,7 @@ fn command_grid(app: &Workspace, commands: Vec<IconCommand>) -> impl WidgetView<
                 (command.on_click)(app);
             })
             .icon_size(COMMAND_GRID_ICON_SIZE)
-            .tile_size(pal.layout.control_height)
+            .tile_size(pal.layout.control_height.min(max_tile))
             .command_hint(pal, command.shortcut, &app.command_hint_owner)
         })
         .collect();
@@ -1073,7 +1075,8 @@ fn inline_label(pal: &Palette, caption: String) -> impl WidgetView<Workspace> + 
     sized_box(
         label(caption)
             .text_size(pal.typography.body_size)
-            .color(pal.text_muted),
+            .color(pal.text_muted)
+            .line_break_mode(masonry::properties::LineBreaking::WordWrap),
     )
     .dims(Dimensions::new(
         Dim::Fixed(Length::px(pal.layout.label_width)),
@@ -1123,8 +1126,9 @@ fn dropdown(
                                 (
                                     label(current)
                                         .text_size(pal.typography.body_size)
-                                        .color(style.ink()),
-                                    FlexSpacer::Flex(1.0),
+                                        .color(style.ink())
+                                        .line_break_mode(masonry::properties::LineBreaking::Clip)
+                                        .flex(1.0),
                                     marker(
                                         if open { Marker::Open } else { Marker::Closed },
                                         style.ink(),
