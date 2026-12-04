@@ -26,21 +26,18 @@ fn settings_rows(app: &Workspace) -> Vec<Row> {
     }];
     rows.extend(instance_row(app));
     rows.push(toggle_row(
-        "Export production names",
         "Production Names",
         settings.compile.production_names,
         |settings, enabled| settings.compile.production_names = enabled,
     ));
     if settings.instance.is_none() {
         rows.push(toggle_row(
-            "Export VARC",
             "VARC",
             settings.compile.produce_varc_table,
             |settings, enabled| settings.compile.produce_varc_table = enabled,
         ));
     }
     rows.push(toggle_row(
-        "Export Google Fonts QA",
         "Google Fonts QA",
         settings.check_google_fonts,
         |settings, enabled| settings.check_google_fonts = enabled,
@@ -89,24 +86,17 @@ fn instance_row(app: &Workspace) -> Option<Row> {
     })
 }
 
-fn toggle_row(
-    key: &'static str,
-    caption: &str,
-    enabled: bool,
-    set: fn(&mut ExportSettings, bool),
-) -> Row {
-    Row::Dropdown {
-        key,
+fn toggle_row(caption: &str, enabled: bool, set: fn(&mut ExportSettings, bool)) -> Row {
+    Row::Toggle {
         caption: caption.into(),
-        choices: vec!["Off".into(), "On".into()],
-        chosen: Some(usize::from(enabled)),
-        on_pick: Arc::new(move |app, index| set(&mut app.export.settings, index == 1)),
+        checked: enabled,
+        on_toggle: Arc::new(move |app, checked| set(&mut app.export.settings, checked)),
     }
 }
 
 fn result_rows(app: &Workspace) -> Option<Group> {
     match app.export.result.as_ref()? {
-        Ok(message) => Some(Group::new("Result", vec![Row::Prose(message.clone())])),
+        Ok(message) => Some(Group::new("Result", vec![Row::body_text(message.clone())])),
         Err(report) => Some(Group::new(
             "Diagnostics",
             vec![

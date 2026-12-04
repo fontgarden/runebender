@@ -40,6 +40,12 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `Prose` | One line in body ink | A note or a result |
 | `SelectableText` | Read-only text that wraps and supports selection | Multi-line export diagnostics |
 | `Field` | Caption over an input | A value you type |
+| `InlineField` | A caption beside an input | A compact field aligned with dropdowns and sliders |
+| `FieldRow` | Two or three equal-width inputs | Related values such as width and side bearings |
+| `Toggle` | A labeled checkbox | An independent on/off setting |
+| `ButtonRow` | Two equal-width secondary buttons | Related commands of equal importance |
+| `ActionList` | Scrollable list entries with optional trailing icons | Items that can be opened, deleted, or toggled individually |
+| `TextArea` | A multiline code editor | Source text or structured parameters |
 | `Picker` | A visible list with the current choice highlighted | A short list of models or files that should stay visible |
 | `Chips` | Small outlined pills over as many lines as needed | A set of words or tags |
 | `ToggleChips` | Pills with independent pressed states | Filters that can be combined |
@@ -56,7 +62,10 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `KeyValue` | Name left, value right | Facts: steps, loss, folder |
 | `Details` | Disclosure, closed by default | Rows nobody needs every day |
 | `Disclosure` | Named toggle with an optional semantic marker | A result with metadata and related actions |
-| `Slider` | Caption and a slider | A value on a range |
+| `Slider` | Caption, slider, and numeric readout | A value on a range, with optional grouped pointer undo |
+
+Use `Row::meta` and `Row::body_text` for neutral copy, or set a `Tone` on `Meta` or `Prose` for semantic feedback.
+Use `Row::enabled` to keep a control in place while its action is unavailable.
 
 If a feature needs a row that is not here, add it to `Row` once, with a reason in its doc comment.
 
@@ -72,7 +81,7 @@ fn width_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         "Model",
         vec![
             Row::Picker { choices: vec!["shapes-base".into()], chosen: Some(0), on_pick: std::sync::Arc::new(|_, _| {}) },
-            Row::Meta("14 words, 2 spare".into()),
+            Row::meta("14 words, 2 spare".into()),
         ],
     );
     let train = Group::new(

@@ -46,11 +46,11 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 ascender,
                 descender,
             }),
-            None => rows.push(Row::Meta("The sample has no drawn glyphs.".into())),
+            None => rows.push(Row::meta("The sample has no drawn glyphs.".into())),
         }
         let missing = missing_characters(app, &text);
         if !missing.is_empty() {
-            rows.push(Row::Meta(format!("Not in the font: {missing}")));
+            rows.push(Row::meta(format!("Not in the font: {missing}")));
         }
     }
     // The controls come first, so they stay in place while the sample's height changes.
@@ -72,6 +72,7 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     }
     let (min, max) = specimen::LIVE_EM_RANGE;
     controls.push(Row::Slider {
+        options: Default::default(),
         caption: "Size".into(),
         min,
         max,
@@ -81,7 +82,7 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     controls.extend(rows);
     let mut groups = vec![Group::new("", controls)];
     if let Some(error) = &app.preview.proof_samples.error {
-        groups.push(Group::new("", vec![Row::Prose(error.clone())]));
+        groups.push(Group::new("", vec![Row::body_text(error.clone())]));
     }
     // The inspector frames each section itself, so this is the plain folding section.
     recipes::section(app, KEY, KEY, recipes::body_of(app, groups))

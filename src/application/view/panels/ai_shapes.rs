@@ -58,7 +58,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         }];
         // One line of state under the pills: what the tool is doing,
         // or how the keys answer the ghost.
-        rows.push(Row::Meta(if st.note.is_empty() {
+        rows.push(Row::meta(if st.note.is_empty() {
             "Drag a box on the glyph. Enter keeps, Tab another, Esc drops.".into()
         } else {
             st.note.clone()
@@ -141,7 +141,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             ("Spare slots".into(), m.spare.to_string()),
             ("Folder".into(), m.path.display().to_string()),
         ])],
-        None => vec![Row::Meta("No model chosen".into())],
+        None => vec![Row::meta("No model chosen".into())],
     };
 
     recipes::section_with_details(app, "Local AI Shapes", "Local AI Shapes", groups, details)

@@ -51,15 +51,16 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
         let where_models = Workspace::models_dir()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "~/Runebender/models".into());
-        model_rows.push(Row::Meta(format!(
+        model_rows.push(Row::meta(format!(
             "Model folders in {where_models} appear here"
         )));
     }
     if let Some(summary) = app.ai_tools.ai.summary.clone() {
-        model_rows.push(Row::Meta(summary));
+        model_rows.push(Row::meta(summary));
     }
     if app.ai_tools.ai.dir.is_some() {
         model_rows.push(Row::Slider {
+            options: Default::default(),
             caption: format!("Strength {:.2}\u{00d7}", app.ai_tools.ai.strength),
             min: 0.0,
             max: 3.0,
@@ -106,7 +107,7 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
         }
     }
     if let Some(error) = app.graph.tasks_error.clone() {
-        task_rows.push(Row::Meta(error));
+        task_rows.push(Row::meta(error));
     }
     if let Some(note) = app.ai_tools.ai.busy.clone() {
         task_rows.push(Row::Status {
@@ -129,13 +130,13 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
         let install_task = p.task.clone();
         let discard_task = p.task.clone();
         let comparing = app.ai_tools.ai.preview_task.as_deref() == Some(p.task.as_str());
-        proposal_rows.push(Row::Prose(format!(
+        proposal_rows.push(Row::body_text(format!(
             "{}: {} glyph{}",
             p.task,
             p.glyphs.len(),
             if p.glyphs.len() == 1 { "" } else { "s" }
         )));
-        proposal_rows.push(Row::Meta(format!(
+        proposal_rows.push(Row::meta(format!(
             "{} structurally compatible",
             p.compatible.len()
         )));

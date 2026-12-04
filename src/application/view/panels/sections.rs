@@ -296,7 +296,7 @@ pub(crate) fn axes_section(
         .then(|| app.font.incompatibility_detail(&app.session.glyph_name))
         .flatten();
     let compare = mismatch.as_ref().map(|reason| {
-        let mut rows = vec![recipes::Row::Prose(reason.clone())];
+        let mut rows = vec![recipes::Row::body_text(reason.clone())];
         if app.selected_start_matches_master() {
             rows.push(recipes::Row::Secondary {
                 text: "Use Selected Start Point".into(),

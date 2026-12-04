@@ -34,7 +34,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             groups.push(Group::new(
                 "Interval",
                 vec![
-                    Row::Meta(canvas.interval.axis_name.clone()),
+                    Row::meta(canvas.interval.axis_name.clone()),
                     Row::Picker {
                         choices: labels,
                         chosen: Some(app.interpolation_interval_index(&intervals)),
@@ -64,6 +64,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         on_pick: Arc::new(Workspace::set_interpolation_preview),
                     },
                     Row::Slider {
+                        options: Default::default(),
                         caption: "Progress".into(),
                         min: 0.0,
                         max: 100.0,
@@ -75,15 +76,15 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         chosen: usize::from(app.interpolation.compare),
                         on_pick: Arc::new(|app, index| app.interpolation.compare = index == 1),
                     },
-                    Row::Meta(canvas.comparison_status.clone()),
-                    Row::Meta("Endpoint drawings locked".into()),
+                    Row::meta(canvas.comparison_status.clone()),
+                    Row::meta("Endpoint drawings locked".into()),
                 ],
             ));
             if !canvas.preview_only {
                 groups.push(Group::new(
                     "Selected Paths",
                     vec![
-                        Row::Meta(format!(
+                        Row::meta(format!(
                             "{} of {} selected",
                             canvas.selected.len(),
                             canvas.connections.len()
@@ -116,7 +117,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 ));
             }
         }
-        (_, Err(error)) | (Err(error), _) => groups.push(Group::new("", vec![Row::Prose(error)])),
+        (_, Err(error)) | (Err(error), _) => groups.push(Group::new("", vec![Row::body_text(error)])),
     }
     groups.push(Group::new(
         "",

@@ -161,19 +161,19 @@ fn glyph_names_for_codepoints<'a>(app: &'a Workspace, codepoints: &[u32]) -> Vec
 fn finding_details(app: &Workspace, finding: &Finding) -> Vec<Row> {
     let mut rows = Vec::new();
     if let Some(section) = &finding.section {
-        rows.push(Row::Meta(section.clone()));
+        rows.push(Row::meta(section.clone()));
     }
     if let Some(file) = &finding.file {
-        rows.push(Row::Meta(file.clone()));
+        rows.push(Row::meta(file.clone()));
     }
-    rows.push(Row::Prose(finding.message.clone()));
+    rows.push(Row::body_text(finding.message.clone()));
     if let Some(rationale) = &finding.rationale
         && rationale != &finding.message
     {
-        rows.push(Row::Meta(rationale.clone()));
+        rows.push(Row::meta(rationale.clone()));
     }
     if !finding.codepoints.is_empty() {
-        rows.push(Row::Meta(
+        rows.push(Row::meta(
             finding
                 .codepoints
                 .iter()
@@ -215,9 +215,9 @@ fn result_rows(app: &Workspace) -> Option<Vec<Row>> {
     let glyphset = glyphset_choices()
         .find_map(|(id, label)| (id == completed.settings.glyphset).then_some(label))
         .unwrap_or("Auto");
-    let mut rows = vec![Row::Meta(format!("{name} · {glyphset}"))];
+    let mut rows = vec![Row::meta(format!("{name} · {glyphset}"))];
     if completed.revision != app.font.project.document_revision() {
-        rows.push(Row::Meta("Results are from an earlier edit".into()));
+        rows.push(Row::meta("Results are from an earlier edit".into()));
     }
     match &completed.result {
         Ok(report) => {
@@ -231,10 +231,10 @@ fn result_rows(app: &Workspace) -> Option<Vec<Row>> {
             let first = rows.len();
             rows.extend(visible);
             if rows.len() == first {
-                rows.push(Row::Meta("No matching results".into()));
+                rows.push(Row::meta("No matching results".into()));
             }
         }
-        Err(error) => rows.push(Row::Prose(format!("QA failed: {error}"))),
+        Err(error) => rows.push(Row::body_text(format!("QA failed: {error}"))),
     }
     Some(rows)
 }
@@ -249,7 +249,7 @@ pub(crate) fn section(
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("config.yaml");
-        rows.push(Row::Meta(format!(
+        rows.push(Row::meta(format!(
             "{filename} · {} sources",
             build.sources.len()
         )));

@@ -15,7 +15,7 @@
 //! 1. A section is one question. Its title is a short noun phrase in
 //!    title case. It holds groups, and each group answers one part of
 //!    the question.
-//! 2. A group is a caption and its rows, spaced by [`crate::application::design::PANEL_GROUP_ROW_GAP`].
+//! 2. A group is a caption and its rows, spaced by the theme’s row gap.
 //!    Groups are separated by a hairline that stops at the section
 //!    margin, with [`Space::Lg`] above and below. Sections are
 //!    separated by the full-width rule that `panel_group` owns. Three
@@ -38,10 +38,11 @@ use std::sync::Arc;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
+use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::style::Style;
 use xilem::view::FlexExt as _;
-use xilem::view::{FlexSpacer, canvas, sized_box};
-use xilem::{AnyWidgetView, WidgetView};
+use xilem::view::{FlexSpacer, canvas, checkbox, sized_box};
+use xilem::{AnyWidgetView, ViewCtx, WidgetView};
 
 use super::{Marker, button, kv, marker, prose, prose_muted};
 use crate::application::design::controls::icon_button::icon_button;
@@ -50,6 +51,9 @@ use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, Region, Space, TextSize, column, row,
 };
 use crate::application::view::label;
+use crate::application::widgets::gesture_slider::gesture_slider;
+use crate::application::widgets::scroll_viewport::portal;
+use crate::application::widgets::source_text_area::source_text_area;
 use crate::application::workspace::Workspace;
 
 /// A click handler a row carries. Boxed so rows of different kinds can
@@ -61,6 +65,101 @@ pub(crate) type Pick = Arc<dyn Fn(&mut Workspace, usize) + Send + Sync>;
 pub(crate) type Slide = Arc<dyn Fn(&mut Workspace, f64) + Send + Sync>;
 /// A handler that receives a field's text.
 pub(crate) type Typed = Arc<dyn Fn(&mut Workspace, String) + Send + Sync>;
+
+/// A handler that receives a checked state or a slider's cancellation state.
+pub(crate) type Switch = Arc<dyn Fn(&mut Workspace, bool) + Send + Sync>;
+
+/// A single-line editor for use above, beside, or in a grid of captions.
+pub(crate) struct TextField {
+    pub(crate) caption: &'static str,
+    pub(crate) placeholder: &'static str,
+    pub(crate) value: String,
+    pub(crate) on_change: Typed,
+    pub(crate) on_enter: Option<Typed>,
+}
+
+impl TextField {
+    /// Build a field that reports changes as the user types.
+    pub(crate) fn new(
+        caption: &'static str,
+        placeholder: &'static str,
+        value: String,
+        on_change: impl Fn(&mut Workspace, String) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            caption,
+            placeholder,
+            value,
+            on_change: Arc::new(on_change),
+            on_enter: None,
+        }
+    }
+
+    /// Commit the field when the user presses Enter.
+    pub(crate) fn on_enter(
+        mut self,
+        handler: impl Fn(&mut Workspace, String) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_enter = Some(Arc::new(handler));
+        self
+    }
+}
+
+/// One button in an equal-width pair.
+pub(crate) struct RowButton {
+    pub(crate) text: String,
+    pub(crate) on_click: Click,
+}
+
+impl RowButton {
+    pub(crate) fn new(
+        text: impl Into<String>,
+        on_click: impl Fn(&mut Workspace) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            on_click: click(on_click),
+        }
+    }
+}
+
+/// One named list entry with an optional independent icon action.
+pub(crate) struct ActionItem {
+    pub(crate) name: String,
+    pub(crate) detail: String,
+    pub(crate) on_click: Click,
+    pub(crate) selected: bool,
+    pub(crate) action: Option<ActionIcon>,
+}
+
+/// An independent icon button on an action-list entry.
+pub(crate) struct ActionIcon {
+    pub(crate) icon: &'static str,
+    pub(crate) label: String,
+    pub(crate) on_click: Click,
+}
+
+/// Named sizes for a scrollable text editor.
+pub(crate) enum TextAreaSize {
+    Compact,
+    Editor,
+}
+
+/// Pointer updates and the matching release or cancellation for one undo gesture.
+pub(crate) struct SliderDrag {
+    pub(crate) on_change: Slide,
+    pub(crate) on_end: Switch,
+}
+
+/// Optional settings for a slider.
+#[derive(Default)]
+pub(crate) struct SliderOptions {
+    pub(crate) step: Option<f64>,
+    pub(crate) readout: Option<String>,
+    pub(crate) drag: Option<SliderDrag>,
+    pub(crate) accessibility_name: Option<String>,
+    pub(crate) highlighted: bool,
+}
 
 /// One icon command in reading order. Its caller supplies the existing command's intent and state.
 pub(crate) struct IconCommand {
@@ -87,26 +186,65 @@ pub(crate) struct Tile {
 /// The side of a tile, in logical pixels.
 pub(crate) const TILE_PX: f64 = 56.0;
 
-/// The semantic emphasis of a disclosure marker.
+/// Semantic emphasis for panel text and disclosure markers.
 #[derive(Clone, Copy)]
-pub(crate) enum DisclosureTone {
+pub(crate) enum Tone {
     Neutral,
     Positive,
     Warning,
     Danger,
 }
 
+impl Tone {
+    fn ink(self, pal: &Palette, neutral: xilem::Color) -> xilem::Color {
+        match self {
+            Self::Neutral => neutral,
+            Self::Positive => pal.role("accent"),
+            Self::Warning => pal.role("warning"),
+            Self::Danger => pal.role("danger"),
+        }
+    }
+}
+
+pub(crate) use Tone as DisclosureTone;
+
 /// One line of a group. Each variant is a complete row with its own
 /// typography, height, and color; a caller supplies only content.
 pub(crate) enum Row {
     /// One muted line that says what the row above is. State, never
     /// instruction.
-    Meta(String),
+    Meta { text: String, tone: Tone },
     /// One line in body ink: a note or a result.
-    Prose(String),
+    Prose { text: String, tone: Tone },
     /// Read-only, selectable prose whose original text is available to copy.
-    #[cfg(not(target_arch = "wasm32"))]
     SelectableText(String),
+    /// A labeled checkbox for a boolean setting.
+    Toggle {
+        caption: String,
+        checked: bool,
+        on_toggle: Switch,
+    },
+    /// A caption and text input on the same line.
+    InlineField(TextField),
+    /// Two or three equal-width fields with an optional shared caption.
+    FieldRow {
+        caption: &'static str,
+        fields: [TextField; 2],
+        third: Option<TextField>,
+    },
+    /// Two equal-width secondary buttons.
+    ButtonRow([RowButton; 2]),
+    /// A bounded, scrollable list of selectable rows with separate trailing actions.
+    ActionList(Vec<ActionItem>),
+    /// A scrollable multiline editor for source or structured parameters.
+    TextArea {
+        caption: &'static str,
+        value: String,
+        size: TextAreaSize,
+        on_change: Typed,
+    },
+    /// Keep an interactive row in place while its commands are unavailable.
+    Availability { enabled: bool, row: Box<Self> },
     /// A text field: a caption over a control-height input. Enter
     /// commits.
     Field {
@@ -199,7 +337,49 @@ pub(crate) enum Row {
         max: f64,
         value: f64,
         on_change: Slide,
+        options: SliderOptions,
     },
+}
+
+impl Row {
+    pub(crate) fn meta(text: String) -> Self {
+        Self::Meta {
+            text,
+            tone: Tone::Neutral,
+        }
+    }
+
+    pub(crate) fn body_text(text: String) -> Self {
+        Self::Prose {
+            text,
+            tone: Tone::Neutral,
+        }
+    }
+
+    /// Keep the row laid out and disable its controls while unavailable.
+    pub(crate) fn enabled(self, enabled: bool) -> Self {
+        Self::Availability {
+            enabled,
+            row: Box::new(self),
+        }
+    }
+
+    pub(crate) fn field(field: TextField) -> Self {
+        let TextField {
+            caption,
+            placeholder,
+            value,
+            on_change,
+            on_enter,
+        } = field;
+        Self::Field {
+            caption,
+            placeholder,
+            value,
+            on_change,
+            on_enter: on_enter.unwrap_or_else(|| Arc::new(|_, _| {})),
+        }
+    }
 }
 
 /// A caption and its rows.
@@ -277,9 +457,9 @@ fn caption(pal: &Palette, text: &'static str) -> impl WidgetView<Workspace> + us
         .color(pal.text_muted)
 }
 
-fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
+fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
     let pal = &app.palette;
-    match row {
+    match item {
         Row::Specimen {
             block,
             ascender,
@@ -288,9 +468,67 @@ fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
             crate::application::view::canvas::specimen::block_view(app, block, ascender, descender)
                 .boxed()
         }
-        Row::Meta(text) => prose_muted(pal, text).boxed(),
-        Row::Prose(text) => prose(pal, text).boxed(),
-        #[cfg(not(target_arch = "wasm32"))]
+        Row::Meta { text, tone } => {
+            panel_text(text, TextSize::Caption.px(), tone.ink(pal, pal.text_muted)).boxed()
+        }
+        Row::Prose { text, tone } => {
+            panel_text(text, TextSize::Body.px(), tone.ink(pal, pal.text)).boxed()
+        }
+        Row::Toggle {
+            caption,
+            checked,
+            on_toggle,
+        } => checkbox(caption, checked, move |app, checked| {
+            on_toggle(app, checked)
+        })
+        .font(masonry::parley::FontFamily::Single(
+            masonry::parley::FontFamilyName::Named(std::borrow::Cow::Borrowed(
+                crate::application::design::UI_FONT_FAMILY,
+            )),
+        ))
+        .text_size(TextSize::Body.px())
+        .height(ControlSize::Control)
+        .boxed(),
+        Row::InlineField(field) => {
+            let caption = field.caption.into();
+            row(
+                Region::Inline,
+                (
+                    inline_label(pal, caption),
+                    field_view(pal, field, false).flex(1.0),
+                ),
+            )
+            .boxed()
+        }
+        Row::FieldRow {
+            caption,
+            fields,
+            third,
+        } => {
+            let fields: Vec<_> = fields
+                .into_iter()
+                .chain(third)
+                .map(|field| field_view(pal, field, true).flex(1.0))
+                .collect();
+            super::labeled_control(pal, caption, row(Region::Form, fields)).boxed()
+        }
+        Row::ButtonRow(buttons) => row(
+            Region::Inline,
+            buttons.map(|button| secondary(pal, button.text, button.on_click).flex(1.0)),
+        )
+        .boxed(),
+        Row::ActionList(items) => action_list(app, items).boxed(),
+        Row::TextArea {
+            caption,
+            value,
+            size,
+            on_change,
+        } => text_area(pal, caption, value, size, on_change).boxed(),
+        Row::Availability { enabled, row } => RowAvailability {
+            enabled,
+            inner: sized_box(row_view(app, *row)),
+        }
+        .boxed(),
         Row::SelectableText(text) => {
             crate::application::widgets::selectable_text::selectable_text::<Workspace, ()>(text)
                 .color(pal.text)
@@ -376,7 +614,154 @@ fn row_view(app: &Workspace, row: Row) -> Box<AnyWidgetView<Workspace>> {
             max,
             value,
             on_change,
-        } => slider(pal, caption, min, max, value, on_change).boxed(),
+            options,
+        } => slider(pal, caption, min, max, value, on_change, options).boxed(),
+    }
+}
+
+fn panel_text(text: String, size: f32, ink: xilem::Color) -> impl WidgetView<Workspace> + use<> {
+    label(text)
+        .text_size(size)
+        .color(ink)
+        .line_break_mode(masonry::properties::LineBreaking::WordWrap)
+}
+
+fn field_view(
+    pal: &Palette,
+    field: TextField,
+    show_caption: bool,
+) -> impl WidgetView<Workspace> + use<> {
+    super::labeled_control(
+        pal,
+        if show_caption { field.caption } else { "" },
+        super::field_bare(
+            pal,
+            field.placeholder,
+            field.value,
+            move |app, value| (field.on_change)(app, value),
+            move |app, value| {
+                if let Some(on_enter) = &field.on_enter {
+                    on_enter(app, value);
+                }
+            },
+        ),
+    )
+}
+
+fn text_area(
+    pal: &Palette,
+    caption: &'static str,
+    value: String,
+    size: TextAreaSize,
+    on_change: Typed,
+) -> impl WidgetView<Workspace> + use<> {
+    let height = match size {
+        TextAreaSize::Compact => 88.0,
+        TextAreaSize::Editor => 280.0,
+    };
+    super::labeled_control(
+        pal,
+        caption,
+        super::field_box(
+            pal,
+            portal(
+                source_text_area(value, move |app, value| on_change(app, value))
+                    .text_color(pal.text),
+            )
+            .must_fill(true),
+        )
+        .dims(Dimensions::new(
+            Dim::Stretch,
+            Dim::Fixed(Length::px(height)),
+        )),
+    )
+}
+
+fn action_list(app: &Workspace, items: Vec<ActionItem>) -> impl WidgetView<Workspace> + use<> {
+    let pal = &app.palette;
+    let height = (items.len() as f64 * ControlSize::Row.px())
+        .min(crate::application::design::KERN_LIST_MAX_HEIGHT);
+    let children: Vec<_> = items
+        .into_iter()
+        .map(|item| {
+            let trailing = item.action.map(|action| {
+                let style = ControlStyle::new(pal, ControlKind::Quiet);
+                icon_button(style, action.icon, action.label, move |app| {
+                    (action.on_click)(app)
+                })
+                .icon_size(crate::application::design::SMALL_ICON_SIZE)
+                .tile_size(ControlSize::Row.px())
+            });
+            row(
+                Region::Inline,
+                (
+                    super::list_row(pal, item.name, item.detail, item.selected, move |app| {
+                        (item.on_click)(app);
+                    })
+                    .flex(1.0),
+                    trailing,
+                ),
+            )
+            .height(ControlSize::Row)
+        })
+        .collect();
+    sized_box(portal(column(Region::List, children).gap(Space::None)).constrain_horizontal(true))
+        .dims(Dimensions::new(
+            Dim::Stretch,
+            Dim::Fixed(Length::px(height)),
+        ))
+}
+
+/// Set widget availability on a wrapper so it propagates to all controls in the row.
+struct RowAvailability<V> {
+    enabled: bool,
+    inner: V,
+}
+
+impl<V> ViewMarker for RowAvailability<V> {}
+
+impl<V: WidgetView<Workspace>> View<Workspace, (), ViewCtx> for RowAvailability<V> {
+    type Element = V::Element;
+    type ViewState = V::ViewState;
+
+    fn build(&self, ctx: &mut ViewCtx, app: &mut Workspace) -> (Self::Element, Self::ViewState) {
+        let (mut pod, state) = self.inner.build(ctx, app);
+        pod.new_widget.options.disabled = !self.enabled;
+        (pod, state)
+    }
+
+    fn rebuild(
+        &self,
+        previous: &Self,
+        state: &mut Self::ViewState,
+        ctx: &mut ViewCtx,
+        mut element: Mut<'_, Self::Element>,
+        app: &mut Workspace,
+    ) {
+        if self.enabled != previous.enabled {
+            element.ctx.set_disabled(!self.enabled);
+        }
+        self.inner
+            .rebuild(&previous.inner, state, ctx, element, app);
+    }
+
+    fn teardown(
+        &self,
+        state: &mut Self::ViewState,
+        ctx: &mut ViewCtx,
+        element: Mut<'_, Self::Element>,
+    ) {
+        self.inner.teardown(state, ctx, element);
+    }
+
+    fn message(
+        &self,
+        state: &mut Self::ViewState,
+        message: &mut MessageCtx,
+        element: Mut<'_, Self::Element>,
+        app: &mut Workspace,
+    ) -> MessageResult<()> {
+        self.inner.message(state, message, element, app)
     }
 }
 
@@ -525,7 +910,10 @@ pub(crate) fn chip<F: Fn(&mut Workspace) + Send + Sync + 'static>(
         )
         .padding(masonry::properties::Padding::horizontal(Space::Md.length())),
     )
-    .dims(Dimensions::new(Dim::Auto, Dim::from(ControlSize::Swatch)))
+    .dims(Dimensions::new(
+        Dim::Auto,
+        Dim::Fixed(Length::px(ControlSize::Swatch.px())),
+    ))
 }
 
 /// A segmented control: equal cells, the chosen one inverted.
@@ -620,6 +1008,21 @@ fn details(
     rows: Vec<Row>,
 ) -> impl WidgetView<Workspace> + use<> {
     details_view(app, key, rows)
+}
+
+/// The shared leading column for dropdowns, sliders, and inline fields.
+fn inline_label(pal: &Palette, caption: String) -> impl WidgetView<Workspace> + use<> {
+    sized_box(
+        label(caption)
+            .text_size(TextSize::Body.px())
+            .color(pal.text_muted),
+    )
+    .dims(Dimensions::new(
+        Dim::Fixed(Length::px(
+            crate::application::design::TRANSFORM_LABEL_WIDTH,
+        )),
+        Dim::Auto,
+    ))
 }
 
 /// The closed row of a [`Row::Dropdown`] and, while it is open, its list of choices.
@@ -740,12 +1143,7 @@ fn disclosure_view(
 ) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
     let disclosure = ControlStyle::new(pal, ControlKind::Disclosure);
-    let marker_color = match tone {
-        DisclosureTone::Neutral => disclosure.ink(),
-        DisclosureTone::Positive => pal.role("accent"),
-        DisclosureTone::Warning => pal.role("warning"),
-        DisclosureTone::Danger => pal.role("danger"),
-    };
+    let marker_color = tone.ink(pal, disclosure.ink());
     let inner: Vec<_> = if open {
         rows.into_iter().map(|row| row_view(app, row)).collect()
     } else {
@@ -789,14 +1187,49 @@ fn slider(
     max: f64,
     value: f64,
     on_change: Slide,
+    options: SliderOptions,
 ) -> impl WidgetView<Workspace> + use<> {
+    let SliderOptions {
+        step,
+        readout,
+        drag,
+        accessibility_name,
+        highlighted,
+    } = options;
+    let on_drag = drag.as_ref().map(|drag| drag.on_change.clone());
+    let slider = gesture_slider(
+        pal,
+        min,
+        max,
+        value.clamp(min, max),
+        move |app, value, from_pointer| {
+            if from_pointer && let Some(on_drag) = &on_drag {
+                on_drag(app, value);
+            } else {
+                on_change(app, value);
+            }
+        },
+        move |app, cancelled| {
+            if let Some(drag) = &drag {
+                (drag.on_end)(app, cancelled);
+            }
+        },
+    )
+    .accessibility_name(accessibility_name.unwrap_or_else(|| caption_text.clone()))
+    .track_color(if highlighted {
+        pal.text
+    } else {
+        pal.slider_track()
+    })
+    .step(step.unwrap_or_default());
     row(
         Region::Inline,
         (
-            label(caption_text)
+            inline_label(pal, caption_text),
+            slider.flex(1.0),
+            label(readout.unwrap_or_else(|| format!("{value:.2}")))
                 .text_size(TextSize::Body.px())
-                .color(pal.text_muted),
-            super::neutral_slider(pal, min, max, value, move |app, v| on_change(app, v)).flex(1.0),
+                .color(pal.text),
         ),
     )
 }

@@ -19,7 +19,7 @@ pub(crate) fn rows(app: &Workspace) -> Option<Vec<Row>> {
         return None;
     }
     let Some(cache) = app.weight_debt() else {
-        return Some(vec![Row::Meta(
+        return Some(vec![Row::meta(
             "Switch to a heavier master to see its debt".into(),
         )]);
     };
@@ -37,7 +37,7 @@ pub(crate) fn rows(app: &Workspace) -> Option<Vec<Row>> {
         .as_deref()
         .is_some_and(|path| path == app.font.source());
 
-    let mut rows = vec![Row::Meta(summary)];
+    let mut rows = vec![Row::meta(summary)];
 
     // One row for the measurement: its state, and the one button that
     // starts or stops it.
@@ -48,7 +48,7 @@ pub(crate) fn rows(app: &Workspace) -> Option<Vec<Row>> {
             None if model_fresh => ("Model measured on disk".to_owned(), "Again", false),
             None => ("Model not measured here".to_owned(), "Measure", true),
         };
-        rows.push(Row::Prose(text));
+        rows.push(Row::body_text(text));
         let on_click = click(|app: &mut Workspace| {
             if app.debt.eval_job.is_some() {
                 app.cancel_debt_measure();
@@ -77,17 +77,17 @@ pub(crate) fn rows(app: &Workspace) -> Option<Vec<Row>> {
     {
         let script = group.script;
         let count = group.pending.len().min(BATCH);
-        rows.push(Row::Prose(format!(
+        rows.push(Row::body_text(format!(
             "{}: {} to draw",
             script.display_name(),
             group.pending.len()
         )));
-        rows.push(Row::Meta(match cache.fits.get(&script) {
+        rows.push(Row::meta(match cache.fits.get(&script) {
             Some((fit, own)) => offset_text(fit, *own),
             None => "Offset: nothing drawn in both masters".to_owned(),
         }));
         if model_fresh && let Some(score) = app.debt.model_scores.get(&script) {
-            rows.push(Row::Meta(model_text(score)));
+            rows.push(Row::meta(model_text(score)));
         }
         if cache.fits.contains_key(&script) {
             rows.push(Row::Secondary {
