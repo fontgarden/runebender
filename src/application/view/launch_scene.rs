@@ -121,6 +121,10 @@ impl LaunchOptions {
                 Arc::make_mut(&mut workspace.session).select_sample(Some(sample));
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.export {
+            workspace.command_export();
+        }
         if self.select_all {
             let mut session = (*workspace.session).clone();
             session.select_all();

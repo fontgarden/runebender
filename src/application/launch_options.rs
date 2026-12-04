@@ -112,6 +112,11 @@ pub(crate) const VARIABLES: &[Variable] = &[
         "Show the overview as a list.",
     ),
     variable(
+        "RUNEBENDER_EXPORT",
+        "1",
+        "Open the native Export Font inspector.",
+    ),
+    variable(
         "RUNEBENDER_RAIL",
         "<ai|chat|scripts|shapes>",
         "Open this tool pane.",
@@ -459,6 +464,9 @@ pub(crate) struct LaunchOptions {
     pub(crate) script_group: Option<usize>,
     /// Show the overview as a list.
     pub(crate) list: bool,
+    /// Open the native export inspector.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) export: bool,
     /// The tool pane to open.
     pub(crate) rail: Option<Rail>,
     /// The tool to start with.
@@ -648,6 +656,8 @@ impl LaunchOptions {
                     .iter()
                     .position(|group| group.label == label)
             }),
+            #[cfg(not(target_arch = "wasm32"))]
+            export: variables.text("RUNEBENDER_EXPORT").as_deref() == Some("1"),
             list: variables.text("RUNEBENDER_VIEW_MODE").as_deref() == Some("list"),
             rail: match variables.text("RUNEBENDER_RAIL").as_deref() {
                 Some("ai") => Some(Rail::LocalAi),

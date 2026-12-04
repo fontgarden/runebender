@@ -291,6 +291,9 @@ Open [the local editor](http://127.0.0.1:4326/) and use its bundled Virtua Grote
 
 ## Headless screenshots
 
+Run `python3 scripts/ui_proof_sheet.py /tmp/runebender-ui` to capture Overview, QA, Export, Editor, Proof, and Chat in Gray, Dark, and Light.
+The command builds the native binary and uses ImageMagick 7 to assemble a contact sheet beside the original PNGs and measured layout JSON.
+
 Set `RUNEBENDER_SCREENSHOT` to a PNG path to render one frame of the editor and exit without a window.
 For example, use the core fixture's `zero` glyph to check the Coordinates panel with its points selected.
 
@@ -338,6 +341,7 @@ Most of them exist for captures, but each one also applies to a window unless it
 | `RUNEBENDER_CAT=<Number\|Symbol\|Mark>` | Select this category in the sidebar and expand the Categories section. |
 | `RUNEBENDER_SCRIPT=<label>` | Select this script group in the sidebar and open its coverage rows. |
 | `RUNEBENDER_VIEW_MODE=list` | Show the overview as a list. |
+| `RUNEBENDER_EXPORT=1` | Open the native Export Font inspector. |
 | `RUNEBENDER_RAIL=<ai\|chat\|scripts\|shapes>` | Open this tool pane. |
 | `RUNEBENDER_TOOL=<interpolation\|hand\|metaball\|measure\|label\|text\|sketch\|shapes>` | Start with this tool instead of the selection tool. |
 | `RUNEBENDER_VIEW=<option,...>` | Turn on canvas view options: `comb`, `thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`. |
