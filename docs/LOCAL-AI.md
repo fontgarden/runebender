@@ -444,7 +444,7 @@ DesignBot script compilation also inherits `CARGO_HOME` and `RUSTUP_HOME`.
 | --- | --- | --- |
 | Shapes | `~/Runebender/models/shapes/`, `<Font>.models/shapes/` | `config.json`, `weights.safetensors`, `vocab.txt`, `manifest.json` |
 | Bolden | `~/Runebender/models/bolden/`, `<Font>.models/` | `config.json`, `weights.safetensors`, `vocab.txt` |
-| Chat | a folder under a model root that holds a `.gguf` | `.gguf`, optional `model.json`, optional `mmproj*.gguf` for images |
+| Chat | a folder under a model root that holds a non-projector GGUF | `.gguf`, optional `model.json`, optional `mmproj*.gguf` for images |
 | Whisper | a `whisper*` folder under a model root | `model.bin` |
 | Virtua sketch | `~/runebender/models/<id>/` | `manifest.json`, `config.json`, `vocab.txt`, `weights.safetensors`, and `runtime.json` at the root |
 | Neural | `<Name>.models/<NNN>/` | output of `train-nufo.sh` |

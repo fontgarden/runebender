@@ -716,8 +716,7 @@ pub fn model_roots(first: Option<&Path>) -> Vec<PathBuf> {
     roots
 }
 
-/// Every chat model directory under the roots: one holding a `.gguf`
-/// and a `tokenizer.json`. Same rules as [`installed`].
+/// Every chat model directory with a runnable GGUF, sorted by name.
 pub fn installed_chat_models(first: Option<&Path>) -> Vec<(String, PathBuf)> {
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     for root in model_roots(first) {
@@ -728,13 +727,7 @@ pub fn installed_chat_models(first: Option<&Path>) -> Vec<(String, PathBuf)> {
             let path = entry.path();
             // A GGUF carries its own tokenizer; `tokenizer.json` is only
             // needed by the older font-ml runtime and is no longer required.
-            let has_gguf = std::fs::read_dir(&path)
-                .map(|d| {
-                    d.flatten()
-                        .any(|e| e.path().extension().is_some_and(|x| x == "gguf"))
-                })
-                .unwrap_or(false);
-            if !has_gguf {
+            if super::llama_server::gguf_in(&path).is_none() {
                 continue;
             }
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -2020,6 +2013,25 @@ mod tests {
             process_limits: ProcessLimits::default(),
             on_event,
         }
+    }
+
+    #[test]
+    fn projector_only_folders_are_not_listed_as_chat_models() {
+        let scratch = Scratch::new();
+        let folder = scratch.0.join("runebender-projector-test");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("MMPROJ-F16.gguf"), b"x").unwrap();
+        assert!(
+            !installed_chat_models(Some(&scratch.0))
+                .iter()
+                .any(|(_, path)| *path == folder)
+        );
+        std::fs::write(folder.join("gemma-4-E4B.gguf"), b"x").unwrap();
+        assert!(
+            installed_chat_models(Some(&scratch.0))
+                .iter()
+                .any(|(_, path)| *path == folder)
+        );
     }
 
     #[test]

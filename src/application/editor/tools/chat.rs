@@ -275,6 +275,14 @@ fn shared_server_endpoint(name: &str) -> Option<LocalChatEndpoint> {
     LocalChatEndpoint::parse(&format!("http://127.0.0.1:{SHARED_SERVER_PORT}/v1"), name).ok()
 }
 
+fn preferred_chat_model(installed: &[(String, PathBuf)]) -> Option<PathBuf> {
+    installed
+        .iter()
+        .find(|(name, _)| name.to_ascii_lowercase().contains("4b"))
+        .or_else(|| installed.first())
+        .map(|(_, path)| path.clone())
+}
+
 /// Use this application's CLI, with an explicit override for custom runners.
 fn core_binary() -> Option<PathBuf> {
     std::env::var_os("RUNEBENDER_CORE")
@@ -308,14 +316,7 @@ impl Workspace {
                 .iter()
                 .any(|(_, path)| path == selected)
         }) {
-            self.ai_tools.chat.model = self
-                .ai_tools
-                .chat
-                .installed
-                .iter()
-                .find(|(name, _)| name.contains("4b"))
-                .or_else(|| self.ai_tools.chat.installed.first())
-                .map(|(_, path)| path.clone());
+            self.ai_tools.chat.model = preferred_chat_model(&self.ai_tools.chat.installed);
         }
     }
 
@@ -895,6 +896,14 @@ fn run_chat_with_limits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferred_chat_model_matches_gemma_size_without_case_sensitivity() {
+        for name in ["gemma-4-E4B", "Gemma-3-4B"] {
+            let installed = [("first".into(), "first".into()), (name.into(), name.into())];
+            assert_eq!(preferred_chat_model(&installed), Some(name.into()));
+        }
+    }
 
     #[test]
     fn transcript_hides_tool_markup_and_summarizes_results() {

@@ -223,6 +223,18 @@ pub fn find_binary() -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+fn is_projector(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().starts_with("mmproj"))
+}
+
+fn is_gguf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"))
+        && path.is_file()
+}
+
 /// The vision projector beside a model: the first `mmproj*.gguf` in its
 /// folder, which lets the server take images. None for a text-only model.
 pub fn projector_in(model: &Path) -> Option<PathBuf> {
@@ -231,19 +243,14 @@ pub fn projector_in(model: &Path) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("mmproj") && name.ends_with(".gguf"))
-                && path.is_file()
-        })
+        .filter(|path| is_projector(path) && is_gguf(path))
         .collect();
     files.sort();
     files.into_iter().next()
 }
 
 /// The GGUF file a chat model folder holds: `model.gguf` when present,
-/// else the first `.gguf` by name.
+/// else the first non-projector `.gguf` by name.
 pub fn gguf_in(folder: &Path) -> Option<PathBuf> {
     let preferred = folder.join("model.gguf");
     if preferred.is_file() {
@@ -253,7 +260,7 @@ pub fn gguf_in(folder: &Path) -> Option<PathBuf> {
         .ok()?
         .flatten()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|x| x == "gguf") && path.is_file())
+        .filter(|path| !is_projector(path) && is_gguf(path))
         .collect();
     files.sort();
     files.into_iter().next()
@@ -464,14 +471,19 @@ mod tests {
         let dir = scratch("projector");
         let model = fake_model(&dir.0);
         assert_eq!(projector_in(&model), None);
-        std::fs::write(dir.0.join("mmproj-F16.gguf"), b"x").unwrap();
-        assert_eq!(projector_in(&model), Some(dir.0.join("mmproj-F16.gguf")));
+        std::fs::write(dir.0.join("MMPROJ-F16.gguf"), b"x").unwrap();
+        assert_eq!(projector_in(&model), Some(dir.0.join("MMPROJ-F16.gguf")));
     }
 
     #[test]
     fn gguf_in_prefers_model_gguf_then_first_by_name() {
         let dir = scratch("gguf");
         assert_eq!(gguf_in(&dir.0), None);
+        std::fs::write(dir.0.join("MMPROJ-F16.gguf"), b"x").unwrap();
+        assert_eq!(gguf_in(&dir.0), None);
+        let gemma = dir.0.join("gemma-4-E4B-Q4_K_M.gguf");
+        std::fs::write(&gemma, b"x").unwrap();
+        assert_eq!(gguf_in(&dir.0), Some(gemma));
         std::fs::write(dir.0.join("b.gguf"), b"x").unwrap();
         std::fs::write(dir.0.join("a.gguf"), b"x").unwrap();
         assert_eq!(gguf_in(&dir.0), Some(dir.0.join("a.gguf")));
