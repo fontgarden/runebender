@@ -464,6 +464,10 @@ const REQUIRED_SURFACES: &[&str] = &[
 ];
 // Each optional key here inherits a required color in the same group when omitted.
 const SURFACE_FALLBACKS: &[(&str, &str)] = &[
+    ("cardQuestion", "control"),
+    ("cardProblem", "field"),
+    ("cardWorkingStart", "panel"),
+    ("cardWorkingEnd", "field"),
     ("panelShadow", "outline"),
     ("backdropTint", "app"),
     ("glyphPreview", "canvas"),
@@ -1062,10 +1066,17 @@ mod tests {
             }
             for section in ["surfaces", "text"] {
                 for (role, value) in file[section].as_table().unwrap() {
-                    // Overlays on the native backdrop are intentionally independent of Base UI.
-                    // load_theme_checked above still validates their colors.
+                    // Native backdrop tints and low-chroma conversation surfaces use their own hues.
                     if section == "surfaces"
-                        && matches!(role.as_str(), "backdropTint" | "panelTint")
+                        && matches!(
+                            role.as_str(),
+                            "backdropTint"
+                                | "panelTint"
+                                | "cardQuestion"
+                                | "cardProblem"
+                                | "cardWorkingStart"
+                                | "cardWorkingEnd"
+                        )
                     {
                         continue;
                     }
@@ -1690,13 +1701,10 @@ mod geometry_tests {
     }
 
     #[test]
-    fn gray_draws_its_rules_in_the_text_colour() {
-        // The website's borders are the text colour, not a lighter
-        // tint. That is the whole look; if these drift apart the theme
-        // stops resembling it.
+    fn gray_keeps_structural_edges_stronger_than_section_rules() {
         let gray = load_theme("gray").expect("gray");
         assert_eq!(gray.surface("outline"), gray.text("primary"));
-        assert_eq!(gray.surface("divider"), gray.text("primary"));
+        assert_ne!(gray.surface("divider"), gray.surface("outline"));
     }
 }
 
@@ -1820,9 +1828,6 @@ mod ui_contrast {
 
     // Prose sits on workspace surfaces. The window ground uses its own ink.
     const SURFACES: [&str; 5] = ["panel", "control", "button", "field", "canvas"];
-    /// The text tokens the editor actually draws with. `muted` and
-    /// `subdued` are in the file for other front-ends and are not
-    /// checked here, because a floor nothing has to meet is noise.
     const TEXT: [&str; 3] = ["primary", "secondary", "glyph"];
 
     /// Selected labels sit below the 4.5 body-text target by design choice:
@@ -1895,6 +1900,38 @@ mod ui_contrast {
                         "{id}: {text} text on {surface} is {ratio:.2}, under {FLOOR:.1}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn panel_text_cards_rules_and_focus_read_in_every_builtin_theme() {
+        for &id in BUILTIN_THEME_IDS {
+            let theme = load_theme(id).expect("theme");
+            let panel = theme.surface("panel");
+            for (token, minimum) in [("muted", 4.5), ("subdued", 3.0)] {
+                let ratio = contrast(theme.text(token), panel);
+                assert!(ratio >= minimum, "{id}: {token} on panel is {ratio:.2}");
+            }
+            let divider = contrast(theme.surface("divider"), panel);
+            assert!(
+                (1.35..=2.5).contains(&divider),
+                "{id}: divider is {divider:.2}"
+            );
+            let ring = theme.role("focusRing");
+            for ground in [panel, theme.role("controlSelected")] {
+                let ratio = contrast(ring, ground);
+                assert!(ratio >= FLOOR, "{id}: focus ring is {ratio:.2}");
+            }
+            for surface in [
+                "panel",
+                "cardQuestion",
+                "cardProblem",
+                "cardWorkingStart",
+                "cardWorkingEnd",
+            ] {
+                let ratio = contrast(theme.text("primary"), theme.surface(surface));
+                assert!(ratio >= 4.5, "{id}: chat text on {surface} is {ratio:.2}");
             }
         }
     }

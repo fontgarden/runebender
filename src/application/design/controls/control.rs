@@ -222,7 +222,7 @@ impl Widget for ControlWidget {
         }
         // The ring sits just inside the outline, so it never changes the
         // control's size or overlaps a neighbor.
-        let stroke = self.style.stroke().max(1.0);
+        let stroke = self.style.focus_width();
         let inset = self.style.stroke() + stroke / 2.0;
         let ring = ctx
             .border_box()

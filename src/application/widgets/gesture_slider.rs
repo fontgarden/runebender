@@ -17,14 +17,23 @@ use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Color, Pod, ViewCtx};
 
 use crate::application::design::theme::Palette;
-use crate::application::design::{
-    SLIDER_THUMB_RADIUS, SLIDER_THUMB_STROKE, SLIDER_TRACK_THICKNESS,
-};
+use crate::application::design::{SLIDER_THUMB_RADIUS, SLIDER_TRACK_THICKNESS};
 use crate::application::workspace::Workspace;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct GestureEnded {
     cancelled: bool,
+}
+
+/// The overpainted thumb and its keyboard-focus ring follow the active theme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ThumbStyle {
+    outline: Color,
+    fill: Color,
+    active_fill: Color,
+    stroke: f64,
+    focus: Color,
+    focus_width: f64,
 }
 
 pub(crate) struct GestureSliderWidget {
@@ -35,9 +44,7 @@ pub(crate) struct GestureSliderWidget {
     min: f64,
     max: f64,
     value: f64,
-    thumb_outline: Color,
-    thumb: Color,
-    thumb_active: Color,
+    thumb: ThumbStyle,
 }
 
 impl GestureSliderWidget {
@@ -92,33 +99,41 @@ impl Widget for GestureSliderWidget {
             ((self.value - self.min) / (self.max - self.min).max(f64::EPSILON)).clamp(0.0, 1.0);
         let width = ctx.content_box().width();
         let thumb_x = SLIDER_THUMB_RADIUS + progress * (width - SLIDER_THUMB_RADIUS * 2.0).max(0.0);
+        let focused = ctx.has_focus_target() && !ctx.is_disabled();
+        let stroke = if focused {
+            self.thumb.focus_width
+        } else {
+            self.thumb.stroke
+        }
+        .min(SLIDER_THUMB_RADIUS);
         let thumb = Circle::new(
             (thumb_x, ctx.content_box().height() / 2.0),
-            SLIDER_THUMB_RADIUS - SLIDER_THUMB_STROKE / 2.0,
+            SLIDER_THUMB_RADIUS - stroke / 2.0,
         );
         let outline = if ctx.is_disabled() {
-            self.thumb_outline
+            self.thumb
+                .outline
                 .with_alpha(crate::application::design::Alpha::Disabled.value())
+        } else if focused {
+            self.thumb.focus
         } else {
-            self.thumb_outline
+            self.thumb.outline
         };
         let fill = if self.pointer_down || ctx.has_focus_target() {
-            self.thumb_active
+            self.thumb.active_fill
         } else {
-            self.thumb
+            self.thumb.fill
         };
         let fill = if ctx.is_disabled() {
             fill.with_alpha(crate::application::design::Alpha::Disabled.value())
         } else {
             fill
         };
-        // Cover the stock knob, including its state-dependent border, then draw our fixed keyline.
+        // Cover the stock knob before painting the themed keyline or focus ring.
         painter
             .fill(Circle::new(thumb.center, SLIDER_THUMB_RADIUS), fill)
             .draw();
-        painter
-            .stroke(thumb, &Stroke::new(SLIDER_THUMB_STROKE), outline)
-            .draw();
+        painter.stroke(thumb, &Stroke::new(stroke), outline).draw();
     }
 
     fn on_pointer_event(
@@ -212,9 +227,7 @@ pub(crate) struct GestureSliderView<F, E> {
     disabled: bool,
     accessibility_name: Option<String>,
     track: Color,
-    thumb: Color,
-    thumb_active: Color,
-    thumb_outline: Color,
+    thumb: ThumbStyle,
     on_change: F,
     on_end: E,
 }
@@ -242,9 +255,14 @@ where
         disabled: false,
         accessibility_name: None,
         track: pal.slider_track(),
-        thumb: pal.slider_thumb,
-        thumb_active: pal.slider_thumb_active,
-        thumb_outline: pal.handle_line,
+        thumb: ThumbStyle {
+            outline: pal.handle_line,
+            fill: pal.slider_thumb,
+            active_fill: pal.slider_thumb_active,
+            stroke: pal.stroke,
+            focus: pal.focus_ring,
+            focus_width: pal.stroke_emphasis.max(pal.stroke),
+        },
         on_change,
         on_end,
     }
@@ -294,7 +312,7 @@ where
             inactive: self.track,
         });
         props.insert(TrackThickness(Length::px(SLIDER_TRACK_THICKNESS)));
-        props.insert(ThumbColor(self.thumb));
+        props.insert(ThumbColor(self.thumb.fill));
         props.insert(ThumbRadius(Length::px(SLIDER_THUMB_RADIUS)));
         props.insert(BorderColor {
             color: Color::TRANSPARENT,
@@ -310,9 +328,7 @@ where
                 min: self.min,
                 max: self.max,
                 value: self.value,
-                thumb_outline: self.thumb_outline,
                 thumb: self.thumb,
-                thumb_active: self.thumb_active,
             })
         });
         pod.new_widget.options.disabled = self.disabled;
@@ -337,16 +353,12 @@ where
         if self.min != prev.min
             || self.max != prev.max
             || self.value != prev.value
-            || self.thumb_outline != prev.thumb_outline
             || self.thumb != prev.thumb
-            || self.thumb_active != prev.thumb_active
         {
             element.widget.min = self.min;
             element.widget.max = self.max;
             element.widget.value = self.value;
-            element.widget.thumb_outline = self.thumb_outline;
             element.widget.thumb = self.thumb;
-            element.widget.thumb_active = self.thumb_active;
             element.ctx.request_post_paint();
         }
         let mut child = GestureSliderWidget::child_mut(&mut element);
@@ -365,8 +377,8 @@ where
                 inactive: self.track,
             });
         }
-        if self.thumb != prev.thumb {
-            child.insert_prop(ThumbColor(self.thumb));
+        if self.thumb.fill != prev.thumb.fill {
+            child.insert_prop(ThumbColor(self.thumb.fill));
         }
     }
 
@@ -425,9 +437,14 @@ mod tests {
                 min: 0.0,
                 max: 100.0,
                 value: 25.0,
-                thumb_outline: Color::BLACK,
-                thumb: Color::from_rgb8(100, 100, 100),
-                thumb_active: Color::from_rgb8(140, 140, 140),
+                thumb: ThumbStyle {
+                    outline: Color::BLACK,
+                    fill: Color::from_rgb8(100, 100, 100),
+                    active_fill: Color::from_rgb8(140, 140, 140),
+                    stroke: 1.0,
+                    focus: Color::WHITE,
+                    focus_width: 2.0,
+                },
             }
             .prepare(),
             (200, 32),
@@ -435,21 +452,17 @@ mod tests {
     }
 
     #[test]
-    fn knob_brightens_on_focus_without_changing_its_outline() {
+    fn keyboard_focus_paints_a_ring_around_the_thumb() {
         let mut harness = harness();
         let normal = harness.render();
-        harness.mouse_move(Point::new(53.5, 16.0));
-        let hovered = harness.render();
-        // Sample the outer stroke; its inner antialiased edge blends with the changing fill.
-        assert_eq!(normal.get_pixel(53, 8), hovered.get_pixel(53, 8));
-        harness.mouse_button_press(Some(PointerButton::Primary));
-        let active = harness.render();
-        assert!(active.get_pixel(53, 16)[0] > normal.get_pixel(53, 16)[0]);
-        assert_eq!(normal.get_pixel(53, 8), active.get_pixel(53, 8));
-        harness.mouse_button_release(Some(PointerButton::Primary));
+        let slider = harness.edit_root_widget(|root| root.widget.child.id());
+        harness.focus_on(Some(slider));
         let focused = harness.render();
-        assert_eq!(active.get_pixel(53, 16), focused.get_pixel(53, 16));
-        assert_eq!(normal.get_pixel(53, 8), focused.get_pixel(53, 8));
+        // The focus band and the thumb fill both change, independently of a pointer press.
+        assert!(focused.get_pixel(53, 10)[0] > normal.get_pixel(53, 10)[0]);
+        assert!(focused.get_pixel(53, 16)[0] > normal.get_pixel(53, 16)[0]);
+        harness.focus_on(None);
+        assert_eq!(harness.render(), normal);
     }
 
     #[test]

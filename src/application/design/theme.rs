@@ -110,8 +110,10 @@ pub(crate) struct Palette {
     /// Corner radius for pressable controls and fields.
     pub control_radius: f64,
     pub control: Color,
-    /// One Base UI step below the panel: the face of what the person typed.
+    /// Subtle surfaces for questions, errors, and the animated progress card.
     pub question: Color,
+    pub danger_wash: Color,
+    pub working_tones: [Color; 2],
     /// Button face at rest.
     pub button: Color,
     /// Button face under the pointer.
@@ -227,10 +229,12 @@ impl Palette {
                 .then(|| color(t.surface("panelShadow")).with_alpha(0.5)),
             control_radius: f64::from(t.geometry.radius_control),
             control: color(t.surface("control")),
-            question: color(
-                t.step_darker(t.surface("panel"))
-                    .unwrap_or_else(|| t.surface("control")),
-            ),
+            question: color(t.surface("cardQuestion")),
+            danger_wash: color(t.surface("cardProblem")),
+            working_tones: [
+                color(t.surface("cardWorkingStart")),
+                color(t.surface("cardWorkingEnd")),
+            ],
             button: color(t.surface("button")),
             button_hover: color(t.surface("buttonHover")),
             button_pressed: color(t.surface("buttonPressed")),
@@ -442,30 +446,6 @@ impl Palette {
         tile_ink.with_alpha(crate::application::design::Alpha::GridReference.value())
     }
 
-    /// The surface of a problem report: the field's lightness with a low
-    /// chroma of the danger hue, so the normal text ink stays legible on it
-    /// in light and dark themes alike, and red reads as the surface, not as
-    /// hard-to-read red text.
-    pub(crate) fn danger_wash(&self) -> Color {
-        use masonry::peniko::color::{AlphaColor, Oklch};
-        let field = self.field().convert::<Oklch>().components;
-        let hue = self.role("danger").convert::<Oklch>().components[2];
-        AlphaColor::<Oklch>::new([field[0], 0.07, hue, 1.0]).convert()
-    }
-
-    /// The two tones of the working wash: a plain green and a blue-green
-    /// at the field's lightness and a low chroma, so the motion reads as
-    /// life in the card rather than as a color, in light and dark themes.
-    /// Eli, 2026-10-18: yellow-green to blue-green read as yellow to blue.
-    pub(crate) fn working_tones(&self) -> [Color; 2] {
-        use masonry::peniko::color::{AlphaColor, Oklch};
-        let l = self.field().convert::<Oklch>().components[0];
-        [
-            AlphaColor::<Oklch>::new([l, 0.07, 150.0, 1.0]).convert(),
-            AlphaColor::<Oklch>::new([l, 0.06, 185.0, 1.0]).convert(),
-        ]
-    }
-
     /// The themed background for selected rows, tiles, and controls.
     pub(crate) fn selected_bg(&self) -> Color {
         self.role("controlSelected")
@@ -539,31 +519,50 @@ impl Palette {
             .get("proofDarkBackground")
             .copied()
             .unwrap_or_else(|| self.proof_ink());
-        let ink = self.canvas;
+        // The glyph keeps its reversed canvas ink. Use the strongest of the theme's
+        // own inks for small labels and controls, which need more contrast than type proofs.
+        let luminance = paper.discard_alpha().relative_luminance();
+        let contrast = |color: Color| {
+            let other = color.discard_alpha().relative_luminance();
+            (other.max(luminance) + 0.05) / (other.min(luminance) + 0.05)
+        };
+        let ink =
+            [self.text, self.selected_ink()]
+                .into_iter()
+                .fold(self.canvas, |best, candidate| {
+                    if contrast(candidate) > contrast(best) {
+                        candidate
+                    } else {
+                        best
+                    }
+                });
+        let tone = |amount| paper.lerp_rect(ink, amount);
+        let selected = tone(0.14);
         page.panel = paper;
         page.canvas = paper;
-        page.control = paper;
-        page.question = paper;
-        page.field = paper;
-        page.button = paper;
-        page.button_hover = self.selected_bg();
-        page.button_pressed = self.text_muted;
+        page.control = tone(0.05);
+        page.field = tone(0.04);
+        page.button = page.control;
+        page.button_hover = tone(0.09);
+        page.button_pressed = selected;
         page.text = ink;
-        page.text_muted = ink;
-        page.text_subdued = ink;
+        page.text_muted = tone(0.88);
+        page.text_subdued = tone(0.74);
         page.control_ink = ink;
-        page.outline = ink;
-        page.divider = ink;
-        page.field_outline = ink;
+        page.outline = tone(0.48);
+        page.divider = tone(0.24);
+        page.field_outline = page.outline;
         page.focus_ring = ink;
-        page.slider_track_color = ink;
-        page.slider_thumb = paper;
+        page.slider_track_color = page.outline;
+        page.slider_thumb = page.control;
         page.slider_thumb_active = ink;
         for (name, color) in [
-            ("proofInk", ink),
-            ("controlSelected", ink),
-            ("controlSelectedInk", paper),
-            ("controlSelectedOutline", ink),
+            ("proofInk", self.canvas),
+            ("controlSelected", selected),
+            ("controlSelectedInk", ink),
+            ("selectedContentInk", ink),
+            ("cellSelectedFill", selected),
+            ("controlSelectedOutline", page.outline),
         ] {
             page.roles.insert(name.into(), color);
         }
@@ -844,7 +843,40 @@ mod tests {
         assert_ne!(theme.surface("divider"), theme.surface("outline"));
         assert_eq!(palette.divider, color(theme.surface("divider")));
         assert_eq!(palette.outline, color(theme.surface("outline")));
-        assert_eq!(palette.proof_page(true).divider, palette.canvas);
+    }
+
+    #[test]
+    fn reversed_proof_pages_keep_distinct_inks_and_edges() {
+        for &id in runebender::ui::theme::BUILTIN_THEME_IDS {
+            let palette = Palette::load(id);
+            let page = palette.proof_page(true);
+            let contrast = |a: Color, b: Color| {
+                let a = a.discard_alpha().relative_luminance();
+                let b = b.discard_alpha().relative_luminance();
+                (a.max(b) + 0.05) / (a.min(b) + 0.05)
+            };
+            assert_eq!(page.proof_ink(), palette.canvas);
+            let mut previous = 1.0;
+            for tone in [
+                page.divider,
+                page.outline,
+                page.text_subdued,
+                page.text_muted,
+                page.text,
+            ] {
+                let ratio = contrast(tone, page.panel);
+                assert!(ratio > previous, "{id}: reversed proof hierarchy");
+                previous = ratio;
+            }
+            assert!(
+                contrast(page.text_muted, page.panel) >= 4.5,
+                "{id}: muted proof text"
+            );
+            assert!(
+                contrast(page.focus_ring, page.selected_bg()) >= 3.0,
+                "{id}: proof focus"
+            );
+        }
     }
 
     #[test]

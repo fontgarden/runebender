@@ -16,7 +16,7 @@ name = "Gray"
 # Chroma 0 makes Gray neutral, so its hue has no visible effect.
 [baseUi]
 "00" = "oklch(0.30 0 0)"
-"01" = "oklch(0.36 0 0)"
+"01" = "oklch(0.345 0 0)"
 "02" = "oklch(0.42 0 0)"
 "03" = "oklch(0.48 0 0)"
 "04" = "oklch(0.54 0 0)"
@@ -76,6 +76,10 @@ app = "baseUi.02"
 backdropTint = "#606060"
 # Main floating panel faces and sidebar backgrounds.
 panel = "baseUi.07"
+cardQuestion = "oklch(0.735 0.026 96)"
+cardProblem = "oklch(0.735 0.038 23)"
+cardWorkingStart = "oklch(0.735 0.035 150)"
+cardWorkingEnd = "oklch(0.735 0.035 205)"
 # Face color of frosted side panels (window.blurPanels); defaults to panel. It is lighter
 # than panel so that, mixed with the darker blur, the face lands near the solid panel value
 # and fields, tabs and rows keep their contrast.
@@ -100,7 +104,7 @@ outline = "baseUi.00"
 # Text field outline.
 fieldOutline = "baseUi.00"
 # Rules between panel sections, groups, and bars.
-divider = "baseUi.00"
+divider = "baseUi.05"
 # Editing canvas background inside its floating panel.
 canvas = "baseUi.07"
 # Independent inspector preview surface; keep the drawing canvas unchanged.
@@ -198,7 +202,7 @@ selectedContentInk = "oklch(0.82 0.135 96)"
 # Contrasting ink for other selected controls.
 controlSelectedInk = "baseUi.09"
 # Keyboard focus ring: a one-pixel ring inside the focused control.
-focusRing = "baseUi.00"
+focusRing = "oklch(0.09 0 0)"
 # Fine design-space grid lines.
 designGridFine = "baseUi.02"
 # Coarse design-space grid lines.

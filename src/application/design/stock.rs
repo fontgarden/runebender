@@ -42,6 +42,7 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     let focus = BorderColor {
         color: pal.focus_ring,
     };
+    let focus_width = pal.stroke_emphasis.max(pal.stroke);
     let disabled_ink = ContentColor::new(pal.text.with_alpha(Alpha::Disabled.value()));
     let text_selection = SelectionColor {
         color: pal
@@ -57,6 +58,10 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     }
 
     // A plain button is the Secondary control: the button face in an outline.
+    // Keep the stock button's content box fixed when focus widens its border.
+    let button_padding =
+        |extra: f64| Padding::from_vh(Length::px(6.0 - extra), Length::px(16.0 - extra));
+    properties.insert::<Button, _>(button_padding(0.0));
     properties.insert::<Button, _>(Background::Color(pal.button));
     properties.insert::<Button, _>(BorderColor { color: pal.outline });
     properties.insert::<Button, _>(stroke);
@@ -71,7 +76,17 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
             Selector::new().with_active(true),
             Background::Color(pal.button_pressed),
         );
-        stack.push_layer(Selector::new().with_focused(true), focus);
+        let extra = (focus_width - pal.stroke).min(6.0);
+        stack.push_layer(
+            Selector::new().with_focused(true),
+            (
+                focus,
+                BorderWidth {
+                    width: Length::px(pal.stroke + extra),
+                },
+                button_padding(extra),
+            ),
+        );
         stack.push_layer(
             Selector::new().with_disabled(true),
             (
@@ -105,7 +120,7 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         let focused = Selector::new().with_focused(true);
         stack.push_layer(focused.clone(), focus);
         if pal.field_outline == pal.focus_ring {
-            // Gray uses the same ink for both rings. Spend existing padding on the
+            // Themes may reuse one ink for both rings. Spend existing padding on the
             // emphasized stroke so focus is visible without moving the text or caret.
             let extra = (pal.stroke_emphasis - pal.stroke).clamp(
                 Stroke::Hairline.px(),
@@ -143,21 +158,39 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     properties.insert::<Checkbox, _>(stroke);
     properties.insert::<Checkbox, _>(control_radius);
     properties.insert::<Checkbox, _>(CheckmarkColor { color: pal.text });
-    {
-        let mut stack = PropertyStack::new();
-        stack.push_layer(
-            Selector::new().with_hovered(true),
-            Background::Color(pal.button_hover),
-        );
-        stack.push_layer(Selector::new().with_focused(true), focus);
-        properties.insert_stack::<Checkbox>(stack);
-    }
     properties.insert::<RadioButton, _>(Background::Color(pal.field()));
     properties.insert::<RadioButton, _>(BorderColor {
         color: pal.field_outline,
     });
     properties.insert::<RadioButton, _>(stroke);
     properties.insert::<RadioButton, _>(CheckmarkColor { color: pal.text });
+
+    {
+        let mut stack = PropertyStack::new();
+        stack.push_layer(
+            Selector::new().with_hovered(true),
+            Background::Color(pal.button_hover),
+        );
+        stack.push_layer(
+            Selector::new().with_active(true),
+            Background::Color(pal.button_pressed),
+        );
+        stack.push_layer(Selector::new().with_focused(true), focus);
+        stack.push_layer(
+            Selector::new().with_disabled(true),
+            (
+                Background::Color(pal.control),
+                BorderColor {
+                    color: pal.field_outline.multiply_alpha(Alpha::Disabled.value()),
+                },
+                CheckmarkColor {
+                    color: pal.text.multiply_alpha(Alpha::Disabled.value()),
+                },
+            ),
+        );
+        properties.insert_stack::<Checkbox>(stack.clone());
+        properties.insert_stack::<RadioButton>(stack);
+    }
 
     properties.insert::<Slider, _>(TrackColor {
         active: pal.slider_track(),
@@ -233,6 +266,29 @@ mod tests {
         assert_ne!(rest, hover, "hover");
         assert_ne!(hover, pressed, "pressed");
         let _ = Button::new(Label::new("").prepare()).accepts_focus();
+    }
+
+    #[test]
+    fn buttons_and_choices_show_keyboard_focus() {
+        fn check<W: masonry::core::Widget>(widget: W, palette: &Palette) {
+            let widget = NewWidget::new(widget);
+            let id = widget.id();
+            let mut harness =
+                TestHarness::create_with_size(widget_properties(palette), widget, (120, 40));
+            let rest = harness.render();
+            harness.focus_on(Some(id));
+            assert_eq!(
+                harness.root_widget().get_prop::<BorderColor>().color,
+                palette.focus_ring
+            );
+            assert_ne!(harness.render(), rest);
+            harness.focus_on(None);
+            assert_eq!(harness.render(), rest);
+        }
+        let palette = Palette::load("gray");
+        check(Button::new(Label::new("Save").prepare()), &palette);
+        check(Checkbox::new(true, "Hinting"), &palette);
+        check(RadioButton::new(true, "Outline"), &palette);
     }
 
     #[test]

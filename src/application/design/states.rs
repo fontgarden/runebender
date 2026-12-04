@@ -102,6 +102,7 @@ pub(crate) struct ControlStyle {
     hover: Face,
     pressed: Face,
     focus_ring: Color,
+    focus_width: f64,
     radius: f64,
     stroke: f64,
 }
@@ -374,6 +375,7 @@ impl ControlStyle {
             hover,
             pressed,
             focus_ring: pal.focus_ring,
+            focus_width: pal.stroke_emphasis.max(pal.stroke),
             radius,
             stroke: pal.stroke,
         }
@@ -407,6 +409,11 @@ impl ControlStyle {
     /// The color of the keyboard focus ring.
     pub(crate) fn focus_ring(&self) -> Color {
         self.focus_ring
+    }
+
+    /// Width of the inset ring used for keyboard focus.
+    pub(crate) fn focus_width(&self) -> f64 {
+        self.focus_width
     }
 
     pub(crate) fn with_radius(mut self, radius: f64) -> Self {

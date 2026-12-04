@@ -385,7 +385,7 @@ where
 /// one family; only the surface tells them apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Message {
-    /// What the person asked: one Base UI step below the panel.
+    /// What the person asked, on the question surface.
     Question,
     /// What the model answered: the panel's own face.
     Answer,
@@ -415,10 +415,9 @@ where
     V: WidgetView<Workspace>,
 {
     let fill = match kind {
-        Message::Question => pal.mark("yellow").unwrap_or(pal.question),
-        Message::Answer => pal.mark("green").unwrap_or(Palette::FLAT),
-        Message::Problem => pal.mark("red").unwrap_or_else(|| pal.danger_wash()),
-        Message::Note => Palette::FLAT,
+        Message::Question => pal.question,
+        Message::Problem => pal.danger_wash,
+        Message::Answer | Message::Note => pal.panel,
     };
     sized_box(body)
         .padding(masonry::properties::Padding::from_vh(
@@ -453,12 +452,7 @@ pub(crate) fn working_card(pal: &Palette, text: String) -> impl WidgetView<Works
         ))
         .dims(Dimensions::new(Dim::Stretch, Dim::Auto)),
         WashStyle {
-            // Pink resting, drifting to purple: the two marks the
-            // conversation itself does not use.
-            tones: match (pal.mark("purple"), pal.mark("pink")) {
-                (Some(purple), Some(pink)) => [pink, purple],
-                _ => pal.working_tones(),
-            },
+            tones: pal.working_tones,
             outline: pal.field_outline,
             stroke: pal.stroke,
             radius: pal.control_radius,

@@ -198,8 +198,6 @@ pub(crate) const SEARCH_TOGGLE_WIDTH: f64 = 24.0;
 pub(crate) const STATUS_SLIDER_WIDTH: f64 = 96.0;
 /// Radius shared by stock sliders and the separate thumb keyline drawn over them.
 pub(crate) const SLIDER_THUMB_RADIUS: f64 = 7.0;
-/// Fixed knob outline width in logical pixels, including while dragging.
-pub(crate) const SLIDER_THUMB_STROKE: f64 = 1.0;
 /// Thickness of neutral slider tracks, independent of thumb size and hit area.
 pub(crate) const SLIDER_TRACK_THICKNESS: f64 = 2.0;
 /// Square size shared by the overview footer's five icon controls.

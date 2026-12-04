@@ -158,6 +158,9 @@ No tab changes size or position when it opens.
 Icons that are inset in their frame draw at 14 pixels and icons that fill their frame draw at 12, so all tab icons look the same size.
 Optional `text.inactiveTabInk` supplies solid inactive icon ink; older themes retain their previous opacity treatment.
 Use `surfaces.divider` for the rules that separate panel sections and groups, `surfaces.outline` for the perimeter of a floating panel or glyph tile, and `surfaces.fieldOutline` for the edge of an input.
+Chat uses the panel surface for answers and notes, `cardQuestion` and `cardProblem` for questions and errors, and a gradient from `cardWorkingStart` to `cardWorkingEnd` for running work.
+Older themes inherit these four surfaces from `control`, `field`, `panel`, and `field`, respectively.
+Bundled themes keep chat text and muted panel text at 4.5:1 contrast, focus rings at 3:1 against both panels and selected controls, and section dividers within 1.35:1 to 2.5:1 against panels.
 These keys already belong to `formatVersion = 1`, so an existing theme can assign a quieter color to its dividers without changing its outlines.
 To test a custom theme from this checkout, validate the file with `cargo run --locked -- theme validate my-theme.theme.toml`.
 To capture it, add `RUNEBENDER_THEME_PATH="$PWD/my-theme.theme.toml"` and `RUNEBENDER_THEME=my-theme` to the [screenshot command](#headless-screenshots), substituting the file's `id` for `my-theme`.
