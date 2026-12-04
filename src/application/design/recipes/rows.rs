@@ -714,7 +714,7 @@ fn text_area(
             pal,
             portal(
                 source_text_area(value, pal.typography.body_size, move |app, value| {
-                    on_change(app, value)
+                    on_change(app, value);
                 })
                 .text_color(pal.text)
                 .accessibility_name(caption),
@@ -1023,6 +1023,7 @@ fn status(
 
 fn tiles_view(pal: &Palette, tiles: Vec<Tile>) -> impl WidgetView<Workspace> + use<> {
     let (ink, ground, outline, line) = (pal.text, pal.field(), pal.outline, pal.stroke);
+    let radius = pal.corner_radius;
     let views: Vec<_> = tiles
         .into_iter()
         .map(|tile| {
