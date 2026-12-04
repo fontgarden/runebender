@@ -325,6 +325,9 @@ fn live_mcp_serves_workflows_as_prompts_before_any_connection() {
                     | "set_outline"
                     | "transform_points"
                     | "adjust_width"
+                    // Returned QA and editor metadata used in subsequent calls.
+                    | "document_revision"
+                    | "suggested_operations"
                     | "document_epoch"
                     | "runebender_"
             ) || word.ends_with("_date")

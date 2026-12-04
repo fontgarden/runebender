@@ -136,6 +136,83 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn live_qa_delta_reports_a_fontspector_failure_fixed_by_an_agent_edit() {
+    use runebender::font::project::Project;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("Trial.ufo");
+    let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/core/Core-Regular.ufo");
+    let mut project = Project::load(&source).unwrap();
+    let source = project.source_id(0).unwrap();
+    let layer = project.document_source(source).unwrap().default_layer();
+    project
+        .edit_document_layer("space", &layer, |draft| {
+            draft.add_shape_contour(kurbo::Rect::new(20.0, 0.0, 120.0, 100.0), false)?;
+            Ok(())
+        })
+        .unwrap();
+    project
+        .encode_ufo_source(source)
+        .unwrap()
+        .save(&path)
+        .unwrap();
+    let mut host = Fixture::spawn(
+        Command::new(env!("CARGO_BIN_EXE_runebender"))
+            .args(["agent", "serve", "--font"])
+            .arg(&path)
+            .args([
+                "--glyph",
+                "space",
+                "--duration-seconds",
+                "15",
+                "--allow-test-automation",
+            ]),
+    );
+    let ready = host.read();
+    let mut mcp = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
+        "mcp",
+        "--session",
+        ready["session"].as_str().unwrap(),
+    ]));
+    mcp.rpc("initialize", json!({"protocolVersion":"2025-11-25"}));
+    let before = mcp.tool(
+        "google_fonts_qa",
+        json!({"profile":"universal","severity":"fail"}),
+    );
+    let contains = |findings: &Value| {
+        findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["id"] == "whitespace_ink" && finding["severity"] == "fail")
+    };
+    assert!(contains(&before["report"]["findings"]), "{before}");
+    let read = mcp.tool("read_glyph", json!({"source":0,"glyph":"space"}));
+    mcp.tool("agent_apply", json!({
+        "expected_document_epoch":ready["document_epoch"],"actor":"qa-test","operation_key":"remove-ink",
+        "authorization":"user-approved","source":0,"history_name":"Remove ink from space",
+        "edits":[{"target":{"glyph":"space","glyph_id":read["glyph_id"],"layer":read["layer"],
+            "expected_revision":read["revision"]},"operations":[{"op":"replace_contours","contours":[]}]}]
+    }));
+
+    let after = mcp.tool(
+        "google_fonts_qa",
+        json!({"profile":"universal","severity":"skip",
+        "compare_revision":before["document_revision"]}),
+    );
+    assert!(contains(&after["delta"]["fixed"]), "{after}");
+    assert_eq!(after["delta"]["regressed"], json!([]), "{after}");
+    assert_eq!(after["saved"], false);
+    assert_ne!(after["document_revision"], before["document_revision"]);
+    mcp.rejected_tool(
+        "google_fonts_qa",
+        json!({"profile":"preflight",
+        "compare_revision":before["document_revision"]}),
+    );
+}
+
+#[test]
 fn mcp_requires_host_authorization_for_live_edits_and_graph_execution() {
     let mut fixture = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
         "agent",

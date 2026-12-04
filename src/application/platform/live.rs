@@ -268,6 +268,9 @@ impl Workspace {
         if call.name == "review_proof" {
             return self.capture_review_proof(&call.arguments);
         }
+        if call.name == "google_fonts_qa" {
+            return self.live_google_fonts_qa(&call.arguments);
+        }
         if call.name == "gf_config_inspect" {
             let path = self.font.family_build.as_ref().map_or_else(
                 || self.font.document_source(),
@@ -355,6 +358,31 @@ impl Workspace {
         }
         self.modified |= self.font.project.is_modified();
         self.refresh_proposals();
+        result
+    }
+
+    fn live_google_fonts_qa(&mut self, args: &serde_json::Value) -> serde_json::Value {
+        use crate::application::workspace::QaSettings;
+        use serde_json::json;
+
+        let qa = &mut self.jobs.qa;
+        let result = match qa.live_history.run(&self.font.project, args) {
+            Ok(result) => result,
+            Err(error) => return json!({"ok": false, "error": error}),
+        };
+        if let Some(snapshot) = qa.live_history.latest() {
+            let glyphset = snapshot.glyphset.as_deref().and_then(|id| {
+                runebender::ui::sidebar::gf_glyphsets()
+                    .iter()
+                    .find(|set| set.id == id)
+                    .map(|set| set.id.as_str())
+            });
+            let settings = QaSettings {
+                profile: snapshot.profile,
+                glyphset,
+            };
+            qa.publish(snapshot.revision, settings, Ok(snapshot.report.clone()));
+        }
         result
     }
 

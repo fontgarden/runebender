@@ -3,7 +3,7 @@
 
 //! Offline Fontspector profiles on in-memory font binaries.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use fontspector_checkapi::{
@@ -180,6 +180,10 @@ pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec
                 finding.section = Some(section.clone());
                 finding.rationale = Some(result.check_rationale.clone());
                 finding.file.clone_from(&result.filename);
+                finding.code = status.code;
+                if finding.code.as_deref() == Some("unattached-dotted-circle-marks") {
+                    finding.suggested_operations.push("align_anchor".into());
+                }
                 if let Some(font) = &font
                     && matches!(
                         severity,
@@ -201,6 +205,8 @@ fn collect_references(finding: &mut Finding, font: &FontRef<'_>, names: &HashSet
     const LIMIT: usize = 12;
     let charmap = font.charmap();
     let glyph_names = font.glyph_names();
+    let mut codepoints = BTreeSet::new();
+    let mut glyphs = BTreeSet::new();
     for tail in finding.message.split("U+").skip(1) {
         let length = tail.bytes().take_while(u8::is_ascii_hexdigit).count();
         if !(4..=6).contains(&length) {
@@ -209,21 +215,16 @@ fn collect_references(finding: &mut Finding, font: &FontRef<'_>, names: &HashSet
         let Ok(code) = u32::from_str_radix(&tail[..length], 16) else {
             continue;
         };
-        if char::from_u32(code).is_none() || finding.codepoints.contains(&code) {
+        if char::from_u32(code).is_none() || !codepoints.insert(code) {
             continue;
         }
-        finding.codepoints.push(code);
         if let Some(name) = charmap
             .map(code)
             .filter(|id| id.to_u32() != 0)
             .and_then(|id| glyph_names.get(id))
             .map(|name| name.to_string())
-            && !finding.glyphs.contains(&name)
         {
-            finding.glyphs.push(name);
-        }
-        if finding.codepoints.len() == LIMIT {
-            break;
+            glyphs.insert(name);
         }
     }
     let quoted = ['\'', '`']
@@ -232,15 +233,21 @@ fn collect_references(finding: &mut Finding, font: &FontRef<'_>, names: &HashSet
     let bullets = finding
         .message
         .lines()
-        .filter_map(|line| line.trim().strip_prefix("* ")?.split_whitespace().next());
+        .filter_map(|line| line.trim().strip_prefix("* ")?.split_whitespace().next())
+        .map(|name| name.trim_end_matches(':'));
     for candidate in quoted.chain(bullets) {
-        if finding.glyphs.len() >= LIMIT {
-            break;
-        }
-        if names.contains(candidate) && !finding.glyphs.iter().any(|name| name == candidate) {
-            finding.glyphs.push(candidate.into());
+        if names.contains(candidate) {
+            glyphs.insert(candidate.into());
         }
     }
+    finding.references_sampled = codepoints.len() > LIMIT
+        || glyphs.len() > LIMIT
+        || finding
+            .message
+            .lines()
+            .any(|line| line.trim().starts_with("... and "));
+    finding.codepoints = codepoints.into_iter().take(LIMIT).collect();
+    finding.glyphs = glyphs.into_iter().take(LIMIT).collect();
 }
 
 #[cfg(test)]

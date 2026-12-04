@@ -81,6 +81,8 @@ pub(crate) struct QaState {
     pub(crate) expanded_finding: Option<usize>,
     pub(crate) pending: Option<QaJob>,
     pub(crate) report: Option<QaCompletion>,
+    #[cfg(unix)]
+    pub(crate) live_history: runebender::automation::live::LiveQa,
 }
 
 impl QaState {

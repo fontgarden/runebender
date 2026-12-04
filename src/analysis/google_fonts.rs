@@ -3,7 +3,7 @@
 
 //! Offline Google Fonts preparation checks for editable sources and OpenType binaries.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -88,6 +88,9 @@ pub struct Finding {
     /// Unicode scalar values identified by the check.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub codepoints: Vec<u32>,
+    /// The listed glyphs and Unicode values are samples of a longer list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub references_sampled: bool,
     /// Section within the selected specification profile.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
@@ -97,19 +100,39 @@ pub struct Finding {
     /// Input file or family inspected by Fontspector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// Stable Fontspector subresult code, when provided by the check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Guarded edit operations worth inspecting for this finding.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggested_operations: Vec<String>,
 }
 
 impl Finding {
     pub(super) fn new(id: &str, severity: Severity, message: impl Into<String>) -> Self {
+        let operation = match id {
+            "outline_missing_extrema" | "outline_extrema" => Some("add_extrema"),
+            "outline_direction" => Some("correct_contour_direction"),
+            "overlapping_path_segments" => Some("remove_overlaps"),
+            "interpolation" | "interpolation_issues" => Some("fix_compatibility"),
+            _ => None,
+        };
         Self {
             id: id.into(),
             severity,
             message: message.into(),
             glyphs: Vec::new(),
             codepoints: Vec::new(),
+            references_sampled: false,
             section: None,
             rationale: None,
             file: None,
+            code: None,
+            suggested_operations: operation
+                .filter(|_| matches!(severity, Severity::Warn | Severity::Fail))
+                .map(str::to_owned)
+                .into_iter()
+                .collect(),
         }
     }
 }
@@ -124,12 +147,68 @@ pub struct QaReport {
     pub fontspector: Option<serde_json::Value>,
 }
 
+/// Changes in the actionable results of two runs with the same QA settings.
+#[derive(Default, Serialize)]
+pub struct QaDelta {
+    /// Issues cleared or reduced in severity, represented by their baseline findings.
+    pub fixed: Vec<Finding>,
+    /// New issues or issues whose severity increased.
+    pub regressed: Vec<Finding>,
+    /// Issues that remain at the same severity.
+    pub unchanged: Vec<Finding>,
+}
+
 impl QaReport {
     /// Whether any check reported a failure.
     pub fn failed(&self) -> bool {
         self.findings
             .iter()
             .any(|finding| matches!(finding.severity, Severity::Fail | Severity::Error))
+    }
+
+    /// Compare warnings, failures and errors by check and affected glyph or scalar.
+    ///
+    /// An absent or skipped check cannot establish that a finding was fixed.
+    pub fn delta_from(&self, baseline: &Self) -> QaDelta {
+        let single_font = |report: &Self| {
+            let mut files = report
+                .findings
+                .iter()
+                .filter_map(|finding| finding.file.as_deref())
+                .filter(|file| *file != "Family");
+            files
+                .next()
+                .is_none_or(|first| files.all(|file| file == first))
+        };
+        let ignore_filenames = single_font(self) && single_font(baseline);
+        let sampled = self
+            .findings
+            .iter()
+            .chain(&baseline.findings)
+            .filter(|finding| finding.references_sampled)
+            .map(|finding| finding_scope(finding, ignore_filenames))
+            .collect::<HashSet<_>>();
+        let (before, _) = delta_index(baseline, ignore_filenames, &sampled);
+        let (after, evaluated) = delta_index(self, ignore_filenames, &sampled);
+        let mut delta = QaDelta::default();
+        for (key, finding) in &before {
+            let cleared = after.get(key).map_or_else(
+                || evaluated.contains(&(key.file, key.id)),
+                |after| issue_severity(after.severity) < issue_severity(finding.severity),
+            );
+            if cleared {
+                delta.fixed.push(finding.clone());
+            }
+        }
+        for (key, finding) in after {
+            match before.get(&key) {
+                Some(prior) if prior.severity == finding.severity => delta.unchanged.push(finding),
+                Some(prior)
+                    if issue_severity(prior.severity) > issue_severity(finding.severity) => {}
+                _ => delta.regressed.push(finding),
+            }
+        }
+        delta
     }
 
     fn add(&mut self, id: &str, severity: Severity, message: impl Into<String>) {
@@ -143,6 +222,99 @@ impl QaReport {
             self.add(id, Severity::Warn, warning);
         }
     }
+}
+
+fn issue_severity(severity: Severity) -> u8 {
+    match severity {
+        Severity::Warn => 1,
+        Severity::Fail => 2,
+        Severity::Error => 3,
+        Severity::Pass | Severity::Info | Severity::Skip => 0,
+    }
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Subject<'a> {
+    Check,
+    Glyph(&'a str),
+    Codepoint(u32),
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct FindingKey<'a> {
+    file: Option<&'a str>,
+    id: &'a str,
+    code: Option<&'a str>,
+    subject: Subject<'a>,
+}
+
+type IssueIndex<'a> = BTreeMap<FindingKey<'a>, Finding>;
+type EvaluatedChecks<'a> = HashSet<(Option<&'a str>, &'a str)>;
+
+type FindingScope<'a> = (Option<&'a str>, &'a str, Option<&'a str>);
+
+fn finding_scope(finding: &Finding, ignore_filenames: bool) -> FindingScope<'_> {
+    let file = finding.file.as_deref().map(|file| {
+        if ignore_filenames && file != "Family" {
+            ""
+        } else {
+            file
+        }
+    });
+    (file, finding.id.as_str(), finding.code.as_deref())
+}
+
+fn delta_index<'a>(
+    report: &'a QaReport,
+    ignore_filenames: bool,
+    sampled: &HashSet<FindingScope<'_>>,
+) -> (IssueIndex<'a>, EvaluatedChecks<'a>) {
+    let mut issues = BTreeMap::<_, Finding>::new();
+    let mut evaluated = HashSet::new();
+    for finding in &report.findings {
+        let scope = finding_scope(finding, ignore_filenames);
+        let (file, id, code) = scope;
+        if !matches!(finding.severity, Severity::Skip | Severity::Error) {
+            evaluated.insert((file, id));
+        }
+        if issue_severity(finding.severity) == 0 {
+            continue;
+        }
+        let mut record = |subject| {
+            let mut issue = finding.clone();
+            match subject {
+                Subject::Check => {}
+                Subject::Glyph(glyph) => issue.glyphs.retain(|candidate| candidate == glyph),
+                Subject::Codepoint(codepoint) => {
+                    issue.codepoints.retain(|candidate| *candidate == codepoint);
+                }
+            }
+            let key = FindingKey {
+                file,
+                id,
+                code,
+                subject,
+            };
+            let entry = issues.entry(key).or_insert_with(|| issue.clone());
+            if issue_severity(entry.severity) < issue_severity(issue.severity) {
+                *entry = issue;
+            }
+        };
+        if sampled.contains(&scope) {
+            record(Subject::Check);
+        } else if !finding.glyphs.is_empty() {
+            for glyph in &finding.glyphs {
+                record(Subject::Glyph(glyph));
+            }
+        } else if !finding.codepoints.is_empty() {
+            for codepoint in &finding.codepoints {
+                record(Subject::Codepoint(*codepoint));
+            }
+        } else {
+            record(Subject::Check);
+        }
+    }
+    (issues, evaluated)
 }
 
 /// A snapshot of editable source data, detached from the live editor.
@@ -214,6 +386,7 @@ impl QaInput {
                 Severity::Fail,
                 format_examples("incompatible glyphs", &self.incompatible),
             );
+            finding.references_sampled = self.incompatible.len() > EXAMPLE_LIMIT;
             finding.glyphs = self.incompatible.into_iter().take(EXAMPLE_LIMIT).collect();
             report.findings.push(finding);
         }
@@ -673,6 +846,55 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+
+    #[test]
+    fn delta_tracks_glyphs_severity_changes_and_incomplete_checks() {
+        let mut before = QaReport::default();
+        let mut outline = Finding::new("outline_direction", Severity::Warn, "Outline direction");
+        outline.glyphs = vec!["A".into(), "B".into()];
+        assert_eq!(outline.suggested_operations, ["correct_contour_direction"]);
+        before.findings.push(outline.clone());
+        before.add("compile", Severity::Pass, "Compiled");
+
+        outline.severity = Severity::Fail;
+        outline.glyphs = vec!["B".into(), "C".into()];
+        let after = QaReport {
+            findings: vec![outline],
+            ..QaReport::default()
+        };
+        let delta = after.delta_from(&before);
+        assert_eq!(delta.fixed[0].glyphs, ["A"]);
+        assert_eq!(delta.regressed[0].glyphs, ["B"]);
+        assert_eq!(delta.regressed[1].glyphs, ["C"]);
+        assert!(delta.unchanged.is_empty());
+
+        let mut failed = QaReport::default();
+        failed.add("compile", Severity::Fail, "Could not compile");
+        let delta = failed.delta_from(&before);
+        assert!(delta.fixed.is_empty());
+        assert_eq!(delta.regressed[0].id, "compile");
+    }
+
+    #[test]
+    fn delta_matches_a_sampled_check_without_treating_its_examples_as_regressions() {
+        let mut finding = Finding::new("case_mapping", Severity::Fail, "Missing counterparts");
+        finding.references_sampled = true;
+        finding.glyphs = vec!["A".into(), "B".into()];
+        let before = QaReport {
+            findings: vec![finding.clone()],
+            ..QaReport::default()
+        };
+        finding.references_sampled = false;
+        finding.glyphs = vec!["B".into(), "C".into()];
+        let after = QaReport {
+            findings: vec![finding],
+            ..QaReport::default()
+        };
+        let delta = after.delta_from(&before);
+        assert!(delta.fixed.is_empty());
+        assert!(delta.regressed.is_empty());
+        assert_eq!(delta.unchanged.len(), 1);
+    }
 
     #[test]
     fn production_names_use_cmap_and_detect_greek_coverage() {

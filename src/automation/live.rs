@@ -3,11 +3,14 @@
 
 //! Agent operations on the editor-owned project, with no filesystem reads or saves.
 
+use std::collections::VecDeque;
+
 use serde::Deserialize as _;
 use serde_json::{Value, json};
 
 use super::agent_edit::EditAuthorization;
 use super::{agent, script_recipe};
+use crate::analysis::google_fonts::{QaInput, QaProfile, QaReport, Severity};
 use crate::font::{
     LayerView,
     canonical_metadata::{KerningParticipant, KerningSide},
@@ -63,9 +66,13 @@ pub fn tools() -> Vec<agent::Tool> {
         })
         .map(|mut tool| {
             if tool.name == "google_fonts_qa" {
-                tool.description = "Run offline preparation checks on the current unsaved font and filter the returned findings by severity.".into();
+                tool.description = "Run offline preparation checks on the current unsaved font. Compare with a recent QA run for the same profile and glyphset using compare_revision. A severity filter only affects the displayed report.".into();
                 tool.parameters["properties"]["severity"] = json!({
                     "type":"string","enum":["error","fail","warn","info","pass","skip"]
+                });
+                tool.parameters["properties"]["compare_revision"] = json!({
+                    "type":"integer","minimum":0,
+                    "description":"Document revision returned by an earlier QA run in this editor."
                 });
             }
             if tool.name == "proof" {
@@ -292,6 +299,101 @@ pub fn tools() -> Vec<agent::Tool> {
     result
 }
 
+/// Recent unfiltered QA snapshots belonging to one live editor document.
+#[derive(Default)]
+pub struct LiveQa {
+    snapshots: VecDeque<QaSnapshot>,
+}
+
+/// The exact document and options checked by a live QA run.
+pub struct QaSnapshot {
+    /// The editor's document revision at the time of the run.
+    pub revision: u64,
+    /// The selected set of preparation checks.
+    pub profile: QaProfile,
+    /// The explicitly selected glyphset, if any.
+    pub glyphset: Option<String>,
+    /// The full preparation report before applying a presentation filter.
+    pub report: QaReport,
+}
+
+impl LiveQa {
+    /// Run live font QA and optionally compare it against a retained revision.
+    pub fn run(&mut self, project: &Project, args: &Value) -> Result<Value, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Options {
+            #[serde(default)]
+            profile: QaProfile,
+            glyphset: Option<String>,
+            severity: Option<Severity>,
+            compare_revision: Option<u64>,
+        }
+
+        const MAX_SNAPSHOTS: usize = 4;
+        let options: Options =
+            serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
+        let revision = project.document_revision();
+        let index = |snapshots: &VecDeque<QaSnapshot>, revision| {
+            snapshots.iter().position(|snapshot| {
+                snapshot.revision == revision
+                    && snapshot.profile == options.profile
+                    && snapshot.glyphset == options.glyphset
+            })
+        };
+        let baseline = options
+            .compare_revision
+            .map(|revision| {
+                index(&self.snapshots, revision)
+                    .ok_or("QA baseline unavailable for this profile and glyphset in this editor")
+            })
+            .transpose()?;
+        let current = index(&self.snapshots, revision);
+        let report = match current {
+            Some(index) => self.snapshots[index].report.clone(),
+            None => {
+                QaInput::capture(project, options.glyphset.clone())?
+                    .with_profile(options.profile)
+                    .run()
+                    .0
+            }
+        };
+        let findings = report
+            .findings
+            .iter()
+            .filter(|finding| {
+                options
+                    .severity
+                    .is_none_or(|severity| finding.severity == severity)
+            })
+            .collect::<Vec<_>>();
+        let mut result = json!({"ok": true, "passed": !report.failed(), "profile": options.profile,
+            "glyphset": options.glyphset, "report": {"findings": findings}});
+        if let Some(index) = baseline {
+            result["compare_revision"] = json!(self.snapshots[index].revision);
+            result["delta"] = json!(report.delta_from(&self.snapshots[index].report));
+        }
+        if let Some(index) = current {
+            self.snapshots.remove(index);
+        }
+        if self.snapshots.len() == MAX_SNAPSHOTS {
+            self.snapshots.pop_front();
+        }
+        self.snapshots.push_back(QaSnapshot {
+            revision,
+            profile: options.profile,
+            glyphset: options.glyphset,
+            report,
+        });
+        Ok(result)
+    }
+
+    /// The most recently used report, including its profile and revision.
+    pub fn latest(&self) -> Option<&QaSnapshot> {
+        self.snapshots.back()
+    }
+}
+
 /// Today's civil date in UTC as `YYYY-MM-DD`, for notes written into a font.
 fn today() -> String {
     let days = std::time::SystemTime::now()
@@ -449,27 +551,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         return Err("document epoch guards require the live socket session boundary".into());
     }
     if name == "google_fonts_qa" {
-        use crate::analysis::google_fonts::{QaInput, QaProfile, Severity};
-
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Options {
-            #[serde(default)]
-            profile: QaProfile,
-            glyphset: Option<String>,
-            severity: Option<Severity>,
-        }
-        let options: Options =
-            serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
-        let input = QaInput::capture(project, options.glyphset)?.with_profile(options.profile);
-        let (mut report, _) = input.run();
-        let passed = !report.failed();
-        if let Some(severity) = options.severity {
-            report
-                .findings
-                .retain(|finding| finding.severity == severity);
-        }
-        return Ok(json!({"ok": true, "passed": passed, "report": report}));
+        return LiveQa::default().run(project, args);
     }
     if matches!(
         name,

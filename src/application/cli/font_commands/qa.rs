@@ -50,6 +50,9 @@ pub(in crate::application::cli) struct QaArgs {
     /// Also run the installed Fontspector Google Fonts profile without network checks.
     #[arg(long)]
     fontspector: bool,
+    /// Compare the embedded QA findings with this baseline source or binary.
+    #[arg(long, value_name = "BASELINE")]
+    compare: Option<PathBuf>,
 }
 
 /// Arguments of `gf-config`.
@@ -174,6 +177,7 @@ pub(in crate::application::cli) fn qa(args: &QaArgs) -> CommandResult {
             args.profile
         },
         args.fail_on,
+        args.compare.as_deref(),
     )
 }
 
@@ -184,7 +188,80 @@ pub(in crate::application::cli) fn qa_font(
     fontspector: bool,
     profile: QaProfile,
     fail_on: FailOn,
+    compare: Option<&Path>,
 ) -> CommandResult {
+    let current = inspect_family(path, glyphset, fontspector, profile)?;
+    let mut reports = Vec::new();
+    let mut display = String::new();
+    let mut failed = false;
+    for (source, report) in &current.sources {
+        let _ = writeln!(display, "{}", source.display());
+        failed |= write_report(report, &mut display, fail_on);
+        reports.push(json!({ "source": source, "report": report }));
+    }
+    if !current.family.findings.is_empty() {
+        let _ = writeln!(display, "Fontspector {profile:?} family");
+        failed |= write_report(&current.family, &mut display, fail_on);
+    }
+    let mut value = json!({
+        "ok": true, "passed": !failed, "profile": profile, "sources": reports, "family": current.family
+    });
+    if let Some(baseline) = compare {
+        let before = inspect_family(baseline, glyphset, false, profile)?;
+        let delta = current
+            .comparison_report(path)
+            .delta_from(&before.comparison_report(baseline));
+        let _ = writeln!(
+            display,
+            "QA delta from {}: {} fixed, {} regressed, {} unchanged",
+            baseline.display(),
+            delta.fixed.len(),
+            delta.regressed.len(),
+            delta.unchanged.len()
+        );
+        value["compare"] = json!(baseline);
+        value["delta"] = json!(delta);
+    }
+    // The tool completed even when the report found problems.
+    let code = if failed { exit::FAILED } else { exit::OK };
+    Ok(CommandOutput::new(value, display).with_code(code))
+}
+
+struct InspectedFamily {
+    sources: Vec<(PathBuf, QaReport)>,
+    family: QaReport,
+}
+
+impl InspectedFamily {
+    fn comparison_report(self, input: &Path) -> QaReport {
+        if let [(_, report)] = self.sources.as_slice() {
+            return report.clone();
+        }
+        let root = find_config(input)
+            .and_then(|config| config.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| input.to_path_buf());
+        let mut report = self.family;
+        for (source, source_report) in self.sources {
+            let name = source.strip_prefix(&root).unwrap_or(&source);
+            report
+                .findings
+                .extend(source_report.findings.into_iter().map(|mut finding| {
+                    if finding.file.is_none() {
+                        finding.file = Some(name.display().to_string());
+                    }
+                    finding
+                }));
+        }
+        report
+    }
+}
+
+fn inspect_family(
+    path: &Path,
+    glyphset: Option<&str>,
+    fontspector: bool,
+    profile: QaProfile,
+) -> Result<InspectedFamily, CliError> {
     let mut paths = if let Some(config) = find_config(path) {
         FamilyBuild::read(&config).map_err(CliError::usage)?.sources
     } else {
@@ -245,25 +322,7 @@ pub(in crate::application::cli) fn qa_font(
             family.findings = findings;
         }
     }
-    let mut reports = Vec::new();
-    let mut display = String::new();
-    let mut failed = false;
-    for (source, report) in &sources {
-        let _ = writeln!(display, "{}", source.display());
-        failed |= write_report(report, &mut display, fail_on);
-        reports.push(json!({ "source": source, "report": report }));
-    }
-    if !family.findings.is_empty() {
-        let _ = writeln!(display, "Fontspector {profile:?} family");
-        failed |= write_report(&family, &mut display, fail_on);
-    }
-    // The tool completed even when the report found problems.
-    let code = if failed { exit::FAILED } else { exit::OK };
-    Ok(CommandOutput::new(
-        json!({"ok": true, "passed": !failed, "profile":profile, "sources": reports, "family":family}),
-        display,
-    )
-    .with_code(code))
+    Ok(InspectedFamily { sources, family })
 }
 
 fn write_report(report: &QaReport, display: &mut String, fail_on: FailOn) -> bool {
@@ -361,6 +420,7 @@ mod tests {
                 false,
                 QaProfile::GoogleFonts,
                 FailOn::Fail,
+                None,
             )
             .unwrap();
             assert_eq!(result.value["ok"], true);
@@ -387,6 +447,7 @@ mod tests {
             false,
             QaProfile::Preflight,
             FailOn::Fail,
+            None,
         )
         .unwrap();
         assert_eq!(unfinished.code, exit::FAILED);

@@ -312,11 +312,18 @@ The host rejects paths, symlinks and existing files and returns the full path af
 
 See the [Antigravity setup and spacing test](guides/ANTIGRAVITY.md) to run these tools from a Gemini session in the App or CLI.
 The live `google_fonts_qa` tool checks unsaved edits and can filter its findings by severity.
+Run QA before an edit, retain its `document_revision`, and pass it as `compare_revision` after the edit with the same profile and glyphset.
+Each editor retains its four most recent revision/profile/glyphset combinations for comparison.
+The `delta` lists fixed or improved, regressed, and unchanged warnings, failures, and errors, independent of the severity filter.
+If a check is skipped or absent in the new report, its missing findings do not count as fixed.
+Some findings include `suggested_operations` to inspect before preparing a guarded edit.
 The saved-file MCP tool `google_fonts_qa` checks its selected font or family configuration using the same offline backend as `runebender qa`.
 Both run the embedded Fontspector `googlefonts` profile on the compiled fonts by default.
 Use `universal` or `opentype` to select a narrower Fontspector profile, or `preflight` for source and binary preparation alone.
 The embedded profiles use in-memory binaries and skip network checks.
 Use `runebender qa FONT --profile googlefonts --fail-on warn --json` to include warnings in the command's failure threshold.
+Use `runebender qa FONT --compare BASELINE --json` to compare embedded findings from two saved fonts or families using the same profile and glyphset.
+For multi-file families, keep the same relative source and binary names so findings can be matched.
 For the complete Google Fonts profile, `--fontspector` explicitly runs the separately installed CLI with network checks disabled.
 It accepts an optional bundled `glyphset` identifier and returns findings per source without invoking Fontspector or gftools. [Google Fonts workflow](guides/GOOGLE-FONTS.md)
 

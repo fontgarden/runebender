@@ -463,6 +463,7 @@ fn agent_call_value(
             false,
             profile,
             font_commands::qa::FailOn::Fail,
+            None,
         ));
     }
     if name == "docs" {
