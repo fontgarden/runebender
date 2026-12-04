@@ -12,7 +12,7 @@
 //! Xilem does not yet provide an application-level keymap layer, so this
 //! widget keeps the behavior at the root of Runebender's view tree.
 
-use masonry::accesskit::{Node, Role};
+use masonry::accesskit::{Node, NodeId, Role};
 use masonry::core::keyboard::{Key, KeyState, Modifiers, NamedKey};
 use masonry::core::{
     AccessCtx, ActionCtx, ChildrenIds, ErasedAction, EventCtx, LayoutCtx, MeasureCtx, NewWidget,
@@ -115,6 +115,7 @@ pub(crate) struct ShortcutHost {
     picker: Option<Picker>,
     palette: Option<Arc<Palette>>,
     commands: Vec<Command>,
+    content_node: NodeId,
     inner: WidgetPod<dyn Widget>,
 }
 
@@ -122,6 +123,7 @@ impl ShortcutHost {
     pub(crate) fn new(child: NewWidget<impl Widget + ?Sized>) -> Self {
         Self {
             inner: child.erased().to_pod(),
+            content_node: AccessCtx::next_node_id(),
             palette: None,
             picker: None,
             commands: Vec::new(),
@@ -366,13 +368,24 @@ impl Widget for ShortcutHost {
 
     fn accessibility(
         &mut self,
-        _ctx: &mut AccessCtx<'_>,
+        ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
         node: &mut Node,
     ) {
+        // Keep every mounted widget reachable in incremental AccessKit updates.
+        // Hiding the editor's parent removes its controls from navigation while the picker is open.
+        let mut content = Node::new(Role::GenericContainer);
+        content.set_children(vec![self.inner.id().into()]);
+        let mut children = vec![self.content_node];
         if let Some(picker) = &self.picker {
-            node.set_children(vec![picker.panel.id().into()]);
+            content.set_hidden();
+            children.extend([
+                NodeId::from(picker.backdrop.id()),
+                NodeId::from(picker.panel.id()),
+            ]);
         }
+        ctx.tree_update().nodes.push((self.content_node, content));
+        node.set_children(children);
     }
 
     fn children_ids(&self) -> ChildrenIds {
