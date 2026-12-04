@@ -56,10 +56,6 @@ pub(crate) fn open_picker(root: &mut masonry::app::RenderRoot) -> bool {
             return Some(picker.search);
         }
         let input = host.widget.begin_picker(previous)?;
-        host.ctx
-            .get_mut(&mut host.widget.inner)
-            .ctx
-            .set_disabled(true);
         host.ctx.children_changed();
         Some(input)
     });
@@ -114,6 +110,7 @@ impl Widget for ShortcutHost {
     fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
         ctx.register_child(&mut self.inner);
         if let Some(picker) = &mut self.picker {
+            ctx.register_child(&mut picker.backdrop);
             ctx.register_child(&mut picker.panel);
         }
     }
@@ -134,6 +131,8 @@ impl Widget for ShortcutHost {
         ctx.place_child(&mut self.inner, Point::ORIGIN);
         ctx.derive_baselines(&self.inner);
         if let Some(picker) = &mut self.picker {
+            ctx.run_layout(&mut picker.backdrop, size);
+            ctx.place_child(&mut picker.backdrop, Point::ORIGIN);
             let inset = crate::application::design::Space::Md.px();
             let width = (size.width - inset * 2.0).clamp(0.0, 440.0);
             let available = Size::new(width, (size.height - inset * 2.0).max(0.0));
@@ -159,19 +158,6 @@ impl Widget for ShortcutHost {
         let TextEvent::Keyboard(key) = event else {
             return;
         };
-        let command = key.modifiers.meta() || key.modifiers.ctrl();
-        let opens_picker = matches!(&key.key, Key::Character(value) if picker_key(value, command, key.modifiers.shift(), key.modifiers.alt()));
-        if self.picker.is_none()
-            && opens_picker
-            && key.state == KeyState::Down
-            && let Some(input) = self.begin_picker(ctx.focus_target_id())
-        {
-            ctx.mutate_child_later(&mut self.inner, |mut child| child.ctx.set_disabled(true));
-            ctx.set_focus(input);
-            ctx.children_changed();
-            ctx.set_handled();
-            return;
-        }
         if let Some(picker) = &self.picker {
             if key.state == KeyState::Down {
                 match &key.key {
@@ -179,9 +165,7 @@ impl Widget for ShortcutHost {
                         let previous = picker.previous_focus;
                         let picker = self.picker.take().expect("open picker");
                         ctx.remove_child(picker.panel);
-                        ctx.mutate_child_later(&mut self.inner, |mut child| {
-                            child.ctx.set_disabled(false);
-                        });
+                        ctx.remove_child(picker.backdrop);
                         if let Some(id) = previous {
                             ctx.set_focus(id);
                         }
@@ -233,6 +217,28 @@ impl Widget for ShortcutHost {
         }
         if let Some(action) = actions::action_for_key(&key.key, key.modifiers) {
             ctx.submit_action::<AppAction>(action);
+            ctx.set_handled();
+        }
+    }
+
+    fn on_pointer_event(
+        &mut self,
+        ctx: &mut EventCtx<'_>,
+        _: &mut PropertiesMut<'_>,
+        event: &masonry::core::PointerEvent,
+    ) {
+        if matches!(event, masonry::core::PointerEvent::Down(_))
+            && self
+                .picker
+                .as_ref()
+                .is_some_and(|picker| ctx.target() == picker.backdrop.id())
+        {
+            let picker = self.picker.take().expect("open picker");
+            if let Some(id) = picker.previous_focus {
+                ctx.set_focus(id);
+            }
+            ctx.remove_child(picker.panel);
+            ctx.remove_child(picker.backdrop);
             ctx.set_handled();
         }
     }
@@ -292,7 +298,7 @@ impl Widget for ShortcutHost {
             ctx.set_focus(id);
         }
         ctx.remove_child(picker.panel);
-        ctx.mutate_child_later(&mut self.inner, |mut child| child.ctx.set_disabled(false));
+        ctx.remove_child(picker.backdrop);
         if let Some(action) = chosen {
             ctx.submit_action::<AppAction>(action);
         }
@@ -315,13 +321,20 @@ impl Widget for ShortcutHost {
         &mut self,
         _ctx: &mut AccessCtx<'_>,
         _props: &PropertiesRef<'_>,
-        _node: &mut Node,
+        node: &mut Node,
     ) {
+        if let Some(picker) = &self.picker {
+            node.set_children(vec![picker.panel.id().into()]);
+        }
     }
 
     fn children_ids(&self) -> ChildrenIds {
         std::iter::once(self.inner.id())
-            .chain(self.picker.iter().map(|p| p.panel.id()))
+            .chain(
+                self.picker
+                    .iter()
+                    .flat_map(|p| [p.backdrop.id(), p.panel.id()]),
+            )
             .collect()
     }
 }
@@ -443,39 +456,63 @@ mod tests {
 
     #[test]
     fn command_search_takes_focus_and_runs_the_first_match() {
-        let (mut harness, button) = harness();
-        harness.edit_root_widget(|root| {
-            root.widget.palette = Some(Arc::new(Palette::load("gray")));
-            root.widget.commands = vec![
-                Command {
-                    menu: "File",
-                    title: "Save",
-                    action: AppAction::Save,
-                },
-                Command {
-                    menu: "View",
-                    title: "Zoom to Fit",
-                    action: AppAction::ZoomToFit,
-                },
-            ];
-        });
-        harness.focus_on(Some(button));
-        harness.process_text_event(key(Key::Character("k".into()), true));
-        let input = harness
-            .edit_root_widget(|root| root.widget.picker.as_ref().expect("open palette").search);
-        assert_eq!(harness.focused_widget_id(), Some(input));
-        for c in ["z", "f", "i", "t"] {
-            harness.process_text_event(key(Key::Character(c.into()), false));
-        }
-        harness.process_text_event(key(Key::Named(NamedKey::Enter), false));
-        assert_eq!(
-            harness
-                .pop_action::<AppAction>()
-                .expect("selected command")
-                .0,
-            AppAction::ZoomToFit
+        use masonry::app::{RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let field = masonry::widgets::TextInput::new("Do not edit");
+        let previous = field.area_pod().id();
+        let mut host = ShortcutHost::new(field.prepare());
+        host.palette = Some(Arc::new(Palette::load("gray")));
+        host.commands = vec![
+            Command {
+                menu: "File",
+                title: "Save",
+                action: AppAction::Save,
+            },
+            Command {
+                menu: "View",
+                title: "Zoom to Fit",
+                action: AppAction::ZoomToFit,
+            },
+        ];
+        let chosen = Rc::new(Cell::new(None));
+        let received = chosen.clone();
+        let mut root = RenderRoot::new(
+            host.prepare().with_tag(HOST),
+            move |signal| {
+                if let RenderRootSignal::Action(action, _) = signal
+                    && let Some(action) = action.downcast_ref::<AppAction>()
+                {
+                    received.set(Some(*action));
+                }
+            },
+            RenderRootOptions {
+                default_properties: Arc::new(default_property_set()),
+                use_system_fonts: false,
+                size_policy: WindowSizePolicy::User,
+                size: (480, 360).into(),
+                scale_factor: 1.0,
+                test_font: None,
+            },
         );
-        assert_eq!(harness.focused_widget_id(), Some(button));
+        assert!(root.focus_on(Some(previous)));
+        assert!(picker_key("P", true, true, false));
+        assert!(picker_key("k", true, false, false));
+        assert!(open_picker(&mut root));
+        let input = root
+            .get_widget_with_tag(HOST)
+            .expect("host")
+            .picker
+            .as_ref()
+            .expect("open palette")
+            .search;
+        assert_eq!(root.focused_widget(), Some(input));
+        for c in ["z", "f", "i", "t"] {
+            root.handle_text_event(key(Key::Character(c.into()), false));
+        }
+        root.handle_text_event(key(Key::Named(NamedKey::Enter), false));
+        assert_eq!(chosen.get(), Some(AppAction::ZoomToFit));
+        assert_eq!(root.focused_widget(), Some(previous));
     }
 
     #[test]

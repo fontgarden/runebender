@@ -11,7 +11,7 @@ use masonry::core::{
 use masonry::layout::Length;
 use masonry::properties::types::CrossAxisAlignment;
 use masonry::properties::{Background, BorderColor, BorderWidth, CornerRadius, Gap, Padding};
-use masonry::widgets::{Button, Flex, InsertNewline, Label, TextArea, TextInput};
+use masonry::widgets::{Button, Flex, InsertNewline, Label, SizedBox, TextArea, TextInput};
 
 /// A currently available command from the menu and shortcut table.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -48,6 +48,7 @@ fn rank(query: &str, label: &str) -> Option<(bool, usize)> {
 
 pub(super) struct Picker {
     pub panel: WidgetPod<Flex>,
+    pub backdrop: WidgetPod<SizedBox>,
     pub search: WidgetId,
     pub previous_focus: Option<WidgetId>,
     pub buttons: Vec<(WidgetId, AppAction)>,
@@ -97,6 +98,7 @@ impl Picker {
             .to_pod();
         Self {
             panel,
+            backdrop: SizedBox::empty().prepare().to_pod(),
             search,
             previous_focus,
             buttons,
