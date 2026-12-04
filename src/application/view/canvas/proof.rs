@@ -23,12 +23,47 @@ use xilem::style::Style;
 use xilem::view::{FlexExt as _, FlexSpacer, canvas, sized_box};
 
 pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    if app.review.agent_vision
+        && let Some(png) = &app.review.last_vision
+    {
+        let appearance = app.palette.proof_page(app.review.dark);
+        let pal = appearance.as_ref();
+        let content = super::graph::decoded_png(png).map_or_else(
+            || recipes::prose(pal, "The captured image could not be decoded.".into()).boxed(),
+            |pixels| {
+                xilem::view::image(pixels)
+                    .alt_text("Last source geometry proof delivered to the agent")
+                    .boxed()
+            },
+        );
+        return page::surface(
+            pal,
+            column(
+                Region::List,
+                (
+                    page::header_band(page::heading_row(
+                        pal,
+                        "Agent vision".into(),
+                        page::tab(pal, "Return to proof", false, false, |app| {
+                            app.review.agent_vision = false;
+                        }),
+                    )),
+                    page::rule(pal),
+                    content.flex(1.0),
+                ),
+            )
+            .gap(Space::None)
+            .padding(page::inset()),
+        )
+        .boxed();
+    }
     if matches!(app.review.mode, ReviewMode::Waterfall | ReviewMode::Text) {
         return reading::reading_view(app).boxed();
     }
     let appearance = app.palette.proof_page(app.review.dark);
     let pal = appearance.as_ref();
     let comparison = app.review_comparison();
+    let qa_badge = proposal_qa_badge(app, pal, &comparison);
     let family = app
         .font
         .font_info()
@@ -104,14 +139,10 @@ pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         )
         .gap(Length::px(design::COMPACT_GAP))
     });
-    let hint = comparison.message.clone().or_else(|| {
-        comparison.proposal_task.as_ref().map(|_| {
-            format!(
-                "Apply glyph changes only {} in the active master.",
-                comparison.glyph
-            )
-        })
-    });
+    let hint = comparison
+        .message
+        .clone()
+        .or_else(|| proposal_shortcuts(&comparison));
     let captions = if toggle || !has_pair {
         vec![if show_before {
             comparison.left_caption
@@ -155,6 +186,7 @@ pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                     row(
                         Region::Inline,
                         (
+                            agent_vision_button(app, pal),
                             reading::reference_button(app, pal),
                             page::tab(pal, "Dark", app.review.dark, false, |app| {
                                 app.review.dark = !app.review.dark;
@@ -188,6 +220,7 @@ pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 comparison_picker(app, pal),
                 revision_controls.map(page::band),
                 actions.map(page::band),
+                qa_badge.map(page::band),
                 hint.map(|text| page::band(recipes::prose(pal, text))),
                 reading::reference_errors(app, pal).map(page::band),
                 specimens.flex(1.0),
@@ -197,6 +230,33 @@ pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         .padding(page::inset()),
     )
     .boxed()
+}
+
+fn proposal_qa_badge(
+    app: &Workspace,
+    pal: &Palette,
+    comparison: &ReviewComparison,
+) -> Option<impl WidgetView<Workspace> + use<>> {
+    app.review_qa_badge(comparison)
+        .map(|badge| page::caption(pal, badge))
+}
+
+fn proposal_shortcuts(comparison: &ReviewComparison) -> Option<String> {
+    comparison
+        .proposal_task
+        .as_ref()
+        .map(|_| "Y Apply glyph · N Discard proposal · Shift+N Next proposal".into())
+}
+
+fn agent_vision_button(
+    app: &Workspace,
+    pal: &Palette,
+) -> Option<impl WidgetView<Workspace> + use<>> {
+    app.review.last_vision.as_ref().map(|_| {
+        page::tab(pal, "Agent vision", false, false, |app| {
+            app.review.agent_vision = true;
+        })
+    })
 }
 
 fn mode_bar(app: &Workspace, pal: &Palette) -> impl WidgetView<Workspace> + use<> {

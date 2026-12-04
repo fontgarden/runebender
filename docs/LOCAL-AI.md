@@ -109,6 +109,9 @@ The shell equivalent is `runebender proof FONT.ufo --glyphs A,H --annotate point
 A compiled `proof_start` recipe can include `vision: {"source": 0, "glyphs": ["H"], "options": {"annotate": ["points"]}}`.
 Use `proof_status` with `view: "vision"` and `include_image: true` to retrieve that source view from the captured revision.
 The context and detail views still show the shaped compiled font.
+After an agent receives a vision image, select **Agent vision** in the Proof heading to inspect the same PNG.
+**Return to proof** restores the existing review mode.
+The debug view starts off and its last image belongs to the open document.
 
 ### 2.3 Proof view
 
@@ -402,6 +405,8 @@ Resource reads observe the current editor state.
 - The tool activates Select and rejects unknown IDs or an active gesture without changing the selection.
 - Pass an empty list to clear selection or use guarded `agent_apply` to move selected points.
 - In `editor_review`, use `pin_before` before editing, `edit` to show selected points, and `compare`, `before`, or `after` to inspect the result.
+- In Proof, **Y** applies the reviewed glyph, **N** discards the selected proposal, and **Shift+N** opens the next proposal in the active source.
+- The QA badge uses the QA panel's profile and glyphset to compare the current font with a detached copy containing the proposed edit.
 - Use `review_proof` to capture the comparison without applying, saving, or grading it.
 - When the designer takes over, stop mutations and reread the live geometry after their edits before preparing another proposal.
 - Record correction pairs separately and get explicit approval before using one as a training target.

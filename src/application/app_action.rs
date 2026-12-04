@@ -101,6 +101,12 @@ pub(crate) enum AppAction {
     GradeOrange,
     GradeYellow,
     GradeGreen,
+    /// Apply the glyph in the active proposal review.
+    AcceptReviewProposal,
+    /// Discard the active proposal.
+    RejectReviewProposal,
+    /// Open the next glyph and proposal awaiting review.
+    NextReviewProposal,
     GridDots,
     GridLines,
     MeasureColorize,

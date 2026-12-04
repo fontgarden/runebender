@@ -6,12 +6,14 @@
 //! This state owns no font mutations. Applying a proposal uses the existing guarded Project
 //! operations, and the single-glyph view never silently installs an atomic multi-glyph candidate.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use masonry::kurbo::BezPath;
+use runebender::analysis::google_fonts::{QaInput, QaProfile, QaReport, Severity};
+use runebender::font::project::Project;
 use runebender::font::variable::SourceId;
 
-use crate::application::workspace::Workspace;
+use crate::application::workspace::{QaSettings, Workspace};
 
 /// How the same comparison drawings are presented.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -51,14 +53,122 @@ struct ReviewBaseline {
 /// View preferences and one bounded, in-memory Before snapshot.
 #[derive(Debug, Default)]
 pub(crate) struct ReviewState {
+    pub(crate) agent_vision: bool,
+    pub(crate) last_vision: Option<runebender::ui::graph::ImmutablePng>,
     pub(crate) mode: ReviewMode,
     pub(crate) pencil: bool,
-    pub(crate) annotations: Arc<std::sync::Mutex<crate::application::widgets::proof_pencil::Ink>>,
+    pub(crate) annotations: Arc<Mutex<crate::application::widgets::proof_pencil::Ink>>,
     /// Proof-only appearance; the surrounding editor retains its selected theme.
     pub(crate) dark: bool,
     pub(crate) reading: super::review_reading::ReadingState,
     pub(crate) show_before: bool,
     baseline: Option<ReviewBaseline>,
+    qa: Mutex<Option<(ReviewQaKey, ReviewQaJob)>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReviewQaKey {
+    identity: ReviewIdentity,
+    document_revision: u64,
+    task: String,
+    proposal_revision: String,
+    profile: QaProfile,
+    glyphset: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ReviewQaCounts {
+    fixed: usize,
+    regressed: usize,
+}
+
+type ReviewQaResult = Result<ReviewQaCounts, String>;
+
+#[derive(Debug, Default)]
+struct ReviewQaJob(Arc<Mutex<Option<ReviewQaResult>>>);
+
+impl ReviewQaJob {
+    fn start(
+        before: Project,
+        after: Result<Project, String>,
+        settings: QaSettings,
+        _notify: impl FnOnce() + Send + 'static,
+    ) -> Self {
+        let job = Self::default();
+        let output = job.0.clone();
+        let compare = |before: QaReport, after: QaReport| {
+            let compiled = |report: &QaReport| {
+                report
+                    .findings
+                    .iter()
+                    .any(|finding| finding.id == "compile" && finding.severity == Severity::Pass)
+            };
+            if !compiled(&before) || !compiled(&after) {
+                return Err("Both revisions must compile".into());
+            }
+            let delta = after.delta_from(&before);
+            Ok(ReviewQaCounts {
+                fixed: delta.fixed.len(),
+                regressed: delta.regressed.len(),
+            })
+        };
+        let capture = move |project: &Project| {
+            QaInput::capture(project, settings.glyphset.map(str::to_owned))
+                .map(|input| input.with_profile(settings.profile))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use crate::application::launch_options::CompileMode;
+
+            let mode = CompileMode::current();
+            let compute = move || {
+                let result = after
+                    .and_then(|after| compare(capture(&before)?.run().0, capture(&after)?.run().0));
+                *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
+                if mode == CompileMode::Background {
+                    _notify();
+                }
+            };
+            match mode {
+                CompileMode::Background => {
+                    std::thread::spawn(compute);
+                }
+                CompileMode::Blocking => compute(),
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            use crate::application::platform::font_worker;
+
+            async fn run(input: QaInput) -> Result<QaReport, String> {
+                let snapshot = serde_json::to_vec(&input).map_err(|error| error.to_string())?;
+                let bytes = font_worker::check_google_fonts(snapshot)
+                    .await
+                    .map_err(|error| error.as_string().unwrap_or_else(|| format!("{error:?}")))?;
+                serde_json::from_slice(&bytes.to_vec()).map_err(|error| error.to_string())
+            }
+
+            // Capture on the editor thread before dispatching to the font worker.
+            let inputs = after.and_then(|after| Ok((capture(&before)?, capture(&after)?)));
+            wasm_bindgen_futures::spawn_local(async move {
+                let result = async {
+                    let (before, after) = inputs?;
+                    compare(run(before).await?, run(after).await?)
+                }
+                .await;
+                *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
+                font_worker::preview_finished();
+            });
+        }
+        job
+    }
+
+    fn result(&self) -> Option<ReviewQaResult> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
 }
 
 /// One coherent comparison, including the scope that its Apply action can change.
@@ -128,6 +238,7 @@ impl Workspace {
     /// Open review with an initial Before, or return to editing without losing that snapshot.
     pub(crate) fn toggle_proof_view(&mut self) {
         self.preview.proof_view = !self.preview.proof_view;
+        self.review.agent_vision = false;
         self.refresh_proof_files();
         if self.preview.proof_view
             && self
@@ -148,6 +259,7 @@ impl Workspace {
             return;
         };
         self.review.baseline = Some(baseline);
+        self.review.agent_vision = false;
         self.review.show_before = false;
         self.ai_tools.ai.preview_task = None;
         self.note = format!("Before pinned for {}", self.session.glyph_name);
@@ -164,7 +276,128 @@ impl Workspace {
             return;
         }
         self.ai_tools.ai.preview_task = task;
+        self.review.agent_vision = false;
         self.review.show_before = false;
+    }
+
+    /// The selected proposal task when keyboard triage can target the open glyph.
+    pub(crate) fn active_review_task(&self) -> Option<&str> {
+        if !self.can_step_review_proposals() {
+            return None;
+        }
+        let task = self.ai_tools.ai.preview_task.as_deref()?;
+        self.ai_tools
+            .ai
+            .proposals
+            .iter()
+            .any(|proposal| {
+                proposal.task == task && proposal.glyphs.contains(&self.session.glyph_name)
+            })
+            .then_some(task)
+    }
+
+    /// Whether the review surface is ready to move through pending proposals.
+    pub(crate) fn can_step_review_proposals(&self) -> bool {
+        self.preview.proof_view
+            && !self.review.agent_vision
+            && self.on_active_master()
+            && !self.session.gesture_in_progress()
+            && !self.ai_tools.ai.proposals.is_empty()
+    }
+
+    /// Discard the selected task through the same action as the review button.
+    pub(crate) fn reject_review_proposal(&mut self) {
+        if let Some(task) = self.active_review_task().map(str::to_owned) {
+            self.discard_proposal(&task);
+        }
+    }
+
+    /// Move within the current source's proposal queue, starting with the open glyph.
+    pub(crate) fn next_review_proposal(&mut self) {
+        if !self.can_step_review_proposals() {
+            return;
+        }
+        let mut queue = self
+            .ai_tools
+            .ai
+            .proposals
+            .iter()
+            .flat_map(|proposal| {
+                proposal.glyphs.iter().filter_map(|glyph| {
+                    self.font
+                        .index_of(glyph)
+                        .map(|index| (index, proposal.task.clone()))
+                })
+            })
+            .collect::<Vec<_>>();
+        if queue.is_empty() {
+            return;
+        }
+        queue.sort_unstable();
+        let current = self.font.index_of(&self.session.glyph_name);
+        let active_task = self.active_review_task();
+        let next = queue
+            .iter()
+            .position(|(index, task)| Some(*index) == current && Some(task.as_str()) == active_task)
+            .map_or_else(
+                || {
+                    queue
+                        .iter()
+                        .position(|(index, _)| Some(*index) == current)
+                        .unwrap_or(0)
+                },
+                |index| (index + 1) % queue.len(),
+            );
+        let (index, task) = queue.swap_remove(next);
+        if Some(index) != current {
+            self.open_glyph(index);
+            if !self.preview.proof_view {
+                self.toggle_proof_view();
+            }
+        }
+        self.select_review_proposal(Some(task));
+    }
+
+    /// QA summary for the exact glyph edit that Apply would install.
+    pub(crate) fn review_qa_badge(&self, comparison: &ReviewComparison) -> Option<String> {
+        if !comparison.can_apply_glyph {
+            return None;
+        }
+        let task = comparison.proposal_task.as_deref()?;
+        let settings = self.jobs.qa.settings;
+        let key = ReviewQaKey {
+            identity: self.review_identity()?,
+            document_revision: self.font.project.document_revision(),
+            task: task.to_owned(),
+            proposal_revision: self.review_proposal_revision(task)?,
+            profile: settings.profile,
+            glyphset: settings.glyphset,
+        };
+        let mut cache = self
+            .review
+            .qa
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if cache
+            .as_ref()
+            .is_none_or(|(previous, job)| previous != &key && job.result().is_some())
+        {
+            let before = self.font.project.snapshot_for_worker();
+            let after = self.review_proposal_qa_project(task);
+            let job =
+                ReviewQaJob::start(before, after, settings, self.review_compiler_notification());
+            *cache = Some((key, job));
+        } else if cache.as_ref().is_some_and(|(previous, _)| previous != &key) {
+            return Some("Comparing proposal QA…".into());
+        }
+        Some(match cache.as_ref().and_then(|(_, job)| job.result()) {
+            Some(Ok(counts)) => format!(
+                "QA · {} fixed · {} regressed",
+                counts.fixed, counts.regressed
+            ),
+            Some(Err(error)) => format!("Cannot compare QA: {error}"),
+            None => "Comparing proposal QA…".into(),
+        })
     }
 
     /// Compare one proposed glyph with the working master in the same reading sample.
@@ -231,6 +464,7 @@ impl Workspace {
     /// Choose the presentation without changing the revision being inspected.
     pub(crate) fn select_review_mode(&mut self, mode: ReviewMode) {
         self.review.mode = mode;
+        self.review.agent_vision = false;
     }
 
     /// Flip the visible revision in place, keeping Before frozen and the controls stationary.
@@ -315,6 +549,9 @@ impl Workspace {
 
     /// Apply only the glyph actually displayed, retaining its pre-apply drawing for comparison.
     pub(crate) fn apply_review_glyph(&mut self) {
+        if self.review.agent_vision {
+            return;
+        }
         let comparison = self.review_comparison();
         if !comparison.can_apply_glyph {
             self.note = comparison
@@ -554,6 +791,47 @@ mod tests {
         assert_eq!(comparison.working.advance, original + 20.0);
         app.select_review_proposal(Some("second".into()));
         assert_eq!(app.review_comparison().working.advance, original + 60.0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn proposal_triage_reuses_guarded_apply_and_discard_and_qa_leaves_foreground_alone() {
+        use crate::application::app_action::AppAction;
+
+        let mut app = workspace();
+        let original = app.session.advance();
+        app.jobs.qa.settings.profile = QaProfile::Preflight;
+        propose(&mut app, "first", &["A"], 20.0);
+        propose(&mut app, "second", &["B"], 40.0);
+        app.toggle_proof_view();
+        app.dispatch(AppAction::NextReviewProposal);
+        assert_eq!(app.active_review_task(), Some("first"));
+        let revision = app.font.project.document_revision();
+        let badge = app.review_qa_badge(&app.review_comparison()).unwrap();
+        assert_eq!(badge, "QA · 0 fixed · 0 regressed");
+        assert_eq!(app.font.project.document_revision(), revision);
+        assert_eq!(app.session.advance(), original);
+
+        app.review.agent_vision = true;
+        assert!(app.active_review_task().is_none());
+        app.dispatch(AppAction::AcceptReviewProposal);
+        app.dispatch(AppAction::RejectReviewProposal);
+        app.dispatch(AppAction::NextReviewProposal);
+        assert_eq!(app.font.project.document_revision(), revision);
+        assert_eq!(app.session.glyph_name, "A");
+        assert_eq!(app.ai_tools.ai.preview_task.as_deref(), Some("first"));
+        app.select_review_mode(ReviewMode::Compare);
+        assert!(!app.review.agent_vision);
+
+        app.dispatch(AppAction::AcceptReviewProposal);
+        assert_eq!(app.session.advance(), original + 20.0);
+        app.dispatch(AppAction::NextReviewProposal);
+        assert_eq!(app.session.glyph_name, "B");
+        assert_eq!(app.active_review_task(), Some("second"));
+        let b_width = app.session.advance();
+        app.dispatch(AppAction::RejectReviewProposal);
+        assert_eq!(app.session.advance(), b_width);
+        assert!(app.ai_tools.ai.proposals.is_empty());
     }
 
     #[cfg(unix)]

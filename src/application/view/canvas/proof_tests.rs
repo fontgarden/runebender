@@ -494,3 +494,36 @@ fn pencil_native_page_render_and_version_isolation() {
     }
     assert_eq!(app.font.project.document_revision(), revision);
 }
+
+#[test]
+fn agent_vision_only_displays_the_delivered_pixels_when_selected() {
+    use runebender::ui::graph::ImmutablePng;
+    let mut app = workspace();
+    assert!(!app.review.agent_vision);
+    let color = image::Rgba([23, 177, 91, 255]);
+    let image = image::RgbaImage::from_pixel(8, 8, color);
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    app.review.last_vision = Some(ImmutablePng {
+        bytes: bytes.into_inner().into(),
+        width: 8,
+        height: 8,
+        output_hash: "debug-view-test".into(),
+    });
+    let pixel = |app: &mut Workspace| {
+        let mut ctx = context();
+        let view = sized_box(proof_view(app));
+        let (pod, _) = view.build(&mut ctx, app);
+        let mut harness = TestHarness::create_with_size(
+            stock::widget_properties(&app.palette),
+            pod.new_widget,
+            (480, 480),
+        );
+        *harness.render().get_pixel(240, 260)
+    };
+    assert_ne!(pixel(&mut app), color);
+    app.review.agent_vision = true;
+    assert_eq!(pixel(&mut app), color);
+    app.review.agent_vision = false;
+    assert_ne!(pixel(&mut app), color);
+}

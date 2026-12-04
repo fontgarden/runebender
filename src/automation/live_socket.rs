@@ -16,6 +16,8 @@ use std::sync::{
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::ui::graph::ImmutablePng;
+
 use super::{
     agent::ToolCall,
     agent_cancellation::{
@@ -279,6 +281,7 @@ pub struct Server {
     stop: Arc<AtomicBool>,
     active_connections: Arc<AtomicUsize>,
     listener_worker: Option<std::thread::JoinHandle<()>>,
+    delivered_vision: Arc<std::sync::Mutex<Option<ImmutablePng>>>,
 }
 
 impl Server {
@@ -336,7 +339,9 @@ impl Server {
         let worker_cancellations = cancellations.clone();
         let active_connections = Arc::new(AtomicUsize::new(0));
         let worker_connections = active_connections.clone();
+        let delivered_vision = Arc::new(std::sync::Mutex::new(None));
         let wake = Arc::new(MailboxWake {
+            delivered_vision: delivered_vision.clone(),
             pending: pending.clone(),
             notify: Box::new(notify),
         });
@@ -400,7 +405,16 @@ impl Server {
             stop,
             active_connections,
             listener_worker: Some(listener_worker),
+            delivered_vision,
         })
+    }
+
+    /// Take the last exact source vision PNG delivered through this document's socket.
+    pub fn take_delivered_vision(&self) -> Option<ImmutablePng> {
+        self.delivered_vision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
     }
 
     /// The explicit endpoint clients pass to `--session`.
@@ -498,6 +512,7 @@ impl LiveError {
 }
 
 struct MailboxWake {
+    delivered_vision: Arc<std::sync::Mutex<Option<ImmutablePng>>>,
     pending: Arc<AtomicBool>,
     notify: Box<dyn Fn() + Send + Sync>,
 }
@@ -515,25 +530,56 @@ fn answer(
 ) {
     let mut result = serve(stream, sender, epoch, token, cancellations, wake, stop)
         .unwrap_or_else(LiveError::into_value);
+    use base64::Engine as _;
+    let mut vision = None;
     // Render the frozen geometry on the connection worker, after releasing the editor thread.
     if result["ok"] == true
         && result["vision"].is_object()
         && let Some(scene) = result.as_object_mut().and_then(|o| o.remove("scene"))
     {
-        use base64::Engine as _;
         match crate::formats::designbot::render(&scene, false) {
             Ok(bytes) if bytes.len() <= 5 * 1024 * 1024 => {
                 result["png_base64"] =
-                    serde_json::json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+                    serde_json::json!(base64::engine::general_purpose::STANDARD.encode(&bytes));
+                vision = Some(bytes);
             }
             Ok(_) => {
                 result =
-                    LiveError::new("response_too_large", "vision PNG exceeds 5 MiB").into_value()
+                    LiveError::new("response_too_large", "vision PNG exceeds 5 MiB").into_value();
             }
             Err(error) => result = LiveError::new("render_failed", error).into_value(),
         }
     }
-    let _ = write_envelope(stream, result, epoch);
+    if result["view"] == "vision"
+        && result["status"] == "completed"
+        && let Some(encoded) = result["png_base64"].as_str()
+    {
+        vision = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .ok();
+    }
+    let vision = vision.and_then(|bytes| {
+        use sha2::{Digest as _, Sha256};
+        let (width, height) =
+            image::ImageReader::with_format(io::Cursor::new(&bytes), image::ImageFormat::Png)
+                .into_dimensions()
+                .ok()?;
+        Some(ImmutablePng {
+            output_hash: format!("{:x}", Sha256::digest(&bytes)),
+            bytes: bytes.into(),
+            width,
+            height,
+        })
+    });
+    if let Ok(true) = write_envelope(stream, result, epoch)
+        && let Some(image) = vision
+    {
+        *wake
+            .delivered_vision
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(image);
+        (wake.notify)();
+    }
 }
 
 fn invalid_arguments(error: impl ToString) -> Value {
@@ -751,7 +797,7 @@ fn cancellation_result(outcome: AgentCancellationOutcome) -> Value {
         .expect("typed cancellation response serializes")
 }
 
-fn write_envelope(stream: &mut UnixStream, result: Value, epoch: &str) -> io::Result<()> {
+fn write_envelope(stream: &mut UnixStream, result: Value, epoch: &str) -> io::Result<bool> {
     let envelope = |mut result: Value| {
         result["document_epoch"] = serde_json::json!(epoch);
         result["live_schema_version"] = serde_json::json!(1);
@@ -760,13 +806,17 @@ fn write_envelope(stream: &mut UnixStream, result: Value, epoch: &str) -> io::Re
     };
     // A response at or above the frame limit is replaced by an error frame before any byte
     // is written, so the client still receives one complete frame.
-    let frame = match encode_frame(&envelope(result)) {
-        Ok(frame) => frame,
-        Err(error) => encode_frame(&envelope(
-            LiveError::new("response_too_large", error).into_value(),
-        ))?,
+    let (frame, delivered) = match encode_frame(&envelope(result)) {
+        Ok(frame) => (frame, true),
+        Err(error) => (
+            encode_frame(&envelope(
+                LiveError::new("response_too_large", error).into_value(),
+            ))?,
+            false,
+        ),
     };
-    stream.write_all(&frame)
+    stream.write_all(&frame)?;
+    Ok(delivered)
 }
 
 fn write_frame(stream: &mut UnixStream, value: &Value) -> io::Result<()> {
@@ -874,6 +924,41 @@ mod tests {
         assert_eq!(result["document_epoch"], server.document_epoch());
         drop(server);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn delivered_vision_pixels_are_retained_once_in_their_document() {
+        use base64::Engine as _;
+        let (wake, ready) = mpsc::channel();
+        let server = Server::start_notifying(move || {
+            let _ = wake.send(());
+        })
+        .unwrap();
+        let path = server.path().to_owned();
+        let client = std::thread::spawn(move || {
+            call(
+                &path,
+                &ToolCall {
+                    name: "proof".into(),
+                    arguments: serde_json::json!({}),
+                },
+            )
+            .unwrap()
+        });
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        server.try_recv().unwrap().respond(|_| serde_json::json!({
+            "ok":true,"vision":{"contact_sheet":true},
+            "scene":{"version":1,"width":40,"height":32,"paths":[{"d":"M4 4L16 4L16 8Z"}],"labels":[]}
+        }));
+        let reply = client.join().unwrap();
+        ready.recv_timeout(Duration::from_secs(5)).unwrap();
+        let retained = server.take_delivered_vision().unwrap();
+        assert_eq!((retained.width, retained.height), (40, 32));
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD.encode(&retained.bytes),
+            reply["png_base64"]
+        );
+        assert!(server.take_delivered_vision().is_none());
     }
 
     #[test]
@@ -1229,6 +1314,7 @@ mod tests {
             .write_all(b"{\"token\":\"fixture\",\"name\":\"font_info\",\"arguments\":{}}\n")
             .unwrap();
         let wake = MailboxWake {
+            delivered_vision: Arc::default(),
             pending: Arc::new(AtomicBool::new(false)),
             notify: Box::new(|| {}),
         };

@@ -115,6 +115,7 @@ impl Entry {
                     | A::ShowAllMasters
                     | A::NextSampleString
                     | A::NextDraft
+                    | A::AcceptReviewProposal
                     | A::GridDots
                     | A::MeasureColorize
                     | A::Theme(_)
@@ -275,6 +276,15 @@ impl Entry {
             | A::GradeOrange
             | A::GradeYellow
             | A::GradeGreen => editor && app.preview.proof_view,
+            A::AcceptReviewProposal => {
+                editor
+                    && app.active_review_task().is_some_and(|task| {
+                        app.review_proposal_eligibility(task, &app.session.glyph_name)
+                            .is_ok()
+                    })
+            }
+            A::RejectReviewProposal => editor && app.active_review_task().is_some(),
+            A::NextReviewProposal => editor && app.can_step_review_proposals(),
             A::GraphSave => app.graph.open.is_some(),
             // Always available while a font is open.
             // The match has no wildcard, so a new action must choose its arm.
@@ -401,6 +411,9 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("Glyph", "Grade Orange", Some("2"), A::GradeOrange),
         item("Glyph", "Grade Yellow", Some("3"), A::GradeYellow),
         item("Glyph", "Grade Green", Some("4"), A::GradeGreen),
+        item("Glyph", "Apply Reviewed Glyph", Some("Y"), A::AcceptReviewProposal),
+        item("Glyph", "Discard Reviewed Proposal", Some("N"), A::RejectReviewProposal),
+        item("Glyph", "Next Proposal", Some("Shift+N"), A::NextReviewProposal),
         item("Path", "Tidy Up Paths", Some("CmdOrCtrl+Shift+T"), A::TidyPaths),
         item("Path", "Add Extremes", None, A::AddExtremes),
         item("Path", "Round Coordinates", None, A::RoundCoordinates),
@@ -603,6 +616,16 @@ mod tests {
             action_for_key(&Key::Named(NamedKey::Escape), Modifiers::empty()),
             Some(AppAction::Overview)
         );
+        for (key, modifiers, action) in [
+            ("y", Modifiers::empty(), AppAction::AcceptReviewProposal),
+            ("n", Modifiers::empty(), AppAction::RejectReviewProposal),
+            ("N", Modifiers::SHIFT, AppAction::NextReviewProposal),
+        ] {
+            assert_eq!(
+                action_for_key(&Key::Character(key.into()), modifiers),
+                Some(action)
+            );
+        }
     }
 
     #[test]
@@ -748,6 +771,9 @@ mod platform {
                 | AppAction::GradeOrange
                 | AppAction::GradeYellow
                 | AppAction::GradeGreen
+                | AppAction::AcceptReviewProposal
+                | AppAction::RejectReviewProposal
+                | AppAction::NextReviewProposal
         ) {
             None
         } else {

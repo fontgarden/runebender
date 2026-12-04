@@ -15,11 +15,10 @@ use std::sync::{Arc, Mutex};
 use runebender::font::history::HistoryDirection;
 #[cfg(not(target_arch = "wasm32"))]
 use runebender::font::project::DocumentEditTransactionOutcome;
-use runebender::font::project::{DocumentHistoryReplayOutcome, EditHistoryGroupId};
+use runebender::font::project::{DocumentHistoryReplayOutcome, EditHistoryGroupId, Project};
 use runebender::font::proposal::{self, ProposalSummary};
 use runebender::font::proposal::{DetachedProposalCandidate, DetachedProposalCapture};
-use runebender::font::variable::GlyphLayerAddress;
-use runebender::font::variable::SourceId;
+use runebender::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 use runebender::workflows::process::{
     OutputStream, ProcessCancellation, ProcessLimits, ProcessOutcome,
 };
@@ -568,6 +567,70 @@ impl Workspace {
         }
     }
 
+    /// Change token for the proposal layer displayed on the current glyph.
+    pub(crate) fn review_proposal_revision(&self, task: &str) -> Option<String> {
+        use runebender::font::edit_batch::canonical_glyph_revision;
+
+        let source = self.font.project.source_id(self.font.active())?;
+        let glyph = &self.session.glyph_name;
+        let layer = if let Some(pending) = self.ai_tools.ai.pending.get(&(source, task.to_owned()))
+        {
+            pending
+                .candidate
+                .snapshots()
+                .iter()
+                .find(|snapshot| &snapshot.address().glyph == glyph)?
+                .view()
+        } else {
+            let name = &self
+                .ai_tools
+                .ai
+                .proposals
+                .iter()
+                .find(|item| item.task == task)?
+                .layer;
+            self.font.project.document_layer(
+                glyph,
+                &LayerId {
+                    source,
+                    name: name.clone(),
+                },
+            )?
+        };
+        canonical_glyph_revision(layer).ok()
+    }
+
+    /// Apply the exact review edit to a detached project for QA without touching the live font.
+    pub(crate) fn review_proposal_qa_project(&self, task: &str) -> Result<Project, String> {
+        let glyph = &self.session.glyph_name;
+        self.review_proposal_eligibility(task, glyph)?;
+        let source = self
+            .font
+            .project
+            .source_id(self.font.active())
+            .ok_or("missing source")?;
+        let mut project = self.font.project.snapshot_for_worker();
+        if let Some(pending) = self.ai_tools.ai.pending.get(&(source, task.to_owned())) {
+            project
+                .commit_document_edit_transaction(pending.candidate.transaction().clone())
+                .map_err(|error| error.to_string())?;
+        } else {
+            let result = proposal::install_project(
+                &mut project,
+                source,
+                task,
+                Some(std::slice::from_ref(glyph)),
+                true,
+            )
+            .map_err(|error| error.to_string())?;
+            if result.installed.installed.is_empty() {
+                return Err("The reviewed glyph could not be applied to the QA snapshot".into());
+            }
+        }
+        project.recheck_compat(glyph);
+        Ok(project)
+    }
+
     /// The advance from the same session candidate or persistent proposal as its outline.
     pub(crate) fn model_proposal_advance(&self, task: &str, glyph: &str) -> Option<f64> {
         let source = self.font.project.source_id(self.font.active())?;
@@ -714,7 +777,7 @@ impl Workspace {
         task: &str,
         source: &Path,
     ) -> Result<ProposalSummary, String> {
-        let on_disk = runebender::font::project::Project::load(source)?;
+        let on_disk = Project::load(source)?;
         let on_disk_source = on_disk
             .document_sources()
             .next()
@@ -1139,7 +1202,7 @@ impl Workspace {
                 .capture
                 .as_ref()
                 .ok_or("model job has no immutable capture")?;
-            let external = runebender::font::project::Project::load(&job.source)?;
+            let external = Project::load(&job.source)?;
             let external_source = external
                 .document_sources()
                 .next()
@@ -1970,12 +2033,10 @@ print(json.dumps({'ok': True, 'input_width': width, 'capture_source': str(source
         font.default_layer_mut()
             .insert_glyph(norad::Glyph::new("A"));
         let mut model = FontModel::from_project(
-            runebender::font::project::Project::from_source(
-                runebender::font::project::SourceInput::from_font(
-                    font,
-                    PathBuf::from("Revision.ufo"),
-                ),
-            )
+            Project::from_source(runebender::font::project::SourceInput::from_font(
+                font,
+                PathBuf::from("Revision.ufo"),
+            ))
             .expect("valid source fixture"),
         );
         let expected = foreground_revisions(&model, &[]).expect("the layer can be revised");

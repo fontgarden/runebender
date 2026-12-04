@@ -67,6 +67,13 @@ impl Workspace {
         }) {
             self.notifications.ready(BackgroundJob::Live);
         }
+        if let Some(image) = self
+            .live
+            .as_ref()
+            .and_then(|server| server.take_delivered_vision())
+        {
+            self.review.last_vision = Some(image);
+        }
         crate::application::editor::tools::graph::controls::live_autorun_tick(self);
         if self.live_graph_need_pump() {
             self.live_graph_pump();
@@ -579,6 +586,7 @@ impl Workspace {
             "tool": format!("{:?}", self.tool).to_lowercase(),
             "busy_gesture": self.session.gesture_in_progress(),
             "review":{"visible":self.preview.proof_view,"mode":format!("{:?}",self.review.mode).to_lowercase(),"show_before":self.review.show_before,"has_before":self.review_comparison().before.is_some(),
+                "agent_vision":self.review.agent_vision,
                 "proposal_task":self.ai_tools.ai.preview_task,"custom_text":self.review.reading.custom},
             "text": {
                 "editor": self.initial_text,

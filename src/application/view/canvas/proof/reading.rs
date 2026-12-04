@@ -3,7 +3,7 @@
 
 //! Reading and waterfall pages: configurable samples, common axes, and selectable specimens.
 
-use super::{comparison_picker, mode_bar};
+use super::{comparison_picker, mode_bar, proposal_qa_badge, proposal_shortcuts};
 use crate::application::design::areas::proof as design;
 use crate::application::design::recipes::{self, proof as page};
 use crate::application::design::{Region, Space, column, row};
@@ -135,6 +135,7 @@ pub(super) fn reading_view(app: &Workspace) -> impl WidgetView<Workspace> + use<
             (
                 page::header_band(page::heading_row(pal, family,
                     row(Region::Inline, (
+                        super::agent_vision_button(app,pal),
                         reference_button(app, pal),
                         page::tab(pal, "Dark", app.review.dark, false, |app| {
                             app.review.dark = !app.review.dark;
@@ -152,9 +153,10 @@ pub(super) fn reading_view(app: &Workspace) -> impl WidgetView<Workspace> + use<
                         reference_errors(app, pal).map(page::band),
                         app.preview.proof_samples.error.clone().map(|error| page::band(recipes::prose(pal, error))),
                         apply.map(page::band),
-                        comparison.proposal_task.as_ref().map(|_| page::band(recipes::prose(
+                        proposal_qa_badge(app, pal, &comparison).map(page::band),
+                        comparison.message.clone().or_else(|| proposal_shortcuts(&comparison)).map(|hint| page::band(recipes::prose(
                             pal,
-                            format!("Apply glyph changes only {} in the active master.", comparison.glyph),
+                            hint,
                         ))),
                         app.review.reading.error.clone().map(|error| page::band(recipes::prose(pal, error))),
                         sample.is_empty().then(|| page::band(recipes::prose(

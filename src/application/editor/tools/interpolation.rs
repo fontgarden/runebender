@@ -486,6 +486,9 @@ pub(crate) fn command_allowed(action: crate::application::app_action::AppAction)
             | A::GradeOrange
             | A::GradeYellow
             | A::GradeGreen
+            | A::AcceptReviewProposal
+            | A::RejectReviewProposal
+            | A::NextReviewProposal
             | A::GridDots
             | A::GridLines
             | A::MeasureColorize
