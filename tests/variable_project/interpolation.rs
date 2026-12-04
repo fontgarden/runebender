@@ -335,10 +335,13 @@ fn invalid_maps_missing_layers_and_missing_sources_fail_explicitly() {
         });
         assert!(result.is_err());
     }
-    assert!(
-        Project::from_designspace(designspace_from_str(DESIGNSPACE).unwrap(), |_| Err(
-            "source unavailable".into()
-        ))
-        .is_err()
-    );
+    let error = Project::from_designspace(designspace_from_str(DESIGNSPACE).unwrap(), |_| {
+        Err("source unavailable".into())
+    })
+    .unwrap_err();
+    assert!(matches!(
+        error,
+        runebender::font::project::DesignspaceOpenError::LoadSource { filename, reason }
+            if !filename.is_empty() && reason == "source unavailable"
+    ));
 }

@@ -14,6 +14,66 @@ use super::super::variable::{LayerId, SourceId};
 
 const DEFAULT_LAYER_NAME: &str = "public.default";
 
+pub(in crate::font) type CrossAxisMappings = Vec<(
+    fontdrasil::coords::NormalizedLocation,
+    fontdrasil::coords::NormalizedLocation,
+)>;
+
+/// Decode the codec's axis-mapping coordinates for detached static export.
+pub(in crate::font) fn normalize_cross_axis_mappings(
+    axes: &[CanonicalAxis],
+    cross_axis_mappings: Option<norad::designspace::AxisMappings>,
+) -> Result<CrossAxisMappings, String> {
+    use fontdrasil::coords::NormalizedCoord;
+
+    let normalize_dimensions = |dimensions: Vec<norad::designspace::Dimension>| {
+        let mut output = fontdrasil::coords::NormalizedLocation::new();
+        for dimension in dimensions {
+            let axis = axes
+                .iter()
+                .find(|axis| axis.coordinates.name == dimension.name)
+                .ok_or_else(|| {
+                    format!("cross-axis mapping uses unknown axis {}", dimension.name)
+                })?;
+            let tag = axis
+                .coordinates
+                .tag
+                .parse()
+                .map_err(|_| format!("invalid axis tag {}", axis.coordinates.tag))?;
+            let xvalue = dimension
+                .xvalue
+                .filter(|value| {
+                    value.is_finite() && dimension.uservalue.is_none() && dimension.yvalue.is_none()
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "cross-axis mapping needs one finite design coordinate for {}",
+                        dimension.name
+                    )
+                })?;
+            if output.get(tag).is_some() {
+                return Err(format!(
+                    "cross-axis mapping repeats axis {}",
+                    dimension.name
+                ));
+            }
+            let value = axis.coordinates.design_to_normalized(f64::from(xvalue));
+            output.insert(tag, NormalizedCoord::new(value));
+        }
+        Ok(output)
+    };
+    cross_axis_mappings
+        .into_iter()
+        .flat_map(|group| group.mappings)
+        .map(|mapping| {
+            Ok((
+                normalize_dimensions(mapping.input)?,
+                normalize_dimensions(mapping.output)?,
+            ))
+        })
+        .collect()
+}
+
 macro_rules! stable_id {
     ($name:ident, $description:literal) => {
         #[doc = $description]

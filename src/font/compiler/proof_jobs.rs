@@ -253,7 +253,7 @@ impl ProofJobQueue {
     ) -> Result<Self, ProofJobSubmitError> {
         Self::with_executor(queue_capacity, retained_capacity, |request| {
             let snapshot = compile(request.input)?;
-            prove(&snapshot, request.recipe)
+            prove(&snapshot, request.recipe).map_err(String::from)
         })
     }
 
@@ -326,7 +326,7 @@ impl ProofJobQueue {
         request
             .recipe
             .validate()
-            .map_err(ProofJobSubmitError::InvalidRecipe)?;
+            .map_err(|error| ProofJobSubmitError::InvalidRecipe(error.to_string()))?;
 
         let handle = {
             let mut state = self

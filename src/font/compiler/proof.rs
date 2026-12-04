@@ -30,6 +30,147 @@ const PROOF_MARGIN: f64 = 32.0;
 const PROOF_LINE_HEIGHT: f64 = 180.0;
 const MAX_PAGE_LINES: usize = 64;
 
+/// Failure to validate, shape, lay out or render an immutable compiled proof.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ProofError {
+    /// The requested pixel dimensions, scale, or layout settings are invalid.
+    InvalidRendering(&'static str),
+    /// The proof text, shaping settings, or detail target is invalid.
+    InvalidRecipe(&'static str),
+    /// The number of explicit page lines exceeds the proof limit.
+    TooManyPageLines,
+    /// The proof text is empty or exceeds the byte limit.
+    InvalidTextLength,
+    /// The number of feature overrides exceeds the proof limit.
+    TooManyFeatures,
+    /// The shaping language is not an accepted BCP 47 tag.
+    InvalidLanguage,
+    /// The number of explicit vertical columns exceeds the proof limit.
+    TooManyColumns,
+    /// The number of page line settings differs from the number of text lines.
+    PageLineMismatch,
+    /// A designer-provided script failed validation.
+    InvalidSpecimenScript(String),
+    /// The requested normalized location does not have one coordinate per compiled axis.
+    AxisCount {
+        /// Number of requested coordinates.
+        coordinates: usize,
+        /// Number of axes in the compiled font.
+        axes: usize,
+    },
+    /// Scripted pages do not produce a text-shaping trace.
+    NoShapedRun,
+    /// The shaper could not read the font or shape the requested text.
+    Shaping(String),
+    /// The shaped run exceeds the bounded glyph budget.
+    TooManyGlyphs,
+    /// The selected occurrence is no longer at the recorded UTF-8 cluster.
+    ChangedOccurrence,
+    /// The proof has no image for the requested detail view.
+    DetailUnavailable,
+    /// Compiled font bytes could not be read or their outlines could not be drawn.
+    CompiledFont(super::CompileError),
+    /// The selected glyph ID had no corresponding compiled outline entry.
+    MissingOutline(u16),
+    /// The font reported an invalid units-per-em value.
+    InvalidUnitsPerEm,
+    /// The proof's computed font-to-pixel scale is non-finite.
+    InvalidScale,
+    /// A shaped glyph has a non-finite position or advance.
+    InvalidGlyphPosition,
+    /// The shaped glyphs could not fit the requested proof bounds.
+    Layout(&'static str),
+    /// The retained detail crop could not be constructed.
+    DetailLayout(&'static str),
+    /// The Designbot renderer or specimen script failed.
+    Renderer(String),
+    /// Context and detail rendered with different Designbot executables.
+    ChangedRenderer,
+    /// The proof renderer returned bytes other than PNG.
+    InvalidPng(ProofView),
+    /// The proof recipe could not be encoded for its content digest.
+    RecipeEncoding(serde_json::Error),
+}
+
+impl std::fmt::Display for ProofError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidRendering(message)
+            | Self::InvalidRecipe(message)
+            | Self::Layout(message)
+            | Self::DetailLayout(message) => f.write_str(message),
+            Self::TooManyPageLines => write!(f, "a proof page has at most {MAX_PAGE_LINES} lines"),
+            Self::InvalidTextLength => write!(
+                f,
+                "proof text must contain 1 to {MAX_TEXT_BYTES} UTF-8 bytes"
+            ),
+            Self::TooManyFeatures => {
+                write!(f, "proof accepts at most {MAX_FEATURES} feature overrides")
+            }
+            Self::InvalidLanguage => write!(
+                f,
+                "proof language must be 1 to {MAX_LANGUAGE_BYTES} ASCII BCP 47 bytes"
+            ),
+            Self::TooManyColumns => write!(
+                f,
+                "a proof accepts at most {MAX_PAGE_LINES} explicit columns"
+            ),
+            Self::PageLineMismatch => {
+                f.write_str("a proof page needs one line setting per line of text")
+            }
+            Self::InvalidSpecimenScript(message)
+            | Self::Shaping(message)
+            | Self::Renderer(message) => f.write_str(message),
+            Self::AxisCount { coordinates, axes } => write!(
+                f,
+                "proof location has {coordinates} coordinates, but compiled font has {axes} axes"
+            ),
+            Self::NoShapedRun => f.write_str("a scripted specimen has no shaped text run"),
+            Self::TooManyGlyphs => write!(f, "proof shapes at most {MAX_SHAPED_GLYPHS} glyphs"),
+            Self::ChangedOccurrence => {
+                f.write_str("selected shaped occurrence changed in the compiled proof")
+            }
+            Self::DetailUnavailable => f.write_str("proof has no selected-target detail"),
+            Self::CompiledFont(error) => error.fmt(f),
+            Self::MissingOutline(id) => write!(f, "compiled outline missing for glyph {id}"),
+            Self::InvalidUnitsPerEm => {
+                f.write_str("compiled font has an invalid units-per-em value")
+            }
+            Self::InvalidScale => f.write_str("proof scale is non-finite"),
+            Self::InvalidGlyphPosition => {
+                f.write_str("compiled glyph positioning contains a non-finite value")
+            }
+            Self::ChangedRenderer => {
+                f.write_str("Designbot executable changed between proof views")
+            }
+            Self::InvalidPng(ProofView::Context) => {
+                f.write_str("proof renderer did not return a PNG")
+            }
+            Self::InvalidPng(ProofView::Detail) => {
+                f.write_str("detail renderer did not return a PNG")
+            }
+            Self::RecipeEncoding(error) => write!(f, "could not encode recipe: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for ProofError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::CompiledFont(error) => Some(error),
+            Self::RecipeEncoding(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<ProofError> for String {
+    fn from(error: ProofError) -> Self {
+        error.to_string()
+    }
+}
+
 /// Pixel dimensions and colors used to paint one compiled proof.
 ///
 /// Coordinates in a Designbot scene are y-up. The first baseline is measured
@@ -168,41 +309,55 @@ impl CompiledProofRendering {
     }
 
     /// Reject settings that could overflow the scene or make the layout unusable.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), ProofError> {
         if !(128..=2048).contains(&self.width_px) || !(128..=2048).contains(&self.height_px) {
-            return Err("proof dimensions must be 128 to 2048 pixels".into());
+            return Err(ProofError::InvalidRendering(
+                "proof dimensions must be 128 to 2048 pixels",
+            ));
         }
         if !self.pixels_per_em.is_finite() || !(4.0..=512.0).contains(&self.pixels_per_em) {
-            return Err("proof pixels per em must be finite and between 4 and 512".into());
+            return Err(ProofError::InvalidRendering(
+                "proof pixels per em must be finite and between 4 and 512",
+            ));
         }
         if !self.margin_px.is_finite()
             || self.margin_px < 0.0
             || self.margin_px > 256.0
             || self.margin_px * 2.0 >= f64::from(self.width_px)
         {
-            return Err("proof margin must be finite and leave positive line width".into());
+            return Err(ProofError::InvalidRendering(
+                "proof margin must be finite and leave positive line width",
+            ));
         }
         if !self.first_baseline_px.is_finite()
             || self.first_baseline_px <= 0.0
             || self.first_baseline_px >= f64::from(self.height_px)
         {
-            return Err("proof first baseline must be finite and inside the image".into());
+            return Err(ProofError::InvalidRendering(
+                "proof first baseline must be finite and inside the image",
+            ));
         }
         if !self.line_height_px.is_finite() || !(4.0..=1024.0).contains(&self.line_height_px) {
-            return Err("proof line height must be finite and between 4 and 1024 pixels".into());
+            return Err(ProofError::InvalidRendering(
+                "proof line height must be finite and between 4 and 1024 pixels",
+            ));
         }
         if self.lines.len() > MAX_PAGE_LINES {
-            return Err(format!("a proof page has at most {MAX_PAGE_LINES} lines"));
+            return Err(ProofError::TooManyPageLines);
         }
         for line in &self.lines {
             if !line.pixels_per_em.is_finite() || !(4.0..=512.0).contains(&line.pixels_per_em) {
-                return Err("page line pixels per em must be finite and between 4 and 512".into());
+                return Err(ProofError::InvalidRendering(
+                    "page line pixels per em must be finite and between 4 and 512",
+                ));
             }
             if !line.baseline_px.is_finite()
                 || line.baseline_px < 0.0
                 || line.baseline_px > f64::from(self.height_px)
             {
-                return Err("page line baseline must be finite and inside the image".into());
+                return Err(ProofError::InvalidRendering(
+                    "page line baseline must be finite and inside the image",
+                ));
             }
         }
         Ok(())
@@ -274,11 +429,15 @@ impl CompileProofInput {
 
     /// Encode a captured reading specimen for compilation in the browser worker.
     #[cfg(target_arch = "wasm32")]
-    pub fn into_worker_snapshot(mut self, tolerate_unfinished: bool) -> Result<Vec<u8>, String> {
+    pub fn into_worker_snapshot(
+        mut self,
+        tolerate_unfinished: bool,
+    ) -> Result<Vec<u8>, super::CompileError> {
         if tolerate_unfinished {
             super::preview_tolerance::make_tolerant(&mut self.font)?;
         }
-        serde_json::to_vec(&self.font).map_err(|error| error.to_string())
+        serde_json::to_vec(&self.font)
+            .map_err(|error| super::CompileError::Input(error.to_string()))
     }
 
     /// Derive a full-font specimen with only the reviewed persisted proposal glyph replaced.
@@ -510,7 +669,7 @@ pub struct CompiledProofTarget {
 
 impl CompiledProofRecipe {
     /// Preserve a widget-owned text selection as an exact proof recipe.
-    pub fn from_text_selection(selection: TextProofSelection) -> Result<Self, String> {
+    pub fn from_text_selection(selection: TextProofSelection) -> Result<Self, ProofError> {
         let recipe = Self {
             text: selection.text,
             normalized_location: selection.normalized_location,
@@ -541,43 +700,45 @@ impl CompiledProofRecipe {
     }
 
     /// Validate bounded, finite inputs before expensive outline extraction.
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), ProofError> {
         self.rendering.validate()?;
         if let Some(script) = &self.specimen_script {
-            script.validate()?;
+            script
+                .validate()
+                .map_err(ProofError::InvalidSpecimenScript)?;
         }
         if self.text.is_empty() || self.text.len() > MAX_TEXT_BYTES {
-            return Err(format!(
-                "proof text must contain 1 to {MAX_TEXT_BYTES} UTF-8 bytes"
-            ));
+            return Err(ProofError::InvalidTextLength);
         }
         if !self
             .normalized_location
             .iter()
             .all(|value| value.is_finite() && (-1.0..=1.0).contains(value))
         {
-            return Err(
-                "proof location must contain finite normalized values from -1 through 1".into(),
-            );
+            return Err(ProofError::InvalidRecipe(
+                "proof location must contain finite normalized values from -1 through 1",
+            ));
         }
         if self.features.len() > MAX_FEATURES {
-            return Err(format!(
-                "proof accepts at most {MAX_FEATURES} feature overrides"
-            ));
+            return Err(ProofError::TooManyFeatures);
         }
         if self
             .features
             .iter()
             .any(|(tag, _)| tag.len() != 4 || !tag.is_ascii())
         {
-            return Err("proof feature tags must be four ASCII bytes".into());
+            return Err(ProofError::InvalidRecipe(
+                "proof feature tags must be four ASCII bytes",
+            ));
         }
         if self
             .script
             .as_deref()
             .is_some_and(|script| script.len() != 4 || !script.is_ascii())
         {
-            return Err("proof script must be a four-byte ISO 15924 tag".into());
+            return Err(ProofError::InvalidRecipe(
+                "proof script must be a four-byte ISO 15924 tag",
+            ));
         }
         if self.language.as_deref().is_some_and(|language| {
             language.is_empty()
@@ -586,9 +747,7 @@ impl CompiledProofRecipe {
                     .bytes()
                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
         }) {
-            return Err(format!(
-                "proof language must be 1 to {MAX_LANGUAGE_BYTES} ASCII BCP 47 bytes"
-            ));
+            return Err(ProofError::InvalidLanguage);
         }
         if self.target.as_ref().is_some_and(|target| {
             let cluster = usize::try_from(target.cluster).ok();
@@ -603,28 +762,34 @@ impl CompiledProofRecipe {
                     .reference_pen_x
                     .is_some_and(|pen| !pen.is_finite() || pen.abs() > 1.0e9)
         }) {
-            return Err("proof target has an invalid glyph name, cluster or occurrence".into());
+            return Err(ProofError::InvalidRecipe(
+                "proof target has an invalid glyph name, cluster or occurrence",
+            ));
         }
         let direction = self.direction();
         if direction == CompiledProofDirection::TopToBottom {
             if self.target.is_some() {
-                return Err("a vertical proof does not support a horizontal detail target".into());
-            }
-            if self.text.split('\n').count() > MAX_PAGE_LINES {
-                return Err(format!(
-                    "a proof accepts at most {MAX_PAGE_LINES} explicit columns"
+                return Err(ProofError::InvalidRecipe(
+                    "a vertical proof does not support a horizontal detail target",
                 ));
             }
+            if self.text.split('\n').count() > MAX_PAGE_LINES {
+                return Err(ProofError::TooManyColumns);
+            }
             if 2.0 * self.rendering.margin_px >= f64::from(self.rendering.height_px) {
-                return Err("proof margin must leave positive column height".into());
+                return Err(ProofError::InvalidRecipe(
+                    "proof margin must leave positive column height",
+                ));
             }
         }
         if !self.rendering.lines.is_empty() {
             if self.text.split('\n').count() != self.rendering.lines.len() {
-                return Err("a proof page needs one line setting per line of text".into());
+                return Err(ProofError::PageLineMismatch);
             }
             if direction != CompiledProofDirection::LeftToRight || self.target.is_some() {
-                return Err("a proof page sets left-to-right text without a target".into());
+                return Err(ProofError::InvalidRecipe(
+                    "a proof page sets left-to-right text without a target",
+                ));
             }
         }
         Ok(())
@@ -745,7 +910,7 @@ pub struct CompiledProofImage<'a> {
 
 impl CompiledProof {
     /// Select retained image bytes and rendering settings without rerendering.
-    pub fn image(&self, view: ProofView) -> Result<CompiledProofImage<'_>, String> {
+    pub fn image(&self, view: ProofView) -> Result<CompiledProofImage<'_>, ProofError> {
         match view {
             ProofView::Context => Ok(CompiledProofImage {
                 bytes: &self.png,
@@ -754,10 +919,7 @@ impl CompiledProof {
                 crop: None,
             }),
             ProofView::Detail => {
-                let detail = self
-                    .detail
-                    .as_ref()
-                    .ok_or("proof has no selected-target detail")?;
+                let detail = self.detail.as_ref().ok_or(ProofError::DetailUnavailable)?;
                 Ok(CompiledProofImage {
                     bytes: &detail.png,
                     rendering: &detail.rendering,
@@ -773,10 +935,10 @@ impl CompiledProof {
 pub fn shape_text(
     snapshot: &CompiledProofSnapshot,
     recipe: &CompiledProofRecipe,
-) -> Result<Vec<CompiledProofGlyph>, String> {
+) -> Result<Vec<CompiledProofGlyph>, ProofError> {
     recipe.validate()?;
     if recipe.specimen_script.is_some() {
-        return Err("a scripted specimen has no shaped text run".into());
+        return Err(ProofError::NoShapedRun);
     }
     shape_runs(snapshot, recipe).map(|(glyphs, _)| glyphs)
 }
@@ -784,20 +946,21 @@ pub fn shape_text(
 fn shape_runs(
     snapshot: &CompiledProofSnapshot,
     recipe: &CompiledProofRecipe,
-) -> Result<(Vec<CompiledProofGlyph>, Vec<usize>), String> {
+) -> Result<(Vec<CompiledProofGlyph>, Vec<usize>), ProofError> {
     if recipe.normalized_location.len() != snapshot.font.axis_tags.len() {
-        return Err(format!(
-            "proof location has {} coordinates, but compiled font has {} axes",
-            recipe.normalized_location.len(),
-            snapshot.font.axis_tags.len()
-        ));
+        return Err(ProofError::AxisCount {
+            coordinates: recipe.normalized_location.len(),
+            axes: snapshot.font.axis_tags.len(),
+        });
     }
-    let shaper = ShapingFont::from_shared_bytes(Arc::clone(&snapshot.font.bytes))?
+    let shaper = ShapingFont::from_shared_bytes(Arc::clone(&snapshot.font.bytes))
+        .map_err(ProofError::Shaping)?
         .at_normalized(recipe.normalized_location.clone());
     let (glyphs, spans) = shape_spans(snapshot, recipe, &shaper)?;
     if recipe.direction() == CompiledProofDirection::TopToBottom
-        && let Some(shaper) =
-            shaper.with_compiled_vertical_origins(glyphs.iter().map(|glyph| glyph.glyph_id))?
+        && let Some(shaper) = shaper
+            .with_compiled_vertical_origins(glyphs.iter().map(|glyph| glyph.glyph_id))
+            .map_err(ProofError::Shaping)?
     {
         // Resolve substitutions first so a short specimen only visits the glyphs it uses.
         return shape_spans(snapshot, recipe, &shaper);
@@ -809,7 +972,7 @@ fn shape_spans(
     snapshot: &CompiledProofSnapshot,
     recipe: &CompiledProofRecipe,
     shaper: &ShapingFont,
-) -> Result<(Vec<CompiledProofGlyph>, Vec<usize>), String> {
+) -> Result<(Vec<CompiledProofGlyph>, Vec<usize>), ProofError> {
     // A page shapes each line on its own; clusters stay offsets into the
     // whole recipe text. `line_ends` holds where each line's glyphs end.
     let mut glyphs = Vec::new();
@@ -820,18 +983,22 @@ fn shape_spans(
         let script = recipe.script.as_deref();
         let language = recipe.language.as_deref();
         let shaped = if direction == CompiledProofDirection::TopToBottom {
-            shaper.shape_vertical(run, &recipe.features, script, language)?
+            shaper
+                .shape_vertical(run, &recipe.features, script, language)
+                .map_err(ProofError::Shaping)?
         } else {
-            shaper.shape_with_options(
-                run,
-                direction == CompiledProofDirection::RightToLeft,
-                &recipe.features,
-                script,
-                language,
-            )?
+            shaper
+                .shape_with_options(
+                    run,
+                    direction == CompiledProofDirection::RightToLeft,
+                    &recipe.features,
+                    script,
+                    language,
+                )
+                .map_err(ProofError::Shaping)?
         };
         if glyphs.len() + shaped.len() > MAX_SHAPED_GLYPHS {
-            return Err(format!("proof shapes at most {MAX_SHAPED_GLYPHS} glyphs"));
+            return Err(ProofError::TooManyGlyphs);
         }
         glyphs.extend(shaped.iter().map(|glyph| {
             CompiledProofGlyph {
@@ -861,7 +1028,7 @@ fn shape_spans(
 pub fn prove(
     snapshot: &CompiledProofSnapshot,
     recipe: CompiledProofRecipe,
-) -> Result<CompiledProof, String> {
+) -> Result<CompiledProof, ProofError> {
     recipe.validate()?;
     if let Some(script) = &recipe.specimen_script {
         return prove_specimen_script(snapshot, script.clone(), recipe);
@@ -882,12 +1049,13 @@ pub fn prove(
             }
         }
         if target_glyph_index.is_none() {
-            return Err("selected shaped occurrence changed in the compiled proof".into());
+            return Err(ProofError::ChangedOccurrence);
         }
     }
     let outlines = snapshot
         .font
-        .outlines(&recipe.normalized_location)?
+        .outlines(&recipe.normalized_location)
+        .map_err(ProofError::CompiledFont)?
         .into_iter()
         .map(|(_, outline)| outline)
         .collect::<Vec<_>>();
@@ -918,10 +1086,11 @@ pub fn prove(
             &recipe.rendering,
         )?
     };
-    let rendered = crate::formats::designbot::render_with_identity(&scene, false)?;
+    let rendered = crate::formats::designbot::render_with_identity(&scene, false)
+        .map_err(ProofError::Renderer)?;
     let png = rendered.bytes;
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("proof renderer did not return a PNG".into());
+        return Err(ProofError::InvalidPng(ProofView::Context));
     }
     let detail = target_glyph_index
         .zip(
@@ -931,7 +1100,7 @@ pub fn prove(
                 .and_then(|target| target.reference_pen_x),
         )
         .map(
-            |(index, reference_pen_x)| -> Result<CompiledProofDetail, String> {
+            |(index, reference_pen_x)| -> Result<CompiledProofDetail, ProofError> {
                 let rendering = CompiledProofRendering {
                     width_px: 512,
                     height_px: 512,
@@ -951,12 +1120,13 @@ pub fn prove(
                     reference_pen_x,
                     &rendering,
                 )?;
-                let detail = crate::formats::designbot::render_with_identity(&detail_scene, false)?;
+                let detail = crate::formats::designbot::render_with_identity(&detail_scene, false)
+                    .map_err(ProofError::Renderer)?;
                 if detail.renderer != rendered.renderer {
-                    return Err("Designbot executable changed between proof views".into());
+                    return Err(ProofError::ChangedRenderer);
                 }
                 if !detail.bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                    return Err("detail renderer did not return a PNG".into());
+                    return Err(ProofError::InvalidPng(ProofView::Detail));
                 }
                 Ok(CompiledProofDetail {
                     rendering,
@@ -967,10 +1137,7 @@ pub fn prove(
             },
         )
         .transpose()?;
-    let recipe_sha256 = sha256(
-        &serde_json::to_vec(&recipe)
-            .map_err(|error| format!("could not encode recipe: {error}"))?,
-    );
+    let recipe_sha256 = sha256(&serde_json::to_vec(&recipe).map_err(ProofError::RecipeEncoding)?);
     Ok(CompiledProof {
         font_sha256: snapshot.font_sha256.clone(),
         document_revision: snapshot.document_revision,
@@ -991,12 +1158,10 @@ fn prove_specimen_script(
     snapshot: &CompiledProofSnapshot,
     script: crate::formats::specimen_script::SpecimenScript,
     recipe: CompiledProofRecipe,
-) -> Result<CompiledProof, String> {
-    let rendered = crate::formats::specimen_script::render(&script, &snapshot.font.bytes)?;
-    let recipe_sha256 = sha256(
-        &serde_json::to_vec(&recipe)
-            .map_err(|error| format!("could not encode recipe: {error}"))?,
-    );
+) -> Result<CompiledProof, ProofError> {
+    let rendered = crate::formats::specimen_script::render(&script, &snapshot.font.bytes)
+        .map_err(ProofError::Renderer)?;
+    let recipe_sha256 = sha256(&serde_json::to_vec(&recipe).map_err(ProofError::RecipeEncoding)?);
     Ok(CompiledProof {
         font_sha256: snapshot.font_sha256.clone(),
         document_revision: snapshot.document_revision,
@@ -1018,7 +1183,7 @@ fn scene(
     units_per_em: f64,
     right_to_left: bool,
     rendering: &CompiledProofRendering,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, ProofError> {
     let scale = proof_scale(units_per_em, rendering)?;
     // HarfRust returns RTL glyphs in visual order with positive advances. Start their pen at
     // the left edge of the right-anchored run, then move forward through that exact order.
@@ -1027,18 +1192,22 @@ fn scene(
     if right_to_left {
         let total_advance = glyphs.iter().try_fold(0.0, |total, glyph| {
             if !glyph.x_advance.is_finite() {
-                return Err("compiled glyph positioning contains a non-finite value".to_owned());
+                return Err(ProofError::InvalidGlyphPosition);
             }
             let next = total + glyph.x_advance * scale;
             if !next.is_finite() {
-                return Err("RTL proof has a non-finite total advance".to_owned());
+                return Err(ProofError::Layout(
+                    "RTL proof has a non-finite total advance",
+                ));
             }
             Ok(next)
         })?;
         if total_advance < 0.0
             || total_advance > f64::from(rendering.width_px) - 2.0 * rendering.margin_px
         {
-            return Err("RTL proof exceeds the bounded line width; wrapping is unsupported".into());
+            return Err(ProofError::Layout(
+                "RTL proof exceeds the bounded line width; wrapping is unsupported",
+            ));
         }
         x = f64::from(rendering.width_px) - rendering.margin_px - total_advance;
     }
@@ -1046,7 +1215,7 @@ fn scene(
     let mut positions = Vec::with_capacity(glyphs.len());
     for glyph in glyphs {
         if !glyph.x_advance.is_finite() {
-            return Err("compiled glyph positioning contains a non-finite value".into());
+            return Err(ProofError::InvalidGlyphPosition);
         }
         let advance = if right_to_left {
             glyph.x_advance * scale
@@ -1054,14 +1223,16 @@ fn scene(
             glyph.x_advance.max(0.0) * scale
         };
         if !right_to_left && advance > f64::from(rendering.width_px) - 2.0 * rendering.margin_px {
-            return Err("one shaped glyph exceeds the bounded proof width".into());
+            return Err(ProofError::Layout(
+                "one shaped glyph exceeds the bounded proof width",
+            ));
         }
         if !right_to_left && x + advance > f64::from(rendering.width_px) - rendering.margin_px {
             x = rendering.margin_px;
             baseline += rendering.line_height_px;
         }
         if baseline + rendering.line_height_px > f64::from(rendering.height_px) {
-            return Err("proof exceeds the bounded image height".into());
+            return Err(ProofError::Layout("proof exceeds the bounded image height"));
         }
         positions.push((x, baseline));
         x += advance;
@@ -1076,7 +1247,7 @@ fn vertical_scene(
     outlines: &[Arc<kurbo::BezPath>],
     units_per_em: f64,
     rendering: &CompiledProofRendering,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, ProofError> {
     let scale = proof_scale(units_per_em, rendering)?;
     let inset = rendering.margin_px;
     let top = f64::from(rendering.height_px) - inset;
@@ -1091,17 +1262,21 @@ fn vertical_scene(
                 .map(|glyph| glyph.y_advance * scale)
                 .sum::<f64>();
             if !delta.is_finite() {
-                return Err("compiled glyph positioning contains a non-finite value".into());
+                return Err(ProofError::InvalidGlyphPosition);
             }
             if top + delta < inset {
-                return Err("one shaped cluster exceeds the bounded proof height".into());
+                return Err(ProofError::Layout(
+                    "one shaped cluster exceeds the bounded proof height",
+                ));
             }
             if y + delta < inset {
                 x -= rendering.line_height_px;
                 y = top;
             }
             if x < inset {
-                return Err("vertical proof exceeds the bounded image width".into());
+                return Err(ProofError::Layout(
+                    "vertical proof exceeds the bounded image width",
+                ));
             }
             for glyph in cluster {
                 positions.push((x, y));
@@ -1114,14 +1289,14 @@ fn vertical_scene(
     bounded_scene(glyphs, outlines, scale, &positions, rendering)
 }
 
-fn proof_scale(units_per_em: f64, rendering: &CompiledProofRendering) -> Result<f64, String> {
+fn proof_scale(units_per_em: f64, rendering: &CompiledProofRendering) -> Result<f64, ProofError> {
     if !units_per_em.is_finite() || units_per_em <= 0.0 {
-        return Err("compiled font has an invalid units-per-em value".into());
+        return Err(ProofError::InvalidUnitsPerEm);
     }
     rendering.validate()?;
     let scale = rendering.pixels_per_em / units_per_em;
     if !scale.is_finite() {
-        return Err("proof scale is non-finite".into());
+        return Err(ProofError::InvalidScale);
     }
     Ok(scale)
 }
@@ -1132,7 +1307,7 @@ fn bounded_scene(
     scale: f64,
     positions: &[(f64, f64)],
     rendering: &CompiledProofRendering,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, ProofError> {
     use kurbo::{Affine, Shape as _};
     use serde_json::json;
 
@@ -1146,9 +1321,9 @@ fn bounded_scene(
     for (glyph, &(x, y)) in glyphs.iter().zip(positions) {
         let path = outlines
             .get(usize::from(glyph.glyph_id))
-            .ok_or_else(|| format!("compiled outline missing for glyph {}", glyph.glyph_id))?;
+            .ok_or(ProofError::MissingOutline(glyph.glyph_id))?;
         if !glyph.x_offset.is_finite() || !glyph.y_offset.is_finite() {
-            return Err("compiled glyph positioning contains a non-finite value".into());
+            return Err(ProofError::InvalidGlyphPosition);
         }
         let translated =
             Affine::translate((x + glyph.x_offset * scale, y + glyph.y_offset * scale))
@@ -1161,7 +1336,9 @@ fn bounded_scene(
                 || bounds.x1 > f64::from(rendering.width_px)
                 || bounds.y1 > f64::from(rendering.height_px))
         {
-            return Err("proof outline would be clipped by the bounded image".into());
+            return Err(ProofError::Layout(
+                "proof outline would be clipped by the bounded image",
+            ));
         }
         if rendering.ink_rgb == [0; 3] {
             paths.push(json!({"d": translated.to_svg()}));
@@ -1189,12 +1366,12 @@ fn page_scene(
     outlines: &[Arc<kurbo::BezPath>],
     units_per_em: f64,
     rendering: &CompiledProofRendering,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, ProofError> {
     use kurbo::Affine;
     use serde_json::json;
 
     if !units_per_em.is_finite() || units_per_em <= 0.0 {
-        return Err("compiled font has an invalid units-per-em value".into());
+        return Err(ProofError::InvalidUnitsPerEm);
     }
     rendering.validate()?;
     let mut paths = vec![json!({
@@ -1212,7 +1389,7 @@ fn page_scene(
                 || !glyph.x_offset.is_finite()
                 || !glyph.y_offset.is_finite()
             {
-                return Err("compiled glyph positioning contains a non-finite value".into());
+                return Err(ProofError::InvalidGlyphPosition);
             }
             advance += glyph.x_advance.max(0.0) * scale;
         }
@@ -1223,7 +1400,7 @@ fn page_scene(
         for glyph in run {
             let path = outlines
                 .get(usize::from(glyph.glyph_id))
-                .ok_or_else(|| format!("compiled outline missing for glyph {}", glyph.glyph_id))?;
+                .ok_or(ProofError::MissingOutline(glyph.glyph_id))?;
             let translated = Affine::translate((
                 x + glyph.x_offset * scale,
                 line.baseline_px + glyph.y_offset * scale,
@@ -1254,17 +1431,17 @@ fn detail_scene(
     target: usize,
     reference_pen_x: f64,
     rendering: &CompiledProofRendering,
-) -> Result<(serde_json::Value, ProofDetailCrop), String> {
+) -> Result<(serde_json::Value, ProofDetailCrop), ProofError> {
     use kurbo::{Affine, Shape as _};
     use serde_json::json;
 
     rendering.validate()?;
     if !units_per_em.is_finite() || units_per_em <= 0.0 {
-        return Err("compiled font has an invalid units-per-em value".into());
+        return Err(ProofError::InvalidUnitsPerEm);
     }
     let scale = rendering.pixels_per_em / units_per_em;
     if !scale.is_finite() {
-        return Err("proof scale is non-finite".into());
+        return Err(ProofError::InvalidScale);
     }
     let mut pen = 0.0;
     let mut positions = Vec::with_capacity(glyphs.len());
@@ -1273,22 +1450,28 @@ fn detail_scene(
             || !glyph.x_offset.is_finite()
             || !glyph.y_offset.is_finite()
         {
-            return Err("compiled glyph positioning contains a non-finite value".into());
+            return Err(ProofError::InvalidGlyphPosition);
         }
         positions.push(pen);
         pen += glyph.x_advance;
         if !pen.is_finite() {
-            return Err("detail proof has a non-finite total advance".into());
+            return Err(ProofError::DetailLayout(
+                "detail proof has a non-finite total advance",
+            ));
         }
     }
-    let selected = glyphs
-        .get(target)
-        .ok_or("selected proof occurrence is unavailable")?;
+    let selected = glyphs.get(target).ok_or(ProofError::DetailLayout(
+        "selected proof occurrence is unavailable",
+    ))?;
     outlines
         .get(usize::from(selected.glyph_id))
-        .ok_or("compiled target outline is missing")?;
+        .ok_or(ProofError::DetailLayout(
+            "compiled target outline is missing",
+        ))?;
     if !reference_pen_x.is_finite() || reference_pen_x.abs() > 1.0e9 {
-        return Err("detail proof reference pen is invalid".into());
+        return Err(ProofError::DetailLayout(
+            "detail proof reference pen is invalid",
+        ));
     }
     let origin_x = f64::from(rendering.width_px) / 2.0 - reference_pen_x * scale;
     let origin_y = rendering.first_baseline_px;
@@ -1307,7 +1490,9 @@ fn detail_scene(
     for (index, glyph) in glyphs.iter().enumerate() {
         let path = outlines
             .get(usize::from(glyph.glyph_id))
-            .ok_or("compiled detail outline is missing")?;
+            .ok_or(ProofError::DetailLayout(
+                "compiled detail outline is missing",
+            ))?;
         if path.is_empty() {
             continue;
         }
@@ -1322,7 +1507,9 @@ fn detail_scene(
             || !bounds.x1.is_finite()
             || !bounds.y1.is_finite()
         {
-            return Err("detail proof has non-finite outline bounds".into());
+            return Err(ProofError::DetailLayout(
+                "detail proof has non-finite outline bounds",
+            ));
         }
         if index == target
             && (bounds.x0 < rendering.margin_px
@@ -1330,7 +1517,9 @@ fn detail_scene(
                 || bounds.y0 < rendering.margin_px
                 || bounds.y1 > f64::from(rendering.height_px) - rendering.margin_px)
         {
-            return Err("selected proof occurrence exceeds enlarged detail bounds".into());
+            return Err(ProofError::DetailLayout(
+                "selected proof occurrence exceeds enlarged detail bounds",
+            ));
         }
         if bounds.x1 > 0.0
             && bounds.y1 > 0.0
@@ -1356,12 +1545,16 @@ fn detail_scene(
     ))
 }
 
-fn units_per_em(bytes: &[u8]) -> Result<f64, String> {
+fn units_per_em(bytes: &[u8]) -> Result<f64, ProofError> {
     use skrifa::raw::TableProvider as _;
-    let font = skrifa::FontRef::new(bytes).map_err(|error| error.to_string())?;
+    let font = skrifa::FontRef::new(bytes).map_err(|error| {
+        ProofError::CompiledFont(super::CompileError::InvalidBinary(error.to_string()))
+    })?;
     Ok(f64::from(
         font.head()
-            .map_err(|error| error.to_string())?
+            .map_err(|error| {
+                ProofError::CompiledFont(super::CompileError::InvalidBinary(error.to_string()))
+            })?
             .units_per_em(),
     ))
 }
@@ -1662,7 +1855,10 @@ mod tests {
             baseline_px: 100.0,
             align: CompiledProofAlign::Start,
         }];
-        assert!(recipe.validate().unwrap_err().contains("one line setting"));
+        assert!(matches!(
+            recipe.validate(),
+            Err(ProofError::PageLineMismatch)
+        ));
         recipe.text = "one".into();
         recipe.validate().unwrap();
     }
@@ -1718,6 +1914,7 @@ mod tests {
         assert!(
             scene(&[too_wide], &outlines, 1000.0, true, &rendering)
                 .unwrap_err()
+                .to_string()
                 .contains("wrapping is unsupported")
         );
         let mut huge = base;
@@ -1725,6 +1922,7 @@ mod tests {
         assert!(
             scene(&vec![huge; 11], &outlines, 1000.0, true, &rendering)
                 .unwrap_err()
+                .to_string()
                 .contains("non-finite total advance")
         );
     }
@@ -1818,6 +2016,7 @@ mod tests {
                 &rendering
             )
             .unwrap_err()
+            .to_string()
             .contains("selected proof occurrence exceeds")
         );
     }
@@ -2016,7 +2215,10 @@ mod tests {
         }));
         let mut drifted = recipe;
         drifted.target.as_mut().unwrap().cluster = 0;
-        assert!(prove(&snapshot, drifted).is_err());
+        assert!(matches!(
+            prove(&snapshot, drifted),
+            Err(ProofError::ChangedOccurrence)
+        ));
 
         buffer.select_range(5, 7);
         assert!(buffer.proof_selection().is_err());

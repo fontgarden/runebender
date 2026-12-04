@@ -301,6 +301,7 @@ fn sampling_limits_and_invalid_static_locations_fail_explicitly() {
                 max_generated_layers: 2
             })
             .unwrap_err()
+            .message()
             .contains("limit")
     );
     for tolerance in [0.0, -1.0, f64::NAN, f64::INFINITY] {

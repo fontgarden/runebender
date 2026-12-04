@@ -505,7 +505,7 @@ impl Workspace {
                 notifications
                     .ready(crate::application::workspace::notifications::BackgroundJob::Live);
             })
-            .map_err(|e| eprintln!("Live tools unavailable: {e}"))
+            .inspect_err(|error| tracing::warn!(%error, "Live tools unavailable"))
             .ok(),
             #[cfg(unix)]
             pending_live_approval: None,

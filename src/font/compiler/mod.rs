@@ -126,14 +126,11 @@ impl PreviewJob {
 
     /// Complete this particular job with the font or error returned by its worker.
     #[cfg(target_arch = "wasm32")]
-    pub fn finish_worker(&self, result: Result<Arc<CompiledFont>, String>) {
+    pub fn finish_worker(&self, result: Result<Arc<CompiledFont>, CompileError>) {
         *self
             .finished
             .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some((
-            result.map_err(CompileError::Backend),
-            self.exceptions.clone(),
-        ));
+            .unwrap_or_else(|error| error.into_inner()) = Some((result, self.exceptions.clone()));
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -178,7 +175,7 @@ fn draw_glyph(
     outlines: &skrifa::outline::OutlineGlyphCollection<'_>,
     id: u32,
     coords: &[skrifa::instance::NormalizedCoord],
-) -> Result<kurbo::BezPath, String> {
+) -> Result<kurbo::BezPath, CompileError> {
     use skrifa::{
         instance::{LocationRef, Size},
         outline::{DrawSettings, OutlinePen},
@@ -214,7 +211,7 @@ fn draw_glyph(
                 DrawSettings::unhinted(Size::unscaled(), LocationRef::new(coords)),
                 &mut pen,
             )
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| CompileError::InvalidBinary(error.to_string()))?;
     }
     Ok(pen.0)
 }
@@ -425,12 +422,13 @@ impl CompiledFont {
         &self,
         name: &str,
         normalized: &[f64],
-    ) -> Result<Option<kurbo::BezPath>, String> {
+    ) -> Result<Option<kurbo::BezPath>, CompileError> {
         let Some(&id) = self.glyph_ids.get(name) else {
             return Ok(None);
         };
         // Reading the table directory again for each glyph is small beside drawing it.
-        let font = skrifa::FontRef::new(&self.bytes).map_err(|error| error.to_string())?;
+        let font = skrifa::FontRef::new(&self.bytes)
+            .map_err(|error| CompileError::InvalidBinary(error.to_string()))?;
         use skrifa::MetadataProvider as _;
         let coords = normalized_coords(normalized);
         draw_glyph(&font.outline_glyphs(), id, &coords).map(Some)
@@ -440,16 +438,18 @@ impl CompiledFont {
     pub fn outlines(
         &self,
         normalized: &[f64],
-    ) -> Result<Vec<(String, Arc<kurbo::BezPath>)>, String> {
+    ) -> Result<Vec<(String, Arc<kurbo::BezPath>)>, CompileError> {
         use skrifa::MetadataProvider as _;
-        let font = skrifa::FontRef::new(&self.bytes).map_err(|error| error.to_string())?;
+        let font = skrifa::FontRef::new(&self.bytes)
+            .map_err(|error| CompileError::InvalidBinary(error.to_string()))?;
         let coords = normalized_coords(normalized);
         let outlines = font.outline_glyphs();
         self.glyph_order
             .iter()
             .enumerate()
             .map(|(index, name)| {
-                let id = u32::try_from(index).map_err(|_| "glyph id overflow")?;
+                let id = u32::try_from(index)
+                    .map_err(|_| CompileError::InvalidBinary("glyph id overflow".into()))?;
                 Ok((name.clone(), Arc::new(draw_glyph(&outlines, id, &coords)?)))
             })
             .collect()

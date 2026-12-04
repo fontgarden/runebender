@@ -389,7 +389,7 @@ impl Workspace {
             let folder = self.ai_tools.chat.model.as_deref()?;
             let name = folder.file_name()?.to_str()?;
             let endpoint = shared_server_endpoint(name)?;
-            eprintln!("chat uses the shared model server at {}", endpoint.url());
+            tracing::debug!(endpoint = %endpoint.url(), "Chat uses the shared model server");
             Some(endpoint)
         });
         let llama = if endpoint.is_none() {
@@ -613,10 +613,7 @@ impl Workspace {
             }
             "tool_call" => {
                 let name = event.get("name").and_then(Value::as_str).unwrap_or("?");
-                eprintln!(
-                    "chat tool call {name} {}",
-                    event.get("arguments").unwrap_or(&Value::Null)
-                );
+                tracing::debug!(tool = name, "Chat tool call");
                 self.ai_tools.chat.busy = Some(format!("Running {name}…"));
                 self.ai_tools.chat.entries.push(ChatEntry::Tool {
                     name: name.into(),
@@ -628,10 +625,7 @@ impl Workspace {
                 let name = event.get("name").and_then(Value::as_str).unwrap_or("?");
                 let ok = event.get("ok").and_then(Value::as_bool).unwrap_or(false);
                 let note = result_note(name, event.get("result").unwrap_or(&Value::Null));
-                eprintln!(
-                    "chat tool result {name} ok={ok} {}",
-                    short_result(event.get("result"))
-                );
+                tracing::debug!(tool = name, ok, "Chat tool result");
                 if let Some(ChatEntry::Tool {
                     ok: current_ok,
                     note: current_note,
@@ -678,10 +672,10 @@ impl Workspace {
                     });
                     match written {
                         Ok(()) => {
-                            eprintln!("chat proof image {label} for {glyph}: {}", path.display());
+                            tracing::debug!(label, glyph, path = %path.display(), "Chat proof image stored");
                         }
                         Err(error) => {
-                            eprintln!("chat proof image {label} for {glyph} not kept: {error}");
+                            tracing::warn!(label, glyph, %error, "Chat proof image could not be stored");
                         }
                     }
                 }
@@ -701,9 +695,8 @@ impl Workspace {
                     {
                         *current = visible_text(text);
                     }
-                    if let Some(draft) = event.get("draft").and_then(Value::as_str) {
-                        eprintln!("chat reply as the model wrote it: {draft}");
-                        eprintln!("chat reply restated: {text}");
+                    if event.get("draft").and_then(Value::as_str).is_some() {
+                        tracing::debug!("Chat reply restated");
                     }
                     if let Some(detail) = event
                         .get("detail")
@@ -756,18 +749,6 @@ fn visible_text(raw: &str) -> String {
     }
     output.push_str(rest);
     output.trim_start().to_string()
-}
-
-/// A tool result for the terminal log: the whole thing when it is short,
-/// otherwise its head, so a glyph's point list does not flood the log.
-fn short_result(result: Option<&Value>) -> String {
-    const HEAD: usize = 600;
-    let text = result.map(Value::to_string).unwrap_or_default();
-    if text.chars().count() <= HEAD {
-        return text;
-    }
-    let head: String = text.chars().take(HEAD).collect();
-    format!("{head}… ({} chars)", text.chars().count())
 }
 
 fn result_note(name: &str, result: &Value) -> String {

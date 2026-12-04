@@ -28,6 +28,13 @@ pub enum SourceError {
         /// Explanation from the file-format adapter.
         reason: String,
     },
+    /// Assembling a decoded Designspace and its UFOs failed.
+    Designspace {
+        /// User-selected Designspace path.
+        path: PathBuf,
+        /// Assembly failure.
+        source: DesignspaceOpenError,
+    },
     /// Publication of an open project failed.
     Save(String),
     /// Publication to a new directory failed.
@@ -38,6 +45,7 @@ impl fmt::Display for SourceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io { path, source } => write!(f, "{}: {source}", path.display()),
+            Self::Designspace { source, .. } => source.fmt(f),
             Self::Open { reason, .. } | Self::Save(reason) | Self::SaveAs(reason) => {
                 f.write_str(reason)
             }
@@ -49,6 +57,7 @@ impl Error for SourceError {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Io { source, .. } => Some(source),
+            Self::Designspace { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -114,6 +123,108 @@ impl Error for ProjectImportError {
             Self::FontInfo(error) => Some(error),
             Self::GlyphMetadata { source, .. } => Some(source),
         }
+    }
+}
+
+/// Why a Designspace and its UFO sources could not be assembled into a project.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum DesignspaceOpenError {
+    /// The editor cannot preview cross-axis mappings.
+    CrossAxisMappings,
+    /// Two axes use the same name or tag.
+    DuplicateAxis,
+    /// The selected axis is discrete.
+    DiscreteAxis(String),
+    /// An axis declaration is invalid.
+    InvalidAxis(String),
+    /// A source or instance location is invalid.
+    InvalidLocation(String),
+    /// A full source file is used at more than one location.
+    DuplicateFullSource(String),
+    /// Two full sources occupy the same location.
+    DuplicateLocation,
+    /// The Designspace declares no full sources.
+    MissingFullSource,
+    /// No full source is at the mapped default.
+    MissingDefault,
+    /// A sparse source has no full source in its UFO.
+    MissingLayerSource(String),
+    /// The UFO does not contain the declared sparse source layer.
+    MissingLayer {
+        /// Source filename declared by the Designspace.
+        filename: String,
+        /// UFO layer name declared by the Designspace.
+        layer: String,
+    },
+    /// A source loader supplied by the host could not read a UFO.
+    LoadSource {
+        /// Source filename requested from the host.
+        filename: String,
+        /// Diagnostic reported by the host.
+        reason: String,
+    },
+    /// A decoded UFO failed canonical validation.
+    InvalidSource(ProjectImportError),
+    /// Internal source identities did not match the Designspace's full sources.
+    SourceCountMismatch,
+    /// Designspace metadata failed canonical validation.
+    InvalidDesignspace(String),
+    /// The sources could not form a variation model.
+    InvalidVariationModel(String),
+}
+
+impl fmt::Display for DesignspaceOpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CrossAxisMappings => {
+                f.write_str("cross-axis mappings are not supported by the preview model")
+            }
+            Self::DuplicateAxis => f.write_str("designspace axes must have unique names and tags"),
+            Self::DiscreteAxis(name) => write!(f, "{name}: discrete axes are not yet supported"),
+            Self::InvalidAxis(reason)
+            | Self::InvalidLocation(reason)
+            | Self::InvalidDesignspace(reason)
+            | Self::InvalidVariationModel(reason)
+            | Self::LoadSource { reason, .. } => f.write_str(reason),
+            Self::DuplicateFullSource(filename) => write!(
+                f,
+                "duplicate full source file {filename} is not editable independently"
+            ),
+            Self::DuplicateLocation => f.write_str("duplicate full source locations are ambiguous"),
+            Self::MissingFullSource => f.write_str("designspace has no full sources"),
+            Self::MissingDefault => {
+                f.write_str("designspace has no source at the mapped default location")
+            }
+            Self::MissingLayerSource(filename) => {
+                write!(
+                    f,
+                    "layer source {filename} requires a full source from the same UFO"
+                )
+            }
+            Self::MissingLayer { filename, layer } => {
+                write!(f, "{filename}: missing source layer {layer}")
+            }
+            Self::InvalidSource(error) => error.fmt(f),
+            Self::SourceCountMismatch => {
+                f.write_str("canonical source count does not match Designspace sources")
+            }
+        }
+    }
+}
+
+impl Error for DesignspaceOpenError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::InvalidSource(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<DesignspaceOpenError> for String {
+    fn from(error: DesignspaceOpenError) -> Self {
+        error.to_string()
     }
 }
 

@@ -89,11 +89,16 @@ impl CompileJob {
         let job = Self(Arc::default());
         let output = job.0.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let compiled =
-                match input.and_then(|input| input.into_worker_snapshot(tolerate_unfinished)) {
-                    Ok(snapshot) => font_worker::compile_specimen(snapshot).await,
-                    Err(error) => Err(error),
-                };
+            let compiled = match input.and_then(|input| {
+                input
+                    .into_worker_snapshot(tolerate_unfinished)
+                    .map_err(String::from)
+            }) {
+                Ok(snapshot) => font_worker::compile_specimen(snapshot)
+                    .await
+                    .map_err(String::from),
+                Err(error) => Err(error),
+            };
             *output.lock().unwrap_or_else(|error| error.into_inner()) = Some(compiled);
             font_worker::preview_finished();
         });

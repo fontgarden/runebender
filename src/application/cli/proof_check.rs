@@ -156,7 +156,7 @@ impl Case {
         images: Option<&Path>,
         number: usize,
     ) -> Result<(Vec<CompiledProofGlyph>, Option<bool>), CliError> {
-        let failure = |e: String| CliError::failed(format!("{}: {e}", self.name));
+        let failure = |e: proof::ProofError| CliError::failed(format!("{}: {e}", self.name));
         if images.is_none() && self.reference_png.is_none() {
             let glyphs = proof::shape_text(snapshot, &recipe).map_err(failure)?;
             return Ok((glyphs, None));

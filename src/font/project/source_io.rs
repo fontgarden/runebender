@@ -77,7 +77,10 @@ impl Project {
                     .map(|(path, source)| source.into_source_input(path))
                     .ok_or_else(|| format!("missing validated source {filename}"))
             })
-            .map_err(|reason| SourceError::open(path, reason)),
+            .map_err(|source| SourceError::Designspace {
+                path: path.to_owned(),
+                source,
+            }),
             super::super::persistence::ImportPlan::Ufo { path, source } => {
                 Self::from_source((*source).into_source_input(path.clone()))
                     .map_err(|error| SourceError::open(&path, error.to_string()))
@@ -92,18 +95,7 @@ impl Project {
     /// Only the static export wrapper may interpret the returned source geometry and mapping.
     pub(in crate::font) fn load_for_static_export(
         path: &Path,
-    ) -> Result<
-        (
-            Self,
-            Vec<(
-                fontdrasil::coords::NormalizedLocation,
-                fontdrasil::coords::NormalizedLocation,
-            )>,
-        ),
-        SourceError,
-    > {
-        use fontdrasil::coords::NormalizedCoord;
-
+    ) -> Result<(Self, crate::font::model::designspace::CrossAxisMappings), SourceError> {
         if path
             .extension()
             .is_none_or(|extension| extension != "designspace")
@@ -121,69 +113,27 @@ impl Project {
             ));
         };
         let cross_axis_mappings = document.axis_mappings.take();
-        let fail = |reason| SourceError::open(path, reason);
         let mut project = Self::from_designspace(*document, move |filename| {
             sources
                 .remove(filename)
                 .map(|(path, source)| source.into_source_input(path))
                 .ok_or_else(|| format!("missing validated source {filename}"))
         })
-        .map_err(fail)?;
+        .map_err(|source| SourceError::Designspace {
+            path: path.to_owned(),
+            source,
+        })?;
         project.compute_compat();
         project.export_source = Some(path.to_path_buf());
         let axes = project
             .document_designspace()
             .expect("loaded Designspace retains its axes")
             .axes();
-        let normalize_dimensions = |dimensions: Vec<norad::designspace::Dimension>| {
-            let mut output = fontdrasil::coords::NormalizedLocation::new();
-            for dimension in dimensions {
-                let axis = axes
-                    .iter()
-                    .find(|axis| axis.coordinates.name == dimension.name)
-                    .ok_or_else(|| {
-                        format!("cross-axis mapping uses unknown axis {}", dimension.name)
-                    })?;
-                let tag = axis
-                    .coordinates
-                    .tag
-                    .parse()
-                    .map_err(|_| format!("invalid axis tag {}", axis.coordinates.tag))?;
-                let xvalue = dimension
-                    .xvalue
-                    .filter(|value| {
-                        value.is_finite()
-                            && dimension.uservalue.is_none()
-                            && dimension.yvalue.is_none()
-                    })
-                    .ok_or_else(|| {
-                        format!(
-                            "cross-axis mapping needs one finite design coordinate for {}",
-                            dimension.name
-                        )
-                    })?;
-                if output.get(tag).is_some() {
-                    return Err(format!(
-                        "cross-axis mapping repeats axis {}",
-                        dimension.name
-                    ));
-                }
-                let value = axis.coordinates.design_to_normalized(f64::from(xvalue));
-                output.insert(tag, NormalizedCoord::new(value));
-            }
-            Ok(output)
-        };
-        let mappings = cross_axis_mappings
-            .into_iter()
-            .flat_map(|group| group.mappings)
-            .map(|mapping| {
-                Ok((
-                    normalize_dimensions(mapping.input)?,
-                    normalize_dimensions(mapping.output)?,
-                ))
-            })
-            .collect::<Result<Vec<_>, String>>()
-            .map_err(fail)?;
+        let mappings = crate::font::model::designspace::normalize_cross_axis_mappings(
+            axes,
+            cross_axis_mappings,
+        )
+        .map_err(|reason| SourceError::open(path, reason))?;
         Ok((project, mappings))
     }
 

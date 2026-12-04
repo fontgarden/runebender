@@ -266,7 +266,7 @@ impl Project {
     pub fn babelfont_snapshot_with_hoi(
         &self,
         options: HoiBakeOptions,
-    ) -> Result<(babelfont::Font, HoiBakeReport), String> {
+    ) -> Result<(babelfont::Font, HoiBakeReport), super::CompileError> {
         let mut font = self.source_snapshot_with_features(None, true)?;
         self.propagate_component_anchors(&mut font);
         let report = self.bake_hoi_snapshot(&mut font, options)?;

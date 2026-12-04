@@ -29,7 +29,7 @@
 
 pub mod training;
 
-pub use training::{LetterInk, TrainingSample};
+pub use training::{LetterInk, TrainingError, TrainingSample};
 
 /// File extension of a neural source directory. The directory is a UFO in every other way.
 pub const EXTENSION: &str = "nufo";
@@ -168,35 +168,35 @@ impl NeuralSample {
         })
     }
 
-    fn validate(&self) -> Result<(), String> {
+    fn validate(&self) -> Result<(), SampleError> {
         let length = self.text.chars().count();
         if length > 4096 || self.regions.len() > 4096 {
-            return Err("too many characters or regions in a neural sample".into());
+            return Err(SampleError::TooManyLabels);
         }
         if self.boundary.len() < 3 || self.boundary.len() > 4096 {
-            return Err("a neural sample boundary needs 3 to 4096 corners".into());
+            return Err(SampleError::BoundarySize);
         }
         if !self.boundary.iter().copied().all(finite) {
-            return Err("a neural sample boundary has a nonfinite or unbounded corner".into());
+            return Err(SampleError::BoundaryCoordinate);
         }
         if self.cuts.len() > 4096 || !self.cuts.iter().flatten().copied().all(finite) {
-            return Err("a neural sample has too many cuts or a nonfinite cut".into());
+            return Err(SampleError::InvalidCuts);
         }
         for region in &self.regions {
             if region.owners.is_empty()
                 || region.owners.iter().any(|owner| *owner as usize >= length)
             {
-                return Err("a neural region names a letter outside its sample's text".into());
+                return Err(SampleError::InvalidOwner);
             }
             let polygon = !region.polygon.is_empty();
             if !polygon && region.seed.is_none() {
-                return Err("a neural region needs a polygon or a seed".into());
+                return Err(SampleError::MissingRegionGeometry);
             }
             if polygon && (region.polygon.len() < 3 || region.polygon.len() > 4096) {
-                return Err("a neural region polygon needs 3 to 4096 corners".into());
+                return Err(SampleError::RegionSize);
             }
             if !region.polygon.iter().copied().all(finite) || !region.seed.into_iter().all(finite) {
-                return Err("a neural region has a nonfinite or unbounded coordinate".into());
+                return Err(SampleError::RegionCoordinate);
             }
         }
         Ok(())
@@ -234,6 +234,47 @@ impl Default for NeuralItem {
 struct LegacyItem {
     version: u32,
 }
+
+/// A neural sample violates a schema or geometry limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SampleError {
+    /// The sample has too many characters or regions.
+    TooManyLabels,
+    /// The boundary does not have a supported number of corners.
+    BoundarySize,
+    /// A boundary coordinate is non-finite or out of bounds.
+    BoundaryCoordinate,
+    /// The sample has too many cuts or an invalid cut coordinate.
+    InvalidCuts,
+    /// A region has no owner or refers to a character outside the sample.
+    InvalidOwner,
+    /// A region has neither a polygon nor a seed.
+    MissingRegionGeometry,
+    /// A region polygon does not have a supported number of corners.
+    RegionSize,
+    /// A region coordinate is non-finite or out of bounds.
+    RegionCoordinate,
+}
+
+impl std::fmt::Display for SampleError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TooManyLabels => "too many characters or regions in a neural sample",
+            Self::BoundarySize => "a neural sample boundary needs 3 to 4096 corners",
+            Self::BoundaryCoordinate => {
+                "a neural sample boundary has a nonfinite or unbounded corner"
+            }
+            Self::InvalidCuts => "a neural sample has too many cuts or a nonfinite cut",
+            Self::InvalidOwner => "a neural region names a letter outside its sample's text",
+            Self::MissingRegionGeometry => "a neural region needs a polygon or a seed",
+            Self::RegionSize => "a neural region polygon needs 3 to 4096 corners",
+            Self::RegionCoordinate => "a neural region has a nonfinite or unbounded coordinate",
+        })
+    }
+}
+
+impl std::error::Error for SampleError {}
 
 /// Validation or I/O failure for a neural font source.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -273,7 +314,7 @@ pub enum NufoError {
         /// Index in the canvas's sample list.
         index: usize,
         /// The first schema or geometry validation failure.
-        reason: String,
+        source: SampleError,
     },
 }
 
@@ -289,7 +330,7 @@ impl std::fmt::Display for NufoError {
                 write!(f, "unsupported neural item version {version}")
             }
             Self::TooManySamples => f.write_str("too many samples in a neural item"),
-            Self::InvalidSample { reason, .. } => f.write_str(reason),
+            Self::InvalidSample { source, .. } => source.fmt(f),
         }
     }
 }
@@ -298,6 +339,7 @@ impl std::error::Error for NufoError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Canvas { source, .. } => Some(source.as_ref()),
+            Self::InvalidSample { source, .. } => Some(source),
             _ => None,
         }
     }
@@ -343,7 +385,7 @@ impl NeuralItem {
             .try_for_each(|(index, sample)| {
                 sample
                     .validate()
-                    .map_err(|reason| NufoError::InvalidSample { index, reason })
+                    .map_err(|source| NufoError::InvalidSample { index, source })
             })
     }
 }

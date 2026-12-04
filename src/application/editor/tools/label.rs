@@ -1160,7 +1160,7 @@ mod tests {
         let source = nufo::Source::load(&path).unwrap();
         let canvas = &source.canvases[0];
         let error = nufo::training::prepare(&canvas.item.samples[0], &canvas.contours).unwrap_err();
-        assert!(error.contains('س'), "{error}");
+        assert_eq!(error, nufo::TrainingError::UnlabeledLetters(vec![(1, 'س')]));
 
         Arc::make_mut(&mut app.session).next_label_letter();
         app.edit_label(|s| s.add_label_lasso(&loop_around(350.0, 640.0, -40.0, 300.0)));

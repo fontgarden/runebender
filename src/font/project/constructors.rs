@@ -96,6 +96,7 @@ impl Project {
             },
             Some(variable),
         )
+        .map_err(String::from)
     }
 
     fn from_canonical_single_source(

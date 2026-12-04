@@ -33,28 +33,65 @@ pub struct TrainingSample {
     pub letters: Vec<LetterInk>,
 }
 
+/// A labeled sample cannot supply the training ink its text requires.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TrainingError {
+    /// There is no text to associate with the sample.
+    EmptyText,
+    /// The sample boundary contains no eligible contour.
+    EmptyBoundary,
+    /// One or more letters have no labeled region.
+    UnlabeledLetters(Vec<(u32, char)>),
+    /// A contour region's seed does not identify a contour within this sample.
+    MissingContour {
+        /// Character index in the full sample text.
+        index: u32,
+        /// Character whose contour was missing.
+        letter: char,
+    },
+}
+
+impl std::fmt::Display for TrainingError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyText => f.write_str("the sample has no text"),
+            Self::EmptyBoundary => f.write_str("the sample's boundary holds no ink"),
+            Self::UnlabeledLetters(letters) => {
+                let text: String = letters.iter().map(|&(_, letter)| letter).collect();
+                write!(f, "{} letters have no region yet: {text}", letters.len())
+            }
+            Self::MissingContour { letter, .. } => write!(
+                f,
+                "a contour region of {letter} points at no contour of its sample"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TrainingError {}
+
 /// The training input of one sample, given every contour of its canvas.
 ///
 /// Every letter must own at least one region, and every contour region must point into one of
 /// the sample's contours. The error says which part is missing.
-pub fn prepare(sample: &NeuralSample, contours: &[BezPath]) -> Result<TrainingSample, String> {
+pub fn prepare(
+    sample: &NeuralSample,
+    contours: &[BezPath],
+) -> Result<TrainingSample, TrainingError> {
     if sample.text.trim().is_empty() {
-        return Err("the sample has no text".into());
+        return Err(TrainingError::EmptyText);
     }
     let own: Vec<&BezPath> = sample
         .contours_in(contours)
         .map(|(_, contour)| contour)
         .collect();
     if own.is_empty() {
-        return Err("the sample's boundary holds no ink".into());
+        return Err(TrainingError::EmptyBoundary);
     }
     let unlabeled = sample.unlabeled();
     if !unlabeled.is_empty() {
-        let letters: String = unlabeled.iter().map(|(_, c)| *c).collect();
-        return Err(format!(
-            "{} letters have no region yet: {letters}",
-            unlabeled.len()
-        ));
+        return Err(TrainingError::UnlabeledLetters(unlabeled));
     }
     let mut outline = BezPath::new();
     for contour in &own {
@@ -77,9 +114,7 @@ pub fn prepare(sample: &NeuralSample, contours: &[BezPath]) -> Result<TrainingSa
                 let owned = own
                     .iter()
                     .find(|contour| contour.contains(at))
-                    .ok_or_else(|| {
-                        format!("a contour region of {letter} points at no contour of its sample")
-                    })?;
+                    .ok_or(TrainingError::MissingContour { index, letter })?;
                 ink.contours.push((*owned).clone());
             } else {
                 ink.regions.push(
@@ -176,9 +211,9 @@ mod tests {
             }],
         };
         let error = prepare(&sample, &[rect(0.0, 0.0, 10.0, 10.0)]).unwrap_err();
-        assert!(error.contains('b'), "{error}");
+        assert_eq!(error, TrainingError::UnlabeledLetters(vec![(1, 'b')]));
         sample.boundary = vec![[500.0, 500.0], [600.0, 500.0], [600.0, 600.0]];
         let error = prepare(&sample, &[rect(0.0, 0.0, 10.0, 10.0)]).unwrap_err();
-        assert!(error.contains("no ink"), "{error}");
+        assert_eq!(error, TrainingError::EmptyBoundary);
     }
 }

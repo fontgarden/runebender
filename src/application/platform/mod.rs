@@ -15,7 +15,7 @@ pub(crate) mod qa;
 /// Browser font compilation and completion signals provided by the page.
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod font_worker {
-    use runebender::font::compiler::CompiledFont;
+    use runebender::font::compiler::{CompileError, CompiledFont};
     use std::sync::Arc;
     use wasm_bindgen::prelude::*;
     use web_sys::js_sys::Uint8Array;
@@ -38,13 +38,13 @@ pub(crate) mod font_worker {
     }
 
     /// Compile a project or reading specimen snapshot in the page's module worker.
-    pub(crate) async fn compile_specimen(snapshot: Vec<u8>) -> Result<Arc<CompiledFont>, String> {
-        let bytes = compile_preview(snapshot)
-            .await
-            .map_err(|error| error.as_string().unwrap_or_else(|| format!("{error:?}")))?;
-        CompiledFont::from_bytes(bytes.to_vec())
-            .map(Arc::new)
-            .map_err(Into::into)
+    pub(crate) async fn compile_specimen(
+        snapshot: Vec<u8>,
+    ) -> Result<Arc<CompiledFont>, CompileError> {
+        let bytes = compile_preview(snapshot).await.map_err(|error| {
+            CompileError::Backend(error.as_string().unwrap_or_else(|| format!("{error:?}")))
+        })?;
+        CompiledFont::from_bytes(bytes.to_vec()).map(Arc::new)
     }
 }
 

@@ -77,7 +77,7 @@ mod source_io;
 pub use source_io::LayoutSnapshot;
 #[path = "../sources.rs"]
 mod sources;
-pub use import_error::{ProjectImportError, SourceError};
+pub use import_error::{DesignspaceOpenError, ProjectImportError, SourceError};
 
 /// One designspace axis, in design coordinates.
 #[derive(Debug, Clone)]
@@ -567,7 +567,7 @@ impl Project {
     pub fn from_designspace(
         doc: norad::designspace::DesignSpaceDocument,
         load_source: impl FnMut(&str) -> Result<SourceInput, String>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DesignspaceOpenError> {
         Self::from_designspace_with_variable(doc, load_source, None)
     }
 
@@ -575,23 +575,23 @@ impl Project {
         doc: norad::designspace::DesignSpaceDocument,
         mut load_source: impl FnMut(&str) -> Result<SourceInput, String>,
         canonical_variable: Option<VariableData>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, DesignspaceOpenError> {
         if doc
             .axis_mappings
             .as_ref()
             .is_some_and(|mappings| !mappings.is_empty())
         {
-            return Err("cross-axis mappings are not supported by the preview model".into());
+            return Err(DesignspaceOpenError::CrossAxisMappings);
         }
         let mut names = HashSet::new();
         let mut tags = HashSet::new();
         let mut axes = Vec::new();
         for a in &doc.axes {
             if !names.insert(a.name.clone()) || !tags.insert(a.tag.clone()) {
-                return Err("designspace axes must have unique names and tags".into());
+                return Err(DesignspaceOpenError::DuplicateAxis);
             }
             if a.values.as_ref().is_some_and(|values| !values.is_empty()) {
-                return Err(format!("{}: discrete axes are not yet supported", a.name));
+                return Err(DesignspaceOpenError::DiscreteAxis(a.name.clone()));
             }
             let mut map: Vec<_> = a
                 .map
@@ -608,7 +608,7 @@ impl Project {
                 max: f64::from(a.maximum.unwrap_or(a.default)),
                 map,
             };
-            user.validate()?;
+            user.validate().map_err(DesignspaceOpenError::InvalidAxis)?;
             axes.push(AxisInfo {
                 name: a.name.clone(),
                 tag: a.tag.clone().into(),
@@ -618,32 +618,32 @@ impl Project {
                 user,
             });
         }
-        let normalize = |dimensions: &[norad::designspace::Dimension]| -> Result<Location, String> {
+        let normalize = |dimensions: &[norad::designspace::Dimension]| -> Result<Location, DesignspaceOpenError> {
             let mut seen = HashSet::new();
             for dimension in dimensions {
                 if !names.contains(&dimension.name) || !seen.insert(&dimension.name) {
-                    return Err(format!(
+                    return Err(DesignspaceOpenError::InvalidLocation(format!(
                         "unknown or duplicate source axis {}",
                         dimension.name
-                    ));
+                    )));
                 }
                 if dimension.yvalue.is_some()
                     || (dimension.xvalue.is_some() && dimension.uservalue.is_some())
                 {
-                    return Err(format!(
+                    return Err(DesignspaceOpenError::InvalidLocation(format!(
                         "{}: anisotropic or ambiguous source coordinates are unsupported",
                         dimension.name
-                    ));
+                    )));
                 }
                 if dimension.xvalue.is_none() && dimension.uservalue.is_none() {
-                    return Err(format!("{}: missing coordinate value", dimension.name));
+                    return Err(DesignspaceOpenError::InvalidLocation(format!("{}: missing coordinate value", dimension.name)));
                 }
                 if dimension
                     .xvalue
                     .or(dimension.uservalue)
                     .is_some_and(|value| !value.is_finite())
                 {
-                    return Err(format!("{}: non-finite source coordinate", dimension.name));
+                    return Err(DesignspaceOpenError::InvalidLocation(format!("{}: non-finite source coordinate", dimension.name)));
                 }
             }
             Ok(axes
@@ -673,16 +673,20 @@ impl Project {
         let mut files = Vec::new();
         for source in doc.sources.iter().filter(|s| s.layer.is_none()) {
             if files.contains(&source.filename) {
-                return Err(format!(
-                    "duplicate full source file {} is not editable independently",
-                    source.filename
+                return Err(DesignspaceOpenError::DuplicateFullSource(
+                    source.filename.clone(),
                 ));
             }
             let location = normalize(&source.location)?;
             if master_locations.contains(&location) {
-                return Err("duplicate full source locations are ambiguous".into());
+                return Err(DesignspaceOpenError::DuplicateLocation);
             }
-            inputs.push(load_source(&source.filename)?);
+            inputs.push(load_source(&source.filename).map_err(|reason| {
+                DesignspaceOpenError::LoadSource {
+                    filename: source.filename.clone(),
+                    reason,
+                }
+            })?);
             files.push(source.filename.clone());
             master_names.push(
                 source
@@ -694,26 +698,24 @@ impl Project {
             master_locations.push(location);
         }
         if inputs.is_empty() {
-            return Err("designspace has no full sources".into());
+            return Err(DesignspaceOpenError::MissingFullSource);
         }
         let default_index = master_locations
             .iter()
             .position(|loc| loc.values().all(|v| v.abs() < 1e-9))
-            .ok_or("designspace has no source at the mapped default location")?;
+            .ok_or(DesignspaceOpenError::MissingDefault)?;
         let mut brace = Vec::new();
         for source in doc.sources.iter().filter(|s| s.layer.is_some()) {
             let layer = source.layer.as_ref().expect("filtered layer source");
             let master = files
                 .iter()
                 .position(|file| file == &source.filename)
-                .ok_or_else(|| {
-                    format!(
-                        "layer source {} requires a full source from the same UFO",
-                        source.filename
-                    )
-                })?;
+                .ok_or_else(|| DesignspaceOpenError::MissingLayerSource(source.filename.clone()))?;
             if inputs[master].font.layers.get(layer).is_none() {
-                return Err(format!("{}: missing source layer {layer}", source.filename));
+                return Err(DesignspaceOpenError::MissingLayer {
+                    filename: source.filename.clone(),
+                    layer: layer.clone(),
+                });
             }
             brace.push(BraceSource {
                 master,
@@ -726,10 +728,10 @@ impl Project {
             None => super::persistence::ufo_codec::decode_sources(
                 inputs.iter().map(|source| &source.font),
             )
-            .map_err(|error| error.to_string())?,
+            .map_err(DesignspaceOpenError::InvalidSource)?,
         };
         if variable.source_ids.len() != inputs.len() {
-            return Err("canonical source count does not match Designspace sources".into());
+            return Err(DesignspaceOpenError::SourceCountMismatch);
         }
         let source_identities = variable
             .source_ids
@@ -750,16 +752,20 @@ impl Project {
             super::model::designspace::CanonicalDesignspace::from_norad_with_source_identities(
                 &doc,
                 source_identities,
-            )?;
+            )
+            .map_err(DesignspaceOpenError::InvalidDesignspace)?;
         variable.install_designspace(canonical_designspace);
         let model = if inputs.len() > 1 || !brace.is_empty() {
-            Some(VariationModel::new(&master_locations)?)
+            Some(
+                VariationModel::new(&master_locations)
+                    .map_err(DesignspaceOpenError::InvalidVariationModel)?,
+            )
         } else {
             None
         };
         let location = axes.iter().map(|axis| (axis.name.clone(), 0.0)).collect();
         let mut sources = inputs.into_iter().map(SourceState::from_input);
-        let first = sources.next().ok_or("designspace has no full sources")?;
+        let first = sources.next().expect("full sources checked above");
         let mut project = Self::single_source(variable, first, Arc::from(""));
         project.sources.extend(sources);
         project.active = default_index;

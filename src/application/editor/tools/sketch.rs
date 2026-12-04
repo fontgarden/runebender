@@ -657,7 +657,7 @@ impl Workspace {
                 "Select {glyph} in a right-to-left Arabic line. Your sketch will stay here"
             ));
         }
-        CompiledProofRecipe::from_text_selection(selection)
+        CompiledProofRecipe::from_text_selection(selection).map_err(String::from)
     }
 
     #[cfg(unix)]

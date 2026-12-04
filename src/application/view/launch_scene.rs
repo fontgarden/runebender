@@ -300,7 +300,7 @@ fn proof_sample(app: &mut Workspace) {
                 ]}]
         }),
     });
-    eprintln!("proof sample proposal: {proposed}");
+    tracing::debug!(%proposed, "Proof sample proposal");
     app.refresh_proposals();
     app.select_review_proposal(Some("wider-sample".into()));
 }

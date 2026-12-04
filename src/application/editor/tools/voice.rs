@@ -426,7 +426,10 @@ impl Workspace {
                         self.note = "Nothing heard".into();
                         return;
                     }
-                    eprintln!("voice heard: {text}");
+                    tracing::debug!(
+                        characters = text.chars().count(),
+                        "Voice transcription received"
+                    );
                     if !self.ai_tools.chat.prompt.is_empty()
                         && !self.ai_tools.chat.prompt.ends_with(' ')
                     {
