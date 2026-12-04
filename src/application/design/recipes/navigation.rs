@@ -20,8 +20,8 @@ use crate::application::design::typography::label;
 use crate::application::design::{
     ControlKind, ControlStyle, Ground, HEADER_TAB_HEIGHT, HEADER_TAB_ICON_WIDTH,
     HEADER_TAB_TEXT_INSET, RAIL_TAB_BUTTON_HEIGHT, RAIL_TAB_HEIGHT, RAIL_TAB_INSET, Region,
-    SEARCH_TOGGLE_WIDTH, SIDEBAR_ROW_INSET, SMALL_ICON_SIZE, STATUS_SLIDER_WIDTH, Space, column,
-    row,
+    SEARCH_TOGGLE_WIDTH, SMALL_ICON_SIZE, STATUS_SLIDER_WIDTH, Space, column, row,
+    sidebar_row_inset,
 };
 use crate::application::widgets::even_row::even_row;
 use crate::application::widgets::icon_paint;
@@ -216,7 +216,7 @@ pub(crate) fn list_total(
                 .color(pal.text_muted),
         ),
     ))
-    .padding(Padding::horizontal(Length::px(SIDEBAR_ROW_INSET)))
+    .padding(Padding::horizontal(Length::px(sidebar_row_inset(pal))))
     .dims(Dimensions::new(
         Dim::Stretch,
         Dim::Fixed(Length::px(pal.layout.row_height)),

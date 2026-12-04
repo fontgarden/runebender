@@ -551,7 +551,9 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
             document_readout(app, text).flex(1.0),
             #[cfg(unix)]
             live_approval_button(app),
-            label("Blur").color(pal.text_muted),
+            label("Blur")
+                .text_size(pal.typography.caption_size)
+                .color(pal.text_muted),
             recipes::neutral_slider(
                 pal,
                 0.0,

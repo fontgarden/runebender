@@ -99,11 +99,14 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         properties.insert_stack::<Button>(stack);
     }
 
+    let spare = pal.layout.control_height - pal.typography.body_line_height() - 2.0 * pal.stroke;
+    let vertical_inset = (spare * 0.5).clamp(0.0, INPUT_INSET);
+    let baseline = (vertical_inset - 1.0).clamp(0.0, INPUT_BASELINE_OFFSET);
     let input_padding = |extra_stroke| Padding {
         left: Length::px(INPUT_HORIZONTAL_INSET - extra_stroke),
         right: Length::px(INPUT_HORIZONTAL_INSET - extra_stroke),
-        top: Length::px(INPUT_INSET + INPUT_BASELINE_OFFSET - extra_stroke),
-        bottom: Length::px(INPUT_INSET - INPUT_BASELINE_OFFSET - extra_stroke),
+        top: Length::px(vertical_inset + baseline - extra_stroke),
+        bottom: Length::px(vertical_inset - baseline - extra_stroke),
     };
     properties.insert::<TextInput, _>(input_padding(0.0));
     properties.insert::<TextInput, _>(Background::Color(pal.field()));
@@ -122,10 +125,9 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         if pal.field_outline == pal.focus_ring {
             // Themes may reuse one ink for both rings. Spend existing padding on the
             // emphasized stroke so focus is visible without moving the text or caret.
-            let extra = (pal.stroke_emphasis - pal.stroke).clamp(
-                Stroke::Hairline.px(),
-                INPUT_HORIZONTAL_INSET.min(INPUT_INSET - INPUT_BASELINE_OFFSET),
-            );
+            let extra = (pal.stroke_emphasis - pal.stroke)
+                .max(Stroke::Hairline.px())
+                .min(INPUT_HORIZONTAL_INSET.min(vertical_inset - baseline));
             stack.push_layer(
                 focused,
                 (

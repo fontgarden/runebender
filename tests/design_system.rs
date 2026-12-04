@@ -39,7 +39,7 @@ const RULES: &[(&str, &str)] = &[
         "literal radius",
         "pal.control_radius, pal.corner_radius, or a ControlStyle",
     ),
-    ("literal text size", "a design::TextSize step"),
+    ("literal text size", "a typography size from the theme"),
     ("literal dimension", "a named layout metric"),
     ("literal color", "a theme token through the Palette"),
     ("stock button", "recipes::button with a ControlStyle"),

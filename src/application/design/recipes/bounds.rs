@@ -89,7 +89,9 @@ fn reference_picker(
             (Quadrant::BottomRight, "Bottom right reference"),
         ],
     ];
-    let edge = pal.layout.control_height * 2.0 + pal.layout.caption_gap;
+    // Leave the two field columns space at the dock's minimum width, including in a dense or large-type theme.
+    let content_width = crate::application::design::DOCK_WIDTH - 2.0 * pal.layout.panel_inset;
+    let edge = (pal.layout.control_height * 2.0 + pal.layout.caption_gap).min(content_width / 3.0);
     let target = edge / 3.0;
     let mark = ControlSize::Dot.px().min(target);
     let near = COORD_PICKER_INSET + mark / 2.0;

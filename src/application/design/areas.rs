@@ -39,9 +39,7 @@ pub(crate) mod footer {
 /// The graph canvas: nodes as cards, wires between them.
 pub(crate) mod graph {
     use crate::application::design::theme::Palette;
-    use crate::application::design::{
-        GRID_CELL_SELECTED_SHADOW_OFFSET, GRID_CELL_SHADOW_OFFSET, TextSize,
-    };
+    use crate::application::design::{GRID_CELL_SELECTED_SHADOW_OFFSET, GRID_CELL_SHADOW_OFFSET};
 
     /// A node's corner radius, at zoom 1.
     ///
@@ -86,11 +84,11 @@ pub(crate) mod graph {
     /// Why: node text belongs to the drawing, so it zooms with it, but
     /// it stops shrinking where it can no longer be read and stops
     /// growing where it would crowd the node.
-    pub(crate) fn text_px(zoom: f64) -> f32 {
+    pub(crate) fn text_px(pal: &Palette, zoom: f64) -> f32 {
         const MIN: f64 = 6.0;
         const MAX: f64 = 40.0;
         crate::application::design::px32(
-            (f64::from(TextSize::Body.px()) * zoom).clamp(MIN, MAX),
+            (f64::from(pal.typography.body_size) * zoom).clamp(MIN, MAX),
         )
     }
 }

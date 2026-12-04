@@ -400,7 +400,7 @@ mod tests {
                 crate::application::design::UI_FONT_FAMILY.into(),
             ))
             .with_style(StyleProperty::FontSize(
-                crate::application::design::TextSize::Body.px(),
+                runebender::ui::theme::Typography::default().body_size,
             ))
             .prepare()
             .with_props(ContentColor::new(Color::BLACK));
@@ -448,7 +448,7 @@ mod tests {
                 crate::application::design::UI_FONT_FAMILY.into(),
             ))
             .with_style(StyleProperty::FontSize(
-                crate::application::design::TextSize::Body.px(),
+                runebender::ui::theme::Typography::default().body_size,
             ))
             .prepare()
             .with_props(ContentColor::new(Color::BLACK));

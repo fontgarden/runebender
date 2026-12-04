@@ -22,7 +22,7 @@ pub(crate) fn selectable_text<State, Action>(
     SelectableText {
         content: content.into(),
         color: None,
-        size: crate::application::design::TextSize::Body.px(),
+        size: runebender::ui::theme::Typography::default().body_size,
         phantom: PhantomData,
     }
 }

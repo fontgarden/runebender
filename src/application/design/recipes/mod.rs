@@ -223,7 +223,7 @@ where
 
 /// A folding section of list rows, for the left panel's categories, scripts and filters.
 ///
-/// The row faces reach [`SIDEBAR_ROW_INSET`](crate::application::design::SIDEBAR_ROW_INSET)
+/// The row faces reach the [row inset](crate::application::design::sidebar_row_inset)
 /// past the panel's content column on both sides.
 /// The header's marker and title, and every row's marker, name and count, stay on that column,
 /// so no row is indented under its header.
@@ -236,7 +236,7 @@ pub(crate) fn list_section<V>(
 where
     V: WidgetView<Workspace> + 'static,
 {
-    use crate::application::design::SIDEBAR_ROW_INSET;
+    use crate::application::design::sidebar_row_inset;
     let pal = &app.palette;
     let open = !app.collapsed.contains(key);
     let header = sized_box(section_toggle_height(
@@ -251,7 +251,7 @@ where
         },
     ))
     .padding(masonry::properties::Padding::horizontal(Length::px(
-        SIDEBAR_ROW_INSET,
+        sidebar_row_inset(pal),
     )));
     column(
         Region::List,
@@ -265,7 +265,7 @@ where
             )
             .padding(masonry::properties::Padding::from_vh(
                 Length::px(pal.layout.panel_inset),
-                Length::px((pal.layout.panel_inset - SIDEBAR_ROW_INSET).max(0.0)),
+                Length::px(pal.layout.panel_inset - sidebar_row_inset(pal)),
             )),
             hairline(pal),
         ),
@@ -613,7 +613,7 @@ pub(crate) fn list_row_marked<F: Fn(&mut Workspace) + Send + Sync + 'static>(
             move |app: &mut Workspace| on_click(app),
         )
         .padding(masonry::properties::Padding::horizontal(Length::px(
-            crate::application::design::SIDEBAR_ROW_INSET,
+            crate::application::design::sidebar_row_inset(pal),
         ))),
     )
     .dims(Dimensions::new(

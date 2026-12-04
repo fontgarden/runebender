@@ -27,8 +27,6 @@ use masonry::widgets::{InsertNewline, TextAction, TextArea};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Color, Pod, ViewCtx};
 
-use crate::application::design::TextSize;
-
 type Callback<State, Action> = Box<dyn Fn(&mut State, String) -> Action + Send + Sync + 'static>;
 
 const MAX_HISTORY_STEPS: usize = 64;
@@ -37,6 +35,7 @@ const MAX_HISTORY_BYTES: usize = 1024 * 1024;
 /// Build a multiline, monospace editor for code or structured parameters.
 pub(crate) fn source_text_area<F, State, Action>(
     contents: String,
+    size: f32,
     on_changed: F,
 ) -> SourceTextAreaView<State, Action>
 where
@@ -45,6 +44,7 @@ where
 {
     SourceTextAreaView {
         contents,
+        size,
         on_changed: Box::new(on_changed),
         text_color: None,
         accessibility_name: None,
@@ -56,6 +56,7 @@ where
 #[must_use = "View values do nothing unless provided to Xilem."]
 pub(crate) struct SourceTextAreaView<State: 'static, Action> {
     contents: String,
+    size: f32,
     on_changed: Callback<State, Action>,
     text_color: Option<Color>,
     accessibility_name: Option<&'static str>,
@@ -89,7 +90,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx>
         if let Some(color) = self.text_color {
             props.insert(ContentColor { color });
         }
-        let mut editor = SourceTextArea::new(&self.contents).with_text_size(TextSize::Body.px());
+        let mut editor = SourceTextArea::new(&self.contents, self.size);
         editor.accessibility_name = self.accessibility_name;
         let pod = Pod::new_with_props(editor, props);
         ctx.record_action_source(pod.new_widget.id());
@@ -114,6 +115,13 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx>
         if self.accessibility_name != prev.accessibility_name {
             element.widget.accessibility_name = self.accessibility_name;
             element.ctx.request_accessibility_update();
+        }
+        if self.size != prev.size {
+            // The upstream builder owns its editor; move it through the style change to retain the caret, selection, and undo history.
+            let editor = std::mem::replace(&mut element.widget.inner, TextArea::new_editable(""));
+            element.widget.inner = editor.with_style(StyleProperty::FontSize(self.size));
+            element.widget.text_size = self.size;
+            element.ctx.request_layout();
         }
         SourceTextArea::replace_external_content(&mut element, &self.contents);
     }
@@ -157,23 +165,14 @@ pub(crate) struct SourceTextArea {
 }
 
 impl SourceTextArea {
-    /// Create a no-wrap multiline editor using the standard body size.
-    pub(crate) fn new(contents: &str) -> Self {
-        let text_size = TextSize::Body.px();
+    /// Create a no-wrap multiline editor at the theme’s body size.
+    pub(crate) fn new(contents: &str, text_size: f32) -> Self {
         Self {
             inner: Self::text_area(contents, text_size),
             text_size,
             history: TextHistory::default(),
             accessibility_name: None,
         }
-    }
-
-    /// Choose a text size before installing the widget in a view tree.
-    pub(crate) fn with_text_size(mut self, text_size: f32) -> Self {
-        let contents = self.inner.text().into_iter().collect::<String>();
-        self.inner = Self::text_area(&contents, text_size);
-        self.text_size = text_size;
-        self
     }
 
     fn text_area(contents: &str, text_size: f32) -> TextArea<true> {
@@ -468,7 +467,7 @@ mod tests {
     fn focused_source_area_has_local_bounded_history_without_font_actions() {
         let area = SourceTextArea {
             accessibility_name: Some("OpenType Feature Code"),
-            ..SourceTextArea::new("")
+            ..SourceTextArea::new("", runebender::ui::theme::Typography::default().body_size)
         }
         .prepare();
         let area_id = area.id();

@@ -214,6 +214,7 @@ fn sample_controls(
                 portal(
                     source_text_area(
                         app.review.reading.custom.clone(),
+                        pal.typography.body_size,
                         |app: &mut Workspace, text: String| {
                             app.review.reading.custom = text.chars().take(4096).collect();
                         },

@@ -103,11 +103,20 @@ pub(crate) fn tab<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     let style = ControlStyle::new(pal, ControlKind::Toggle)
         .disabled(pal, disabled)
         .proof_selected(pal, selected);
-    sized_box(button(style, label(text.to_owned()).color(style.ink()), on_click).padding(Space::Md))
-        .dims(Dimensions::new(
-            Dim::Auto,
-            Dim::Fixed(Length::px(pal.layout.control_height)),
-        ))
+    sized_box(
+        button(
+            style,
+            label(text.to_owned())
+                .text_size(pal.typography.body_size)
+                .color(style.ink()),
+            on_click,
+        )
+        .padding(Space::Md),
+    )
+    .dims(Dimensions::new(
+        Dim::Auto,
+        Dim::Fixed(Length::px(pal.layout.control_height)),
+    ))
 }
 
 /// A wrapping action or choice. Long task names must not widen the proof page.

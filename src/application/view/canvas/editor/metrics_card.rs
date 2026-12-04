@@ -9,8 +9,9 @@ use crate::application::design::Space;
 /// The shaped label under each numeric field, centered on the field's own rectangle.
 pub(super) fn metric_captions(
     fields: &[(MetricField, Rect)],
+    caption_size: f32,
 ) -> impl Iterator<Item = (&'static str, Rect)> {
-    fields.iter().filter_map(|&(field, rect)| {
+    fields.iter().filter_map(move |&(field, rect)| {
         let label = match field {
             MetricField::Lsb => "LSB",
             MetricField::Width => "Width",
@@ -18,7 +19,7 @@ pub(super) fn metric_captions(
             _ => return None,
         };
         let center = rect.center() + kurbo::Vec2::new(0.0, rect.height() + Space::Sm.px());
-        let width = text_label::width(label, TextSize::Caption.px());
+        let width = text_label::width(label, caption_size);
         Some((
             label,
             Rect::from_center_size(center, (width, rect.height())),
@@ -65,7 +66,7 @@ impl EditorWidget {
         let mut group_left = box_at(-1.0) + down;
         let mut group_right = box_at(3.0) + down;
         // The group names share the caption row and get equal room on either side.
-        let width = metric_captions(&fields)
+        let width = metric_captions(&fields, self.palette.typography.caption_size)
             .map(|(_, label)| (label.x0 - group_left.x0).min(group_right.x1 - label.x1))
             .fold(f64::INFINITY, f64::min)
             - METRICS_FIELD_GAP;
@@ -495,7 +496,7 @@ impl EditorWidget {
         // no measured ink bounds, so the left value is the origin and the
         // right value is its full advance.
         if let Some(boxes) = self.metric_boxes() {
-            for (label, rect) in metric_captions(&boxes) {
+            for (label, rect) in metric_captions(&boxes, pal.typography.caption_size) {
                 text_label::draw(
                     painter,
                     rect.center(),

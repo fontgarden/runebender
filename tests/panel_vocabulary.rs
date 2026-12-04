@@ -17,7 +17,7 @@ use syn::visit::{self, Visit};
 
 /// Raw view calls in each panel module that predates `recipes::rows`.
 const BUDGET: &[(&str, usize)] = &[
-    ("chat.rs", 35),
+    ("chat.rs", 32),
     ("graph.rs", 37),
     ("label.rs", 5),
     ("preview.rs", 5),

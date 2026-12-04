@@ -315,7 +315,7 @@ impl Default for Layout {
 }
 
 impl Layout {
-    fn resolved(mut self) -> Self {
+    fn resolved(mut self, typography: Typography, stroke: f32) -> Self {
         for value in [
             &mut self.panel_inset,
             &mut self.section_gap,
@@ -328,6 +328,13 @@ impl Layout {
         ] {
             *value *= self.density;
         }
+        let border = 2.0 * f64::from(stroke);
+        let body = typography.body_line_height();
+        let title = typography.title_line_height();
+        self.compact_height = self.compact_height.max(body + border);
+        self.row_height = self.row_height.max(body.max(title) + border);
+        // Reserve one pixel on each side for a same-color keyboard focus outline.
+        self.control_height = self.control_height.max(body + border + 2.0);
         self
     }
 }
@@ -346,6 +353,21 @@ pub struct Typography {
     pub title_size: f32,
     /// Screen headings.
     pub heading_size: f32,
+}
+
+impl Typography {
+    // Both bundled UI weights have a 1,024-unit ascender and a 256-unit descender on a 1,024-unit em.
+    const LINE_HEIGHT: f64 = 1.25;
+
+    /// The body line box in logical pixels before control padding and borders.
+    pub fn body_line_height(self) -> f64 {
+        f64::from(self.body_size) * Self::LINE_HEIGHT
+    }
+
+    /// The section-title line box in logical pixels.
+    pub fn title_line_height(self) -> f64 {
+        f64::from(self.title_size) * Self::LINE_HEIGHT
+    }
 }
 
 impl Default for Typography {
@@ -1000,7 +1022,7 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         name: file.name,
         base_ui,
         geometry,
-        layout: file.layout.resolved(),
+        layout: file.layout.resolved(file.typography, geometry.stroke),
         typography: file.typography,
         window: file.window,
         mark_style,
@@ -1637,6 +1659,12 @@ mod geometry_tests {
         assert_eq!(theme.layout.label_width, legacy.layout.label_width);
         assert_eq!(theme.typography.body_size, 15.0);
         assert_eq!(theme.typography.title_size, legacy.typography.title_size);
+        let tall_type = parse_theme(&format!(
+            "{source}\n[layout]\ndensity = 0.75\n[typography]\nbodySize = 36\n"
+        ))
+        .unwrap();
+        assert!(tall_type.layout.compact_height >= tall_type.typography.body_line_height());
+        assert!(tall_type.layout.control_height >= tall_type.layout.compact_height + 2.0);
         for (table, entry) in [
             ("layout", "rowHeight = -1"),
             ("layout", "density = nan"),

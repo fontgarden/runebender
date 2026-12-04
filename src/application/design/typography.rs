@@ -3,7 +3,7 @@
 
 //! Bundled typefaces and common text controls for the editor interface.
 
-use super::{TextSize, UI_FONT_FAMILY};
+use super::UI_FONT_FAMILY;
 use masonry::core::ArcStr;
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx};
@@ -25,7 +25,7 @@ pub(crate) fn label(text: impl Into<ArcStr>) -> UiLabel {
     UiLabel(
         xilem::view::label(text)
             .font(UI_FONT_FAMILY)
-            .text_size(TextSize::Body.px()),
+            .text_size(runebender::ui::theme::Typography::default().body_size),
     )
 }
 
@@ -44,7 +44,6 @@ impl UiLabel {
     pub(crate) fn weight(self, weight: masonry::parley::style::FontWeight) -> Self {
         Self(self.0.weight(weight))
     }
-
 }
 
 impl ViewMarker for UiLabel {}
@@ -97,5 +96,5 @@ where
 {
     xilem::view::text_input(contents, on_changed)
         .font(UI_FONT_FAMILY)
-        .text_size(TextSize::Body.px())
+        .text_size(runebender::ui::theme::Typography::default().body_size)
 }

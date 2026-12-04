@@ -333,7 +333,9 @@ fn comparison_picker(app: &Workspace, pal: &Palette) -> Option<impl WidgetView<W
             column(
                 Region::List,
                 (
-                    label("Comparison source").color(pal.text),
+                    label("Comparison source")
+                        .text_size(pal.typography.body_size)
+                        .color(pal.text),
                     column(Region::List, choices).gap(Length::px(design::COMPACT_GAP)),
                 ),
             )

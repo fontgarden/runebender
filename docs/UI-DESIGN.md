@@ -160,6 +160,7 @@ The optional `[layout]` table sets `panelInset`, `sectionGap`, `groupGap`, `rowG
 The `density` multiplier accepts 0.75–1.5 and scales insets, gaps, and heights while preserving the width of the label column.
 The optional `[typography]` table sets `microSize`, `captionSize`, `bodySize`, `titleSize`, and `headingSize`.
 Section titles use Virtua Grotesk Medium, and interface values use tabular digits.
+Rows and fields grow to fit the chosen type size and border, even when the density multiplier requests a shorter height.
 The Gray theme lists the default measurements.
 A theme can override one measurement and inherit the rest.
 The `[geometry]` table controls panel outlines and dividers with `stroke`, and panel shadows with `shadowOffset` (0–8 pixels) and `shadowOpacity` (0–1).

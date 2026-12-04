@@ -21,9 +21,7 @@ use masonry::properties::{
 use masonry::widgets::Label;
 
 use crate::application::design::theme::Palette;
-use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, Space, TextSize, UI_FONT_FAMILY,
-};
+use crate::application::design::{ControlKind, ControlStyle, Space, UI_FONT_FAMILY};
 
 /// One command hint at a time in this workspace, whether shown by hover or focus.
 #[derive(Clone, Default)]
@@ -40,6 +38,8 @@ pub(super) struct CommandHint {
     text: Arc<str>,
     pub(super) shortcut: Option<String>,
     style: ControlStyle,
+    caption_size: f32,
+    control_height: f64,
     active: CommandHintOwner,
 }
 
@@ -61,6 +61,8 @@ impl CommandHint {
             text: text.into(),
             shortcut,
             style: ControlStyle::new(pal, ControlKind::Secondary),
+            caption_size: pal.typography.caption_size,
+            control_height: pal.layout.control_height,
             active: active.clone(),
         }
     }
@@ -75,7 +77,7 @@ impl CommandHint {
             return control;
         }
         let gap = Space::Sm.px();
-        let above = control.y0 - ControlSize::Control.px() - gap;
+        let above = control.y0 - self.control_height - gap;
         let y = if above >= 0.0 {
             above
         } else {
@@ -84,7 +86,7 @@ impl CommandHint {
         let face = self.style.face(false, false);
         let label = Label::new(Arc::clone(&self.text))
             .with_style(StyleProperty::FontFamily(UI_FONT_FAMILY.into()))
-            .with_style(StyleProperty::FontSize(TextSize::Caption.px()))
+            .with_style(StyleProperty::FontSize(self.caption_size))
             .prepare()
             .with_props((
                 Padding::from_vh(Space::Xs.length(), Space::Md.length()),

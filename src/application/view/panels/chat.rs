@@ -14,7 +14,7 @@ use crate::application::view::label;
 use crate::application::widgets::selectable_text::selectable_text;
 use crate::application::widgets::tail_list::tail_list;
 use crate::application::workspace::Workspace;
-use masonry::layout::{Dim, Length};
+use masonry::layout::Dim;
 use masonry::properties::Dimensions;
 use xilem::WidgetView;
 use xilem::style::Style;
@@ -27,23 +27,24 @@ fn script_artifact_row(
 ) -> Box<xilem::AnyWidgetView<Workspace>> {
     let pal = &app.palette;
     let artifact = artifact.clone();
-    xcolumn(
-        Region::List,
-        (
-            label(format!("Python · {}", artifact.name)).color(pal.text),
-            label("Code artifact — opening does not save or run it.")
-                .text_size(pal.typography.caption_size)
-                .color(pal.text_muted),
-            recipes::toggle(pal, "Open".into(), false, move |app: &mut Workspace| {
-                app.open_script_artifact(artifact.clone());
-            }),
+    recipes::message_card(
+        pal,
+        recipes::Message::Note,
+        xcolumn(
+            Region::List,
+            (
+                label(format!("Python · {}", artifact.name))
+                    .text_size(pal.typography.body_size)
+                    .color(pal.text),
+                label("Code artifact — opening does not save or run it.")
+                    .text_size(pal.typography.caption_size)
+                    .color(pal.text_muted),
+                recipes::toggle(pal, "Open".into(), false, move |app: &mut Workspace| {
+                    app.open_script_artifact(artifact.clone());
+                }),
+            ),
         ),
     )
-    .padding(Space::Sm)
-    .background_color(pal.control)
-    .border_color(pal.field_outline)
-    .border_width(Length::px(pal.stroke))
-    .corner_radius(Length::px(pal.corner_radius))
     .boxed()
 }
 
@@ -122,7 +123,9 @@ fn transcript_row(
         recipes::message_card(
             pal,
             kind,
-            selectable_text::<Workspace, ()>(text).color(kind.ink(pal)),
+            selectable_text::<Workspace, ()>(text)
+                .text_size(pal.typography.body_size)
+                .color(kind.ink(pal)),
         )
         .boxed()
     };
@@ -177,6 +180,7 @@ fn transcript_row(
                         Region::List,
                         (
                             selectable_text::<Workspace, ()>(plain)
+                                .text_size(pal.typography.body_size)
                                 .color(Message::Problem.ink(pal)),
                             selectable_text::<Workspace, ()>(text.clone())
                                 .color(pal.placeholder_ink())
@@ -190,10 +194,6 @@ fn transcript_row(
         }
     })
 }
-
-/// One step of space sets the whole panel's rhythm: the inset, the gap
-/// between paragraphs, and the gaps around the field and its controls.
-const RHYTHM: Space = Space::Lg;
 
 pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
@@ -221,7 +221,7 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 .into(),
         };
         xcolumn(
-            Region::Panel(pal.layout),
+            Region::List,
             (
                 FlexSpacer::Flex(1.0),
                 recipes::prose_muted(pal, note),
@@ -257,7 +257,7 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
 
         // The conversation grows up from the field, and a card the panel
         // cannot show whole is not shown at all.
-        tail_list(rows, RHYTHM.px()).boxed()
+        tail_list(rows, pal.layout.group_gap).boxed()
     };
 
     // The hint is for the first question; after that the field is blank.
@@ -427,7 +427,6 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         Region::Panel(pal.layout),
         (conversation.flex(1.0), field, picker, controls),
     )
-    .gap(RHYTHM)
 }
 
 #[cfg(test)]

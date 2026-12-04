@@ -713,9 +713,11 @@ fn text_area(
         super::field_box(
             pal,
             portal(
-                source_text_area(value, move |app, value| on_change(app, value))
-                    .text_color(pal.text)
-                    .accessibility_name(caption),
+                source_text_area(value, pal.typography.body_size, move |app, value| {
+                    on_change(app, value)
+                })
+                .text_color(pal.text)
+                .accessibility_name(caption),
             )
             .must_fill(true),
         )

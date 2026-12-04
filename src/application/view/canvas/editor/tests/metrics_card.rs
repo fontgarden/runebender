@@ -84,7 +84,8 @@ fn metric_captions_align_with_their_values_and_leave_room_for_both_groups() {
     let rect = |field| boxes.iter().find(|(id, _)| *id == field).unwrap().1;
     let left = rect(MetricField::GroupLeft);
     let right = rect(MetricField::GroupRight);
-    let captions: Vec<_> = metric_captions(&boxes).collect();
+    let captions: Vec<_> =
+        metric_captions(&boxes, widget.palette.typography.caption_size).collect();
     assert_eq!(captions.len(), 3);
     for (field, text) in [
         (MetricField::Lsb, "LSB"),

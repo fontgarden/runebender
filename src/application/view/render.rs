@@ -430,7 +430,9 @@ fn welcome(app: &mut AppState) -> impl WidgetView<AppState> + use<> {
             label("No font open")
                 .text_size(palette.typography.heading_size)
                 .color(palette.app_ink),
-            label(detail).color(palette.app_ink),
+            label(detail)
+                .text_size(palette.typography.body_size)
+                .color(palette.app_ink),
         ))
         .main_axis_alignment(MainAxisAlignment::Center)
         .cross_axis_alignment(CrossAxisAlignment::Center)

@@ -158,7 +158,9 @@ pub(crate) const SPLITTER_HIT_WIDTH: f64 = 8.0;
 pub(crate) const SIDEBAR_SPLITTER_HIT_WIDTH: f64 = 16.0;
 /// Space between a list row's face and its marker, name and count.
 /// It is close to the space above and below the row's text, so a selected row has even margins.
-pub(crate) const SIDEBAR_ROW_INSET: f64 = 4.0;
+pub(crate) fn sidebar_row_inset(pal: &super::theme::Palette) -> f64 {
+    Space::Sm.px().min(pal.layout.panel_inset)
+}
 /// Painted sidebar marker geometry, shared with the GPUI reference.
 pub(crate) const ROW_MARKER_SIZE: f64 = 10.0;
 /// Height of the navigation strip above the left panel, in logical pixels.
@@ -171,7 +173,8 @@ pub(crate) const RAIL_TAB_BUTTON_HEIGHT: f64 =
     RAIL_TAB_HEIGHT - 2.0 * RAIL_TAB_INSET - Stroke::Hairline.px();
 /// Content height that keeps a collapsed node group aligned with the opposite rail.
 pub(crate) fn node_section_header(pal: &super::theme::Palette) -> f64 {
-    (RAIL_TAB_HEIGHT - 2.0 * pal.layout.panel_inset - pal.stroke).max(0.0)
+    (RAIL_TAB_HEIGHT - 2.0 * pal.layout.panel_inset - pal.stroke)
+        .max(pal.typography.title_line_height())
 }
 /// Target thumbnail size and compact grid inset; the fitted cells use whole pixels.
 pub(crate) const RAIL_CELL_SIZE: f64 = 44.0;
@@ -433,41 +436,6 @@ impl From<Stroke> for Length {
     }
 }
 
-/// The interface type roles.
-#[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
-#[expect(
-    dead_code,
-    reason = "the scale is a closed vocabulary: a size nothing uses yet is still part of it"
-)]
-pub(crate) enum TextSize {
-    /// Small auxiliary counters and dense metadata.
-    Micro,
-    /// Captions below controls.
-    Caption,
-    /// Rows, labels and fields.
-    #[default]
-    Body,
-    /// A folding section title, set in the medium face.
-    SectionTitle,
-    /// 18 px. The one heading on a screen.
-    Heading,
-    /// 24 px. A display number or an empty-state line.
-    Display,
-}
-
-impl TextSize {
-    /// The size, in logical pixels.
-    pub(crate) const fn px(self) -> f32 {
-        match self {
-            Self::Micro => 11.0,
-            Self::Caption | Self::SectionTitle => 12.0,
-            Self::Body => 13.0,
-            Self::Heading => 18.0,
-            Self::Display => 24.0,
-        }
-    }
-}
-
 impl From<Space> for Length {
     fn from(space: Space) -> Self {
         space.length()
@@ -492,11 +460,6 @@ impl From<ControlSize> for Dim {
     }
 }
 
-impl From<TextSize> for f32 {
-    fn from(size: TextSize) -> Self {
-        size.px()
-    }
-}
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[expect(
     dead_code,

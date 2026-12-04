@@ -38,8 +38,8 @@ use xilem::Color;
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewId, ViewMarker, ViewPathTracker};
 use xilem::{Pod, ViewCtx};
 
-use crate::application::design::theme::{CodeColors, Palette};
-use crate::application::design::{ControlSize, ControlStyle, Space, TextSize, areas};
+use crate::application::design::theme::Palette;
+use crate::application::design::{ControlSize, ControlStyle, Space, areas};
 use crate::application::editor::tools::graph::RowState;
 use crate::application::widgets::code_editor::CodeEditor;
 use crate::application::widgets::context_menu::{ContextMenu, MenuAction, MenuRow, MenuTarget};
@@ -188,13 +188,13 @@ pub(crate) struct GraphWidget {
 fn code_editor(
     text: &str,
     syntax: runebender::ui::syntax::Syntax,
-    colors: CodeColors,
+    pal: &Palette,
 ) -> (WidgetPod<CodeEditor>, WidgetId) {
     let editor = NewWidget::new(CodeEditor::new(
         text,
         syntax,
-        TextSize::Caption.px(),
-        colors,
+        pal.typography.caption_size,
+        pal.code(),
     ));
     let id = editor.id();
     (editor.to_pod(), id)
@@ -331,14 +331,14 @@ type ContentChildren = (
     BTreeMap<u32, WidgetPod<SpecimenPreview>>,
 );
 
-fn content_children(content: &NodeContentMap, colors: CodeColors) -> ContentChildren {
+fn content_children(content: &NodeContentMap, pal: &Palette) -> ContentChildren {
     let mut editors = BTreeMap::new();
     let mut area_ids = BTreeMap::new();
     let mut images = BTreeMap::new();
     for (&node, content) in &content.by_node {
         match content {
             nl::NodeContent::Script(script) => {
-                let (editor, area_id) = code_editor(&script.text, script.syntax, colors);
+                let (editor, area_id) = code_editor(&script.text, script.syntax, pal);
                 editors.insert(node, editor);
                 area_ids.insert(node, area_id);
             }
@@ -787,7 +787,7 @@ impl Widget for GraphWidget {
             ctx.submit_action::<GraphEvent>(GraphEvent::Zoom(self.viewport.zoom));
         }
         let zoom = crate::application::view::render::px32(self.viewport.zoom);
-        let code_font_size = (TextSize::Caption.px() * zoom).clamp(6.0, 40.0);
+        let code_font_size = (self.palette.typography.caption_size * zoom).clamp(6.0, 40.0);
         if (self.code_font_size - code_font_size).abs() > f32::EPSILON {
             self.code_font_size = code_font_size;
             for editor in self.code_editors.values_mut() {
@@ -870,7 +870,7 @@ impl Widget for GraphWidget {
             painter.stroke(&path, &Stroke::new(wire_w), ink).draw();
         };
 
-        let text_px = areas::graph::text_px(zoom);
+        let text_px = areas::graph::text_px(&pal, zoom);
         let hovered_node = match &self.hover {
             Hit::Node(id) | Hit::Input(id, ..) | Hit::Output(id, ..) => Some(*id),
             Hit::Empty => None,
@@ -1571,7 +1571,7 @@ impl<F: Fn(&mut Workspace, GraphEvent) + 'static> View<Workspace, (), ViewCtx> f
 
     fn build(&self, ctx: &mut ViewCtx, _: &mut Workspace) -> (Self::Element, Self::ViewState) {
         let (code_editors, code_area_ids, preview_images) =
-            content_children(&self.content, self.palette.code());
+            content_children(&self.content, &self.palette);
         for (&node, &area_id) in &code_area_ids {
             ctx.with_id(ViewId::new(u64::from(node)), |ctx| {
                 ctx.record_action_source(area_id);
@@ -1675,7 +1675,7 @@ impl<F: Fn(&mut Workspace, GraphEvent) + 'static> View<Workspace, (), ViewCtx> f
                 for (_, editor) in std::mem::take(&mut element.widget.code_editors) {
                     element.ctx.remove_child(editor);
                 }
-                let (editors, area_ids, _) = content_children(&self.content, self.palette.code());
+                let (editors, area_ids, _) = content_children(&self.content, &self.palette);
                 element.widget.code_editors = editors;
                 element.widget.code_area_ids = area_ids;
                 // New editors start at the unscaled size; the next layout sets the zoomed one.
@@ -1704,8 +1704,7 @@ impl<F: Fn(&mut Workspace, GraphEvent) + 'static> View<Workspace, (), ViewCtx> f
                 for (_, image) in std::mem::take(&mut element.widget.preview_images) {
                     element.ctx.remove_child(image);
                 }
-                element.widget.preview_images =
-                    content_children(&self.content, self.palette.code()).2;
+                element.widget.preview_images = content_children(&self.content, &self.palette).2;
                 element.ctx.children_changed();
             }
             element.widget.relayout();
@@ -1843,8 +1842,7 @@ mod tests {
         }
         let content = Arc::new(content);
         let palette = Arc::new(Palette::load("gray"));
-        let (code_editors, code_area_ids, preview_images) =
-            content_children(&content, palette.code());
+        let (code_editors, code_area_ids, preview_images) = content_children(&content, &palette);
         let editor_ids = code_area_ids.clone();
         let mut widget = GraphWidget {
             graph,
