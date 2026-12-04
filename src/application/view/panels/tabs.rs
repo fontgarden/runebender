@@ -10,8 +10,7 @@ use crate::application::design::recipes;
 use crate::application::design::recipes::button;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, Ground, Region, Space, Stroke, TextSize,
-    column as xcolumn, row as xrow,
+    ControlKind, ControlStyle, Ground, Region, Space, Stroke, column as xcolumn, row as xrow,
 };
 use crate::application::design::{RAIL_TAB_BUTTON_HEIGHT, RAIL_TAB_HEIGHT};
 use crate::application::view::canvas::grid::{GridEvent, grid};
@@ -49,7 +48,7 @@ fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             button(
                 style,
                 label(text)
-                    .text_size(TextSize::Body.px())
+                    .text_size(pal.typography.body_size)
                     .color(style.ink()),
                 move |app: &mut Workspace| f(app),
             )
@@ -57,7 +56,7 @@ fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         )
         .dims(Dimensions::fixed(
             Length::px(design::SEARCH_TOGGLE_WIDTH),
-            ControlSize::Control.length(),
+            Length::px(pal.layout.control_height),
         ))
     };
     xrow(
@@ -73,9 +72,9 @@ fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 .placeholder_color(pal.placeholder_ink())
                 .dims(Dimensions::new(
                     Dim::Stretch,
-                    Dim::from(ControlSize::Control),
+                    Dim::Fixed(Length::px(pal.layout.control_height)),
                 )),
-                pal.text,
+                pal,
             )
             .flex(1.0),
             toggle(
@@ -150,7 +149,7 @@ fn shapes_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         .collect::<Vec<_>>();
     let component_aligned = app.session.selected_component_aligned();
     portal(xcolumn(
-        Region::Panel,
+        Region::Panel(pal.layout),
         (
             contours,
             components,
@@ -169,9 +168,9 @@ fn shapes_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         .placeholder_color(pal.placeholder_ink())
                         .dims(Dimensions::new(
                             Dim::Stretch,
-                            Dim::from(ControlSize::Control),
+                            Dim::Fixed(Length::px(pal.layout.control_height)),
                         )),
-                        pal.text,
+                        pal,
                     )
                     .flex(1.0),
                     recipes::action(pal, "Add".into(), |app: &mut Workspace| {
@@ -316,6 +315,7 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                     Region::Inline,
                     (
                         label(format!("{count} glyphs"))
+                            .text_size(app.palette.typography.micro_size)
                             .color(app.palette.text_muted)
                             .flex(1.0),
                         recipes::neutral_slider(
@@ -332,9 +332,10 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             )
             .dims(Dimensions::new(
                 Dim::Stretch,
-                Dim::from(ControlSize::Control),
+                Dim::Fixed(Length::px(app.palette.layout.control_height)),
             )),
             app.palette.divider,
+            app.palette.stroke,
         ),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -371,7 +372,7 @@ fn axes_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         axes_section(app, "Axes"),
         crate::application::view::panels::sections::masters_section(app),
     )))
-    .trailing_rule_clearance(design::PANEL_SECTION_INSET.px())
+    .trailing_rule_clearance(app.palette.layout.panel_inset)
     .constrain_horizontal(true)
 }
 
@@ -412,7 +413,7 @@ where
 {
     let style = ControlStyle::new(pal, ControlKind::Toggle).selected(pal, active);
     let width = if fixed_width {
-        Dim::from(ControlSize::Row)
+        Dim::Fixed(Length::px(pal.layout.row_height))
     } else {
         Dim::Auto
     };
@@ -420,13 +421,16 @@ where
         button(
             style,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(style.ink()),
             move |app: &mut Workspace| on_click(app),
         )
         .padding(Space::Md),
     )
-    .dims(Dimensions::new(width, Dim::from(ControlSize::Row)))
+    .dims(Dimensions::new(
+        width,
+        Dim::Fixed(Length::px(pal.layout.row_height)),
+    ))
 }
 
 /// A title-bar tab with the theme's active ink and keyline.
@@ -448,7 +452,7 @@ where
         button(
             style,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(style.ink()),
             move |app: &mut Workspace| on_click(app),
         )
@@ -738,10 +742,12 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         sized_box(xrow::<Workspace, (), _>(
             Region::Inline,
             (
-                label(name).text_size(TextSize::Body.px()).color(pal.text),
+                label(name)
+                    .text_size(pal.typography.body_size)
+                    .color(pal.text),
                 xilem::view::FlexSpacer::Flex(1.0),
                 label(value.to_string())
-                    .text_size(TextSize::Body.px())
+                    .text_size(pal.typography.body_size)
                     .color(pal.text_muted),
             ),
         ))
@@ -750,7 +756,7 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         )))
         .dims(Dimensions::new(
             Dim::Stretch,
-            Dim::from(ControlSize::SidebarRow),
+            Dim::Fixed(Length::px(pal.layout.row_height)),
         ))
         .boxed()
     };
@@ -761,7 +767,7 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     filters.extend(filter_rows.into_iter().map(|row| row.boxed()));
     let continuation = crate::application::view::canvas::specimen::spacing_canvas(app);
     let bottom_inset = if continuation.is_some() {
-        design::PANEL_SECTION_INSET.px()
+        app.palette.layout.panel_inset
     } else {
         0.0
     };
@@ -796,7 +802,7 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             .trailing_rule_clearance(if bottom_inset > 0.0 {
                 0.0
             } else {
-                design::PANEL_SECTION_INSET.px()
+                app.palette.layout.panel_inset
             })
             .constrain_horizontal(true),
         )

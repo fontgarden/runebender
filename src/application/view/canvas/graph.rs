@@ -581,7 +581,7 @@ impl GraphWidget {
         let pal = &self.palette;
         let (bar, area, buttons) = self.expanded_layout();
         painter.fill_rect(self.size.to_rect(), pal.canvas);
-        let text = TextSize::Body.px();
+        let text = pal.typography.body_size;
         text_label::draw(
             painter,
             Point::new(area.x0, bar.center().y),
@@ -598,7 +598,7 @@ impl GraphWidget {
             painter,
             Point::new(first_button - Space::Md.px(), bar.center().y),
             &format!("{} \u{00d7} {} px", png.width, png.height),
-            TextSize::Caption.px(),
+            pal.typography.caption_size,
             pal.text_muted,
             Anchor::End,
         );

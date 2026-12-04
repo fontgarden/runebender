@@ -47,10 +47,8 @@ use xilem::{AnyWidgetView, ViewCtx, WidgetView};
 use super::{Marker, button, kv, marker, prose, prose_muted};
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
-use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, Region, Space, TextSize, column, row,
-};
 use crate::application::design::typography::label;
+use crate::application::design::{ControlKind, ControlStyle, Region, Space, column, row};
 use crate::application::widgets::gesture_slider::gesture_slider;
 use crate::application::widgets::scroll_viewport::portal;
 use crate::application::widgets::source_text_area::source_text_area;
@@ -68,6 +66,8 @@ pub(crate) type Typed = Arc<dyn Fn(&mut Workspace, String) + Send + Sync>;
 
 /// A handler that receives a checked state or a slider's cancellation state.
 pub(crate) type Switch = Arc<dyn Fn(&mut Workspace, bool) + Send + Sync>;
+/// A handler that receives a glyph mark name, or no name to clear it.
+pub(crate) type MarkPicked = Arc<dyn Fn(&mut Workspace, Option<String>) + Send + Sync>;
 
 /// A single-line editor for use above, beside, or in a grid of captions.
 pub(crate) struct TextField {
@@ -161,9 +161,6 @@ pub(crate) struct SliderOptions {
     pub(crate) highlighted: bool,
 }
 
-/// A handler that receives a glyph mark name, or no name to clear it.
-pub(crate) type MarkPicked = Arc<dyn Fn(&mut Workspace, Option<String>) + Send + Sync>;
-
 /// One icon command in reading order. Its caller supplies the existing command's intent and state.
 pub(crate) struct IconCommand {
     pub(crate) icon: &'static str,
@@ -230,12 +227,20 @@ pub(crate) enum Row {
     /// A caption and text input on the same line.
     InlineField(TextField),
     /// Two or three equal-width fields with an optional shared caption.
+    #[expect(
+        clippy::enum_variant_names,
+        reason = "distinguishes a row of fields from one Field"
+    )]
     FieldRow {
         caption: &'static str,
         fields: [TextField; 2],
         third: Option<TextField>,
     },
     /// Two equal-width secondary buttons.
+    #[expect(
+        clippy::enum_variant_names,
+        reason = "names the layout of two sibling buttons"
+    )]
     ButtonRow([RowButton; 2]),
     /// A bounded, scrollable list of selectable rows with separate trailing actions.
     ActionList(Vec<ActionItem>),
@@ -453,7 +458,7 @@ pub(crate) fn body_of(app: &Workspace, groups: Vec<Group>) -> impl WidgetView<Wo
         }
         children.push(group_view(app, group).boxed());
     }
-    column(Region::List, children).gap(Space::Lg)
+    column(Region::List, children).gap(Length::px(pal.layout.group_gap))
 }
 
 fn group_view(app: &Workspace, group: Group) -> impl WidgetView<Workspace> + use<> {
@@ -465,13 +470,13 @@ fn group_view(app: &Workspace, group: Group) -> impl WidgetView<Workspace> + use
     for row in group.rows {
         children.push(row_view(app, row));
     }
-    column(Region::List, children).gap(crate::application::design::PANEL_GROUP_ROW_GAP)
+    column(Region::List, children).gap(Length::px(pal.layout.row_gap))
 }
 
 /// The name of a group: caption size, muted, title case as written.
 fn caption(pal: &Palette, text: &'static str) -> impl WidgetView<Workspace> + use<> {
     label(text)
-        .text_size(TextSize::Caption.px())
+        .text_size(pal.typography.caption_size)
         .color(pal.text_muted)
 }
 
@@ -479,26 +484,29 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
     let pal = &app.palette;
     match item {
         Row::Specimen(view) => view,
-        Row::Meta { text, tone } => {
-            panel_text(text, TextSize::Caption.px(), tone.ink(pal, pal.text_muted)).boxed()
-        }
+        Row::Meta { text, tone } => panel_text(
+            text,
+            pal.typography.caption_size,
+            tone.ink(pal, pal.text_muted),
+        )
+        .boxed(),
         Row::Prose { text, tone } => {
-            panel_text(text, TextSize::Body.px(), tone.ink(pal, pal.text)).boxed()
+            panel_text(text, pal.typography.body_size, tone.ink(pal, pal.text)).boxed()
         }
         Row::Toggle {
             caption,
             checked,
             on_toggle,
         } => checkbox(caption, checked, move |app, checked| {
-            on_toggle(app, checked)
+            on_toggle(app, checked);
         })
         .font(masonry::parley::FontFamily::Single(
             masonry::parley::FontFamilyName::Named(std::borrow::Cow::Borrowed(
                 crate::application::design::UI_FONT_FAMILY,
             )),
         ))
-        .text_size(TextSize::Body.px())
-        .height(ControlSize::Control)
+        .text_size(pal.typography.body_size)
+        .height(Length::px(pal.layout.control_height))
         .boxed(),
         Row::InlineField(field) => {
             let caption = field.caption.into();
@@ -543,8 +551,8 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
                     },
                 ))
                 .dims(Dimensions::fixed(
-                    ControlSize::Row.length(),
-                    ControlSize::Row.length(),
+                    Length::px(pal.layout.row_height),
+                    Length::px(pal.layout.row_height),
                 ))
             };
             let marks = pal
@@ -719,7 +727,7 @@ fn text_area(
 
 fn action_list(app: &Workspace, items: Vec<ActionItem>) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
-    let height = (items.len() as f64 * ControlSize::Row.px())
+    let height = (items.len() as f64 * pal.layout.row_height)
         .min(crate::application::design::KERN_LIST_MAX_HEIGHT);
     let children: Vec<_> = items
         .into_iter()
@@ -727,10 +735,10 @@ fn action_list(app: &Workspace, items: Vec<ActionItem>) -> impl WidgetView<Works
             let trailing = item.action.map(|action| {
                 let style = ControlStyle::new(pal, ControlKind::Quiet);
                 icon_button(style, action.icon, action.label, move |app| {
-                    (action.on_click)(app)
+                    (action.on_click)(app);
                 })
                 .icon_size(crate::application::design::SMALL_ICON_SIZE)
-                .tile_size(ControlSize::Row.px())
+                .tile_size(pal.layout.row_height)
             });
             row(
                 Region::Inline,
@@ -742,7 +750,7 @@ fn action_list(app: &Workspace, items: Vec<ActionItem>) -> impl WidgetView<Works
                     trailing,
                 ),
             )
-            .height(ControlSize::Row)
+            .height(Length::px(pal.layout.row_height))
         })
         .collect();
     sized_box(portal(column(Region::List, children).gap(Space::None)).constrain_horizontal(true))
@@ -820,7 +828,7 @@ fn command_grid(app: &Workspace, commands: Vec<IconCommand>) -> impl WidgetView<
                 (command.on_click)(app);
             })
             .icon_size(COMMAND_GRID_ICON_SIZE)
-            .tile_size(ControlSize::Control.px())
+            .tile_size(pal.layout.control_height)
             .command_hint(pal, command.shortcut, &app.command_hint_owner)
         })
         .collect();
@@ -828,7 +836,7 @@ fn command_grid(app: &Workspace, commands: Vec<IconCommand>) -> impl WidgetView<
         .columns(repeat_tracks(COLUMNS, GridTrackSize::FRACTION))
         .rows(repeat_tracks(
             n_rows,
-            GridTrackSize::Fixed(ControlSize::Control.length()),
+            GridTrackSize::Fixed(Length::px(pal.layout.control_height)),
         ))
         .gap(Space::Sm)
 }
@@ -839,13 +847,13 @@ fn primary(pal: &Palette, text: String, on_click: Click) -> impl WidgetView<Work
     sized_box(button(
         style,
         label(text)
-            .text_size(TextSize::Body.px())
+            .text_size(pal.typography.body_size)
             .color(style.ink()),
         move |app: &mut Workspace| on_click(app),
     ))
     .dims(Dimensions::new(
         Dim::Stretch,
-        Dim::from(ControlSize::Control),
+        Dim::Fixed(Length::px(pal.layout.control_height)),
     ))
 }
 
@@ -854,13 +862,13 @@ fn secondary(pal: &Palette, text: String, on_click: Click) -> impl WidgetView<Wo
     sized_box(button(
         style,
         label(text)
-            .text_size(TextSize::Body.px())
+            .text_size(pal.typography.body_size)
             .color(style.ink()),
         move |app: &mut Workspace| on_click(app),
     ))
     .dims(Dimensions::new(
         Dim::Stretch,
-        Dim::from(ControlSize::Control),
+        Dim::Fixed(Length::px(pal.layout.control_height)),
     ))
 }
 
@@ -870,13 +878,16 @@ fn quiet(pal: &Palette, text: String, on_click: Click) -> impl WidgetView<Worksp
         button(
             style,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(style.ink()),
             move |app: &mut Workspace| on_click(app),
         )
         .padding(masonry::properties::Padding::horizontal(Space::Sm.length())),
     )
-    .dims(Dimensions::new(Dim::Auto, Dim::from(ControlSize::Row)))
+    .dims(Dimensions::new(
+        Dim::Auto,
+        Dim::Fixed(Length::px(pal.layout.row_height)),
+    ))
 }
 
 /// The choices as rows at control height, the chosen one inverted,
@@ -901,13 +912,13 @@ pub(crate) fn picker(
             sized_box(button(
                 style,
                 label(text)
-                    .text_size(TextSize::Body.px())
+                    .text_size(pal.typography.body_size)
                     .color(style.ink()),
                 move |app: &mut Workspace| on_pick(app, i),
             ))
             .dims(Dimensions::new(
                 Dim::Stretch,
-                Dim::from(ControlSize::Control),
+                Dim::Fixed(Length::px(pal.layout.control_height)),
             ))
         })
         .collect();
@@ -944,7 +955,7 @@ pub(crate) fn chip<F: Fn(&mut Workspace) + Send + Sync + 'static>(
         button(
             style,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(style.ink()),
             on_click,
         )
@@ -952,7 +963,7 @@ pub(crate) fn chip<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     )
     .dims(Dimensions::new(
         Dim::Auto,
-        Dim::Fixed(Length::px(ControlSize::Swatch.px())),
+        Dim::Fixed(Length::px(pal.layout.row_height)),
     ))
 }
 
@@ -1032,7 +1043,7 @@ fn tiles_view(pal: &Palette, tiles: Vec<Tile>) -> impl WidgetView<Workspace> + u
                         Dim::Fixed(Length::px(TILE_PX)),
                     )),
                     label(tile.caption)
-                        .text_size(TextSize::Caption.px())
+                        .text_size(pal.typography.caption_size)
                         .color(pal.text_muted),
                 ),
             )
@@ -1054,13 +1065,11 @@ fn details(
 fn inline_label(pal: &Palette, caption: String) -> impl WidgetView<Workspace> + use<> {
     sized_box(
         label(caption)
-            .text_size(TextSize::Body.px())
+            .text_size(pal.typography.body_size)
             .color(pal.text_muted),
     )
     .dims(Dimensions::new(
-        Dim::Fixed(Length::px(
-            crate::application::design::TRANSFORM_LABEL_WIDTH,
-        )),
+        Dim::Fixed(Length::px(pal.layout.label_width)),
         Dim::Auto,
     ))
 }
@@ -1099,7 +1108,7 @@ fn dropdown(
                 Region::Inline,
                 (
                     label(caption_text)
-                        .text_size(TextSize::Body.px())
+                        .text_size(pal.typography.body_size)
                         .color(pal.text_muted),
                     sized_box(
                         button(
@@ -1108,7 +1117,7 @@ fn dropdown(
                                 Region::Inline,
                                 (
                                     label(current)
-                                        .text_size(TextSize::Body.px())
+                                        .text_size(pal.typography.body_size)
                                         .color(style.ink()),
                                     FlexSpacer::Flex(1.0),
                                     marker(
@@ -1127,7 +1136,7 @@ fn dropdown(
                     )
                     .dims(Dimensions::new(
                         Dim::Stretch,
-                        Dim::from(ControlSize::Control),
+                        Dim::Fixed(Length::px(pal.layout.control_height)),
                     ))
                     .flex(1.0),
                 ),
@@ -1203,7 +1212,7 @@ fn disclosure_view(
                                 marker_color,
                             ),
                             label(title.clone())
-                                .text_size(TextSize::Caption.px())
+                                .text_size(pal.typography.caption_size)
                                 .color(disclosure.ink())
                                 .flex(1.0),
                         ),
@@ -1213,7 +1222,10 @@ fn disclosure_view(
                 .accessibility_summary(title, if open { "Expanded" } else { "Collapsed" }.into())
                 .padding(Space::None),
             )
-            .dims(Dimensions::new(Dim::Stretch, Dim::from(ControlSize::Row))),
+            .dims(Dimensions::new(
+                Dim::Stretch,
+                Dim::Fixed(Length::px(pal.layout.row_height)),
+            )),
             open.then(|| column(Region::List, inner).gap(Space::Sm)),
         ),
     )
@@ -1268,7 +1280,7 @@ fn slider(
             inline_label(pal, caption_text),
             slider.flex(1.0),
             label(readout.unwrap_or_else(|| format!("{value:.2}")))
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(pal.text),
         ),
     )

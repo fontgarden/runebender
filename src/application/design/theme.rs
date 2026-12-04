@@ -61,6 +61,8 @@ pub(crate) fn set_translucency_override(translucent: Option<bool>) {
 pub(crate) struct Palette {
     /// The installed theme whose tokens produced this palette.
     pub(crate) id: &'static str,
+    pub layout: runebender::ui::theme::Layout,
+    pub typography: runebender::ui::theme::Typography,
     pub app: Color,
     /// Independent gray overlay for the translucent macOS window ground.
     backdrop_tint: Color,
@@ -106,6 +108,7 @@ pub(crate) struct Palette {
     pub panel_radius: f64,
     /// A themed shadow color when panel shadows are enabled.
     pub panel_shadow: Option<Color>,
+    pub shadow_offset: f64,
     shadow_panels_over_backdrop: bool,
     /// Corner radius for pressable controls and fields.
     pub control_radius: f64,
@@ -173,10 +176,6 @@ pub(crate) struct Palette {
 }
 
 impl Palette {
-    /// The fill of a flat control or container drawn on a panel: none, so the panel's face
-    /// shows through, whether it is solid or frosted.
-    pub(crate) const FLAT: Color = Color::TRANSPARENT;
-
     pub(crate) fn load(theme_id: &str) -> Self {
         let t = crate::application::platform::themes::catalog()
             .get(theme_id)
@@ -193,6 +192,8 @@ impl Palette {
         let text = color(t.text("primary"));
         Self {
             id,
+            layout: t.layout,
+            typography: t.typography,
             app: color(t.surface("app")),
             backdrop_tint: color(t.surface("backdropTint")),
             blur_background: t.window.blur_background,
@@ -226,7 +227,8 @@ impl Palette {
             panel_shadow: t
                 .geometry
                 .shadow_panel
-                .then(|| color(t.surface("panelShadow")).with_alpha(0.5)),
+                .then(|| color(t.surface("panelShadow")).multiply_alpha(t.geometry.shadow_opacity)),
+            shadow_offset: f64::from(t.geometry.shadow_offset),
             control_radius: f64::from(t.geometry.radius_control),
             control: color(t.surface("control")),
             question: color(t.surface("cardQuestion")),
@@ -581,23 +583,20 @@ impl Palette {
     }
 
     /// Colors of the code editor in script nodes: the theme's `code*` roles.
-    /// A theme without them gets its own text and mark colors on its field surface.
     pub(crate) fn code(&self) -> CodeColors {
-        let role = |name: &str, fallback: Color| self.roles.get(name).copied().unwrap_or(fallback);
-        let mark = |label: &str| self.mark(label).unwrap_or(self.text);
         CodeColors {
-            background: role("codeBackground", self.field),
-            text: role("codeText", self.text),
-            keyword: role("codeKeyword", mark("red")),
-            function: role("codeFunction", mark("orange")),
-            type_name: role("codeType", mark("blue")),
-            string: role("codeString", mark("green")),
-            number: role("codeNumber", mark("orange")),
-            comment: role("codeComment", self.text_muted),
-            constant: role("codeConstant", mark("purple")),
-            operator: role("codeOperator", self.text),
-            line_number: role("codeLineNumber", self.text_muted),
-            selection: role("codeSelection", self.selected_bg()),
+            background: self.role("codeBackground"),
+            text: self.role("codeText"),
+            keyword: self.role("codeKeyword"),
+            function: self.role("codeFunction"),
+            type_name: self.role("codeType"),
+            string: self.role("codeString"),
+            number: self.role("codeNumber"),
+            comment: self.role("codeComment"),
+            constant: self.role("codeConstant"),
+            operator: self.role("codeOperator"),
+            line_number: self.role("codeLineNumber"),
+            selection: self.role("codeSelection"),
         }
     }
 

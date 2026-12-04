@@ -21,7 +21,7 @@ use masonry::peniko::color::Oklab;
 use xilem::Color;
 
 use crate::application::design::theme::Palette;
-use crate::application::design::{Alpha, ButtonShape, ControlSize};
+use crate::application::design::{Alpha, ControlSize};
 
 /// What a pressable control is for. Closed: when a feature needs a kind
 /// that is not here, add it once, with a reason, and every view has it.
@@ -366,9 +366,7 @@ impl ControlStyle {
             // Sidebar selection rows use half the control radius, as the theme documents.
             ControlKind::Row | ControlKind::Disclosure => pal.control_radius * 0.5,
             ControlKind::Chip => ControlSize::Swatch.px() / 2.0,
-            ControlKind::Swatch | ControlKind::ReferencePoint => {
-                ButtonShape::Circular.radius().get()
-            }
+            ControlKind::Swatch | ControlKind::ReferencePoint => ControlSize::Touch.px() / 2.0,
             _ => pal.control_radius,
         };
         Self {

@@ -3,7 +3,7 @@
 
 //! The info panel: which sections show for the grid and for a glyph.
 
-use crate::application::design::{self, ControlSize};
+use crate::application::design;
 use crate::application::design::recipes::{
     self, Group, Row,
     rows::{TextField, section_of_with_header_height},
@@ -154,9 +154,9 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         "Glyph",
         groups,
         if nodes && app.collapsed.contains("Glyph") {
-            design::NODE_VIEW_SECTION_HEADER_HEIGHT
+            design::node_section_header(pal)
         } else {
-            ControlSize::Row.px()
+            pal.layout.row_height
         },
     )
     .mount();

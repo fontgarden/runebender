@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::application::design::{self, ControlSize};
+use crate::application::design;
 use crate::application::design::recipes::{
     self, BoundsEditor, BoundsField, Group, Row, click,
     rows::{
@@ -217,7 +217,7 @@ pub(crate) fn axes_section(
             details.push(Row::Secondary {
                 text: "Use Selected Start Point".into(),
                 on_click: click(|app| {
-                    app.dispatch(crate::application::app_action::AppAction::SetStartPoint)
+                    app.dispatch(crate::application::app_action::AppAction::SetStartPoint);
                 }),
             });
         }
@@ -558,16 +558,16 @@ pub(crate) fn curves_section(app: &Workspace) -> impl WidgetView<Workspace> + us
     let view = app.view;
     let mut rows = vec![
         toggle_row("Curvature Comb", view.comb, |app, checked| {
-            app.view.comb = checked
+            app.view.comb = checked;
         }),
         toggle_row("Thickness", view.thickness, |app, checked| {
-            app.view.thickness = checked
+            app.view.thickness = checked;
         }),
         toggle_row("Continuity", view.continuity, |app, checked| {
-            app.view.continuity = checked
+            app.view.continuity = checked;
         }),
         toggle_row("Maintain G2", view.maintain_g2, |app, checked| {
-            app.view.maintain_g2 = checked
+            app.view.maintain_g2 = checked;
         }),
     ];
     if view.comb {
@@ -585,19 +585,19 @@ pub(crate) fn measure_section(app: &Workspace) -> impl WidgetView<Workspace> + u
     let view = app.view;
     let rows = vec![
         toggle_row("Color", view.colorize, |app, checked| {
-            app.view.colorize = checked
+            app.view.colorize = checked;
         }),
         toggle_row("Handles", view.handles, |app, checked| {
-            app.view.handles = checked
+            app.view.handles = checked;
         }),
         toggle_row("Segments", view.segments, |app, checked| {
-            app.view.segments = checked
+            app.view.segments = checked;
         }),
         toggle_row("Bearings", view.bearings, |app, checked| {
-            app.view.bearings = checked
+            app.view.bearings = checked;
         }),
         toggle_row("Popcount Sums", view.popcount, |app, checked| {
-            app.view.popcount = checked
+            app.view.popcount = checked;
         }),
     ];
     section_of(app, "Measure", "Measure", vec![Group::new("", rows)]).mount()
@@ -607,10 +607,10 @@ pub(crate) fn measure_section(app: &Workspace) -> impl WidgetView<Workspace> + u
 pub(crate) fn background_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let rows = vec![
         toggle_row("Background", app.show_background, |app, checked| {
-            app.show_background = checked
+            app.show_background = checked;
         }),
         toggle_row("Mark Cloud", app.show_mark_cloud, |app, checked| {
-            app.show_mark_cloud = checked
+            app.show_mark_cloud = checked;
         }),
         Row::Secondary {
             text: "Send to Background".into(),
@@ -677,9 +677,9 @@ pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> +
         "Font Info",
         vec![Group::new("", vec![Row::KeyValue(rows)])],
         if matches!(app.mode, Mode::Graph) && app.collapsed.contains("Font info") {
-            design::NODE_VIEW_SECTION_HEADER_HEIGHT
+            design::node_section_header(&app.palette)
         } else {
-            ControlSize::Row.px()
+            app.palette.layout.row_height
         },
     )
     .mount()

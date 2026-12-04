@@ -134,6 +134,7 @@ pub(crate) fn run(
             crate::application::view::render::workspace_min_width(
                 workspace.left_collapsed,
                 workspace.right_collapsed,
+                workspace.palette.shadow_offset,
             )
         });
         let view = xilem::window(window_id, "Runebender", content)

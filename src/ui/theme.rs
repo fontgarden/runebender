@@ -165,6 +165,10 @@ struct ThemeFile {
     #[serde(default)]
     geometry: Option<GeometryDef>,
     #[serde(default)]
+    layout: Layout,
+    #[serde(default)]
+    typography: Typography,
+    #[serde(default)]
     window: WindowStyle,
 }
 
@@ -267,6 +271,95 @@ impl Default for WindowStyle {
     }
 }
 
+/// Panel rhythm and density in logical pixels.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Layout {
+    /// Scale applied to gaps, insets, and heights when resolving this file.
+    pub density: f64,
+    /// Space inside the edges of each inspector section and side panel.
+    pub panel_inset: f64,
+    /// Space between a section heading and its body.
+    pub section_gap: f64,
+    /// Space between row groups.
+    pub group_gap: f64,
+    /// Space between related fields.
+    pub row_gap: f64,
+    /// Space between a field and its own caption.
+    pub caption_gap: f64,
+    /// Width reserved for an inline field caption.
+    pub label_width: f64,
+    /// Height of a compact chip or readout.
+    pub compact_height: f64,
+    /// Height of a list row.
+    pub row_height: f64,
+    /// Height of a single-line field or action.
+    pub control_height: f64,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            density: 1.0,
+            panel_inset: 8.0,
+            section_gap: 8.0,
+            group_gap: 12.0,
+            row_gap: 8.0,
+            caption_gap: 4.0,
+            label_width: 72.0,
+            compact_height: 20.0,
+            row_height: 24.0,
+            control_height: 28.0,
+        }
+    }
+}
+
+impl Layout {
+    fn resolved(mut self) -> Self {
+        for value in [
+            &mut self.panel_inset,
+            &mut self.section_gap,
+            &mut self.group_gap,
+            &mut self.row_gap,
+            &mut self.caption_gap,
+            &mut self.compact_height,
+            &mut self.row_height,
+            &mut self.control_height,
+        ] {
+            *value *= self.density;
+        }
+        self
+    }
+}
+
+/// Interface type sizes in logical pixels.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields, rename_all = "camelCase")]
+pub struct Typography {
+    /// Auxiliary counters and metadata.
+    pub micro_size: f32,
+    /// Captions for individual controls.
+    pub caption_size: f32,
+    /// Body copy and field values.
+    pub body_size: f32,
+    /// Section titles in the medium face.
+    pub title_size: f32,
+    /// Screen headings.
+    pub heading_size: f32,
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        Self {
+            micro_size: 11.0,
+            caption_size: 12.0,
+            body_size: 13.0,
+            title_size: 12.0,
+            heading_size: 18.0,
+        }
+    }
+}
+
 /// Shape tokens. Every field is optional in the file: a theme names
 /// only what it changes, and the rest comes from `Geometry::default`.
 /// Panel corners follow `radius` when no separate panel radius is supplied.
@@ -278,6 +371,10 @@ struct GeometryDef {
     radius_panel: Option<f32>,
     #[serde(rename = "shadowPanel")]
     shadow_panel: Option<bool>,
+    #[serde(rename = "shadowOffset")]
+    shadow_offset: Option<f32>,
+    #[serde(rename = "shadowOpacity")]
+    shadow_opacity: Option<f32>,
     #[serde(rename = "radiusControl")]
     radius_control: Option<f32>,
     stroke: Option<f32>,
@@ -317,6 +414,10 @@ pub struct Geometry {
     pub radius_panel: f32,
     /// Whether the floating workspace panels cast a drop shadow; defaults to false.
     pub shadow_panel: bool,
+    /// Distance the panel shadow extends down and left.
+    pub shadow_offset: f32,
+    /// Alpha multiplier for the panel shadow.
+    pub shadow_opacity: f32,
     /// Pressable tiles: toolbar tiles, sidebar tabs, toggles.
     pub radius_control: f32,
     /// The ordinary rule, on panels and chrome.
@@ -333,6 +434,8 @@ impl Default for Geometry {
             radius: 3.0,
             radius_panel: 3.0,
             shadow_panel: false,
+            shadow_offset: 2.0,
+            shadow_opacity: 0.5,
             radius_control: 6.0,
             stroke: 1.0,
             stroke_emphasis: 2.0,
@@ -360,6 +463,10 @@ pub struct Theme {
     pub marks: Vec<(String, ColorRgba)>,
     /// Corner radii and stroke width for this theme.
     pub geometry: Geometry,
+    /// Panel spacing and control sizes in logical pixels.
+    pub layout: Layout,
+    /// Interface type sizes in logical pixels.
+    pub typography: Typography,
     /// Native window appearance, separate from shape and color tokens.
     pub window: WindowStyle,
     /// How marks are drawn.
@@ -530,10 +637,6 @@ const REQUIRED_ROLES: &[&str] = &[
     "continuityG1",
     "continuityLine",
     "continuityKink",
-    "popcount1",
-    "popcount2",
-    "popcount3",
-    "popcount4",
 ];
 const ROLE_FALLBACKS: &[(&str, &str)] = &[("pathSelected", "pointSelected")];
 const OPTIONAL_ROLES: &[&str] = &[
@@ -548,18 +651,25 @@ const OPTIONAL_ROLES: &[&str] = &[
     "controlSelectedOutline",
     "savedInk",
     "unsavedInk",
-    "codeBackground",
-    "codeText",
-    "codeKeyword",
-    "codeFunction",
-    "codeType",
-    "codeString",
-    "codeNumber",
-    "codeComment",
-    "codeConstant",
-    "codeOperator",
-    "codeLineNumber",
-    "codeSelection",
+];
+// Shared palette for code and bit-count diagnostics; individual roles can override it.
+const DIAGNOSTIC_DEFAULTS: &[(&str, ColorRgba)] = &[
+    ("codeBackground", ColorRgba::rgb(0, 0, 0)),
+    ("codeText", ColorRgba::rgb(216, 200, 160)),
+    ("codeKeyword", ColorRgba::rgb(204, 98, 85)),
+    ("codeFunction", ColorRgba::rgb(217, 190, 74)),
+    ("codeType", ColorRgba::rgb(77, 158, 120)),
+    ("codeString", ColorRgba::rgb(109, 191, 78)),
+    ("codeNumber", ColorRgba::rgb(212, 148, 61)),
+    ("codeComment", ColorRgba::rgb(88, 82, 74)),
+    ("codeConstant", ColorRgba::rgb(136, 120, 168)),
+    ("codeOperator", ColorRgba::rgb(160, 160, 192)),
+    ("codeLineNumber", ColorRgba::rgb(58, 54, 50)),
+    ("codeSelection", ColorRgba::rgb(42, 37, 32)),
+    ("popcount1", ColorRgba::rgb(23, 184, 112)),
+    ("popcount2", ColorRgba::rgb(255, 219, 51)),
+    ("popcount3", ColorRgba::rgb(255, 153, 15)),
+    ("popcount4", ColorRgba::rgb(255, 74, 61)),
 ];
 const MARK_LABELS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "pink"];
 
@@ -630,6 +740,7 @@ fn resolve_map(
     for (name, token) in map {
         if !required.contains(&name.as_str())
             && !optional.contains(&name.as_str())
+            && !(group == "roles" && DIAGNOSTIC_DEFAULTS.iter().any(|(key, _)| *key == name))
             && !fallbacks.iter().any(|(key, _)| name.as_str() == *key)
         {
             return Err(format!("theme '{theme_id}' has unknown {group}.{name}"));
@@ -681,6 +792,37 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         return Err(format!(
             "theme '{theme_id}' window.panelTintOpacity must be between 0 and 1"
         ));
+    }
+    for (name, value, min, max) in [
+        ("density", file.layout.density, 0.75, 1.5),
+        ("panelInset", file.layout.panel_inset, 0.0, 32.0),
+        ("sectionGap", file.layout.section_gap, 0.0, 32.0),
+        ("groupGap", file.layout.group_gap, 0.0, 32.0),
+        ("rowGap", file.layout.row_gap, 0.0, 32.0),
+        ("captionGap", file.layout.caption_gap, 0.0, 24.0),
+        ("labelWidth", file.layout.label_width, 32.0, 128.0),
+        ("compactHeight", file.layout.compact_height, 16.0, 48.0),
+        ("rowHeight", file.layout.row_height, 16.0, 64.0),
+        ("controlHeight", file.layout.control_height, 18.0, 72.0),
+    ] {
+        if !(min..=max).contains(&value) {
+            return Err(format!(
+                "theme '{theme_id}' layout.{name} must be between {min} and {max}"
+            ));
+        }
+    }
+    for (name, value, min, max) in [
+        ("microSize", file.typography.micro_size, 8.0, 24.0),
+        ("captionSize", file.typography.caption_size, 8.0, 32.0),
+        ("bodySize", file.typography.body_size, 8.0, 36.0),
+        ("titleSize", file.typography.title_size, 8.0, 36.0),
+        ("headingSize", file.typography.heading_size, 10.0, 48.0),
+    ] {
+        if !(min..=max).contains(&value) {
+            return Err(format!(
+                "theme '{theme_id}' typography.{name} must be between {min} and {max}"
+            ));
+        }
     }
     if file.format_version != 1 {
         return Err(format!(
@@ -737,7 +879,7 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         OPTIONAL_TEXT,
         TEXT_FALLBACKS,
     )?;
-    let roles = resolve_map(
+    let mut roles = resolve_map(
         &file,
         "roles",
         &file.roles,
@@ -745,6 +887,9 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         OPTIONAL_ROLES,
         ROLE_FALLBACKS,
     )?;
+    for &(name, value) in DIAGNOSTIC_DEFAULTS {
+        roles.entry(name.to_owned()).or_insert(value);
+    }
     let mark_step = file.drawing.mark_step.as_deref().unwrap_or("base");
     let marks_at = |step: &str| {
         file.rainbow
@@ -784,6 +929,8 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
             .or(own.radius)
             .unwrap_or(fallback.radius_panel),
         shadow_panel: own.shadow_panel.unwrap_or(fallback.shadow_panel),
+        shadow_offset: own.shadow_offset.unwrap_or(fallback.shadow_offset),
+        shadow_opacity: own.shadow_opacity.unwrap_or(fallback.shadow_opacity),
         radius_control: own.radius_control.unwrap_or(fallback.radius_control),
         stroke: own.stroke.unwrap_or(fallback.stroke),
         stroke_emphasis: own.stroke_emphasis.unwrap_or(fallback.stroke_emphasis),
@@ -800,6 +947,16 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
                 "theme '{theme_id}' geometry.{name} must be finite and nonnegative"
             ));
         }
+    }
+    if !(0.0..=8.0).contains(&geometry.shadow_offset) {
+        return Err(format!(
+            "theme '{theme_id}' geometry.shadowOffset must fit the 0–8 pixel workspace gutter"
+        ));
+    }
+    if !(0.0..=1.0).contains(&geometry.shadow_opacity) {
+        return Err(format!(
+            "theme '{theme_id}' geometry.shadowOpacity must be between 0 and 1"
+        ));
     }
     let mark_style = match file.drawing.mark_style.as_deref() {
         Some("fill") => MarkStyle::Fill,
@@ -843,6 +1000,8 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         name: file.name,
         base_ui,
         geometry,
+        layout: file.layout.resolved(),
+        typography: file.typography,
         window: file.window,
         mark_style,
         mark_outline,
@@ -1464,6 +1623,32 @@ mod geometry_tests {
     use super::*;
 
     #[test]
+    fn custom_panel_rhythm_inherits_defaults_and_rejects_invalid_values() {
+        let source = include_str!("../../assets/themes/default/dark.theme.toml");
+        let legacy = parse_theme(source).expect("theme with implicit layout and type");
+        assert_eq!(legacy.layout, Layout::default());
+        assert_eq!(legacy.typography, Typography::default());
+        let authored = format!(
+            "{source}\n[layout]\ndensity = 1.25\npanelInset = 12\n[typography]\nbodySize = 15\n"
+        );
+        let theme = parse_theme(&authored).expect("partial overrides");
+        assert_eq!(theme.layout.panel_inset, 15.0);
+        assert_eq!(theme.layout.row_height, 30.0);
+        assert_eq!(theme.layout.label_width, legacy.layout.label_width);
+        assert_eq!(theme.typography.body_size, 15.0);
+        assert_eq!(theme.typography.title_size, legacy.typography.title_size);
+        for (table, entry) in [
+            ("layout", "rowHeight = -1"),
+            ("layout", "density = nan"),
+            ("typography", "bodySize = 500"),
+        ] {
+            assert!(parse_theme(&format!("{source}\n[{table}]\n{entry}")).is_err());
+        }
+        assert_eq!(legacy.role("popcount1"), ColorRgba::rgb(23, 184, 112));
+        assert_eq!(legacy.role("codeNumber"), ColorRgba::rgb(212, 148, 61));
+    }
+
+    #[test]
     fn every_theme_resolves_geometry() {
         for &id in BUILTIN_THEME_IDS {
             let theme = load_theme(id).expect("theme in the token file");
@@ -1836,6 +2021,38 @@ mod ui_contrast {
     const SELECTED_LABEL_FLOOR: f64 = 3.77;
 
     #[test]
+    fn panel_text_cards_rules_and_focus_read_in_every_builtin_theme() {
+        for &id in BUILTIN_THEME_IDS {
+            let theme = load_theme(id).expect("theme");
+            let panel = theme.surface("panel");
+            for (token, minimum) in [("muted", 4.5), ("subdued", 3.0)] {
+                let ratio = contrast(theme.text(token), panel);
+                assert!(ratio >= minimum, "{id}: {token} on panel is {ratio:.2}");
+            }
+            let divider = contrast(theme.surface("divider"), panel);
+            assert!(
+                (1.35..=2.5).contains(&divider),
+                "{id}: divider is {divider:.2}"
+            );
+            let ring = theme.role("focusRing");
+            for ground in [panel, theme.role("controlSelected")] {
+                let ratio = contrast(ring, ground);
+                assert!(ratio >= FLOOR, "{id}: focus ring is {ratio:.2}");
+            }
+            for surface in [
+                "panel",
+                "cardQuestion",
+                "cardProblem",
+                "cardWorkingStart",
+                "cardWorkingEnd",
+            ] {
+                let ratio = contrast(theme.text("primary"), theme.surface(surface));
+                assert!(ratio >= 4.5, "{id}: chat text on {surface} is {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
     fn selected_labels_read_in_every_builtin_theme() {
         for &id in BUILTIN_THEME_IDS {
             let theme = load_theme(id).expect("theme");
@@ -1900,38 +2117,6 @@ mod ui_contrast {
                         "{id}: {text} text on {surface} is {ratio:.2}, under {FLOOR:.1}"
                     );
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn panel_text_cards_rules_and_focus_read_in_every_builtin_theme() {
-        for &id in BUILTIN_THEME_IDS {
-            let theme = load_theme(id).expect("theme");
-            let panel = theme.surface("panel");
-            for (token, minimum) in [("muted", 4.5), ("subdued", 3.0)] {
-                let ratio = contrast(theme.text(token), panel);
-                assert!(ratio >= minimum, "{id}: {token} on panel is {ratio:.2}");
-            }
-            let divider = contrast(theme.surface("divider"), panel);
-            assert!(
-                (1.35..=2.5).contains(&divider),
-                "{id}: divider is {divider:.2}"
-            );
-            let ring = theme.role("focusRing");
-            for ground in [panel, theme.role("controlSelected")] {
-                let ratio = contrast(ring, ground);
-                assert!(ratio >= FLOOR, "{id}: focus ring is {ratio:.2}");
-            }
-            for surface in [
-                "panel",
-                "cardQuestion",
-                "cardProblem",
-                "cardWorkingStart",
-                "cardWorkingEnd",
-            ] {
-                let ratio = contrast(theme.text("primary"), theme.surface(surface));
-                assert!(ratio >= 4.5, "{id}: chat text on {surface} is {ratio:.2}");
             }
         }
     }

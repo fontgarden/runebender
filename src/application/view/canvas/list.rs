@@ -8,7 +8,7 @@
 use super::list_viewport::rows;
 use crate::application::design::controls::control::control;
 use crate::application::design::{
-    ControlKind, ControlStyle, Region, Space, TextSize, column as xcolumn, row as xrow,
+    ControlKind, ControlStyle, Region, Space, column as xcolumn, row as xrow,
 };
 use crate::application::view::label;
 use crate::application::workspace::Workspace;
@@ -37,7 +37,7 @@ pub(crate) fn glyph_list(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         col(
             w,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(pal.text_muted),
         )
     };
@@ -46,7 +46,7 @@ pub(crate) fn glyph_list(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         (
             col(14.0, label("")),
             label("Name")
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(pal.text_muted)
                 .flex(1.0),
             head("Unicode", W_UNI),
@@ -78,8 +78,12 @@ pub(crate) fn glyph_list(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
             )
         };
         let strip = |g: String| g.replace("public.kern1.", "").replace("public.kern2.", "");
-        let value =
-            |text: String, w: f64| col(w, label(text).text_size(TextSize::Body.px()).color(muted));
+        let value = |text: String, w: f64| {
+            col(
+                w,
+                label(text).text_size(pal.typography.body_size).color(muted),
+            )
+        };
         let mark = crate::application::design::recipes::mark_dot(pal, cell.mark);
         let unicode = entry
             .codepoint
@@ -109,7 +113,7 @@ pub(crate) fn glyph_list(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 (
                     col(14.0, mark),
                     label(entry.name.clone())
-                        .text_size(TextSize::Body.px())
+                        .text_size(pal.typography.body_size)
                         .color(fg)
                         .flex(1.0),
                     value(unicode, W_UNI),

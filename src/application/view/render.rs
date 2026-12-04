@@ -5,8 +5,8 @@
 
 use crate::application::actions;
 use crate::application::design;
+use crate::application::design::Space;
 use crate::application::design::{DOCK_WIDTH, PROOF_STRIP_HEIGHT};
-use crate::application::design::{Space, Stroke, TextSize};
 use crate::application::view::chrome::{marks_bar, status, titlebar};
 use crate::application::view::label;
 use crate::application::view::panels::editor::{editor_pane, overview};
@@ -15,7 +15,6 @@ use crate::application::view::panels::info::info_panel;
 use crate::application::view::panels::preview::{glyph_preview, preview_strip};
 use crate::application::view::panels::tabs::{editor_nav, sidebar};
 use crate::application::widgets::ground::ground;
-use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::menu_shell;
 use crate::application::widgets::scroll_viewport::portal;
 #[cfg(target_os = "macos")]
@@ -35,6 +34,7 @@ use xilem::view::ZStackExt as _;
 use xilem::view::{flex_col, sized_box};
 
 pub(crate) use crate::application::design::px32;
+
 pub(crate) use crate::application::design::recipes::keyline::{bottom_keyline, top_keyline};
 
 /// Frame a workspace panel without letting rectangular child backgrounds erase its corners.
@@ -52,10 +52,10 @@ where
     // The frame draws its outline inside the panel box. Clip the face to the
     // outline's inner edge with a concentric radius, so antialiased corner pixels
     // never mix the light face into the outline's outer edge.
-    let outline = Stroke::Hairline.px();
+    let outline = pal.stroke;
     // The lower-left shadow extent is ground: it, and the corners outside the panel's
     // rounded shape, take the window ground; the panel's own face is never tinted beneath.
-    let shadow = design::PANEL_SHADOW_OFFSET;
+    let shadow = pal.shadow_offset;
     ground(
         xilem::view::zstack((
             sized_box(crate::application::widgets::rounded_clip::rounded_clip(
@@ -66,8 +66,10 @@ where
             .alignment(UnitPoint::TOP_LEFT),
             crate::application::widgets::panel_frame::panel_frame(
                 pal.outline,
+                outline,
                 radius,
                 pal.main_panel_shadow(),
+                shadow,
             )
             .dims(Dimensions::new(Dim::Stretch, Dim::Stretch))
             .alignment(UnitPoint::TOP_LEFT),
@@ -85,6 +87,7 @@ fn workspace_columns<State, A, B, C>(
     right: C,
     left_collapsed: bool,
     right_collapsed: bool,
+    shadow_extent: f64,
     ground_color: Color,
 ) -> impl WidgetView<State, Widget: Sized> + use<State, A, B, C>
 where
@@ -96,7 +99,6 @@ where
     use crate::application::design::{
         CENTER_MIN_WIDTH, SIDEBAR_SPLITTER_HIT_WIDTH, SPLITTER_HIT_WIDTH, WORKSPACE_GUTTER,
     };
-    let shadow_extent = design::PANEL_SHADOW_OFFSET;
     let panel_width = DOCK_WIDTH + shadow_extent;
     let panel_gutter = WORKSPACE_GUTTER - shadow_extent;
     let left_gutter = if left_collapsed { 0.0 } else { panel_gutter };
@@ -163,9 +165,12 @@ pub(crate) fn left_column(app: &Workspace) -> impl WidgetView<Workspace> + use<>
 ///
 /// Window resizing stops here, at the same limits that dragging a splitter respects.
 /// Below it, the splitters cannot meet their minimums and squeeze the docks.
-pub(crate) fn workspace_min_width(left_collapsed: bool, right_collapsed: bool) -> f64 {
+pub(crate) fn workspace_min_width(
+    left_collapsed: bool,
+    right_collapsed: bool,
+    shadow_extent: f64,
+) -> f64 {
     use crate::application::design::{CENTER_MIN_WIDTH, WORKSPACE_GUTTER};
-    let shadow_extent = design::PANEL_SHADOW_OFFSET;
     let panel_width = DOCK_WIDTH + shadow_extent;
     let panel_gutter = WORKSPACE_GUTTER - shadow_extent;
     let left_width = if left_collapsed {
@@ -201,22 +206,25 @@ fn proof_split<State, A, B>(
     editor: A,
     proof: B,
     divider: Color,
+    stroke: f64,
 ) -> impl WidgetView<State, Widget: Sized> + use<State, A, B>
 where
     State: 'static,
     A: WidgetView<State>,
     B: WidgetView<State>,
 {
-    let split =
-        crate::application::widgets::quiet_split::split(editor, top_keyline(proof, divider))
-            .split_axis(kurbo::Axis::Vertical)
-            .split_point_from_end(Length::px(PROOF_STRIP_HEIGHT))
-            .min_lengths(
-                Length::px(design::EDITOR_MIN_HEIGHT),
-                Length::px(design::PROOF_MIN_HEIGHT),
-            )
-            .bar_thickness(Length::ZERO)
-            .min_bar_area(Length::px(design::SPLITTER_HIT_WIDTH));
+    let split = crate::application::widgets::quiet_split::split(
+        editor,
+        top_keyline(proof, divider, stroke),
+    )
+    .split_axis(kurbo::Axis::Vertical)
+    .split_point_from_end(Length::px(PROOF_STRIP_HEIGHT))
+    .min_lengths(
+        Length::px(design::EDITOR_MIN_HEIGHT),
+        Length::px(design::PROOF_MIN_HEIGHT),
+    )
+    .bar_thickness(Length::ZERO)
+    .min_bar_area(Length::px(design::SPLITTER_HIT_WIDTH));
     clip_split(split)
 }
 
@@ -278,7 +286,12 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         && app.preview.preview_visible
         && !app.preview.proof_view
     {
-        Either::A(proof_split(body, preview_strip(app), pal.divider))
+        Either::A(proof_split(
+            body,
+            preview_strip(app),
+            pal.divider,
+            pal.stroke,
+        ))
     } else {
         Either::B(body)
     };
@@ -299,6 +312,7 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
                 .constrain_horizontal(true)
                 .boxed(),
             pal.divider,
+            pal.stroke,
         )
     };
     // Every mode lets its sections take their natural height. The preview
@@ -333,6 +347,7 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         floating_panel(inspector, pal, pal.side_panel_face(), pal.app_background()),
         app.left_collapsed,
         app.right_collapsed,
+        pal.shadow_offset,
         pal.app_background(),
     );
     // The native header already centers its controls between the window edge
@@ -340,7 +355,7 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
     // larger than the space above, especially beside the macOS traffic lights.
     let gutter = design::WORKSPACE_GUTTER;
     // Each panel reserves its own shadow extent inside the clipped columns.
-    let inner_gutter = design::WORKSPACE_GUTTER - design::PANEL_SHADOW_OFFSET;
+    let inner_gutter = design::WORKSPACE_GUTTER - pal.shadow_offset;
     let top = if menu_shell::in_window() { gutter } else { 0.0 };
     let columns = ground(
         columns,
@@ -414,7 +429,7 @@ fn welcome(app: &mut AppState) -> impl WidgetView<AppState> + use<> {
     sized_box(
         flex_col((
             label("No font open")
-                .text_size(TextSize::Heading.px())
+                .text_size(palette.typography.heading_size)
                 .color(palette.app_ink),
             label(detail).color(palette.app_ink),
         ))
@@ -1086,26 +1101,56 @@ mod panel_resize_tests {
     #[test]
     fn panel_field_columns_fit_the_minimum_dock_and_grow_evenly() {
         use crate::application::design;
-        use crate::application::design::recipes;
+        use crate::application::design::recipes::{self, Group, Row, rows::TextField};
+        use masonry::core::{Widget, WidgetRef};
         use xilem::core::View;
         use xilem::view::sized_box;
 
+        fn field_row<'a>(
+            widget: WidgetRef<'a, dyn Widget>,
+            count: usize,
+        ) -> Option<WidgetRef<'a, dyn Widget>> {
+            let children = widget.children();
+            if widget.short_type_name() == "Flex"
+                && children.len() == count
+                && children.iter().all(|child| {
+                    child.short_type_name() == "Flex"
+                        && child
+                            .children()
+                            .iter()
+                            .any(|leaf| leaf.short_type_name() == "Label")
+                })
+            {
+                Some(widget)
+            } else {
+                children
+                    .into_iter()
+                    .find_map(|child| field_row(child, count))
+            }
+        }
+
         for count in [2, 3] {
             let mut app = super::tab_tests::app();
-            let fields = (0..count)
-                .map(|_| {
-                    recipes::field_column(recipes::field(
-                        &app.palette,
-                        "Width",
-                        "A value longer than the available column".into(),
-                        |_: &mut super::Workspace, _| {},
-                    ))
-                })
-                .collect::<Vec<_>>();
-            let view = sized_box(recipes::panel_group(
-                &app.palette,
-                design::row(design::Region::Form, fields),
-            ));
+            let field = || {
+                TextField::new(
+                    "Width",
+                    "Width",
+                    "A value longer than the available column".into(),
+                    |_, _| {},
+                )
+            };
+            let body = recipes::body_of(
+                &app,
+                vec![Group::new(
+                    "",
+                    vec![Row::FieldRow {
+                        caption: "",
+                        fields: [field(), field()],
+                        third: (count == 3).then(field),
+                    }],
+                )],
+            );
+            let view = sized_box(recipes::panel_group(&app.palette, body));
             let mut ctx = context();
             let (pod, _) = view.build(&mut ctx, &mut app);
             let mut harness = TestHarness::create_with_size(
@@ -1115,14 +1160,18 @@ mod panel_resize_tests {
             );
             for width in [246, 384] {
                 harness.process_window_event(WindowEvent::Resize(PhysicalSize::new(width, 100)));
-                let row = harness.root_widget().children()[0].children()[0].children()[0];
-                let content_width = f64::from(width) - 2.0 * design::PANEL_SECTION_INSET.px();
+                let row = field_row(
+                    harness.root_widget().as_dyn(),
+                    usize::try_from(count).unwrap(),
+                )
+                .expect("panel field row");
+                let content_width = f64::from(width) - 2.0 * app.palette.layout.panel_inset;
                 let expected = (content_width
-                    - f64::from(count - 1) * design::Region::Form.gap().px())
+                    - f64::from(count - 1) * design::Region::Form.gap().get())
                     / f64::from(count);
                 assert_eq!(row.ctx().border_box().width(), content_width);
                 assert_eq!(row.children().len(), usize::try_from(count).unwrap());
-                let mut used_width = f64::from(count - 1) * design::Region::Form.gap().px();
+                let mut used_width = f64::from(count - 1) * design::Region::Form.gap().get();
                 for column in row.children() {
                     let actual = column.ctx().border_box().width();
                     assert!(
@@ -1450,6 +1499,7 @@ mod panel_resize_tests {
                 label("Right"),
                 false,
                 false,
+                super::design::PANEL_SHADOW_OFFSET,
                 xilem::Color::TRANSPARENT,
             )
         };
@@ -1518,7 +1568,15 @@ mod panel_resize_tests {
         palette.panel_shadow = None;
         let ground = xilem::Color::from_rgba8(255, 0, 0, 128);
         let panel = || floating_panel(label(""), &palette, palette.panel, ground);
-        let view = workspace_columns(panel(), panel(), panel(), false, false, ground);
+        let view = workspace_columns(
+            panel(),
+            panel(),
+            panel(),
+            false,
+            false,
+            super::design::PANEL_SHADOW_OFFSET,
+            ground,
+        );
         let mut ctx = context();
         let (pod, _) = view.build(&mut ctx, &mut ());
         // An odd width splits the center into a fractional width, as dragging does.
@@ -1560,6 +1618,7 @@ mod panel_resize_tests {
             label("Right"),
             false,
             false,
+            PANEL_SHADOW_OFFSET,
             xilem::Color::TRANSPARENT,
         );
         let mut ctx = context();
@@ -1590,7 +1649,10 @@ mod panel_resize_tests {
         h.mouse_move(Point::new(953.5, 100.0));
         h.mouse_button_release(None);
         let padding = (WORKSPACE_GUTTER - PANEL_SHADOW_OFFSET) + WORKSPACE_GUTTER;
-        assert_eq!(super::workspace_min_width(false, false) - padding, 790.0);
+        assert_eq!(
+            super::workspace_min_width(false, false, PANEL_SHADOW_OFFSET) - padding,
+            790.0
+        );
         h.process_window_event(WindowEvent::Resize(PhysicalSize::new(790, 650)));
         let dock = DOCK_WIDTH + PANEL_SHADOW_OFFSET;
         assert_eq!(
@@ -1610,6 +1672,7 @@ mod panel_resize_tests {
                 label("Right"),
                 collapsed,
                 false,
+                super::design::PANEL_SHADOW_OFFSET,
                 xilem::Color::TRANSPARENT,
             )
         };
@@ -1662,7 +1725,7 @@ mod panel_resize_tests {
         use xilem::core::View;
         use xilem::view::label;
         let outline = masonry::peniko::Color::from_rgb8(29, 29, 29);
-        let logic = || proof_split(label("Editor"), label("Proof"), outline);
+        let logic = || proof_split(label("Editor"), label("Proof"), outline, 1.0);
         let mut ctx = context();
         let view = logic();
         let (pod, mut state) = view.build(&mut ctx, &mut ());
@@ -1818,6 +1881,7 @@ mod panel_resize_tests {
                 pane(),
                 false,
                 false,
+                super::design::PANEL_SHADOW_OFFSET,
                 xilem::Color::TRANSPARENT,
             ),
             (1296, 666),
@@ -1826,7 +1890,7 @@ mod panel_resize_tests {
             "dock",
         );
         check(
-            proof_split(pane(), pane(), fill),
+            proof_split(pane(), pane(), fill, 1.0),
             (816, 667),
             Point::new(408.0, 518.5),
             Point::new(408.0, 458.5),

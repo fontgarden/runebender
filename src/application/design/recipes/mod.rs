@@ -19,11 +19,11 @@ use crate::application::design::controls::control::{ControlWidget, control};
 use crate::application::widgets::icon_paint;
 use crate::application::widgets::input_typography;
 
+use crate::application::design::typography::{label, text_input};
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, ROW_MARKER_SIZE, Region, Space, Stroke, TextSize,
+    ControlKind, ControlSize, ControlStyle, ROW_MARKER_SIZE, Region, Space,
 };
 use crate::application::design::{column, row};
-use crate::application::design::typography::{label, text_input};
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
@@ -76,7 +76,7 @@ where
                     marker(if open { Marker::Open } else { Marker::Closed }, muted),
                     label(text.to_owned())
                         .weight(masonry::parley::style::FontWeight::MEDIUM)
-                        .text_size(TextSize::SectionTitle.px())
+                        .text_size(pal.typography.title_size)
                         .color(muted),
                     FlexSpacer::Flex(1.0),
                 ),
@@ -102,7 +102,7 @@ where
     State: 'static,
     Seq: xilem::view::FlexSequence<State, ()> + Send + Sync,
 {
-    use crate::application::design::{FOOTER_HEIGHT, FOOTER_INSET};
+    use crate::application::design::FOOTER_INSET;
     keyline::top_keyline(
         sized_box(
             row(Region::Inline, controls).padding(masonry::properties::Padding::horizontal(
@@ -111,11 +111,12 @@ where
         )
         .dims(Dimensions::new(
             Dim::Stretch,
-            Dim::Fixed(Length::px(FOOTER_HEIGHT)),
+            Dim::Fixed(Length::px(pal.layout.control_height)),
         ))
         // The center column paints the window ground, so its footer needs its own face.
         .background_color(pal.panel),
         pal.divider,
+        pal.stroke,
     )
 }
 
@@ -131,7 +132,7 @@ where
     column(
         Region::List,
         (
-            sized_box(body).padding(crate::application::design::PANEL_SECTION_INSET),
+            sized_box(body).padding(Length::px(pal.layout.panel_inset)),
             section_rule(pal),
         ),
     )
@@ -160,7 +161,7 @@ pub(crate) fn section<V>(
 where
     V: WidgetView<Workspace> + 'static,
 {
-    section_with_header_height(app, key, title, body, ControlSize::Row.px())
+    section_with_header_height(app, key, title, body, app.palette.layout.row_height)
 }
 
 /// Folding contents with a tokenized header-height exception for compact node inspectors.
@@ -192,7 +193,7 @@ where
             open.then_some(body),
         ),
     )
-    .gap(crate::application::design::PANEL_SECTION_BODY_GAP)
+    .gap(Length::px(app.palette.layout.section_gap))
 }
 
 /// A section whose outer inset and divider are already present.
@@ -234,14 +235,14 @@ pub(crate) fn list_section<V>(
 where
     V: WidgetView<Workspace> + 'static,
 {
-    use crate::application::design::{PANEL_SECTION_INSET, SIDEBAR_ROW_INSET};
+    use crate::application::design::SIDEBAR_ROW_INSET;
     let pal = &app.palette;
     let open = !app.collapsed.contains(key);
     let header = sized_box(section_toggle_height(
         pal,
         title,
         open,
-        ControlSize::Row.px(),
+        pal.layout.row_height,
         move |app: &mut Workspace| {
             if !app.collapsed.remove(key) {
                 app.collapsed.insert(key.into());
@@ -259,11 +260,11 @@ where
                     Region::Section,
                     (header, open.then(|| column(Region::List, rows))),
                 )
-                .gap(crate::application::design::PANEL_SECTION_BODY_GAP),
+                .gap(Length::px(app.palette.layout.section_gap)),
             )
             .padding(masonry::properties::Padding::from_vh(
-                PANEL_SECTION_INSET.length(),
-                Length::px(PANEL_SECTION_INSET.px() - SIDEBAR_ROW_INSET),
+                Length::px(pal.layout.panel_inset),
+                Length::px((pal.layout.panel_inset - SIDEBAR_ROW_INSET).max(0.0)),
             )),
             hairline(pal),
         ),
@@ -277,12 +278,15 @@ pub(crate) fn kv(pal: &Palette, name: String, value: String) -> impl WidgetView<
     sized_box(row(
         Region::Inline,
         (
-            label(name).text_size(TextSize::Body.px()).color(muted),
+            label(name).text_size(pal.typography.body_size).color(muted),
             FlexSpacer::Flex(1.0),
-            label(value).text_size(TextSize::Body.px()).color(text),
+            label(value).text_size(pal.typography.body_size).color(text),
         ),
     ))
-    .dims(Dimensions::new(Dim::Stretch, Dim::from(ControlSize::Row)))
+    .dims(Dimensions::new(
+        Dim::Stretch,
+        Dim::Fixed(Length::px(pal.layout.row_height)),
+    ))
 }
 
 /// A bare text field: no caption, a placeholder inside, control
@@ -304,11 +308,11 @@ where
             .placeholder(placeholder)
             .text_color(pal.text)
             .placeholder_color(pal.placeholder_ink()),
-        pal.text,
+        pal,
     ))
     .dims(Dimensions::new(
         Dim::Stretch,
-        Dim::from(ControlSize::Control),
+        Dim::Fixed(Length::px(pal.layout.control_height)),
     ))
 }
 
@@ -327,40 +331,13 @@ where
         (
             (!name.is_empty()).then(|| {
                 label(name)
-                    .text_size(TextSize::Caption.px())
+                    .text_size(pal.typography.caption_size)
                     .color(pal.text_muted)
             }),
             control,
         ),
     )
-    .gap(crate::application::design::PANEL_SECTION_INSET)
-}
-
-/// A labeled text field: caption over a control-height input.
-pub(crate) fn field<F>(
-    pal: &Palette,
-    name: &'static str,
-    value: String,
-    on_change: F,
-) -> impl WidgetView<Workspace> + use<F>
-where
-    F: Fn(&mut Workspace, String) + Send + Sync + 'static,
-{
-    labeled_control(
-        pal,
-        name,
-        sized_box(input_typography::input_typography(
-            text_input(value, move |app: &mut Workspace, v| on_change(app, v))
-                .placeholder(name)
-                .text_color(pal.text)
-                .placeholder_color(pal.placeholder_ink()),
-            pal.text,
-        ))
-        .dims(Dimensions::new(
-            Dim::Stretch,
-            Dim::from(ControlSize::Control),
-        )),
-    )
+    .gap(Length::px(pal.layout.panel_inset))
 }
 
 /// A box with a text field's face around content that is not a stock
@@ -443,7 +420,7 @@ pub(crate) fn working_card(pal: &Palette, text: String) -> impl WidgetView<Works
     sized_box(working_wash(
         sized_box(
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(pal.text)
                 .line_break_mode(masonry::properties::LineBreaking::WordWrap),
         )
@@ -486,7 +463,7 @@ where
             .placeholder(placeholder)
             .text_color(pal.text)
             .placeholder_color(pal.placeholder_ink()),
-        pal.text,
+        pal,
     ))
     .dims(Dimensions::new(Dim::Stretch, Dim::Auto))
 }
@@ -496,11 +473,11 @@ pub(crate) fn hairline(pal: &Palette) -> impl WidgetView<Workspace, Widget: Size
     divider(pal, Length::px(pal.stroke))
 }
 
-/// A fixed hairline spanning the content width of a panel, group, or proof section.
+/// A themed divider spanning the content width of a panel, group, or proof section.
 pub(crate) fn section_rule<State: 'static>(
     pal: &Palette,
 ) -> impl WidgetView<State, Widget: Sized> + use<State> {
-    divider(pal, Stroke::Hairline.length())
+    divider(pal, Length::px(pal.stroke))
 }
 
 fn divider<State: 'static>(
@@ -533,24 +510,11 @@ pub(crate) fn mark_dot(
         .corner_radius(Length::px(pal.corner_radius))
 }
 
-/// An equal-width field column that fits its row and grows with the dock.
-/// Pair with `row(Region::Form, ...)`; the row divides the available width after its gaps.
-pub(crate) fn field_column<V>(body: V) -> impl xilem::view::FlexSequence<Workspace, ()> + use<V>
-where
-    V: WidgetView<Workspace> + 'static,
-{
-    sized_box(body)
-        .dims(Dimensions::new(Dim::Stretch, Dim::Auto))
-        .flex(1.0)
-}
-
 /// A field that commits on Enter as well as reporting every keystroke.
 ///
 /// Some edits cannot run per keystroke. Renaming a glyph rewrites every
 /// master and every component reference, so it has to wait for the whole
-/// name. Xilem's `text_input` has `on_enter` for exactly this, and the
-/// plain [`field`] above does not use it, which is how the editor ended
-/// up with a Name box that could be typed in but never applied.
+/// name.
 pub(crate) fn field_enter<F, G>(
     pal: &Palette,
     name: &'static str,
@@ -635,13 +599,13 @@ pub(crate) fn list_row_marked<F: Fn(&mut Workspace) + Send + Sync + 'static>(
                     (row_marker != Marker::None)
                         .then(|| marker(row_marker, if active { fg } else { pal.text_muted })),
                     label(text)
-                        .text_size(TextSize::Body.px())
+                        .text_size(pal.typography.body_size)
                         .color(fg)
                         .prop(masonry::properties::LineBreaking::Clip)
                         .dims(Dimensions::new(Dim::Fixed(Length::ZERO), Dim::Auto))
                         .flex(1.0),
                     label(trailing)
-                        .text_size(TextSize::Body.px())
+                        .text_size(pal.typography.body_size)
                         .color(trailing_color),
                 ),
             ),
@@ -653,7 +617,7 @@ pub(crate) fn list_row_marked<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     )
     .dims(Dimensions::new(
         Dim::Stretch,
-        Dim::from(ControlSize::SidebarRow),
+        Dim::Fixed(Length::px(pal.layout.row_height)),
     ))
 }
 
@@ -670,13 +634,16 @@ pub(crate) fn toggle<F: Fn(&mut Workspace) + Send + Sync + 'static>(
         button(
             style,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(style.ink()),
             move |app: &mut Workspace| on_click(app),
         )
         .padding(Space::Md),
     )
-    .dims(Dimensions::new(Dim::Auto, Dim::from(ControlSize::Control)))
+    .dims(Dimensions::new(
+        Dim::Auto,
+        Dim::Fixed(Length::px(pal.layout.control_height)),
+    ))
 }
 
 /// A sentence in a panel: body text that wraps at the panel's width.
@@ -685,17 +652,18 @@ pub(crate) fn toggle<F: Fn(&mut Workspace) + Send + Sync + 'static>(
 /// past the panel edge.
 pub(crate) fn prose(pal: &Palette, text: String) -> impl WidgetView<Workspace> + use<> {
     label(text)
-        .text_size(TextSize::Body.px())
+        .text_size(pal.typography.body_size)
         .color(pal.text)
         .line_break_mode(masonry::properties::LineBreaking::WordWrap)
 }
 
 /// A stable-width save indicator for the title bar, beside the window controls.
 pub(crate) fn save_indicator(pal: &Palette, unsaved: bool) -> impl WidgetView<Workspace> + use<> {
-    let width = crate::application::widgets::text_label::width("Not saved", TextSize::Body.px());
+    let width =
+        crate::application::widgets::text_label::width("Not saved", pal.typography.body_size);
     sized_box(
         label(if unsaved { "Not saved" } else { "Saved" })
-            .text_size(TextSize::Body.px())
+            .text_size(pal.typography.body_size)
             .color(pal.tool_active_ink()),
     )
     .dims(Dimensions::new(Dim::Fixed(Length::px(width)), Dim::Auto))
@@ -704,7 +672,7 @@ pub(crate) fn save_indicator(pal: &Palette, unsaved: bool) -> impl WidgetView<Wo
 /// [`prose`] in the muted colour, for notes and hints.
 pub(crate) fn prose_muted(pal: &Palette, text: String) -> impl WidgetView<Workspace> + use<> {
     label(text)
-        .text_size(TextSize::Body.px())
+        .text_size(pal.typography.body_size)
         .color(pal.text_muted)
         .line_break_mode(masonry::properties::LineBreaking::WordWrap)
 }
@@ -721,13 +689,16 @@ pub(crate) fn primary_action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
         button(
             style,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(style.ink()),
             move |app: &mut Workspace| on_click(app),
         )
         .padding(Space::Md),
     )
-    .dims(Dimensions::new(Dim::Auto, Dim::from(ControlSize::Control)))
+    .dims(Dimensions::new(
+        Dim::Auto,
+        Dim::Fixed(Length::px(pal.layout.control_height)),
+    ))
 }
 
 /// A labeled push button at control height.
@@ -742,7 +713,7 @@ pub(crate) fn action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
         button(
             style,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(style.ink()),
             move |app: &mut Workspace| {
                 let previous_message = app.note.clone();
@@ -758,7 +729,10 @@ pub(crate) fn action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
         )
         .padding(Space::Md),
     )
-    .dims(Dimensions::new(Dim::Auto, Dim::from(ControlSize::Control)))
+    .dims(Dimensions::new(
+        Dim::Auto,
+        Dim::Fixed(Length::px(pal.layout.control_height)),
+    ))
 }
 
 /// A glyph mark color as a round swatch: the color in its keyline, a

@@ -12,7 +12,7 @@
 use crate::application::design;
 use crate::application::design::recipes;
 use crate::application::design::theme::Palette;
-use crate::application::design::{Region, Space, TextSize, row as xrow};
+use crate::application::design::{Region, Space, row as xrow};
 use crate::application::editor::tools::graph::controls::{
     add_live_specimen_script, apply_live_comparison, cancel_live_comparison, change_live_graph,
     clear_live_results, edit_live_code, edit_live_scope, move_live_node, open_live_comparison_file,
@@ -508,7 +508,7 @@ fn projection(app: &Workspace) -> Option<CanvasProjection> {
 fn bounded_message(pal: &Palette, text: String) -> impl WidgetView<Workspace> + use<> {
     sized_box(portal(
         label(text)
-            .text_size(TextSize::Caption.px())
+            .text_size(pal.typography.caption_size)
             .color(pal.text)
             .prop(LineBreaking::WordWrap)
             .padding(Space::Sm),
@@ -522,7 +522,7 @@ pub(crate) fn graph_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         return Either::A(
             flex_col((
                 label("No graph open")
-                    .text_size(TextSize::Body.px())
+                    .text_size(pal.typography.body_size)
                     .color(pal.text_muted),
                 recipes::action(pal, "Open Specimen".into(), select_live_specimen),
             ))
@@ -694,6 +694,7 @@ pub(crate) fn graph_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         ))
         .background_color(pal.panel),
         pal.divider,
+        pal.stroke,
     );
     let choices = (!live).then(|| graph_choices(app)).flatten();
     let scope = (live && has_python).then(|| {
@@ -708,10 +709,10 @@ pub(crate) fn graph_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                             .unwrap_or_else(|| format!("Source {source}"))
                     },
                 ))
-                .text_size(TextSize::Caption.px())
+                .text_size(pal.typography.caption_size)
                 .color(pal.text_muted),
                 label("Glyph scope")
-                    .text_size(TextSize::Caption.px())
+                    .text_size(pal.typography.caption_size)
                     .color(pal.text_muted),
                 sized_box(input_typography::input_typography(
                     text_input(
@@ -722,7 +723,7 @@ pub(crate) fn graph_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                     )
                     .text_color(pal.text)
                     .placeholder_color(pal.placeholder_ink()),
-                    pal.text,
+                    pal,
                 ))
                 .dims(Dimensions::new(Dim::Stretch, Dim::Auto))
                 .flex(1.0),

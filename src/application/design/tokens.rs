@@ -81,6 +81,7 @@ pub(crate) const DOCK_WIDTH: f64 = 246.0;
 /// Background visible around and between the workspace's floating panels.
 pub(crate) const WORKSPACE_GUTTER: f64 = 8.0;
 /// Lower-left panel shadow extent, reserved even when a theme disables shadows.
+#[cfg(test)]
 pub(crate) const PANEL_SHADOW_OFFSET: f64 = GRID_CELL_SHADOW_OFFSET;
 /// Default native window dimensions, in logical pixels and on an eight-pixel grid.
 pub(crate) const DEFAULT_WINDOW_WIDTH: f64 = 1336.0;
@@ -155,12 +156,6 @@ pub(crate) const INSPECTOR_PREVIEW_MIN_READABLE_HEIGHT: f64 = 120.0;
 pub(crate) const SPLITTER_HIT_WIDTH: f64 = 8.0;
 /// Easier pointer target for resizing the left sidebar without widening its rule.
 pub(crate) const SIDEBAR_SPLITTER_HIT_WIDTH: f64 = 16.0;
-/// Equal outer padding for section contents in either side panel.
-pub(crate) const PANEL_SECTION_INSET: Space = Space::Md;
-/// Vertical space between sibling rows in a panel group, including its caption.
-pub(crate) const PANEL_GROUP_ROW_GAP: Space = Space::Md;
-/// Standard space between a folding section header and its contents.
-pub(crate) const PANEL_SECTION_BODY_GAP: Space = PANEL_SECTION_INSET;
 /// Space between a list row's face and its marker, name and count.
 /// It is close to the space above and below the row's text, so a selected row has even margins.
 pub(crate) const SIDEBAR_ROW_INSET: f64 = 4.0;
@@ -174,9 +169,10 @@ pub(crate) const RAIL_TAB_INSET: f64 = 6.0;
 /// above the rail's bottom keyline.
 pub(crate) const RAIL_TAB_BUTTON_HEIGHT: f64 =
     RAIL_TAB_HEIGHT - 2.0 * RAIL_TAB_INSET - Stroke::Hairline.px();
-/// Content height that makes a collapsed node-inspector group fill the rail.
-pub(crate) const NODE_VIEW_SECTION_HEADER_HEIGHT: f64 =
-    RAIL_TAB_HEIGHT - 2.0 * PANEL_SECTION_INSET.px() - Stroke::Hairline.px();
+/// Content height that keeps a collapsed node group aligned with the opposite rail.
+pub(crate) fn node_section_header(pal: &super::theme::Palette) -> f64 {
+    (RAIL_TAB_HEIGHT - 2.0 * pal.layout.panel_inset - pal.stroke).max(0.0)
+}
 /// Target thumbnail size and compact grid inset; the fitted cells use whole pixels.
 pub(crate) const RAIL_CELL_SIZE: f64 = 44.0;
 pub(crate) const RAIL_GRID_INSET: f64 = 6.0;
@@ -228,21 +224,15 @@ pub(crate) const SMALL_ICON_SIZE: f64 = 12.0;
 
 /// Maximum icon ink extent in a panel command grid's equal-width cells.
 pub(crate) const COMMAND_GRID_ICON_SIZE: f64 = 24.0;
-/// Shared label width for the inspector's single-line transformation parameters.
-pub(crate) const TRANSFORM_LABEL_WIDTH: f64 = 88.0;
 
-/// Reference glyph label column in the Dimensions readout.
-pub(crate) const DIMENSIONS_GLYPH_LABEL_WIDTH: f64 = 16.0;
-/// Kerning rows have a 21px line box with two-pixel vertical insets.
-pub(crate) const KERN_PAIR_ROW_HEIGHT: f64 = 25.0;
 /// Keep the pair list scrollable without consuming the entire inspector.
 pub(crate) const KERN_LIST_MAX_HEIGHT: f64 = 220.0;
-/// A group chip contains the 21px interface line box and its two border pixels.
-pub(crate) const GROUP_CHIP_HEIGHT: f64 = 23.0;
 
 /// Coordinates inspector geometry measured in the Gray reference.
+#[cfg(test)]
 pub(crate) const COORD_PICKER_EDGE: f64 = ControlSize::Control.px() * 2.0 + Space::Sm.px();
 pub(crate) const COORD_PICKER_INSET: f64 = 3.0;
+#[cfg(test)]
 pub(crate) const COORD_PICKER_TARGET: f64 = COORD_PICKER_EDGE / 3.0;
 pub(crate) const COORD_LABEL_WIDTH: f64 = 14.0;
 
@@ -311,10 +301,6 @@ impl Space {
 /// Heights are what make a panel read as tidy or ragged, and they are the
 /// first thing an author invents a number for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-#[expect(
-    dead_code,
-    reason = "the scale is a closed vocabulary: a size nothing uses yet is still part of it"
-)]
 pub(crate) enum ControlSize {
     /// 10 px. A dot in a picker, a status light.
     Dot,
@@ -322,10 +308,6 @@ pub(crate) enum ControlSize {
     Swatch,
     /// 20 px. An icon, a small thumbnail.
     Icon,
-    /// 20 px. A category row.
-    SidebarRow,
-    /// 21 px. A row in a dense list or tree.
-    Row,
     /// 28 px. A text field, a button, a toggle. The default.
     #[default]
     Control,
@@ -342,8 +324,6 @@ impl ControlSize {
             Self::Dot => 10.0,
             Self::Swatch => 24.0,
             Self::Icon => 20.0,
-            Self::SidebarRow => 20.0,
-            Self::Row => 21.0,
             Self::Control => 28.0,
             Self::Large => 36.0,
             Self::Touch => 44.0,
@@ -451,77 +431,7 @@ impl From<Stroke> for Length {
     }
 }
 
-/// The corner scale.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-#[expect(
-    dead_code,
-    reason = "the scale is a closed vocabulary: a size nothing uses yet is still part of it"
-)]
-pub(crate) enum Radius {
-    /// Square corners.
-    None,
-    /// 4 px. Rows, fields, small controls. The default.
-    #[default]
-    Sm,
-    /// 6 px. Buttons and chips.
-    Md,
-    /// 10 px. Cards and grid cells.
-    Lg,
-    /// 16 px. Panels and dialogs.
-    Xl,
-    /// A pill: half of the shorter side, as far as a length can say it.
-    Full,
-}
-
-impl Radius {
-    /// The radius, in logical pixels.
-    pub(crate) const fn px(self) -> f64 {
-        match self {
-            Self::None => 0.0,
-            Self::Sm => 4.0,
-            Self::Md => 6.0,
-            Self::Lg => 10.0,
-            Self::Xl => 16.0,
-            Self::Full => 9999.0,
-        }
-    }
-
-    /// The radius as a [`Length`].
-    pub(crate) const fn length(self) -> Length {
-        match Length::try_px(self.px()) {
-            Some(length) => length,
-            None => Length::ZERO,
-        }
-    }
-}
-
-/// The only two button silhouettes used by the application.
-///
-/// Body controls are square so adjacent controls, list rows, and panel
-/// keylines join cleanly. A fully round button is reserved for controls whose
-/// meaning is itself circular, such as the title-bar add button and mark
-/// swatches. Keeping this semantic choice here prevents individual call sites
-/// from drifting back to Masonry's rounded default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum ButtonShape {
-    /// The standard application control: square and keyline-aligned.
-    #[default]
-    Square,
-    /// A deliberately circular control.
-    Circular,
-}
-
-impl ButtonShape {
-    /// The shared corner radius for this button family.
-    pub(crate) const fn radius(self) -> Length {
-        match self {
-            Self::Square => Radius::None.length(),
-            Self::Circular => Radius::Full.length(),
-        }
-    }
-}
-
-/// The type scale. Two sizes carry most of an interface.
+/// The interface type roles.
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
 #[expect(
     dead_code,
@@ -580,26 +490,19 @@ impl From<ControlSize> for Dim {
     }
 }
 
-impl From<Radius> for Length {
-    fn from(radius: Radius) -> Self {
-        radius.length()
-    }
-}
-
 impl From<TextSize> for f32 {
     fn from(size: TextSize) -> Self {
         size.px()
     }
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 #[expect(
     dead_code,
     reason = "the region scale remains a closed vocabulary even when one role has no direct call site"
 )]
 pub(crate) enum Region {
-    /// A panel, sidebar, or inspector. The default for a pane of content.
-    #[default]
-    Panel,
+    /// A panel whose outer margin and group gap follow its theme.
+    Panel(runebender::ui::theme::Layout),
     /// A titled group of related controls inside a panel.
     Section,
     /// A form: labeled fields down the page.
@@ -614,14 +517,14 @@ pub(crate) enum Region {
 
 impl Region {
     /// The space between children of this region.
-    pub(crate) const fn gap(self) -> Space {
+    pub(crate) fn gap(self) -> Length {
         match self {
-            Self::Panel => Space::Lg,
-            Self::Section => Space::Md,
-            Self::Form => Space::Md,
-            Self::Toolbar => Space::Md,
-            Self::Inline => Space::Sm,
-            Self::List => Space::Xs,
+            Self::Panel(layout) => Length::px(layout.group_gap),
+            Self::Section => Space::Md.length(),
+            Self::Form => Space::Md.length(),
+            Self::Toolbar => Space::Md.length(),
+            Self::Inline => Space::Sm.length(),
+            Self::List => Space::Xs.length(),
         }
     }
 
@@ -631,12 +534,12 @@ impl Region {
     /// inline run) has no inset: its parent already provided one, and a
     /// second one doubles the margin. This is the rule that removes the
     /// margin conversation.
-    pub(crate) const fn inset(self) -> Space {
+    pub(crate) fn inset(self) -> Length {
         match self {
-            Self::Panel => Space::Lg,
-            Self::Section => Space::None,
-            Self::Toolbar => Space::Md,
-            Self::Form | Self::Inline | Self::List => Space::None,
+            Self::Panel(layout) => Length::px(layout.panel_inset),
+            Self::Section => Space::None.length(),
+            Self::Toolbar => Space::Md.length(),
+            Self::Form | Self::Inline | Self::List => Space::None.length(),
         }
     }
 }
@@ -644,8 +547,7 @@ impl Region {
 //
 // These are what let a call site say `.gap(Space::Md)` instead of a
 // number. Upstream's `gap` and `padding` take `impl Into<_>`, so the
-// conversions are enough; `corner_radius` and `border_width` take a
-// `Length`, so those call sites say `Radius::Sm.length()`.
+// conversions are enough for spacing properties.
 
 impl From<Space> for Gap {
     fn from(space: Space) -> Self {

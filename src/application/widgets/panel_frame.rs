@@ -17,8 +17,10 @@ use crate::application::design;
 
 pub(crate) struct PanelFrameWidget {
     outline: Color,
+    stroke: f64,
     radius: f64,
     shadow: Option<Color>,
+    offset: f64,
 }
 
 impl Widget for PanelFrameWidget {
@@ -46,7 +48,7 @@ impl Widget for PanelFrameWidget {
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
         let extent = if self.shadow.is_some() {
-            design::PANEL_SHADOW_OFFSET
+            self.offset
         } else {
             0.0
         };
@@ -69,7 +71,7 @@ impl Widget for PanelFrameWidget {
             .radius
             .clamp(0.0, rect.width().min(rect.height()) / 2.0);
         if let Some(shadow) = self.shadow {
-            let offset = design::PANEL_SHADOW_OFFSET;
+            let offset = self.offset;
             let mut outside =
                 Rect::new(rect.x0 - offset, rect.y0, rect.x1, rect.y1 + offset).to_path(0.1);
             outside.extend(
@@ -90,7 +92,10 @@ impl Widget for PanelFrameWidget {
         // Its outer edge follows the box and panel radius, and `floating_panel` clips
         // the face to its inner edge, so no face pixel can show outside the corners.
         // Kurbo insets grow a rectangle for positive values; this one moves inward.
-        let width = design::Stroke::Hairline.px();
+        let width = self.stroke.min(rect.width().min(rect.height()));
+        if width == 0.0 {
+            return;
+        }
         let edge = design::rounded_rect_path(
             rect.inset(-width / 2.0),
             if radius > 0.0 {
@@ -124,15 +129,25 @@ impl Widget for PanelFrameWidget {
 /// An input-transparent outline and shadow outside a separately clipped panel.
 pub(crate) struct PanelFrame {
     outline: Color,
+    stroke: f64,
     radius: f64,
     shadow: Option<Color>,
+    offset: f64,
 }
 
-pub(crate) fn panel_frame(outline: Color, radius: f64, shadow: Option<Color>) -> PanelFrame {
+pub(crate) fn panel_frame(
+    outline: Color,
+    stroke: f64,
+    radius: f64,
+    shadow: Option<Color>,
+    offset: f64,
+) -> PanelFrame {
     PanelFrame {
         outline,
+        stroke,
         radius,
         shadow,
+        offset,
     }
 }
 
@@ -146,8 +161,10 @@ impl<State: 'static> View<State, (), ViewCtx> for PanelFrame {
         (
             ctx.create_pod(PanelFrameWidget {
                 outline: self.outline,
+                stroke: self.stroke,
                 radius: self.radius,
                 shadow: self.shadow,
+                offset: self.offset,
             }),
             (),
         )
@@ -161,12 +178,18 @@ impl<State: 'static> View<State, (), ViewCtx> for PanelFrame {
         mut element: Mut<'_, Self::Element>,
         _: &mut State,
     ) {
-        if self.outline != prev.outline || self.radius != prev.radius || self.shadow != prev.shadow
+        if self.stroke != prev.stroke
+            || self.offset != prev.offset
+            || self.outline != prev.outline
+            || self.radius != prev.radius
+            || self.shadow != prev.shadow
         {
             element.widget.outline = self.outline;
+            element.widget.stroke = self.stroke;
             element.widget.radius = self.radius;
             element.widget.shadow = self.shadow;
-            if self.shadow.is_some() != prev.shadow.is_some() {
+            element.widget.offset = self.offset;
+            if self.offset != prev.offset || self.shadow.is_some() != prev.shadow.is_some() {
                 element.ctx.request_layout();
             }
             element.ctx.request_render();

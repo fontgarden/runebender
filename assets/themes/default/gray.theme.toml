@@ -159,20 +159,6 @@ headerMutedInk = "baseUi.08"
 # Colors named by editor purpose; shared across hosts, so some are host-specific.
 # Values can reference Base UI or Rainbow, or use a literal color such as #17B870.
 [roles]
-# Code editor in script nodes: its ground, text, and syntax colors.
-codeBackground = "#000000"
-codeText = "#D8C8A0"
-codeKeyword = "#CC6255"
-codeFunction = "#D9BE4A"
-codeType = "#4D9E78"
-codeString = "#6DBF4E"
-codeNumber = "#D4943D"
-codeComment = "#58524A"
-codeConstant = "#8878A8"
-codeOperator = "#A0A0C0"
-# Line numbers, and the visual-mode selection behind the text.
-codeLineNumber = "#3A3632"
-codeSelection = "#2A2520"
 # Dark Agent Proof page; independent of the glyph fill.
 proofDarkBackground = "baseUi.01"
 # Outlines of other layers and masters behind the layer being edited. Dark blue, so they
@@ -267,14 +253,6 @@ continuityG1 = "rainbow.yellow.deep"
 continuityLine = "baseUi.03"
 # Discontinuous or kinked join indicator.
 continuityKink = "rainbow.red.deep"
-# Popcount diagnostic tier: one set bit.
-popcount1 = "#17B870"
-# Popcount diagnostic tier: two set bits.
-popcount2 = "#FFDB33"
-# Popcount diagnostic tier: three set bits.
-popcount3 = "#FF990F"
-# Popcount diagnostic tier: four or more set bits.
-popcount4 = "#FF4A3D"
 
 [window]
 # Native macOS wallpaper blur; disable for the solid app/header background.
@@ -304,6 +282,25 @@ blurAppearance = "auto"
 # Shape settings, separate from colors. All dimensions are logical pixels.
 # The three radii are independent; rendering caps them to fit the actual shape.
 # Changing this bundled file requires rebuilding before the application uses it.
+[layout]
+density = 1.0
+panelInset = 8.0
+sectionGap = 8.0
+groupGap = 12.0
+rowGap = 8.0
+captionGap = 4.0
+labelWidth = 72.0
+compactHeight = 20.0
+rowHeight = 24.0
+controlHeight = 28.0
+
+[typography]
+microSize = 11.0
+captionSize = 12.0
+bodySize = 13.0
+titleSize = 12.0
+headingSize = 18.0
+
 [geometry]
 # General corner radius for glyph tiles, graph nodes, and small popups, in logical pixels.
 # 0 gives square corners; larger values make rounder corners.
@@ -314,6 +311,8 @@ radiusPanel = 10.0
 # Enable floating panel drop shadows; false removes them without moving the panels.
 # Shadow color is surfaces.panelShadow; offset and opacity are currently fixed in code.
 shadowPanel = true
+shadowOffset = 2.0
+shadowOpacity = 0.5
 # Corner radius for buttons, text fields, tabs, and other pressable controls.
 # Sidebar selection rows use half this value; panel and glyph tile radii are separate.
 # 0 gives square controls; this changes corner shape, not control height or padding.

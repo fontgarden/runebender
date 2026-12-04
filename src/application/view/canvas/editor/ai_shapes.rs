@@ -163,7 +163,7 @@ impl EditorWidget {
             painter,
             Point::new(screen.x0, screen.y0 - 6.0),
             &format!("{} × {}", rect.width().round(), rect.height().round()),
-            TextSize::Caption.px(),
+            pal.typography.caption_size,
             pal.text_muted,
             Anchor::Start,
         );

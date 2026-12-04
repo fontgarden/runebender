@@ -6,11 +6,10 @@
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use masonry::layout::{Dim, Length, UnitPoint};
 use masonry::properties::Dimensions;
-use xilem::{Color, WidgetView};
 use xilem::style::Style;
 use xilem::view::{ZStackExt as _, sized_box};
+use xilem::{Color, WidgetView};
 
-use crate::application::design::Stroke;
 #[derive(Clone, Copy)]
 enum KeylineEdge {
     Top,
@@ -22,6 +21,7 @@ fn edge_keyline<State, V>(
     content: V,
     edge: KeylineEdge,
     color: Color,
+    stroke: f64,
 ) -> impl WidgetView<State, Widget: Sized> + use<State, V>
 where
     State: 'static,
@@ -29,11 +29,11 @@ where
 {
     let (dimensions, alignment) = match edge {
         KeylineEdge::Top => (
-            Dimensions::new(Dim::Stretch, Dim::Fixed(Stroke::Hairline.length())),
+            Dimensions::new(Dim::Stretch, Dim::Fixed(Length::px(stroke))),
             UnitPoint::TOP,
         ),
         KeylineEdge::Bottom => (
-            Dimensions::new(Dim::Stretch, Dim::Fixed(Stroke::Hairline.length())),
+            Dimensions::new(Dim::Stretch, Dim::Fixed(Length::px(stroke))),
             UnitPoint::BOTTOM,
         ),
     };
@@ -53,22 +53,24 @@ where
 pub(crate) fn top_keyline<State, V>(
     content: V,
     color: Color,
+    stroke: f64,
 ) -> impl WidgetView<State, Widget: Sized> + use<State, V>
 where
     State: 'static,
     V: WidgetView<State>,
 {
-    edge_keyline(content, KeylineEdge::Top, color)
+    edge_keyline(content, KeylineEdge::Top, color, stroke)
 }
 
 /// Overlay a hairline on the bottom edge without changing the layout.
 pub(crate) fn bottom_keyline<State, V>(
     content: V,
     color: Color,
+    stroke: f64,
 ) -> impl WidgetView<State, Widget: Sized> + use<State, V>
 where
     State: 'static,
     V: WidgetView<State>,
 {
-    edge_keyline(content, KeylineEdge::Bottom, color)
+    edge_keyline(content, KeylineEdge::Bottom, color, stroke)
 }

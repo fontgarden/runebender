@@ -112,7 +112,7 @@ impl EditorWidget {
         color: xilem::Color,
         anchor: Anchor,
     ) {
-        let size = TextSize::Caption.px();
+        let size = self.palette.typography.caption_size;
         let width = text_label::width(text, size);
         let x0 = match anchor {
             Anchor::Start => at.x,

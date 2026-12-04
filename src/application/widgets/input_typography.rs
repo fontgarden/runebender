@@ -20,16 +20,13 @@ use masonry::widgets::{Label, TextInput};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx, WidgetView};
 
-fn style_placeholder(mut input: WidgetMut<'_, TextInput>) {
+fn style_placeholder(mut input: WidgetMut<'_, TextInput>, size: f32) {
     let mut label = TextInput::placeholder_mut(&mut input);
     Label::insert_style(
         &mut label,
         StyleProperty::FontFamily(crate::application::design::UI_FONT_FAMILY.into()),
     );
-    Label::insert_style(
-        &mut label,
-        StyleProperty::FontSize(crate::application::design::TextSize::Body.px()),
-    );
+    Label::insert_style(&mut label, StyleProperty::FontSize(size));
 }
 
 /// Set the ink of the editable text, only when it differs.
@@ -46,7 +43,12 @@ fn set_field_name(input: &mut WidgetMut<'_, TextInput>, name: Option<&'static st
     Label::set_text(&mut TextInput::placeholder_mut(input), "");
 }
 
-fn style_input(mut input: WidgetMut<'_, TextInput>, text_color: Color, name: Option<&'static str>) {
+fn style_input(
+    mut input: WidgetMut<'_, TextInput>,
+    text_color: Color,
+    size: f32,
+    name: Option<&'static str>,
+) {
     masonry::widgets::TextArea::insert_style(
         &mut TextInput::text_mut(&mut input),
         crate::application::design::typography::tabular_numerals(),
@@ -55,12 +57,21 @@ fn style_input(mut input: WidgetMut<'_, TextInput>, text_color: Color, name: Opt
     if name.is_some() {
         set_field_name(&mut input, name);
     }
-    style_placeholder(input);
+    size_input(input, size);
+}
+
+fn size_input(mut input: WidgetMut<'_, TextInput>, size: f32) {
+    masonry::widgets::TextArea::insert_style(
+        &mut TextInput::text_mut(&mut input),
+        StyleProperty::FontSize(size),
+    );
+    style_placeholder(input, size);
 }
 
 pub(crate) struct InputTypography {
     child: WidgetPod<TextInput>,
     text_color: Color,
+    size: f32,
     field_name: Option<&'static str>,
 }
 impl InputTypography {
@@ -77,8 +88,9 @@ impl Widget for InputTypography {
         if matches!(event, Update::WidgetAdded) {
             let text_color = self.text_color;
             let name = self.field_name;
+            let size = self.size;
             ctx.mutate_child_later(&mut self.child, move |input| {
-                style_input(input, text_color, name);
+                style_input(input, text_color, size, name);
             });
         }
     }
@@ -124,12 +136,17 @@ impl Widget for InputTypography {
 pub(crate) struct InputTypographyView<V> {
     input: V,
     text_color: Color,
+    size: f32,
     field_name: Option<&'static str>,
 }
-pub(crate) fn input_typography<V>(input: V, text_color: Color) -> InputTypographyView<V> {
+pub(crate) fn input_typography<V>(
+    input: V,
+    pal: &crate::application::design::theme::Palette,
+) -> InputTypographyView<V> {
     InputTypographyView {
         input,
-        text_color,
+        text_color: pal.text,
+        size: pal.typography.body_size,
         field_name: None,
     }
 }
@@ -153,6 +170,7 @@ where
             ctx.create_pod(InputTypography {
                 child: child.new_widget.to_pod(),
                 text_color: self.text_color,
+                size: self.size,
                 field_name: self.field_name,
             }),
             state,
@@ -167,6 +185,7 @@ where
         app: &mut State,
     ) {
         element.widget.text_color = self.text_color;
+        element.widget.size = self.size;
         if self.field_name != prev.field_name {
             element.widget.field_name = self.field_name;
             element.ctx.request_accessibility_update();
@@ -177,9 +196,9 @@ where
         if self.field_name != prev.field_name {
             set_field_name(&mut child, self.field_name);
         }
-        // The placeholder keeps the font and size it got when the widget was added.
-        // Setting them again here clears the label's layout and requests layout on
-        // every rebuild of the application.
+        if self.size != prev.size {
+            size_input(child.reborrow_mut(), self.size);
+        }
         color_input(&mut child, self.text_color);
     }
     fn teardown(
@@ -253,7 +272,7 @@ mod tests {
             .placeholder_color(pal.placeholder_ink())
             .background_color(pal.field())
             .border_color(pal.field_outline),
-            pal.text,
+            pal,
         )
     }
 
@@ -395,6 +414,7 @@ mod tests {
             InputTypography {
                 child: input.to_pod(),
                 text_color: Color::BLACK,
+                size: runebender::ui::theme::Typography::default().body_size,
                 field_name: None,
             }
             .prepare(),
@@ -441,6 +461,7 @@ mod tests {
             InputTypography {
                 child: input.to_pod(),
                 text_color: Color::BLACK,
+                size: runebender::ui::theme::Typography::default().body_size,
                 field_name: None,
             }
             .prepare(),

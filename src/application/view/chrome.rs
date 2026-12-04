@@ -8,7 +8,7 @@ use crate::application::design::recipes;
 use crate::application::design::recipes::button;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, Ground, Region, Space, TextSize, row as xrow,
+    ControlKind, ControlSize, ControlStyle, Ground, Region, Space, row as xrow,
 };
 use crate::application::design::{MARK_SWATCH_GAP, STATUS_ICON_SIZE, TITLEBAR_HEIGHT};
 use crate::application::editor::tools::graph;
@@ -66,7 +66,7 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 } else {
                     format!("{master} · Preview")
                 })
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(pal.tool_active_ink())
             }),
             flex_row((
@@ -259,6 +259,7 @@ fn document_readout(app: &Workspace, note: String) -> impl WidgetView<Workspace>
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let ink = app.palette.text_muted;
+    let text_size = app.palette.typography.body_size;
     let description = if note.is_empty() {
         name.clone()
     } else {
@@ -267,11 +268,10 @@ fn document_readout(app: &Workspace, note: String) -> impl WidgetView<Workspace>
     sized_box(
         portal(
             keyed_canvas(
-                (note.clone(), path.clone(), name.clone(), ink),
+                (note.clone(), path.clone(), name.clone(), ink, text_size),
                 move |_, scene, size| {
                     let mut painter: masonry::imaging::Painter<'_> =
                         masonry::imaging::Painter::new(scene);
-                    let text_size = TextSize::Body.px();
                     let middle = kurbo::Point::new(size.width / 2.0, size.height / 2.0);
                     if !note.is_empty() {
                         text_label::draw_elided(
@@ -617,7 +617,7 @@ where
         button(
             style,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(style.ink()),
             on_click,
         )

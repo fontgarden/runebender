@@ -6,8 +6,7 @@
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::recipes;
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, Region, Space, Stroke, TextSize, column as xcolumn,
-    row as xrow,
+    ControlKind, ControlSize, ControlStyle, Region, Space, column as xcolumn, row as xrow,
 };
 use crate::application::editor::tools::chat::ChatEntry;
 use crate::application::editor::tools::scripts::ScriptArtifact;
@@ -33,7 +32,7 @@ fn script_artifact_row(
         (
             label(format!("Python · {}", artifact.name)).color(pal.text),
             label("Code artifact — opening does not save or run it.")
-                .text_size(TextSize::Caption.px())
+                .text_size(pal.typography.caption_size)
                 .color(pal.text_muted),
             recipes::toggle(pal, "Open".into(), false, move |app: &mut Workspace| {
                 app.open_script_artifact(artifact.clone());
@@ -43,7 +42,7 @@ fn script_artifact_row(
     .padding(Space::Sm)
     .background_color(pal.control)
     .border_color(pal.field_outline)
-    .border_width(Stroke::Hairline.length())
+    .border_width(Length::px(pal.stroke))
     .corner_radius(Length::px(pal.corner_radius))
     .boxed()
 }
@@ -100,7 +99,7 @@ fn word_button<F: Fn(&mut Workspace) + Send + Sync + 'static>(
         recipes::button(
             style,
             label(text)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(style.ink()),
             on_click,
         )
@@ -181,7 +180,7 @@ fn transcript_row(
                                 .color(Message::Problem.ink(pal)),
                             selectable_text::<Workspace, ()>(text.clone())
                                 .color(pal.placeholder_ink())
-                                .text_size(TextSize::Caption.px()),
+                                .text_size(pal.typography.caption_size),
                         ),
                     )
                     .gap(Space::Sm),
@@ -222,7 +221,7 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 .into(),
         };
         xcolumn(
-            Region::Panel,
+            Region::Panel(pal.layout),
             (
                 FlexSpacer::Flex(1.0),
                 recipes::prose_muted(pal, note),
@@ -335,7 +334,7 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
             Some(Ok(endpoint)) => endpoint.model().to_string(),
             _ => "Local server".to_string(),
         })
-        .text_size(TextSize::Caption.px())
+        .text_size(pal.typography.caption_size)
         .color(pal.text_muted)
     });
     let listening = app.ai_tools.voice.capture.is_some();
@@ -425,7 +424,7 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     );
 
     xcolumn(
-        Region::Panel,
+        Region::Panel(pal.layout),
         (conversation.flex(1.0), field, picker, controls),
     )
     .gap(RHYTHM)

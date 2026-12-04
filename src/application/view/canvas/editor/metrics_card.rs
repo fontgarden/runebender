@@ -449,7 +449,7 @@ impl EditorWidget {
             _ => None,
         };
         if let Some((pair, hint)) = &feedback {
-            let size = TextSize::Body.px();
+            let size = pal.typography.body_size;
             text_label::draw_elided(
                 painter,
                 Point::new(left + PAD, top + PANEL_HEADER / 2.0),
@@ -461,7 +461,13 @@ impl EditorWidget {
             );
             header_text(painter, width - PAD, hint, size, Anchor::End);
         } else {
-            header_text(painter, PAD, &title, TextSize::Body.px(), Anchor::Start);
+            header_text(
+                painter,
+                PAD,
+                &title,
+                pal.typography.body_size,
+                Anchor::Start,
+            );
         }
         // The codepoint, right aligned on the same line, as the GPUI
         // build has it. This one is free because the session carries the
@@ -476,7 +482,7 @@ impl EditorWidget {
                 painter,
                 width - PAD,
                 &format!("{:04X}", codepoint as u32),
-                TextSize::Body.px(),
+                pal.typography.body_size,
                 Anchor::End,
             );
         }
@@ -494,7 +500,7 @@ impl EditorWidget {
                     painter,
                     rect.center(),
                     label,
-                    TextSize::Caption.px(),
+                    pal.typography.caption_size,
                     pal.text,
                     Anchor::Middle,
                 );
@@ -574,7 +580,7 @@ impl EditorWidget {
                         border,
                     )
                     .draw();
-                let size = TextSize::Body.px();
+                let size = pal.typography.body_size;
                 let available =
                     rect.width() - 2.0 * crate::application::design::INPUT_HORIZONTAL_INSET;
                 if focused {

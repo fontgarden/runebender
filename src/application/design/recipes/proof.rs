@@ -9,10 +9,8 @@ pub(crate) use super::section_rule as rule;
 use super::{Marker, button, marker};
 use crate::application::design::areas::proof as design;
 use crate::application::design::theme::Palette;
-use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, Region, Space, TextSize, column, row,
-};
 use crate::application::design::typography::label;
+use crate::application::design::{ControlKind, ControlStyle, Region, Space, column, row};
 use crate::application::workspace::Workspace;
 use masonry::layout::{Dim, Length};
 use masonry::properties::{Dimensions, LineBreaking, Padding};
@@ -42,14 +40,14 @@ pub(crate) fn heading_row<V: WidgetView<Workspace>>(
     controls: V,
 ) -> impl WidgetView<Workspace> + use<V> {
     use skrifa::MetadataProvider;
-    let font = skrifa::FontRef::new(crate::application::design::typography::UI_FONT).expect("bundled UI font");
+    let font = skrifa::FontRef::new(crate::application::design::typography::UI_FONT)
+        .expect("bundled UI font");
     let metrics = font.metrics(
         skrifa::instance::Size::unscaled(),
         skrifa::instance::LocationRef::default(),
     );
-    let height = ControlSize::Control.px();
-    let font_size = crate::application::design::px32(height)
-        * f32::from(metrics.units_per_em)
+    let height = pal.layout.control_height;
+    let font_size = crate::application::design::px32(height) * f32::from(metrics.units_per_em)
         / metrics.cap_height.expect("UI cap height");
     xilem::view::flex_row((
         sized_box(crate::application::widgets::cap_height::cap_height(
@@ -106,7 +104,10 @@ pub(crate) fn tab<F: Fn(&mut Workspace) + Send + Sync + 'static>(
         .disabled(pal, disabled)
         .proof_selected(pal, selected);
     sized_box(button(style, label(text.to_owned()).color(style.ink()), on_click).padding(Space::Md))
-        .dims(Dimensions::new(Dim::Auto, Dim::from(ControlSize::Control)))
+        .dims(Dimensions::new(
+            Dim::Auto,
+            Dim::Fixed(Length::px(pal.layout.control_height)),
+        ))
 }
 
 /// A wrapping action or choice. Long task names must not widen the proof page.
@@ -123,7 +124,7 @@ pub(crate) fn action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     button(
         style,
         label(text)
-            .text_size(TextSize::Body.px())
+            .text_size(pal.typography.body_size)
             .color(style.ink())
             .line_break_mode(LineBreaking::WordWrap),
         on_click,
@@ -201,11 +202,11 @@ where
                 .placeholder(name)
                 .on_enter(on_enter)
                 .text_color(pal.text),
-            pal.text,
+            pal,
         ))
         .dims(Dimensions::new(
             Dim::Stretch,
-            Dim::from(ControlSize::Control),
+            Dim::Fixed(Length::px(pal.layout.control_height)),
         )),
     )
 }

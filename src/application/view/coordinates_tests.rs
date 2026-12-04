@@ -5,7 +5,7 @@
 
 use super::panel_resize_tests_support::{context, workspace_for_layout};
 use crate::application::app_action::AppAction;
-use crate::application::design::{COORD_PICKER_EDGE, ControlSize, PANEL_SECTION_INSET, Space};
+use crate::application::design::{COORD_PICKER_EDGE, ControlSize, Space};
 use crate::application::view::{default_property_set, panels::sections::coordinates_section};
 use crate::application::workspace::Workspace;
 use masonry::accesskit::{Role, Toggled};
@@ -233,7 +233,10 @@ fn coordinates_fields_and_reference_targets_hold_their_layout_across_selection()
             assert_eq!(boxes[0].y0, boxes[1].y0);
             assert_eq!(boxes[2].y0, boxes[3].y0);
             assert!(boxes[0].x1 < boxes[1].x0);
-            assert_eq!(boxes[1].x1, f64::from(width) - PANEL_SECTION_INSET.px());
+            assert_eq!(
+                boxes[1].x1,
+                f64::from(width) - app.palette.layout.panel_inset
+            );
             for (a, b) in boxes[..2].iter().zip(&boxes[2..]) {
                 assert_eq!((a.x0, a.x1), (b.x0, b.x1));
                 assert_eq!(b.y0 - a.y1, Space::Sm.px());

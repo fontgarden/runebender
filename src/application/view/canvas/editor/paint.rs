@@ -218,7 +218,7 @@ impl EditorWidget {
                     )
                     .draw();
                 let label = format!("{:+.0}", sort.spacing_before);
-                let size = TextSize::Body.px();
+                let size = pal.typography.body_size;
                 if band.width() >= text_label::width(&label, size) + 4.0 {
                     text_label::draw(
                         painter,
@@ -293,7 +293,7 @@ impl EditorWidget {
         if let Some((bounds, name)) = caption {
             use crate::application::design::Space;
             let pad = Space::Xs.px();
-            let size = TextSize::Body.px();
+            let size = pal.typography.body_size;
             let label_size = Size::new(text_label::width(name, size), f64::from(size));
             let rect = proof_caption_rect(self.size, bounds, label_size, pad);
             painter.fill(rect, pal.canvas).draw();
@@ -901,7 +901,7 @@ impl EditorWidget {
             self.paint_marker_grid(painter, affine, p, r, marks::GridWindow::Diamond, ink.ring);
             point_marker::paint_ring(painter, &diamond, ink.ring, widths);
             if selected {
-                let size = TextSize::Body.px();
+                let size = pal.typography.body_size;
                 let gap = r + 4.0;
                 let (x, align) =
                     if p.x + gap + text_label::width(anchor.name(), size) <= self.size.width {

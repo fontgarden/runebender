@@ -7,7 +7,7 @@ use super::panel_resize_tests_support::{context, workspace_for_layout};
 use crate::application::actions::actions;
 use crate::application::app_action::AppAction as A;
 use crate::application::design::controls::icon_button::{IconClicked, IconWidget};
-use crate::application::design::{ControlSize, PANEL_SECTION_INSET, Space};
+use crate::application::design::{ControlSize, Space};
 use crate::application::view::{default_property_set, panels::sections::transformations_section};
 use crate::application::widgets::shortcuts::ShortcutHost;
 use masonry::accesskit::Role;
@@ -76,7 +76,7 @@ fn transformations_command_names_and_columns_survive_dock_resizes() {
                     .transform_rect_bbox(widget.ctx().border_box()),
             );
         }
-        let inset = PANEL_SECTION_INSET.px();
+        let inset = app.palette.layout.panel_inset;
         let (top, bottom) = bounds.split_at(5);
         for row in [top, bottom] {
             assert_eq!(row[0].x0, inset);

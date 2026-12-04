@@ -5,7 +5,7 @@
 //! the text the proof strip shows.
 
 use crate::application::design::recipes;
-use crate::application::design::{Region, TextSize, column as xcolumn};
+use crate::application::design::{Region, column as xcolumn};
 use crate::application::view::label;
 use crate::application::workspace::Workspace;
 use xilem::WidgetView;
@@ -17,7 +17,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let running = train.job.is_some();
     let status = (!train.status.is_empty()).then(|| {
         label(train.status.clone())
-            .text_size(TextSize::Body.px())
+            .text_size(pal.typography.body_size)
             .color(pal.text_muted)
     });
     let button = if running {
@@ -90,7 +90,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         .filter(|_| app.preview.preview_view == crate::application::pieces::PreviewView::Model)
         .map(|error| {
             label(error)
-                .text_size(TextSize::Body.px())
+                .text_size(pal.typography.body_size)
                 .color(pal.text_muted)
         });
     // The preview is a scratch pad: one click puts it back as it starts.

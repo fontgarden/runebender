@@ -15,8 +15,7 @@ use super::{Workspace, column, icon_paint, input_typography, label, row, text_in
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    COORD_LABEL_WIDTH, COORD_PICKER_EDGE, COORD_PICKER_INSET, COORD_PICKER_TARGET, ControlKind,
-    ControlSize, ControlStyle, Region, Space, TextSize,
+    COORD_LABEL_WIDTH, COORD_PICKER_INSET, ControlKind, ControlSize, ControlStyle, Region, Space,
 };
 
 /// A displayed coordinate and the existing live editor operation that changes it.
@@ -63,7 +62,7 @@ impl BoundsEditor {
                 ),
             ),
         )
-        .gap(Space::Sm);
+        .gap(Length::px(pal.layout.caption_gap));
         row(Region::Inline, (picker, fields.flex(1.0))).gap(Space::Md)
     }
 }
@@ -90,9 +89,11 @@ fn reference_picker(
             (Quadrant::BottomRight, "Bottom right reference"),
         ],
     ];
-    let mark = ControlSize::Dot.px();
+    let edge = pal.layout.control_height * 2.0 + pal.layout.caption_gap;
+    let target = edge / 3.0;
+    let mark = ControlSize::Dot.px().min(target);
     let near = COORD_PICKER_INSET + mark / 2.0;
-    let centers = [near, COORD_PICKER_TARGET / 2.0, COORD_PICKER_TARGET - near];
+    let centers = [near, target / 2.0, target - near];
     let rows = std::array::from_fn::<_, 3, _>(|y| {
         let targets = std::array::from_fn::<_, 3, _>(|x| {
             let (quadrant, name) = choices[y][x];
@@ -104,7 +105,7 @@ fn reference_picker(
                 "coordinate-dot"
             };
             icon_button(style, icon, name, move |app| on_reference(app, quadrant))
-                .tile_size(COORD_PICKER_TARGET)
+                .tile_size(target)
                 .mark_frame(Rect::from_center_size(
                     (centers[x], centers[y]),
                     (mark, mark),
@@ -113,11 +114,8 @@ fn reference_picker(
         row(Region::List, targets).gap(Space::None)
     });
     let targets = column(Region::List, rows).gap(Space::None);
-    let grid = icon_paint::view("coordinate-grid", "", pal.outline, COORD_PICKER_EDGE);
-    sized_box(zstack((grid, targets))).dims(Dimensions::fixed(
-        Length::px(COORD_PICKER_EDGE),
-        Length::px(COORD_PICKER_EDGE),
-    ))
+    let grid = icon_paint::view("coordinate-grid", "", pal.outline, edge);
+    sized_box(zstack((grid, targets))).dims(Dimensions::fixed(Length::px(edge), Length::px(edge)))
 }
 
 fn field(
@@ -128,7 +126,7 @@ fn field(
 ) -> impl WidgetView<Workspace> + use<> {
     let caption = sized_box(
         label(letter)
-            .text_size(TextSize::Body.px())
+            .text_size(pal.typography.body_size)
             .text_alignment(masonry::TextAlign::End)
             .color(pal.text_muted),
     )
@@ -139,9 +137,11 @@ fn field(
     let input = text_input(field.value, field.on_change)
         .text_color(pal.text)
         .disabled(!field.enabled);
-    let control =
-        sized_box(input_typography::input_typography(input, pal.text).field_name(name)).dims(
-            Dimensions::new(Dim::Stretch, Dim::from(ControlSize::Control)),
-        );
+    let control = sized_box(input_typography::input_typography(input, pal).field_name(name)).dims(
+        Dimensions::new(
+            Dim::Stretch,
+            Dim::Fixed(Length::px(pal.layout.control_height)),
+        ),
+    );
     row(Region::Inline, (caption, control.flex(1.0))).gap(Space::Sm)
 }

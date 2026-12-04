@@ -154,6 +154,16 @@ Optional sections return no widget when absent, instead of leaving empty wrapper
 Mode and revision buttons share the same standard control height and compact gap.
 The separate Toggle action changes only the visible revision, keeping its controls, specimen scale, and baseline stationary.
 
+## Panel measurements in a theme
+
+The optional `[layout]` table sets `panelInset`, `sectionGap`, `groupGap`, `rowGap`, `captionGap`, `labelWidth`, `compactHeight`, `rowHeight`, and `controlHeight` in logical pixels.
+The `density` multiplier accepts 0.75–1.5 and scales insets, gaps, and heights while preserving the width of the label column.
+The optional `[typography]` table sets `microSize`, `captionSize`, `bodySize`, `titleSize`, and `headingSize`.
+Section titles use Virtua Grotesk Medium, and interface values use tabular digits.
+The Gray theme lists the default measurements.
+A theme can override one measurement and inherit the rest.
+The `[geometry]` table controls panel outlines and dividers with `stroke`, and panel shadows with `shadowOffset` (0–8 pixels) and `shadowOpacity` (0–1).
+
 ## Built-in theme baseline
 
 Theme files begin with `formatVersion`, `id`, and `name`, followed by the Base UI and Rainbow palette definitions.
@@ -166,7 +176,7 @@ Dark, Dark Gray, Gray, Light Gray, Light, Strawberry, and Campfire explicitly de
 Gray uses 6-pixel tile corners; the other built-ins use 8-pixel tile corners.
 All built-ins use 10-pixel panel corners and 4-pixel control corners while keeping their own palettes and point styles.
 Optional `code*` roles color the code editor in script nodes: `codeBackground`, `codeText`, `codeKeyword`, `codeFunction`, `codeType`, `codeString`, `codeNumber`, `codeComment`, `codeConstant`, `codeOperator`, `codeLineNumber`, and `codeSelection`.
-A theme without them uses its own text and mark colors on its field surface.
+Omitted code colors and the four `popcount*` diagnostic colors use the shared defaults in the theme parser.
 Sidebar tabs are a row of equal icon buttons with control corners, 6-pixel gaps and 6-pixel insets.
 The open tab takes the side panel's face, and the other tabs keep the `inactiveTab` face and dimmer ink.
 No tab changes size or position when it opens.

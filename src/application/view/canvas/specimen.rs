@@ -63,7 +63,7 @@ struct Specimen {
 }
 
 /// The document state a specimen was shaped from.
-type Key = (u64, usize, Vec<u64>, Option<usize>, [bool; 4]);
+type Key = (u64, usize, Vec<u64>, Option<usize>, u64, [bool; 4]);
 
 /// One specimen for each master of a large family.
 const CACHE_LIMIT: usize = 16;
@@ -84,7 +84,12 @@ pub(crate) fn glyph_specimen(app: &Workspace) -> impl WidgetView<Workspace> + us
         .map(|block| {
             let groups = vec![Group::new(
                 "",
-                vec![proof_row(app, block.clone(), specimen.ascender, specimen.descender)],
+                vec![proof_row(
+                    app,
+                    block.clone(),
+                    specimen.ascender,
+                    specimen.descender,
+                )],
             )];
             if block.key == "Sidebar Spacing" && !app.collapsed.contains(block.key) {
                 return sized_box(recipes::section(
@@ -94,10 +99,10 @@ pub(crate) fn glyph_specimen(app: &Workspace) -> impl WidgetView<Workspace> + us
                     recipes::panel_stack(()),
                 ))
                 .padding(masonry::properties::Padding {
-                    top: design::PANEL_SECTION_INSET.length(),
+                    top: Length::px(app.palette.layout.panel_inset),
                     bottom: Length::px(0.0),
-                    left: design::PANEL_SECTION_INSET.length(),
-                    right: design::PANEL_SECTION_INSET.length(),
+                    left: Length::px(app.palette.layout.panel_inset),
+                    right: Length::px(app.palette.layout.panel_inset),
                 })
                 .boxed();
             }
@@ -119,7 +124,7 @@ pub(crate) fn spacing_canvas(app: &Workspace) -> Option<impl WidgetView<Workspac
         .blocks
         .last()
         .filter(|block| block.key == "Sidebar Spacing")?;
-    let inset = design::PANEL_SECTION_INSET.px();
+    let inset = app.palette.layout.panel_inset;
     let em = (proof.ascender - proof.descender).max(1.0);
     let natural = line_scales(base, design::DOCK_WIDTH - 2.0 * inset, em)[0]
         * em
@@ -204,7 +209,7 @@ fn block_view(
         ascender,
         descender,
     };
-    let width = design::DOCK_WIDTH - 2.0 * design::PANEL_SECTION_INSET.px();
+    let width = design::DOCK_WIDTH - 2.0 * app.palette.layout.panel_inset;
     let height = layout(None, &specimen, width, f64::INFINITY);
     let pal = app.palette.clone();
     let key = (
@@ -237,6 +242,7 @@ fn specimen(app: &Workspace) -> Arc<Specimen> {
             .map(|value| value.to_bits())
             .collect(),
         app.selected,
+        app.palette.layout.panel_inset.to_bits(),
         // A folded block is listed without its lines, so opening it builds again.
         [
             "Sidebar Waterfall",
@@ -263,7 +269,7 @@ fn specimen(app: &Workspace) -> Arc<Specimen> {
 }
 
 /// Shape each pair as continuous text, then fill its visual right edge.
-fn spacing_rows(c: char, em: f64, shape: impl Fn(&str) -> Option<Run>) -> Vec<Run> {
+fn spacing_rows(c: char, em: f64, inset: f64, shape: impl Fn(&str) -> Option<Run>) -> Vec<Run> {
     let samples = spacing_strings(c);
     let mut rows = samples
         .chunks(2)
@@ -272,7 +278,7 @@ fn spacing_rows(c: char, em: f64, shape: impl Fn(&str) -> Option<Run>) -> Vec<Ru
             shape(&text).map(|run| (text, run))
         })
         .collect::<Vec<_>>();
-    let measure = design::DOCK_WIDTH - 2.0 * design::PANEL_SECTION_INSET.px();
+    let measure = design::DOCK_WIDTH - 2.0 * inset;
     let limit = rows
         .iter()
         .map(|(_, run)| run.width)
@@ -484,6 +490,7 @@ fn build(app: &Workspace) -> Specimen {
         let lines = spacing_rows(
             c,
             (app.font.ascender() - app.font.descender()).max(1.0),
+            app.palette.layout.panel_inset,
             shape,
         );
         if !lines.is_empty() {
@@ -591,7 +598,7 @@ pub(crate) fn live_block(
         )?;
         return Some((block, ascender, descender));
     }
-    let measure = design::DOCK_WIDTH - 2.0 * design::PANEL_SECTION_INSET.px();
+    let measure = design::DOCK_WIDTH - 2.0 * app.palette.layout.panel_inset;
     // Words fill each line at `size` pixels of em; a word wider than the panel has its own
     // line and makes every line smaller.
     let fits = |run: &Run| run.width * size / em <= measure;
@@ -820,7 +827,7 @@ mod tests {
             let (height, bottom) = last_canvas_height(harness.root_widget().as_dyn()).unwrap();
             assert_eq!(
                 f64::from(window_height) - bottom,
-                design::PANEL_SECTION_INSET.px()
+                app.palette.layout.panel_inset
             );
             height
         };
