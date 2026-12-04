@@ -18,4 +18,5 @@ pub mod report;
 pub mod spacing;
 pub mod spacing_sheet;
 pub mod thickness;
+pub mod vision;
 pub mod weight_debt;

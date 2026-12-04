@@ -629,6 +629,7 @@ mod tests {
                 language: None,
                 rendering: crate::font::compiler::proof::CompiledProofRendering::default(),
                 target: None,
+                vision: None,
                 specimen_script: None,
             },
         }
@@ -651,6 +652,7 @@ mod tests {
             target_glyph_index: None,
             png: b"\x89PNG\r\n\x1a\n".to_vec(),
             detail: None,
+            vision: None,
         }
     }
 
@@ -889,6 +891,7 @@ mod tests {
                     language: None,
                     rendering: crate::font::compiler::proof::CompiledProofRendering::default(),
                     target: None,
+                    vision: None,
                     specimen_script: None,
                 },
             })

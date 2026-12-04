@@ -230,6 +230,17 @@ pub fn tools() -> Vec<Tool> {
             tool.parameters["properties"]["master"] = json!({"type": "integer", "minimum": 0,
                 "description": "Master index from project_info. Required for multi-master projects."});
         }
+        if tool.name == "proof" {
+            tool.parameters["properties"]
+                .as_object_mut()
+                .expect("proof properties")
+                .extend(
+                    super::agent_proof::vision_properties()
+                        .as_object()
+                        .expect("vision properties")
+                        .clone(),
+                );
+        }
         if matches!(tool.name.as_str(), "read_glyph" | "proof") {
             tool.parameters["properties"]["layer"] = json!({"type": "string",
                 "description": "Optional UFO layer name, for example the proposal layer. Omit for foreground."});

@@ -967,6 +967,7 @@ mod tests {
                 occurrence: 0,
                 reference_pen_x: Some(320.0),
             }),
+            vision: None,
             specimen_script: None,
         };
         assert!(reading.text.chars().any(is_arabic_character));

@@ -96,6 +96,20 @@ Microphone button in Chat. Source: `src/application/editor/tools/voice.rs`,
 - Model: `RUNEBENDER_WHISPER_MODEL`, or `model.bin` in a `whisper*` folder under a model root.
 - The button is hidden until the binary and a model are found.
 
+### Model-facing proof lenses
+
+Set `annotate` on live `proof` or `specimen` to request any of `points`, `anchors`, `metrics`, `collisions`, `thickness`, `curvature` and `continuity`.
+The labeled points and anchors use the exact identities returned by `read_glyph` in that document.
+Use `contact_sheet: true` for a labeled grid of up to 24 glyphs.
+Use `compare_overlay: "onion_skin"` or `"side_by_side"` with a `reference_glyph`, or specify a proposal layer to compare with its foreground.
+The red reference and blue inspected outlines overlap in purple.
+For positioned mark collisions, use `specimen` with a single line of foreground text.
+Local Chat attaches the returned PNG as an image.
+The shell equivalent is `runebender proof FONT.ufo --glyphs A,H --annotate points,curvature --out proof.png`.
+A compiled `proof_start` recipe can include `vision: {"source": 0, "glyphs": ["H"], "options": {"annotate": ["points"]}}`.
+Use `proof_status` with `view: "vision"` and `include_image: true` to retrieve that source view from the captured revision.
+The context and detail views still show the shaped compiled font.
+
 ### 2.3 Proof view
 
 The reference cards come from the `reference-fonts/` folder at the root of the

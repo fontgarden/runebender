@@ -196,6 +196,34 @@ pub fn success_schema(name: &str) -> Option<Value> {
     Some(serde_json::to_value(schema).expect("proof result schema serializes"))
 }
 
+/// Add the optional source proof lenses to a disk, live or compiled proof schema.
+pub fn vision_properties() -> Value {
+    json!({
+        "annotate":{"type":"array","maxItems":7,"items":{"type":"string","enum":["points","anchors","metrics","collisions","thickness","curvature","continuity"]}},
+        "compare_overlay":{"type":"string","enum":["onion_skin","side_by_side"]},
+        "reference_glyph":{"type":"string","minLength":1,"maxLength":255},
+        "contact_sheet":{"type":"boolean","description":"Labeled grid of up to 24 glyphs."}
+    })
+}
+
+/// Read the shared flat lens arguments from a proof tool.
+pub fn vision_options(
+    args: &Value,
+) -> Result<crate::font::compiler::proof::vision::VisionOptions, String> {
+    let mut opts = json!({});
+    for key in [
+        "annotate",
+        "compare_overlay",
+        "reference_glyph",
+        "contact_sheet",
+    ] {
+        if let Some(value) = args.get(key) {
+            opts[key] = value.clone();
+        }
+    }
+    serde_json::from_value(opts).map_err(|e| e.to_string())
+}
+
 /// Return strict native proof schemas without legacy source/branch decorations.
 pub fn tools() -> Vec<Tool> {
     let epoch = json!({"type":"string","minLength":1,"maxLength":256});
@@ -228,6 +256,12 @@ pub fn tools() -> Vec<Tool> {
                             "line_height_px":{"type":"number","minimum":4,"maximum":1024},
                             "background_rgb":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0,"maximum":255}},
                             "ink_rgb":{"type":"array","minItems":3,"maxItems":3,"items":{"type":"integer","minimum":0,"maximum":255}}
+                        }},
+                        "vision":{"type":"object","additionalProperties":false,"required":["source","glyphs","options"],"properties":{
+                            "source":{"type":"integer","minimum":0},
+                            "glyphs":{"type":"array","minItems":1,"maxItems":24,"items":{"type":"string"}},
+                            "layer":{"type":"string"},
+                            "options":{"type":"object","additionalProperties":false,"properties":vision_properties()}
                         }},
                         "target":{"type":["object","null"],"additionalProperties":false,
                             "required":["glyph_name","cluster","occurrence"],"properties":{
@@ -262,7 +296,7 @@ pub fn tools() -> Vec<Tool> {
         if image {
             parameters["properties"]["include_image"] = json!({"type":"boolean","default":false});
             parameters["properties"]["view"] =
-                json!({"enum":["context","detail"],"default":"context"});
+                json!({"enum":["context","detail","vision"],"default":"context"});
         }
         result.push(Tool {
             name: name.into(),
@@ -348,6 +382,7 @@ mod tests {
                     language: None,
                     rendering: CompiledProofRendering::default(),
                     target: None,
+                    vision: None,
                     specimen_script: None,
                 },
                 recipe_sha256: "recipe-hash".into(),

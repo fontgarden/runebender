@@ -735,9 +735,15 @@ fn compiled_proof_mcp_delivers_original_png_after_live_edit() {
         json!({"source":0,"glyph":"A","expected_document_epoch":epoch}),
     );
     let revision = read["document_revision"].clone();
+    let before_image = mcp.rpc("tools/call",json!({"name":"proof","arguments":{
+        "source":0,"glyphs":["A"],"annotate":["points","metrics"],"expected_document_epoch":epoch}}));
+    assert_eq!(before_image["isError"], false, "{before_image}");
     let request = json!({"expected_document_epoch":epoch,"expected_document_revision":revision,
-        "operation_key":"before-spacing-proof","recipe":{"text":"A","normalized_location":[],
-        "right_to_left":false,"features":[],"script":null,"language":null}});
+    "operation_key":"before-spacing-proof","recipe":{"text":"A","normalized_location":[],
+    "right_to_left":false,"features":[],"script":null,"language":null,
+    "vision":{"source":0,"glyphs":["A"],"options":{
+        "annotate":["points","metrics"],"contact_sheet":false}}
+    }});
     let started = mcp.tool("proof_start", request.clone());
     let start_receipt: ProofStartResult = serde_json::from_value(started.clone()).unwrap();
     assert!(start_receipt.ok);
@@ -824,6 +830,15 @@ fn compiled_proof_mcp_delivers_original_png_after_live_edit() {
         "MCP forwards the worker PNG without rendering again"
     );
     assert_eq!(wire["font_sha256"], metadata["font_sha256"]);
+    let captured = mcp.rpc("tools/call",json!({"name":"proof_status","arguments":{
+        "expected_document_epoch":epoch,"proof_id":start_receipt.proof_id,"include_image":true,"view":"vision"}}));
+    assert_eq!(captured["isError"], false, "{captured}");
+    assert_eq!(captured["structuredContent"]["stale"], true);
+    assert_eq!(captured["structuredContent"]["view"], "vision");
+    assert_eq!(
+        captured["content"][1]["data"],
+        before_image["content"][1]["data"]
+    );
     let wire_status: ProofStatusResult = serde_json::from_value(wire).unwrap();
     let ProofOutcomeResult::Completed(proof) = wire_status.outcome else {
         panic!("completed proof must decode as a completed result");

@@ -403,6 +403,7 @@ mod tests {
                 language: None,
                 rendering: CompiledProofRendering::default(),
                 target: None,
+                vision: None,
                 specimen_script: None,
             },
             recipe_sha256: "recipe-hash".into(),

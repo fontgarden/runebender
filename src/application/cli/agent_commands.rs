@@ -685,6 +685,30 @@ fn agent_call_source(
             None => json!({ "ok": false, "error": "glyph is required" }),
         },
         "proof" => {
+            let opts = match runebender::automation::agent_proof::vision_options(args) {
+                Ok(opts) => opts,
+                Err(error) => return json!({"ok":false,"error":error}),
+            };
+            if opts.enabled() {
+                let run = || -> Result<serde_json::Value, String> {
+                    use runebender::analysis::vision::{Subject, scene};
+                    let project = Project::load(source)?;
+                    let source_id = project.source_id(0).ok_or("no source")?;
+                    let names = glyphs
+                        .as_deref()
+                        .ok_or("vision proofs require 1 to 24 explicit glyphs")?;
+                    let scene = scene(
+                        &project,
+                        source_id,
+                        None,
+                        args["layer"].as_str(),
+                        Subject::Glyphs(names),
+                        &opts,
+                    )?;
+                    Ok(json!({"ok":true,"scene":scene,"vision":opts}))
+                };
+                return run().unwrap_or_else(|error| json!({"ok":false,"error":error}));
+            }
             let out = std::env::temp_dir().join(format!(
                 "runebender-proof-{}-{}.svg",
                 std::process::id(),
@@ -698,6 +722,10 @@ fn agent_call_source(
                 out: Some(out.clone()),
                 glyphs,
                 columns: PROOF_COLUMNS,
+                annotate: vec![],
+                compare_overlay: None,
+                reference_glyph: None,
+                contact_sheet: false,
                 layer: text("layer"),
             }));
             if result["ok"] == true

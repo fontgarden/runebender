@@ -10,8 +10,11 @@
 //! The live-session adapter owns snapshot handles, epochs and late-result
 //! rejection around these values.
 
+pub mod vision;
+
 use std::sync::Arc;
 
+use crate::formats::designbot::render_with_identity;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -146,6 +149,9 @@ impl std::fmt::Display for ProofError {
             }
             Self::InvalidPng(ProofView::Context) => {
                 f.write_str("proof renderer did not return a PNG")
+            }
+            Self::InvalidPng(ProofView::Vision) => {
+                f.write_str("renderer returned an invalid vision PNG")
             }
             Self::InvalidPng(ProofView::Detail) => {
                 f.write_str("detail renderer did not return a PNG")
@@ -400,9 +406,20 @@ pub struct CompileProofInput {
     compiler: CompilerIdentity,
     canonical_input_sha256: String,
     font: babelfont::Font,
+    vision_scene: Option<(vision::VisionRecipe, serde_json::Value)>,
 }
 
 impl CompileProofInput {
+    /// Attach the editable geometry scene captured from the same project before compilation.
+    pub fn with_vision_scene(
+        mut self,
+        recipe: vision::VisionRecipe,
+        scene: serde_json::Value,
+    ) -> Self {
+        self.vision_scene = Some((recipe, scene));
+        self
+    }
+
     /// Canonical revision from which the input was captured.
     pub fn document_revision(&self) -> u64 {
         self.document_revision
@@ -555,6 +572,7 @@ pub fn capture(project: &Project) -> Result<CompileProofInput, super::CompileErr
         compiler: CompilerIdentity::current(),
         canonical_input_sha256,
         font,
+        vision_scene: None,
     })
 }
 
@@ -566,6 +584,7 @@ pub struct CompiledProofSnapshot {
     canonical_input_sha256: String,
     font_sha256: String,
     font: Arc<CompiledFont>,
+    vision_scene: Option<(vision::VisionRecipe, serde_json::Value)>,
 }
 
 impl CompiledProofSnapshot {
@@ -613,6 +632,7 @@ pub fn compile(input: CompileProofInput) -> Result<CompiledProofSnapshot, super:
         canonical_input_sha256: input.canonical_input_sha256,
         font_sha256,
         font,
+        vision_scene: input.vision_scene,
     })
 }
 
@@ -643,6 +663,9 @@ pub struct CompiledProofRecipe {
     /// Selected glyph form and occurrence captured from editor text, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<CompiledProofTarget>,
+    /// Optional source geometry view accompanying the compiled text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vision: Option<vision::VisionRecipe>,
     /// Drawing code that paints the whole proof in place of the shaped text, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub specimen_script: Option<crate::formats::specimen_script::SpecimenScript>,
@@ -688,6 +711,7 @@ impl CompiledProofRecipe {
                 occurrence: selection.occurrence,
                 reference_pen_x: Some(selection.reference_pen_x),
             }),
+            vision: None,
             specimen_script: None,
         };
         recipe.validate()?;
@@ -702,6 +726,13 @@ impl CompiledProofRecipe {
     /// Validate bounded, finite inputs before expensive outline extraction.
     pub fn validate(&self) -> Result<(), ProofError> {
         self.rendering.validate()?;
+        if let Some(vision) = &self.vision
+            && (self.specimen_script.is_some() || !(1..=24).contains(&vision.glyphs.len()))
+        {
+            return Err(ProofError::InvalidRecipe(
+                "source vision requires 1 to 24 glyphs and an ordinary compiled proof",
+            ));
+        }
         if let Some(script) = &self.specimen_script {
             script
                 .validate()
@@ -849,6 +880,8 @@ pub struct CompiledProof {
     pub png: Vec<u8>,
     /// Enlarged crop around the selected occurrence, when the recipe has a target.
     pub detail: Option<CompiledProofDetail>,
+    /// Optional separate canonical source view, including its pixel dimensions.
+    pub vision: Option<(CompiledProofRendering, Vec<u8>)>,
 }
 
 /// Enlarged selected-target raster from the same shaped glyph sequence.
@@ -886,6 +919,8 @@ pub enum ProofView {
     Context,
     /// Enlarged crop around the exact selected occurrence.
     Detail,
+    /// Labeled canonical master geometry captured with this compiled proof.
+    Vision,
 }
 
 impl ProofView {
@@ -918,6 +953,17 @@ impl CompiledProof {
                 target_glyph_index: self.target_glyph_index,
                 crop: None,
             }),
+            ProofView::Vision => {
+                let (rendering, bytes) = self.vision.as_ref().ok_or(ProofError::InvalidRecipe(
+                    "this proof has no source vision view",
+                ))?;
+                Ok(CompiledProofImage {
+                    bytes,
+                    rendering,
+                    target_glyph_index: None,
+                    crop: None,
+                })
+            }
             ProofView::Detail => {
                 let detail = self.detail.as_ref().ok_or(ProofError::DetailUnavailable)?;
                 Ok(CompiledProofImage {
@@ -1086,12 +1132,43 @@ pub fn prove(
             &recipe.rendering,
         )?
     };
-    let rendered = crate::formats::designbot::render_with_identity(&scene, false)
-        .map_err(ProofError::Renderer)?;
+    let rendered = render_with_identity(&scene, false).map_err(ProofError::Renderer)?;
     let png = rendered.bytes;
     if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Err(ProofError::InvalidPng(ProofView::Context));
     }
+    let vision = recipe
+        .vision
+        .as_ref()
+        .map(|vision| {
+            let (_, scene) = snapshot
+                .vision_scene
+                .as_ref()
+                .filter(|(captured, _)| captured == vision)
+                .ok_or(ProofError::InvalidRecipe(
+                    "source geometry must be captured with the requested vision recipe",
+                ))?;
+            let image = render_with_identity(scene, false).map_err(ProofError::Renderer)?;
+            if image.renderer != rendered.renderer {
+                return Err(ProofError::ChangedRenderer);
+            }
+            if !image.bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err(ProofError::InvalidPng(ProofView::Vision));
+            }
+            let dimension = |key: &str| {
+                scene[key]
+                    .as_u64()
+                    .and_then(|v| u32::try_from(v).ok())
+                    .ok_or(ProofError::InvalidRecipe("invalid vision scene dimensions"))
+            };
+            let rendering = CompiledProofRendering {
+                width_px: dimension("width")?,
+                height_px: dimension("height")?,
+                ..Default::default()
+            };
+            Ok((rendering, image.bytes))
+        })
+        .transpose()?;
     let detail = target_glyph_index
         .zip(
             recipe
@@ -1120,8 +1197,8 @@ pub fn prove(
                     reference_pen_x,
                     &rendering,
                 )?;
-                let detail = crate::formats::designbot::render_with_identity(&detail_scene, false)
-                    .map_err(ProofError::Renderer)?;
+                let detail =
+                    render_with_identity(&detail_scene, false).map_err(ProofError::Renderer)?;
                 if detail.renderer != rendered.renderer {
                     return Err(ProofError::ChangedRenderer);
                 }
@@ -1150,6 +1227,7 @@ pub fn prove(
         target_glyph_index,
         png,
         detail,
+        vision,
     })
 }
 
@@ -1174,6 +1252,7 @@ fn prove_specimen_script(
         target_glyph_index: None,
         png: rendered.png,
         detail: None,
+        vision: None,
     })
 }
 
@@ -1590,6 +1669,7 @@ mod tests {
             language: None,
             rendering: CompiledProofRendering::default(),
             target: None,
+            vision: None,
             specimen_script: None,
         }
     }

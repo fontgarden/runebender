@@ -208,6 +208,23 @@ impl Workspace {
             Ok(input) => input,
             Err(error) => return failure("proof_capture_failed", error),
         };
+        let input = if let Some(vision) = &request.recipe.vision {
+            use runebender::analysis::vision::{Subject, scene};
+            use runebender::font::variable::SourceId;
+            match scene(
+                &self.font.project,
+                SourceId(vision.source),
+                None,
+                vision.layer.as_deref(),
+                Subject::Glyphs(&vision.glyphs),
+                &vision.options,
+            ) {
+                Ok(scene) => input.with_vision_scene(vision.clone(), scene),
+                Err(error) => return failure("invalid_arguments", error),
+            }
+        } else {
+            input
+        };
         let handle = match service.queue.submit(ProofJobRequest {
             lineage: ProofJobLineage {
                 document_epoch: request.expected_document_epoch.clone(),
@@ -373,6 +390,7 @@ mod tests {
                 language: None,
                 rendering: runebender::font::compiler::proof::CompiledProofRendering::default(),
                 target: None,
+                vision: None,
                 specimen_script: None,
             },
         }

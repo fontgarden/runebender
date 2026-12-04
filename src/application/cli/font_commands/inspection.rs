@@ -4,6 +4,11 @@
 //! Headless source inspection, proof generation, and MCP proof content.
 
 use super::*;
+use runebender::font::compiler::proof::vision::{Annotation, Comparison, VisionOptions};
+
+fn parse_lens<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, String> {
+    serde_json::from_value(json!(s)).map_err(|e| e.to_string())
+}
 
 /// Arguments of `info`.
 #[derive(clap::Args)]
@@ -124,7 +129,7 @@ pub(in crate::application::cli) const PROOF_COLUMNS: usize = 10;
 pub(in crate::application::cli) struct ProofArgs {
     /// The UFO.
     pub(in crate::application::cli) source: PathBuf,
-    /// Where to write the SVG. Defaults to proof.svg next to the UFO.
+    /// Output path (proof.svg for normal proofs or proof.png for vision lenses).
     #[arg(long)]
     pub(in crate::application::cli) out: Option<PathBuf>,
     /// Glyphs to draw. Defaults to every drawn glyph.
@@ -136,6 +141,18 @@ pub(in crate::application::cli) struct ProofArgs {
     /// Optional UFO layer to proof.
     #[arg(long)]
     pub(in crate::application::cli) layer: Option<String>,
+    /// Comma-separated points, anchors, metrics, collisions, thickness, curvature or continuity.
+    #[arg(long, value_delimiter=',',value_parser=parse_lens::<Annotation>)]
+    pub(in crate::application::cli) annotate: Vec<Annotation>,
+    /// `onion_skin` or `side_by_side` against a reference glyph or proposal foreground.
+    #[arg(long,value_parser=parse_lens::<Comparison>)]
+    pub(in crate::application::cli) compare_overlay: Option<Comparison>,
+    /// Foreground glyph to compare against.
+    #[arg(long, requires = "compare_overlay")]
+    pub(in crate::application::cli) reference_glyph: Option<String>,
+    /// Render up to 24 named glyphs as a labeled PNG.
+    #[arg(long)]
+    pub(in crate::application::cli) contact_sheet: bool,
 }
 
 /// A proof sheet: every glyph in a grid with its metric lines, as
@@ -184,6 +201,35 @@ pub(in crate::application::cli) fn proof(args: &ProofArgs) -> CommandResult {
     };
     if names.is_empty() {
         return Err(CliError::usage("no glyph to draw"));
+    }
+    let options = VisionOptions {
+        annotate: args.annotate.clone(),
+        compare_overlay: args.compare_overlay,
+        reference_glyph: args.reference_glyph.clone(),
+        contact_sheet: args.contact_sheet,
+    };
+    if options.enabled() {
+        let scene = runebender::analysis::vision::scene(
+            &project,
+            source_id,
+            None,
+            args.layer.as_deref(),
+            runebender::analysis::vision::Subject::Glyphs(&names),
+            &options,
+        )
+        .map_err(CliError::usage)?;
+        let out = args
+            .out
+            .clone()
+            .unwrap_or_else(|| source.with_file_name("proof.png"));
+        let bytes =
+            runebender::formats::designbot::render(&scene, false).map_err(CliError::failed)?;
+        std::fs::write(&out, bytes)
+            .map_err(|e| CliError::failed(format!("{}: {e}", out.display())))?;
+        return Ok(CommandOutput::new(
+            json!({"ok":true,"png":out,"glyphs":names,"vision":options}),
+            format!("{} glyphs → {}", names.len(), out.display()),
+        ));
     }
     let sheet = runebender::formats::svg::proof_sheet_project(
         &project,

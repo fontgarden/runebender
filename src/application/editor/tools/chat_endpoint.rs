@@ -130,6 +130,8 @@ fn image_message(
         format!(
             "Review images for {glyph}. Identify the proposal, reference cards, and designer red-pencil annotations by their labels. Treat red pencil as feedback."
         )
+    } else if matches!(tool, "proof" | "specimen") {
+        "Source geometry proof. Numeric labels identify canonical points and named anchors. In an onion-skin comparison the reference is red, the inspected drawing is blue and shared ink is purple.".into()
     } else {
         format!(
             "Proof images for {glyph}. First the pair: A on the left is the current drawing, B on \
@@ -725,6 +727,12 @@ pub(super) fn run_chat_endpoint(
                 },
             )
             .map_err(|error| format!("live {name} call failed: {error}; its outcome is unknown"))?;
+            if matches!(name, "proof" | "specimen")
+                && result["vision"].is_object()
+                && let Some(png) = result.as_object_mut().and_then(|o| o.remove("png_base64"))
+            {
+                result["images"] = json!([{"label":"Source geometry proof","png_base64":png}]);
+            }
             if name == "review_proof" && result["ok"] == true {
                 attach_review_image(&mut result)?;
             }

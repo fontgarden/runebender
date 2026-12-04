@@ -513,8 +513,26 @@ fn answer(
     wake: &MailboxWake,
     stop: &AtomicBool,
 ) {
-    let result = serve(stream, sender, epoch, token, cancellations, wake, stop)
+    let mut result = serve(stream, sender, epoch, token, cancellations, wake, stop)
         .unwrap_or_else(LiveError::into_value);
+    // Render the frozen geometry on the connection worker, after releasing the editor thread.
+    if result["ok"] == true
+        && result["vision"].is_object()
+        && let Some(scene) = result.as_object_mut().and_then(|o| o.remove("scene"))
+    {
+        use base64::Engine as _;
+        match crate::formats::designbot::render(&scene, false) {
+            Ok(bytes) if bytes.len() <= 5 * 1024 * 1024 => {
+                result["png_base64"] =
+                    serde_json::json!(base64::engine::general_purpose::STANDARD.encode(bytes));
+            }
+            Ok(_) => {
+                result =
+                    LiveError::new("response_too_large", "vision PNG exceeds 5 MiB").into_value()
+            }
+            Err(error) => result = LiveError::new("render_failed", error).into_value(),
+        }
+    }
     let _ = write_envelope(stream, result, epoch);
 }
 

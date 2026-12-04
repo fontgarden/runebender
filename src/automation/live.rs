@@ -308,6 +308,17 @@ pub fn tools() -> Vec<agent::Tool> {
         result.push(agent::Tool {name:name.into(),description:description.into(),parameters:json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})});
     }
     result.push(agent::Tool {name:"specimen".into(),description:"Designbot scene for a one-page live Latin text proof at 18,24,36,48 pt. Harfrust shaping plus current UFO kerning. Use identical text for A/B experiments. Does not save files.".into(),parameters:json!({"type":"object","properties":{"text":{"type":"string","maxLength":256}},"required":["text"],"additionalProperties":false})});
+    let specimen = result.last_mut().expect("specimen was just registered");
+    specimen.parameters["properties"]
+        .as_object_mut()
+        .expect("specimen properties")
+        .extend(
+            super::agent_proof::vision_properties()
+                .as_object()
+                .expect("vision properties")
+                .clone(),
+        );
+
     for tool in &mut result {
         tool.parameters["properties"]["expected_document_epoch"] = json!({
             "type":"string",
@@ -783,7 +794,22 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                 "" | "foreground" | "default" | "public.default" | "main" | "none" | "null"
             )
         });
+    let options = super::agent_proof::vision_options(args)?;
     let mut result = match name {
+        "proof" | "specimen" if options.enabled() => {
+            use crate::analysis::vision::{Subject, scene};
+            let glyphs;
+            let subject = if name == "specimen" {
+                Subject::Text(args["text"].as_str().ok_or("text required")?)
+            } else {
+                glyphs = serde_json::from_value::<Vec<String>>(args["glyphs"].clone())
+                    .map_err(|e| e.to_string())?;
+                Subject::Glyphs(&glyphs)
+            };
+            let experiment = branch.and_then(|name| project.experiment(name));
+            let scene = scene(project, source, experiment, layer, subject, &options)?;
+            json!({"ok":true, "vision":options, "scene":scene})
+        }
         "specimen" => {
             let text = object
                 .get("text")

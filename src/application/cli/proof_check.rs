@@ -141,6 +141,7 @@ impl Case {
             language: self.language.clone(),
             rendering: self.rendering.clone(),
             target: None,
+            vision: None,
             specimen_script: None,
         };
         recipe.validate()?;

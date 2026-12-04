@@ -245,6 +245,7 @@ mod tests {
             language: None,
             rendering: runebender::font::compiler::proof::CompiledProofRendering::default(),
             target: None,
+            vision: None,
             specimen_script: None,
         };
         let mut jobs = NodeProofJobs::default();
