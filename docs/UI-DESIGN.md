@@ -79,14 +79,20 @@ fn width_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         "Train",
         vec![Row::Primary { text: "Train From This Font".into(), on_click: click(|app| app.shapes_train(Default::default())) }],
     );
-    recipes::section_of(app, "Local AI Shapes", "Local AI Shapes", vec![model, train])
+    recipes::section_of(app, "Local AI Shapes", "Local AI Shapes", vec![model, train]).mount()
 }
 ```
 
 `recipes::section_of` owns the header, collapse state, inset, group dividers, and the full-width rule.
 Use an empty group caption when a single group is already named by its section title.
 Mount an editor inspector section in the appropriate mode of [the inspector](../src/application/view/panels/info.rs), alongside Coordinates or Transformations.
-Insert the result of `section_of` directly so the dock applies the section inset once.
+Choose the container that owns the scrolling boundary.
+
+- **Inspector section.** Call `section_of(...).mount()` inside the inspector's existing `panel_stack`.
+  The inspector supplies the viewport and the section supplies its inset and divider.
+- **Left-rail tab.** Mount its sections in one `portal(panel_stack(...))` so the complete tab scrolls with the window.
+- **Inspector-replacing pane.** Mount the section directly inside the existing inspector viewport, as Export does.
+  Give a standalone pane its own portal only when its parent provides none.
 `recipes::section_with_details` adds a Details strip under the section rule.
 `recipes::panel_stack` stacks sections.
 The reference section is `src/application/view/panels/ai_shapes.rs`; the Local AI rail in `panels/local_ai.rs` is the second.

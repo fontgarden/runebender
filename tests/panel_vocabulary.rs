@@ -13,52 +13,130 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use syn::visit::{self, Visit};
 
 /// Raw view calls in each panel module that predates `recipes::rows`.
 const BUDGET: &[(&str, usize)] = &[
-    ("chat.rs", 22),
-    ("editor_info.rs", 24),
-    ("graph.rs", 20),
-    ("image.rs", 9),
-    ("info.rs", 3),
-    ("label.rs", 2),
-    ("metaballs.rs", 8),
-    ("neural.rs", 6),
-    ("preview.rs", 4),
-    ("scripts.rs", 18),
-    ("sections.rs", 30),
-    ("sketch.rs", 13),
-    ("tabs.rs", 49),
+    ("chat.rs", 35),
+    ("editor_info.rs", 68),
+    ("graph.rs", 37),
+    ("image.rs", 19),
+    ("info.rs", 34),
+    ("label.rs", 5),
+    ("metaballs.rs", 11),
+    ("neural.rs", 8),
+    ("preview.rs", 5),
+    ("scripts.rs", 34),
+    ("sections.rs", 82),
+    ("sketch.rs", 22),
+    ("tabs.rs", 96),
 ];
 
-/// What a panel module may not call. Each is owned by a row.
-const RAW_VIEWS: &[&str] = &[
-    "label(",
-    "column(",
-    "row(",
-    "flex_col(",
-    "flex_row(",
-    "sized_box(",
-    "canvas(",
-    "keyed_canvas(",
-    "FlexSpacer",
-    "text_input(",
-    "button(",
-    "toggle(",
-    "prose(",
-    "prose_muted(",
-    ".boxed()",
-];
+/// Resolve renamed constructors before examining call sites, including calls in view lists.
+#[derive(Default)]
+struct Vocabulary {
+    aliases: BTreeMap<String, String>,
+    found: Vec<String>,
+}
 
-/// Whether `code` calls `raw` as its own name, not as the tail of a
-/// longer one such as `file_label(`.
-fn calls(code: &str, raw: &str) -> bool {
-    code.match_indices(raw).any(|(at, _)| {
-        code[..at]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !(c.is_alphanumeric() || c == '_'))
-    })
+fn collect_aliases(tree: &syn::UseTree, aliases: &mut BTreeMap<String, String>) {
+    match tree {
+        syn::UseTree::Rename(rename) => {
+            aliases.insert(rename.rename.to_string(), rename.ident.to_string());
+        }
+        syn::UseTree::Path(path) => collect_aliases(&path.tree, aliases),
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_aliases(item, aliases);
+            }
+        }
+        _ => {}
+    }
+}
+
+impl<'ast> Visit<'ast> for Vocabulary {
+    fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
+        if let syn::Expr::Path(expr) = call.func.as_ref() {
+            let mut path = expr.path.segments.iter().rev();
+            let name = path.next().expect("path segment").ident.to_string();
+            let name = self.aliases.get(&name).unwrap_or(&name);
+            let owner = path.next().map(|s| s.ident.to_string());
+            if matches!(
+                name.as_str(),
+                "label"
+                    | "column"
+                    | "row"
+                    | "flex_col"
+                    | "flex_row"
+                    | "sized_box"
+                    | "canvas"
+                    | "keyed_canvas"
+                    | "text_input"
+                    | "button"
+                    | "toggle"
+                    | "prose"
+                    | "prose_muted"
+                    | "panel_group"
+            ) || name == "px"
+                && owner
+                    .as_ref()
+                    .is_some_and(|o| self.aliases.get(o).unwrap_or(o) == "Length")
+            {
+                self.found.push(name.clone());
+            }
+        }
+        visit::visit_expr_call(self, call);
+    }
+
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+        if expr.path.segments.iter().any(|s| {
+            let name = s.ident.to_string();
+            self.aliases.get(&name).unwrap_or(&name) == "FlexSpacer"
+        }) {
+            self.found.push("FlexSpacer".into());
+        }
+        visit::visit_expr_path(self, expr);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let name = call.method.to_string();
+        if matches!(name.as_str(), "padding" | "gap" | "dims" | "boxed") {
+            self.found.push(name);
+        }
+        visit::visit_expr_method_call(self, call);
+    }
+
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        if let Ok(items) = mac.parse_body_with(
+            syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
+        ) {
+            for item in items {
+                self.visit_expr(&item);
+            }
+        }
+    }
+}
+
+fn raw_views(source: &str) -> Vec<String> {
+    let file = syn::parse_file(source).expect("valid panel module");
+    let mut visitor = Vocabulary::default();
+    struct Imports<'a>(&'a mut BTreeMap<String, String>);
+    impl<'ast> Visit<'ast> for Imports<'_> {
+        fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+            collect_aliases(&item.tree, self.0);
+        }
+    }
+    Imports(&mut visitor.aliases).visit_file(&file);
+    visitor.visit_file(&file);
+    visitor.found
+}
+
+#[test]
+fn renamed_constructors_and_geometry_are_counted() {
+    let raw = raw_views(
+        "use kit::{column as stack, Length as L}; fn panel() { vec![stack(()).gap(L::px(14.0))]; }",
+    );
+    assert_eq!(raw, ["gap", "column", "px"]);
 }
 
 fn panels_dir() -> std::path::PathBuf {
@@ -76,15 +154,7 @@ fn panels_are_built_from_the_row_vocabulary() {
             continue;
         }
         let source = fs::read_to_string(&path).expect("panel source");
-        let mut found = Vec::new();
-        for (number, line) in source.lines().enumerate() {
-            let code = line.split("//").next().unwrap_or("");
-            for raw in RAW_VIEWS {
-                if calls(code, raw) {
-                    found.push(format!("{name}:{}: `{raw}`", number + 1));
-                }
-            }
-        }
+        let found = raw_views(&source);
         let allowed = budget.get(name).copied().unwrap_or(0);
         if found.len() > allowed {
             failures.push(format!(

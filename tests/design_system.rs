@@ -40,6 +40,7 @@ const RULES: &[(&str, &str)] = &[
         "pal.control_radius, pal.corner_radius, or a ControlStyle",
     ),
     ("literal text size", "a design::TextSize step"),
+    ("literal dimension", "a named layout metric"),
     ("literal color", "a theme token through the Palette"),
     ("stock button", "recipes::button with a ControlStyle"),
 ];
@@ -131,6 +132,11 @@ impl<'ast> Visit<'ast> for Controls {
             let name = path.next().unwrap_or_default();
             let owner = path.next().unwrap_or_default();
             let rule = match (owner.as_str(), name.as_str()) {
+                ("Length", "px") | ("Dimensions", "fixed")
+                    if call.args.iter().any(|arg| numeric(Some(arg))) =>
+                {
+                    Some("literal dimension")
+                }
                 ("Stroke", "new") if numeric(call.args.first()) => Some("literal stroke"),
                 ("Color", name) if name.starts_with("from_rgb") => Some("literal color"),
                 ("view", "button") if path.next().as_deref() == Some("xilem") => {
@@ -187,6 +193,17 @@ fn controls(source: &str) -> Controls {
 
 /// Bypasses that predate this gate, by file and rule. Shrink, never grow.
 const BUDGET: &[(&str, &str, usize)] = &[
+    ("view/canvas/editor/mod.rs", "literal dimension", 1),
+    ("view/canvas/graph.rs", "literal dimension", 2),
+    ("view/canvas/grid.rs", "literal dimension", 1),
+    ("view/canvas/specimen.rs", "literal dimension", 1),
+    ("view/chrome.rs", "literal dimension", 1),
+    ("view/panels/editor_info.rs", "literal dimension", 1),
+    ("view/panels/graph.rs", "literal dimension", 1),
+    ("view/panels/scripts.rs", "literal dimension", 2),
+    ("view/panels/sketch.rs", "literal dimension", 2),
+    ("widgets/drag_region.rs", "literal dimension", 1),
+    ("widgets/model_strip.rs", "literal dimension", 1),
     // The editor canvas draws many overlays (selection, warnings,
     // kerning, metrics), each faded for its own reason. Name them as
     // `areas::editor` overrides rather than raising these numbers.

@@ -1038,6 +1038,129 @@ mod panel_resize_tests {
     }
 
     #[test]
+    fn inline_fields_and_dropdowns_align_at_both_dock_widths() {
+        use crate::application::design::recipes::{Group, Row, body_of, rows::TextField};
+        use masonry::core::{Widget, WidgetRef};
+        use xilem::core::View;
+
+        fn has_caption(widget: WidgetRef<'_, dyn Widget>, caption: &str) -> bool {
+            widget
+                .downcast::<masonry::widgets::Label>()
+                .is_some_and(|label| label.text().as_ref() == caption)
+                || widget
+                    .children()
+                    .into_iter()
+                    .any(|child| has_caption(child, caption))
+        }
+        fn control_left(widget: WidgetRef<'_, dyn Widget>, caption: &str) -> Option<f64> {
+            let children = widget.children();
+            if let [label, control] = children.as_slice()
+                && has_caption(*label, caption)
+                && widget.downcast::<masonry::widgets::Flex>().is_some()
+            {
+                let label_x = label
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(label.ctx().border_box())
+                    .x0;
+                let bounds = control
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(control.ctx().border_box());
+                if bounds.x0 > label_x {
+                    return Some(bounds.x0);
+                }
+            }
+            children
+                .into_iter()
+                .find_map(|child| control_left(child, caption))
+        }
+
+        let mut app = super::tab_tests::app();
+        let rows = vec![
+            Row::InlineField(TextField::new("Abscissa", "", "12".into(), |_, _| {})),
+            Row::Dropdown {
+                key: "layout-test-format",
+                caption: "File format".into(),
+                choices: vec!["TTF".into()],
+                chosen: Some(0),
+                on_pick: Arc::new(|_, _| {}),
+            },
+        ];
+        let view = xilem::view::sized_box(body_of(&app, vec![Group::new("", rows)]));
+        let (pod, _) = view.build(&mut context(), &mut app);
+        let mut harness = TestHarness::create_with_size(
+            crate::application::view::default_property_set(),
+            pod.new_widget,
+            (246, 140),
+        );
+        for width in [246, 384] {
+            harness.process_window_event(WindowEvent::Resize(PhysicalSize::new(width, 140)));
+            let root = harness.root_widget().as_dyn();
+            let field = control_left(root, "Abscissa").expect("inline field");
+            let dropdown = control_left(root, "File format").expect("dropdown");
+            assert!(
+                (field - dropdown).abs() <= 0.5,
+                "width {width}: {field} vs {dropdown}"
+            );
+        }
+    }
+
+    #[test]
+    fn mounted_inspector_groups_share_the_full_dock_and_one_inset() {
+        use crate::application::view::panels::{export, info};
+        use masonry::core::{Widget, WidgetRef};
+        use xilem::WidgetView;
+        use xilem::core::View;
+
+        fn inspect(widget: WidgetRef<'_, dyn Widget>, width: f64, inset: f64, count: &mut usize) {
+            let children = widget.children();
+            if let [padding, divider] = children.as_slice()
+                && padding.short_type_name() == "SizedBox"
+                && divider.short_type_name() == "SizedBox"
+                && divider.ctx().border_box().height() == 1.0
+                && let [body] = padding.children().as_slice()
+            {
+                let bounds = body
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(body.ctx().border_box());
+                assert!((bounds.x0 - inset).abs() <= 0.5, "left inset: {bounds:?}");
+                assert!(
+                    (width - bounds.x1 - inset).abs() <= 0.5,
+                    "right inset: {bounds:?}"
+                );
+                *count += 1;
+            }
+            for child in children {
+                inspect(child, width, inset, count);
+            }
+        }
+
+        let mut app = super::tab_tests::app();
+        for pane in ["overview", "editor", "export"] {
+            if pane == "editor" {
+                app.open_glyph(app.font.index_of("A").expect("A"));
+            }
+            let view = if pane == "export" {
+                export::panel(&app).boxed()
+            } else {
+                info::info_panel(&app).boxed()
+            };
+            let mut ctx = context();
+            let (pod, _) = view.build(&mut ctx, &mut app);
+            let harness = TestHarness::create_with_size(
+                crate::application::view::default_property_set(),
+                pod.new_widget,
+                (246, 2400),
+            );
+            let mut count = 0;
+            inspect(harness.root_widget().as_dyn(), 246.0, 8.0, &mut count);
+            assert!(count > 0, "{pane} must exercise mounted groups");
+        }
+    }
+
+    #[test]
     fn panel_field_columns_fit_the_minimum_dock_and_grow_evenly() {
         use crate::application::design;
         use crate::application::design::recipes;
