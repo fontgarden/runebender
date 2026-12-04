@@ -3,7 +3,7 @@
 A new panel section is built from `recipes::Row` values grouped under captions.
 Choose the row in [the panel vocabulary](../src/application/design/recipes/rows.rs).
 Its renderer applies the [shared measurements](../src/application/design/tokens.rs) and the active theme.
-`tests/panel_vocabulary.rs` counts the lines in each panel module that reach past the vocabulary to a bare label, column, or button, and fails the build when a count rises above its budget.
+`tests/panel_vocabulary.rs` parses panel modules, resolves renamed imports, and counts direct widget construction and layout overrides against each module’s budget.
 
 ## The design system
 
@@ -24,7 +24,7 @@ That test counts the older exceptions, and each count can only go down.
 
 1. A section is one question. Its title is a short noun phrase in title case. It holds groups, and each group answers one part of the question.
 2. A group contains a caption and its rows.
-   The renderer places `PANEL_GROUP_ROW_GAP` (8 logical pixels) between them.
+   The renderer uses the theme’s `rowGap` between sibling rows (8 logical pixels by default).
    A hairline separates groups, with 12 pixels above and below, and stops at the section margin.
    Sections share a full-width divider.
 3. Prose is state, not instruction. A section never explains itself at the top. `Row::Meta` is one muted line under the thing it describes. Instructions live where the action is.
@@ -135,10 +135,10 @@ Check an existing field through a theme switch as well as at startup.
 
 ## Older sections
 
-Sections written before the vocabulary use `recipes::panel_section`, `recipes::section`, `recipes::panel_group`, `recipes::field`, and `design::column` and `design::row` with a `Region` directly.
+Sections written before the vocabulary use `recipes::panel_section`, `recipes::section`, `recipes::panel_group`, and `design::column` and `design::row` with a `Region` directly.
 Each has a count of raw view calls in `tests/panel_vocabulary.rs`, and the count may only go down.
 `panel_group` owns the section inset and full-width divider.
-`section` owns the header and uses `PANEL_SECTION_BODY_GAP` before the body.
+`section` owns the header and uses the theme’s `sectionGap` before the body.
 The body takes its outer padding from its parent.
 Read colors from `design::theme::Palette` and measurements from `design` instead of assigning local colors, radii, or pixel values.
 Let the dock own its width; section contents fit the available width.
@@ -326,6 +326,7 @@ Open [the local editor](http://127.0.0.1:4326/) and use its bundled Virtua Grote
 
 Run `python3 scripts/ui_proof_sheet.py /tmp/runebender-ui` to capture Overview, QA, Export, Editor, Proof, and Chat in Gray, Dark, and Light.
 The command builds the native binary and uses ImageMagick 7 to assemble a contact sheet beside the original PNGs and measured layout JSON.
+Per-view diff files compare Dark and Light geometry with Gray.
 
 Set `RUNEBENDER_SCREENSHOT` to a PNG path to render one frame of the editor and exit without a window.
 For example, use the core fixture's `zero` glyph to check the Coordinates panel with its points selected.

@@ -4,7 +4,9 @@
 //! What the window shows: the canvases, the panels, the chrome, the
 //! render tree, the design system, the recipes, and the theme.
 
-pub(crate) use crate::application::design::typography::{UI_FONT, UI_FONT_MEDIUM, label, text_input};
+pub(crate) use crate::application::design::typography::{
+    UI_FONT, UI_FONT_MEDIUM, label, text_input,
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod background;

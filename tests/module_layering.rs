@@ -91,7 +91,7 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("workspace", "editor", 13),
     ("workspace", "platform", 8),
     ("platform", "view", 7),
-    ("widgets", "actions", 7),
+    ("widgets", "actions", 6),
     ("widgets", "view", 6),
     ("actions", "platform", 4),
     ("actions", "editor", 3),
@@ -106,7 +106,7 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("widgets", "platform", 1),
     ("workspace", "browser", 1),
     ("workspace", "view", 1),
-    // 21 pairs, 116 references
+    // 21 pairs, 115 references
 ];
 
 /// The document that states the two orders for readers.

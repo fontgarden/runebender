@@ -78,10 +78,10 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                     caption: "Kerning Groups (L · R)",
                     fields: [
                         TextField::new("", "", app.inspector.kern1_buf.clone(), |app, value| {
-                            app.set_kern_group(true, value)
+                            app.set_kern_group(true, value);
                         }),
                         TextField::new("", "", app.inspector.kern2_buf.clone(), |app, value| {
-                            app.set_kern_group(false, value)
+                            app.set_kern_group(false, value);
                         }),
                     ],
                     third: None,
@@ -115,8 +115,8 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         fields.extend([
             Row::field(
                 TextField::new(
-                    "Glyph Name",
-                    "Glyph Name",
+                    "Glyph name",
+                    "Glyph name",
                     app.inspector.name_buf.clone(),
                     |app, value| app.inspector.name_buf = value,
                 )

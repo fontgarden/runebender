@@ -4,6 +4,7 @@
 """Capture the native editor and measured layouts in three built-in themes."""
 
 import argparse
+import difflib
 import json
 import os
 from pathlib import Path
@@ -44,6 +45,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     images = []
     env = {key: value for key, value in os.environ.items() if not key.startswith("RUNEBENDER_")}
+    gray_layouts = {}
     for theme in ("gray", "dark", "light"):
         for name, settings in VIEWS.items():
             image = output / f"{theme}-{name}.png"
@@ -53,6 +55,13 @@ def main():
             layout = json.loads(image.with_suffix(".json").read_text())
             if layout["theme"] != theme:
                 raise ValueError(f"{image.name} resolved theme {layout['theme']!r}")
+            del layout["theme"]
+            lines = json.dumps(layout, indent=2, sort_keys=True).splitlines(keepends=True)
+            if theme == "gray":
+                gray_layouts[name] = lines
+            else:
+                diff = difflib.unified_diff(gray_layouts[name], lines, f"gray-{name}", f"{theme}-{name}")
+                image.with_suffix(".diff").write_text("".join(diff))
             images.append(image)
     subprocess.run([magick, "montage", *images, "-set", "label", "%t", "-font", str(ROOT / "assets/fonts/VirtuaGrotesk-Regular.ttf"),
                     "-tile", "6x3", "-geometry", "360x240+3+3", output / "contact-sheet.png"], check=True)

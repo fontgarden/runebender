@@ -55,7 +55,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                     readout: Some(readout),
                     drag: Some(SliderDrag {
                         on_change: Arc::new(move |app, value| {
-                            app.slide_metaball_value(field, value, true)
+                            app.slide_metaball_value(field, value, true);
                         }),
                         on_end: Arc::new(Workspace::finish_metaball_slider),
                     }),

@@ -129,7 +129,7 @@ Library: 9 pairs, 90 references.
 | `formats` | `workflows` | 1 |
 | `ui` | `formats` | 1 |
 
-Application: 21 pairs, 116 references.
+Application: 21 pairs, 115 references.
 
 | From | To | References |
 |---|---|---|
@@ -139,7 +139,7 @@ Application: 21 pairs, 116 references.
 | `workspace` | `editor` | 13 |
 | `workspace` | `platform` | 8 |
 | `platform` | `view` | 7 |
-| `widgets` | `actions` | 7 |
+| `widgets` | `actions` | 6 |
 | `widgets` | `view` | 6 |
 | `actions` | `platform` | 4 |
 | `actions` | `editor` | 3 |

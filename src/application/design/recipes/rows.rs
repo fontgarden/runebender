@@ -1036,10 +1036,13 @@ fn tiles_view(pal: &Palette, tiles: Vec<Tile>) -> impl WidgetView<Workspace> + u
                         use masonry::kurbo::{Rect, Shape as _, Stroke};
                         let mut painter = Painter::new(scene);
                         let frame = Rect::new(0.0, 0.0, size.width, size.height);
-                        painter.fill(frame.to_path(0.1), ground).draw();
                         painter
-                            .stroke(frame.inset(-line / 2.0), &Stroke::new(line), outline)
+                            .fill(frame.to_rounded_rect(radius).to_path(0.1), ground)
                             .draw();
+                        let border = frame
+                            .inset(-line / 2.0)
+                            .to_rounded_rect((radius - line / 2.0).max(0.0));
+                        painter.stroke(border, &Stroke::new(line), outline).draw();
                         painter.fill(&path, ink).draw();
                     }))
                     .dims(Dimensions::new(

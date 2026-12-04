@@ -3,12 +3,10 @@
 
 //! The panel language gate.
 //!
-//! A panel module describes its section in `recipes::rows` and nothing
-//! else. This test reads the panel sources and counts the lines that
-//! reach past the vocabulary to a bare label, column, or button.
-//! A module written before the vocabulary has its count in [`BUDGET`].
-//! A count may only go down: when you remove a raw call, lower its number
-//! here; a module that is not listed may make none.
+//! Parse each panel's Rust syntax and resolve renamed imports before counting raw
+//! widget construction, spacing, and sizing.
+//! The legacy counts in [`BUDGET`] decrease as panels adopt row recipes.
+//! A new panel starts with a budget of zero.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -139,15 +137,28 @@ fn panels_dir() -> std::path::PathBuf {
 fn panels_are_built_from_the_row_vocabulary() {
     let budget: BTreeMap<&str, usize> = BUDGET.iter().copied().collect();
     let mut failures = Vec::new();
-    for entry in fs::read_dir(panels_dir()).expect("panels directory") {
-        let path = entry.expect("entry").path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !name.ends_with(".rs") || name == "mod.rs" {
+    let root = panels_dir();
+    let mut files = vec![root.clone()];
+    while let Some(path) = files.pop() {
+        if path.is_dir() {
+            files.extend(
+                fs::read_dir(&path)
+                    .expect("panel directory")
+                    .map(|entry| entry.expect("entry").path()),
+            );
             continue;
         }
+        if path.extension().is_none_or(|ext| ext != "rs") {
+            continue;
+        }
+        let name = path
+            .strip_prefix(&root)
+            .expect("path under panels")
+            .to_string_lossy()
+            .replace('\\', "/");
         let source = fs::read_to_string(&path).expect("panel source");
         let found = raw_views(&source);
-        let allowed = budget.get(name).copied().unwrap_or(0);
+        let allowed = budget.get(name.as_str()).copied().unwrap_or(0);
         if found.len() > allowed {
             failures.push(format!(
                 "{name}: {} raw view calls, {allowed} allowed; build these from recipes::Row \

@@ -150,17 +150,21 @@ mod tests {
             Row::Dropdown {
                 on_pick: format, ..
             },
-            Row::Dropdown { on_pick: names, .. },
-            Row::Dropdown { on_pick: varc, .. },
-            Row::Dropdown { on_pick: qa, .. },
+            Row::Toggle {
+                on_toggle: names, ..
+            },
+            Row::Toggle {
+                on_toggle: varc, ..
+            },
+            Row::Toggle { on_toggle: qa, .. },
         ] = rows.as_slice()
         else {
             panic!("expected export controls")
         };
         format(workspace, 1);
-        names(workspace, 0);
-        varc(workspace, 1);
-        qa(workspace, 1);
+        names(workspace, false);
+        varc(workspace, true);
+        qa(workspace, true);
         assert!(workspace.export.settings.check_google_fonts);
         assert_eq!(workspace.export.settings.format.extension(), "woff2");
         assert!(!workspace.export.settings.compile.production_names);

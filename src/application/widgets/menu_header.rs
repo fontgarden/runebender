@@ -6,9 +6,9 @@
 //! Save state follows the menus; tools and tabs stay at the trailing edge.
 //! The document name remains in the footer.
 
+use crate::application::design::typography::label;
 use crate::application::design::{Ground, Space};
 use crate::application::view::chrome::header_tools;
-use crate::application::design::typography::label;
 use crate::application::view::panels::tabs::tab_strip;
 use crate::application::workspace::{AppState, Mode, Workspace};
 use masonry::properties::types::CrossAxisAlignment;
