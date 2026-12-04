@@ -41,7 +41,7 @@ use masonry::properties::Dimensions;
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::style::Style;
 use xilem::view::FlexExt as _;
-use xilem::view::{FlexSpacer, canvas, checkbox, sized_box};
+use xilem::view::{canvas, checkbox, sized_box};
 use xilem::{AnyWidgetView, ViewCtx, WidgetView};
 
 use super::{Marker, button, kv, marker, prose, prose_muted};
