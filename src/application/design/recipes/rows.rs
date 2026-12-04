@@ -224,7 +224,7 @@ pub(crate) fn section_of(
     key: &'static str,
     title: &str,
     groups: Vec<Group>,
-) -> impl WidgetView<Workspace> + use<> {
+) -> super::PanelSection<impl WidgetView<Workspace> + use<>> {
     super::panel_section(app, key, title, body_of(app, groups))
 }
 
@@ -239,7 +239,7 @@ pub(crate) fn section_with_details(
 ) -> impl WidgetView<Workspace> + use<> {
     let strip = details_view(app, key, details);
     super::panel_stack((
-        section_of(app, key, title, groups),
+        section_of(app, key, title, groups).mount(),
         super::panel_group(&app.palette, strip),
     ))
 }
@@ -618,7 +618,9 @@ fn tiles_view(pal: &Palette, tiles: Vec<Tile>) -> impl WidgetView<Workspace> + u
                         let mut painter = Painter::new(scene);
                         let frame = Rect::new(0.0, 0.0, size.width, size.height);
                         painter.fill(frame.to_path(0.1), ground).draw();
-                        painter.stroke(frame, &Stroke::new(line), outline).draw();
+                        painter
+                            .stroke(frame.inset(-line / 2.0), &Stroke::new(line), outline)
+                            .draw();
                         painter.fill(&path, ink).draw();
                     }))
                     .dims(Dimensions::new(
@@ -798,7 +800,7 @@ fn disclosure_view(
                 .padding(Space::None),
             )
             .dims(Dimensions::new(Dim::Stretch, Dim::from(ControlSize::Row))),
-            column(Region::List, inner).gap(Space::Sm),
+            open.then(|| column(Region::List, inner).gap(Space::Sm)),
         ),
     )
     .gap(Space::Sm)

@@ -27,7 +27,7 @@ fn pen_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         chosen: usize::from(app.view.quadratic_pen),
         on_pick: std::sync::Arc::new(|app, index| app.view.quadratic_pen = index == 1),
     };
-    section_of(app, "Pen", "Pen", vec![Group::new("", vec![mode])])
+    section_of(app, "Pen", "Pen", vec![Group::new("", vec![mode])]).mount()
 }
 
 pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
@@ -282,7 +282,7 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         (!editing).then(|| {
             recipes::panel_stack((
                 layers_section(app).map(|body| recipes::panel_group(pal, body)),
-                (!nodes && !neural).then(|| recipes::panel_group(pal, super::qa::section(app))),
+                (!nodes && !neural).then(|| super::qa::section(app).mount()),
             ))
         }),
         editing.then(|| recipes::panel_group(pal, measure_section(app))),
@@ -311,10 +311,13 @@ fn anchor_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>>
         }),
         on_enter: std::sync::Arc::new(move |app, value| app.rename_anchor(id, &value)),
     };
-    Some(recipes::section_of(
-        app,
-        "Anchor",
-        "Anchor",
-        vec![recipes::Group::new("", vec![field])],
-    ))
+    Some(
+        recipes::section_of(
+            app,
+            "Anchor",
+            "Anchor",
+            vec![recipes::Group::new("", vec![field])],
+        )
+        .mount(),
+    )
 }

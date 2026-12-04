@@ -149,7 +149,7 @@ fn shapes_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         })
         .collect::<Vec<_>>();
     let component_aligned = app.session.selected_component_aligned();
-    xcolumn(
+    portal(xcolumn(
         Region::Panel,
         (
             contours,
@@ -206,7 +206,7 @@ fn shapes_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 .outline_is_empty()
                 .then(|| label("No contours or components").color(pal.text_muted)),
         ),
-    )
+    ))
     .boxed()
 }
 

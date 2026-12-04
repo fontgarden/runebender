@@ -239,7 +239,9 @@ fn result_rows(app: &Workspace) -> Option<Vec<Row>> {
     Some(rows)
 }
 
-pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+pub(crate) fn section(
+    app: &Workspace,
+) -> crate::application::design::recipes::PanelSection<impl WidgetView<Workspace> + use<>> {
     let mut rows = Vec::new();
     if let Some(build) = &app.font.family_build {
         let filename = build

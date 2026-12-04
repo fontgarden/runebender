@@ -193,6 +193,16 @@ where
     .gap(crate::application::design::PANEL_SECTION_BODY_GAP)
 }
 
+/// A section whose outer inset and divider are already present.
+pub(crate) struct PanelSection<V>(V);
+
+impl<V> PanelSection<V> {
+    /// Mount the complete section directly in a panel stack.
+    pub(crate) fn mount(self) -> V {
+        self.0
+    }
+}
+
 /// A complete folding section with the shared padding, header, body spacing, and divider.
 /// Supply only unpadded content; wrapping this in [`panel_group`] would double its inset.
 pub(crate) fn panel_section<V>(
@@ -200,11 +210,11 @@ pub(crate) fn panel_section<V>(
     key: &'static str,
     title: &str,
     body: V,
-) -> impl WidgetView<Workspace> + use<V>
+) -> PanelSection<impl WidgetView<Workspace> + use<V>>
 where
     V: WidgetView<Workspace> + 'static,
 {
-    panel_group(&app.palette, section(app, key, title, body))
+    PanelSection(panel_group(&app.palette, section(app, key, title, body)))
 }
 
 /// A folding section of list rows, for the left panel's categories, scripts and filters.

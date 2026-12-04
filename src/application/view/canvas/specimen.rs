@@ -105,7 +105,9 @@ pub(crate) fn glyph_specimen(app: &Workspace) -> impl WidgetView<Workspace> + us
                 })
                 .boxed();
             }
-            recipes::section_of(app, block.key, &block.caption, groups).boxed()
+            recipes::section_of(app, block.key, &block.caption, groups)
+                .mount()
+                .boxed()
         })
         .collect::<Vec<_>>();
     recipes::panel_stack(sections)

@@ -125,5 +125,5 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             on_click: click(|app| app.select_tool(Tool::Select)),
         }],
     ));
-    section_of(app, "Interpolation", "Interpolation", groups)
+    section_of(app, "Interpolation", "Interpolation", groups).mount()
 }

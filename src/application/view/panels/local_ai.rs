@@ -219,5 +219,10 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
             vec![nodes],
         ));
     }
-    recipes::panel_stack(sections)
+    crate::application::widgets::scroll_viewport::portal(recipes::panel_stack(
+        sections
+            .into_iter()
+            .map(recipes::PanelSection::mount)
+            .collect::<Vec<_>>(),
+    ))
 }

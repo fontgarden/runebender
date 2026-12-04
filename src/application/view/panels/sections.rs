@@ -527,6 +527,7 @@ pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Worksp
         "Transformations",
         vec![recipes::Group::new("", vec![commands])],
     )
+    .mount()
 }
 
 /// Curve and outline operations follow GPUI in their own disclosure below
@@ -702,6 +703,7 @@ pub(crate) fn coordinates_section(app: &Workspace) -> impl WidgetView<Workspace>
         "Coordinates",
         vec![Group::new("", vec![Row::Bounds(bounds)])],
     )
+    .mount()
 }
 
 pub(crate) fn curves_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

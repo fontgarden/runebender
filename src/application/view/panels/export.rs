@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use xilem::WidgetView;
 
-use crate::application::design::recipes::{Group, Row, click, panel_group, section_of};
+use crate::application::design::recipes::{Group, Row, click, section_of};
 use crate::application::platform::export::{ExportFormat, ExportSettings};
 use crate::application::workspace::Workspace;
 
@@ -139,10 +139,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     });
     let mut groups = vec![Group::new("", rows)];
     groups.extend(result_rows(app));
-    panel_group(
-        &app.palette,
-        section_of(app, "Export Font", "Export Font", groups),
-    )
+    section_of(app, "Export Font", "Export Font", groups).mount()
 }
 
 #[cfg(test)]
