@@ -945,36 +945,59 @@ impl Project {
             )?;
             font.masters.push(master);
         }
+        // Source identities, compiler layer keys, and sparse locations are shared by every glyph.
+        let mut source_layers = compile_sources
+            .iter()
+            .take(if structure.is_some() {
+                compile_sources.len()
+            } else {
+                1
+            })
+            .map(|source| {
+                let layer = &source.default_layer;
+                (layer, super::babelfont::layer_key(layer), None)
+            })
+            .collect::<Vec<_>>();
+        if let Some(structure) = &structure {
+            for source in &structure.sparse_sources {
+                source_layers.push((
+                    &source.layer,
+                    super::babelfont::layer_key(&source.layer),
+                    Some(canonical_design_location(
+                        &structure.axes,
+                        &source.location,
+                    )?),
+                ));
+            }
+        }
         let format = self.variable.source_formats.get(&default_id);
         for glyph in &mut font.glyphs.0 {
             if let Some(name) = format.and_then(|source| source.production_name(&glyph.name)) {
                 glyph.production_name = Some(name.into());
             }
-            let sources = self.glyph_sources(&glyph.name)?;
             let source_glyph_metadata =
                 self.document_source_glyph_metadata(default_id, &glyph.name);
-            glyph.exported = !sources.is_empty()
-                && source_glyph_metadata.is_none_or(|metadata| metadata.exported());
-            for source in sources {
-                let key = super::babelfont::layer_key(&source.layer);
-                if let Some(view) = self.document_layer(&glyph.name, &source.layer)
-                    && let Some(layer) = glyph.get_layer_mut(&key)
-                {
+            let records = self
+                .variable
+                .glyphs
+                .get(glyph.name.as_str())
+                .ok_or_else(|| format!("unknown glyph {}", glyph.name))?;
+            let mut has_source = false;
+            for (id, key, sparse) in &source_layers {
+                let Some(preserved) = records.layers.get(id) else {
+                    continue;
+                };
+                has_source = true;
+                if let Some(layer) = glyph.get_layer_mut(key) {
+                    let view = super::LayerView::new(layer, preserved);
                     vertical::set_layer_metrics(layer, view.height(), view.vertical_origin())?;
-                }
-                if let Some(sparse) = structure.as_ref().and_then(|structure| {
-                    structure
-                        .sparse_sources
-                        .iter()
-                        .find(|sparse| sparse.layer == source.layer)
-                }) && let Some(layer) = glyph.get_layer_mut(&key)
-                {
-                    layer.location = Some(canonical_design_location(
-                        &structure.as_ref().expect("sparse source structure").axes,
-                        &sparse.location,
-                    )?);
+                    if let Some(location) = sparse {
+                        layer.location = Some(location.clone());
+                    }
                 }
             }
+            glyph.exported =
+                has_source && source_glyph_metadata.is_none_or(|metadata| metadata.exported());
             if let Some(layer) = self.document_layer(&glyph.name, &default_source.default_layer) {
                 glyph.codepoints = layer.codepoints().map(u32::from).collect();
                 let explicit_category =
