@@ -52,6 +52,7 @@ pub fn tools() -> Vec<agent::Tool> {
                 tool.name.as_str(),
                 "project_info"
                     | "font_info"
+                    | "google_fonts_qa"
                     | "read_glyph"
                     | "proof"
                     | "propose_edits"
@@ -60,6 +61,12 @@ pub fn tools() -> Vec<agent::Tool> {
             )
         })
         .map(|mut tool| {
+            if tool.name == "google_fonts_qa" {
+                tool.description = "Run offline preparation checks on the current unsaved font and filter the returned findings by severity.".into();
+                tool.parameters["properties"]["severity"] = json!({
+                    "type":"string","enum":["error","fail","warn","info","pass","skip"]
+                });
+            }
             if tool.name == "proof" {
                 tool.description = "Return an SVG proof and metrics from the live unsaved document, without writing a file. Supply 1 to 256 glyph names; use layer to compare a proposal.".into();
                 tool.parameters["required"] = json!(["glyphs"]);
@@ -439,6 +446,29 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
     }
     if object.contains_key("expected_document_epoch") {
         return Err("document epoch guards require the live socket session boundary".into());
+    }
+    if name == "google_fonts_qa" {
+        use crate::analysis::google_fonts::{QaInput, QaProfile, Severity};
+
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Options {
+            #[serde(default)]
+            profile: QaProfile,
+            glyphset: Option<String>,
+            severity: Option<Severity>,
+        }
+        let options: Options =
+            serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
+        let input = QaInput::capture(project, options.glyphset)?.with_profile(options.profile);
+        let (mut report, _) = input.run();
+        let passed = !report.failed();
+        if let Some(severity) = options.severity {
+            report
+                .findings
+                .retain(|finding| finding.severity == severity);
+        }
+        return Ok(json!({"ok": true, "passed": passed, "report": report}));
     }
     if matches!(
         name,
@@ -1118,6 +1148,31 @@ mod tests {
     use super::*;
     use crate::font::history::HistoryDirection;
     use crate::font::variable;
+
+    #[test]
+    fn google_fonts_qa_reads_the_live_revision_and_filters_findings() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core-Regular.ufo");
+        let mut project = Project::load(&path).unwrap();
+        assert!(project.set_feature_text("# unsaved feature program".to_owned()));
+        let revision = project.document_revision();
+        let result = call(
+            &mut project,
+            "google_fonts_qa",
+            &json!({"profile":"preflight","severity":"skip"}),
+        );
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["document_revision"], json!(revision));
+        assert_eq!(result["saved"], false);
+        let findings = result["report"]["findings"].as_array().unwrap();
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding["id"] == "interpolation")
+        );
+        assert!(findings.iter().all(|finding| finding["severity"] == "skip"));
+        assert_eq!(project.document_revision(), revision);
+    }
 
     #[test]
     fn spacing_scan_returns_the_requested_page_and_optional_sheet() {

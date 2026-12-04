@@ -292,6 +292,7 @@ fn live_mcp_serves_workflows_as_prompts_before_any_connection() {
         "runebender",
         "review-glyph",
         "triage-font",
+        "google-fonts-qa",
         "compatibility-check",
         "spacing-pass",
         "kerning-pass",

@@ -309,6 +309,7 @@ Pass a single new filename such as `latin.png` or `spacing.pdf` to `export_proof
 The host rejects paths, symlinks and existing files and returns the full path after writing.
 
 See the [Antigravity setup and spacing test](guides/ANTIGRAVITY.md) to run these tools from a Gemini session in the App or CLI.
+The live `google_fonts_qa` tool checks unsaved edits and can filter its findings by severity.
 The saved-file MCP tool `google_fonts_qa` checks its selected font or family configuration using the same offline backend as `runebender qa`.
 Both run the embedded Fontspector `googlefonts` profile on the compiled fonts by default.
 Use `universal` or `opentype` to select a narrower Fontspector profile, or `preflight` for source and binary preparation alone.
@@ -320,7 +321,7 @@ It accepts an optional bundled `glyphset` identifier and returns findings per so
 ### 3.2 Live tools
 
 <!-- check: live-tools -->
-The live server publishes 52 tools.
+The live server publishes 53 tools.
 
 | Group | Tools |
 | --- | --- |
@@ -376,8 +377,8 @@ There is no install tool for saved files. Registry: `src/automation/agent.rs`.
 ### 3.4 Prompts
 
 <!-- check: prompts -->
-The live server serves 7 prompts: `runebender`, `review-glyph`, `triage-font`,
-`compatibility-check`, `spacing-pass`, `kerning-pass`, `draft-weight`.
+The live server serves 8 prompts: `runebender`, `review-glyph`, `triage-font`,
+`compatibility-check`, `spacing-pass`, `kerning-pass`, `draft-weight`, `google-fonts-qa`.
 <!-- end -->
 
 The spacing prompt uses whole-glyph translation and an advance adjustment so components and anchors follow a left-sidebearing edit.

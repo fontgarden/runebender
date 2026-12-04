@@ -26,6 +26,7 @@ const ALLOWED_TOOLS: &[&str] = &[
     "design_context",
     "project_info",
     "font_info",
+    "google_fonts_qa",
     "editor_context",
     "glyph_inventory",
     "analyze_glyph",

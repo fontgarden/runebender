@@ -81,6 +81,11 @@ const PROMPTS: &[Prompt] = &[
         ],
         file: include_str!("../../skills/runebender-draft-weight/SKILL.md"),
     },
+    Prompt {
+        name: "google-fonts-qa",
+        arguments: &[],
+        file: include_str!("../../skills/runebender-google-fonts-qa/SKILL.md"),
+    },
 ];
 
 /// Every workflow, in the order clients list them.
