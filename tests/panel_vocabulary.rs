@@ -20,9 +20,8 @@ const BUDGET: &[(&str, usize)] = &[
     ("chat.rs", 35),
     ("graph.rs", 37),
     ("label.rs", 5),
-    ("neural.rs", 8),
     ("preview.rs", 5),
-    ("tabs.rs", 94),
+    ("tabs.rs", 13),
 ];
 
 /// Resolve renamed constructors before examining call sites, including calls in view lists.

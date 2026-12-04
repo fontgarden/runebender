@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::application::design::recipes::{self, Group, Row, click};
+use crate::application::design::recipes::{self, Group, Row, click, rows::SliderOptions};
 use crate::application::editor::tools::graph::file_label;
 use crate::application::workspace::{Mode, Workspace};
 use xilem::WidgetView;
@@ -60,7 +60,7 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
     }
     if app.ai_tools.ai.dir.is_some() {
         model_rows.push(Row::Slider {
-            options: Default::default(),
+            options: SliderOptions::default(),
             caption: format!("Strength {:.2}\u{00d7}", app.ai_tools.ai.strength),
             min: 0.0,
             max: 3.0,

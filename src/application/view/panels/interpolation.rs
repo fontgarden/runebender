@@ -3,7 +3,7 @@
 
 //! Scoped interpolation controls built from the shared panel vocabulary.
 
-use crate::application::design::recipes::rows::{Group, Row, click, section_of};
+use crate::application::design::recipes::rows::{Group, Row, SliderOptions, click, section_of};
 use crate::application::editor::tools::interpolation::InterpolationEvent;
 use crate::application::workspace::{Tool, Workspace};
 use runebender::font::model::hoi_trajectories::HoiEasing;
@@ -64,7 +64,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         on_pick: Arc::new(Workspace::set_interpolation_preview),
                     },
                     Row::Slider {
-                        options: Default::default(),
+                        options: SliderOptions::default(),
                         caption: "Progress".into(),
                         min: 0.0,
                         max: 100.0,
@@ -117,7 +117,9 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 ));
             }
         }
-        (_, Err(error)) | (Err(error), _) => groups.push(Group::new("", vec![Row::body_text(error)])),
+        (_, Err(error)) | (Err(error), _) => {
+            groups.push(Group::new("", vec![Row::body_text(error)]));
+        }
     }
     groups.push(Group::new(
         "",

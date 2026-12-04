@@ -48,7 +48,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 max,
                 value,
                 on_change: Arc::new(move |app, value| {
-                    app.slide_metaball_value(field, value, false)
+                    app.slide_metaball_value(field, value, false);
                 }),
                 options: SliderOptions {
                     step: Some(step),
@@ -72,10 +72,10 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         },
         Row::ButtonRow([
             RowButton::new("Convert to Cubic", |app| {
-                app.edit_metaballs(|s| s.collapse_metaballs(false))
+                app.edit_metaballs(|s| s.collapse_metaballs(false));
             }),
             RowButton::new("Convert to Hyperbezier", |app| {
-                app.edit_metaballs(|s| s.collapse_metaballs_to_hyperbezier())
+                app.edit_metaballs(|s| s.collapse_metaballs_to_hyperbezier());
             }),
         ]),
     ];

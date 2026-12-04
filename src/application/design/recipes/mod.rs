@@ -12,6 +12,7 @@
 
 mod bounds;
 pub(crate) mod keyline;
+pub(crate) mod navigation;
 pub(crate) mod proof;
 pub(crate) use bounds::{BoundsEditor, BoundsField};
 

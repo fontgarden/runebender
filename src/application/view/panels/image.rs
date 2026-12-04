@@ -96,7 +96,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                     caption: "Lock".into(),
                     checked: locked,
                     on_toggle: Arc::new(|app, _| {
-                        app.apply_op(|session| session.toggle_image_lock())
+                        app.apply_op(|session| session.toggle_image_lock());
                     }),
                 },
                 Row::Quiet {

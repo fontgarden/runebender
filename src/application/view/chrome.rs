@@ -13,7 +13,7 @@ use crate::application::design::{
 use crate::application::design::{MARK_SWATCH_GAP, STATUS_ICON_SIZE, TITLEBAR_HEIGHT};
 use crate::application::editor::tools::graph;
 use crate::application::view::label;
-use crate::application::view::panels::tabs::{tab_chip, tab_strip};
+use crate::application::view::panels::tabs::tab_strip;
 use crate::application::widgets::drag_region::drag_region;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::text_label::{self, Anchor};
@@ -93,36 +93,6 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         Dim::Stretch,
         Dim::Fixed(Length::px(TITLEBAR_HEIGHT)),
     ))
-}
-
-/// Writing-direction controls.
-///
-/// Up whenever a glyph is open, not only under the text tool: the
-/// direction is a property of what is being reviewed, not of the tool
-/// in hand.
-pub(crate) fn direction_chips(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    use runebender::text::buffer::TextDirection;
-    let pal = &app.palette;
-    let chip = |text: &'static str, want: Option<TextDirection>| {
-        tab_chip(
-            pal,
-            text.into(),
-            app.text_dir == want,
-            false,
-            move |app: &mut Workspace| {
-                app.text_dir = want;
-            },
-        )
-    };
-    xrow(
-        Region::Inline,
-        (
-            chip("LTR", Some(TextDirection::LeftToRight)),
-            chip("RTL", Some(TextDirection::RightToLeft)),
-            chip("Vertical", Some(TextDirection::TopToBottom)),
-            chip("Auto", None),
-        ),
-    )
 }
 
 /// The tools as a horizontal row in the header.

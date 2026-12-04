@@ -4,44 +4,24 @@
 //! The Neural inspector section: train a font from the open `.nufo`, pick a version, and set
 //! the text the proof strip shows.
 
-use crate::application::design::recipes;
-use crate::application::design::{Region, column as xcolumn};
-use crate::application::view::label;
+use crate::application::design::recipes::{Group, Row, body_of, click, rows::ActionItem};
 use crate::application::workspace::Workspace;
 use xilem::WidgetView;
-use xilem::style::Style as _;
 
 pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
     let train = &app.ai_tools.train;
     let running = train.job.is_some();
-    let status = (!train.status.is_empty()).then(|| {
-        label(train.status.clone())
-            .text_size(pal.typography.body_size)
-            .color(pal.text_muted)
-    });
-    let button = if running {
-        recipes::action(pal, "Cancel".into(), |app: &mut Workspace| {
-            app.cancel_train();
-        })
-        .boxed()
-    } else {
-        recipes::action(pal, "Train".into(), |app: &mut Workspace| {
-            app.command_train();
-        })
-        .boxed()
-    };
-    // A short run on the open sample alone, to check one drawing.
-    let sample_button = (!running && app.session.selected_sample().is_some()).then(|| {
-        recipes::action(pal, "Train this sample".into(), |app: &mut Workspace| {
-            app.command_train_sample();
-        })
-    });
+    let mut rows = vec![Row::Field {
+        caption: "Text",
+        placeholder: "",
+        value: app.preview.preview_text.clone(),
+        on_change: std::sync::Arc::new(|app, value| app.preview.preview_text = value),
+        on_enter: std::sync::Arc::new(|_, _| {}),
+    }];
     // The versions, newest first; the one the model view draws with is marked.
     let chosen = app.model_font();
-    let versions = (!train.versions.is_empty()).then(|| {
-        xcolumn(
-            Region::List,
+    if !train.versions.is_empty() {
+        rows.push(Row::ActionList(
             train
                 .versions
                 .iter()
@@ -63,59 +43,50 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         _ => String::new(),
                     };
                     let active = version.font.is_some() && version.font == chosen;
-                    recipes::list_row(
-                        pal,
-                        shown,
-                        if version.font.is_some() {
+                    ActionItem {
+                        name: shown,
+                        detail: if version.font.is_some() {
                             score
                         } else {
                             "no font".into()
                         },
-                        active,
-                        move |app: &mut Workspace| {
+                        selected: active,
+                        action: None,
+                        on_click: click(move |app| {
                             app.model.version = Some(name.clone());
                             app.preview.preview_view =
                                 crate::application::pieces::PreviewView::Model;
-                        },
-                    )
-                    .boxed()
+                        }),
+                    }
                 })
-                .collect::<Vec<_>>(),
-        )
+                .collect(),
+        ));
+    }
+    if app.preview.preview_view == crate::application::pieces::PreviewView::Model {
+        if let Some(error) = &app.model.error {
+            rows.push(Row::meta(error.clone()));
+        }
+        rows.push(Row::Secondary {
+            text: "Reset preview".into(),
+            on_click: click(Workspace::reset_model_preview),
+        });
+    }
+    if !train.status.is_empty() {
+        rows.push(Row::meta(train.status.clone()));
+    }
+    rows.push(Row::Primary {
+        text: if running { "Cancel" } else { "Train" }.into(),
+        on_click: if running {
+            click(Workspace::cancel_train)
+        } else {
+            click(Workspace::command_train)
+        },
     });
-    let model_error = app
-        .model
-        .error
-        .clone()
-        .filter(|_| app.preview.preview_view == crate::application::pieces::PreviewView::Model)
-        .map(|error| {
-            label(error)
-                .text_size(pal.typography.body_size)
-                .color(pal.text_muted)
+    if !running && app.session.selected_sample().is_some() {
+        rows.push(Row::Secondary {
+            text: "Train this sample".into(),
+            on_click: click(Workspace::command_train_sample),
         });
-    // The preview is a scratch pad: one click puts it back as it starts.
-    let reset =
-        (app.preview.preview_view == crate::application::pieces::PreviewView::Model).then(|| {
-            recipes::action(pal, "Reset preview".into(), |app: &mut Workspace| {
-                app.reset_model_preview();
-            })
-        });
-    xcolumn(
-        Region::Form,
-        (
-            recipes::field(
-                pal,
-                "Text",
-                app.preview.preview_text.clone(),
-                |app: &mut Workspace, value| app.preview.preview_text = value,
-            ),
-            versions,
-            model_error,
-            reset,
-            status,
-            button,
-            sample_button,
-        ),
-    )
-    .boxed()
+    }
+    body_of(app, vec![Group::new("", rows)])
 }

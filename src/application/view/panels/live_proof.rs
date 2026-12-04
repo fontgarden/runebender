@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use crate::application::design::recipes::{self, Group, Row};
+use crate::application::design::recipes::{self, Group, Row, rows::SliderOptions};
 use crate::application::view::canvas::specimen;
 use crate::application::workspace::Workspace;
 use xilem::WidgetView;
@@ -41,7 +41,9 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             app.preview.panel_proof_size,
             vertical_sample && app.preview.panel_vertical,
         ) {
-            Some((block, ascender, descender)) => rows.push(specimen::proof_row(app, block, ascender, descender)),
+            Some((block, ascender, descender)) => {
+                rows.push(specimen::proof_row(app, block, ascender, descender));
+            }
             None => rows.push(Row::meta("The sample has no drawn glyphs.".into())),
         }
         let missing = missing_characters(app, &text);
@@ -68,7 +70,7 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     }
     let (min, max) = specimen::LIVE_EM_RANGE;
     controls.push(Row::Slider {
-        options: Default::default(),
+        options: SliderOptions::default(),
         caption: "Size".into(),
         min,
         max,

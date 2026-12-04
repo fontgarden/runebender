@@ -161,20 +161,20 @@ pub(crate) fn groups_section(app: &Workspace) -> impl WidgetView<Workspace> + us
             }),
         )],
     )];
-    let kerning_groups =
-        app.font
-            .font_metadata()
-            .groups()
-            .into_iter()
-            .filter_map(|(full, members)| {
-                let name = full.as_str();
-                if let Some(short) = name.strip_prefix("public.kern1.") {
-                    Some((name, short, true, members))
-                } else {
-                    name.strip_prefix("public.kern2.")
-                        .map(|short| (name, short, false, members))
-                }
-            });
+    let kerning_groups = app
+        .font
+        .font_metadata()
+        .groups()
+        .iter()
+        .filter_map(|(full, members)| {
+            let name = full.as_str();
+            if let Some(short) = name.strip_prefix("public.kern1.") {
+                Some((name, short, true, members))
+            } else {
+                name.strip_prefix("public.kern2.")
+                    .map(|short| (name, short, false, members))
+            }
+        });
     for (name, short, left, members) in kerning_groups.take(40) {
         let full_name = name.to_owned();
         let short_name = short.to_owned();
@@ -185,7 +185,7 @@ pub(crate) fn groups_section(app: &Workspace) -> impl WidgetView<Workspace> + us
                 items: names.clone(),
                 chosen: None,
                 on_pick: Arc::new(move |app, index| {
-                    app.remove_from_group(&full_name, &names[index])
+                    app.remove_from_group(&full_name, &names[index]);
                 }),
             },
         ];

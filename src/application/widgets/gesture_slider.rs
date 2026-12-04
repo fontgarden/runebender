@@ -224,7 +224,6 @@ pub(crate) struct GestureSliderView<F, E> {
     max: f64,
     value: f64,
     step: Option<f64>,
-    disabled: bool,
     accessibility_name: Option<String>,
     track: Color,
     thumb: ThumbStyle,
@@ -252,7 +251,6 @@ where
         max,
         value,
         step: None,
-        disabled: false,
         accessibility_name: None,
         track: pal.slider_track(),
         thumb: ThumbStyle {
@@ -282,11 +280,6 @@ impl<F, E> GestureSliderView<F, E> {
 
     pub(crate) fn step(mut self, step: f64) -> Self {
         self.step = (step.is_finite() && step > 0.0).then_some(step);
-        self
-    }
-
-    pub(crate) fn disabled(mut self, disabled: bool) -> Self {
-        self.disabled = disabled;
         self
     }
 }
@@ -319,7 +312,7 @@ where
         });
         let child = Pod::new_with_props(slider, props);
         ctx.record_action_source(child.new_widget.id());
-        let mut pod = ctx.with_action_widget(|ctx| {
+        let pod = ctx.with_action_widget(|ctx| {
             ctx.create_pod(GestureSliderWidget {
                 child: child.new_widget.to_pod(),
                 pointer_down: false,
@@ -331,7 +324,6 @@ where
                 thumb: self.thumb,
             })
         });
-        pod.new_widget.options.disabled = self.disabled;
         (pod, ())
     }
 
@@ -343,9 +335,6 @@ where
         mut element: Mut<'_, Self::Element>,
         _: &mut Workspace,
     ) {
-        if self.disabled != prev.disabled {
-            element.ctx.set_disabled(self.disabled);
-        }
         if self.accessibility_name != prev.accessibility_name {
             element.widget.accessibility_name = self.accessibility_name.clone();
             element.ctx.request_accessibility_update();
