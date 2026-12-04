@@ -389,6 +389,27 @@ Resource reads observe the current editor state.
 - When the designer takes over, stop mutations and reread the live geometry after their edits before preparing another proposal.
 - Record correction pairs separately and get explicit approval before using one as a training target.
 
+**Semantic glyph edits**
+
+Guarded `agent_apply` and detached preview requests accept the following semantic operations in each layer's ordered `operations` array.
+
+| Operation | Behavior |
+| --- | --- |
+| `add_extrema` | Split ordinary cubic and quadratic segments at interior extrema, including implied quadratic endpoints. |
+| `correct_contour_direction` | Set `convention` to `postscript` (default) for counterclockwise exteriors or `truetype` for clockwise exteriors, with opposite winding for counters. |
+| `remove_overlaps` | Union ordinary closed contours with nonzero winding while retaining anchors and components. |
+| `fix_compatibility` | Reverse or rotate each corresponding contour to match the default master, minimizing total point travel, and reject irreparable structural differences. |
+| `align_anchor` | Supply `anchor_id`, `horizontal` and `vertical` (each `min`, `center`, or `max`), optional `offset_x` and `offset_y` in font units, and optionally a `component_id` for transformed component bounds. |
+
+Master comparisons and anchor alignment depend on other document geometry, so stage again if the document changed before approval.
+Pipe the same operations to a saved-source preview, or add `--output-directory` pointing to an existing directory to export an independent edited copy.
+On disk, `align_anchor` accepts a unique `anchor_name` and optional zero-based `component_index` in place of session-bound identities.
+
+```sh
+printf '%s\n' '[{"op":"correct_contour_direction","convention":"truetype"}]' |
+  runebender agent edit --font tests/fixtures/core/Core.designspace --master 1 --glyph A
+```
+
 ### 3.3 Disk tools
 
 <!-- check: disk-tools -->

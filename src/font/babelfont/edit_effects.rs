@@ -128,31 +128,39 @@ impl LayerEditDraft {
     /// Contours and points retain their stable identities and source metadata. Returns the number
     /// of contours reversed.
     pub fn correct_path_directions(&mut self) -> Result<usize, DocumentEditError> {
+        self.correct_contour_winding(false)
+    }
+
+    /// Normalize closed outlines to the selected exterior winding in font coordinates.
+    pub fn correct_contour_winding(&mut self, clockwise: bool) -> Result<usize, DocumentEditError> {
         use kurbo::Shape as _;
 
         let layer = self.view();
-        let contours: Vec<_> = layer.contours().collect();
+        let contours: Vec<_> = layer
+            .contours()
+            .filter(|contour| contour.is_closed())
+            .collect();
         let paths: Vec<_> = contours
             .iter()
             .map(|contour| crate::outline::glyph_paths::ordinary_contour_to_bezpath(*contour))
             .collect();
         let mut selected = Vec::new();
         for (index, contour) in contours.iter().enumerate() {
-            let Some(probe) = contour
-                .points()
-                .find(|point| point.point_type() != LayerPointType::OffCurve)
-            else {
+            let Some(first) = contour.points().next() else {
+                continue;
+            };
+            let Some(start) = paths[index].segments().next().map(|seg| seg.start()) else {
                 continue;
             };
             let depth = paths
                 .iter()
                 .enumerate()
-                .filter(|(other, path)| *other != index && path.contains(probe.position()))
+                .filter(|(other, path)| *other != index && path.contains(start))
                 .count();
             let area = paths[index].area();
-            let wants_counterclockwise = depth % 2 == 0;
+            let wants_counterclockwise = (depth % 2 == 0) != clockwise;
             if (wants_counterclockwise && area < 0.0) || (!wants_counterclockwise && area > 0.0) {
-                selected.push(probe.id());
+                selected.push(first.id());
             }
         }
         if selected.is_empty() {
@@ -275,10 +283,10 @@ impl LayerEditDraft {
         Ok(true)
     }
 
-    /// Insert on-curve points at selected cubic extrema.
+    /// Insert missing extrema on ordinary cubic and quadratic segments, including implied endpoints.
     ///
-    /// An empty selection considers every ordinary cubic segment. Hyperbezier contours remain on
-    /// their editable source path. Returns whether any point was inserted.
+    /// Subdivision retains full precision and surviving point identities.
+    /// An empty selection considers the whole layer.
     pub fn add_extreme_points(&mut self, selected: &[PointId]) -> Result<bool, DocumentEditError> {
         use kurbo::ParamCurveExtrema as _;
 
@@ -289,42 +297,52 @@ impl LayerEditDraft {
         }
         let selected: HashSet<_> = selected.iter().copied().collect();
         let mut staged = self.clone();
-        let mut changed = false;
-        for _ in 0..300 {
+        staged.set_grid_spacing(0.0);
+        for inserted in 0..=crate::font::generated::MAX_GENERATED_POINTS {
             let candidate = crate::outline::segment_ops::ordinary_layer_segments(staged.view())
                 .into_iter()
                 .find_map(|segment| {
-                    let kurbo::PathSeg::Cubic(cubic) = segment.seg else {
-                        return None;
-                    };
                     if !selected.is_empty()
                         && !segment.point_ids().iter().any(|id| selected.contains(id))
                     {
                         return None;
                     }
-                    let parameter = cubic
+                    // Roots extremely close to a stored endpoint are subdivision roundoff.
+                    let t = segment
+                        .seg
                         .extrema()
                         .into_iter()
-                        .find(|parameter| (0.02..=0.98).contains(parameter))?;
-                    let (
-                        DocumentSegmentEndpoint::Point(start),
-                        DocumentSegmentEndpoint::Point(end),
-                    ) = (segment.start, segment.end)
-                    else {
-                        return None;
-                    };
-                    Some((start, end, parameter))
+                        .find(|t| (1e-8..1.0 - 1e-8).contains(t))?;
+                    Some((segment, t))
                 });
-            let Some((start, end, parameter)) = candidate else {
-                break;
+            let Some((segment, t)) = candidate else {
+                if inserted > 0 {
+                    staged.grid_spacing = self.grid_spacing;
+                    *self = staged;
+                }
+                return Ok(inserted > 0);
             };
-            staged.insert_point_on_segment(start, end, parameter)?;
-            changed = true;
+            match (segment.start, segment.controls.as_slice(), segment.end) {
+                (start, [control], end) => {
+                    staged.insert_point_on_quadratic_segment(start, *control, end, t)?;
+                }
+                (
+                    DocumentSegmentEndpoint::Point(start),
+                    [_, _],
+                    DocumentSegmentEndpoint::Point(end),
+                ) => {
+                    staged.insert_point_on_segment(start, end, t)?;
+                }
+                _ => {
+                    return Err(DocumentEditError::InvalidGeneratedContour(
+                        "unsupported extrema segment",
+                    ));
+                }
+            }
         }
-        if changed {
-            *self = staged;
-        }
-        Ok(changed)
+        Err(DocumentEditError::InvalidGeneratedContour(
+            "too many extrema",
+        ))
     }
 
     /// Push every canonical contour point along its anisotropic outward normal.
@@ -619,6 +637,13 @@ impl LayerEditDraft {
         else {
             return Ok(false);
         };
+        self.replace_boolean_result(&result)
+    }
+
+    fn replace_boolean_result(
+        &mut self,
+        result: &linesweeper::topology::Contours,
+    ) -> Result<bool, DocumentEditError> {
         let paths: Vec<_> = result
             .contours()
             .map(|contour| contour.path.clone())
@@ -643,11 +668,45 @@ impl LayerEditDraft {
         ) else {
             return Ok(false);
         };
-        let paths: Vec<_> = result
+        self.replace_boolean_result(&result)
+    }
+
+    /// Union ordinary closed contours while keeping an already normalized boundary and its identities.
+    pub(in crate::font) fn remove_overlaps_if_needed(&mut self) -> Result<bool, DocumentEditError> {
+        let combined = crate::outline::glyph_paths::ordinary_layer_contours_to_bezpath(self.view());
+        if combined.is_empty() {
+            return Ok(false);
+        }
+        use kurbo::Shape as _;
+        if self
+            .view()
             .contours()
-            .map(|contour| contour.path.clone())
-            .collect();
-        self.replace_contours_with_paths(&paths)
+            .any(|c| !c.is_closed() || c.is_hyper())
+        {
+            return Err(DocumentEditError::InvalidGeneratedContour(
+                "union requires ordinary closed contours",
+            ));
+        }
+        let bounds = combined.bounding_box();
+        let magnitude = bounds
+            .x0
+            .abs()
+            .max(bounds.x1.abs())
+            .max(bounds.y0.abs())
+            .max(bounds.y1.abs());
+        let eps = (magnitude * f64::EPSILON * 64.0).max(1e-6);
+        let topology_for = |path: &kurbo::BezPath| {
+            linesweeper::topology::Topology::from_path(path, eps)
+                .map_err(|_| DocumentEditError::InvalidGeneratedContour("invalid union input"))
+        };
+        let topology = topology_for(&combined)?;
+        // Either source winding can already trace the union boundary.
+        if topology.has_normal_contours(())
+            || topology_for(&combined.reverse_subpaths())?.has_normal_contours(())
+        {
+            return Ok(false);
+        }
+        self.replace_boolean_result(&topology.contours(|winding| *winding != 0))
     }
 
     /// Permanently subtract contours marked as masks from the other canonical contours.

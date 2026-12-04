@@ -7,6 +7,91 @@ use super::*;
 use crate::font::generated::{GeneratedContour, validate_contours};
 
 impl LayerEditDraft {
+    /// Match ordered contour roles and point correspondence to a reference master on a private draft.
+    pub(in crate::font) fn match_contour_structure(
+        &mut self,
+        reference: LayerView<'_>,
+    ) -> Result<bool, String> {
+        let mut changed = false;
+        let contours: Vec<_> = reference.contours().collect();
+        if contours.len() != self.layer.paths().count() {
+            return Err(format!(
+                "{} contours against {}",
+                self.layer.paths().count(),
+                contours.len()
+            ));
+        }
+        for (index, (path, target)) in self
+            .layer
+            .shapes
+            .iter_mut()
+            .filter_map(Shape::as_path_mut)
+            .zip(contours)
+            .enumerate()
+        {
+            let points: Vec<_> = target.points().collect();
+            let count = path.nodes.len();
+            if count != points.len() {
+                return Err(format!(
+                    "contour {index} has {count} points against {}",
+                    points.len()
+                ));
+            }
+            if count == 0 {
+                continue;
+            }
+            if count > crate::font::generated::MAX_GENERATED_POINTS {
+                return Err(format!(
+                    "contour {index} exceeds the compatibility search limit"
+                ));
+            }
+            if path.closed != target.is_closed() {
+                return Err(format!("contour {index} is closed in one layer only"));
+            }
+            let id = ContourId(read_id(&path.format_specific).expect("canonical contour identity"));
+            let preserved = self
+                .preserved
+                .contours
+                .iter_mut()
+                .find(|c| c.id == id)
+                .expect("canonical contour preservation");
+            let mut backwards = path.clone();
+            let mut backwards_records = preserved.clone();
+            reverse_contour(&mut backwards, &mut backwards_records);
+            let mut best = None;
+            // All valid rotations have the same roles. Use the least total point travel to
+            // distinguish their starts, preferring the current order on an exact tie.
+            for (reverse, candidate) in [(false, &*path), (true, &backwards)] {
+                for offset in 0..if candidate.closed { count } else { 1 } {
+                    let mut score = 0.0;
+                    let matches = points.iter().enumerate().all(|(i, point)| {
+                        let node = &candidate.nodes[(offset + i) % count];
+                        let delta = kurbo::Point::new(node.x, node.y) - point.position();
+                        score += delta.hypot2();
+                        node.nodetype == point.node.nodetype
+                    });
+                    if matches && best.is_none_or(|(previous, _, _)| score < previous) {
+                        best = Some((score, reverse, offset));
+                    }
+                }
+            }
+            let Some((_, reverse, offset)) = best else {
+                return Err(format!(
+                    "contour {index} point roles do not match in either direction at any valid start"
+                ));
+            };
+            if reverse {
+                *path = backwards;
+                *preserved = backwards_records;
+            }
+            path.nodes.rotate_left(offset);
+            preserved.points.rotate_left(offset);
+            changed |= reverse || offset > 0;
+        }
+        crate::font::layer_compatibility(self.view(), reference)?;
+        Ok(changed)
+    }
+
     pub(in crate::font) fn new(layer: Layer, preserved: LayerPreservation) -> Self {
         Self {
             layer,

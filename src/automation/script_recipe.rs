@@ -578,6 +578,35 @@ impl ScriptRecipeResult {
             operation_count = operation_count.saturating_add(edit.operations.len());
             for operation in &edit.operations {
                 match operation {
+                    AgentEditOperation::AddExtrema
+                    | AgentEditOperation::CorrectContourDirection { .. }
+                    | AgentEditOperation::FixCompatibility
+                    | AgentEditOperation::RemoveOverlaps
+                    | AgentEditOperation::AlignAnchor { .. } => {
+                        if self.schema_version != SCRIPT_RECIPE_SCHEMA_VERSION {
+                            return Err(ScriptRecipeValidationError::new(
+                                "semantic operations require recipe result schema_version 2",
+                            ));
+                        }
+                        if let AgentEditOperation::AlignAnchor {
+                            anchor_id,
+                            component_id,
+                            offset_x,
+                            offset_y,
+                            ..
+                        } = operation
+                            && (!offset_x.is_finite()
+                                || !offset_y.is_finite()
+                                || !layer.anchors.iter().any(|a| a.id == *anchor_id)
+                                || component_id.as_ref().is_some_and(|id| {
+                                    !layer.components.iter().any(|c| c.id == *id)
+                                }))
+                        {
+                            return Err(ScriptRecipeValidationError::new(
+                                "alignment needs captured identities and finite offsets",
+                            ));
+                        }
+                    }
                     AgentEditOperation::SetWidth { width } if width.is_finite() => {}
                     AgentEditOperation::SetWidth { .. } => {
                         return Err(ScriptRecipeValidationError::new(

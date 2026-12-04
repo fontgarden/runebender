@@ -18,7 +18,8 @@ use super::agent_session::{AgentOperationRejection, AgentPayloadDigest};
 use crate::font::CanonicalLayerSnapshot;
 use crate::font::edit_batch::canonical_glyph_revision;
 use crate::font::project::{
-    CanonicalDocumentEditTransaction, DocumentEditOperation, DocumentLayerEdit, Project,
+    BoundsAlignment, CanonicalDocumentEditTransaction, DocumentEditOperation, DocumentLayerEdit,
+    Project,
 };
 use crate::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 
@@ -34,6 +35,17 @@ pub struct AgentLayerGuard {
     pub layer: String,
     /// Canonical glyph revision returned by the read adapter.
     pub expected_revision: String,
+}
+
+/// The exterior winding convention of the target outlines.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WindingConvention {
+    /// Counterclockwise exterior contours in font coordinates.
+    #[default]
+    PostScript,
+    /// Clockwise exterior contours in font coordinates.
+    TrueType,
 }
 
 /// One guarded operation over existing objects or newly generated contours.
@@ -63,6 +75,36 @@ pub enum AgentEditOperation {
     ReplaceContours {
         /// Ordered replacement contours in font coordinates; an empty list clears contours.
         contours: Vec<crate::outline::drawing::DrawingContour>,
+    },
+    /// Insert on-curve extrema on cubic and quadratic segments.
+    AddExtrema,
+    /// Normalize exterior and counter winding for the chosen outline convention.
+    CorrectContourDirection {
+        /// Target outline convention. Defaults to PostScript source winding.
+        #[serde(default)]
+        convention: WindingConvention,
+    },
+    /// Merge overlapping closed ordinary contours using a nonzero fill rule.
+    RemoveOverlaps,
+    /// Reverse and rotate contours to correspond to the default master.
+    FixCompatibility,
+    /// Position an existing anchor relative to the rendered glyph or component bounds.
+    AlignAnchor {
+        /// Opaque anchor identity from the guarded read.
+        anchor_id: String,
+        /// Restrict bounds to one transformed component.
+        #[serde(default)]
+        component_id: Option<String>,
+        /// Horizontal reference position.
+        horizontal: BoundsAlignment,
+        /// Vertical reference position.
+        vertical: BoundsAlignment,
+        /// Additional horizontal offset in font units.
+        #[serde(default)]
+        offset_x: f64,
+        /// Additional vertical offset in font units.
+        #[serde(default)]
+        offset_y: f64,
     },
     /// Move one existing anchor.
     SetAnchor {
@@ -244,6 +286,17 @@ impl AgentEditRequest {
                                 position: Point::new(*x, *y),
                             })
                         }
+                        AgentEditOperation::AddExtrema => Ok(DocumentEditOperation::AddExtrema),
+                        AgentEditOperation::CorrectContourDirection { convention } => Ok(DocumentEditOperation::CorrectContourDirection { clockwise: matches!(convention, WindingConvention::TrueType) }),
+                        AgentEditOperation::RemoveOverlaps => Ok(DocumentEditOperation::RemoveOverlaps),
+                        AgentEditOperation::FixCompatibility => Ok(DocumentEditOperation::FixCompatibility),
+                        AgentEditOperation::AlignAnchor { anchor_id, component_id, horizontal, vertical, offset_x, offset_y } => {
+                            let anchor = layer.anchors().find(|a| a.id().to_wire() == *anchor_id)
+                                .ok_or_else(|| invalid("anchor identity is absent from the guarded layer"))?.id();
+                            let component = component_id.as_ref().map(|id| layer.components().find(|c| c.id().to_wire() == *id)
+                                .map(|c| c.id()).ok_or_else(|| invalid("component identity is absent from the guarded layer"))).transpose()?;
+                            Ok(DocumentEditOperation::AlignAnchor { anchor, component, horizontal: *horizontal, vertical: *vertical, offset: kurbo::Vec2::new(*offset_x, *offset_y) })
+                        }
                         AgentEditOperation::SetAnchor { anchor_id, x, y } => {
                             let anchor = layer
                                 .anchors()
@@ -349,13 +402,22 @@ pub fn tools() -> Vec<Tool> {
         property["minimum"] = json!(-1_000_000.0);
         property["maximum"] = json!(1_000_000.0);
     }
-    let operation = json!({"oneOf":[
+    let alignment = json!({"type":"string","enum":["min","center","max"]});
+    let mut operation = json!({"oneOf":[
         {"type":"object","properties":{"op":{"const":"append_contours"},"contours":{"type":"array","minItems":1,"maxItems":crate::font::generated::MAX_GENERATED_CONTOURS,"items":generated_contour}},"required":["op","contours"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"replace_contours"},"contours":{"type":"array","maxItems":crate::font::generated::MAX_GENERATED_CONTOURS,"items":generated_contour}},"required":["op","contours"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"set_width"},"width":{"type":"number"}},"required":["op","width"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"set_point"},"point_id":string,"x":{"type":"number"},"y":{"type":"number"}},"required":["op","point_id","x","y"],"additionalProperties":false},
         {"type":"object","properties":{"op":{"const":"set_anchor"},"anchor_id":string,"x":{"type":"number"},"y":{"type":"number"}},"required":["op","anchor_id","x","y"],"additionalProperties":false}
     ]});
+    let variants = operation["oneOf"]
+        .as_array_mut()
+        .expect("operation alternatives");
+    for op in ["add_extrema", "remove_overlaps", "fix_compatibility"] {
+        variants.push(json!({"type":"object","properties":{"op":{"const":op}},"required":["op"],"additionalProperties":false}));
+    }
+    variants.push(json!({"type":"object","properties":{"op":{"const":"correct_contour_direction"},"convention":{"enum":["postscript","truetype"]}},"required":["op"],"additionalProperties":false}));
+    variants.push(json!({"type":"object","properties":{"op":{"const":"align_anchor"},"anchor_id":string,"component_id":string,"horizontal":alignment,"vertical":alignment,"offset_x":{"type":"number"},"offset_y":{"type":"number"}},"required":["op","anchor_id","horizontal","vertical"],"additionalProperties":false}));
     let mut identity =
         json!({"expected_document_epoch":string,"actor":string,"operation_key":string});
     let mut apply = identity.clone();

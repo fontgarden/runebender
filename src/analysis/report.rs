@@ -13,9 +13,10 @@ use crate::analysis::{
     dimensions,
     measure::{self, MeasureKind},
 };
+use crate::font::LayerView;
+pub use crate::font::layer_compatibility as compatibility;
 use crate::font::project::Project;
 use crate::font::variable::{LayerId, SourceId};
-use crate::font::{LayerShapeView, LayerView};
 use crate::outline::glyph_paths;
 
 /// The grids reported for every contour point, coarsest first.
@@ -421,71 +422,6 @@ fn level_name(level: GLevel) -> &'static str {
         GLevel::G2 => "g2",
         GLevel::G3 => "g3",
     }
-}
-
-/// Why two layers would not interpolate, in one sentence, or `Ok` when their
-/// shapes, point types, component references and anchor names line up.
-pub fn compatibility(first: LayerView<'_>, second: LayerView<'_>) -> Result<(), String> {
-    let a: Vec<_> = first.shapes().collect();
-    let b: Vec<_> = second.shapes().collect();
-    if a.len() != b.len() {
-        return Err(format!("{} shapes against {}", a.len(), b.len()));
-    }
-    for (index, (x, y)) in a.iter().zip(&b).enumerate() {
-        match (*x, *y) {
-            (LayerShapeView::Contour(x), LayerShapeView::Contour(y)) => {
-                if x.is_closed() != y.is_closed() {
-                    return Err(format!("contour {index} is closed in one layer only"));
-                }
-                if x.is_hyper() != y.is_hyper() {
-                    return Err(format!(
-                        "contour {index} is a hyperbezier in one layer only"
-                    ));
-                }
-                let xs: Vec<_> = x.points().map(|p| p.point_type()).collect();
-                let ys: Vec<_> = y.points().map(|p| p.point_type()).collect();
-                if xs.len() != ys.len() {
-                    return Err(format!(
-                        "contour {index} has {} points against {}",
-                        xs.len(),
-                        ys.len()
-                    ));
-                }
-                if let Some(at) = xs.iter().zip(&ys).position(|(p, q)| p != q) {
-                    return Err(format!(
-                        "contour {index} point {at} is {:?} against {:?}",
-                        xs[at], ys[at]
-                    ));
-                }
-            }
-            (LayerShapeView::Component(x), LayerShapeView::Component(y)) => {
-                if x.reference() != y.reference() {
-                    return Err(format!(
-                        "component {index} references {} against {}",
-                        x.reference(),
-                        y.reference()
-                    ));
-                }
-            }
-            _ => return Err(format!("shape {index} is a contour in one layer only")),
-        }
-    }
-    let anchors_a = first.anchors().count();
-    let anchors_b = second.anchors().count();
-    if anchors_a != anchors_b {
-        return Err(format!("{anchors_a} anchors against {anchors_b}"));
-    }
-    for anchor in first.anchors() {
-        if second
-            .anchors()
-            .filter(|o| o.name() == anchor.name())
-            .count()
-            != 1
-        {
-            return Err(format!("anchor {} has no single match", anchor.name()));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

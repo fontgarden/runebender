@@ -1487,3 +1487,52 @@ json.dump({'schema_version':2,'job_id':p['job_id'],'input_hash':p['input_hash'],
     );
     assert_eq!(fixture.control("state")["source_exists"], false);
 }
+
+#[test]
+fn mcp_semantic_edits_apply_as_one_replayable_guarded_group() {
+    let mut host = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
+        "agent",
+        "serve",
+        "--font",
+        "tests/fixtures/core/Core.designspace",
+        "--glyph",
+        "A",
+        "--allow-test-automation",
+        "--duration-seconds",
+        "30",
+    ]));
+    let ready = host.read();
+    let mut mcp = Fixture::spawn(Command::new(env!("CARGO_BIN_EXE_runebender")).args([
+        "mcp",
+        "--session",
+        ready["session"].as_str().unwrap(),
+    ]));
+    let read = json!({"source":1,"glyph":"A"});
+    let before = mcp.tool("read_glyph", read.clone());
+    let guard = json!({"glyph":"A","glyph_id":before["glyph_id"],"layer":before["layer"],"expected_revision":before["revision"]});
+    let identity = json!({"expected_document_epoch":ready["document_epoch"],"actor":"semantic-test","operation_key":"repair","authorization":"user-approved"});
+    let mut payload = identity.clone();
+    payload["source"] = json!(1);
+    payload["history_name"] = json!("Semantic fixes");
+    payload["edits"] = json!([{"target":guard,"operations":[
+        {"op":"correct_contour_direction"},{"op":"fix_compatibility"},{"op":"remove_overlaps"},{"op":"add_extrema"},
+        {"op":"align_anchor","anchor_id":before["anchors"][0]["id"],"horizontal":"center","vertical":"max","offset_y":55}
+    ]}]);
+    let receipt = mcp.tool("agent_apply", payload.clone());
+    assert_eq!(
+        receipt["receipt"],
+        mcp.tool("agent_apply", payload)["receipt"]
+    );
+    let after = mcp.tool("read_glyph", read.clone());
+    assert_eq!(after["anchors"][0]["y"], 755.0);
+    let mut history = identity;
+    history["direction"] = json!("undo");
+    mcp.tool("agent_history", history.clone());
+    assert_eq!(
+        before["revision"],
+        mcp.tool("read_glyph", read.clone())["revision"]
+    );
+    history["direction"] = json!("redo");
+    mcp.tool("agent_history", history);
+    assert_eq!(after["revision"], mcp.tool("read_glyph", read)["revision"]);
+}

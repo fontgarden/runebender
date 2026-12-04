@@ -62,9 +62,10 @@ pub use glyph_transactions::{CanonicalGlyphTransaction, GlyphTransactionError};
 mod constructors;
 mod edit_transactions;
 pub use edit_transactions::{
-    CanonicalDocumentEditTransaction, DocumentEditChangedObject, DocumentEditHistoryReplayOutcome,
-    DocumentEditObjectKind, DocumentEditOperation, DocumentEditTransactionError,
-    DocumentEditTransactionOutcome, DocumentLayerEdit, EditHistoryGroupId, EditHistoryGroupState,
+    BoundsAlignment, CanonicalDocumentEditTransaction, DocumentEditChangedObject,
+    DocumentEditHistoryReplayOutcome, DocumentEditObjectKind, DocumentEditOperation,
+    DocumentEditTransactionError, DocumentEditTransactionOutcome, DocumentLayerEdit,
+    EditHistoryGroupId, EditHistoryGroupState,
 };
 use edit_transactions::{Checkpoint, Scope};
 mod history_api;

@@ -142,30 +142,69 @@ pub(super) struct InterpolatedAnchor {
     pub(super) position: kurbo::Point,
 }
 
-fn compatible_layers(base: LayerView<'_>, other: LayerView<'_>) -> bool {
-    let base_shapes: Vec<_> = base.shapes().collect();
-    let other_shapes: Vec<_> = other.shapes().collect();
-    base_shapes.len() == other_shapes.len()
-        && base_shapes
-            .iter()
-            .zip(&other_shapes)
-            .all(|(a, b)| match (*a, *b) {
-                (LayerShapeView::Contour(a), LayerShapeView::Contour(b)) => {
-                    let a_types: Vec<_> = a.points().map(|point| point.point_type()).collect();
-                    let b_types: Vec<_> = b.points().map(|point| point.point_type()).collect();
-                    a.is_closed() == b.is_closed()
-                        && a.is_hyper() == b.is_hyper()
-                        && a_types == b_types
+/// Why two layers would not interpolate, in one sentence, or `Ok` when their
+/// shapes, point types, component references and anchor names line up.
+pub fn layer_compatibility(first: LayerView<'_>, second: LayerView<'_>) -> Result<(), String> {
+    let a: Vec<_> = first.shapes().collect();
+    let b: Vec<_> = second.shapes().collect();
+    if a.len() != b.len() {
+        return Err(format!("{} shapes against {}", a.len(), b.len()));
+    }
+    for (index, (x, y)) in a.iter().zip(&b).enumerate() {
+        match (*x, *y) {
+            (LayerShapeView::Contour(x), LayerShapeView::Contour(y)) => {
+                if x.is_closed() != y.is_closed() {
+                    return Err(format!("contour {index} is closed in one layer only"));
                 }
-                (LayerShapeView::Component(a), LayerShapeView::Component(b)) => {
-                    a.reference() == b.reference()
+                if x.is_hyper() != y.is_hyper() {
+                    return Err(format!(
+                        "contour {index} is a hyperbezier in one layer only"
+                    ));
                 }
-                _ => false,
-            })
-        && base.anchors().count() == other.anchors().count()
-        && base
+                let xs: Vec<_> = x.points().map(|p| p.point_type()).collect();
+                let ys: Vec<_> = y.points().map(|p| p.point_type()).collect();
+                if xs.len() != ys.len() {
+                    return Err(format!(
+                        "contour {index} has {} points against {}",
+                        xs.len(),
+                        ys.len()
+                    ));
+                }
+                if let Some(at) = xs.iter().zip(&ys).position(|(p, q)| p != q) {
+                    return Err(format!(
+                        "contour {index} point {at} is {:?} against {:?}",
+                        xs[at], ys[at]
+                    ));
+                }
+            }
+            (LayerShapeView::Component(x), LayerShapeView::Component(y)) => {
+                if x.reference() != y.reference() {
+                    return Err(format!(
+                        "component {index} references {} against {}",
+                        x.reference(),
+                        y.reference()
+                    ));
+                }
+            }
+            _ => return Err(format!("shape {index} is a contour in one layer only")),
+        }
+    }
+    let anchors_a = first.anchors().count();
+    let anchors_b = second.anchors().count();
+    if anchors_a != anchors_b {
+        return Err(format!("{anchors_a} anchors against {anchors_b}"));
+    }
+    for anchor in first.anchors() {
+        if second
             .anchors()
-            .all(|a| other.anchors().filter(|b| a.name() == b.name()).count() == 1)
+            .filter(|o| o.name() == anchor.name())
+            .count()
+            != 1
+        {
+            return Err(format!("anchor {} has no single match", anchor.name()));
+        }
+    }
+    Ok(())
 }
 
 fn layer_values(layer: LayerView<'_>, base: LayerView<'_>) -> Vec<f64> {
@@ -213,7 +252,7 @@ pub(super) fn interpolate_layers(
         || layers
             .iter()
             .copied()
-            .any(|layer| !compatible_layers(base, layer))
+            .any(|layer| layer_compatibility(base, layer).is_err())
     {
         return Err(format!(
             "{}: incompatible contours, point types, components or anchors",

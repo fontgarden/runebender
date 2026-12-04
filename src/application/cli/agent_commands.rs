@@ -15,6 +15,27 @@ use super::*;
 
 #[derive(clap::Subcommand)]
 pub(super) enum AgentAction {
+    /// Preview guarded operations on a saved source, optionally exporting a separate edited copy.
+    Edit {
+        /// Input designspace or UFO.
+        #[arg(long)]
+        font: PathBuf,
+        /// Source index in the designspace.
+        #[arg(long)]
+        master: usize,
+        /// Glyph in the selected source's default layer.
+        #[arg(long)]
+        glyph: String,
+        /// JSON array of operations from this file, or - for stdin.
+        #[arg(long, default_value = "-")]
+        operations: PathBuf,
+        /// Reject if the glyph differs from a previously read canonical revision.
+        #[arg(long)]
+        expected_revision: Option<String>,
+        /// Publish the complete edited project to a separate directory.
+        #[arg(long)]
+        output_directory: Option<PathBuf>,
+    },
     /// Open a font as an unsaved headless editor session for scripts and MCP (Unix only).
     Serve {
         /// Designspace or UFO to load into memory. This host never saves source files.
@@ -78,6 +99,24 @@ pub(super) fn agent_command(action: &AgentAction) -> i32 {
         result.map_or_else(|error| emit(true, Err(error)), |()| exit::OK)
     };
     match action {
+        AgentAction::Edit {
+            font,
+            master,
+            glyph,
+            operations,
+            expected_revision,
+            output_directory,
+        } => emit(
+            true,
+            apply_saved_glyph_operations(
+                font,
+                *master,
+                glyph,
+                operations,
+                expected_revision.as_deref(),
+                output_directory.as_deref(),
+            ),
+        ),
         AgentAction::Serve {
             font,
             glyph,
@@ -96,6 +135,120 @@ pub(super) fn agent_command(action: &AgentAction) -> i32 {
         AgentAction::Tools { contracts } => emit(true, Ok(agent_tools(*contracts))),
         AgentAction::Call(args) => emit(true, agent_call(args)),
     }
+}
+
+/// Adapt portable anchor names and component indices to identities from the same fresh capture.
+fn apply_saved_glyph_operations(
+    font: &Path,
+    master: usize,
+    name: &str,
+    operations: &Path,
+    expected_revision: Option<&str>,
+    output_directory: Option<&Path>,
+) -> CommandResult {
+    use runebender::automation::agent_edit::{
+        AgentEditRequest, AgentLayerEdits, EditAuthorization,
+    };
+    use runebender::automation::script_recipe::capture;
+
+    let mut project = Project::load(font).map_err(CliError::failed)?;
+    let source = project
+        .source_id(master)
+        .ok_or_else(|| CliError::usage("unknown master index"))?;
+    let glyphs = [name.to_owned()];
+    let capture = capture(
+        &project,
+        source,
+        &glyphs,
+        "edit".into(),
+        std::collections::BTreeMap::new(),
+    )
+    .map_err(CliError::failed)?;
+    let layer = &capture.layers[0];
+    let input = if operations.as_os_str() == "-" {
+        std::io::read_to_string(std::io::stdin())
+    } else {
+        std::fs::read_to_string(operations)
+    }
+    .map_err(CliError::usage)?;
+    let mut operations: Vec<serde_json::Value> =
+        serde_json::from_str(&input).map_err(CliError::usage)?;
+    for operation in &mut operations {
+        if operation["op"] == "align_anchor" {
+            let object = operation
+                .as_object_mut()
+                .expect("named JSON operation is an object");
+            if let Some(name) = object.remove("anchor_name") {
+                let name = name
+                    .as_str()
+                    .ok_or_else(|| CliError::usage("anchor_name must be a string"))?;
+                let mut matches = layer
+                    .anchors
+                    .iter()
+                    .filter(|a| a.name.as_deref() == Some(name));
+                let anchor = matches
+                    .next()
+                    .ok_or_else(|| CliError::usage("anchor_name is absent"))?;
+                if matches.next().is_some()
+                    || object
+                        .insert("anchor_id".into(), json!(anchor.id))
+                        .is_some()
+                {
+                    return Err(CliError::usage("ambiguous anchor selector"));
+                }
+            }
+            if let Some(index) = object.remove("component_index") {
+                let component = index
+                    .as_u64()
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| layer.components.get(i))
+                    .ok_or_else(|| {
+                        CliError::usage("component_index is outside the captured glyph")
+                    })?;
+                if object
+                    .insert("component_id".into(), json!(component.id))
+                    .is_some()
+                {
+                    return Err(CliError::usage("ambiguous component selector"));
+                }
+            }
+        }
+    }
+    let mut target = layer.guard.clone();
+    if let Some(revision) = expected_revision {
+        revision.clone_into(&mut target.expected_revision);
+    }
+    let request = AgentEditRequest {
+        expected_document_epoch: "disk".into(),
+        actor: "cli".into(),
+        operation_key: "edit".into(),
+        authorization: EditAuthorization::PreviewOnly,
+        source: source.0,
+        history_name: "Headless glyph edit".into(),
+        reads: Vec::new(),
+        edits: vec![AgentLayerEdits {
+            target,
+            operations: serde_json::from_value(serde_json::Value::Array(operations))
+                .map_err(CliError::usage)?,
+        }],
+    };
+    let staged = request
+        .stage(&project)
+        .map_err(|e| CliError::failed(format!("{e:?}")))?;
+    let outcome = project
+        .commit_document_edit_transaction(staged)
+        .map_err(CliError::failed)?;
+    let changed = matches!(
+        outcome,
+        runebender::font::project::DocumentEditTransactionOutcome::Changed { .. }
+    );
+    let result = runebender::analysis::glyph::read_project_glyph(&project, source, name, None);
+    if let Some(directory) = output_directory {
+        project.save_as(directory).map_err(CliError::failed)?;
+    }
+    Ok(CommandOutput::json(
+        json!({"ok":true, "changed":changed, "before_revision":layer.guard.expected_revision, "after":result, "output_directory":output_directory}),
+    ))
 }
 
 /// `agent serve`: a headless live session until the deadline or the end of standard input.

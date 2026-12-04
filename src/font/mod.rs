@@ -35,6 +35,7 @@ pub mod generated;
 pub mod history;
 pub mod hoi;
 mod interpolation;
+pub use interpolation::layer_compatibility;
 pub mod ligature_anchors;
 pub mod model;
 pub mod new_font;

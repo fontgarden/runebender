@@ -23,6 +23,27 @@ const MAX_EDIT_OPERATIONS: usize = 256;
 const MAX_HISTORY_GROUPS: usize = 128;
 const MAX_HISTORY_NAME_BYTES: usize = 256;
 
+/// A position along one axis of rendered bounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoundsAlignment {
+    /// Lower coordinate.
+    Min,
+    /// Midpoint.
+    Center,
+    /// Upper coordinate.
+    Max,
+}
+impl BoundsAlignment {
+    fn position(self, min: f64, max: f64) -> f64 {
+        match self {
+            Self::Min => min,
+            Self::Center => min.midpoint(max),
+            Self::Max => max,
+        }
+    }
+}
+
 /// One supported operation in a canonical edit transaction.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DocumentEditOperation {
@@ -42,6 +63,30 @@ pub enum DocumentEditOperation {
         /// Exact replacement position.
         position: Point,
     },
+    /// Split ordinary curves at interior horizontal and vertical extrema.
+    AddExtrema,
+    /// Normalize exterior winding in font coordinates and alternate holes by nesting.
+    CorrectContourDirection {
+        /// TrueType exteriors run clockwise, PostScript exteriors counterclockwise.
+        clockwise: bool,
+    },
+    /// Union closed ordinary contours.
+    RemoveOverlaps,
+    /// Reorder stored points to match the default master's corresponding contours.
+    FixCompatibility,
+    /// Move an anchor to a position relative to the rendered glyph or one component.
+    AlignAnchor {
+        /// Existing anchor identity.
+        anchor: AnchorId,
+        /// Optional component restricting the rendered bounds.
+        component: Option<crate::font::ComponentId>,
+        /// Position along the x axis.
+        horizontal: BoundsAlignment,
+        /// Position along the y axis.
+        vertical: BoundsAlignment,
+        /// Offset in font units.
+        offset: kurbo::Vec2,
+    },
     /// Append bounded ordinary contours with engine-minted stable identities.
     AppendContours(Vec<GeneratedContour>),
     /// Replace all ordinary contours with bounded generated contours and fresh identities.
@@ -55,7 +100,7 @@ pub enum DocumentEditObjectKind {
     Width,
     /// One existing point moved or a generated point inserted.
     Point(PointId),
-    /// One generated contour was inserted.
+    /// One contour was inserted or its point order or roles changed.
     Contour(ContourId),
     /// One existing point was removed by contour replacement.
     RemovedPoint(PointId),
@@ -79,7 +124,13 @@ pub struct DocumentEditChangedObject {
 }
 
 impl DocumentEditOperation {
-    fn apply(&self, draft: &mut super::super::LayerEditDraft) -> Result<(), DocumentEditError> {
+    fn apply(
+        &self,
+        draft: &mut super::super::LayerEditDraft,
+        project: &Project,
+        address: &GlyphLayerAddress,
+        parent: Option<&CanonicalDocumentEditTransaction>,
+    ) -> Result<(), DocumentEditTransactionError> {
         match self {
             Self::SetWidth(width) => {
                 draft.set_width(*width)?;
@@ -89,6 +140,90 @@ impl DocumentEditOperation {
             }
             Self::SetAnchor { anchor, position } => {
                 draft.set_anchor_position(*anchor, *position)?;
+            }
+            Self::AddExtrema => {
+                draft.add_extreme_points(&[])?;
+            }
+            Self::CorrectContourDirection { clockwise } => {
+                draft.correct_contour_winding(*clockwise)?;
+            }
+            Self::RemoveOverlaps => {
+                draft.remove_overlaps_if_needed()?;
+            }
+            Self::FixCompatibility => {
+                let reference = project
+                    .document_sources()
+                    .nth(project.default_source_index())
+                    .and_then(|source| {
+                        project.document_layer(&address.glyph, &source.default_layer())
+                    })
+                    .ok_or_else(|| {
+                        DocumentEditTransactionError::Invalid(format!(
+                            "{} has no default master layer",
+                            address.glyph
+                        ))
+                    })?;
+                draft
+                    .match_contour_structure(reference)
+                    .map_err(DocumentEditTransactionError::Invalid)?;
+            }
+            Self::AlignAnchor {
+                anchor,
+                component,
+                horizontal,
+                vertical,
+                offset,
+            } => {
+                let layer = draft.view();
+                let default_layer = project
+                    .document_source(address.layer.source)
+                    .expect("transaction source validated")
+                    .default_layer();
+                let lookup = |name: &str, id: &LayerId| {
+                    parent
+                        .and_then(|parent| {
+                            parent.writes.iter().find(|w| {
+                                w.after.address().glyph == name && w.after.address().layer == *id
+                            })
+                        })
+                        .map(|w| w.after.view())
+                        .or_else(|| project.document_layer(name, id))
+                };
+                let resolve = |name: &str| {
+                    lookup(name, &address.layer).or_else(|| lookup(name, &default_layer))
+                };
+                let layers = |name: &str| {
+                    project
+                        .document_glyph(name)
+                        .into_iter()
+                        .flat_map(|glyph| glyph.layer_ids())
+                        .filter(|id| id.source == address.layer.source)
+                        .filter_map(|id| lookup(name, id))
+                        .collect()
+                };
+                let path = if let Some(id) = component {
+                    let component = layer
+                        .components()
+                        .find(|c| c.id() == *id)
+                        .ok_or(DocumentEditError::MissingComponent(*id))?;
+                    crate::outline::glyph_paths::canonical_component_to_bezpath(
+                        layer, component, resolve, layers,
+                    )
+                } else {
+                    crate::outline::glyph_paths::canonical_layer_to_bezpath(layer, resolve, layers)
+                }
+                .map_err(|e| DocumentEditTransactionError::Invalid(e.to_string()))?;
+                if path.is_empty() {
+                    return Err(DocumentEditTransactionError::Invalid(
+                        "cannot align an anchor to empty ink bounds".into(),
+                    ));
+                }
+                let bounds = path.bounding_box();
+                let position = Point::new(
+                    horizontal.position(bounds.x0, bounds.x1),
+                    vertical.position(bounds.y0, bounds.y1),
+                ) + *offset;
+                draft.set_anchor_position(*anchor, position)?;
             }
             Self::AppendContours(contours) => {
                 draft.append_generated_contours(contours)?;
@@ -133,23 +268,44 @@ fn changed_objects(
                 push(DocumentEditObjectKind::Point(*point));
             }
             DocumentEditOperation::SetAnchor { anchor, .. }
+            | DocumentEditOperation::AlignAnchor { anchor, .. }
                 if before.anchor_position(*anchor) != after.anchor_position(*anchor) =>
             {
                 push(DocumentEditObjectKind::Anchor(*anchor));
             }
-            DocumentEditOperation::AppendContours(_)
-            | DocumentEditOperation::ReplaceContours(_) => {}
-            DocumentEditOperation::SetWidth(_)
-            | DocumentEditOperation::SetPoint { .. }
-            | DocumentEditOperation::SetAnchor { .. } => {}
+            _ => {}
         }
     }
     if operations.iter().any(|operation| {
         matches!(
             operation,
-            DocumentEditOperation::AppendContours(_) | DocumentEditOperation::ReplaceContours(_)
+            DocumentEditOperation::AppendContours(_)
+                | DocumentEditOperation::ReplaceContours(_)
+                | DocumentEditOperation::AddExtrema
+                | DocumentEditOperation::RemoveOverlaps
+                | DocumentEditOperation::CorrectContourDirection { .. }
+                | DocumentEditOperation::FixCompatibility
         )
     }) {
+        for contour in after.view().contours() {
+            if let Some(previous) = before.view().contours().find(|c| c.id() == contour.id()) {
+                if contour
+                    .points()
+                    .map(|p| (p.id(), p.point_type()))
+                    .ne(previous.points().map(|p| (p.id(), p.point_type())))
+                {
+                    push(DocumentEditObjectKind::Contour(contour.id()));
+                }
+                for point in contour.points() {
+                    if before
+                        .point_position(point.id())
+                        .is_some_and(|old| old != point.position())
+                    {
+                        push(DocumentEditObjectKind::Point(point.id()));
+                    }
+                }
+            }
+        }
         let (before_contours, before_points) = before.contour_and_point_ids();
         let before_contours = before_contours.into_iter().collect::<BTreeSet<_>>();
         let before_points = before_points.into_iter().collect::<BTreeSet<_>>();
@@ -315,6 +471,12 @@ impl std::fmt::Display for DocumentEditTransactionError {
 
 impl std::error::Error for DocumentEditTransactionError {}
 
+impl From<DocumentEditError> for DocumentEditTransactionError {
+    fn from(error: DocumentEditError) -> Self {
+        Self::Operation(error)
+    }
+}
+
 /// A fully staged one-source edit guarded by its complete canonical read and write set.
 #[derive(Clone, Debug)]
 pub struct CanonicalDocumentEditTransaction {
@@ -325,6 +487,8 @@ pub struct CanonicalDocumentEditTransaction {
     operation_count: usize,
     generated_contours: usize,
     generated_points: usize,
+    // Rendering components and matching masters depend on layers outside the explicit write set.
+    dependent_revision: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -703,12 +867,22 @@ impl Project {
         reads: Vec<CanonicalLayerSnapshot>,
         edits: Vec<DocumentLayerEdit>,
     ) -> Result<CanonicalDocumentEditTransaction, DocumentEditTransactionError> {
+        self.stage_document_edits(source, history_name.into(), reads, edits, None)
+    }
+
+    fn stage_document_edits(
+        &self,
+        source: SourceId,
+        history_name: String,
+        reads: Vec<CanonicalLayerSnapshot>,
+        edits: Vec<DocumentLayerEdit>,
+        parent: Option<&CanonicalDocumentEditTransaction>,
+    ) -> Result<CanonicalDocumentEditTransaction, DocumentEditTransactionError> {
         if self.document_source(source).is_none() {
             return Err(DocumentEditTransactionError::Invalid(
                 "transaction source does not exist".into(),
             ));
         }
-        let history_name = history_name.into();
         if history_name.trim().is_empty() || history_name.len() > MAX_HISTORY_NAME_BYTES {
             return Err(DocumentEditTransactionError::Invalid(format!(
                 "history name must contain 1..={MAX_HISTORY_NAME_BYTES} bytes"
@@ -728,7 +902,7 @@ impl Project {
                 "transaction must contain 1..={MAX_EDIT_OPERATIONS} operations"
             )));
         }
-        let (generated_contours, generated_points) = edits
+        let (mut generated_contours, mut generated_points) = edits
             .iter()
             .flat_map(|edit| &edit.operations)
             .filter_map(|operation| match operation {
@@ -759,6 +933,7 @@ impl Project {
         }
 
         let mut targets = BTreeSet::new();
+        let mut dependent_revision = None;
         let mut writes = Vec::with_capacity(edits.len());
         for edit in edits {
             let address = edit.expected.address().clone();
@@ -780,9 +955,42 @@ impl Project {
             let (layer, preserved) = before.clone().into_parts();
             let mut draft = super::super::LayerEditDraft::new(layer, preserved);
             for operation in &edit.operations {
-                operation
-                    .apply(&mut draft)
-                    .map_err(DocumentEditTransactionError::Operation)?;
+                if matches!(
+                    operation,
+                    DocumentEditOperation::FixCompatibility
+                        | DocumentEditOperation::AlignAnchor { .. }
+                ) {
+                    dependent_revision = Some(self.document_revision());
+                }
+                if matches!(
+                    operation,
+                    DocumentEditOperation::AddExtrema | DocumentEditOperation::RemoveOverlaps
+                ) {
+                    // Count fresh semantic geometry against the same lineage budget as generated contours.
+                    let ids = |layer: crate::font::LayerView<'_>| {
+                        let contours = layer.contours().map(|c| c.id()).collect::<BTreeSet<_>>();
+                        let points = layer
+                            .contours()
+                            .flat_map(|c| c.points())
+                            .map(|p| p.id())
+                            .collect::<BTreeSet<_>>();
+                        (contours, points)
+                    };
+                    let (old_contours, old_points) = ids(draft.view());
+                    operation.apply(&mut draft, self, &address, parent)?;
+                    let (new_contours, new_points) = ids(draft.view());
+                    generated_contours += new_contours.difference(&old_contours).count();
+                    generated_points += new_points.difference(&old_points).count();
+                    if generated_contours > MAX_GENERATED_CONTOURS
+                        || generated_points > MAX_GENERATED_POINTS
+                    {
+                        return Err(DocumentEditTransactionError::Invalid(
+                            "semantic changes exceed the generated geometry budget".into(),
+                        ));
+                    }
+                } else {
+                    operation.apply(&mut draft, self, &address, parent)?;
+                }
             }
             let (layer, preserved) = draft.into_parts();
             let after = CanonicalLayerSnapshot::new(address, layer, preserved);
@@ -819,6 +1027,7 @@ impl Project {
             operation_count,
             generated_contours,
             generated_points,
+            dependent_revision,
         })
     }
 
@@ -885,8 +1094,13 @@ impl Project {
         }
 
         // The ordinary staging engine applies the same typed operations to the overlay drafts.
-        let child =
-            self.begin_document_edit_transaction(parent.source, history_name, reads, edits)?;
+        let child = self.stage_document_edits(
+            parent.source,
+            history_name.into(),
+            reads,
+            edits,
+            Some(parent),
+        )?;
         let operation_count = parent.operation_count.saturating_add(child.operation_count);
         let generated_contours = parent
             .generated_contours
@@ -931,6 +1145,7 @@ impl Project {
             operation_count,
             generated_contours,
             generated_points,
+            dependent_revision: parent.dependent_revision.or(child.dependent_revision),
         })
     }
 
@@ -938,6 +1153,12 @@ impl Project {
         &self,
         transaction: &CanonicalDocumentEditTransaction,
     ) -> Result<(), DocumentEditTransactionError> {
+        if transaction
+            .dependent_revision
+            .is_some_and(|revision| revision != self.document_revision())
+        {
+            return Err(DocumentEditTransactionError::StaleDocument);
+        }
         for expected in &transaction.reads {
             self.validate_edit_snapshot(expected)?;
         }
@@ -1267,7 +1488,22 @@ fn retain_changed_objects(
                     && before.point_position(id) != after.point_position(id)
             }
             DocumentEditObjectKind::Contour(id) => {
-                !before_contours.contains(&id) && after_contours.contains(&id)
+                after_contours.contains(&id)
+                    && before
+                        .view()
+                        .contours()
+                        .find(|c| c.id() == id)
+                        .is_none_or(|old| {
+                            after
+                                .view()
+                                .contours()
+                                .find(|c| c.id() == id)
+                                .is_some_and(|new| {
+                                    new.points()
+                                        .map(|p| (p.id(), p.point_type()))
+                                        .ne(old.points().map(|p| (p.id(), p.point_type())))
+                                })
+                        })
             }
             DocumentEditObjectKind::RemovedPoint(id) => {
                 before.point_position(id).is_some() && after.point_position(id).is_none()
