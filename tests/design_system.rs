@@ -55,6 +55,16 @@ fn numeric(argument: Option<&syn::Expr>) -> bool {
     )
 }
 
+/// Masonry accepts one property or a tuple of properties in `with_props`.
+fn sets_background(arg: &syn::Expr) -> bool {
+    match arg {
+        syn::Expr::Tuple(tuple) => tuple.elems.iter().any(sets_background),
+        syn::Expr::Call(call) => matches!(call.func.as_ref(), syn::Expr::Path(path)
+            if path.path.segments.iter().rev().nth(1).is_some_and(|part| part.ident == "Background")),
+        _ => false,
+    }
+}
+
 fn test_only(attrs: &[syn::Attribute]) -> bool {
     attrs.iter().any(|attr| {
         attr.path().is_ident("test")
@@ -100,6 +110,7 @@ impl<'ast> Visit<'ast> for Controls {
             "background_color" | "border_color" | "border_width" | "corner_radius" => {
                 Some("local face")
             }
+            "with_props" if call.args.iter().any(sets_background) => Some("local face"),
             "with_alpha" if numeric(call.args.first()) => Some("literal opacity"),
             "to_rounded_rect" if numeric(call.args.first()) => Some("literal radius"),
             "text_size" if numeric(call.args.first()) => Some("literal text size"),
@@ -137,6 +148,7 @@ impl<'ast> Visit<'ast> for Controls {
                 {
                     Some("literal dimension")
                 }
+                ("Button", "new") => Some("stock button"),
                 ("Stroke", "new") if numeric(call.args.first()) => Some("literal stroke"),
                 ("Color", name) if name.starts_with("from_rgb") => Some("literal color"),
                 ("view", "button") if path.next().as_deref() == Some("xilem") => {
@@ -191,6 +203,19 @@ fn controls(source: &str) -> Controls {
     controls
 }
 
+#[test]
+fn masonry_buttons_and_background_properties_are_counted() {
+    let raw =
+        controls("fn panel() { Button::new(label).with_props((gap, Background::Color(fill))); }");
+    assert_eq!(
+        raw.bypasses,
+        [
+            ("local face", "with_props".into()),
+            ("stock button", "Button::new".into())
+        ]
+    );
+}
+
 /// Bypasses that predate this gate, by file and rule. Shrink, never grow.
 const BUDGET: &[(&str, &str, usize)] = &[
     ("view/canvas/editor/mod.rs", "literal dimension", 1),
@@ -198,6 +223,9 @@ const BUDGET: &[(&str, &str, usize)] = &[
     ("view/canvas/grid.rs", "literal dimension", 1),
     ("view/canvas/specimen.rs", "literal dimension", 1),
     ("view/panels/graph.rs", "literal dimension", 1),
+    // The native command picker constructs its panel and result list directly in Masonry.
+    ("widgets/command_picker.rs", "local face", 1),
+    ("widgets/command_picker.rs", "stock button", 1),
     ("widgets/drag_region.rs", "literal dimension", 1),
     ("widgets/model_strip.rs", "literal dimension", 1),
     // The editor canvas draws many overlays (selection, warnings,

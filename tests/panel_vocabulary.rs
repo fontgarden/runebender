@@ -17,6 +17,7 @@ use syn::visit::{self, Visit};
 const BUDGET: &[(&str, usize)] = &[
     ("chat.rs", 32),
     ("graph.rs", 37),
+    ("info.rs", 2),
     ("label.rs", 5),
     ("preview.rs", 5),
     ("tabs.rs", 13),
@@ -25,32 +26,73 @@ const BUDGET: &[(&str, usize)] = &[
 /// Resolve renamed constructors before examining call sites, including calls in view lists.
 #[derive(Default)]
 struct Vocabulary {
-    aliases: BTreeMap<String, String>,
+    imports: BTreeMap<String, Vec<String>>,
     found: Vec<String>,
 }
 
-fn collect_aliases(tree: &syn::UseTree, aliases: &mut BTreeMap<String, String>) {
+fn collect_imports(
+    tree: &syn::UseTree,
+    prefix: &[String],
+    imports: &mut BTreeMap<String, Vec<String>>,
+) {
     match tree {
-        syn::UseTree::Rename(rename) => {
-            aliases.insert(rename.rename.to_string(), rename.ident.to_string());
-        }
-        syn::UseTree::Path(path) => collect_aliases(&path.tree, aliases),
-        syn::UseTree::Group(group) => {
-            for item in &group.items {
-                collect_aliases(item, aliases);
+        syn::UseTree::Name(name) => {
+            let name = name.ident.to_string();
+            let mut path = prefix.to_vec();
+            if name == "self" {
+                let module = path.last().expect("parent of self").clone();
+                imports.insert(module, path);
+            } else {
+                path.push(name.clone());
+                imports.insert(name, path);
             }
         }
-        _ => {}
+        syn::UseTree::Rename(rename) => {
+            let mut path = prefix.to_vec();
+            if rename.ident != "self" {
+                path.push(rename.ident.to_string());
+            }
+            imports.insert(rename.rename.to_string(), path);
+        }
+        syn::UseTree::Path(path) => {
+            let mut prefix = prefix.to_vec();
+            prefix.push(path.ident.to_string());
+            collect_imports(&path.tree, &prefix, imports);
+        }
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_imports(item, prefix, imports);
+            }
+        }
+        syn::UseTree::Glob(_) => {}
+    }
+}
+
+impl Vocabulary {
+    fn resolve(&self, path: &syn::Path) -> Vec<String> {
+        let mut segments = path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string());
+        let first = segments.next().expect("path segment");
+        let mut resolved = if path.leading_colon.is_none() {
+            self.imports
+                .get(&first)
+                .cloned()
+                .unwrap_or_else(|| vec![first])
+        } else {
+            vec![first]
+        };
+        resolved.extend(segments);
+        resolved
     }
 }
 
 impl<'ast> Visit<'ast> for Vocabulary {
     fn visit_expr_call(&mut self, call: &'ast syn::ExprCall) {
         if let syn::Expr::Path(expr) = call.func.as_ref() {
-            let mut path = expr.path.segments.iter().rev();
-            let name = path.next().expect("path segment").ident.to_string();
-            let name = self.aliases.get(&name).unwrap_or(&name);
-            let owner = path.next().map(|s| s.ident.to_string());
+            let path = self.resolve(&expr.path);
+            let (name, owner) = path.split_last().expect("path segment");
             if matches!(
                 name.as_str(),
                 "label"
@@ -67,10 +109,19 @@ impl<'ast> Visit<'ast> for Vocabulary {
                     | "prose"
                     | "prose_muted"
                     | "panel_group"
-            ) || name == "px"
-                && owner
-                    .as_ref()
-                    .is_some_and(|o| self.aliases.get(o).unwrap_or(o) == "Length")
+            ) || (matches!(
+                name.as_str(),
+                "grid" | "grid_item" | "zstack" | "zstack_item"
+            ) && owner == ["xilem", "view"])
+                || (matches!(
+                    name.as_str(),
+                    "section" | "section_with_header_height" | "panel_section"
+                ) && owner.ends_with(&["design".into(), "recipes".into()]))
+                || (matches!(
+                    name.as_str(),
+                    "padding" | "gap" | "dims" | "width" | "height"
+                ) && owner == ["xilem", "style", "Style"])
+                || (name == "px" && owner.last().is_some_and(|segment| segment == "Length"))
             {
                 self.found.push(name.clone());
             }
@@ -79,10 +130,11 @@ impl<'ast> Visit<'ast> for Vocabulary {
     }
 
     fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
-        if expr.path.segments.iter().any(|s| {
-            let name = s.ident.to_string();
-            self.aliases.get(&name).unwrap_or(&name) == "FlexSpacer"
-        }) {
+        if self
+            .resolve(&expr.path)
+            .iter()
+            .any(|segment| segment == "FlexSpacer")
+        {
             self.found.push("FlexSpacer".into());
         }
         visit::visit_expr_path(self, expr);
@@ -90,7 +142,9 @@ impl<'ast> Visit<'ast> for Vocabulary {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let name = call.method.to_string();
-        if matches!(name.as_str(), "padding" | "gap" | "dims" | "boxed") {
+        if matches!(name.as_str(), "padding" | "gap" | "dims" | "boxed")
+            || (matches!(name.as_str(), "width" | "height") && !call.args.is_empty())
+        {
             self.found.push(name);
         }
         visit::visit_expr_method_call(self, call);
@@ -110,13 +164,13 @@ impl<'ast> Visit<'ast> for Vocabulary {
 fn raw_views(source: &str) -> Vec<String> {
     let file = syn::parse_file(source).expect("valid panel module");
     let mut visitor = Vocabulary::default();
-    struct Imports<'a>(&'a mut BTreeMap<String, String>);
+    struct Imports<'a>(&'a mut BTreeMap<String, Vec<String>>);
     impl<'ast> Visit<'ast> for Imports<'_> {
         fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
-            collect_aliases(&item.tree, self.0);
+            collect_imports(&item.tree, &[], self.0);
         }
     }
-    Imports(&mut visitor.aliases).visit_file(&file);
+    Imports(&mut visitor.imports).visit_file(&file);
     visitor.visit_file(&file);
     visitor.found
 }
@@ -127,6 +181,45 @@ fn renamed_constructors_and_geometry_are_counted() {
         "use kit::{column as stack, Length as L}; fn panel() { vec![stack(()).gap(L::px(14.0))]; }",
     );
     assert_eq!(raw, ["gap", "column", "px"]);
+}
+
+#[test]
+fn layout_constructors_are_distinguished_from_panel_and_domain_functions() {
+    let raw = raw_views(
+        r#"
+        use crate::application::design::recipes::{self as recipe, panel_section as legacy};
+        use crate::application::view::canvas::grid::grid;
+        use xilem::view::{self as widgets, grid as layout_grid};
+
+        fn panel() {
+            grid();
+            layout_grid();
+            widgets::zstack();
+            super::live_proof::section();
+            recipe::section_of().mount();
+            recipe::section();
+            legacy().mount();
+        }
+        "#,
+    );
+    assert_eq!(raw, ["grid", "zstack", "section", "panel_section"]);
+}
+
+#[test]
+fn sizing_methods_are_counted_but_geometry_queries_are_allowed() {
+    let raw = raw_views(
+        r#"
+        use xilem::style::Style as Styling;
+        use xilem::view::sized_box as box_view;
+
+        fn panel() {
+            let side = bounds.width().min(bounds.height());
+            box_view(view).width(side).height(side);
+            Styling::width(other, side);
+        }
+        "#,
+    );
+    assert_eq!(raw, ["height", "width", "sized_box", "width"]);
 }
 
 fn panels_dir() -> std::path::PathBuf {
