@@ -639,7 +639,7 @@ pub(crate) fn toggle<F: Fn(&mut Workspace) + Send + Sync + 'static>(
                 .color(style.ink()),
             move |app: &mut Workspace| on_click(app),
         )
-        .padding(Space::Md),
+        .padding(masonry::properties::Padding::horizontal(Space::Md.length())),
     )
     .dims(Dimensions::new(
         Dim::Auto,
@@ -694,7 +694,7 @@ pub(crate) fn primary_action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
                 .color(style.ink()),
             move |app: &mut Workspace| on_click(app),
         )
-        .padding(Space::Md),
+        .padding(masonry::properties::Padding::horizontal(Space::Md.length())),
     )
     .dims(Dimensions::new(
         Dim::Auto,
@@ -728,7 +728,7 @@ pub(crate) fn action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
                 );
             },
         )
-        .padding(Space::Md),
+        .padding(masonry::properties::Padding::horizontal(Space::Md.length())),
     )
     .dims(Dimensions::new(
         Dim::Auto,

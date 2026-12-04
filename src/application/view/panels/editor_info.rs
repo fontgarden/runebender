@@ -291,7 +291,7 @@ pub(crate) fn compare_section(app: &Workspace) -> impl WidgetView<Workspace> + u
         }
         _ => rows.push(Row::Dropdown {
             key: "Compare Incompatible Glyphs",
-            caption: "Compare Glyph".into(),
+            caption: "Glyph".into(),
             choices: names.clone(),
             chosen: None,
             on_pick: Arc::new(move |app, index| {

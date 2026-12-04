@@ -27,7 +27,7 @@ use masonry::widgets::{
 
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    Alpha, INPUT_BASELINE_OFFSET, INPUT_HORIZONTAL_INSET, INPUT_INSET, Stroke,
+    Alpha, INPUT_BASELINE_OFFSET, INPUT_HORIZONTAL_INSET, INPUT_INSET,
 };
 
 /// The stock widget properties for `pal`.
@@ -42,7 +42,11 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     let focus = BorderColor {
         color: pal.focus_ring,
     };
-    let focus_width = pal.stroke_emphasis.max(pal.stroke);
+    let focus_stroke = BorderWidth {
+        width: Length::px(pal.stroke_emphasis),
+    };
+    let extra_stroke = pal.stroke_emphasis - pal.stroke;
+    let focus_reserve = extra_stroke.max(0.0);
     let disabled_ink = ContentColor::new(pal.text.with_alpha(Alpha::Disabled.value()));
     let text_selection = SelectionColor {
         color: pal
@@ -59,8 +63,12 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
 
     // A plain button is the Secondary control: the button face in an outline.
     // Keep the stock button's content box fixed when focus widens its border.
-    let button_padding =
-        |extra: f64| Padding::from_vh(Length::px(6.0 - extra), Length::px(16.0 - extra));
+    let button_padding = |extra: f64| {
+        Padding::from_vh(
+            Length::px(6.0_f64.max(focus_reserve) - extra),
+            Length::px(16.0_f64.max(focus_reserve) - extra),
+        )
+    };
     properties.insert::<Button, _>(button_padding(0.0));
     properties.insert::<Button, _>(Background::Color(pal.button));
     properties.insert::<Button, _>(BorderColor { color: pal.outline });
@@ -76,16 +84,9 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
             Selector::new().with_active(true),
             Background::Color(pal.button_pressed),
         );
-        let extra = (focus_width - pal.stroke).min(6.0);
         stack.push_layer(
             Selector::new().with_focused(true),
-            (
-                focus,
-                BorderWidth {
-                    width: Length::px(pal.stroke + extra),
-                },
-                button_padding(extra),
-            ),
+            (focus, focus_stroke, button_padding(extra_stroke)),
         );
         stack.push_layer(
             Selector::new().with_disabled(true),
@@ -100,11 +101,12 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     }
 
     let spare = pal.layout.control_height - pal.typography.body_line_height() - 2.0 * pal.stroke;
-    let vertical_inset = (spare * 0.5).clamp(0.0, INPUT_INSET);
-    let baseline = (vertical_inset - 1.0).clamp(0.0, INPUT_BASELINE_OFFSET);
+    let vertical_inset = (spare * 0.5).min(INPUT_INSET).max(focus_reserve);
+    let horizontal_inset = INPUT_HORIZONTAL_INSET.max(focus_reserve);
+    let baseline = (vertical_inset - focus_reserve).clamp(0.0, INPUT_BASELINE_OFFSET);
     let input_padding = |extra_stroke| Padding {
-        left: Length::px(INPUT_HORIZONTAL_INSET - extra_stroke),
-        right: Length::px(INPUT_HORIZONTAL_INSET - extra_stroke),
+        left: Length::px(horizontal_inset - extra_stroke),
+        right: Length::px(horizontal_inset - extra_stroke),
         top: Length::px(vertical_inset + baseline - extra_stroke),
         bottom: Length::px(vertical_inset - baseline - extra_stroke),
     };
@@ -120,47 +122,50 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     properties.insert::<TextInput, _>(text_selection);
     {
         let mut stack = PropertyStack::new();
-        let focused = Selector::new().with_focused(true);
-        stack.push_layer(focused.clone(), focus);
-        if pal.field_outline == pal.focus_ring {
-            // Themes may reuse one ink for both rings. Spend existing padding on the
-            // emphasized stroke so focus is visible without moving the text or caret.
-            let extra = (pal.stroke_emphasis - pal.stroke)
-                .max(Stroke::Hairline.px())
-                .min(INPUT_HORIZONTAL_INSET.min(vertical_inset - baseline));
-            stack.push_layer(
-                focused,
-                (
-                    BorderWidth {
-                        width: Length::px(pal.stroke + extra),
-                    },
-                    input_padding(extra),
-                ),
-            );
-        }
-        // An empty field has no text to dim. Use the neutral control surface and
-        // the same subdued edge as other disabled controls.
+        stack.push_layer(
+            Selector::new().with_focused(true),
+            (focus, focus_stroke, input_padding(extra_stroke)),
+        );
+        // A recessed field keeps its dark face when the neutral control fill would brighten it.
+        let field = pal.field();
+        let disabled_field = if pal.control.discard_alpha().relative_luminance()
+            > field.discard_alpha().relative_luminance()
+        {
+            field
+        } else {
+            pal.control
+        };
         stack.push_layer(
             Selector::new().with_disabled(true),
             (
-                Background::Color(pal.control),
+                Background::Color(disabled_field),
                 BorderColor {
                     color: pal.field_outline.multiply_alpha(Alpha::Disabled.value()),
                 },
+                PlaceholderColor::new(
+                    pal.placeholder_ink()
+                        .multiply_alpha(Alpha::Disabled.value()),
+                ),
             ),
         );
         properties.insert_stack::<TextInput>(stack);
     }
     for_text_areas(&mut properties, pal, text_selection, disabled_ink);
 
-    properties.insert::<Checkbox, _>(Background::Color(pal.field()));
+    // Masonry paints the background across the label as well as the indicator.
+    // Keep the entire row flat and reserve room for the indicator's focus stroke.
+    let choice_padding = Padding::all(Length::px(focus_reserve));
+    let focused_choice_padding = Padding::all(Length::px(focus_reserve - extra_stroke));
+    properties.insert::<Checkbox, _>(Background::default());
+    properties.insert::<Checkbox, _>(choice_padding);
     properties.insert::<Checkbox, _>(BorderColor {
         color: pal.field_outline,
     });
     properties.insert::<Checkbox, _>(stroke);
     properties.insert::<Checkbox, _>(control_radius);
     properties.insert::<Checkbox, _>(CheckmarkColor { color: pal.text });
-    properties.insert::<RadioButton, _>(Background::Color(pal.field()));
+    properties.insert::<RadioButton, _>(Background::default());
+    properties.insert::<RadioButton, _>(choice_padding);
     properties.insert::<RadioButton, _>(BorderColor {
         color: pal.field_outline,
     });
@@ -171,17 +176,21 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         let mut stack = PropertyStack::new();
         stack.push_layer(
             Selector::new().with_hovered(true),
-            Background::Color(pal.button_hover),
+            BorderColor {
+                color: pal.text_muted,
+            },
         );
         stack.push_layer(
             Selector::new().with_active(true),
-            Background::Color(pal.button_pressed),
+            BorderColor { color: pal.text },
         );
-        stack.push_layer(Selector::new().with_focused(true), focus);
+        stack.push_layer(
+            Selector::new().with_focused(true),
+            (focus, focus_stroke, focused_choice_padding),
+        );
         stack.push_layer(
             Selector::new().with_disabled(true),
             (
-                Background::Color(pal.control),
                 BorderColor {
                     color: pal.field_outline.multiply_alpha(Alpha::Disabled.value()),
                 },
@@ -247,7 +256,7 @@ fn for_text_areas(
 mod tests {
     use super::*;
     use masonry::core::{NewWidget, PointerButton, Widget as _};
-    use masonry_testing::TestHarness;
+    use masonry_testing::{TestHarness, TestHarnessParams};
 
     fn button_harness() -> (TestHarness<Button>, masonry::core::WidgetId) {
         let pal = Palette::load("gray");
@@ -279,20 +288,33 @@ mod tests {
         ) {
             let mut harness =
                 TestHarness::create_with_size(widget_properties(palette), root, (120, 40));
+            let bounds = |harness: &TestHarness<W>| {
+                let widget = harness.get_widget_with_id(id);
+                let label = widget.children()[0];
+                label
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(label.ctx().border_box())
+            };
             let rest = harness.render();
+            let rest_bounds = bounds(&harness);
             harness.focus_on(Some(id));
+            let widget = harness.get_widget_with_id(id);
+            assert_eq!(widget.get_prop::<BorderColor>().color, palette.focus_ring);
             assert_eq!(
-                harness
-                    .get_widget_with_id(id)
-                    .get_prop::<BorderColor>()
-                    .color,
-                palette.focus_ring
+                widget.get_prop::<BorderWidth>().width.get(),
+                palette.stroke_emphasis
             );
+            assert_eq!(bounds(&harness), rest_bounds);
+            if widget.downcast::<Button>().is_none() {
+                assert!(!widget.get_prop::<Background>().is_visible());
+            }
             assert_ne!(harness.render(), rest);
             harness.focus_on(None);
             assert_eq!(harness.render(), rest);
         }
-        let palette = Palette::load("gray");
+        let mut palette = Palette::load("gray");
+        palette.stroke_emphasis = 3.0;
         let button = Button::new(Label::new("Save").prepare()).prepare();
         let id = button.id();
         check(button, id, &palette);
@@ -324,7 +346,7 @@ mod tests {
 
     #[test]
     fn field_focus_is_visible_and_preserves_the_editable_bounds() {
-        for theme in ["gray", "light"] {
+        for &theme in runebender::ui::theme::BUILTIN_THEME_IDS {
             let pal = Palette::load(theme);
             let input = TextInput::new("320");
             let text_id = input.area_pod().id();
@@ -349,7 +371,11 @@ mod tests {
             let rest = outline(&harness);
             let bounds = geometry(&harness);
             harness.focus_on(Some(text_id));
-            assert_ne!(outline(&harness), rest, "{theme} field needs visible focus");
+            assert_eq!(
+                outline(&harness),
+                (pal.focus_ring, Length::px(pal.stroke_emphasis)),
+                "{theme} field focus",
+            );
             assert_eq!(geometry(&harness), bounds, "{theme} text moved on focus");
             harness.focus_on(None);
             assert_eq!(outline(&harness), rest, "{theme} field kept its focus ring");
@@ -357,17 +383,31 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_field_repaints_when_its_availability_changes() {
-        for theme in ["gray", "light"] {
+    fn disabled_empty_fields_keep_a_quieter_outline_without_brightening() {
+        for theme in ["dark", "gray", "light"] {
             let pal = Palette::load(theme);
-            let mut harness = TestHarness::create_with_size(
+            let mut harness = TestHarness::create_with(
                 widget_properties(&pal),
                 NewWidget::new(TextInput::new("")),
-                (120, 28),
+                TestHarnessParams::default()
+                    .with_size((120, 28))
+                    .with_background(pal.panel),
             );
             let enabled = harness.render();
             harness.edit_root_widget(|mut input| input.ctx.set_disabled(true));
-            assert_ne!(harness.render(), enabled, "{theme} disabled field");
+            let disabled = harness.render();
+            // These three palettes use neutral grays for the panel, field face and outline.
+            let panel = pal.panel.to_rgba8().r;
+            assert!(
+                disabled.get_pixel(60, 14).0[0] <= enabled.get_pixel(60, 14).0[0],
+                "{theme} disabled field fill"
+            );
+            let enabled_edge = enabled.get_pixel(60, 0).0[0];
+            let disabled_edge = disabled.get_pixel(60, 0).0[0];
+            assert!(
+                disabled_edge.abs_diff(panel) < enabled_edge.abs_diff(panel),
+                "{theme} disabled field outline"
+            );
             harness.edit_root_widget(|mut input| input.ctx.set_disabled(false));
             assert_eq!(harness.render(), enabled, "{theme} editable field");
         }

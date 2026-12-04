@@ -51,7 +51,7 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `ToggleChips` | Pills with independent pressed states | Filters that can be combined |
 | `Dropdown` | A caption and the chosen name in one row; the list opens under it and closes on a pick | One of many, where the list is too long to keep on screen |
 | `Choice` | Segmented control | Two or three exclusive options |
-| `Primary` | Filled button, full width | The one thing the section is for |
+| `Primary` | Full-width filled button with a Medium label | The one thing the section is for |
 | `Secondary` | Outlined button, full width | The other way to do it |
 | `Quiet` | Muted text button | Rare or reversible: Stop, Cancel, Undo |
 | `Status` | One sentence and a thin bar | Something in progress |
@@ -62,7 +62,7 @@ Captions and titles are title case, never all caps. Nothing in the view uppercas
 | `KeyValue` | Name left, value right | Facts: steps, loss, folder |
 | `Details` | Disclosure, closed by default | Rows nobody needs every day |
 | `Disclosure` | Named toggle with an optional semantic marker | A result with metadata and related actions |
-| `Slider` | Caption, slider, and numeric readout | A value on a range, with optional grouped pointer undo |
+| `Slider` | Caption, slider, and right-aligned numeric readout in a fixed column | A value on a range, with optional grouped pointer undo |
 
 Use `Row::meta` and `Row::body_text` for neutral copy, or set a `Tone` on `Meta` or `Prose` for semantic feedback.
 Use `Row::enabled` to keep a control in place while its action is unavailable.
@@ -127,9 +127,10 @@ Keep a zero width or height visible and disable that dimension until it can be s
 An inspector field uses the stock input's fill, outline, corner radius, text and focus states.
 Start a change to those states in [stock widget properties](../src/application/design/stock.rs).
 The theme supplies the color and stroke roles, and the recipe owns field height, alignment and gaps.
-An unavailable field uses the neutral control surface and a subdued field outline, so an empty field can still communicate whether it accepts input.
+An unavailable field uses a subdued outline so even an empty field shows its state.
 The reference dots use control ink for both hollow and filled marks, while the lines joining them use the quieter outline color.
-If a theme assigns the same color to its field outline and focus ring, the stock input uses a heavier stroke inside the field on focus and compensates its padding to keep the caret in place.
+Focused text inputs, checkboxes, and radio buttons use the theme’s focus color and emphasized stroke.
+The stroke consumes reserved padding to keep text and indicators in place.
 The native and browser hosts apply the active palette to open controls when the theme changes.
 Check an existing field through a theme switch as well as at startup.
 
@@ -192,7 +193,7 @@ Older themes inherit these four surfaces from `control`, `field`, `panel`, and `
 Bundled themes keep chat text and muted panel text at 4.5:1 contrast, focus rings at 3:1 against both panels and selected controls, and section dividers within 1.35:1 to 2.5:1 against panels.
 These keys already belong to `formatVersion = 1`, so an existing theme can assign a quieter color to its dividers without changing its outlines.
 To test a custom theme from this checkout, validate the file with `cargo run --locked -- theme validate my-theme.theme.toml`.
-Open the command palette with Cmd+Shift+P or Cmd+K (Ctrl on Linux, Windows, and the web).
+Open the command palette with Cmd+Shift+P or Cmd+K on macOS, or Ctrl+Shift+P or Ctrl+K on other platforms, including in the browser.
 Type words or initials from a command or menu name, press Enter for the first match, or use Tab to choose another result.
 Escape returns focus to the editor.
 The native editor watches installed theme files and applies valid saves to the active window, including its stock widgets.

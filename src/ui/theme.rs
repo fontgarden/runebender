@@ -315,7 +315,7 @@ impl Default for Layout {
 }
 
 impl Layout {
-    fn resolved(mut self, typography: Typography, stroke: f32) -> Self {
+    fn resolved(mut self, typography: Typography, geometry: Geometry) -> Self {
         for value in [
             &mut self.panel_inset,
             &mut self.section_gap,
@@ -328,13 +328,14 @@ impl Layout {
         ] {
             *value *= self.density;
         }
-        let border = 2.0 * f64::from(stroke);
+        let border = 2.0 * f64::from(geometry.stroke);
         let body = typography.body_line_height();
         let title = typography.title_line_height();
         self.compact_height = self.compact_height.max(body + border);
         self.row_height = self.row_height.max(body.max(title) + border);
-        // Reserve one pixel on each side for a same-color keyboard focus outline.
-        self.control_height = self.control_height.max(body + border + 2.0);
+        // Reserve the thicker border before focus so the field can keep its text in place.
+        let field_border = 2.0 * f64::from(geometry.stroke.max(geometry.stroke_emphasis));
+        self.control_height = self.control_height.max(body + field_border);
         self
     }
 }
@@ -1022,7 +1023,7 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         name: file.name,
         base_ui,
         geometry,
-        layout: file.layout.resolved(file.typography, geometry.stroke),
+        layout: file.layout.resolved(file.typography, geometry),
         typography: file.typography,
         window: file.window,
         mark_style,
@@ -1665,6 +1666,12 @@ mod geometry_tests {
         .unwrap();
         assert!(tall_type.layout.compact_height >= tall_type.typography.body_line_height());
         assert!(tall_type.layout.control_height >= tall_type.layout.compact_height + 2.0);
+        let thick_focus =
+            parse_theme(&source.replace("strokeEmphasis = 2.0", "strokeEmphasis = 8.0")).unwrap();
+        assert_eq!(
+            thick_focus.layout.control_height,
+            thick_focus.typography.body_line_height() + 16.0
+        );
         for (table, entry) in [
             ("layout", "rowHeight = -1"),
             ("layout", "density = nan"),

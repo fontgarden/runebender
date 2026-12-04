@@ -111,7 +111,7 @@ pub(crate) fn tab<F: Fn(&mut Workspace) + Send + Sync + 'static>(
                 .color(style.ink()),
             on_click,
         )
-        .padding(Space::Md),
+        .padding(Padding::horizontal(Space::Md.length())),
     )
     .dims(Dimensions::new(
         Dim::Auto,

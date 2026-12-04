@@ -185,7 +185,7 @@ fn model_controls(app: &Workspace) -> Group {
                 }),
             ]),
             Row::Slider {
-                caption: "Letter Identity".into(),
+                caption: "Identity".into(),
                 min: 0.0,
                 max: 1.5,
                 value: identity,
@@ -193,6 +193,7 @@ fn model_controls(app: &Workspace) -> Group {
                 options: SliderOptions {
                     step: Some(0.1),
                     readout: Some(format!("{identity:.1}")),
+                    accessibility_name: Some("Letter Identity".into()),
                     ..Default::default()
                 },
             },

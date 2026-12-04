@@ -145,4 +145,5 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     };
 
     recipes::section_with_details(app, "Local AI Shapes", "Local AI Shapes", groups, details)
+        .mount()
 }

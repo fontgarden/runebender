@@ -60,8 +60,11 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
     }
     if app.ai_tools.ai.dir.is_some() {
         model_rows.push(Row::Slider {
-            options: SliderOptions::default(),
-            caption: format!("Strength {:.2}\u{00d7}", app.ai_tools.ai.strength),
+            options: SliderOptions {
+                readout: Some(format!("{:.2}×", app.ai_tools.ai.strength)),
+                ..Default::default()
+            },
+            caption: "Strength".into(),
             min: 0.0,
             max: 3.0,
             value: app.ai_tools.ai.strength,

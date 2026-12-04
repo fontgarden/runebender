@@ -48,7 +48,9 @@ use super::{Marker, button, kv, marker, prose, prose_muted};
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::typography::label;
-use crate::application::design::{ControlKind, ControlStyle, Region, Space, column, row};
+use crate::application::design::{
+    ControlKind, ControlStyle, Region, SLIDER_READOUT_EM, Space, column, row,
+};
 use crate::application::widgets::gesture_slider::gesture_slider;
 use crate::application::widgets::scroll_viewport::portal;
 use crate::application::widgets::source_text_area::source_text_area;
@@ -439,12 +441,12 @@ pub(crate) fn section_with_details(
     title: &'static str,
     groups: Vec<Group>,
     details: Vec<Row>,
-) -> impl WidgetView<Workspace> + use<> {
+) -> super::PanelSection<impl WidgetView<Workspace> + use<>> {
     let strip = details_view(app, key, details);
-    super::panel_stack((
+    super::PanelSection(super::panel_stack((
         section_of(app, key, title, groups).mount(),
         super::panel_group(&app.palette, strip),
-    ))
+    )))
 }
 
 /// The groups of a section without the header, for a caller that owns
@@ -852,6 +854,7 @@ fn primary(pal: &Palette, text: String, on_click: Click) -> impl WidgetView<Work
     sized_box(button(
         style,
         label(text)
+            .weight(masonry::parley::style::FontWeight::MEDIUM)
             .text_size(pal.typography.body_size)
             .color(style.ink()),
         move |app: &mut Workspace| on_click(app),
@@ -1141,7 +1144,7 @@ fn dropdown(
                                 }
                             },
                         )
-                        .padding(Space::Md),
+                        .padding(masonry::properties::Padding::horizontal(Space::Md.length())),
                     )
                     .dims(Dimensions::new(
                         Dim::Stretch,
@@ -1288,9 +1291,19 @@ fn slider(
         (
             inline_label(pal, caption_text),
             slider.flex(1.0),
-            label(readout.unwrap_or_else(|| format!("{value:.2}")))
-                .text_size(pal.typography.body_size)
-                .color(pal.text),
+            sized_box(
+                label(readout.unwrap_or_else(|| format!("{value:.2}")))
+                    .text_size(pal.typography.body_size)
+                    .text_alignment(masonry::TextAlign::End)
+                    .color(pal.text)
+                    .line_break_mode(masonry::properties::LineBreaking::Clip),
+            )
+            .dims(Dimensions::new(
+                Dim::Fixed(Length::px(
+                    f64::from(pal.typography.body_size) * SLIDER_READOUT_EM,
+                )),
+                Dim::Auto,
+            )),
         ),
     )
 }

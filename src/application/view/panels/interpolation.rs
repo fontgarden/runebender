@@ -55,6 +55,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         .iter()
                         .all(|&index| canvas.connections[index].record.easing == *easing)
             });
+            let progress = app.interpolation.progress * 100.0;
             groups.push(Group::new(
                 "Preview",
                 vec![
@@ -64,11 +65,14 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         on_pick: Arc::new(Workspace::set_interpolation_preview),
                     },
                     Row::Slider {
-                        options: SliderOptions::default(),
+                        options: SliderOptions {
+                            readout: Some(format!("{progress:.0}%")),
+                            ..Default::default()
+                        },
                         caption: "Progress".into(),
                         min: 0.0,
                         max: 100.0,
-                        value: app.interpolation.progress * 100.0,
+                        value: progress,
                         on_change: Arc::new(Workspace::scrub_interpolation),
                     },
                     Row::Choice {

@@ -349,7 +349,7 @@ fn shaping_font_options(
             });
         rows.push(Row::Dropdown {
             key: "Shaping font systems",
-            caption: "Language system".into(),
+            caption: "Script/Lang.".into(),
             choices: labels,
             chosen: Some(chosen),
             on_pick: Arc::new(move |app, index| {
@@ -458,7 +458,7 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
         ),
         Row::InlineField(
             TextField::new(
-                "Stroke Width",
+                "Stroke",
                 "",
                 app.inspector.stroke_buf.clone(),
                 |app, value| app.inspector.stroke_buf = value,
