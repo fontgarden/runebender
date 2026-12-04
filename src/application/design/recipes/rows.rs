@@ -47,7 +47,7 @@ use super::{Marker, button, kv, marker, prose, prose_muted};
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, DOCK_WIDTH, Region, Space, TextSize, column, row,
+    ControlKind, ControlSize, ControlStyle, Region, Space, TextSize, column, row,
 };
 use crate::application::view::label;
 use crate::application::workspace::Workspace;
@@ -489,45 +489,21 @@ pub(crate) fn picker(
     column(Region::List, (empty, rows)).gap(Space::Sm)
 }
 
-/// Words as pills. Masonry's flex does not wrap, so the lines are cut
-/// here from the dock width and an average glyph width.
+/// Wrap chip controls using their measured widths.
 fn chips(
     pal: &Palette,
     items: Vec<(String, bool)>,
     on_pick: Pick,
 ) -> impl WidgetView<Workspace> + use<> {
-    const GLYPH_PX: f64 = 6.5;
-    let budget = DOCK_WIDTH - 2.0 * Space::Lg.px() - 2.0 * Space::Md.px();
-    let width = |w: &str| w.chars().count() as f64 * GLYPH_PX + 2.0 * Space::Md.px();
-    let mut lines: Vec<Vec<(usize, String, bool)>> = Vec::new();
-    let mut used = 0.0;
-    for (i, (word, active)) in items.into_iter().enumerate() {
-        let w = width(&word);
-        if lines.is_empty() || used + w + Space::Sm.px() > budget {
-            lines.push(vec![(i, word, active)]);
-            used = w;
-        } else {
-            used += w + Space::Sm.px();
-            lines
-                .last_mut()
-                .expect("a line was just pushed")
-                .push((i, word, active));
-        }
-    }
-    let rows: Vec<_> = lines
+    let controls = items
         .into_iter()
-        .map(|line| {
-            let chips: Vec<_> = line
-                .into_iter()
-                .map(|(i, w, active)| {
-                    let on_pick = on_pick.clone();
-                    chip(pal, w, active, move |app| on_pick(app, i))
-                })
-                .collect();
-            row(Region::Inline, chips)
+        .enumerate()
+        .map(|(index, (text, active))| {
+            let on_pick = on_pick.clone();
+            chip(pal, text, active, move |app| on_pick(app, index))
         })
         .collect();
-    column(Region::List, rows).gap(Space::Sm)
+    crate::application::widgets::even_row::flex_wrap(controls, Space::Sm.px())
 }
 
 /// A pill: a button, so its text is centered by the same code that
@@ -537,7 +513,7 @@ pub(crate) fn chip<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     text: String,
     active: bool,
     on_click: F,
-) -> impl WidgetView<Workspace> + use<F> {
+) -> impl WidgetView<Workspace, Widget: Sized> + use<F> {
     let style = ControlStyle::new(pal, ControlKind::Chip).selected(pal, active);
     sized_box(
         button(

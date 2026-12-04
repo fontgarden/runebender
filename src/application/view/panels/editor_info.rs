@@ -49,42 +49,28 @@ enum ChipStyle {
     GroupAdd,
 }
 
-/// Chips on as many rows as the inspector's width takes. Xilem has no
-/// wrapping row, so the rows are cut by an estimate of each chip's
-/// width at the one type size.
+/// Wrap the chips at the current inspector width.
 fn chip_rows<F: Fn(&mut Workspace, &str) + Clone + Send + Sync + 'static>(
     pal: &Palette,
     names: &[String],
     style: ChipStyle,
     on_click: F,
 ) -> impl WidgetView<Workspace> + use<F> {
-    const WIDTH: f64 = 224.0;
     let gap = match style {
         ChipStyle::Compact => Space::Xs,
         ChipStyle::GroupMember | ChipStyle::GroupAdd => Space::Sm,
     };
-    let width_of = |s: &str| 16.0 + 7.0 * s.chars().count() as f64;
-    let mut rows: Vec<Vec<_>> = vec![Vec::new()];
-    let mut used = 0.0;
-    for name in names {
-        let w = width_of(name);
-        if used + w > WIDTH && !rows.last().is_some_and(Vec::is_empty) {
-            rows.push(Vec::new());
-            used = 0.0;
-        }
-        used += w + gap.px();
-        let on_click = on_click.clone();
-        let owned = name.clone();
-        let chip = styled_chip(pal, name.clone(), style, move |app: &mut Workspace| {
-            on_click(app, &owned);
-        });
-        rows.last_mut().expect("one row").push(chip);
-    }
-    let rows: Vec<_> = rows
-        .into_iter()
-        .map(|row| xrow(Region::Inline, row).gap(gap))
+    let chips = names
+        .iter()
+        .map(|name| {
+            let on_click = on_click.clone();
+            let owned = name.clone();
+            styled_chip(pal, name.clone(), style, move |app: &mut Workspace| {
+                on_click(app, &owned)
+            })
+        })
         .collect();
-    xcolumn(Region::List, rows).gap(gap)
+    crate::application::widgets::even_row::flex_wrap(chips, gap.px())
 }
 
 /// A small keylined chip using the application's square control silhouette.
@@ -101,7 +87,7 @@ fn styled_chip<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     text: String,
     style: ChipStyle,
     on_click: F,
-) -> impl WidgetView<Workspace> + use<F> {
+) -> impl WidgetView<Workspace, Widget: Sized> + use<F> {
     let control = ControlStyle::new(pal, ControlKind::Secondary);
     let (height, ink) = match style {
         ChipStyle::Compact => (ControlSize::Row.px(), control.ink()),

@@ -1,7 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A row of equal slots with whole-pixel widths and exact gaps.
+//! Rows of equal slots and wrapping rows of intrinsically sized controls.
 //!
 //! A flex row gives equal children fractional widths. Masonry then rounds each
 //! child's position and width separately, so neighboring gaps drift by a pixel.
@@ -39,10 +39,43 @@ pub(crate) fn slot_widths(width: f64, count: usize, inset: f64, gap: f64) -> Vec
         .collect()
 }
 
+/// Place measured chips in reading order and return their combined height.
+fn wrap_positions(sizes: &[Size], available: f64, gap: f64) -> (Vec<Point>, f64) {
+    let mut points = Vec::with_capacity(sizes.len());
+    let (mut x, mut y, mut line_height) = (0.0, 0.0, 0.0_f64);
+    for size in sizes {
+        if x > 0.0 && x + size.width > available {
+            x = 0.0;
+            y += line_height + gap;
+            line_height = 0.0;
+        }
+        points.push(Point::new(x, y));
+        x += size.width + gap;
+        line_height = line_height.max(size.height);
+    }
+    (points, y + line_height)
+}
+
+fn chip_sizes<W: Widget>(
+    children: &mut [WidgetPod<W>],
+    available: f64,
+    mut length: impl FnMut(&mut WidgetPod<W>, Axis, Option<Length>) -> Length,
+) -> Vec<Size> {
+    children
+        .iter_mut()
+        .map(|child| {
+            let width = length(child, Axis::Horizontal, None).get().min(available);
+            let height = length(child, Axis::Vertical, Some(Length::px(width))).get();
+            Size::new(width, height)
+        })
+        .collect()
+}
+
 pub(crate) struct EvenRowWidget<W: Widget> {
     children: Vec<WidgetPod<W>>,
     inset: f64,
     gap: f64,
+    wrap: bool,
 }
 
 impl<W: Widget> Widget for EvenRowWidget<W> {
@@ -62,6 +95,33 @@ impl<W: Widget> Widget for EvenRowWidget<W> {
         request: LenReq,
         cross: Option<Length>,
     ) -> Length {
+        if self.wrap {
+            let available = cross.map_or(f64::INFINITY, Length::get);
+            if axis == Axis::Horizontal {
+                let widths = self.children.iter_mut().map(|child| {
+                    ctx.compute_length(child, LenDef::MaxContent, LayoutSize::NONE, axis, None)
+                        .get()
+                });
+                return match request {
+                    LenReq::FitContent(space) => space,
+                    LenReq::MinContent => Length::px(widths.fold(0.0, f64::max)),
+                    LenReq::MaxContent => Length::px(
+                        widths.sum::<f64>()
+                            + self.gap * self.children.len().saturating_sub(1) as f64,
+                    ),
+                };
+            }
+            let sizes = chip_sizes(&mut self.children, available, |child, axis, cross| {
+                ctx.compute_length(
+                    child,
+                    LenDef::MaxContent,
+                    LayoutSize::maybe(Axis::Horizontal, cross),
+                    axis,
+                    cross,
+                )
+            });
+            return Length::px(wrap_positions(&sizes, available, self.gap).1);
+        }
         if let LenReq::FitContent(space) = request {
             return space;
         }
@@ -89,6 +149,23 @@ impl<W: Widget> Widget for EvenRowWidget<W> {
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, size: Size) {
+        if self.wrap {
+            let sizes = chip_sizes(&mut self.children, size.width, |child, axis, cross| {
+                ctx.compute_length(
+                    child,
+                    LenDef::MaxContent,
+                    LayoutSize::maybe(Axis::Horizontal, cross),
+                    axis,
+                    cross,
+                )
+            });
+            let (points, _) = wrap_positions(&sizes, size.width, self.gap);
+            for ((child, bounds), origin) in self.children.iter_mut().zip(sizes).zip(points) {
+                ctx.run_layout(child, bounds);
+                ctx.place_child(child, origin);
+            }
+            return;
+        }
         let widths = slot_widths(size.width, self.children.len(), self.inset, self.gap);
         let height = (size.height - self.inset).max(0.0);
         let mut x = self.inset;
@@ -133,6 +210,17 @@ pub(crate) fn even_row<V>(children: Vec<V>, inset: f64, gap: f64) -> EvenRow<V> 
         children,
         inset,
         gap,
+        wrap: false,
+    }
+}
+
+/// Wrap controls using their measured widths whenever the available width changes.
+pub(crate) fn flex_wrap<V>(children: Vec<V>, gap: f64) -> EvenRow<V> {
+    EvenRow {
+        children,
+        inset: 0.0,
+        gap,
+        wrap: true,
     }
 }
 
@@ -140,6 +228,7 @@ pub(crate) struct EvenRow<V> {
     children: Vec<V>,
     inset: f64,
     gap: f64,
+    wrap: bool,
 }
 
 /// Child view states, plus a generation that retires messages from replaced children.
@@ -187,6 +276,7 @@ where
         (
             ctx.create_pod(EvenRowWidget {
                 children,
+                wrap: self.wrap,
                 inset: self.inset,
                 gap: self.gap,
             }),
@@ -205,7 +295,8 @@ where
         mut element: Mut<'_, Self::Element>,
         app: &mut State,
     ) {
-        if self.inset != prev.inset || self.gap != prev.gap {
+        if self.inset != prev.inset || self.gap != prev.gap || self.wrap != prev.wrap {
+            element.widget.wrap = self.wrap;
             element.widget.inset = self.inset;
             element.widget.gap = self.gap;
             element.ctx.request_layout();
@@ -392,6 +483,44 @@ mod tests {
             MessageResult::Action(())
         ));
         assert_eq!(clicked, Some(13));
+    }
+
+    #[test]
+    fn chips_reflow_after_the_rail_is_resized() {
+        use masonry::layout::Length;
+        use masonry::properties::Dimensions;
+        use xilem::style::Style;
+        use xilem::view::{label, sized_box};
+        let chips = [50.0, 30.0, 80.0].map(|width| {
+            sized_box(label("x")).dims(Dimensions::fixed(Length::px(width), Length::px(20.0)))
+        });
+        let view = super::flex_wrap(Vec::from(chips), 4.0);
+        let mut ctx = ViewCtx::new(
+            Arc::new(NoProxy),
+            Arc::new(
+                tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap(),
+            ),
+        );
+        let (pod, _) = View::<(), (), ViewCtx>::build(&view, &mut ctx, &mut ());
+        let mut harness = TestHarness::create_with_size(
+            crate::application::view::default_property_set(),
+            pod.new_widget,
+            (100, 100),
+        );
+        for (width, expected_y) in [(100, 24.0), (200, 0.0)] {
+            harness.process_window_event(masonry::core::WindowEvent::Resize(
+                masonry::dpi::PhysicalSize::new(width, 100),
+            ));
+            let last = harness.root_widget().children()[2];
+            let rect = last
+                .ctx()
+                .window_transform()
+                .transform_rect_bbox(last.ctx().border_box());
+            assert_eq!(rect.y0, expected_y);
+            assert!(rect.x1 <= f64::from(width));
+        }
     }
 
     #[test]
