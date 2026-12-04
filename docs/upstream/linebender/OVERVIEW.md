@@ -4,7 +4,7 @@ Runebender carries changes and workarounds that belong in its dependencies.
 This document lists each one as a planned pull request to the upstream project.
 When a pull request merges, update the pinned revision in `Cargo.toml` and delete the workaround here.
 
-Status on 2026-11-17: nothing in this list has been proposed upstream yet.
+The November review recorded the items below as proposals.
 The facts below were checked on 2026-11-17 against `linebender/xilem` `main` at `dc496876` (2026-11-03), which was still the head of `main` that day.
 Vello facts were checked against `linebender/vello` `main` at `84ffc24a` (2026-11-16), and `spline` facts against `linebender/spline` `main` at `83f46cbf`.
 Check each item against current `main` again before starting it.
@@ -111,7 +111,7 @@ Each of these workarounds is a file in `src/application/widgets/`.
 
 ### 4. A splitter that paints no bar
 
-- Workaround: `quiet_split.rs` and `quiet_split_widget.rs`, 791 lines.
+- Workaround: `quiet_split.rs` and `quiet_split_widget.rs` retain the draggable split while hiding its painted bar.
   They are a copy of Masonry `Split` from `b81d8d7a` with an empty `paint`.
 - Upstream state: `Split` paints a solid or stroked bar in theme colors and a focus rectangle; it reads no color property.
   `split.rs` is unchanged since `b81d8d7a`, so the copy is not out of date.
@@ -121,7 +121,7 @@ Each of these workarounds is a file in `src/application/widgets/`.
 
 ### 5. A scroll area with hidden scrollbars
 
-- Workaround: `scroll_viewport.rs`, 389 lines.
+- Workaround: `scroll_viewport.rs` supplies the hidden-scrollbar policy.
   It moves the scrollbar widgets of `Portal` outside the clip after layout.
 - Upstream state: `Portal` shows a scrollbar whenever content overflows an unconstrained axis; constraining the axis hides the bar but also stops scrolling on it.
   `AutoHideScrollBar` (xilem#1773) fades bars out when the pointer is idle but does not keep them hidden.
@@ -132,7 +132,7 @@ Each of these workarounds is a file in `src/application/widgets/`.
 
 ### 6. Text input color and placeholder font
 
-- Workaround: `input_typography.rs`, 450 lines, of which 290 are tests.
+- Workaround: `input_typography.rs` applies editable and placeholder typography, including tabular figures.
 - Upstream state at `dc496876`: `build` puts `ContentColor` on the inner `TextArea`, and `rebuild` puts it on the outer `TextInput`.
   Property lookup in Masonry never reads a parent's properties, and `widgets::TextInput` forwards `CaretColor`, `SelectionColor` and `PlaceholderColor` but not `ContentColor`.
   So a color change on rebuild has no effect.
@@ -144,7 +144,7 @@ Each of these workarounds is a file in `src/application/widgets/`.
 
 ### 7. A font family option on `prose`
 
-- Workaround: `selectable_text.rs`, 114 lines.
+- Workaround: `selectable_text.rs` sets the family for selectable prose.
 - Upstream state: `prose` has no `font` setter; `label`, `text_input`, `checkbox` and `variable_label` have `font(impl Into<FontFamily<'static>>)`.
 - Open issue xilem#1795 asks for parity between `Label` and `Prose`, `font` included, and PoignardAzur replied in 2026-05 that he would look into it.
 - New on `main`: xilem#1857 makes `widgets::Prose` copy its own `ContentColor` into the inner `TextArea` when added.
