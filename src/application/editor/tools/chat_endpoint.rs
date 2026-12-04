@@ -21,7 +21,7 @@ use crate::application::editor::tools::proof_image;
 const MAX_TOOL_CALLS: usize = 8;
 const MAX_COMPLETIONS: usize = 10;
 const MAX_MESSAGES: usize = 64;
-const MAX_CONTEXT_BYTES: usize = 1024 * 1024;
+const MAX_CONTEXT_BYTES: usize = 8 * 1024 * 1024;
 const ALLOWED_TOOLS: &[&str] = &[
     "design_context",
     "project_info",
@@ -120,21 +120,39 @@ fn split_images(result: &mut Value) -> Vec<(String, String)> {
 /// The user message that shows the model the attached pictures, with what
 /// the editor counted in them, so the model reports the count and not a
 /// colour it did not see.
-fn image_message(glyph: &str, counted: Option<&str>, images: &[(String, String)]) -> Value {
-    let mut text = format!(
-        "Proof images for {glyph}. First the pair: A on the left is the current drawing, B on \
+fn image_message(
+    tool: &str,
+    glyph: &str,
+    counted: Option<&str>,
+    images: &[(String, String)],
+) -> Value {
+    let mut text = if tool == "review_proof" {
+        format!(
+            "Review images for {glyph}. Identify the proposal, reference cards, and designer red-pencil annotations by their labels. Treat red pencil as feedback."
+        )
+    } else {
+        format!(
+            "Proof images for {glyph}. First the pair: A on the left is the current drawing, B on \
          the right is the proposal, each in its advance box. Second the difference: red is \
          only in A, blue is only in B, grey is in both."
-    );
-    if let Some(counted) = counted {
+        )
+    };
+    if tool == "proof_image"
+        && let Some(counted) = counted
+    {
         text.push_str(" Counted from these pictures by the editor: ");
         text.push_str(counted);
         text.push_str(" Report that count; do not describe a colour the count says is absent.");
     }
     let mut content = vec![json!({"type":"text", "text":text})];
-    content.extend(images.iter().map(|(_, png)| {
-        json!({"type":"image_url", "image_url":{"url":format!("data:image/png;base64,{png}")}})
-    }));
+    for (label, png) in images {
+        if tool == "review_proof" {
+            content.push(json!({"type":"text", "text":label}));
+        }
+        content.push(
+            json!({"type":"image_url", "image_url":{"url":format!("data:image/png;base64,{png}")}}),
+        );
+    }
     json!({"role":"user", "content":content})
 }
 
@@ -264,8 +282,8 @@ fn parse_reply(
     if message.get("role").and_then(Value::as_str) != Some("assistant") {
         return Err("chat response role is not assistant".into());
     }
-    let content = match message.get("content") {
-        Some(Value::String(text)) => Some(text.clone()),
+    let mut content = match message.get("content") {
+        Some(Value::String(text)) => Some(super::visible_text(text)),
         Some(Value::Null) | None => None,
         _ => return Err("assistant content must be text or null".into()),
     };
@@ -288,7 +306,14 @@ fn parse_reply(
         return Err("chat response has tool calls without tool_calls finish reason".into());
     }
     if raw_calls.is_empty() && content.as_deref().is_none_or(str::is_empty) {
-        return Err("assistant response is empty".into());
+        let has_reasoning = message
+            .get("reasoning_content")
+            .and_then(Value::as_str)
+            .is_some_and(|reasoning| !reasoning.trim().is_empty());
+        if !has_reasoning {
+            return Err("assistant response is empty".into());
+        }
+        content = Some("The model stopped before producing an answer.".into());
     }
     let mut calls = Vec::with_capacity(raw_calls.len());
     let mut seen = std::collections::HashSet::new();
@@ -566,7 +591,7 @@ fn run_loop(
                 let counted = result
                     .pointer("/difference/sentence")
                     .and_then(Value::as_str);
-                messages.push(image_message(glyph, counted, &images));
+                messages.push(image_message(&tool.name, glyph, counted, &images));
                 for (label, png) in &images {
                     emit(json!({"event":"image", "glyph":glyph, "label":label, "png_base64":png}));
                 }
@@ -960,6 +985,44 @@ mod tests {
             Some("wider-66002".into())
         );
         assert_eq!(chosen_proposal(&proposals, "two", None), None);
+    }
+
+    #[test]
+    fn gemma_reasoning_is_never_assistant_content() {
+        for (content, expected) in [
+            (Value::Null, "The model stopped before producing an answer."),
+            (json!("<think>hidden markup</think>Visible"), "Visible"),
+        ] {
+            let response = json!({"choices": [{
+                "finish_reason": "stop",
+                "message": {"role":"assistant", "content":content, "reasoning_content":"private"}
+            }]});
+            let reply = parse_reply(&response, &[], "test").unwrap();
+            assert_eq!(reply.content.as_deref(), Some(expected));
+        }
+    }
+
+    #[test]
+    fn review_images_keep_their_labels_and_large_multimodal_context() {
+        let images = [("Designer annotations".into(), "A".repeat(2 * 1024 * 1024))];
+        let review = image_message("review_proof", "A", None, &images);
+        assert!(
+            review["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("red-pencil")
+        );
+        assert_eq!(review["content"][1]["text"], "Designer annotations");
+        check_messages(&[review]).unwrap();
+
+        let difference = image_message("proof_image", "A", Some("two pixels"), &images);
+        assert!(
+            difference["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("only in A")
+        );
+        assert_eq!(difference["content"][1]["type"], "image_url");
     }
 
     #[test]

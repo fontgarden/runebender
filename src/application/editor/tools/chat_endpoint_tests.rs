@@ -549,7 +549,7 @@ fn native_review_comparison_reaches_chat_as_an_image_without_font_edits() {
         assert_eq!(result["root_changed"], false);
         assert_eq!(result["images"][0]["attached"], true);
         assert!(
-            messages.last().unwrap()["content"][1]["image_url"]["url"]
+            messages.last().unwrap()["content"][2]["image_url"]["url"]
                 .as_str()
                 .unwrap()
                 .starts_with("data:image/png;base64,iVBOR")

@@ -733,17 +733,26 @@ impl Workspace {
 }
 
 fn visible_text(raw: &str) -> String {
+    const MARKUP: [(&str, &str); 5] = [
+        ("<tool_call>", "</tool_call>"),
+        ("<thought>", "</thought>"),
+        ("<|thought|>", "<|/thought|>"),
+        ("<think>", "</think>"),
+        ("<|channel>thought", "<channel|>"),
+    ];
     let mut output = String::new();
     let mut rest = raw;
-    while let Some(start) = rest.find("<tool_call>") {
+    while let Some((start, open, close)) = MARKUP
+        .iter()
+        .filter_map(|&(open, close)| rest.find(open).map(|start| (start, open, close)))
+        .min_by_key(|&(start, _, _)| start)
+    {
         output.push_str(&rest[..start]);
-        match rest[start..].find("</tool_call>") {
-            Some(end) => rest = &rest[start + end + "</tool_call>".len()..],
-            None => {
-                rest = "";
-                break;
-            }
-        }
+        let marked = &rest[start + open.len()..];
+        let Some(end) = marked.find(close) else {
+            return output.trim_start().to_string();
+        };
+        rest = &marked[end + close.len()..];
     }
     output.push_str(rest);
     output.trim_start().to_string()
@@ -903,6 +912,16 @@ mod tests {
             let installed = [("first".into(), "first".into()), (name.into(), name.into())];
             assert_eq!(preferred_chat_model(&installed), Some(name.into()));
         }
+    }
+
+    #[test]
+    fn transcript_hides_thinking_blocks_and_unfinished_reasoning() {
+        assert_eq!(
+            visible_text(
+                "<thought>private</thought><|thought|>private<|/thought|><think>private</think><|channel>thought private<channel|>Answer<think>unfinished"
+            ),
+            "Answer"
+        );
     }
 
     #[test]

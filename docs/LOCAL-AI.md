@@ -480,3 +480,6 @@ The editor downloads no models. `scripts/bundle_llama.py` copies a pinned
 | Draft ranking model, one model for several families | Planned |
 
 See the [engineering backlog](BACKLOG.md#agent-and-model-workflows) for open workflow and model-quality work.
+
+Local Chat accepts up to 8 MiB of serialized request data for attached proof images.
+Gemma thinking markup and structured reasoning are omitted from the displayed answer.

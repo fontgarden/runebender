@@ -239,7 +239,7 @@ impl Default for LocalChatLimits {
     fn default() -> Self {
         Self {
             deadline: Duration::from_secs(120),
-            request_bytes: 1024 * 1024,
+            request_bytes: 8 * 1024 * 1024,
             response_bytes: 4 * 1024 * 1024,
         }
     }
