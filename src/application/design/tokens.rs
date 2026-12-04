@@ -530,13 +530,15 @@ impl ButtonShape {
     reason = "the scale is a closed vocabulary: a size nothing uses yet is still part of it"
 )]
 pub(crate) enum TextSize {
-    /// 13 px. Section headers, counts, hints.
+    /// Small auxiliary counters and dense metadata.
+    Micro,
+    /// Captions below controls.
     Caption,
-    /// 13 px. Rows, labels, fields. The default.
+    /// Rows, labels and fields.
     #[default]
     Body,
-    /// 13 px. A window or panel title.
-    Title,
+    /// A folding section title, set in the medium face.
+    SectionTitle,
     /// 18 px. The one heading on a screen.
     Heading,
     /// 24 px. A display number or an empty-state line.
@@ -547,11 +549,9 @@ impl TextSize {
     /// The size, in logical pixels.
     pub(crate) const fn px(self) -> f32 {
         match self {
-            // One 13px size for every compact role. The scale is kept as names
-            // so a role can move later, but a
-            // window with three sizes in its chrome reads as three
-            // windows.
-            Self::Caption | Self::Body | Self::Title => 13.0,
+            Self::Micro => 11.0,
+            Self::Caption | Self::SectionTitle => 12.0,
+            Self::Body => 13.0,
             Self::Heading => 18.0,
             Self::Display => 24.0,
         }

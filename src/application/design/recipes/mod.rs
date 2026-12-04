@@ -74,7 +74,8 @@ where
                 (
                     marker(if open { Marker::Open } else { Marker::Closed }, muted),
                     label(text.to_owned())
-                        .text_size(TextSize::Caption.px())
+                        .weight(masonry::parley::style::FontWeight::MEDIUM)
+                        .text_size(TextSize::SectionTitle.px())
                         .color(muted),
                     FlexSpacer::Flex(1.0),
                 ),

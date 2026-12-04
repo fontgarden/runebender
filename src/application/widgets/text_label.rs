@@ -52,6 +52,7 @@ fn layout(text: &str, size: f32) -> Rc<Layout<BrushIndex>> {
             let mut layout_cx = layout_cx.borrow_mut();
             let mut builder = layout_cx.ranged_builder(&mut font_cx, text, 1.0, true);
             builder.push_default(StyleProperty::FontSize(size));
+            builder.push_default(crate::application::view::tabular_numerals());
             builder.push_default(masonry::parley::FontFamily::named(
                 crate::application::view::UI_FONT_FAMILY,
             ));
@@ -133,5 +134,19 @@ pub(crate) fn draw_elided(
             .char_indices()
             .next_back()
             .map_or(0, |(index, _)| index);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::width;
+
+    #[test]
+    fn coordinate_digits_keep_the_same_advance() {
+        let reference = width("000", 13.0);
+        assert!(reference > 0.0);
+        for text in ["111", "222", "345", "678", "999"] {
+            assert_eq!(width(text, 13.0), reference, "{text}");
+        }
     }
 }

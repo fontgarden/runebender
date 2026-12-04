@@ -171,6 +171,9 @@ pub(crate) fn run(
         std::iter::once(view)
     })
     .with_font(xilem::Blob::new(Arc::new(UI_FONT)))
+    .with_font(xilem::Blob::new(Arc::new(
+        crate::application::view::UI_FONT_MEDIUM,
+    )))
     .with_default_base_color(initial_background);
     // The pinned Xilem WindowOptions lacks a native appearance setter.
     // Its public Masonry driver path supports both initial and live winit themes.

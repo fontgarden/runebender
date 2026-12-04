@@ -47,6 +47,10 @@ fn set_field_name(input: &mut WidgetMut<'_, TextInput>, name: Option<&'static st
 }
 
 fn style_input(mut input: WidgetMut<'_, TextInput>, text_color: Color, name: Option<&'static str>) {
+    masonry::widgets::TextArea::insert_style(
+        &mut TextInput::text_mut(&mut input),
+        crate::application::view::tabular_numerals(),
+    );
     color_input(&mut input, text_color);
     if name.is_some() {
         set_field_name(&mut input, name);

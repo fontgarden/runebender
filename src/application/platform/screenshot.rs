@@ -249,6 +249,9 @@ where
         root.register_fonts(xilem::Blob::new(Arc::new(
             crate::application::view::UI_FONT,
         )));
+        root.register_fonts(xilem::Blob::new(Arc::new(
+            crate::application::view::UI_FONT_MEDIUM,
+        )));
         Self {
             app,
             ctx,

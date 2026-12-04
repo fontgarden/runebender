@@ -789,6 +789,9 @@ where
     );
     root.handle_window_event(WindowEvent::EnableAccessTree);
     root.register_fonts(xilem::Blob::new(Arc::new(UI_FONT)));
+    root.register_fonts(xilem::Blob::new(Arc::new(
+        crate::application::view::UI_FONT_MEDIUM,
+    )));
     let mut host = Host {
         scale,
         dirty: true,
