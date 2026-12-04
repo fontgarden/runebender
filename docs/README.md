@@ -16,6 +16,7 @@ Use the [editor manual](https://runebender.org/docs/) to learn Runebender or the
 - [Set up a checkout and run checks](CONTRIBUTING.md).
 - [Find code in the architecture map](ARCHITECTURE.md) or [read the project rationale](design-notes/why-runebender.md).
 - [Build and test the browser editor](../web/README.md) or [work on the interface](UI-DESIGN.md).
+- [Evaluate agent edits with deterministic fixtures or live models](development/AI-EVALS.md).
 - [Run benchmarks](development/BENCHMARKS.md), [look up the external worker protocol](development/WORKER-CONTRACT.md), or [prepare an upstream change](upstream/README.md).
 - [Engineering backlog](BACKLOG.md) and [archived reviews](archive/README.md).
 - Design records for [Arabic text layout](design-notes/ARABIC-TEXT-LAYOUT-PLAN.md), [higher-order interpolation](design-notes/HOI-RESEARCH-PLAN.md), [the browser editor](design-notes/WEB-EDITOR-PLAN.md), and [headless font jobs](design-notes/HEADLESS-FONT-JOBS.md).
