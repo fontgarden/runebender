@@ -70,21 +70,25 @@ fn collect_imports(
 
 impl Vocabulary {
     fn resolve(&self, path: &syn::Path) -> Vec<String> {
-        let mut segments = path
+        let mut segments: Vec<_> = path
             .segments
             .iter()
-            .map(|segment| segment.ident.to_string());
-        let first = segments.next().expect("path segment");
-        let mut resolved = if path.leading_colon.is_none() {
-            self.imports
-                .get(&first)
-                .cloned()
-                .unwrap_or_else(|| vec![first])
-        } else {
-            vec![first]
-        };
-        resolved.extend(segments);
-        resolved
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        if path.leading_colon.is_none() {
+            // Imports can themselves start with an alias. Bound the lookup because
+            // different Rust scopes can reuse the same alias in this syntax-only check.
+            for _ in 0..self.imports.len() {
+                let Some(import) = self.imports.get(&segments[0]) else {
+                    break;
+                };
+                if import.first() == segments.first() {
+                    break;
+                }
+                drop(segments.splice(..1, import.iter().cloned()));
+            }
+        }
+        segments
     }
 }
 
@@ -189,6 +193,7 @@ fn layout_constructors_are_distinguished_from_panel_and_domain_functions() {
         r#"
         use crate::application::design::recipes::{self as recipe, panel_section as legacy};
         use crate::application::view::canvas::grid::grid;
+        use recipe::section_with_header_height as legacy_header;
         use xilem::view::{self as widgets, grid as layout_grid};
 
         fn panel() {
@@ -199,10 +204,20 @@ fn layout_constructors_are_distinguished_from_panel_and_domain_functions() {
             recipe::section_of().mount();
             recipe::section();
             legacy().mount();
+            legacy_header();
         }
         "#,
     );
-    assert_eq!(raw, ["grid", "zstack", "section", "panel_section"]);
+    assert_eq!(
+        raw,
+        [
+            "grid",
+            "zstack",
+            "section",
+            "panel_section",
+            "section_with_header_height"
+        ]
+    );
 }
 
 #[test]
