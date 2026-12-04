@@ -17,7 +17,6 @@ use crate::application::view::panels::tabs::{editor_nav, sidebar};
 use crate::application::widgets::ground::ground;
 use crate::application::widgets::menu_shell;
 use crate::application::widgets::scroll_viewport::portal;
-#[cfg(target_os = "macos")]
 use crate::application::widgets::shortcuts;
 use crate::application::workspace::{AppState, Mode, Workspace};
 use masonry::kurbo::Insets;
@@ -406,12 +405,12 @@ pub(crate) fn root_logic(app: &mut AppState) -> impl WidgetView<AppState> + use<
             app,
         ))
     } else {
-        OneOf2::B(shortcuts::shortcut_host(content))
+        OneOf2::B(content)
     }
     .boxed();
     #[cfg(not(target_os = "macos"))]
     let root = menu_shell::menu_shell(content, app.active_palette().clone(), app).boxed();
-    let root = actions::with_menu_events(root);
+    let root = actions::with_menu_events(shortcuts::shortcut_host(root));
     #[cfg(not(target_arch = "wasm32"))]
     let root = super::background::with_events(root, app);
     root

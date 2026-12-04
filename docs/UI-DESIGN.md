@@ -188,6 +188,13 @@ Older themes inherit these four surfaces from `control`, `field`, `panel`, and `
 Bundled themes keep chat text and muted panel text at 4.5:1 contrast, focus rings at 3:1 against both panels and selected controls, and section dividers within 1.35:1 to 2.5:1 against panels.
 These keys already belong to `formatVersion = 1`, so an existing theme can assign a quieter color to its dividers without changing its outlines.
 To test a custom theme from this checkout, validate the file with `cargo run --locked -- theme validate my-theme.theme.toml`.
+Open the command palette with Cmd+Shift+P or Cmd+K (Ctrl on Linux, Windows, and the web).
+Type words or initials from a command or menu name, press Enter for the first match, or use Tab to choose another result.
+Escape returns focus to the editor.
+The native editor watches installed theme files and applies valid saves to the active window, including its stock widgets.
+Debug builds also watch the bundled theme sources in the checkout.
+Keep the same theme ID while editing.
+An invalid save leaves the last valid palette visible.
 To capture it, add `RUNEBENDER_THEME_PATH="$PWD/my-theme.theme.toml"` and `RUNEBENDER_THEME=my-theme` to the [screenshot command](#headless-screenshots), substituting the file's `id` for `my-theme`.
 Panel outlines sit outside the content clip, with matching concentric radii and paint bounds that include the full stroke.
 Selected glyph and sidebar labels use the theme's yellow mark; other selected controls use `controlSelectedInk`.

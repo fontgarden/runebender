@@ -411,12 +411,25 @@ where
     }
     fn key(&mut self, down: bool, key: &str, code: &str, mods: u8, repeat: bool) {
         use std::str::FromStr;
+        let modifiers = modifiers(mods);
+        if down
+            && crate::application::widgets::shortcuts::picker_key(
+                key,
+                modifiers.meta() || modifiers.ctrl(),
+                modifiers.shift(),
+                modifiers.alt(),
+            )
+            && crate::application::widgets::shortcuts::open_picker(&mut self.root)
+        {
+            self.drain();
+            return;
+        }
         self.root
             .handle_text_event(TextEvent::Keyboard(KeyboardEvent {
                 state: if down { KeyState::Down } else { KeyState::Up },
                 key: Key::from_str(key).unwrap_or(Key::Named(NamedKey::Unidentified)),
                 code: Code::from_str(code).unwrap_or(Code::Unidentified),
-                modifiers: modifiers(mods),
+                modifiers,
                 repeat,
                 ..Default::default()
             }));

@@ -177,10 +177,9 @@ pub(crate) struct Palette {
 
 impl Palette {
     pub(crate) fn load(theme_id: &str) -> Self {
-        let t = crate::application::platform::themes::catalog()
-            .get(theme_id)
+        let mut palette = crate::application::platform::themes::catalog()
+            .with_current(theme_id, Self::from_theme)
             .unwrap_or_else(|| panic!("unknown Runebender theme '{theme_id}'"));
-        let mut palette = Self::from_theme(&t.id, t);
         if let Some(translucent) = translucency_override() {
             palette.blur_background = translucent;
         }

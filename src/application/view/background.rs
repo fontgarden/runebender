@@ -18,6 +18,7 @@ use crate::application::workspace::{AppState, Workspace};
 #[derive(Debug)]
 enum Wake {
     Documents,
+    Theme(&'static str),
     Workspace(Notifications),
 }
 
@@ -38,6 +39,11 @@ pub(super) fn with_events<V: WidgetView<AppState>>(
                     let Some(mut receiver) = receiver else {
                         return;
                     };
+                    let theme_proxy = proxy.clone();
+                    let _theme_watch =
+                        crate::application::platform::themes::catalog().watch(move |id| {
+                            let _ = theme_proxy.message(Wake::Theme(id));
+                        });
                     let mut scheduled =
                         BTreeMap::<(usize, BackgroundJob), (Instant, Notifications)>::new();
                     loop {
@@ -80,6 +86,11 @@ pub(super) fn with_events<V: WidgetView<AppState>>(
                 }
             },
             |app: &mut AppState, event: Wake| match event {
+                Wake::Theme(id) => {
+                    if app.active_palette().id == id {
+                        app.dispatch(crate::application::app_action::AppAction::Theme(id));
+                    }
+                }
                 Wake::Documents => app.poll_document_jobs(),
                 Wake::Workspace(notifications) => {
                     let jobs = notifications.take();

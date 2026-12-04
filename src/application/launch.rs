@@ -201,6 +201,7 @@ pub(crate) fn run(
     let mut event_loop_state = TimedEventLoop {
         state: MasonryState::new(event_loop.create_proxy(), windows, default_property_set()),
         driver,
+        modifiers: winit::keyboard::ModifiersState::empty(),
     };
     event_loop.run_app(&mut event_loop_state)
 }
@@ -213,6 +214,7 @@ pub(crate) fn run(
 struct TimedEventLoop<D> {
     state: MasonryState,
     driver: D,
+    modifiers: winit::keyboard::ModifiersState,
 }
 
 impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for TimedEventLoop<D> {
@@ -230,6 +232,28 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for TimedEventLoop<D> {
         window: winit::window::WindowId,
         event: WindowEvent,
     ) {
+        use crate::application::widgets::shortcuts::{open_picker, picker_key};
+        if let WindowEvent::ModifiersChanged(modifiers) = &event {
+            self.modifiers = modifiers.state();
+        } else if matches!(event, WindowEvent::Focused(false)) {
+            self.modifiers = winit::keyboard::ModifiersState::empty();
+        } else if let WindowEvent::KeyboardInput { event: key, .. } = &event
+            && key.state.is_pressed()
+            && let winit::keyboard::Key::Character(text) = &key.logical_key
+            && picker_key(
+                text,
+                self.modifiers.super_key() || self.modifiers.control_key(),
+                self.modifiers.shift_key(),
+                self.modifiers.alt_key(),
+            )
+            && self
+                .state
+                .roots()
+                .filter(|root| root.get_layer_root(0).ctx().is_window_focused())
+                .any(open_picker)
+        {
+            return;
+        }
         let started = frame_times::start();
         // The name of the event and whether the user caused it; `None` for a redraw.
         let kind = match &event {
