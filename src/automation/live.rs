@@ -53,6 +53,7 @@ pub fn tools() -> Vec<agent::Tool> {
                 "project_info"
                     | "font_info"
                     | "google_fonts_qa"
+                    | "gf_config_inspect"
                     | "read_glyph"
                     | "proof"
                     | "propose_edits"

@@ -436,6 +436,10 @@ fn agent_call_value(
     if name == "project_info" {
         return project_info(font);
     }
+    if name == "gf_config_inspect" {
+        return runebender::workflows::google_fonts::inspect_config(font, args)
+            .unwrap_or_else(|error| json!({"ok": false, "error": error}));
+    }
     if name == "google_fonts_qa" {
         if args
             .get("glyphset")

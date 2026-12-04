@@ -478,6 +478,35 @@ fn file_backed_host_edits_and_undoes_without_rewriting_source() {
     );
     assert_eq!(applied["ok"], true, "{applied}");
     assert_eq!(applied["saved"], false);
+
+    let config = root.join("config.yaml");
+    let config_bytes = b"sources: [Trial.ufo]\nfamilyName: Trial Family\nbuildStatic: false\n";
+    std::fs::write(&config, config_bytes).unwrap();
+    let builder = call(
+        "gf_config_inspect",
+        json!({"expected_document_epoch":epoch}),
+    );
+    assert_eq!(builder["ok"], true, "{builder}");
+    assert_eq!(builder["familyName"], "Trial Family");
+    assert_eq!(builder["targets"]["buildStatic"], false);
+    assert_eq!(std::fs::read(&config).unwrap(), config_bytes);
+    let qa = call(
+        "google_fonts_qa",
+        json!({
+            "expected_document_epoch":epoch, "profile":"preflight","severity":"skip"
+        }),
+    );
+    assert_eq!(qa["ok"], true, "{qa}");
+    assert_eq!(qa["document_revision"], applied["document_revision"]);
+    assert_eq!(qa["saved"], false);
+    assert!(
+        qa["report"]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|finding| finding["id"] == "interpolation")
+    );
+
     for (action, width) in [("state", 450.0), ("undo", 400.0), ("redo", 450.0)] {
         let state = host.control(action);
         for field in ["canonical_advance", "cache_advance", "session_advance"] {

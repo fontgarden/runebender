@@ -323,12 +323,12 @@ It accepts an optional bundled `glyphset` identifier and returns findings per so
 ### 3.2 Live tools
 
 <!-- check: live-tools -->
-The live server publishes 53 tools.
+The live server publishes 54 tools.
 
 | Group | Tools |
 | --- | --- |
 | Connection and state | `editor_sessions`, `editor_connect`, `project_info`, `editor_context`, `editor_set_source`, `editor_open_glyph`, `editor_review`, `editor_select_points`, `editor_set_text` |
-| Read and analysis | `google_fonts_qa`, `font_info`, `read_glyph`, `glyph_inventory`, `design_context`, `analyze_glyph`, `analyze_font`, `spacing_scan`, `read_kerning`, `proof`, `specimen`, `review_proof`, `export_proof` |
+| Read and analysis | `gf_config_inspect`, `google_fonts_qa`, `font_info`, `read_glyph`, `glyph_inventory`, `design_context`, `analyze_glyph`, `analyze_font`, `spacing_scan`, `read_kerning`, `proof`, `specimen`, `review_proof`, `export_proof` |
 | Proposals and marks | `propose_edits`, `proposal_list`, `proposal_discard`, `proposal_install`, `flag_glyph` |
 | Experiments | `experiment_fork`, `experiment_list`, `experiment_kern`, `experiment_apply`, `experiment_undo_apply` |
 | Guarded apply | `agent_apply`, `agent_receipt`, `agent_cancel`, `agent_history` |
@@ -369,10 +369,13 @@ See the [spacing review workflow](guides/AGENT-SPACING.md) for a sample request.
 ### 3.3 Disk tools
 
 <!-- check: disk-tools -->
-The saved-file server publishes 13 tools: `project_info`, `font_info`, `google_fonts_qa`,
+The saved-file server publishes 14 tools: `project_info`, `font_info`, `google_fonts_qa`, `gf_config_inspect`,
 `read_glyph`, `design_context`, `analyze_glyph`, `proof`, `propose`, `graph_run`,
 `proposal_list`, `proposal_discard`, `docs`, `propose_edits`.
 <!-- end -->
+
+`gf_config_inspect` reports the builder sources, axes, family name, requested targets, and unsupported native export options in either host.
+It reads the project configuration without running the builder.
 
 There is no install tool for saved files. Registry: `src/automation/agent.rs`.
 

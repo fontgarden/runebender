@@ -268,6 +268,14 @@ impl Workspace {
         if call.name == "review_proof" {
             return self.capture_review_proof(&call.arguments);
         }
+        if call.name == "gf_config_inspect" {
+            let path = self.font.family_build.as_ref().map_or_else(
+                || self.font.document_source(),
+                |family| family.path.as_path(),
+            );
+            return runebender::workflows::google_fonts::inspect_config(path, &call.arguments)
+                .unwrap_or_else(|error| json!({"ok": false, "error": error}));
+        }
         if call.name == "editor_context" {
             if !call
                 .arguments

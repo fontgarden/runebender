@@ -72,6 +72,13 @@ pub fn tools() -> Vec<Tool> {
             parameters: params(json!({}), &[]),
         },
         Tool {
+            name: "gf_config_inspect".into(),
+            description: "Read the selected project's gftools builder sources, export targets, and unsupported native options without running the builder.".into(),
+            parameters: params(json!({
+                "config_path": {"type":"string","description":"Optional path inside the selected project, relative to its root or absolute."}
+            }), &[]),
+        },
+        Tool {
             name: "google_fonts_qa".into(),
             description: "Runs offline Google Fonts preparation checks on the source or family, including glyphset coverage, naming, metrics, interpolation, outlines, and layout tables. Runs the embedded Fontspector Google Fonts profile by default.".into(),
             parameters: params(json!({

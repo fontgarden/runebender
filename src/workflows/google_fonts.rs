@@ -111,22 +111,13 @@ pub struct FamilyExport {
     pub qa: Option<QaReport>,
 }
 
-/// Optionally check staged SFNT binaries before publishing the complete export directory.
-///
-/// A completed report may contain findings that require corrections in the source.
-pub fn export_family_with_report(
-    family: &FamilyBuild,
-    output: &Path,
-    run_qa: bool,
-) -> Result<FamilyExport, FamilyExportError> {
-    use FamilyExportError::{Failed, Invalid, Unsupported};
-
-    let config = &family.config;
-    let build_variable = config.build_variable.unwrap_or(true);
+fn unsupported_export_options(
+    config: &crate::formats::gftools_config::BuildConfig,
+) -> Vec<&'static str> {
     let build_static = config.build_static.unwrap_or(true);
     let build_ttf = build_static && config.build_ttf.unwrap_or(true);
     let build_webfont = config.build_webfont.unwrap_or(build_static);
-    let unsupported = [
+    [
         (
             build_static && config.build_otf.unwrap_or(true),
             "static OpenType (OTF/CFF)",
@@ -162,7 +153,95 @@ pub fn export_family_with_report(
     ]
     .into_iter()
     .filter_map(|(enabled, label)| enabled.then_some(label))
-    .collect::<Vec<_>>();
+    .collect()
+}
+
+/// Read the builder options associated with the selected source without running the builder.
+pub fn inspect_config(input: &Path, args: &serde_json::Value) -> Result<serde_json::Value, String> {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Options {
+        config_path: Option<PathBuf>,
+    }
+    use crate::formats::gftools_config::find_config;
+
+    let options: Options =
+        serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
+    let input = input.canonicalize().map_err(|error| error.to_string())?;
+    let source_package = input.extension().is_some_and(|extension| {
+        ["ufo", "nufo", "glyphspackage", "fontra", "babelfont"]
+            .iter()
+            .any(|kind| extension.eq_ignore_ascii_case(kind))
+    });
+    let source_folder = if input.is_dir() && !source_package {
+        input.as_path()
+    } else {
+        input
+            .parent()
+            .ok_or("selected source has no project directory")?
+    };
+    let root = if source_folder
+        .file_name()
+        .is_some_and(|name| name == "sources")
+    {
+        source_folder.parent().unwrap_or(source_folder)
+    } else {
+        source_folder
+    };
+    let path = if let Some(path) = options.config_path {
+        if path.is_absolute() {
+            path
+        } else {
+            root.join(path)
+        }
+    } else {
+        find_config(&input)
+            .or_else(|| find_config(root))
+            .ok_or("no builder config found")?
+    };
+    let parent = path
+        .parent()
+        .ok_or("builder config has no parent directory")?
+        .canonicalize()
+        .map_err(|error| error.to_string())?;
+    if !parent.starts_with(root) {
+        return Err("builder config must be inside the project directory".into());
+    }
+    let family =
+        FamilyBuild::read(&parent.join(path.file_name().ok_or("builder config has no filename")?))?;
+    let config = &family.config;
+    let static_fonts = config.build_static.unwrap_or(true);
+    Ok(serde_json::json!({
+        "ok":true, "config":family.path, "sources":config.sources, "axisOrder":config.axis_order,
+        "familyName":config.family_name,
+        "targets":{
+            "buildVariable":config.build_variable.unwrap_or(true),
+            "buildStatic":static_fonts,
+            "buildTTF":static_fonts && config.build_ttf.unwrap_or(true),
+            "buildOTF":static_fonts && config.build_otf.unwrap_or(true),
+            "buildWebfont":config.build_webfont.unwrap_or(static_fonts)
+        },
+        "unsupported":unsupported_export_options(config),
+    }))
+}
+
+/// Optionally check staged SFNT binaries before publishing the complete export directory.
+///
+/// A completed report may contain findings that require corrections in the source.
+pub fn export_family_with_report(
+    family: &FamilyBuild,
+    output: &Path,
+    run_qa: bool,
+) -> Result<FamilyExport, FamilyExportError> {
+    use FamilyExportError::{Failed, Invalid, Unsupported};
+
+    let config = &family.config;
+    let build_variable = config.build_variable.unwrap_or(true);
+    let build_static = config.build_static.unwrap_or(true);
+    let build_ttf = build_static && config.build_ttf.unwrap_or(true);
+    #[cfg(feature = "woff2")]
+    let build_webfont = config.build_webfont.unwrap_or(build_static);
+    let unsupported = unsupported_export_options(config);
     if !unsupported.is_empty() {
         return Err(Unsupported(format!(
             "native family export does not support {}",
@@ -423,4 +502,35 @@ fn run_fontspector_command(
         return Err("Fontspector report exceeds 16 MiB".into());
     }
     serde_json::from_slice(&bytes).map_err(|error| format!("invalid Fontspector report: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn config_inspection_reports_native_limits_without_writing_or_escaping() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("family");
+        let sources = root.join("sources");
+        fs::create_dir_all(sources.join("Example.ufo")).unwrap();
+        let config = sources.join("config.yaml");
+        let contents = b"sources: [Example.ufo]\nfamilyName: Example\naxisOrder: [wght]\nbuildVariable: false\n";
+        fs::write(&config, contents).unwrap();
+        let report = inspect_config(&sources.join("Example.ufo"), &json!({})).unwrap();
+        assert_eq!(report["familyName"], "Example");
+        assert_eq!(report["sources"], json!(["Example.ufo"]));
+        assert_eq!(report["targets"]["buildVariable"], false);
+        assert!(
+            report["unsupported"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("TrueType autohinting"))
+        );
+        assert_eq!(fs::read(&config).unwrap(), contents);
+        let outside = temp.path().join("config.yaml");
+        fs::write(&outside, contents).unwrap();
+        assert!(inspect_config(&root, &json!({"config_path":outside})).is_err());
+    }
 }

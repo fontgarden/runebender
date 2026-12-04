@@ -177,7 +177,9 @@ fn effects_for(name: &str, surface: ToolSurface) -> Option<ToolEffects> {
     let effects = match surface {
         ToolSurface::Disk => match name {
             "project_info" | "font_info" | "read_glyph" | "analyze_glyph" | "proposal_list"
-            | "docs" | "design_context" | "google_fonts_qa" => ToolEffects::read(),
+            | "docs" | "design_context" | "google_fonts_qa" | "gf_config_inspect" => {
+                ToolEffects::read()
+            }
             "proof" => ToolEffects::file(),
             "propose" => ToolEffects::document().local_code(),
             "graph_run" => ToolEffects::file().local_code(),
@@ -197,7 +199,7 @@ fn effects_for(name: &str, surface: ToolSurface) -> Option<ToolEffects> {
             | "analyze_glyph" | "analyze_font" | "spacing_scan" | "experiment_list"
             | "read_kerning" | "specimen" | "agent_receipt" | "proof_status" | "graph_discover"
             | "graph_snapshot" | "graph_status" | "graph_trace_status" | "graph_image"
-            | "editor_sessions" => ToolEffects::read(),
+            | "editor_sessions" | "gf_config_inspect" | "google_fonts_qa" => ToolEffects::read(),
             "editor_connect"
             | "editor_set_source"
             | "editor_open_glyph"
