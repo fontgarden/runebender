@@ -79,6 +79,52 @@ projector, a `mmproj*.gguf` from the same model repository (about 1 GB). The
 editor's own server and the shared router both find it by name. Qwen 3.6 and
 Gemma 4 have projectors; gpt-oss has none.
 
+## Gemma 3 and Gemma 4
+
+Use an instruction-tuned Gemma 3 4B or Gemma 4 E4B GGUF and the matching image projector.
+For the editor-managed Gemma 4 server, place the files in a folder with this layout.
+
+```text
+~/Runebender/models/gemma-4-e4b/
+  gemma-4-E4B-Q4_K_M.gguf
+  mmproj-F16.gguf
+  model.json
+```
+
+Start with the following `model.json` sampling preset.
+Google recommends these values for Gemma 4, and they give you a starting point for testing a Gemma 3 quantization.
+[Gemma 4 best practices](https://github.com/google-gemma/docs/blob/main/docs/get-started/best-practices.md)
+[Gemma 3 4B model card](https://huggingface.co/google/gemma-3-4b-it)
+
+```json
+{"temperature": 1.0, "top_p": 0.95, "top_k": 64}
+```
+
+For the shared router described below, put the corresponding options in `~/Runebender/models/presets.ini`.
+
+```ini
+[gemma-4-e4b]
+temp = 1.0
+top-p = 0.95
+top-k = 64
+```
+
+Use the `runebender-google-fonts-qa` skill to check the live font, review proof images, and verify the designer-approved edits.
+[Gemini CLI and Antigravity setup](ANTIGRAVITY.md#gemini-cli-and-proof-files)
+
+## Ollama
+
+If you already run Ollama locally, point Runebender at its OpenAI-compatible endpoint and set the exact installed model name from `ollama list`.
+[Ollama API documentation](https://docs.ollama.com/api/openai-compatibility)
+
+```sh
+export RUNEBENDER_CHAT_ENDPOINT=http://127.0.0.1:11434/v1
+export RUNEBENDER_CHAT_MODEL=gemma4:e4b
+runebender
+```
+
+Select a model that supports both image input and tool calls to use the full proof workflow.
+
 ## Voice input
 
 The Chat panel's Talk button records a spoken request and puts the words in
