@@ -197,7 +197,6 @@ const BUDGET: &[(&str, &str, usize)] = &[
     ("view/canvas/graph.rs", "literal dimension", 2),
     ("view/canvas/grid.rs", "literal dimension", 1),
     ("view/canvas/specimen.rs", "literal dimension", 1),
-    ("view/chrome.rs", "literal dimension", 1),
     ("view/panels/graph.rs", "literal dimension", 1),
     ("widgets/drag_region.rs", "literal dimension", 1),
     ("widgets/model_strip.rs", "literal dimension", 1),
