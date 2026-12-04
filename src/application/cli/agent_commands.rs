@@ -244,6 +244,19 @@ fn apply_saved_glyph_operations(
     );
     let result = runebender::analysis::glyph::read_project_glyph(&project, source, name, None);
     if let Some(directory) = output_directory {
+        let source_path = font.canonicalize().map_err(CliError::usage)?;
+        let target_path = directory
+            .canonicalize()
+            .or_else(|_| std::path::absolute(directory))
+            .map_err(CliError::usage)?;
+        if target_path == source_path
+            || source_path.starts_with(&target_path)
+            || target_path.starts_with(&source_path)
+        {
+            return Err(CliError::usage(
+                "output directory must be separate from the input font",
+            ));
+        }
         project.save_as(directory).map_err(CliError::failed)?;
     }
     Ok(CommandOutput::json(

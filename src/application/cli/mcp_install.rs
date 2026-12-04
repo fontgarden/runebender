@@ -238,7 +238,7 @@ pub(crate) fn sync_skills(
                     revision.as_deref(),
                     8 << 20,
                     ".runebender-skill",
-                    guarded_file::FileMode::Secret,
+                    guarded_file::FileMode::Normal,
                 )
                 .map_err(|e| format!("{}: {e:?}", path.display()))?;
                 "installed"
