@@ -89,26 +89,24 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("editor", "view", 16),
     ("platform", "editor", 16),
     ("workspace", "editor", 13),
-    ("widgets", "view", 12),
-    ("design::recipes", "view", 10),
-    ("platform", "view", 8),
     ("workspace", "platform", 8),
+    ("platform", "view", 7),
     ("widgets", "actions", 7),
+    ("widgets", "view", 6),
     ("actions", "platform", 4),
     ("actions", "editor", 3),
     ("design::recipes", "workspace", 3),
     ("font_model", "editor", 3),
     ("widgets", "editor", 3),
-    ("workspace", "view", 1),
     ("design", "platform", 2),
-    ("design", "view", 2),
     ("design", "widgets", 1),
     ("editor", "browser", 1),
     ("pieces", "workspace", 1),
     ("widgets", "design::recipes", 1),
     ("widgets", "platform", 1),
     ("workspace", "browser", 1),
-    // 23 pairs, 135 references
+    ("workspace", "view", 1),
+    // 21 pairs, 116 references
 ];
 
 /// The document that states the two orders for readers.

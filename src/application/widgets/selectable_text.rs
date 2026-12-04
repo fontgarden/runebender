@@ -61,7 +61,7 @@ impl<State: 'static, Action: 'static> View<State, Action, ViewCtx>
     fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
         let text_area = TextArea::new_immutable(&self.content)
             .with_style(StyleProperty::FontFamily(
-                crate::application::view::UI_FONT_FAMILY.into(),
+                crate::application::design::UI_FONT_FAMILY.into(),
             ))
             .with_style(StyleProperty::FontSize(self.size))
             .with_word_wrap(true);

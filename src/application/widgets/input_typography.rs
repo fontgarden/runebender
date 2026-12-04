@@ -24,7 +24,7 @@ fn style_placeholder(mut input: WidgetMut<'_, TextInput>) {
     let mut label = TextInput::placeholder_mut(&mut input);
     Label::insert_style(
         &mut label,
-        StyleProperty::FontFamily(crate::application::view::UI_FONT_FAMILY.into()),
+        StyleProperty::FontFamily(crate::application::design::UI_FONT_FAMILY.into()),
     );
     Label::insert_style(
         &mut label,
@@ -49,7 +49,7 @@ fn set_field_name(input: &mut WidgetMut<'_, TextInput>, name: Option<&'static st
 fn style_input(mut input: WidgetMut<'_, TextInput>, text_color: Color, name: Option<&'static str>) {
     masonry::widgets::TextArea::insert_style(
         &mut TextInput::text_mut(&mut input),
-        crate::application::view::tabular_numerals(),
+        crate::application::design::typography::tabular_numerals(),
     );
     color_input(&mut input, text_color);
     if name.is_some() {
@@ -378,7 +378,7 @@ mod tests {
     fn placeholder_and_typed_text_have_identical_ink_bounds() {
         let text = TextArea::new_editable("")
             .with_style(StyleProperty::FontFamily(
-                crate::application::view::UI_FONT_FAMILY.into(),
+                crate::application::design::UI_FONT_FAMILY.into(),
             ))
             .with_style(StyleProperty::FontSize(
                 crate::application::design::TextSize::Body.px(),
@@ -425,7 +425,7 @@ mod tests {
         let contents = "gyp -123.45";
         let text = TextArea::new_editable(contents)
             .with_style(StyleProperty::FontFamily(
-                crate::application::view::UI_FONT_FAMILY.into(),
+                crate::application::design::UI_FONT_FAMILY.into(),
             ))
             .with_style(StyleProperty::FontSize(
                 crate::application::design::TextSize::Body.px(),

@@ -50,7 +50,7 @@ use crate::application::design::theme::Palette;
 use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, Region, Space, TextSize, column, row,
 };
-use crate::application::view::label;
+use crate::application::design::typography::label;
 use crate::application::widgets::gesture_slider::gesture_slider;
 use crate::application::widgets::scroll_viewport::portal;
 use crate::application::widgets::source_text_area::source_text_area;
@@ -306,11 +306,7 @@ pub(crate) enum Row {
     Bounds(super::BoundsEditor),
     /// Shaped font proof lines, sized by their existing spacing or waterfall layout.
     /// This keeps each sidebar proof inside the standard folding section vocabulary.
-    Specimen {
-        block: crate::application::view::canvas::specimen::Block,
-        ascender: f64,
-        descender: f64,
-    },
+    Specimen(Box<AnyWidgetView<Workspace>>),
     /// Facts: name left, value right, one row each.
     KeyValue(Vec<(String, String)>),
     /// Rows nobody needs every day, behind a disclosure. The key is the
@@ -482,14 +478,7 @@ fn caption(pal: &Palette, text: &'static str) -> impl WidgetView<Workspace> + us
 fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
     let pal = &app.palette;
     match item {
-        Row::Specimen {
-            block,
-            ascender,
-            descender,
-        } => {
-            crate::application::view::canvas::specimen::block_view(app, block, ascender, descender)
-                .boxed()
-        }
+        Row::Specimen(view) => view,
         Row::Meta { text, tone } => {
             panel_text(text, TextSize::Caption.px(), tone.ink(pal, pal.text_muted)).boxed()
         }

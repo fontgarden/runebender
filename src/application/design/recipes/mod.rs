@@ -11,6 +11,7 @@
 //! adding another outer inset. See `docs/UI-DESIGN.md` for a complete contributor example.
 
 mod bounds;
+pub(crate) mod keyline;
 pub(crate) mod proof;
 pub(crate) use bounds::{BoundsEditor, BoundsField};
 
@@ -22,7 +23,7 @@ use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, ROW_MARKER_SIZE, Region, Space, Stroke, TextSize,
 };
 use crate::application::design::{column, row};
-use crate::application::view::{label, text_input};
+use crate::application::design::typography::{label, text_input};
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
@@ -102,7 +103,7 @@ where
     Seq: xilem::view::FlexSequence<State, ()> + Send + Sync,
 {
     use crate::application::design::{FOOTER_HEIGHT, FOOTER_INSET};
-    crate::application::view::render::top_keyline(
+    keyline::top_keyline(
         sized_box(
             row(Region::Inline, controls).padding(masonry::properties::Padding::horizontal(
                 Length::px(FOOTER_INSET),

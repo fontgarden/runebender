@@ -129,34 +129,31 @@ Library: 9 pairs, 90 references.
 | `formats` | `workflows` | 1 |
 | `ui` | `formats` | 1 |
 
-Application: 24 pairs, 141 references.
+Application: 21 pairs, 116 references.
 
 | From | To | References |
 |---|---|---|
-| `widgets` | `workspace` | 19 |
-| `platform` | `editor` | 17 |
+| `widgets` | `workspace` | 18 |
 | `editor` | `view` | 16 |
+| `platform` | `editor` | 16 |
 | `workspace` | `editor` | 13 |
-| `widgets` | `view` | 12 |
-| `design::recipes` | `view` | 10 |
-| `platform` | `view` | 8 |
 | `workspace` | `platform` | 8 |
+| `platform` | `view` | 7 |
 | `widgets` | `actions` | 7 |
+| `widgets` | `view` | 6 |
 | `actions` | `platform` | 4 |
 | `actions` | `editor` | 3 |
 | `design::recipes` | `workspace` | 3 |
 | `font_model` | `editor` | 3 |
 | `widgets` | `editor` | 3 |
-| `workspace` | `view` | 3 |
 | `design` | `platform` | 2 |
-| `design` | `view` | 2 |
 | `design` | `widgets` | 1 |
 | `editor` | `browser` | 1 |
 | `pieces` | `workspace` | 1 |
-| `platform` | `browser` | 1 |
 | `widgets` | `design::recipes` | 1 |
 | `widgets` | `platform` | 1 |
 | `workspace` | `browser` | 1 |
+| `workspace` | `view` | 1 |
 
 ## Directories
 
@@ -170,7 +167,7 @@ Each directory under `src` has one row.
 | `src/application/cli` | One file for each group of subcommands: agent tools, font commands, graph commands, the MCP host, the MCP installer and themes. |
 | `src/application/cli/font_commands` | The font subcommands: features, inspection, outlines and proposals. |
 | `src/application/cli/proof_check` | HarfBuzz lookup traces for a named proof case in the compiled font. |
-| `src/application/design` | The design system. Read `src/application/design/mod.rs` first. |
+| `src/application/design` | The design system. See `src/application/design/mod.rs` for the module overview and `src/application/design/typography.rs` for shared text controls. |
 | `src/application/design/controls` | The pressable control widget and the icon button. |
 | `src/application/design/recipes` | The `Row` vocabulary in `src/application/design/recipes/rows.rs`, the section recipes and the proof page recipes. |
 | `src/application/editor` | Commands, sessions, the inspector, the sidebar filters, source commands, in-place component editing and edit-group history. |

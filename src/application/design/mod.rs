@@ -42,9 +42,28 @@ pub(crate) mod states;
 pub(crate) mod stock;
 pub(crate) mod theme;
 mod tokens;
+pub(crate) mod typography;
 
 pub(crate) use states::{ControlKind, ControlStyle, Ground};
 pub(crate) use tokens::*;
 
 /// The family name of the interface font bundled with the editor.
 pub(crate) const UI_FONT_FAMILY: &str = "Virtua Grotesk";
+
+/// A kurbo value as the `f32` a Vello text size or stroke width
+/// takes.
+///
+/// The editor's geometry is `f64`, because that is what kurbo and a
+/// font's own coordinates are. The few places that hand a number to
+/// a text layout want `f32`, so the conversion is here rather than
+/// at each call: `f32` holds about seven digits, far below a pixel
+/// at any size the interface uses.
+pub(crate) fn px32(value: f64) -> f32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a text size or stroke width, far inside f32"
+    )]
+    {
+        value as f32
+    }
+}

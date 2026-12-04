@@ -84,11 +84,7 @@ pub(crate) fn glyph_specimen(app: &Workspace) -> impl WidgetView<Workspace> + us
         .map(|block| {
             let groups = vec![Group::new(
                 "",
-                vec![Row::Specimen {
-                    block: block.clone(),
-                    ascender: specimen.ascender,
-                    descender: specimen.descender,
-                }],
+                vec![proof_row(app, block.clone(), specimen.ascender, specimen.descender)],
             )];
             if block.key == "Sidebar Spacing" && !app.collapsed.contains(block.key) {
                 return sized_box(recipes::section(
@@ -192,7 +188,11 @@ pub(crate) fn spacing_canvas(app: &Workspace) -> Option<impl WidgetView<Workspac
 }
 
 /// One proof body without a second caption, divider, or scrolling area.
-pub(crate) fn block_view(
+pub(crate) fn proof_row(app: &Workspace, block: Block, ascender: f64, descender: f64) -> Row {
+    Row::Specimen(block_view(app, block, ascender, descender).boxed())
+}
+
+fn block_view(
     app: &Workspace,
     block: Block,
     ascender: f64,

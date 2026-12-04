@@ -8,7 +8,7 @@
 
 use crate::application::design::{Ground, Space};
 use crate::application::view::chrome::header_tools;
-use crate::application::view::label;
+use crate::application::design::typography::label;
 use crate::application::view::panels::tabs::tab_strip;
 use crate::application::workspace::{AppState, Mode, Workspace};
 use masonry::properties::types::CrossAxisAlignment;

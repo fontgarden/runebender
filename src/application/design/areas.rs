@@ -89,7 +89,7 @@ pub(crate) mod graph {
     pub(crate) fn text_px(zoom: f64) -> f32 {
         const MIN: f64 = 6.0;
         const MAX: f64 = 40.0;
-        crate::application::view::render::px32(
+        crate::application::design::px32(
             (f64::from(TextSize::Body.px()) * zoom).clamp(MIN, MAX),
         )
     }

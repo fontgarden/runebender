@@ -247,10 +247,10 @@ where
         process_layer_signals(&mut root, &signals);
 
         root.register_fonts(xilem::Blob::new(Arc::new(
-            crate::application::view::UI_FONT,
+            crate::application::design::typography::UI_FONT,
         )));
         root.register_fonts(xilem::Blob::new(Arc::new(
-            crate::application::view::UI_FONT_MEDIUM,
+            crate::application::design::typography::UI_FONT_MEDIUM,
         )));
         Self {
             app,

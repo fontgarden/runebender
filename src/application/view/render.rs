@@ -34,85 +34,8 @@ use xilem::view::FlexExt as _;
 use xilem::view::ZStackExt as _;
 use xilem::view::{flex_col, sized_box};
 
-/// A kurbo value as the `f32` a Vello text size or stroke width
-/// takes.
-///
-/// The editor's geometry is `f64`, because that is what kurbo and a
-/// font's own coordinates are. The few places that hand a number to
-/// a text layout want `f32`, so the conversion is here rather than
-/// at each call: `f32` holds about seven digits, far below a pixel
-/// at any size the interface uses.
-pub(crate) fn px32(value: f64) -> f32 {
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "a text size or stroke width, far inside f32"
-    )]
-    {
-        value as f32
-    }
-}
-
-#[derive(Clone, Copy)]
-enum KeylineEdge {
-    Top,
-    Bottom,
-}
-
-/// Overlay a palette keyline at one edge without consuming layout space.
-fn edge_keyline<State, V>(
-    content: V,
-    edge: KeylineEdge,
-    color: Color,
-) -> impl WidgetView<State, Widget: Sized> + use<State, V>
-where
-    State: 'static,
-    V: WidgetView<State>,
-{
-    let (dimensions, alignment) = match edge {
-        KeylineEdge::Top => (
-            Dimensions::new(Dim::Stretch, Dim::Fixed(Stroke::Hairline.length())),
-            UnitPoint::TOP,
-        ),
-        KeylineEdge::Bottom => (
-            Dimensions::new(Dim::Stretch, Dim::Fixed(Stroke::Hairline.length())),
-            UnitPoint::BOTTOM,
-        ),
-    };
-    xilem::view::zstack((
-        content.alignment(UnitPoint::TOP_LEFT),
-        sized_box(keyed_canvas(color, move |_, scene, size| {
-            use masonry::imaging::Painter;
-            let mut painter = Painter::new(scene);
-            painter.fill(size.to_rect(), color).draw();
-        }))
-        .dims(dimensions)
-        .alignment(alignment),
-    ))
-}
-
-/// Overlay a hairline on the top edge without changing the layout.
-pub(crate) fn top_keyline<State, V>(
-    content: V,
-    color: Color,
-) -> impl WidgetView<State, Widget: Sized> + use<State, V>
-where
-    State: 'static,
-    V: WidgetView<State>,
-{
-    edge_keyline(content, KeylineEdge::Top, color)
-}
-
-/// Overlay a hairline on the bottom edge without changing the layout.
-pub(crate) fn bottom_keyline<State, V>(
-    content: V,
-    color: Color,
-) -> impl WidgetView<State, Widget: Sized> + use<State, V>
-where
-    State: 'static,
-    V: WidgetView<State>,
-{
-    edge_keyline(content, KeylineEdge::Bottom, color)
-}
+pub(crate) use crate::application::design::px32;
+pub(crate) use crate::application::design::recipes::keyline::{bottom_keyline, top_keyline};
 
 /// Frame a workspace panel without letting rectangular child backgrounds erase its corners.
 fn floating_panel<State, V>(

@@ -41,11 +41,7 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             app.preview.panel_proof_size,
             vertical_sample && app.preview.panel_vertical,
         ) {
-            Some((block, ascender, descender)) => rows.push(Row::Specimen {
-                block,
-                ascender,
-                descender,
-            }),
+            Some((block, ascender, descender)) => rows.push(specimen::proof_row(app, block, ascender, descender)),
             None => rows.push(Row::meta("The sample has no drawn glyphs.".into())),
         }
         let missing = missing_characters(app, &text);

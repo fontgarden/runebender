@@ -12,7 +12,7 @@ use crate::application::design::theme::Palette;
 use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, Region, Space, TextSize, column, row,
 };
-use crate::application::view::label;
+use crate::application::design::typography::label;
 use crate::application::workspace::Workspace;
 use masonry::layout::{Dim, Length};
 use masonry::properties::{Dimensions, LineBreaking, Padding};
@@ -42,13 +42,13 @@ pub(crate) fn heading_row<V: WidgetView<Workspace>>(
     controls: V,
 ) -> impl WidgetView<Workspace> + use<V> {
     use skrifa::MetadataProvider;
-    let font = skrifa::FontRef::new(crate::application::view::UI_FONT).expect("bundled UI font");
+    let font = skrifa::FontRef::new(crate::application::design::typography::UI_FONT).expect("bundled UI font");
     let metrics = font.metrics(
         skrifa::instance::Size::unscaled(),
         skrifa::instance::LocationRef::default(),
     );
     let height = ControlSize::Control.px();
-    let font_size = crate::application::view::render::px32(height)
+    let font_size = crate::application::design::px32(height)
         * f32::from(metrics.units_per_em)
         / metrics.cap_height.expect("UI cap height");
     xilem::view::flex_row((
@@ -191,7 +191,7 @@ where
     F: Fn(&mut Workspace, String) + Send + Sync + 'static,
     G: Fn(&mut Workspace, String) + Send + Sync + 'static,
 {
-    use crate::application::view::text_input;
+    use crate::application::design::typography::text_input;
     use crate::application::widgets::input_typography::input_typography;
     super::labeled_control(
         pal,
