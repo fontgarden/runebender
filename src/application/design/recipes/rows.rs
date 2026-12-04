@@ -963,7 +963,7 @@ pub(crate) fn chip<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     )
     .dims(Dimensions::new(
         Dim::Auto,
-        Dim::Fixed(Length::px(pal.layout.row_height)),
+        Dim::Fixed(Length::px(pal.layout.compact_height)),
     ))
 }
 
@@ -1107,9 +1107,7 @@ fn dropdown(
             row(
                 Region::Inline,
                 (
-                    label(caption_text)
-                        .text_size(pal.typography.body_size)
-                        .color(pal.text_muted),
+                    inline_label(pal, caption_text),
                     sized_box(
                         button(
                             style,

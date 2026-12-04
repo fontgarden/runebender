@@ -202,6 +202,8 @@ pub(crate) const STATUS_ICON_SIZE: f64 = 16.0;
 pub(crate) const FOOTER_HEIGHT: f64 = ControlSize::Control.px();
 /// Extra horizontal clearance balances the curved panel corners around footer controls.
 pub(crate) const FOOTER_INSET: f64 = 10.0;
+/// Room reserved for the three macOS window controls outside fullscreen.
+pub(crate) const WINDOW_CONTROLS_CLEARANCE: f64 = 66.0;
 /// Compact native title bar: 19px tabs and 20px tools sit centered in a 34px bar.
 /// On macOS this balances the fixed traffic-light inset above and below;
 /// the floating panels start at its bottom edge without a second top gutter.

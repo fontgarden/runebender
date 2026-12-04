@@ -337,7 +337,7 @@ where
             control,
         ),
     )
-    .gap(Length::px(pal.layout.panel_inset))
+    .gap(Length::px(pal.layout.caption_gap))
 }
 
 /// A box with a text field's face around content that is not a stock

@@ -50,8 +50,12 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 // for the default place. In full screen AppKit moves them out
                 // of the content area, so the document uses the normal inset.
                 (cfg!(target_os = "macos") && !app.fullscreen).then(|| {
-                    sized_box(label(""))
-                        .dims(Dimensions::new(Dim::Fixed(Length::px(66.0)), Dim::Auto))
+                    sized_box(label("")).dims(Dimensions::new(
+                        Dim::Fixed(Length::px(
+                            crate::application::design::WINDOW_CONTROLS_CLEARANCE,
+                        )),
+                        Dim::Auto,
+                    ))
                 }),
                 recipes::save_indicator(pal, app.modified || app.untitled),
                 // The empty middle of the bar moves the window and zooms
@@ -577,7 +581,7 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
             document_readout(app, text).flex(1.0),
             #[cfg(unix)]
             live_approval_button(app),
-            label("blur").color(pal.text_muted),
+            label("Blur").color(pal.text_muted),
             recipes::neutral_slider(
                 pal,
                 0.0,
