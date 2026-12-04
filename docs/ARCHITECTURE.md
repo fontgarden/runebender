@@ -193,6 +193,7 @@ Each directory under `src` has one row.
 | `src/font` | The document model and its services. `src/font/mod.rs` describes the main child modules. |
 | `src/font/babelfont` | The layer adapter: read-only views, the `LayerEditDraft` edit modules, glyph transactions, handle cleanup, curve conversion and the UFO projection. |
 | `src/font/compiler` | In-memory OpenType compilation, the tolerant preview snapshot, proof inputs and the proof job queue. `vertical.rs` supplies authored vertical metrics to fontc. `cross_axis.rs` resolves cross-axis mappings for detached static exports. |
+| `src/font/compiler/proof` | Source, glyph, comparison, and annotation options for model-facing proof images. |
 | `src/font/hoi` | Authoring and evaluation of higher-order interpolation. |
 | `src/font/model` | Value types: font info, glyph metadata, designspace data, kerning lookup, entity ids, HOI data and smart components. |
 | `src/font/persistence` | UFO and Designspace import, staged save and native save recovery, the in-memory codec, and source-format preservation. |

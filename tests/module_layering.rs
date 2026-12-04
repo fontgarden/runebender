@@ -72,7 +72,7 @@ const APPLICATION_ORDER: &[&str] = &[
 /// module that it names, and the number of references.
 const LIBRARY_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("outline", "font", 31),
-    ("font", "formats", 21),
+    ("font", "formats", 20),
     ("ui", "workflows", 5),
     ("font", "analysis", 4),
     ("font", "text", 3),
