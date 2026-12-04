@@ -19,6 +19,8 @@ let editor, pending = false, stopped = false, scale = 1, lastTick = 0, move;
 let lastDown = { time: 0, x: 0, y: 0, count: 0 };
 const heldKeys = new Map();
 const measurements = { frames: 0, renderMs: [], width: 0, height: 0, scale: 1 };
+const platform = navigator.userAgentData?.platform || navigator.platform;
+const useSuper = /^(Mac|iPhone|iPad|iPod)/i.test(platform);
 const mods = e => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0) | (e.metaKey ? 8 : 0);
 function fail(error) {
   stopped = true;
@@ -727,6 +729,9 @@ for (const target of [canvas, textInput, semantics]) for (const name of ['keydow
     }
   }
   if (!editor || e.key === 'F5' || ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r')) return;
+  // macOS text fields use Control-K to delete to the end of the line.
+  if (useSuper && target === textInput && accessibility.mirroredValue !== null &&
+      mods(e) === 2 && e.key.toLowerCase() === 'k') return;
   // Browser clipboard shortcuts must reach their trusted copy/cut/paste event.
   if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'v' ||
       (target === textInput && accessibility.mirroredValue !== null && ['c', 'x'].includes(e.key.toLowerCase())))) return;
@@ -877,7 +882,7 @@ try {
   resize();
   if (!['cpu', 'auto', 'webgpu', 'webgl2'].includes(requested)) throw new Error('Unknown renderer: ' + requested);
   await selectPresenter(requested === 'auto' ? ['webgpu', 'webgl2', 'cpu'] : [requested]);
-  editor = new BrowserEditor(canvas.width, canvas.height, scale);
+  editor = new BrowserEditor(canvas.width, canvas.height, scale, useSuper);
   let recovered = false;
   try {
     recovered = await recovery.offer();

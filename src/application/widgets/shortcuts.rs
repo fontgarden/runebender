@@ -13,7 +13,7 @@
 //! widget keeps the behavior at the root of Runebender's view tree.
 
 use masonry::accesskit::{Node, Role};
-use masonry::core::keyboard::{Key, KeyState, NamedKey};
+use masonry::core::keyboard::{Key, KeyState, Modifiers, NamedKey};
 use masonry::core::{
     AccessCtx, ActionCtx, ChildrenIds, ErasedAction, EventCtx, LayoutCtx, MeasureCtx, NewWidget,
     PaintCtx, PropertiesMut, PropertiesRef, RegisterCtx, TextEvent, Widget, WidgetId, WidgetMut,
@@ -38,28 +38,77 @@ use std::sync::Arc;
 const HOST: masonry::core::WidgetTag<ShortcutHost> =
     masonry::core::WidgetTag::named("runebender-shortcuts");
 
-/// Match the window command before an editable text area can consume the character.
-pub(crate) fn picker_key(key: &str, command: bool, shift: bool, alt: bool) -> bool {
-    command
-        && !alt
-        && ((shift && key.eq_ignore_ascii_case("p")) || (!shift && key.eq_ignore_ascii_case("k")))
+/// Keys that the window handles before Masonry delivers them to its focused text area.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickerKey {
+    Open,
+    Next,
+    Previous,
 }
 
-/// Open the window's picker even when a stock text input currently owns focus.
-pub(crate) fn open_picker(root: &mut masonry::app::RenderRoot) -> bool {
-    if root.get_widget_with_tag(HOST).is_none() {
-        return false;
-    }
-    let previous = root.focused_widget();
-    let input = root.edit_widget_with_tag(HOST, |mut host| {
-        if let Some(picker) = &host.widget.picker {
-            return Some(picker.search);
+impl PickerKey {
+    pub(crate) fn for_key(key: &str, modifiers: Modifiers, primary: Modifiers) -> Option<Self> {
+        let modifiers =
+            modifiers & (Modifiers::META | Modifiers::CONTROL | Modifiers::SHIFT | Modifiers::ALT);
+        match key {
+            "ArrowDown" if modifiers.is_empty() => Some(Self::Next),
+            "ArrowUp" if modifiers.is_empty() => Some(Self::Previous),
+            k if k.eq_ignore_ascii_case("k") && modifiers == primary => Some(Self::Open),
+            p if p.eq_ignore_ascii_case("p") && modifiers == (primary | Modifiers::SHIFT) => {
+                Some(Self::Open)
+            }
+            _ => None,
         }
-        let input = host.widget.begin_picker(previous)?;
-        host.ctx.children_changed();
-        Some(input)
-    });
-    input.is_some_and(|id| root.focus_on(Some(id)))
+    }
+
+    pub(crate) fn handle(self, root: &mut masonry::app::RenderRoot) -> bool {
+        if root
+            .get_widget_with_tag(HOST)
+            .is_none_or(|host| self != Self::Open && host.picker.is_none())
+        {
+            return false;
+        }
+        let focused = root.focused_widget();
+        let target = root.edit_widget_with_tag(HOST, |host| self.focus_target(host, focused));
+        target.is_some_and(|id| root.focus_on(Some(id)))
+    }
+
+    fn focus_target(
+        self,
+        mut host: WidgetMut<'_, ShortcutHost>,
+        focused: Option<WidgetId>,
+    ) -> Option<WidgetId> {
+        match self {
+            Self::Open => {
+                if let Some(picker) = &host.widget.picker {
+                    return Some(picker.search);
+                }
+                let input = host.widget.begin_picker(focused)?;
+                host.ctx.children_changed();
+                Some(input)
+            }
+            Self::Next | Self::Previous => {
+                let picker = host.widget.picker.as_ref()?;
+                let count = picker.buttons.len();
+                if count == 0 {
+                    return Some(picker.search);
+                }
+                // Enter in the search field selects the first match.
+                // Start there when the user moves to another result with an arrow.
+                let current = picker
+                    .buttons
+                    .iter()
+                    .position(|(id, _)| Some(*id) == focused)
+                    .unwrap_or(0);
+                let next = if self == Self::Previous {
+                    (current + count - 1) % count
+                } else {
+                    (current + 1) % count
+                };
+                Some(picker.buttons[next].0)
+            }
+        }
+    }
 }
 
 pub(crate) struct ShortcutHost {
@@ -170,7 +219,7 @@ impl Widget for ShortcutHost {
                             ctx.set_focus(id);
                         }
                     }
-                    Key::Named(NamedKey::Tab | NamedKey::ArrowDown | NamedKey::ArrowUp) => {
+                    Key::Named(NamedKey::Tab) => {
                         let ids: Vec<_> = std::iter::once(picker.search)
                             .chain(picker.buttons.iter().map(|(id, _)| *id))
                             .collect();
@@ -178,9 +227,7 @@ impl Widget for ShortcutHost {
                             .iter()
                             .position(|id| Some(*id) == ctx.focus_target_id())
                             .unwrap_or(0);
-                        let previous =
-                            key.key == Key::Named(NamedKey::ArrowUp) || key.modifiers.shift();
-                        let next = if previous {
+                        let next = if key.modifiers.shift() {
                             (current + ids.len() - 1) % ids.len()
                         } else {
                             (current + 1) % ids.len()
@@ -496,9 +543,7 @@ mod tests {
             },
         );
         assert!(root.focus_on(Some(previous)));
-        assert!(picker_key("P", true, true, false));
-        assert!(picker_key("k", true, false, false));
-        assert!(open_picker(&mut root));
+        assert!(PickerKey::Open.handle(&mut root));
         let input = root
             .get_widget_with_tag(HOST)
             .expect("host")
@@ -513,6 +558,96 @@ mod tests {
         root.handle_text_event(key(Key::Named(NamedKey::Enter), false));
         assert_eq!(chosen.get(), Some(AppAction::ZoomToFit));
         assert_eq!(root.focused_widget(), Some(previous));
+    }
+
+    #[test]
+    fn picker_shortcuts_require_only_the_platform_primary_modifier() {
+        for (primary, other) in [
+            (Modifiers::META, Modifiers::CONTROL),
+            (Modifiers::CONTROL, Modifiers::META),
+        ] {
+            for (key, extra) in [("k", Modifiers::empty()), ("P", Modifiers::SHIFT)] {
+                assert_eq!(
+                    PickerKey::for_key(key, primary | extra, primary),
+                    Some(PickerKey::Open)
+                );
+                assert_eq!(PickerKey::for_key(key, other | extra, primary), None);
+                assert_eq!(
+                    PickerKey::for_key(key, primary | other | extra, primary),
+                    None
+                );
+                assert_eq!(
+                    PickerKey::for_key(key, primary | Modifiers::ALT | extra, primary),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn picker_arrow_down_then_enter_invokes_the_second_filtered_match() {
+        let field = masonry::widgets::TextInput::new("untouched");
+        let original = field.area_pod().id();
+        let mut host = ShortcutHost::new(field.prepare());
+        host.palette = Some(Arc::new(Palette::load("gray")));
+        host.commands = vec![
+            Command {
+                menu: "Edit",
+                title: "Undo",
+                action: AppAction::Undo,
+            },
+            Command {
+                menu: "File",
+                title: "Save",
+                action: AppAction::Save,
+            },
+            Command {
+                menu: "File",
+                title: "Save As",
+                action: AppAction::SaveAs,
+            },
+        ];
+        let mut harness =
+            TestHarness::create_with_size(default_property_set(), host.prepare(), (480, 360));
+        harness.focus_on(Some(original));
+        // Use the window's picker dispatch before sending remaining events to the focused widget.
+        fn press(harness: &mut TestHarness<ShortcutHost>, key: Key, modifiers: Modifiers) {
+            if let Some(command) = PickerKey::for_key(&key.to_string(), modifiers, Modifiers::META)
+            {
+                let focused = harness.focused_widget_id();
+                if let Some(id) =
+                    harness.edit_root_widget(|host| command.focus_target(host, focused))
+                {
+                    harness.focus_on(Some(id));
+                    return;
+                }
+            }
+            for state in [KeyState::Down, KeyState::Up] {
+                harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+                    key: key.clone(),
+                    state,
+                    modifiers,
+                    ..Default::default()
+                }));
+            }
+        }
+        press(&mut harness, Key::Character("k".into()), Modifiers::META);
+        harness.keyboard_type_chars("save");
+        press(
+            &mut harness,
+            Key::Named(NamedKey::ArrowDown),
+            Modifiers::empty(),
+        );
+        press(
+            &mut harness,
+            Key::Named(NamedKey::Enter),
+            Modifiers::empty(),
+        );
+        assert_eq!(
+            harness.pop_action::<AppAction>().map(|(action, _)| action),
+            Some(AppAction::SaveAs)
+        );
+        assert_eq!(harness.focused_widget_id(), Some(original));
     }
 
     #[test]

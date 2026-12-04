@@ -202,6 +202,28 @@ async function exercise(engine) {
     assert.equal(await menu.getByRole('menuitem', { name: 'File', exact: true }).count(), 1);
     assert.equal(await menu.getByRole('grid', { name: 'Glyph grid' }).count(), 0,
       'the editor and the application menu are sibling landmarks');
+    await glyphName.focus();
+    await focused('Glyph name');
+    if (process.platform === 'darwin') {
+      const forwarded = await glyphName.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'k', code: 'KeyK', ctrlKey: true, bubbles: true, cancelable: true,
+      })));
+      assert.ok(forwarded, 'macOS text editing receives Control-K');
+    }
+    await page.keyboard.press('ControlOrMeta+k');
+    await focused('Search commands');
+    await page.keyboard.type('hand');
+    const hand = controls.getByRole('button', { name: 'Hand', exact: true });
+    await hand.waitFor({ state: 'attached' });
+    await page.keyboard.press('ArrowDown');
+    await page.waitForFunction(() => {
+      const button = document.activeElement;
+      return button.getAttribute('role') === 'button' &&
+        (button.getAttribute('aria-label') || button.textContent) === 'Hand';
+    });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.runebender.state().tool === 'Hand');
+    await focused('Glyph name');
     assert.deepEqual(errors, []);
     assert.deepEqual(await page.evaluate(() => window.policyViolations), [], 'accessibility and IME obey the content security policy');
     console.log(`${engine.name()} accessibility passed: widget activation, keyboard glyph navigation, inspector tab order, UTF-16 selection, clipboard, IME and rename.`);

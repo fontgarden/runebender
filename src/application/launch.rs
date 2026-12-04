@@ -8,6 +8,7 @@ use crate::application::platform::frame_times;
 use crate::application::platform::screenshot;
 use crate::application::view::render::root_logic;
 use crate::application::view::{UI_FONT, default_property_set};
+use crate::application::widgets::shortcuts::PickerKey;
 use crate::application::workspace::AppState;
 use masonry::core::{ErasedAction, WidgetId};
 use masonry_winit::app::{
@@ -217,6 +218,32 @@ struct TimedEventLoop<D> {
     modifiers: winit::keyboard::ModifiersState,
 }
 
+fn native_picker_key(
+    key: &winit::keyboard::Key,
+    modifiers: winit::keyboard::ModifiersState,
+) -> Option<PickerKey> {
+    use masonry::core::keyboard::Modifiers;
+    use winit::keyboard::{Key, NamedKey};
+
+    let text = match key {
+        Key::Named(NamedKey::ArrowDown) => "ArrowDown",
+        Key::Named(NamedKey::ArrowUp) => "ArrowUp",
+        Key::Character(text) => text.as_str(),
+        _ => return None,
+    };
+    let mut mods = Modifiers::empty();
+    mods.set(Modifiers::META, modifiers.super_key());
+    mods.set(Modifiers::CONTROL, modifiers.control_key());
+    mods.set(Modifiers::SHIFT, modifiers.shift_key());
+    mods.set(Modifiers::ALT, modifiers.alt_key());
+    let primary = if cfg!(target_os = "macos") {
+        Modifiers::META
+    } else {
+        Modifiers::CONTROL
+    };
+    PickerKey::for_key(text, mods, primary)
+}
+
 impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for TimedEventLoop<D> {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         self.state.handle_resumed(event_loop, &mut self.driver);
@@ -232,25 +259,18 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for TimedEventLoop<D> {
         window: winit::window::WindowId,
         event: WindowEvent,
     ) {
-        use crate::application::widgets::shortcuts::{open_picker, picker_key};
         if let WindowEvent::ModifiersChanged(modifiers) = &event {
             self.modifiers = modifiers.state();
         } else if matches!(event, WindowEvent::Focused(false)) {
             self.modifiers = winit::keyboard::ModifiersState::empty();
         } else if let WindowEvent::KeyboardInput { event: key, .. } = &event
             && key.state.is_pressed()
-            && let winit::keyboard::Key::Character(text) = &key.logical_key
-            && picker_key(
-                text,
-                self.modifiers.super_key() || self.modifiers.control_key(),
-                self.modifiers.shift_key(),
-                self.modifiers.alt_key(),
-            )
+            && let Some(command) = native_picker_key(&key.logical_key, self.modifiers)
             && self
                 .state
                 .roots()
                 .filter(|root| root.get_layer_root(0).ctx().is_window_focused())
-                .any(open_picker)
+                .any(|root| command.handle(root))
         {
             return;
         }

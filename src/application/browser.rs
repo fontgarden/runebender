@@ -224,6 +224,7 @@ struct Host<V: WidgetView<AppState, Widget: Sized>, F> {
     height: u32,
     scale: f64,
     dirty: bool,
+    primary_modifier: Modifiers,
     accessibility: access::Accessibility,
     ime_active: bool,
     ime_position: [f64; 2],
@@ -410,16 +411,12 @@ where
         self.drain();
     }
     fn key(&mut self, down: bool, key: &str, code: &str, mods: u8, repeat: bool) {
+        use crate::application::widgets::shortcuts::PickerKey;
         use std::str::FromStr;
         let modifiers = modifiers(mods);
         if down
-            && crate::application::widgets::shortcuts::picker_key(
-                key,
-                modifiers.meta() || modifiers.ctrl(),
-                modifiers.shift(),
-                modifiers.alt(),
-            )
-            && crate::application::widgets::shortcuts::open_picker(&mut self.root)
+            && let Some(command) = PickerKey::for_key(key, modifiers, self.primary_modifier)
+            && command.handle(&mut self.root)
         {
             self.drain();
             return;
@@ -771,6 +768,7 @@ fn create<V, F>(
     width: u32,
     height: u32,
     scale: f64,
+    use_super: bool,
 ) -> Result<Box<dyn BrowserApp>, JsError>
 where
     V: WidgetView<AppState, Widget: Sized> + 'static,
@@ -808,6 +806,11 @@ where
     let mut host = Host {
         scale,
         dirty: true,
+        primary_modifier: if use_super {
+            Modifiers::META
+        } else {
+            Modifiers::CONTROL
+        },
         accessibility: access::Accessibility::default(),
         ime_active: false,
         ime_position: [0., 0.],
@@ -846,7 +849,7 @@ pub struct BrowserEditor {
 #[wasm_bindgen]
 impl BrowserEditor {
     #[wasm_bindgen(constructor)]
-    pub fn new(width: u32, height: u32, scale: f64) -> Result<Self, JsError> {
+    pub fn new(width: u32, height: u32, scale: f64, use_super: bool) -> Result<Self, JsError> {
         console_error_panic_hook::set_once();
         Ok(Self {
             software: imaging_vello_cpu::VelloCpuRenderer::new(1, 1),
@@ -857,6 +860,7 @@ impl BrowserEditor {
                 width,
                 height,
                 scale,
+                use_super,
             )?,
         })
     }
