@@ -18,18 +18,11 @@ use syn::visit::{self, Visit};
 /// Raw view calls in each panel module that predates `recipes::rows`.
 const BUDGET: &[(&str, usize)] = &[
     ("chat.rs", 35),
-    ("editor_info.rs", 68),
     ("graph.rs", 37),
-    ("image.rs", 19),
-    ("info.rs", 34),
     ("label.rs", 5),
-    ("metaballs.rs", 11),
     ("neural.rs", 8),
     ("preview.rs", 5),
-    ("scripts.rs", 34),
-    ("sections.rs", 82),
-    ("sketch.rs", 22),
-    ("tabs.rs", 96),
+    ("tabs.rs", 94),
 ];
 
 /// Resolve renamed constructors before examining call sites, including calls in view lists.

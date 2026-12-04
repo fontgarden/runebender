@@ -161,6 +161,9 @@ pub(crate) struct SliderOptions {
     pub(crate) highlighted: bool,
 }
 
+/// A handler that receives a glyph mark name, or no name to clear it.
+pub(crate) type MarkPicked = Arc<dyn Fn(&mut Workspace, Option<String>) + Send + Sync>;
+
 /// One icon command in reading order. Its caller supplies the existing command's intent and state.
 pub(crate) struct IconCommand {
     pub(crate) icon: &'static str,
@@ -236,6 +239,11 @@ pub(crate) enum Row {
     ButtonRow([RowButton; 2]),
     /// A bounded, scrollable list of selectable rows with separate trailing actions.
     ActionList(Vec<ActionItem>),
+    /// The theme's glyph marks and the control to clear a mark.
+    MarkSwatches {
+        current: Option<String>,
+        on_pick: MarkPicked,
+    },
     /// A scrollable multiline editor for source or structured parameters.
     TextArea {
         caption: &'static str,
@@ -408,6 +416,20 @@ pub(crate) fn section_of(
     super::panel_section(app, key, title, body_of(app, groups))
 }
 
+/// A section with the compact node inspector's header-height exception.
+pub(crate) fn section_of_with_header_height(
+    app: &Workspace,
+    key: &'static str,
+    title: &str,
+    groups: Vec<Group>,
+    height: f64,
+) -> super::PanelSection<impl WidgetView<Workspace> + use<>> {
+    super::PanelSection(super::panel_group(
+        &app.palette,
+        super::section_with_header_height(app, key, title, body_of(app, groups), height),
+    ))
+}
+
 /// A section and, under its full-width rule, a Details strip: the facts
 /// nobody needs every day, visibly outside the section they describe.
 pub(crate) fn section_with_details(
@@ -518,6 +540,35 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
         )
         .boxed(),
         Row::ActionList(items) => action_list(app, items).boxed(),
+        Row::MarkSwatches { current, on_pick } => {
+            let swatch = |mark: Option<String>, color| {
+                let selected = mark == current;
+                let on_pick = on_pick.clone();
+                sized_box(super::mark_swatch(
+                    pal,
+                    color,
+                    selected,
+                    mark.clone(),
+                    move |app| {
+                        on_pick(app, mark.clone());
+                    },
+                ))
+                .dims(Dimensions::fixed(
+                    ControlSize::Row.length(),
+                    ControlSize::Row.length(),
+                ))
+            };
+            let marks = pal
+                .mark_list()
+                .into_iter()
+                .map(|(mark, color)| swatch(Some(mark), color))
+                .collect::<Vec<_>>();
+            column(
+                Region::Form,
+                (swatch(None, pal.panel), row(Region::List, marks)),
+            )
+            .boxed()
+        }
         Row::TextArea {
             caption,
             value,

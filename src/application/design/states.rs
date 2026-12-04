@@ -342,6 +342,11 @@ impl ControlStyle {
                 },
                 Face {
                     fill: shift(base, pressed_step),
+                    outline: if kind == ControlKind::Row {
+                        pal.outline
+                    } else {
+                        rest.outline
+                    },
                     ..rest
                 },
             )

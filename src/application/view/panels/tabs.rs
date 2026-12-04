@@ -368,9 +368,8 @@ where
 
 fn axes_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     portal(recipes::panel_stack((
-        axes_section(app, "Axes").map(|body| recipes::panel_group(&app.palette, body)),
-        crate::application::view::panels::sections::masters_section(app)
-            .map(|body| recipes::panel_group(&app.palette, body)),
+        axes_section(app, "Axes"),
+        crate::application::view::panels::sections::masters_section(app),
     )))
     .trailing_rule_clearance(design::PANEL_SECTION_INSET.px())
     .constrain_horizontal(true)

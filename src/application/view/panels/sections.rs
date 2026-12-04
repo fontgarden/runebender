@@ -1,62 +1,54 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The info panel's sections: layers, axes, paths, coordinates, curves, measure, background, marks, font info.
+//! The info panel's sections: layers, axes, paths, coordinates, curves, measure, background, marks, and font info.
 
-use crate::application::design;
-use crate::application::design::controls::icon_button;
-use crate::application::design::recipes;
-use crate::application::design::recipes::button;
-use crate::application::design::theme::Palette;
-use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, Region, Space, TextSize, column as xcolumn, row as xrow,
+use std::sync::Arc;
+
+use crate::application::design::{self, ControlSize};
+use crate::application::design::recipes::{
+    self, BoundsEditor, BoundsField, Group, Row, click,
+    rows::{
+        ActionIcon, ActionItem, RowButton, SliderOptions, TextField, Tone,
+        section_of_with_header_height,
+    },
+    section_of,
 };
 use crate::application::editor::session::Session;
-use crate::application::view::chrome::direction_chips;
-use crate::application::view::label;
-use crate::application::view::panels::tabs::tab_chip;
 use crate::application::workspace::{Mode, Workspace};
 
-use masonry::layout::{Dim, Length};
-use masonry::properties::Dimensions;
 use xilem::WidgetView;
-use xilem::style::Style;
-use xilem::view::FlexExt as _;
-use xilem::view::{FlexSpacer, sized_box};
 
-/// The glyph's layers, as in the Glyphs Layers panel: the master's own layer, its backup layers
-/// and the other masters. Clicking a layer of the active master edits it; an eye draws a
-/// layer's outline behind the layer being edited; plus copies the edited layer into a new
-/// backup layer, and minus deletes the edited backup layer.
+/// The glyph's layers and buttons to switch, overlay, copy, and remove them.
 pub(crate) fn layers_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
     if app.font.master_names().len() < 2 && !app.can_manage_glyph_layers() {
         return None;
     }
-    let pal = &app.palette;
     let editor = app.can_manage_glyph_layers();
-    let mut rows: Vec<Box<xilem::AnyWidgetView<Workspace>>> = Vec::new();
+    let mut items = Vec::new();
     if editor {
         for row in app.glyph_layer_rows() {
-            let (eye_layer, edit_layer) = (row.layer.clone(), row.layer);
-            rows.push(layer_row(
-                pal,
-                if row.editing && app.font.master_count() > 1 {
-                    format!(
-                        "{} · {}",
-                        row.name,
-                        if app.on_active_master() {
-                            "Editing"
-                        } else {
-                            "Source"
-                        }
-                    )
-                } else {
-                    row.name
-                },
+            let eye_layer = row.layer.clone();
+            let edit_layer = row.layer;
+            let name = if row.editing && app.font.master_count() > 1 {
+                format!(
+                    "{} · {}",
+                    row.name,
+                    if app.on_active_master() {
+                        "Editing"
+                    } else {
+                        "Source"
+                    }
+                )
+            } else {
+                row.name
+            };
+            items.push(layer_item(
+                name,
                 row.editing,
                 row.visible,
-                Box::new(move |app| app.toggle_glyph_layer_visible(&eye_layer)),
-                Box::new(move |app| app.edit_glyph_layer(&edit_layer)),
+                move |app| app.toggle_glyph_layer_visible(&eye_layer),
+                move |app| app.edit_glyph_layer(&edit_layer),
             ));
         }
     }
@@ -65,178 +57,123 @@ pub(crate) fn layers_section(app: &Workspace) -> Option<impl WidgetView<Workspac
         if index == active {
             continue;
         }
-        // Another master: its eye shows it behind the edited layer, its name switches to it.
-        rows.push(layer_row(
-            pal,
+        items.push(layer_item(
             name,
             false,
             app.reference_layers.contains(&index),
-            Box::new(move |app| {
+            move |app| {
                 if !app.reference_layers.remove(&index) {
                     app.reference_layers.insert(index);
                 }
-            }),
-            Box::new(move |app| app.set_master(index)),
+            },
+            move |app| app.set_master(index),
         ));
     }
+    let mut rows = vec![Row::ActionList(items)];
     let backup = editor && app.editing_backup_layer();
-    let footer = editor.then(|| {
-        xrow(
-            Region::Inline,
-            (
-                icon_button::icon_button(
-                    ControlStyle::new(pal, ControlKind::Bare),
-                    "plus",
-                    "Copy this layer to a new layer",
-                    |app: &mut Workspace| app.duplicate_glyph_layer(),
-                )
-                .icon_size(design::STATUS_ICON_SIZE)
-                .tile_size(design::STATUS_ICON_SIZE),
-                // Only a backup layer can be deleted or replace the master.
-                backup.then(|| {
-                    icon_button::icon_button(
-                        ControlStyle::new(pal, ControlKind::Bare),
-                        "minus",
-                        "Delete this layer",
-                        |app: &mut Workspace| app.remove_glyph_layer(),
-                    )
-                    .icon_size(design::STATUS_ICON_SIZE)
-                    .tile_size(design::STATUS_ICON_SIZE)
-                }),
-                FlexSpacer::Flex(1.0),
-                backup.then(|| {
-                    recipes::action(pal, "Use as master".into(), |app: &mut Workspace| {
-                        app.use_glyph_layer_as_master();
-                    })
-                }),
-            ),
-        )
-    });
-    // The edited backup layer's name; Enter renames it.
-    let rename = backup.then(|| {
-        recipes::field_bare(
-            pal,
-            "Layer name",
-            app.inspector.layer_name_buf.clone(),
-            |app: &mut Workspace, value| app.inspector.layer_name_buf = value,
-            |app: &mut Workspace, value| app.rename_glyph_layer(&value),
-        )
-    });
-    Some(recipes::section(
-        app,
-        if matches!(app.mode, Mode::Editor(_)) {
-            "Editor Layers"
-        } else {
-            "Layers"
-        },
-        "Layers",
-        xcolumn(Region::List, (xcolumn(Region::List, rows), rename, footer)),
-    ))
+    if backup {
+        rows.push(Row::field(
+            TextField::new(
+                "",
+                "Layer name",
+                app.inspector.layer_name_buf.clone(),
+                |app, value| app.inspector.layer_name_buf = value,
+            )
+            .on_enter(|app, value| app.rename_glyph_layer(&value)),
+        ));
+    }
+    if editor {
+        let mut commands = vec![icon_command(
+            "plus",
+            "Copy Layer",
+            Workspace::duplicate_glyph_layer,
+        )];
+        if backup {
+            commands.push(icon_command(
+                "minus",
+                "Delete Layer",
+                Workspace::remove_glyph_layer,
+            ));
+        }
+        rows.push(Row::CommandGrid(commands));
+        if backup {
+            rows.push(Row::Secondary {
+                text: "Use as Master".into(),
+                on_click: click(Workspace::use_glyph_layer_as_master),
+            });
+        }
+    }
+    let key = if matches!(app.mode, Mode::Editor(_)) {
+        "Editor Layers"
+    } else {
+        "Layers"
+    };
+    Some(section_of(app, key, "Layers", vec![Group::new("", rows)]).mount())
 }
 
-type LayerClick = Box<dyn Fn(&mut Workspace) + Send + Sync + 'static>;
-
-/// One layer: its eye, then its name. `editing` marks the layer the canvas edits.
-fn layer_row(
-    pal: &Palette,
+fn layer_item(
     name: String,
     editing: bool,
     visible: bool,
-    on_eye: LayerClick,
-    on_name: LayerClick,
-) -> Box<xilem::AnyWidgetView<Workspace>> {
-    let style = ControlStyle::new(pal, ControlKind::Row).selected(pal, editing);
-    sized_box(xrow(
-        Region::Inline,
-        (
-            icon_button::icon_button(
-                ControlStyle::new(pal, ControlKind::Bare),
-                if visible { "eye-open" } else { "eye-closed" },
-                format!("{} {name} overlay", if visible { "Hide" } else { "Show" }),
-                move |app: &mut Workspace| on_eye(app),
-            )
-            .icon_size(design::STATUS_ICON_SIZE)
-            .tile_size(design::STATUS_ICON_SIZE),
-            sized_box(
-                button(
-                    style,
-                    // A row keeps its name at the left edge, as sidebar rows do.
-                    xrow(
-                        Region::Inline,
-                        (
-                            label(name)
-                                .text_size(TextSize::Body.px())
-                                .color(style.ink()),
-                            FlexSpacer::Flex(1.0),
-                        ),
-                    ),
-                    move |app: &mut Workspace| on_name(app),
-                )
-                // The name sits inside the row's face, not against its edge.
-                .padding(masonry::properties::Padding::horizontal(Length::px(
-                    design::SIDEBAR_ROW_INSET,
-                ))),
-            )
-            .dims(Dimensions::new(
-                Dim::Stretch,
-                Dim::from(ControlSize::Control),
-            ))
-            .flex(1.0),
-        ),
-    ))
-    .dims(Dimensions::new(
-        Dim::Stretch,
-        Dim::from(ControlSize::Control),
-    ))
-    .boxed()
+    on_eye: impl Fn(&mut Workspace) + Send + Sync + 'static,
+    on_name: impl Fn(&mut Workspace) + Send + Sync + 'static,
+) -> ActionItem {
+    let toggle = if visible { "Hide" } else { "Show" };
+    ActionItem {
+        action: Some(ActionIcon {
+            icon: if visible { "eye-open" } else { "eye-closed" },
+            label: format!("{toggle} {name} overlay"),
+            on_click: click(on_eye),
+        }),
+        name,
+        detail: String::new(),
+        selected: editing,
+        on_click: click(on_name),
+    }
 }
 
-fn master_rows(app: &Workspace) -> Vec<impl WidgetView<Workspace> + use<>> {
-    let pal = &app.palette;
-    app.font
+fn icon_command(
+    icon: &'static str,
+    label: &'static str,
+    on_click: fn(&mut Workspace),
+) -> recipes::rows::IconCommand {
+    recipes::rows::IconCommand {
+        icon,
+        label,
+        shortcut: None,
+        enabled: true,
+        on_click: click(on_click),
+    }
+}
+
+/// Masters: one compact row per designspace source.
+pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    app.font.project.document_designspace()?;
+    let items = app
+        .font
         .short_master_names()
         .into_iter()
         .enumerate()
-        .map(|(i, name)| {
-            let active = i == app.font.active();
-            let style = ControlStyle::new(pal, ControlKind::Row).selected(pal, active);
-            sized_box(
-                button(
-                    style,
-                    xrow(
-                        Region::Inline,
-                        (
-                            label(name)
-                                .text_size(TextSize::Body.px())
-                                .color(style.ink()),
-                            FlexSpacer::Flex(1.0),
-                        ),
-                    ),
-                    move |app: &mut Workspace| app.set_master(i),
-                )
-                .padding(masonry::properties::Padding::horizontal(Length::px(
-                    design::SIDEBAR_ROW_INSET,
-                ))),
-            )
-            .dims(Dimensions::new(Dim::Stretch, Dim::from(ControlSize::Icon)))
+        .map(|(index, name)| ActionItem {
+            name,
+            detail: String::new(),
+            selected: index == app.font.active(),
+            on_click: click(move |app| app.set_master(index)),
+            action: None,
         })
-        .collect()
+        .collect();
+    Some(
+        section_of(
+            app,
+            "Masters",
+            "Masters",
+            vec![Group::new("", vec![Row::ActionList(items)])],
+        )
+        .mount(),
+    )
 }
 
-/// Masters: one compact row per designspace source. This is deliberately
-/// separate from reference-layer controls: GPUI presents master switching as
-/// a plain list, while underlays belong to the editor's Layers section.
-pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
-    app.font.project.document_designspace()?;
-    Some(recipes::section(
-        app,
-        "Masters",
-        "Masters",
-        xcolumn(Region::List, master_rows(app)),
-    ))
-}
-
-/// Axes: one labeled slider per designspace axis, in the inspector.
+/// Axes: one labeled slider per designspace axis.
 pub(crate) fn axes_section(
     app: &Workspace,
     key: &'static str,
@@ -244,188 +181,142 @@ pub(crate) fn axes_section(
     if app.font.axes.is_empty() {
         return None;
     }
-    let pal = &app.palette;
-    let (muted, text) = (pal.text_muted, pal.text);
-    let rows: Vec<_> = app
+    let current_master_values = app.font.master_axis_values(app.font.active());
+    let mut rows = app
         .font
         .axes
         .iter()
         .enumerate()
-        .map(|(i, ax)| {
-            let value = app.axis_values.get(i).copied().unwrap_or(ax.default);
-            xcolumn(
-                Region::List,
-                (
-                    xrow(
-                        Region::Inline,
-                        (
-                            label(ax.tag.clone())
-                                .text_size(TextSize::Body.px())
-                                .color(muted),
-                            FlexSpacer::Flex(1.0),
-                            label(format!("{value:.0}"))
-                                .text_size(TextSize::Body.px())
-                                .color(text),
-                        ),
-                    ),
-                    crate::application::widgets::gesture_slider::gesture_slider(
-                        pal,
-                        ax.min,
-                        ax.max,
-                        value,
-                        move |app, v, _| app.set_axis(i, v),
-                        |_, _| {},
-                    )
-                    .accessibility_name(ax.name.clone())
-                    .track_color(
-                        if (value - app.font.master_axis_values(app.font.active())[i]).abs() > 0.001
-                        {
-                            pal.text
-                        } else {
-                            pal.slider_track()
-                        },
-                    )
-                    .dims(Dimensions::new(Dim::Stretch, Dim::Auto)),
-                ),
-            )
+        .map(|(index, axis)| {
+            let value = app.axis_values.get(index).copied().unwrap_or(axis.default);
+            Row::Slider {
+                caption: axis.tag.clone(),
+                min: axis.min,
+                max: axis.max,
+                value,
+                on_change: Arc::new(move |app, value| app.set_axis(index, value)),
+                options: SliderOptions {
+                    readout: Some(format!("{value:.0}")),
+                    accessibility_name: Some(axis.name.clone()),
+                    highlighted: (value - current_master_values[index]).abs() > 0.001,
+                    ..Default::default()
+                },
+            }
         })
-        .collect();
-    // Distinguish a valid instance from the active-outline fallback used when
-    // this glyph's masters cannot interpolate.
+        .collect::<Vec<_>>();
     let mismatch = (matches!(app.mode, Mode::Editor(_)) && !app.collapsed.contains(key))
         .then(|| app.font.incompatibility_detail(&app.session.glyph_name))
         .flatten();
-    let compare = mismatch.as_ref().map(|reason| {
-        let mut rows = vec![recipes::Row::body_text(reason.clone())];
+    let mut groups = Vec::new();
+    if let Some(text) = mismatch {
+        let mut details = vec![Row::Prose {
+            text,
+            tone: Tone::Warning,
+        }];
         if app.selected_start_matches_master() {
-            rows.push(recipes::Row::Secondary {
+            details.push(Row::Secondary {
                 text: "Use Selected Start Point".into(),
-                on_click: recipes::click(|app| {
-                    app.dispatch(crate::application::app_action::AppAction::SetStartPoint);
+                on_click: click(|app| {
+                    app.dispatch(crate::application::app_action::AppAction::SetStartPoint)
                 }),
             });
         }
-        recipes::body_of(app, vec![recipes::Group::new("Incompatible Masters", rows)])
-    });
-    let hint = mismatch
-        .is_none()
-        .then(|| app.interpolation_status())
-        .flatten()
-        .map(|status| {
-            let (summary, detail) = status
-                .split_once(": ")
-                .map_or((status.clone(), None), |(summary, detail)| {
-                    (summary.to_string(), Some(detail.to_string()))
-                });
-            xcolumn(
-                Region::List,
-                (
-                    label(if summary == "interpolated" {
-                        "Interpolated preview".to_string()
-                    } else {
-                        summary
-                    })
-                    .text_size(TextSize::Caption.px())
-                    .color(pal.text),
-                    detail.map(|detail| {
-                        label(detail)
-                            .text_size(TextSize::Caption.px())
-                            .color(pal.text_muted)
-                    }),
-                ),
-            )
-        });
-    Some(recipes::section(
-        app,
-        key,
-        "Axes",
-        xcolumn(Region::Form, (xcolumn(Region::Form, rows), compare, hint)),
-    ))
+        groups.push(Group::new("Incompatible Masters", details));
+    } else if let Some(status) = app.interpolation_status() {
+        let (summary, detail) = status
+            .split_once(": ")
+            .map_or((status.as_str(), None), |(summary, detail)| {
+                (summary, Some(detail))
+            });
+        rows.push(Row::body_text(if summary == "interpolated" {
+            "Interpolated preview".to_owned()
+        } else {
+            summary.to_owned()
+        }));
+        rows.extend(detail.map(|detail| Row::meta(detail.to_owned())));
+    }
+    groups.insert(0, Group::new("", rows));
+    Some(section_of(app, key, "Axes", groups).mount())
 }
 
-/// Shaping choices for the editor inspector, in the same right-panel position
-/// as GPUI. These mutate the shared editor/preview text state.
+/// Shaping controls share the editor and preview text state.
 pub(crate) fn shaping_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
-    let feature = |tag: &'static str| {
-        tab_chip(
-            pal,
-            tag.into(),
-            app.text_feature_overrides.get(tag) != Some(&false),
-            false,
-            move |app: &mut Workspace| {
-                if app.text_feature_overrides.get(tag) == Some(&false) {
-                    app.text_feature_overrides.remove(tag);
-                } else {
-                    app.text_feature_overrides.insert(tag.into(), false);
-                }
+    use runebender::text::buffer::TextDirection;
+    const DIRECTIONS: [(&str, Option<TextDirection>); 4] = [
+        ("LTR", Some(TextDirection::LeftToRight)),
+        ("RTL", Some(TextDirection::RightToLeft)),
+        ("Vertical", Some(TextDirection::TopToBottom)),
+        ("Auto", None),
+    ];
+    const FEATURES: [&str; 5] = ["liga", "rlig", "kern", "mark", "mkmk"];
+    const LOCALES: [(&str, Option<&str>, Option<&str>); 3] = [
+        ("Auto", None, None),
+        ("Arabic", Some("arab"), Some("ar")),
+        ("Urdu", Some("arab"), Some("ur")),
+    ];
+    let mut groups = vec![Group::new(
+        "",
+        vec![
+            Row::field(TextField::new(
+                "Preview Text",
+                "Preview Text",
+                app.preview.preview_text.clone(),
+                |app, value| app.preview.preview_text = value,
+            )),
+            Row::Chips {
+                items: DIRECTIONS.map(|(label, _)| label.into()).into(),
+                chosen: DIRECTIONS
+                    .iter()
+                    .position(|(_, direction)| app.text_dir == *direction),
+                on_pick: Arc::new(|app, index| app.text_dir = DIRECTIONS[index].1),
             },
-        )
-    };
-    let locale =
-        |label_text: &'static str, script: Option<&'static str>, language: Option<&'static str>| {
-            let active =
-                app.text_script.as_deref() == script && app.text_language.as_deref() == language;
-            tab_chip(
-                pal,
-                label_text.into(),
-                active,
-                false,
-                move |app: &mut Workspace| {
-                    app.text_script = script.map(str::to_string);
-                    app.text_language = language.map(str::to_string);
-                },
-            )
-        };
-    recipes::section(
-        app,
-        "Shaping",
-        "Shaping",
-        xcolumn(
-            Region::Form,
-            (
-                recipes::field(
-                    pal,
-                    "Preview text",
-                    app.preview.preview_text.clone(),
-                    |app: &mut Workspace, value| app.preview.preview_text = value,
-                ),
-                direction_chips(app),
-                xcolumn(
-                    Region::List,
-                    (
-                        xrow(
-                            Region::Inline,
-                            (feature("liga"), feature("rlig"), feature("kern")),
-                        ),
-                        xrow(Region::Inline, (feature("mark"), feature("mkmk"))),
-                    ),
-                ),
-                xrow(
-                    Region::Inline,
-                    (
-                        locale("Auto", None, None),
-                        locale("Arabic", Some("arab"), Some("ar")),
-                        locale("Urdu", Some("arab"), Some("ur")),
-                    ),
-                ),
-                (!app.collapsed.contains("Shaping")).then(|| {
-                    let live = app.font.live_layout(&app.axis_values);
-                    recipes::body_of(app, vec![shaping_font_options(app, live.options())])
+            Row::ToggleChips {
+                items: FEATURES
+                    .map(|tag| {
+                        (
+                            tag.into(),
+                            app.text_feature_overrides.get(tag) != Some(&false),
+                        )
+                    })
+                    .into(),
+                on_toggle: Arc::new(|app, index| {
+                    let tag = FEATURES[index];
+                    if app.text_feature_overrides.get(tag) == Some(&false) {
+                        app.text_feature_overrides.remove(tag);
+                    } else {
+                        app.text_feature_overrides.insert(tag.into(), false);
+                    }
                 }),
-            ),
-        ),
-    )
+            },
+            Row::Chips {
+                items: LOCALES.map(|(label, _, _)| label.into()).into(),
+                chosen: LOCALES.iter().position(|(_, script, language)| {
+                    app.text_script.as_deref() == *script
+                        && app.text_language.as_deref() == *language
+                }),
+                on_pick: Arc::new(|app, index| {
+                    let (_, script, language) = LOCALES[index];
+                    app.text_script = script.map(str::to_owned);
+                    app.text_language = language.map(str::to_owned);
+                }),
+            },
+        ],
+    )];
+    if !app.collapsed.contains("Shaping") {
+        let live = app.font.live_layout(&app.axis_values);
+        let options = shaping_font_options(app, live.options());
+        if !options.rows.is_empty() {
+            groups.push(options);
+        }
+    }
+    section_of(app, "Shaping", "Shaping", groups).mount()
 }
 
 /// The inspector uses the same live tables as the text tool, including its last good features.
 fn shaping_font_options(
     app: &Workspace,
     options: &runebender::text::layout_options::LayoutOptions,
-) -> recipes::Group {
-    use recipes::Row;
-    use std::sync::Arc;
-
+) -> Group {
     let mut rows = Vec::new();
     if !options.systems.is_empty() {
         let mut labels = vec!["Auto".to_owned()];
@@ -499,7 +390,7 @@ fn shaping_font_options(
             }),
         });
     }
-    recipes::Group::new("", rows)
+    Group::new("", rows)
 }
 
 /// The editor commands in keyboard and reading order, with their inspector icons.
@@ -521,11 +412,11 @@ pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Worksp
             (A::BooleanExclude, "exclude"),
         ],
     );
-    recipes::section_of(
+    section_of(
         app,
         "Transformations",
         "Transformations",
-        vec![recipes::Group::new("", vec![commands])],
+        vec![Group::new("", vec![commands])],
     )
     .mount()
 }
@@ -533,124 +424,94 @@ pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Worksp
 /// Curve and outline operations follow GPUI in their own disclosure below
 /// geometric transformations.
 pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    recipes::section(
-        app,
-        "Path Operations",
-        "Path Operations",
-        path_operations_controls(app),
-    )
-}
-
-/// A transformation parameter shares one row with its label; Enter applies it.
-fn transform_parameter(
-    app: &Workspace,
-    title: &'static str,
-    placeholder: &'static str,
-    value: String,
-    on_change: fn(&mut Workspace, String),
-    on_enter: fn(&mut Workspace, String),
-) -> impl WidgetView<Workspace> + use<> {
-    xrow(
-        Region::Inline,
-        (
-            sized_box(label(title).color(app.palette.text_muted)).dims(Dimensions::new(
-                Dim::Fixed(Length::px(design::TRANSFORM_LABEL_WIDTH)),
-                Dim::Auto,
-            )),
-            recipes::field_bare(&app.palette, placeholder, value, on_change, on_enter).flex(1.0),
-        ),
-    )
-}
-
-/// Path operations belong to the same disclosure as the geometric tools.
-fn path_operations_controls(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
-    xcolumn(
-        Region::List,
-        (
-            xrow(
-                Region::Inline,
-                (
-                    tbtn(pal, "Harmonize", |s| s.harmonize()).flex(1.0),
-                    tbtn(pal, "Balance", |s| s.balance()).flex(1.0),
-                ),
-            ),
-            xrow(
-                Region::Inline,
-                (
-                    tbtn(pal, "Optimize", |s| s.optimize()).flex(1.0),
-                    tbtn(pal, "Add Extremes", |s| s.add_extremes()).flex(1.0),
-                ),
-            ),
-            xrow(
-                Region::Inline,
-                (
-                    tbtn(pal, "Round Corners", |s| s.round_corners()).flex(1.0),
-                    tbtn(pal, "Reverse", |s| s.reverse()).flex(1.0),
-                ),
-            ),
-            xrow(
-                Region::Inline,
-                (tbtn(pal, "Snap to Grid", |s| s.snap_to_dot_grid()).flex(1.0),),
-            ),
-            transform_parameter(
-                app,
+    let action = |text, command: fn(&mut Session) -> bool| {
+        RowButton::new(text, move |app| app.apply_op(command))
+    };
+    let rows = vec![
+        Row::ButtonRow([
+            action("Harmonize", Session::harmonize),
+            action("Balance", Session::balance),
+        ]),
+        Row::ButtonRow([
+            action("Optimize", Session::optimize),
+            action("Add Extremes", Session::add_extremes),
+        ]),
+        Row::ButtonRow([
+            action("Round Corners", Session::round_corners),
+            action("Reverse", Session::reverse),
+        ]),
+        Row::Secondary {
+            text: "Snap to Grid".into(),
+            on_click: click(|app| app.apply_op(Session::snap_to_dot_grid)),
+        },
+        Row::InlineField(
+            TextField::new(
                 "Slant °",
                 "",
                 app.inspector.slant_buf.clone(),
                 |app, value| app.inspector.slant_buf = value,
-                |app, value| {
-                    app.inspector.slant_buf = value;
-                    app.command_filter_slant();
-                },
-            ),
-            transform_parameter(
-                app,
-                "Stroke width",
+            )
+            .on_enter(|app, value| {
+                app.inspector.slant_buf = value;
+                app.command_filter_slant();
+            }),
+        ),
+        Row::InlineField(
+            TextField::new(
+                "Stroke Width",
                 "",
                 app.inspector.stroke_buf.clone(),
                 |app, value| app.inspector.stroke_buf = value,
-                |app, value| {
-                    app.inspector.stroke_buf = value;
-                    app.command_expand_stroke();
-                },
-            ),
-            transform_parameter(
-                app,
+            )
+            .on_enter(|app, value| {
+                app.inspector.stroke_buf = value;
+                app.command_expand_stroke();
+            }),
+        ),
+        Row::InlineField(
+            TextField::new(
                 "Offset ±",
                 "",
                 app.inspector.offset_buf.clone(),
                 |app, value| app.inspector.offset_buf = value,
-                |app, value| {
-                    app.inspector.offset_buf = value;
-                    app.command_filter_offset();
-                },
-            ),
-            transform_parameter(
-                app,
+            )
+            .on_enter(|app, value| {
+                app.inspector.offset_buf = value;
+                app.command_filter_offset();
+            }),
+        ),
+        Row::InlineField(
+            TextField::new(
                 "Extrude d,°",
                 "15,30",
                 app.inspector.extrude_buf.clone(),
                 |app, value| app.inspector.extrude_buf = value,
-                |app, value| {
-                    app.inspector.extrude_buf = value;
-                    app.command_filter_extrude();
-                },
-            ),
-            transform_parameter(
-                app,
+            )
+            .on_enter(|app, value| {
+                app.inspector.extrude_buf = value;
+                app.command_filter_extrude();
+            }),
+        ),
+        Row::InlineField(
+            TextField::new(
                 "Roughen s,h,v",
                 "15,15,10",
                 app.inspector.roughen_buf.clone(),
                 |app, value| app.inspector.roughen_buf = value,
-                |app, value| {
-                    app.inspector.roughen_buf = value;
-                    app.command_filter_roughen();
-                },
-            ),
+            )
+            .on_enter(|app, value| {
+                app.inspector.roughen_buf = value;
+                app.command_filter_roughen();
+            }),
         ),
+    ];
+    section_of(
+        app,
+        "Path Operations",
+        "Path Operations",
+        vec![Group::new("", rows)],
     )
-    .gap(Space::Sm)
+    .mount()
 }
 
 /// The LSB/RSB text-buffer strings for a session.
@@ -661,21 +522,8 @@ pub(crate) fn metric_bufs(session: &Session) -> (String, String) {
     }
 }
 
-/// A labeled path-operation button.
-pub(crate) fn tbtn(
-    pal: &Palette,
-    text: &'static str,
-    f: fn(&mut Session) -> bool,
-) -> impl WidgetView<Workspace> + use<> {
-    recipes::action(pal, text.into(), move |app: &mut Workspace| {
-        app.apply_op(f);
-    })
-}
-
 /// The selection's position and size about a reference point, also shown when no points are selected.
 pub(crate) fn coordinates_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    use recipes::{BoundsEditor, BoundsField, Group, Row};
-
     let positioned = app.inspector.coord_bounds.is_some();
     let bounds = BoundsEditor {
         reference: app.inspector.coord_quadrant,
@@ -697,7 +545,7 @@ pub(crate) fn coordinates_section(app: &Workspace) -> impl WidgetView<Workspace>
             |app, value| app.set_coord_size(false, value),
         ),
     };
-    recipes::section_of(
+    section_of(
         app,
         "Coordinates",
         "Coordinates",
@@ -707,289 +555,157 @@ pub(crate) fn coordinates_section(app: &Workspace) -> impl WidgetView<Workspace>
 }
 
 pub(crate) fn curves_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
     let view = app.view;
-    let curve_toggle = |name: &str, active: bool, on_click: fn(&mut Workspace)| {
-        recipes::toggle(pal, name.into(), active, on_click)
-    };
-    recipes::section(
-        app,
-        "Curves",
-        "Curves",
-        xcolumn(
-            Region::Form,
-            (
-                xrow(
-                    Region::Inline,
-                    (
-                        curve_toggle("Curvature Comb", view.comb, |app: &mut Workspace| {
-                            app.view.comb = !app.view.comb;
-                        })
-                        .flex(1.0),
-                        curve_toggle("Thickness", view.thickness, |app: &mut Workspace| {
-                            app.view.thickness = !app.view.thickness;
-                        })
-                        .flex(1.0),
-                    ),
-                ),
-                xrow(
-                    Region::Inline,
-                    (
-                        curve_toggle("Continuity", view.continuity, |app: &mut Workspace| {
-                            app.view.continuity = !app.view.continuity;
-                        })
-                        .flex(1.0),
-                        curve_toggle("Maintain G2", view.maintain_g2, |app: &mut Workspace| {
-                            app.view.maintain_g2 = !app.view.maintain_g2;
-                        })
-                        .flex(1.0),
-                    ),
-                ),
-                view.comb.then(|| {
-                    curve_toggle(
-                        "Flip Comb Side",
-                        view.comb_flipped,
-                        |app: &mut Workspace| app.view.comb_flipped = !app.view.comb_flipped,
-                    )
-                }),
-            ),
-        ),
-    )
+    let mut rows = vec![
+        toggle_row("Curvature Comb", view.comb, |app, checked| {
+            app.view.comb = checked
+        }),
+        toggle_row("Thickness", view.thickness, |app, checked| {
+            app.view.thickness = checked
+        }),
+        toggle_row("Continuity", view.continuity, |app, checked| {
+            app.view.continuity = checked
+        }),
+        toggle_row("Maintain G2", view.maintain_g2, |app, checked| {
+            app.view.maintain_g2 = checked
+        }),
+    ];
+    if view.comb {
+        rows.push(toggle_row(
+            "Flip Comb Side",
+            view.comb_flipped,
+            |app, checked| app.view.comb_flipped = checked,
+        ));
+    }
+    section_of(app, "Curves", "Curves", vec![Group::new("", rows)]).mount()
 }
 
-/// Measure: labels drawn over the outline in any tool, for handle and segment lengths, spans
-/// and side bearings. The Measure tool's own ruler needs none of them.
+/// Labels for handle and segment lengths, spans, and side bearings.
 pub(crate) fn measure_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
     let view = app.view;
-    recipes::section(
-        app,
-        "Measure",
-        "Measure",
-        xcolumn(
-            Region::Form,
-            (
-                xrow(
-                    Region::Inline,
-                    (
-                        recipes::toggle(
-                            pal,
-                            "Color".into(),
-                            view.colorize,
-                            |app: &mut Workspace| {
-                                app.view.colorize = !app.view.colorize;
-                            },
-                        ),
-                        recipes::toggle(
-                            pal,
-                            "Handles".into(),
-                            view.handles,
-                            |app: &mut Workspace| {
-                                app.view.handles = !app.view.handles;
-                            },
-                        ),
-                    ),
-                ),
-                xrow(
-                    Region::Inline,
-                    (
-                        recipes::toggle(
-                            pal,
-                            "Segments".into(),
-                            view.segments,
-                            |app: &mut Workspace| {
-                                app.view.segments = !app.view.segments;
-                            },
-                        ),
-                        recipes::toggle(
-                            pal,
-                            "Bearings".into(),
-                            view.bearings,
-                            |app: &mut Workspace| {
-                                app.view.bearings = !app.view.bearings;
-                            },
-                        ),
-                    ),
-                ),
-                // Lengths as sums of powers of two: 96 reads as 64+32. The
-                // web editor's habit, and the reason for the tier colors.
-                recipes::toggle(
-                    pal,
-                    "Popcount sums".into(),
-                    view.popcount,
-                    |app: &mut Workspace| {
-                        app.view.popcount = !app.view.popcount;
-                    },
-                ),
-            ),
-        ),
-    )
+    let rows = vec![
+        toggle_row("Color", view.colorize, |app, checked| {
+            app.view.colorize = checked
+        }),
+        toggle_row("Handles", view.handles, |app, checked| {
+            app.view.handles = checked
+        }),
+        toggle_row("Segments", view.segments, |app, checked| {
+            app.view.segments = checked
+        }),
+        toggle_row("Bearings", view.bearings, |app, checked| {
+            app.view.bearings = checked
+        }),
+        toggle_row("Popcount Sums", view.popcount, |app, checked| {
+            app.view.popcount = checked
+        }),
+    ];
+    section_of(app, "Measure", "Measure", vec![Group::new("", rows)]).mount()
 }
 
-/// Background: the UFO's background layer, and a reference glyph. Both
-/// are things to trace against, so both draw quietly and neither can be
-/// selected.
+/// The UFO's background layer and a reference glyph to trace against.
 pub(crate) fn background_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
-    recipes::section(
-        app,
-        "Background",
-        "Background",
-        xcolumn(
-            Region::Inline,
-            (
-                xrow(
-                    Region::Inline,
-                    (
-                        recipes::toggle(
-                            pal,
-                            "Background".into(),
-                            app.show_background,
-                            |app: &mut Workspace| {
-                                app.show_background = !app.show_background;
-                            },
-                        )
-                        .flex(1.0),
-                        recipes::toggle(
-                            pal,
-                            "Mark cloud".into(),
-                            app.show_mark_cloud,
-                            |app: &mut Workspace| {
-                                app.show_mark_cloud = !app.show_mark_cloud;
-                            },
-                        )
-                        .flex(1.0),
-                    ),
-                ),
-                xrow(
-                    Region::Inline,
-                    (
-                        recipes::action(pal, "Send to background".into(), |app: &mut Workspace| {
-                            app.send_to_background();
-                        })
-                        .flex(1.0),
-                    ),
-                ),
-                xrow(
-                    Region::Inline,
-                    (
-                        recipes::action(pal, "Swap".into(), |app: &mut Workspace| {
-                            app.swap_background();
-                        })
-                        .flex(1.0),
-                        recipes::action(pal, "Clear".into(), |app: &mut Workspace| {
-                            app.clear_background();
-                        })
-                        .flex(1.0),
-                    ),
-                ),
-                xrow(
-                    Region::Inline,
-                    (
-                        sized_box(label("Reference").color(pal.text_muted)).dims(Dimensions::new(
-                            Dim::Fixed(Length::px(design::TRANSFORM_LABEL_WIDTH)),
-                            Dim::Auto,
-                        )),
-                        recipes::field_bare(
-                            pal,
-                            "glyph name",
-                            app.inspector.reference_buf.clone(),
-                            |app, value| app.inspector.reference_buf = value,
-                            |app, value| app.inspector.reference_buf = value,
-                        )
-                        .flex(1.0),
-                    ),
-                ),
-            ),
+    let rows = vec![
+        toggle_row("Background", app.show_background, |app, checked| {
+            app.show_background = checked
+        }),
+        toggle_row("Mark Cloud", app.show_mark_cloud, |app, checked| {
+            app.show_mark_cloud = checked
+        }),
+        Row::Secondary {
+            text: "Send to Background".into(),
+            on_click: click(Workspace::send_to_background),
+        },
+        Row::ButtonRow([
+            RowButton::new("Swap", Workspace::swap_background),
+            RowButton::new("Clear", Workspace::clear_background),
+        ]),
+        Row::InlineField(
+            TextField::new(
+                "Reference",
+                "Glyph name",
+                app.inspector.reference_buf.clone(),
+                |app, value| app.inspector.reference_buf = value,
+            )
+            .on_enter(|app, value| app.inspector.reference_buf = value),
         ),
-    )
+    ];
+    section_of(app, "Background", "Background", vec![Group::new("", rows)]).mount()
+}
+
+fn toggle_row(caption: &str, checked: bool, on_toggle: fn(&mut Workspace, bool)) -> Row {
+    Row::Toggle {
+        caption: caption.into(),
+        checked,
+        on_toggle: Arc::new(on_toggle),
+    }
+}
+
+pub(crate) fn mark_row(app: &Workspace) -> Row {
+    let current = app
+        .selected
+        .and_then(|index| app.font.glyphs.get(index))
+        .and_then(|glyph| glyph.mark.clone());
+    Row::MarkSwatches {
+        current,
+        on_pick: Arc::new(Workspace::set_mark),
+    }
 }
 
 pub(crate) fn mark_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
-    let current = app
-        .selected
-        .and_then(|i| app.font.glyphs.get(i))
-        .and_then(|g| g.mark.clone());
-    let swatch = |mark_label: Option<String>, color: xilem::Color| {
-        let selected = mark_label == current;
-        sized_box(recipes::mark_swatch(
-            pal,
-            color,
-            selected,
-            mark_label.clone(),
-            move |app: &mut Workspace| {
-                app.set_mark(mark_label.clone());
-            },
-        ))
-        .dims(Dimensions::fixed(
-            ControlSize::Row.length(),
-            ControlSize::Row.length(),
-        ))
-    };
-    let marks: Vec<_> = app
-        .palette
-        .mark_list()
-        .into_iter()
-        .map(|(name, color)| swatch(Some(name), color))
-        .collect();
-    recipes::section(
+    section_of(
         app,
         "Mark",
         "Color",
-        xcolumn(
-            Region::Form,
-            (
-                xrow(Region::Inline, (swatch(None, pal.panel),)),
-                xrow(Region::List, marks),
-            ),
-        ),
+        vec![Group::new("", vec![mark_row(app)])],
     )
+    .mount()
 }
 
-/// The font's metadata, shown when no glyph is picked.
+/// The names and design metrics shown when no glyph is picked.
 pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
-    // The names and the design metrics; the export and hinting numbers go to
-    // Advanced below.
-    let rows: Vec<_> = app
+    let rows = app
         .font
         .info_rows()
         .into_iter()
         .take(8)
-        .map(|(name, value)| recipes::kv(pal, name.to_string(), value))
+        .map(|(name, value)| (name.into(), value))
         .collect();
-    recipes::section_with_header_height(
+    section_of_with_header_height(
         app,
         "Font info",
-        "Font info",
-        xcolumn(Region::List, rows),
+        "Font Info",
+        vec![Group::new("", vec![Row::KeyValue(rows)])],
         if matches!(app.mode, Mode::Graph) && app.collapsed.contains("Font info") {
             design::NODE_VIEW_SECTION_HEADER_HEIGHT
         } else {
             ControlSize::Row.px()
         },
     )
+    .mount()
 }
 
-/// The typo, hhea and win metrics: real, but not an overview of the
-/// font, so the section starts collapsed.
+/// The typo, hhea, and win metrics.
 pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let pal = &app.palette;
-    let rows: Vec<_> = app
+    let rows = app
         .font
         .info_rows()
         .into_iter()
         .skip(8)
-        .map(|(name, value)| recipes::kv(pal, name.to_string(), value))
+        .map(|(name, value)| (name.into(), value))
         .collect();
-    recipes::section(app, "Advanced", "Advanced", xcolumn(Region::List, rows))
+    section_of(
+        app,
+        "Advanced",
+        "Advanced",
+        vec![Group::new("", vec![Row::KeyValue(rows)])],
+    )
+    .mount()
 }
 
 #[cfg(test)]
 mod shaping_tests {
     use super::*;
-    use crate::application::design::recipes::Row;
     use crate::application::view::render::panel_resize_tests_support::workspace_for_layout;
 
     #[test]

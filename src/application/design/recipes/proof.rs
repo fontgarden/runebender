@@ -200,10 +200,7 @@ where
             text_input(value, on_change)
                 .placeholder(name)
                 .on_enter(on_enter)
-                .text_color(pal.text)
-                .caret_color(pal.text)
-                .background_color(pal.field())
-                .border_color(pal.field_outline),
+                .text_color(pal.text),
             pal.text,
         ))
         .dims(Dimensions::new(

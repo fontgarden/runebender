@@ -84,8 +84,7 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     if let Some(error) = &app.preview.proof_samples.error {
         groups.push(Group::new("", vec![Row::body_text(error.clone())]));
     }
-    // The inspector frames each section itself, so this is the plain folding section.
-    recipes::section(app, KEY, KEY, recipes::body_of(app, groups))
+    recipes::section_of(app, KEY, KEY, groups).mount()
 }
 
 /// The characters of `text` that no glyph of the font has, at most eight, as `U+05B8` codes.
