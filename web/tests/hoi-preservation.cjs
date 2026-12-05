@@ -8,7 +8,7 @@ const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
-const root = process.env.RUNEBENDER_HOI_SOURCE || path.join(__dirname, '../assets/font-sources/variable-fonts/HOIShapes');
+const root = process.env.RUNEBENDER_HOI_SOURCE || path.join(__dirname, '../../assets/font-sources/variable-fonts/HOIShapes');
 
 function readFiles(directory, files = []) {
   for (const entry of fs.readdirSync(directory).sort()) {

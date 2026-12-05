@@ -92,7 +92,7 @@ The full WebGPU and WebGL2 screenshots in this run were pixel-identical for both
 Destroying the WebGPU device after dragging an on-curve node switched the running editor to WebGL2 with the node still selected.
 Undo restored the original points, redo restored the edited points, and Save produced a ZIP that reopened with those coordinates.
 Only the edited GLIF changed across the 75-file project.
-The test also forced WebGL2 context loss and denied adapters at startup to exercise the final CPU fallback. [Regression test](../../web/gpu-fallback.cjs)
+The test also forced WebGL2 context loss and denied adapters at startup to exercise the final CPU fallback. [Regression test](../../web/tests/gpu-fallback.cjs)
 
 The local standard build now selects its presenter automatically.
 In headless tests on the M4 Pro, Chrome 158 and Playwright WebKit 27.2 selected WebGPU and Firefox 157 selected WebGL2.
@@ -114,7 +114,7 @@ The [per-backend measurements](../development/BENCHMARKS.md#webgpu-webgl2-and-ca
 ### 3. Carry real browser input through to Masonry
 
 The host forwards pointer identities, device kinds, pressure, coalesced samples, and cancellation through Linebender's [UI Events web adapter](https://docs.rs/ui-events-web/latest/ui_events_web/index.html).
-The Chromium touch regression exercises a committed point drag, an OS cancellation, and adding a second finger to zoom. [Input check](../../web/pointer-input.cjs)
+The Chromium touch regression exercises a committed point drag, an OS cancellation, and adding a second finger to zoom. [Input check](../../web/tests/pointer-input.cjs)
 Test mouse dragging, trackpad pan and zoom, pen drawing, and a second finger interrupting a drag.
 A cancelled drag must leave the source and undo history in the state specified by the shared tool.
 
@@ -122,7 +122,7 @@ Masonry now sends its AccessKit tree to the browser after a redraw.
 The host exposes named controls to assistive technology and sends focus, activation, and selection actions back to the originating widget.
 The focused field uses a browser textarea that mirrors the shared editor's text and selection in UTF-16 units.
 A keyboard user can navigate the glyph grid with arrow keys, open a glyph with Enter, and edit its inspector fields.
-Collapsed docks are stashed in Masonry so their controls leave both the keyboard path and the accessibility tree. [AccessKit adapter](../../src/application/browser/access.rs) · [Browser semantics](../../web/accessibility.js) · [Browser input regression](../../web/accessibility.cjs)
+Collapsed docks are stashed in Masonry so their controls leave both the keyboard path and the accessibility tree. [AccessKit adapter](../../src/application/browser/access.rs) · [Browser semantics](../../web/accessibility.js) · [Browser input regression](../../web/tests/accessibility.cjs)
 
 For release qualification, check inspector editing with a screen reader, then exercise the pen, the on-screen keyboard, and keyboard dismissal on physical hardware.
 Check mixed-script interface text and distinguish UI fallback coverage from missing glyphs in the project font.
@@ -137,7 +137,7 @@ The Proof view also dispatches its pinned reading specimens to the worker.
 Snapshot preparation and serialization and indexing of the returned font bytes still use the editor thread. [Font compiler](../../src/font/compiler/mod.rs) · [Browser compiler host](../../src/application/browser.rs) · [Worker](../../web/export-worker.js)
 
 The export test pauses the worker while the user undoes an edit and checks which outlines reach the downloaded font.
-The interpolation test holds completed worker replies across undo, redo, and opening a different project before releasing them. [Export regression](../../web/quality.cjs) · [Preview regression](../../web/hoi-editing.cjs)
+The interpolation test holds completed worker replies across undo, redo, and opening a different project before releasing them. [Export regression](../../web/tests/quality.cjs) · [Preview regression](../../web/tests/hoi-editing.cjs)
 On the M4 Pro in headless Chrome, five HOI Shapes edits produced 28,405-byte snapshots and a median worker round trip of 26.1 ms.
 The corresponding editor-thread poll, including snapshot preparation, serialization, and widget rebuilding, took a median 5.2 ms.
 One cold preview of the 863-glyph, two-master Virtua Grotesk project produced a 2.23 MB snapshot, a 21.8 ms editor-thread poll, and a 163.9 ms worker round trip.
@@ -158,7 +158,7 @@ Use the Weight slider to inspect intermediate locations.
 
 The November 28 local round-trip check opened a two-master Core designspace, edited an outline, undid and redid the edit, downloaded the source ZIP, and reopened it in a fresh browser context.
 Firefox presented through WebGL2, and installed Chrome and Playwright WebKit through WebGPU.
-Every run retained the edited coordinates and preserved the other 76 files byte for byte. [Reproducible round-trip](../../web/portable-source.cjs)
+Every run retained the edited coordinates and preserved the other 76 files byte for byte. [Reproducible round-trip](../../web/tests/portable-source.cjs)
 
 | Manual qualification | Status and acceptance check |
 | --- | --- |
@@ -167,7 +167,7 @@ Every run retained the edited coordinates and preserved the other 76 files byte 
 | Shipping Safari | Pending. The local Safari 26.6.2 WebDriver requires remote automation to be enabled before it can run an editing session. |
 
 Run the design session across desktop Chromium, Firefox, and WebKit, using each browser's available save path.
-Retain the existing [source round-trip](../../web/portable-source.cjs) and [recovery](../../web/recovery.cjs) checks, and repeat the interactive workflow on a Retina desktop and a touch or pen tablet.
+Retain the existing [source round-trip](../../web/tests/portable-source.cjs) and [recovery](../../web/tests/recovery.cjs) checks, and repeat the interactive workflow on a Retina desktop and a touch or pen tablet.
 Record browser-specific limitations and compare each result with the baseline before claiming parity.
 For potential upstream work, start with target-specific runtime features in Xilem, then the browser surface and input adapters proven above. [Current compatibility workaround](../../web/README.md#framework-compatibility) · [Linebender contribution notes](../upstream/linebender/README.md)
 

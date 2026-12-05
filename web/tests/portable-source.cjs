@@ -9,7 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { chromium, firefox, webkit } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
 
-const fixture = path.join(__dirname, '../tests/fixtures/core');
+const fixture = path.join(__dirname, '../../tests/fixtures/core');
 const masters = ['Core-Regular.ufo', 'Core-Bold.ufo'];
 const descriptor = 'Core.designspace';
 const attachment = 'références/notes.bin';
@@ -36,7 +36,7 @@ function createFamily(directory) {
   fs.writeFileSync(path.join(regular, 'glyphs', 'layerinfo.plist'),
     '<?xml version="1.0"?>\n<plist version="1.0"><dict><!-- Empty by choice. --></dict></plist>\n');
   fs.mkdirSync(path.join(directory, 'reference-fonts'));
-  fs.copyFileSync(path.join(__dirname, '../assets/fonts/VirtuaGrotesk-Regular.ttf'),
+  fs.copyFileSync(path.join(__dirname, '../../assets/fonts/VirtuaGrotesk-Regular.ttf'),
     path.join(directory, 'reference-fonts/reference.ttf'));
   fs.writeFileSync(path.join(directory, 'proof-samples.toml'),
     'defaults = false\n[sample.portable]\nlabel = "Portable specimen"\ntext = "A"\n');

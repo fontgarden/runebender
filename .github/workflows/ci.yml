@@ -254,15 +254,15 @@ jobs:
             curl --silent --fail --output /dev/null http://127.0.0.1:4326/ && break
             sleep 1
           done
-          node web/quality.cjs
-          node web/accessibility.cjs
-          node web/pointer-input.cjs
-          node web/folder.cjs
-          node web/hoi-editing.cjs
-          node web/hoi-preservation.cjs
-          node web/portable-source.cjs
-          node web/recovery.cjs
-          node web/menu-appearance.cjs
+          node web/tests/quality.cjs
+          node web/tests/accessibility.cjs
+          node web/tests/pointer-input.cjs
+          node web/tests/folder.cjs
+          node web/tests/hoi-editing.cjs
+          node web/tests/hoi-preservation.cjs
+          node web/tests/portable-source.cjs
+          node web/tests/recovery.cjs
+          node web/tests/menu-appearance.cjs
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

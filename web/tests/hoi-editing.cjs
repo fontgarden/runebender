@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
-const root = path.join(__dirname, '../assets/font-sources/variable-fonts/HOIShapes');
+const root = path.join(__dirname, '../../assets/font-sources/variable-fonts/HOIShapes');
 function readFiles(directory, files = []) {
   for (const entry of fs.readdirSync(directory).sort()) {
     const full = path.join(directory, entry);
@@ -211,7 +211,7 @@ function readFiles(directory, files = []) {
       await page.evaluate(() => { window.holdPreviewReplies = false; });
     }
     await editAndHoldPreview(3, 'Ease Out');
-    const reference = [...fs.readFileSync(path.join(__dirname, '../assets/fonts/VirtuaGrotesk-Regular.ttf'))];
+    const reference = [...fs.readFileSync(path.join(__dirname, '../../assets/fonts/VirtuaGrotesk-Regular.ttf'))];
     const samples = label => [...Buffer.from(`defaults = false\n[sample.package]\nlabel = "${label}"\ntext = "AAA"\n`)];
     await open([...files,
       ['sources/proof-samples.toml', samples('Project specimen')],

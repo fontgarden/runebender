@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // Profile overview Grid and List on the same large UFO, using the browser's normal UI handlers.
-// Usage: node web/list-bench.cjs [512,2048] [12] against the Playwright test site.
+// Usage: node web/tests/list-bench.cjs [512,2048] [12] against the Playwright test site.
 // Set RUNEBENDER_LIST_UFO to import a real UFO, and RUNEBENDER_LIST_RENDERER for webgl2 or cpu.
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');

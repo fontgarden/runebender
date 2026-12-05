@@ -92,7 +92,7 @@ They do not change these baseline UFOs or Virtua.
 After building and serving `web/`, use the Playwright environment described in `web/README.md` and run:
 
 ```sh
-node web/hoi-preservation.cjs
+node web/tests/hoi-preservation.cjs
 ```
 
 This checks the actual browser host with the same baseline and makes no font-file writes.

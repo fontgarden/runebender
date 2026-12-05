@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
 const path = require('node:path');
 const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
-const fonts = process.env.RUNEBENDER_TEST_FONTS || path.join(__dirname, '../../virtua-grotesk/sources');
+const fonts = process.env.RUNEBENDER_TEST_FONTS || path.join(__dirname, '../../../virtua-grotesk/sources');
 function readTree(root, directory, out) {
   for (const name of fs.readdirSync(directory).sort()) {
     if (name.startsWith('.')) continue;
@@ -58,7 +58,7 @@ async function checkDemoCopy(page) {
   const [download] = await Promise.all([
     page.waitForEvent('download'), page.keyboard.press('Control+Shift+s'),
   ]);
-  const demo = path.join(__dirname, '../assets/font-sources/variable-fonts/VirtuaGrotesk');
+  const demo = path.join(__dirname, '../../assets/font-sources/variable-fonts/VirtuaGrotesk');
   execFileSync('python3', ['-c', `
 import pathlib, sys, zipfile
 source = pathlib.Path(sys.argv[2])

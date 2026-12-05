@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 // Compare scrolling the bundled glyph grid and dragging a point in its exclam glyph.
-// Usage: node web/renderer-bench.cjs [webgpu,webgl2,cpu] [1,2]
+// Usage: node web/tests/renderer-bench.cjs [webgpu,webgl2,cpu] [1,2]
 // Set RUNEBENDER_DEMO_URL to the editor and RUNEBENDER_CHROME to an installed Chrome.
 const assert = require('node:assert/strict');
 const { chromium, firefox, webkit } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');

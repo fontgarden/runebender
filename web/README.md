@@ -32,7 +32,7 @@ The browser exposes the shared Masonry widget tree through AccessKit.
 Use the arrow keys on the glyph grid to change selection and press Enter to open the glyph.
 Assistive technology can also identify, select, and open individual visible glyph cells.
 Text fields expose their current contents and selection to browser input, including clipboard and composition events.
-Run `node web/accessibility.cjs` with the Playwright settings below to exercise the grid, inspector, Unicode text editing, and collapsed panels.
+Run `node web/tests/accessibility.cjs` with the Playwright settings below to exercise the grid, inspector, Unicode text editing, and collapsed panels.
 
 ## Open and save editable sources
 
@@ -78,14 +78,14 @@ When all recovery slots belong to open tabs, another tab cannot create a checkpo
 Open the editor URL with `?ephemeral=1` to edit without reading or writing local checkpoints or remembered folder handles.
 Selection, undo history, and graph-panel work are session-only.
 
-Run `node web/folder.cjs` with the Playwright variables below to check the opening demo and folder import.
+Run `node web/tests/folder.cjs` with the Playwright variables below to check the opening demo and folder import.
 The check compares the demo ZIP with every bundled source file, selects an Arabic final form and both combining marks in the opening proof, and exercises Regular, Bold, and an intermediate weight.
 It then opens the Virtua Grotesk sources through the test hooks, edits a point, and compares the saved file set with the opened one.
 
-Run `node web/hoi-preservation.cjs` against the built editor to check that HOI Shapes opens and all 18 unchanged GLIFs retain their exact bytes in a browser save package.
+Run `node web/tests/hoi-preservation.cjs` against the built editor to check that HOI Shapes opens and all 18 unchanged GLIFs retain their exact bytes in a browser save package.
 The check also copies the family into Chromium's temporary origin-private file system with Save As and reopens it.
 It exercises ordinary Save after both a failed and a successful copy of a standalone UFO.
-Run `node web/hoi-editing.cjs` to exercise the interpolation tool with real pointer and keyboard input at 1280 × 800, DPR 1.
+Run `node web/tests/hoi-editing.cjs` to exercise the interpolation tool with real pointer and keyboard input at 1280 × 800, DPR 1.
 It covers trajectory and control dragging, cancellation, selection, easing, scrubbing, compiled comparison, a read-only filled preview, history, interval scope, and save/reopen with all 18 GLIFs unchanged.
 It also delays preview-worker replies across edits and document replacement, and opens the shared Proof view.
 Set `RUNEBENDER_HOI_PROOF_DIR` to save a screenshot of the authored result.
@@ -121,19 +121,19 @@ The Canvas2D fallback reuses its RGBA image and passes a borrowed Wasm byte view
 The browser host keeps keyboard and pointer input on the original canvas and replaces only the visual surface when a device or context is lost.
 The open project, selection, and undo history belong to the same Rust editor throughout.
 
-With the GPU build served on port 4326 and Playwright installed, run `node web/gpu-fallback.cjs` in an environment with working WebGPU and WebGL2.
+With the GPU build served on port 4326 and Playwright installed, run `node web/tests/gpu-fallback.cjs` in an environment with working WebGPU and WebGL2.
 Set `RUNEBENDER_ENGINE=webkit` for Playwright WebKit, `RUNEBENDER_CHROME` to select a Chrome executable and `RUNEBENDER_PROOFS` to save the compositor screenshots.
 The test compares the glyph grid, a cubic outline, and its control points against the CPU reference.
 It drags a point, destroys the WebGPU device, checks the edited outline on WebGL2, undoes and redoes the move, and saves through the portable source workflow.
 It reopens the extracted ZIP in a fresh browser session and compares every source file with the original.
 It also forces WebGL context loss during the session and tests automatic startup with unavailable adapters.
 
-Run `node web/renderer-bench.cjs` against the same server to compare the three presenters at 1× and 2× density.
+Run `node web/tests/renderer-bench.cjs` against the same server to compare the three presenters at 1× and 2× density.
 Each workload scrolls the bundled Virtua grid or drags a point of `exclam` through the browser input handlers for 72 animation callbacks.
 Each JSON row reports the median, p95, and maximum render-call duration, input dispatch to draw-callback return, and interval between painted animation callbacks after eight warmup repaints.
 The latter two metrics include browser scheduling, and none measures the time at which the display presents a pixel.
 The first positional argument selects backends and the second selects densities.
-For example, `RUNEBENDER_ENGINE=firefox node web/renderer-bench.cjs webgl2,cpu 2` exercises both Firefox fallback paths at Retina resolution.
+For example, `RUNEBENDER_ENGINE=firefox node web/tests/renderer-bench.cjs webgl2,cpu 2` exercises both Firefox fallback paths at Retina resolution.
 Use `RUNEBENDER_DEMO_URL` to select the build and `RUNEBENDER_CHROME` for an installed Chrome.
 
 ## Installable web app
@@ -184,6 +184,9 @@ Redistribute the [Fontspector notices and source links](licenses/fontspector/NOT
 
 ## Browser quality checks
 
+The `tests/` folder holds the Playwright checks, benchmarks, and their helpers.
+These Node.js scripts use the CommonJS `.cjs` extension.
+
 Build with `./web/build.sh`, then serve `web/` on port 4326. The build enables
 WebAssembly SIMD so Vello CPU uses its vectorized renderer. No WebGPU or
 cross-origin-isolation headers are required. Browser dependencies remain separate
@@ -204,7 +207,7 @@ To run them locally, install the pinned version once:
 (cd web && npm ci && npx playwright install chromium firefox webkit)
 python3 web/prepare.py --test-site
 python3 -m http.server 4326 --bind 127.0.0.1 --directory web &
-node web/quality.cjs
+node web/tests/quality.cjs
 ```
 
 `folder.cjs` also needs `RUNEBENDER_TEST_FONTS`.
@@ -228,7 +231,6 @@ Environment variables:
 - `RUNEBENDER_DPRS`: comma-separated display densities, default `1,2,1.25`.
 - `RUNEBENDER_PROOFS`: save screenshots and frame timing measurements here.
 
-`smoke.cjs` and `themes.cjs` remain aliases for this shared check, at 1×.
 Checks that call the editor's file test hooks use the generated `web/target/test-site/` site.
 Regenerate the test site after editing the browser host or its HTML, and serve it only for local tests.
 Browser frame timings are local measurements, not guarantees for other machines.
@@ -240,19 +242,19 @@ and focus events keep it in sync. Mouse motion is coalesced per animation frame;
 only requested repaints run the renderer.
 Linebender’s UI Events web adapter carries mouse, pen, and touch events into Masonry.
 A cancelled pointer or a second touch cancels the active drawing gesture on the outline canvas, and a two-finger spread zooms the glyph.
-`node web/pointer-input.cjs` exercises these paths with Chromium touch input.
+`node web/tests/pointer-input.cjs` exercises these paths with Chromium touch input.
 A hidden text area bridges paste, composition, and software-keyboard insertions and deletions to the focused widget.
 The bundled Graph example is editable in memory.
 Executing its proof and export workflow requires the desktop application.
 
-Run `node web/portable-source.cjs` to edit and reopen a downloaded two-master family in Firefox, WebKit, and Chromium.
+Run `node web/tests/portable-source.cjs` to edit and reopen a downloaded two-master family in Firefox, WebKit, and Chromium.
 The check compares the entire file inventory and every untouched file byte-for-byte and exercises the permission fallback in Chromium.
-Run `node web/recovery.cjs` to close an edited tab, recover its committed checkpoint in a new tab, and compare the downloaded sources with the originals.
+Run `node web/tests/recovery.cjs` to close an edited tab, recover its committed checkpoint in a new tab, and compare the downloaded sources with the originals.
 It exercises edits in both masters, undo, interrupted writes and retries, older full-package checkpoints, and unapplied feature text.
-Run `node web/recovery-bench.cjs` to compare full and incremental checkpoints after the same six point edits in the bundled Virtua designspace.
+Run `node web/tests/recovery-bench.cjs` to compare full and incremental checkpoints after the same six point edits in the bundled Virtua designspace.
 The benchmark reports synchronous capture and elapsed time through the IndexedDB commit, with the first full checkpoint shown separately.
 
-For menu appearance checks, run `node web/menu-appearance.cjs` with the same
+For menu appearance checks, run `node web/tests/menu-appearance.cjs` with the same
 Playwright/Chrome variables and `RUNEBENDER_PROOFS` set to a capture directory.
 The browser uses the shared in-window header; macOS normally keeps its OS menus.
 

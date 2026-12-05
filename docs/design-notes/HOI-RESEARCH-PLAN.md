@@ -97,9 +97,9 @@ Normal interpolation remains available for fonts without scoped records and for 
 | `cargo doc --lib --no-deps --locked` | Passed |
 | `cargo fmt --all --check`, `git diff --check`, copyright headers | Passed; new untracked Rust headers checked separately |
 | `./web/build.sh` | Passed using the pinned browser dependencies and wasm-bindgen 0.2.127 |
-| `node web/hoi-preservation.cjs` | Passed in headless Chrome: HOI Shapes opened with six glyphs and all 18 original GLIFs were retained byte-for-byte |
+| `node web/tests/hoi-preservation.cjs` | Passed in headless Chrome: HOI Shapes opened with six glyphs and all 18 original GLIFs were retained byte-for-byte |
 | Synthetic fontmake validation and variable compilation | Passed again after removing the redundant source-copy flags |
-| `RUNEBENDER_DPRS=1 node web/quality.cjs` | Failed twice at line 115: active splitter cursor was `default`, expected `ew-resize` |
+| `RUNEBENDER_DPRS=1 node web/tests/quality.cjs` | Failed twice at line 115: active splitter cursor was `default`, expected `ew-resize` |
 
 These are 119 passing selected Rust tests, not a claim that the complete workspace runtime suite was run.
 The broader browser check reached outline editing, compilation, undo/redo, and zoom before failing at the splitter assertion.
@@ -149,7 +149,7 @@ Extreme finite controls that overflow the curvature calculation fail explicitly 
 - The actual headless Chromium host opens both baseline and authored HOI Shapes packages and retains all 18 original GLIF byte sequences on save.
   Scoped records remain in the existing source package through the browser's incremental save contract; an unchanged Designspace is omitted from the write set.
   Metadata edits and their serialization/reopen are covered by the native memory-package and filesystem tests.
-- The broader `web/quality.cjs` check at 1× again reaches the existing `web/quality.cjs:115` failure: the active splitter reports `default` instead of `ew-resize`.
+- The broader `web/tests/quality.cjs` check at 1× again reaches the existing `web/tests/quality.cjs:115` failure: the active splitter reports `default` instead of `ew-resize`.
   It reaches outline editing, compiled export, undo/redo, and zoom first, but this is not a complete browser interaction pass.
 - A rendered comparison of actual variable-font outlines and the exact evaluator was inspected headlessly.
   Source endpoints agree, the authored movement is visible at interior weights, and the ring retains both contours.
@@ -176,7 +176,7 @@ The SVG overlays ordinary interpolation in gray, exact evaluated outlines in blu
 A locally rendered `comparison.png` accompanies this run; the SVG is the reproducible vector artifact.
 The authored package can now be opened in the Phase 3 tool for direct trajectory editing.
 
-After building and serving `web/`, run `node web/hoi-preservation.cjs` with the usual Playwright/Chrome variables.
+After building and serving `web/`, run `node web/tests/hoi-preservation.cjs` with the usual Playwright/Chrome variables.
 Set `RUNEBENDER_HOI_SOURCE="$PWD/target/hoi-phase2-proof/source"` to repeat the same check on the authored package.
 
 Coordinate-based static snapshots retain default-source naming, and named static exports use the instance's names and style metadata.
@@ -215,14 +215,14 @@ A Gray headless capture was inspected; endpoint labels use the UI font's support
 The first browser workflow exposed a missing keyboard-focus fallback after panel clicks.
 The browser host now refreshes the actual menu widget as the fallback after rebuild, matching the native Xilem driver's behavior through the browser's extra widget wrappers.
 The final browser build and strict browser Clippy pass.
-`web/hoi-editing.cjs` passes with real pointer and keyboard input: direct bending, independent cubic-control editing, Escape, Shift multi-selection, group nudging, easing, scrubbing, compiled comparison, reset, neighboring-interval scope, Undo/Redo after panel actions, and save/reopen.
+`web/tests/hoi-editing.cjs` passes with real pointer and keyboard input: direct bending, independent cubic-control editing, Escape, Shift multi-selection, group nudging, easing, scrubbing, compiled comparison, reset, neighboring-interval scope, Undo/Redo after panel actions, and save/reopen.
 The saved package retains all 18 GLIFs byte-for-byte.
-`web/hoi-preservation.cjs` also passes on the baseline fixture.
+`web/tests/hoi-preservation.cjs` also passes on the baseline fixture.
 The final Gray browser screenshot was inspected at `target/hoi-phase3-proof/editor.png`; it shows selected trajectory controls, the exact outline, the current compiled overlay, and matching proof previews.
 A native headless capture is retained at `target/hoi-phase3-proof/native-editor.png`.
 These are automated technical checks; native foreground pointer/IME/accessibility behavior and Eli's design judgment remain separate from this evidence.
 
-The general `web/quality.cjs` run at DPR 1 still stops at its pre-existing line-115 splitter-cursor assertion: `default` instead of `ew-resize` during a resize drag.
+The general `web/tests/quality.cjs` run at DPR 1 still stops at its pre-existing line-115 splitter-cursor assertion: `default` instead of `ew-resize` during a resize drag.
 This was reproduced before Phase 3 and was not suppressed or reported as passing.
 No full release suite or deployment is claimed.
 All 3,135 Virtua source files and all 36 baseline HOI Shapes files still match the Phase 3 starting SHA-256 manifests.
@@ -290,7 +290,7 @@ It starts with the same three masters and ordinary interpolation as HOI Shapes.
 The separate HOIShapes baseline remains available for automated tests.
 This replaces the earlier instructions to use a temporary copy under `target/` or launch with environment variables.
 
-For automated browser checks, use `web/hoi-editing.cjs` with the Playwright variables in `web/README.md`.
+For automated browser checks, use `web/tests/hoi-editing.cjs` with the Playwright variables in `web/README.md`.
 Set `RUNEBENDER_HOI_PROOF_DIR` to retain its screenshot.
 
 

@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { chromium } = require(process.env.RUNEBENDER_PLAYWRIGHT || 'playwright');
 
-const fixture = path.join(__dirname, '../assets/font-sources/variable-fonts/HOIShapes');
+const fixture = path.join(__dirname, '../../assets/font-sources/variable-fonts/HOIShapes');
 const url = process.env.RUNEBENDER_DEMO_URL || 'http://127.0.0.1:4326/';
 const testUrl = process.env.RUNEBENDER_TEST_URL || 'http://127.0.0.1:4326/target/test-site/';
 const boxPath = master => `HOIShapes-${master}.ufo/glyphs/box.glif`;
