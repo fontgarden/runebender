@@ -9,6 +9,10 @@ Its renderer applies the [shared measurements](../src/application/design/tokens.
 
 Panels are one part of the design system.
 Its entry point is [`src/application/design/mod.rs`](../src/application/design/mod.rs).
+Keep the glyph and the current editing task visually prominent, even when the window is dense with controls.
+A person or an agent adding a section should be able to follow an existing recipe and supply its labels, values, and actions.
+Fix recurring styling or interaction problems in the shared recipe or control so every section that uses it benefits.
+
 Styles come from three layers:
 
 1. The theme files in `assets/themes/default/` give every color and shape value.
@@ -170,6 +174,11 @@ A theme can override one measurement and inherit the rest.
 The `[geometry]` table controls panel outlines and dividers with `stroke`, and panel shadows with `shadowOffset` (0–8 pixels) and `shadowOpacity` (0–1).
 
 ## Built-in theme baseline
+
+When reviewing themes, start in the editor with the same glyph, viewport, and panels open in each theme.
+Compare canvas legibility, the balance between the glyph and surrounding controls, and the appearance of disabled and keyboard-focused controls.
+Use Coordinates with and without a selection and Transformations with enabled and disabled commands to check those states in context.
+Adjust the semantic role responsible for a recurring issue while preserving the theme's palette and drawing style.
 
 Theme files begin with `formatVersion`, `id`, and `name`, followed by the Base UI and Rainbow palette definitions.
 The built-in Rainbow palette contains the seven mark-picker hues: red, orange, yellow, green, blue, purple, and pink.
