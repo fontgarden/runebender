@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn canonical_component_decomposition_resolves_nested_metadata_safely() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -84,7 +84,7 @@ fn canonical_component_decomposition_resolves_nested_metadata_safely() {
     for glyph in [base.clone(), middle, target, empty_base, empty_target] {
         font.default_layer_mut().insert_glyph(glyph);
     }
-    let source_path = scratch.0.join("DecomposeComponents.ufo");
+    let source_path = scratch.path().join("DecomposeComponents.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project

@@ -3,9 +3,6 @@
 
 //! Executable coverage for the reviewed UFO/Designspace preservation allowlist.
 
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 use norad::{
     AffineTransform, Anchor, Color, Component, Contour, ContourPoint, Font, Glyph, Guideline,
     Identifier, Image, Line, Name, PointType,
@@ -13,31 +10,10 @@ use norad::{
 use runebender::font::project::Project;
 use runebender::font::variable::SourceId;
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "runebender-source-format-allowlist-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 #[test]
 fn populated_ufo_allowlist_survives_canonical_edit_save_and_reopen() {
-    let scratch = Scratch::new();
-    let path = scratch.0.join("Allowlist.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("Allowlist.ufo");
     let font = populated_font();
     font.save(&path).unwrap();
     std::fs::create_dir(path.join("vendor")).unwrap();

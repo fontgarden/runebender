@@ -4,7 +4,7 @@
 use super::*;
 
 #[test]
-fn canonical_selection_transform_matches_legacy_geometry_atomically() {
+fn selection_transform_is_atomic() {
     let (_scratch, mut project, _fonts) = adversarial_fixture();
     let layer_id = project
         .document_source(SourceId(0))
@@ -105,7 +105,7 @@ fn canonical_selection_transform_matches_legacy_geometry_atomically() {
 }
 
 #[test]
-fn canonical_point_drag_matches_legacy_handle_behavior_atomically() {
+fn point_drag_carries_handles_and_rejects_invalid_edits_atomically() {
     fn curve_glyph(name: &str) -> Glyph {
         let point = |x, y, typ, smooth| ContourPoint::new(x, y, typ, smooth, None, None);
         let mut glyph = Glyph::new(name);
@@ -126,13 +126,13 @@ fn canonical_point_drag_matches_legacy_handle_behavior_atomically() {
         glyph
     }
 
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(curve_glyph("drag"));
     font.default_layer_mut().insert_glyph(glyph("other", 0.0));
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("PointDrag.ufo"),
+        scratch.path().join("PointDrag.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project
@@ -290,7 +290,7 @@ fn canonical_point_drag_matches_legacy_handle_behavior_atomically() {
 }
 
 #[test]
-fn canonical_smoothing_and_sidebearing_shift_match_legacy_geometry_atomically() {
+fn smoothing_and_sidebearing_edits_are_atomic() {
     let (_scratch, mut project, _fonts) = adversarial_fixture();
     let layer_id = project
         .document_source(SourceId(0))

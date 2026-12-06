@@ -4,7 +4,6 @@
 //! Canonical glyph-layer metadata preserves exact UFO payloads until a typed edit.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use runebender::font::DocumentEditError;
 use runebender::font::history::HistoryDirection;
@@ -14,27 +13,6 @@ use runebender::font::model::glyph_metadata::{
 };
 use runebender::font::project::{DocumentEditOutcome, Project, SourceInput};
 use runebender::font::variable::{GlyphLayerAddress, SourceId};
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "runebender-layer-metadata-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn source_metaballs() -> Metaballs {
     Metaballs {
@@ -214,8 +192,8 @@ fn layer_metadata_reads_writes_and_replays_atomically() {
 
 #[test]
 fn semantic_mark_updates_both_keys_atomically_and_survives_save() {
-    let scratch = Scratch::new();
-    let path = scratch.0.join("SemanticMark.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("SemanticMark.ufo");
     let mut font = norad::Font::new();
     let mut glyph = norad::Glyph::new("A");
     glyph.lib.insert(

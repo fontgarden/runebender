@@ -7,7 +7,7 @@ use super::*;
 fn canonical_contour_reversal_preserves_identities_metadata_and_storage() {
     use kurbo::Shape as _;
 
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -61,7 +61,7 @@ fn canonical_contour_reversal_preserves_identities_metadata_and_storage() {
     font.default_layer_mut().insert_glyph(glyph);
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("ReverseContours.ufo"),
+        scratch.path().join("ReverseContours.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project
@@ -256,7 +256,7 @@ fn canonical_contour_reversal_reports_symmetric_noop() {
 
 #[test]
 fn canonical_contour_start_reorders_without_replacing_points() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -294,7 +294,7 @@ fn canonical_contour_start_reorders_without_replacing_points() {
     font.default_layer_mut().insert_glyph(glyph);
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("SetContourStart.ufo"),
+        scratch.path().join("SetContourStart.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project
@@ -380,7 +380,7 @@ fn canonical_contour_start_reorders_without_replacing_points() {
 
 #[test]
 fn canonical_contour_open_close_produces_persistable_topology() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -428,7 +428,7 @@ fn canonical_contour_open_close_produces_persistable_topology() {
     glyph.contours = vec![cubic, open, quadratic, singleton];
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(glyph);
-    let source_path = scratch.0.join("ToggleContours.ufo");
+    let source_path = scratch.path().join("ToggleContours.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project

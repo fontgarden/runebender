@@ -15,8 +15,8 @@ fn mapped_axes_sources_and_instances_use_the_same_coordinates() {
 
 #[test]
 fn single_source_constructors_expose_canonical_source_metadata() {
-    let scratch = Scratch::new();
-    let new_path = scratch.0.join("New.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let new_path = scratch.path().join("New.ufo");
     let new_project = Project::new_font(new_path);
 
     let mut direct_font = Font::new();
@@ -26,11 +26,11 @@ fn single_source_constructors_expose_canonical_source_metadata() {
         .insert_glyph(glyph("A", 0.0));
     let direct_project = Project::from_source(SourceInput::from_font(
         direct_font.clone(),
-        scratch.0.join("Direct.ufo"),
+        scratch.path().join("Direct.ufo"),
     ))
     .expect("valid source fixture");
 
-    let loaded_path = scratch.0.join("Loaded.ufo");
+    let loaded_path = scratch.path().join("Loaded.ufo");
     direct_font.save(&loaded_path).unwrap();
     let loaded_project = Project::load(&loaded_path).unwrap();
 
@@ -180,7 +180,7 @@ fn canonical_glyph_entries_match_the_ufo_codec_projection() {
 
 #[test]
 fn canonical_glyph_entries_keep_intrinsic_paint_when_components_do_not_resolve() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let mut font = Font::new();
     let mut glyph = glyph("broken", 0.0);
     glyph.components.push(Component::new(
@@ -194,8 +194,11 @@ fn canonical_glyph_entries_keep_intrinsic_paint_when_components_do_not_resolve()
     );
     font.default_layer_mut().insert_glyph(glyph);
     let projected = codec_glyph_path(&font, font.get_glyph("broken").unwrap());
-    let project = Project::from_source(SourceInput::from_font(font, scratch.0.join("Broken.ufo")))
-        .expect("valid source fixture");
+    let project = Project::from_source(SourceInput::from_font(
+        font,
+        scratch.path().join("Broken.ufo"),
+    ))
+    .expect("valid source fixture");
 
     let entry = project
         .document_source_glyph_entry(SourceId(0), "broken")
@@ -212,7 +215,7 @@ fn canonical_glyph_entries_keep_intrinsic_paint_when_components_do_not_resolve()
 
 #[test]
 fn canonical_glyph_entries_preserve_custom_marks_without_a_palette() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let mut font = Font::new();
     let mut custom = glyph("custom", 0.0);
     custom.lib.insert(
@@ -224,8 +227,11 @@ fn canonical_glyph_entries_preserve_custom_marks_without_a_palette() {
         plist::Value::String("0.93,0.45,0.2,1".into()),
     );
     font.default_layer_mut().insert_glyph(custom);
-    let project = Project::from_source(SourceInput::from_font(font, scratch.0.join("Marks.ufo")))
-        .expect("valid source fixture");
+    let project = Project::from_source(SourceInput::from_font(
+        font,
+        scratch.path().join("Marks.ufo"),
+    ))
+    .expect("valid source fixture");
 
     let entry = project
         .document_source_glyph_entry(SourceId(0), "custom")
@@ -315,13 +321,13 @@ fn all_source_codepoint_edits_publish_once_and_round_trip_exactly() {
     assert_eq!(project.document_revision(), revision);
 
     project.save().unwrap();
-    let reloaded = Project::load(&scratch.0.join("Font.designspace")).unwrap();
+    let reloaded = Project::load(&scratch.path().join("Font.designspace")).unwrap();
     assert_eq!(reloaded.document_glyph_codepoints("A"), Some(expected));
 }
 
 #[test]
 fn all_source_codepoint_edit_rejects_a_later_missing_layer_without_mutation() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let doc = designspace_from_str(DESIGNSPACE).unwrap();
     let mut project = Project::from_designspace(doc, |filename| {
         let mut font = Font::new();
@@ -329,7 +335,7 @@ fn all_source_codepoint_edit_rejects_a_later_missing_layer_without_mutation() {
             font.default_layer_mut().insert_glyph(glyph("A", 0.0));
             font.layers.new_layer("intermediate").unwrap();
         }
-        Ok(SourceInput::from_font(font, scratch.0.join(filename)))
+        Ok(SourceInput::from_font(font, scratch.path().join(filename)))
     })
     .unwrap();
     let snapshot = project.document_snapshot();

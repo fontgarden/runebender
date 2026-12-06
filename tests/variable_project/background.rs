@@ -5,8 +5,8 @@ use super::*;
 
 #[test]
 fn background_copy_swap_clear_are_atomic_undoable_and_persistable() {
-    let scratch = Scratch::new();
-    let source_path = scratch.0.join("BackgroundTransactions.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = scratch.path().join("BackgroundTransactions.ufo");
     let contour = |offset: f64| {
         Contour::new(
             vec![
@@ -251,8 +251,8 @@ fn variable_background_transaction_replays_through_shared_group_history() {
 
 #[test]
 fn background_copy_transfers_object_metadata_and_swap_retains_shape_order() {
-    let scratch = Scratch::new();
-    let source_path = scratch.0.join("BackgroundContourMetadata.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = scratch.path().join("BackgroundContourMetadata.ufo");
     let contour = |offset: f64, label: &str, identifier: &str| {
         let mut contour = Contour::new(
             vec![

@@ -137,7 +137,7 @@ fn layer_edits_and_history_round_trip_all_source_data() {
         .map(|i| project.encode_ufo_source(SourceId(i)).unwrap())
         .collect();
     project.save().unwrap();
-    let reloaded = Project::load(&scratch.0.join("Font.designspace")).unwrap();
+    let reloaded = Project::load(&scratch.path().join("Font.designspace")).unwrap();
     assert_eq!(
         reloaded.document_designspace(),
         project.document_designspace()
@@ -167,9 +167,9 @@ fn exact_values_and_object_metadata_survive_import_edit_undo_and_save() {
     let original = fonts.get("Regular.ufo").unwrap();
     assert_adversarial_source(&project.encode_ufo_source(SourceId(0)).unwrap(), original);
 
-    assert!(project.set_initial_designspace_path(scratch.0.join("Font.designspace")));
+    assert!(project.set_initial_designspace_path(scratch.path().join("Font.designspace")));
     project.save().unwrap();
-    let mut reloaded = Project::load(&scratch.0.join("Font.designspace")).unwrap();
+    let mut reloaded = Project::load(&scratch.path().join("Font.designspace")).unwrap();
     assert_adversarial_source(&reloaded.encode_ufo_source(SourceId(0)).unwrap(), original);
 
     let layer = LayerId {
@@ -241,7 +241,7 @@ fn exact_values_and_object_metadata_survive_import_edit_undo_and_save() {
     );
 
     reloaded.save().unwrap();
-    let saved = Project::load(&scratch.0.join("Font.designspace")).unwrap();
+    let saved = Project::load(&scratch.path().join("Font.designspace")).unwrap();
     let mut expected = original.clone();
     expected.default_layer_mut().insert_glyph(edited_a);
     assert_adversarial_source(&saved.encode_ufo_source(SourceId(0)).unwrap(), &expected);

@@ -4,11 +4,10 @@
 //! Regression contracts for canonical curve conversion.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::Path;
 
 use kurbo::ParamCurve as _;
-use norad::{Anchor, Component, Contour, ContourPoint, Font, Glyph, Name, PointType};
+use norad::{Anchor, Component, Font, Glyph, Name, PointType};
 use runebender::font::history::HistoryDirection;
 use runebender::font::project::{
     DocumentEditOutcome, DocumentHistoryReplayOutcome, Project, SourceInput,
@@ -16,54 +15,9 @@ use runebender::font::project::{
 use runebender::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 use runebender::font::{DocumentEditError, LayerPointType};
 
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "runebender-curve-conversion-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn object_lib(label: &str) -> plist::Dictionary {
-    let mut lib = plist::Dictionary::new();
-    lib.insert("com.example.owner".into(), label.into());
-    lib
-}
-
-fn point(x: f64, y: f64, typ: PointType, label: &str) -> ContourPoint {
-    let mut point = ContourPoint::new(
-        x,
-        y,
-        typ,
-        false,
-        Some(Name::new(label).unwrap()),
-        Some(norad::Identifier::new(&format!("point-{label}")).unwrap()),
-    );
-    point.replace_lib(object_lib(label));
-    point
-}
-
-fn contour(points: Vec<ContourPoint>, label: &str) -> Contour {
-    let mut contour = Contour::new(
-        points,
-        Some(norad::Identifier::new(&format!("contour-{label}")).unwrap()),
-    );
-    contour.replace_lib(object_lib(label));
-    contour
-}
+#[path = "support/contours.rs"]
+mod contours;
+use contours::{contour, hyper_contour, point};
 
 fn project_from_font(font: Font, path: &Path) -> Project {
     Project::from_source(SourceInput::from_font(font, path.to_owned()))
@@ -198,8 +152,8 @@ fn quadratic_fixture() -> Glyph {
 
 #[test]
 fn quadratic_to_cubic_is_exact_preserving_undoable_and_persistent() {
-    let scratch = Scratch::new();
-    let source_path = scratch.0.join("Quadratics.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = scratch.path().join("Quadratics.ufo");
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(Glyph::new("base"));
     font.default_layer_mut().insert_glyph(quadratic_fixture());
@@ -363,8 +317,8 @@ fn cubic_fixture(name: &str, exact_quadratic: bool) -> Glyph {
 
 #[test]
 fn cubic_to_quadratic_validates_bounds_and_preserves_surviving_points() {
-    let scratch = Scratch::new();
-    let source_path = scratch.0.join("Cubics.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = scratch.path().join("Cubics.ufo");
     let mut font = Font::new();
     font.default_layer_mut()
         .insert_glyph(cubic_fixture("exact", true));
@@ -437,19 +391,10 @@ fn cubic_to_quadratic_validates_bounds_and_preserves_surviving_points() {
     assert_eq!(project.document_snapshot(), snapshot);
 }
 
-fn hyper_contour(points: Vec<ContourPoint>, label: &str) -> Contour {
-    let mut contour = Contour::new(
-        points,
-        Some(norad::Identifier::new(&format!("hyperbezier-{label}")).unwrap()),
-    );
-    contour.replace_lib(object_lib(label));
-    contour
-}
-
 #[test]
 fn hyper_conversion_targets_stable_selections_and_preserves_source_metadata() {
-    let scratch = Scratch::new();
-    let source_path = scratch.0.join("Hyper.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = scratch.path().join("Hyper.ufo");
     let mut glyph = Glyph::new("hyper");
     glyph.width = 700.125;
     glyph.note = Some("keep hyper layer metadata".into());
@@ -574,8 +519,8 @@ fn hyper_conversion_targets_stable_selections_and_preserves_source_metadata() {
 
 #[test]
 fn conversion_noops_preserve_revision_and_redo() {
-    let scratch = Scratch::new();
-    let source_path = scratch.0.join("Lines.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = scratch.path().join("Lines.ufo");
     let mut glyph = Glyph::new("lines");
     glyph.contours.push(contour(
         vec![

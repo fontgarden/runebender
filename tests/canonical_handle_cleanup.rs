@@ -4,10 +4,8 @@
 //! Regression contracts for canonical corner and handle cleanup.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
-use norad::{Anchor, Component, Contour, ContourPoint, Font, Glyph, Name, PointType};
+use norad::{Anchor, Component, Font, Glyph, Name, PointType};
 use runebender::font::LayerPointType;
 use runebender::font::history::HistoryDirection;
 use runebender::font::project::{
@@ -15,67 +13,14 @@ use runebender::font::project::{
 };
 use runebender::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 
-struct Scratch(PathBuf);
+#[path = "support/contours.rs"]
+mod contours;
+use contours::object_lib;
+use contours::{contour, hyper_contour, point};
 
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "runebender-handle-cleanup-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-fn object_lib(label: &str) -> plist::Dictionary {
-    let mut lib = plist::Dictionary::new();
-    lib.insert("com.example.owner".into(), label.into());
-    lib
-}
-
-fn point(x: f64, y: f64, typ: PointType, label: &str) -> ContourPoint {
-    let mut point = ContourPoint::new(
-        x,
-        y,
-        typ,
-        false,
-        Some(Name::new(label).unwrap()),
-        Some(norad::Identifier::new(&format!("point-{label}")).unwrap()),
-    );
-    point.replace_lib(object_lib(label));
-    point
-}
-
-fn contour(points: Vec<ContourPoint>, label: &str) -> Contour {
-    let mut contour = Contour::new(
-        points,
-        Some(norad::Identifier::new(&format!("contour-{label}")).unwrap()),
-    );
-    contour.replace_lib(object_lib(label));
-    contour
-}
-
-fn hyper_contour(points: Vec<ContourPoint>, label: &str) -> Contour {
-    let mut contour = Contour::new(
-        points,
-        Some(norad::Identifier::new(&format!("hyperbezier-{label}")).unwrap()),
-    );
-    contour.replace_lib(object_lib(label));
-    contour
-}
-
-fn fixture() -> (Scratch, Project, LayerId, GlyphLayerAddress) {
-    let scratch = Scratch::new();
-    let source_path = scratch.0.join("Corners.ufo");
+fn fixture() -> (tempfile::TempDir, Project, LayerId, GlyphLayerAddress) {
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = scratch.path().join("Corners.ufo");
     let mut glyph = Glyph::new("corners");
     glyph.width = 640.125;
     glyph.height = 900.875;
@@ -279,7 +224,7 @@ fn selected_closed_and_open_corners_round_with_stable_metadata_and_history() {
     );
 
     project.save().unwrap();
-    let reloaded = Project::load(&scratch.0.join("Corners.ufo")).unwrap();
+    let reloaded = Project::load(&scratch.path().join("Corners.ufo")).unwrap();
     let reloaded_layer = reloaded
         .document_source(SourceId(0))
         .unwrap()
@@ -378,9 +323,9 @@ fn corner_rounding_requires_adjacent_line_segments() {
     );
 }
 
-fn handle_fixture() -> (Scratch, Project, LayerId, GlyphLayerAddress) {
-    let scratch = Scratch::new();
-    let source_path = scratch.0.join("Handles.ufo");
+fn handle_fixture() -> (tempfile::TempDir, Project, LayerId, GlyphLayerAddress) {
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = scratch.path().join("Handles.ufo");
     let mut glyph = Glyph::new("handles");
     glyph.width = 700.125;
     glyph.contours.push(contour(

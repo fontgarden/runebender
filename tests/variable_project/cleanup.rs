@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn canonical_cleanup_preserves_surviving_identities_and_metadata() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -43,7 +43,7 @@ fn canonical_cleanup_preserves_surviving_identities_and_metadata() {
     glyph.contours = vec![outer, hole];
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(glyph);
-    let source_path = scratch.0.join("CleanupContours.ufo");
+    let source_path = scratch.path().join("CleanupContours.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -134,7 +134,7 @@ fn canonical_cleanup_preserves_surviving_identities_and_metadata() {
 
 #[test]
 fn canonical_fit_and_extremes_match_existing_geometry_with_stable_objects() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, point_type, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -161,7 +161,7 @@ fn canonical_fit_and_extremes_match_existing_geometry_with_stable_objects() {
     glyph.contours.push(contour);
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(glyph);
-    let source_path = scratch.0.join("FitExtremes.ufo");
+    let source_path = scratch.path().join("FitExtremes.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -248,7 +248,7 @@ fn canonical_fit_and_extremes_match_existing_geometry_with_stable_objects() {
 
 #[test]
 fn canonical_embolden_preserves_structure_identities_and_metadata() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let square = |name: &str| {
         let mut glyph = Glyph::new(name);
         let mut contour = Contour::new(
@@ -298,7 +298,7 @@ fn canonical_embolden_preserves_structure_identities_and_metadata() {
     for glyph in [light.clone(), heavy, target.clone(), delta_target.clone()] {
         font.default_layer_mut().insert_glyph(glyph);
     }
-    let source_path = scratch.0.join("Embolden.ufo");
+    let source_path = scratch.path().join("Embolden.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project

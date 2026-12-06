@@ -5,11 +5,9 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kurbo::Shape as _;
 use norad::{Anchor, Component, Contour, ContourPoint, Font, Glyph, Name, PointType};
-use runebender::font::canonical_metadata::{KerningParticipant, KerningSide};
 use runebender::font::history::{HistoryDirection, HistoryReplayError};
 use runebender::font::model::glyph_metadata::OpenTypeGlyphCategory;
 use runebender::font::persistence::memory::designspace_from_str;
@@ -22,8 +20,6 @@ use runebender::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 use runebender::font::{DocumentEditError as EditError, LayerEditDraft, LayerPointType};
 
 const DESIGNSPACE: &str = include_str!("fixtures/variable/TwoAxes.designspace");
-
-struct Scratch(PathBuf);
 
 fn commit_layer_edit(
     project: &mut Project,
@@ -110,25 +106,6 @@ fn codec_contour_path(contour: &Contour) -> kurbo::BezPath {
     codec_contours_path(&glyph)
 }
 
-impl Scratch {
-    fn new() -> Self {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "runebender-variable-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
 fn glyph(name: &str, x: f64) -> Glyph {
     let mut glyph = Glyph::new(name);
     glyph.width = 600.123_456_789 + x;
@@ -199,8 +176,8 @@ fn assert_glyph_content_eq(actual: &Glyph, expected: &Glyph) {
     );
 }
 
-fn fixture() -> (Scratch, Project) {
-    let scratch = Scratch::new();
+fn fixture() -> (tempfile::TempDir, Project) {
+    let scratch = tempfile::tempdir().unwrap();
     let doc = designspace_from_str(DESIGNSPACE).unwrap();
     let mut project = Project::from_designspace(doc, |filename| {
         let x = match filename {
@@ -259,10 +236,10 @@ fn fixture() -> (Scratch, Project) {
                 .unwrap()
                 .insert_glyph(glyph("onlySketch", 999.0));
         }
-        Ok(SourceInput::from_font(font, scratch.0.join(filename)))
+        Ok(SourceInput::from_font(font, scratch.path().join(filename)))
     })
     .unwrap();
-    assert!(project.set_initial_designspace_path(scratch.0.join("Font.designspace")));
+    assert!(project.set_initial_designspace_path(scratch.path().join("Font.designspace")));
     (scratch, project)
 }
 
@@ -369,8 +346,8 @@ fn adversarial_glyph(name: &str, width: f64, offset: f64) -> Glyph {
     clippy::cast_possible_truncation,
     reason = "the fixture intentionally constructs distinct f64 widths with one f32 value"
 )]
-fn adversarial_fixture() -> (Scratch, Project, BTreeMap<String, Font>) {
-    let scratch = Scratch::new();
+fn adversarial_fixture() -> (tempfile::TempDir, Project, BTreeMap<String, Font>) {
+    let scratch = tempfile::tempdir().unwrap();
     let doc = designspace_from_str(DESIGNSPACE).unwrap();
     let exact_width = 600.123_456_789_f64;
     let colliding_width = exact_width + 0.000_000_001;
@@ -424,7 +401,7 @@ fn adversarial_fixture() -> (Scratch, Project, BTreeMap<String, Font>) {
     let project = Project::from_designspace(doc, |filename| {
         Ok(SourceInput::from_font(
             fonts.get(filename).unwrap().clone(),
-            scratch.0.join(filename),
+            scratch.path().join(filename),
         ))
     })
     .unwrap();

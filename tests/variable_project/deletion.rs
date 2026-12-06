@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn deleting_an_on_curve_point_keeps_the_neighboring_handles() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, label: &str| {
         ContourPoint::new(
             x,
@@ -43,9 +43,11 @@ fn deleting_an_on_curve_point_keeps_the_neighboring_handles() {
     ));
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(glyph);
-    let mut project =
-        Project::from_source(SourceInput::from_font(font, scratch.0.join("Join.ufo")))
-            .expect("valid source fixture");
+    let mut project = Project::from_source(SourceInput::from_font(
+        font,
+        scratch.path().join("Join.ufo"),
+    ))
+    .expect("valid source fixture");
     let layer_id = project
         .document_source(SourceId(0))
         .unwrap()
@@ -94,7 +96,7 @@ fn deleting_an_on_curve_point_keeps_the_neighboring_handles() {
 
 #[test]
 fn canonical_point_deletion_preserves_surviving_identities_and_metadata() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -143,7 +145,7 @@ fn canonical_point_deletion_preserves_surviving_identities_and_metadata() {
     font.default_layer_mut().insert_glyph(Glyph::new("other"));
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("DeletePoints.ufo"),
+        scratch.path().join("DeletePoints.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project
@@ -249,7 +251,7 @@ fn canonical_point_deletion_preserves_surviving_identities_and_metadata() {
 
 #[test]
 fn canonical_quadratic_control_deletion_preserves_neighbor_segments() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -285,7 +287,7 @@ fn canonical_quadratic_control_deletion_preserves_neighbor_segments() {
     font.default_layer_mut().insert_glyph(glyph);
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("QuadraticDelete.ufo"),
+        scratch.path().join("QuadraticDelete.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project

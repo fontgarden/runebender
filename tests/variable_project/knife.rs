@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn canonical_knife_replaces_only_cut_contours_and_preserves_quadratics() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let rectangle = |x0: f64, label: &str| {
         let mut contour = Contour::new(
             vec![
@@ -55,7 +55,7 @@ fn canonical_knife_replaces_only_cut_contours_and_preserves_quadratics() {
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(base);
     font.default_layer_mut().insert_glyph(glyph);
-    let source_path = scratch.0.join("KnifeContours.ufo");
+    let source_path = scratch.path().join("KnifeContours.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -166,7 +166,7 @@ fn canonical_knife_replaces_only_cut_contours_and_preserves_quadratics() {
     ));
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(quadratic);
-    let quadratic_path = scratch.0.join("QuadraticKnife.ufo");
+    let quadratic_path = scratch.path().join("QuadraticKnife.ufo");
     font.save(&quadratic_path).unwrap();
     let mut project = Project::load(&quadratic_path).unwrap();
     let layer_id = project
@@ -200,7 +200,7 @@ fn canonical_knife_replaces_only_cut_contours_and_preserves_quadratics() {
 
 #[test]
 fn canonical_knife_preserves_all_off_curve_and_mixed_degree_geometry() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, point_type| ContourPoint::new(x, y, point_type, false, None, None);
     let mut all_off_curve = Glyph::new("all-off-curve-knife");
     all_off_curve.contours.push(Contour::new(
@@ -287,7 +287,7 @@ fn canonical_knife_preserves_all_off_curve_and_mixed_degree_geometry() {
     ] {
         font.default_layer_mut().insert_glyph(glyph);
     }
-    let source_path = scratch.0.join("KnifePathKinds.ufo");
+    let source_path = scratch.path().join("KnifePathKinds.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project

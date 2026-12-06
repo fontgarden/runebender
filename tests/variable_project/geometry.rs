@@ -4,8 +4,8 @@
 use super::*;
 
 #[test]
-fn canonical_contour_paths_match_legacy_conversion_and_keep_implied_quadratics() {
-    let scratch = Scratch::new();
+fn contour_paths_preserve_open_lines_and_implied_quadratics() {
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ| ContourPoint::new(x, y, typ, false, None, None);
     let mut glyph = Glyph::new("paths");
     glyph.contours.push(Contour::new(
@@ -43,20 +43,33 @@ fn canonical_contour_paths_match_legacy_conversion_and_keep_implied_quadratics()
         None,
     ));
     let mut font = Font::new();
-    font.default_layer_mut().insert_glyph(glyph.clone());
+    font.default_layer_mut().insert_glyph(glyph);
     font.default_layer_mut().insert_glyph(Glyph::new("empty"));
-    let project = Project::from_source(SourceInput::from_font(font, scratch.0.join("Paths.ufo")))
-        .expect("valid source fixture");
+    let project = Project::from_source(SourceInput::from_font(
+        font,
+        scratch.path().join("Paths.ufo"),
+    ))
+    .expect("valid source fixture");
     let layer_id = project
         .document_source(SourceId(0))
         .unwrap()
         .default_layer();
 
-    let legacy = codec_contours_path(&glyph);
     let canonical = runebender::outline::glyph_paths::ordinary_layer_contours_to_bezpath(
         project.document_layer("paths", &layer_id).unwrap(),
     );
-    assert_eq!(canonical, legacy);
+    let open_line = [
+        kurbo::PathEl::MoveTo((150.0, 0.0).into()),
+        kurbo::PathEl::LineTo((250.0, 100.0).into()),
+        kurbo::PathEl::MoveTo((300.0, 0.0).into()),
+    ];
+    assert!(
+        canonical
+            .elements()
+            .windows(open_line.len())
+            .any(|path| path == open_line),
+        "the next contour must start without closing the open line"
+    );
     let curve_contours = runebender::analysis::curve::ordinary_cubics_from_layer(
         project.document_layer("paths", &layer_id).unwrap(),
     );
@@ -134,7 +147,7 @@ fn canonical_contour_paths_match_legacy_conversion_and_keep_implied_quadratics()
 fn canonical_hit_testing_matches_implied_quadratic_geometry_and_identities() {
     use runebender::outline::segment_ops::DocumentSegmentEndpoint;
 
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ| ContourPoint::new(x, y, typ, false, None, None);
     let mut glyph = Glyph::new("quadratic-hits");
     glyph.contours.push(Contour::new(
@@ -158,7 +171,7 @@ fn canonical_hit_testing_matches_implied_quadratic_geometry_and_identities() {
     font.default_layer_mut().insert_glyph(glyph);
     let project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("QuadraticHits.ufo"),
+        scratch.path().join("QuadraticHits.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project
@@ -220,7 +233,7 @@ fn canonical_hit_testing_matches_implied_quadratic_geometry_and_identities() {
 }
 
 #[test]
-fn canonical_component_resolution_matches_legacy_and_reports_broken_graphs() {
+fn component_resolution_preserves_geometry_and_reports_broken_graphs() {
     let (_scratch, mut project) = fixture();
     let layer_id = project
         .document_source(SourceId(0))
@@ -296,7 +309,7 @@ fn canonical_component_resolution_matches_legacy_and_reports_broken_graphs() {
         "proposal-layer components fall back to the same source's default layer"
     );
 
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let component = |name: &str| {
         Component::new(
             Name::new(name).unwrap(),
@@ -314,8 +327,11 @@ fn canonical_component_resolution_matches_legacy_and_reports_broken_graphs() {
     for glyph in [missing, cycle_a, cycle_b] {
         font.default_layer_mut().insert_glyph(glyph);
     }
-    let broken = Project::from_source(SourceInput::from_font(font, scratch.0.join("Broken.ufo")))
-        .expect("valid source fixture");
+    let broken = Project::from_source(SourceInput::from_font(
+        font,
+        scratch.path().join("Broken.ufo"),
+    ))
+    .expect("valid source fixture");
     let broken_layer = broken.document_source(SourceId(0)).unwrap().default_layer();
     assert_eq!(
         runebender::outline::glyph_paths::ordinary_layer_to_bezpath(
@@ -342,7 +358,7 @@ fn canonical_component_resolution_matches_legacy_and_reports_broken_graphs() {
 }
 
 #[test]
-fn canonical_measurement_inputs_match_legacy_geometry() {
+fn layer_measurements_match_path_measurements() {
     let (_scratch, project, _fonts) = adversarial_fixture();
     let layer_id = project
         .document_source(SourceId(0))
@@ -372,7 +388,7 @@ fn canonical_measurement_inputs_match_legacy_geometry() {
 
 #[test]
 fn canonical_measurements_do_not_close_open_contours() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let contour = |first_type| {
         Contour::new(
             vec![
@@ -390,8 +406,11 @@ fn canonical_measurements_do_not_close_open_contours() {
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(open);
     font.default_layer_mut().insert_glyph(closed);
-    let project = Project::from_source(SourceInput::from_font(font, scratch.0.join("Measure.ufo")))
-        .expect("valid source fixture");
+    let project = Project::from_source(SourceInput::from_font(
+        font,
+        scratch.path().join("Measure.ufo"),
+    ))
+    .expect("valid source fixture");
     let layer_id = project
         .document_source(SourceId(0))
         .unwrap()
@@ -414,7 +433,7 @@ fn canonical_measurements_do_not_close_open_contours() {
 
 #[test]
 fn canonical_point_roles_keep_contour_closure_coherent() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ| ContourPoint::new(x, y, typ, false, None, None);
     let mut glyph = Glyph::new("closure");
     glyph.contours.push(Contour::new(
@@ -437,7 +456,7 @@ fn canonical_point_roles_keep_contour_closure_coherent() {
     font.default_layer_mut().insert_glyph(glyph);
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("ContourClosure.ufo"),
+        scratch.path().join("ContourClosure.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project

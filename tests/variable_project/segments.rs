@@ -145,7 +145,7 @@ fn canonical_line_segments_convert_with_stable_endpoint_identity() {
 
 #[test]
 fn canonical_line_conversion_sets_quadratic_endpoints_to_cubic() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, name: Option<&str>| {
         ContourPoint::new(
             x,
@@ -175,7 +175,7 @@ fn canonical_line_conversion_sets_quadratic_endpoints_to_cubic() {
     font.default_layer_mut().insert_glyph(glyph);
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("LineKinds.ufo"),
+        scratch.path().join("LineKinds.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project
@@ -227,7 +227,7 @@ fn canonical_line_conversion_sets_quadratic_endpoints_to_cubic() {
 
 #[test]
 fn canonical_segment_insertion_preserves_existing_control_identities() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, label: Option<&str>| {
         let mut point = ContourPoint::new(
             x,
@@ -288,7 +288,7 @@ fn canonical_segment_insertion_preserves_existing_control_identities() {
     font.default_layer_mut().insert_glyph(glyph);
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("InsertSegments.ufo"),
+        scratch.path().join("InsertSegments.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project
@@ -411,7 +411,7 @@ fn canonical_implied_quadratic_insertion_materializes_stable_endpoints() {
     use kurbo::ParamCurve;
     use runebender::font::DocumentSegmentEndpoint;
 
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, label: Option<&str>| {
         let mut point = ContourPoint::new(
             x,
@@ -457,7 +457,7 @@ fn canonical_implied_quadratic_insertion_materializes_stable_endpoints() {
     font.default_layer_mut().insert_glyph(glyph);
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("ImpliedInsertion.ufo"),
+        scratch.path().join("ImpliedInsertion.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project
@@ -587,7 +587,7 @@ fn canonical_implied_quadratic_insertion_materializes_stable_endpoints() {
 
 #[test]
 fn canonical_implied_quadratic_insertion_rejects_stale_segment_identity() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ| ContourPoint::new(x, y, typ, false, None, None);
     let mut glyph = Glyph::new("stale-implied-hit");
     glyph.contours.push(Contour::new(
@@ -603,7 +603,7 @@ fn canonical_implied_quadratic_insertion_rejects_stale_segment_identity() {
     font.default_layer_mut().insert_glyph(glyph);
     let mut project = Project::from_source(SourceInput::from_font(
         font,
-        scratch.0.join("StaleImpliedHit.ufo"),
+        scratch.path().join("StaleImpliedHit.ufo"),
     ))
     .expect("valid source fixture");
     let layer_id = project

@@ -119,7 +119,7 @@ fn source_authoring_keeps_identity_and_round_trips_the_designspace() {
     assert_eq!(project.encode_ufo_source(SourceId(1)).unwrap(), original);
     assert_eq!(project.source_index(added), Some(4));
     project.save().unwrap();
-    let reloaded = Project::load(&scratch.0.join("Font.designspace")).unwrap();
+    let reloaded = Project::load(&scratch.path().join("Font.designspace")).unwrap();
     assert_eq!(reloaded.master_names()[0].as_ref(), "Heavy");
     assert_glyph_content_eq(
         reloaded
@@ -131,7 +131,7 @@ fn source_authoring_keeps_identity_and_round_trips_the_designspace() {
     );
     project.remove_source(added).unwrap();
     assert!(
-        scratch.0.join("Medium.ufo").exists(),
+        scratch.path().join("Medium.ufo").exists(),
         "removing a source must retain its files"
     );
     assert!(project.encode_ufo_source(added).is_none());
@@ -180,7 +180,7 @@ fn full_source_can_replace_intermediate_participation_without_losing_the_layer()
         &expected,
     );
     project.save().unwrap();
-    let reloaded = Project::load(&scratch.0.join("Font.designspace")).unwrap();
+    let reloaded = Project::load(&scratch.path().join("Font.designspace")).unwrap();
     assert!(reloaded.brace_sources().is_empty());
     assert_eq!(
         reloaded

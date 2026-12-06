@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn canonical_filter_effects_replace_only_targeted_topology() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, kind, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -81,7 +81,7 @@ fn canonical_filter_effects_replace_only_targeted_topology() {
     for glyph in [stroke, offset, extrude, roughen, hyper, base] {
         font.default_layer_mut().insert_glyph(glyph);
     }
-    let source_path = scratch.0.join("CanonicalEffects.ufo");
+    let source_path = scratch.path().join("CanonicalEffects.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -254,7 +254,7 @@ fn canonical_filter_effects_replace_only_targeted_topology() {
 
 #[test]
 fn canonical_boolean_and_overlap_replacement_clear_old_topology_metadata() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let cyclic_paths_equal = |first: &kurbo::BezPath, second: &kurbo::BezPath| {
         let first: Vec<_> = first.segments().collect();
         let second: Vec<_> = second.segments().collect();
@@ -316,7 +316,7 @@ fn canonical_boolean_and_overlap_replacement_clear_old_topology_metadata() {
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(base);
     font.default_layer_mut().insert_glyph(glyph);
-    let source_path = scratch.0.join("BooleanContours.ufo");
+    let source_path = scratch.path().join("BooleanContours.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -428,7 +428,7 @@ fn canonical_boolean_and_overlap_replacement_clear_old_topology_metadata() {
 
 #[test]
 fn canonical_mask_baking_replaces_topology_and_clears_the_boundary_key() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let square = |x0: f64, y0: f64, x1: f64, y1: f64, label: &str| {
         let mut contour = Contour::new(
             [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
@@ -457,7 +457,7 @@ fn canonical_mask_baking_replaces_topology_and_clears_the_boundary_key() {
     runebender::formats::metadata::lib_keys::write_masks(&mut glyph, &[1].into());
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(glyph);
-    let source_path = scratch.0.join("MaskBake.ufo");
+    let source_path = scratch.path().join("MaskBake.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -525,7 +525,7 @@ fn canonical_metaball_collapse_is_selected_atomic_and_persistable() {
     use runebender::formats::metadata::metaballs::{Metaball, MetaballGroup, Metaballs};
     use runebender::outline::metaballs::OutlineOptions;
 
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let mut existing = Contour::new(
         vec![
             ContourPoint::new(500.0, 0.0, PointType::Line, false, None, None),
@@ -570,7 +570,7 @@ fn canonical_metaball_collapse_is_selected_atomic_and_persistable() {
     runebender::formats::metadata::metaballs::write_metaballs(&mut glyph, &data).unwrap();
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(glyph);
-    let source_path = scratch.0.join("MetaballCollapse.ufo");
+    let source_path = scratch.path().join("MetaballCollapse.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -684,7 +684,7 @@ fn canonical_metaball_collapse_is_selected_atomic_and_persistable() {
 
 #[test]
 fn canonical_boolean_successfully_clears_empty_results() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     for (case, operation, right_x) in [
         ("intersection", linesweeper::BinaryOp::Intersection, 200.0),
         ("difference", linesweeper::BinaryOp::Difference, 0.0),
@@ -728,7 +728,7 @@ fn canonical_boolean_successfully_clears_empty_results() {
         let mut font = Font::new();
         font.default_layer_mut().insert_glyph(base);
         font.default_layer_mut().insert_glyph(glyph);
-        let source_path = scratch.0.join(format!("EmptyBoolean-{case}.ufo"));
+        let source_path = scratch.path().join(format!("EmptyBoolean-{case}.ufo"));
         font.save(&source_path).unwrap();
         let mut project = Project::load(&source_path).unwrap();
         let layer_id = project
@@ -786,7 +786,7 @@ fn canonical_boolean_successfully_clears_empty_results() {
 fn canonical_boolean_replacement_retains_single_cubic_loops() {
     use kurbo::Shape as _;
 
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let loop_contour = || {
         Contour::new(
             vec![
@@ -814,7 +814,7 @@ fn canonical_boolean_replacement_retains_single_cubic_loops() {
         }
         let mut font = Font::new();
         font.default_layer_mut().insert_glyph(glyph);
-        let source_path = scratch.0.join(format!("{name}.ufo"));
+        let source_path = scratch.path().join(format!("{name}.ufo"));
         font.save(&source_path).unwrap();
         let mut project = Project::load(&source_path).unwrap();
         let layer_id = project

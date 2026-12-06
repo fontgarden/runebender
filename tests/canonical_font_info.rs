@@ -4,7 +4,6 @@
 //! Regression coverage for exact canonical font-info values and their UFO boundary.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use runebender::font::history::HistoryDirection;
 use runebender::font::model::font_info::{
@@ -15,28 +14,6 @@ use runebender::font::project::{
     SourceInput,
 };
 use runebender::font::variable::SourceId;
-
-static SCRATCH_ID: AtomicUsize = AtomicUsize::new(0);
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let id = SCRATCH_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "runebender-canonical-font-info-{}-{id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn populated_font_info() -> norad::FontInfo {
     let mut info = norad::FontInfo {
@@ -182,9 +159,9 @@ fn editor_metric_defaults_are_resolved_without_becoming_stored_values() {
 
 #[test]
 fn new_font_records_its_creation_date_in_canonical_source_info() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let project = Project::new_canonical_font(
-        scratch.0.join("Created.ufo"),
+        scratch.path().join("Created.ufo"),
         "Created Family",
         "Regular",
         400,
@@ -219,8 +196,8 @@ fn new_font_records_its_creation_date_in_canonical_source_info() {
 
 #[test]
 fn project_owns_font_info_and_preserves_unowned_fields_through_save() {
-    let scratch = Scratch::new();
-    let path = scratch.0.join("FontInfo.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("FontInfo.ufo");
     let mut source = norad::Font::new();
     source.font_info = populated_font_info();
     source.save(&path).unwrap();

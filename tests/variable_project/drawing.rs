@@ -5,11 +5,12 @@ use super::*;
 
 #[test]
 fn canonical_pen_builds_closed_contours_with_stable_new_identities() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(Glyph::new("pen"));
-    let mut project = Project::from_source(SourceInput::from_font(font, scratch.0.join("Pen.ufo")))
-        .expect("valid source fixture");
+    let mut project =
+        Project::from_source(SourceInput::from_font(font, scratch.path().join("Pen.ufo")))
+            .expect("valid source fixture");
     let layer_id = project
         .document_source(SourceId(0))
         .unwrap()
@@ -140,11 +141,11 @@ fn canonical_pen_builds_closed_contours_with_stable_new_identities() {
 
 #[test]
 fn canonical_hyper_pen_uses_stable_typed_contours() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let mut font = Font::new();
     font.default_layer_mut()
         .insert_glyph(Glyph::new("hyper-pen"));
-    let source_path = scratch.0.join("HyperPen.ufo");
+    let source_path = scratch.path().join("HyperPen.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -236,12 +237,14 @@ fn canonical_hyper_pen_uses_stable_typed_contours() {
 
 #[test]
 fn canonical_shape_creation_matches_existing_geometry_with_stable_identities() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(Glyph::new("shapes"));
-    let mut project =
-        Project::from_source(SourceInput::from_font(font, scratch.0.join("Shapes.ufo")))
-            .expect("valid source fixture");
+    let mut project = Project::from_source(SourceInput::from_font(
+        font,
+        scratch.path().join("Shapes.ufo"),
+    ))
+    .expect("valid source fixture");
     let layer_id = project
         .document_source(SourceId(0))
         .unwrap()

@@ -4,8 +4,6 @@
 //! Regression coverage for canonical group, kerning and glyph metadata values.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use runebender::font::font_ops::{
     CanonicalFontMetadata, CanonicalMetadataError, KerningParticipant, KerningSide,
@@ -18,28 +16,6 @@ use runebender::font::model::glyph_metadata::{
 use runebender::font::persistence::memory::designspace_from_str;
 use runebender::font::project::{DocumentEditOutcome, Project, SourceInput};
 use runebender::font::variable::SourceId;
-
-static SCRATCH_ID: AtomicUsize = AtomicUsize::new(0);
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new() -> Self {
-        let id = SCRATCH_ID.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "runebender-canonical-metadata-{}-{id}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&path).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn raw_metadata() -> CanonicalFontMetadata {
     CanonicalFontMetadata::from_raw(
@@ -65,8 +41,8 @@ fn raw_metadata() -> CanonicalFontMetadata {
     .unwrap()
 }
 
-fn variable_metadata_project() -> (Scratch, Project) {
-    let scratch = Scratch::new();
+fn variable_metadata_project() -> (tempfile::TempDir, Project) {
+    let scratch = tempfile::tempdir().unwrap();
     let designspace = designspace_from_str(include_str!("fixtures/variable/TwoAxes.designspace"))
         .expect("fixture Designspace parses");
     let project = Project::from_designspace(designspace, |filename| {
@@ -96,7 +72,7 @@ fn variable_metadata_project() -> (Scratch, Project) {
                 -80.25 - f64::from(source_index),
             )]),
         );
-        Ok(SourceInput::from_font(font, scratch.0.join(filename)))
+        Ok(SourceInput::from_font(font, scratch.path().join(filename)))
     })
     .expect("fixture project loads");
     (scratch, project)
@@ -378,8 +354,8 @@ fn glyph_metadata_preserves_exact_values_and_rejects_bad_unicode() {
 
 #[test]
 fn project_source_metadata_is_atomic_and_survives_save_reload() {
-    let scratch = Scratch::new();
-    let path = scratch.0.join("Metadata.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let path = scratch.path().join("Metadata.ufo");
     let mut font = norad::Font::new();
     font.default_layer_mut()
         .insert_glyph(norad::Glyph::new("A"));
@@ -392,6 +368,10 @@ fn project_source_metadata_is_atomic_and_survives_save_reload() {
             norad::Name::new("A").unwrap(),
         ],
     );
+    font.groups.insert(
+        norad::Name::new("public.kern1.A").unwrap(),
+        vec![norad::Name::new("A").unwrap()],
+    );
     font.kerning.insert(
         norad::Name::new("A").unwrap(),
         BTreeMap::from([(norad::Name::new("V").unwrap(), -81.375)]),
@@ -401,6 +381,10 @@ fn project_source_metadata_is_atomic_and_survives_save_reload() {
     let mut project = Project::load(&path).unwrap();
     let source = SourceId(0);
     let mut edited = project.document_font_metadata(source).unwrap().clone();
+    assert_eq!(
+        project.document_snapshot().font_metadata(source),
+        Some(&edited)
+    );
     assert_eq!(edited.resolved_kerning("A", "V"), Some(-81.375));
     assert_eq!(
         edited.groups().get("com.example.arbitrary"),
@@ -421,6 +405,15 @@ fn project_source_metadata_is_atomic_and_survives_save_reload() {
             .unwrap()
     );
 
+    assert!(
+        edited
+            .set_kerning_pair(
+                KerningParticipant::group(KerningSide::First, "A").unwrap(),
+                KerningParticipant::glyph("V").unwrap(),
+                Some(-70.25),
+            )
+            .unwrap()
+    );
     let revision = project.document_revision();
     let outcome = project
         .edit_document_source_metadata(source, |draft| {
@@ -443,6 +436,9 @@ fn project_source_metadata_is_atomic_and_survives_save_reload() {
     assert!(!change.metrics_changed());
     assert_eq!(project.document_font_metadata(source), Some(&edited));
 
+    assert_eq!(project.document_source_is_modified(source), Some(true));
+    let projected = project.encode_ufo_source(source).unwrap();
+    assert_eq!(projected.kerning["public.kern1.A"]["V"], -70.25);
     let unchanged_revision = project.document_revision();
     assert_eq!(
         project
@@ -477,6 +473,8 @@ fn project_source_metadata_is_atomic_and_survives_save_reload() {
     let reloaded = Project::load(&path).unwrap();
     assert_eq!(reloaded.document_font_metadata(source), Some(&edited));
     let saved = reloaded.encode_ufo_source(source).unwrap();
+    assert_eq!(saved.kerning, projected.kerning);
+    assert_eq!(saved.groups, projected.groups);
     assert_eq!(saved.kerning["A"]["V"], -63.625);
     assert_eq!(
         saved.groups["com.example.arbitrary"],

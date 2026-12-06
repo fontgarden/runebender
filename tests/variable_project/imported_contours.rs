@@ -5,8 +5,8 @@ use super::*;
 
 #[test]
 fn imported_contour_append_and_replace_are_atomic_and_persistable() {
-    let scratch = Scratch::new();
-    let source_path = scratch.0.join("ImportedContours.ufo");
+    let scratch = tempfile::tempdir().unwrap();
+    let source_path = scratch.path().join("ImportedContours.ufo");
     let point = |x: f64, y: f64, label: &str| {
         let mut point = ContourPoint::new(
             x,

@@ -5,7 +5,7 @@ use super::*;
 
 #[test]
 fn canonical_copy_paste_and_duplicate_assign_fresh_identities() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let point = |x, y, typ, label: &str| {
         let mut point = ContourPoint::new(
             x,
@@ -40,7 +40,7 @@ fn canonical_copy_paste_and_duplicate_assign_fresh_identities() {
     glyph.contours = vec![first, second];
     let mut font = Font::new();
     font.default_layer_mut().insert_glyph(glyph);
-    let source_path = scratch.0.join("CopyContours.ufo");
+    let source_path = scratch.path().join("CopyContours.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -194,7 +194,7 @@ fn canonical_copy_paste_and_duplicate_assign_fresh_identities() {
 
 #[test]
 fn canonical_hyper_copy_duplicate_and_decomposition_retain_editable_kind() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let hyper_contour = Contour::new(
         [(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]
             .into_iter()
@@ -221,7 +221,7 @@ fn canonical_hyper_copy_duplicate_and_decomposition_retain_editable_kind() {
     for glyph in [copy_glyph, base, target] {
         font.default_layer_mut().insert_glyph(glyph);
     }
-    let source_path = scratch.0.join("HyperCopies.ufo");
+    let source_path = scratch.path().join("HyperCopies.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
@@ -333,7 +333,7 @@ fn canonical_hyper_copy_duplicate_and_decomposition_retain_editable_kind() {
 
 #[test]
 fn canonical_hyper_conversion_replaces_only_selected_topology() {
-    let scratch = Scratch::new();
+    let scratch = tempfile::tempdir().unwrap();
     let hyper = |offset: f64, label: &str| {
         let mut contour = Contour::new(
             [
@@ -367,7 +367,7 @@ fn canonical_hyper_conversion_replaces_only_selected_topology() {
     let mut foreign = Glyph::new("foreign");
     foreign.contours.push(hyper(600.0, "foreign"));
     font.default_layer_mut().insert_glyph(foreign);
-    let source_path = scratch.0.join("HyperConversion.ufo");
+    let source_path = scratch.path().join("HyperConversion.ufo");
     font.save(&source_path).unwrap();
     let mut project = Project::load(&source_path).unwrap();
     let layer_id = project
