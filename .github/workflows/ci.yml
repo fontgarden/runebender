@@ -53,7 +53,7 @@ jobs:
           python3 scripts/test_release.py
           python3 scripts/test_release_archives.py
           python3 scripts/test_sparkle.py
-          python3 -m unittest discover -s web -p 'test_prepare.py'
+          PYTHONPATH=web python3 -m unittest discover -s web/tests -p 'test_prepare.py'
       - name: Copyright headers
         run: bash .github/scripts/copyright.sh
 

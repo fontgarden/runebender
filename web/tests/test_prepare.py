@@ -191,7 +191,8 @@ class BrowserTestSiteTest(unittest.TestCase):
             (web / 'manifest.webmanifest').write_text('{}')
             production = 'start();\n  // Test hook insertion point for prepare.py --test-site.\n'
             (web / 'app.js').write_text(production)
-            (web / 'test-hooks.js').write_text('addHooks();\n')
+            (web / 'tests').mkdir()
+            (web / 'tests/test-hooks.js').write_text('addHooks();\n')
 
             prepare_test_site(web)
             prepare_test_site(web)

@@ -100,7 +100,7 @@ def prepare_test_site(web):
     app = (web / 'app.js').read_text()
     if app.count(marker) != 1:
         raise ValueError('Expected one test hook insertion point in web/app.js')
-    hooks = indent((web / 'test-hooks.js').read_text(), '  ')
+    hooks = indent((web / 'tests/test-hooks.js').read_text(), '  ')
     site = web / 'target/test-site'
     site.mkdir(parents=True, exist_ok=True)
     for name in ('index.html', 'manifest.webmanifest'):

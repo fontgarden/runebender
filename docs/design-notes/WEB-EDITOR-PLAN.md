@@ -122,7 +122,7 @@ Masonry now sends its AccessKit tree to the browser after a redraw.
 The host exposes named controls to assistive technology and sends focus, activation, and selection actions back to the originating widget.
 The focused field uses a browser textarea that mirrors the shared editor's text and selection in UTF-16 units.
 A keyboard user can navigate the glyph grid with arrow keys, open a glyph with Enter, and edit its inspector fields.
-Collapsed docks are stashed in Masonry so their controls leave both the keyboard path and the accessibility tree. [AccessKit adapter](../../src/application/browser/access.rs) · [Browser semantics](../../web/accessibility.js) · [Browser input regression](../../web/tests/accessibility.cjs)
+Collapsed docks are stashed in Masonry so their controls leave both the keyboard path and the accessibility tree. [AccessKit adapter](../../src/application/browser/access.rs) · [Browser semantics](../../web/runtime/accessibility.js) · [Browser input regression](../../web/tests/accessibility.cjs)
 
 For release qualification, check inspector editing with a screen reader, then exercise the pen, the on-screen keyboard, and keyboard dismissal on physical hardware.
 Check mixed-script interface text and distinguish UI fallback coverage from missing glyphs in the project font.
@@ -134,7 +134,7 @@ Working-font previews share the desktop compiler's debounce and allow one job in
 A drag defers the next snapshot, and intervening edits coalesce into one request for the latest revision.
 A completed job belongs to the project that started it, even if the user opens another project while it runs.
 The Proof view also dispatches its pinned reading specimens to the worker.
-Snapshot preparation and serialization and indexing of the returned font bytes still use the editor thread. [Font compiler](../../src/font/compiler/mod.rs) · [Browser compiler host](../../src/application/browser.rs) · [Worker](../../web/export-worker.js)
+Snapshot preparation and serialization and indexing of the returned font bytes still use the editor thread. [Font compiler](../../src/font/compiler/mod.rs) · [Browser compiler host](../../src/application/browser.rs) · [Worker](../../web/runtime/export-worker.js)
 
 The export test pauses the worker while the user undoes an edit and checks which outlines reach the downloaded font.
 The interpolation test holds completed worker replies across undo, redo, and opening a different project before releasing them. [Export regression](../../web/tests/quality.cjs) · [Preview regression](../../web/tests/hoi-editing.cjs)

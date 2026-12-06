@@ -20,15 +20,15 @@ if [ "$("$bindgen_tool" --version)" != 'wasm-bindgen 0.2.127' ]; then
   exit 1
 fi
 "$bindgen_tool" web/target/wasm32-unknown-unknown/release/runebender_browser.wasm --target web --out-dir web/pkg
-cp web/editor.css web/pkg/editor.css
-cp web/recovery.js web/pkg/recovery.js
+cp web/runtime/editor.css web/pkg/editor.css
+cp web/runtime/recovery.js web/pkg/recovery.js
 # The website versions the generated loader by content. Include the helper's version in it
 # so a recovery-only update also gets a new loader and a fresh helper request.
-recovery_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/recovery.js").read_bytes()).hexdigest()[:16])')
+recovery_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/runtime/recovery.js").read_bytes()).hexdigest()[:16])')
 printf '\nexport { fontRecovery } from "./recovery.js?v=%s";\n' "$recovery_hash" >> web/pkg/runebender_browser.js
-cp web/export-worker.js web/pkg/export-worker.js
-worker_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/export-worker.js").read_bytes()).hexdigest()[:16])')
+cp web/runtime/export-worker.js web/pkg/export-worker.js
+worker_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/runtime/export-worker.js").read_bytes()).hexdigest()[:16])')
 printf '\nexport const exportWorkerUrl = new URL("./export-worker.js?v=%s", import.meta.url);\nexport const bindingsUrl = import.meta.url;\n' "$worker_hash" >> web/pkg/runebender_browser.js
-cp web/accessibility.js web/pkg/accessibility.js
-access_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/accessibility.js").read_bytes()).hexdigest()[:16])')
+cp web/runtime/accessibility.js web/pkg/accessibility.js
+access_hash=$(python3 -c 'import hashlib, pathlib; print(hashlib.sha256(pathlib.Path("web/runtime/accessibility.js").read_bytes()).hexdigest()[:16])')
 printf '\nexport { accessibilityBridge } from "./accessibility.js?v=%s";\n' "$access_hash" >> web/pkg/runebender_browser.js

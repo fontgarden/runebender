@@ -93,6 +93,10 @@ The browser host refreshes Masonry's keyboard-focus fallback after rebuilding, s
 
 ## Build
 
+The top-level `index.html` and `app.js` are the served entry points.
+The build copies the browser stylesheet and helper modules from `runtime/` into the generated `pkg/` directory.
+Browser checks and test-site hooks live in `tests/`.
+
 Install Python 3.11 or later, the Rust `wasm32-unknown-unknown` target, and wasm-bindgen-cli 0.2.127, then run `./web/build.sh` from the repository root.
 `RUNEBENDER_WASM_BINDGEN` can select a matching executable without replacing the system installation.
 Normal preparation and builds validate the browser's Xilem pins and never rewrite tracked Cargo manifests.
@@ -173,7 +177,7 @@ cargo check --manifest-path web/Cargo.toml --target wasm32-unknown-unknown
 Review both manifest diffs and `web/Cargo.lock` together.
 Only `--update-pins` permits preparation to rewrite tracked manifests; `./web/build.sh` never passes that option and always builds with `--locked`.
 The updater preserves unrelated manifest text and rejects unfamiliar dependency layouts with instructions for a manual pin update.
-Run `python3 -m unittest discover -s web -p 'test_prepare.py'` to check pin validation, explicit updates, and fresh adapter staging without invoking Cargo.
+Run `PYTHONPATH=web python3 -m unittest discover -s web/tests -p 'test_prepare.py'` to check pin validation, explicit updates, and fresh adapter staging without invoking Cargo.
 This host uses a current-thread context and does not start desktop async task pumps.
 `compat/` supplies the re-exports used by the desktop source.
 
