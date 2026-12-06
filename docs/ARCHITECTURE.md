@@ -4,7 +4,7 @@ Use [Where to start a change](#where-to-start-a-change) to find the relevant mod
 The [architecture guide](https://runebender.org/docs/architecture.html) explains the design decisions.
 
 Update this map in the same commit when a named source path changes.
-`tests/architecture_map.rs` checks paths, source directory coverage, and declarations named at specific locations.
+`tests/checks/architecture_map.rs` checks paths, source directory coverage, and declarations named at specific locations.
 
 ## Layers
 
@@ -29,12 +29,12 @@ These rules apply between the layers.
 4. The library modules have an order, and the application modules have an order.
    A module can depend only on the modules before it in its order.
    The two tables below give the orders.
-5. Norad types stay in the import, export and serialization files that `tests/norad_boundary_allowlist.rs` lists.
+5. Norad types stay in the import, export and serialization files that `tests/checks/norad_boundary_allowlist.rs` lists.
 6. A view does not set a color, an opacity, a stroke, a radius or a text size.
-   `tests/design_system.rs` checks this rule.
+   `tests/checks/design_system.rs` checks this rule.
 
 The code does not obey rule 4 in each place yet.
-`tests/module_layering.rs` counts each reference that goes against an order, and the count for a pair of modules can only go down.
+`tests/checks/module_layering.rs` counts each reference that goes against an order, and the count for a pair of modules can only go down.
 "Back edges" below gives the counts.
 The [engineering backlog](BACKLOG.md#architecture-and-performance) tracks work to reduce these dependencies.
 
@@ -102,7 +102,7 @@ Set `RUST_LOG=runebender=debug` to inspect compilation, source I/O, layout, and 
 ## Back edges
 
 A back edge is a reference from a module to a module after it in its order.
-`tests/module_layering.rs` parses the production code with `syn` and counts one reference for each leaf of a `use` declaration and for each qualified path that starts with `crate`, `self`, `super` or `runebender`.
+`tests/checks/module_layering.rs` parses the production code with `syn` and counts one reference for each leaf of a `use` declaration and for each qualified path that starts with `crate`, `self`, `super` or `runebender`.
 Code under `#[cfg(test)]` is not counted.
 `LIBRARY_BACK_EDGES` and `APPLICATION_BACK_EDGES` in the test record the permitted count for each pair.
 The test fails when a count rises above its record, and also when a record is higher than the count.

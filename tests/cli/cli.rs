@@ -9,7 +9,7 @@
 //! Each test copies its font into a fresh temporary directory, so nothing edits a fixture.
 
 #[cfg(feature = "integration-fonts")]
-#[path = "support/virtua.rs"]
+#[path = "../support/virtua.rs"]
 mod virtua;
 
 use std::path::{Path, PathBuf};
@@ -550,7 +550,7 @@ fn project_owned_proofs_check_the_compiled_font() {
     let source = fixtures.join("core/Core.designspace");
     let manifest = dir.path().join("changed.json");
     let mut cases: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/core/proofs.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/core/proofs.json")).unwrap();
     cases[0]["expected"][0][2] = 123.into();
     std::fs::write(&manifest, cases.to_string()).unwrap();
     let check = || {
@@ -569,7 +569,7 @@ fn project_owned_proofs_check_the_compiled_font() {
     assert_eq!(check().0, 2, "a misspelled axis must not test the default");
 
     let mut arabic: serde_json::Value =
-        serde_json::from_str(include_str!("fixtures/arabic/proofs.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/arabic/proofs.json")).unwrap();
     let reference = dir.path().join("different.png");
     let image = image::RgbaImage::new(224, 192);
     image.save(&reference).unwrap();

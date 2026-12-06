@@ -15,7 +15,7 @@ use runebender::font::project::{
 use runebender::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 use runebender::font::{DocumentEditError, LayerPointType};
 
-#[path = "support/contours.rs"]
+#[path = "../support/contours.rs"]
 mod contours;
 use contours::{contour, hyper_contour, point};
 

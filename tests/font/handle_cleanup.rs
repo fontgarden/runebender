@@ -13,7 +13,7 @@ use runebender::font::project::{
 };
 use runebender::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 
-#[path = "support/contours.rs"]
+#[path = "../support/contours.rs"]
 mod contours;
 use contours::object_lib;
 use contours::{contour, hyper_contour, point};

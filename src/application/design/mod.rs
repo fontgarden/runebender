@@ -30,7 +30,7 @@
 //! and padding at the call site. If the base does not fit, add one
 //! override to [`areas`] with its reason.
 //!
-//! `tests/design_system.rs` fails the build when code outside this folder
+//! `tests/checks/design_system.rs` fails the build when code outside this folder
 //! sets a face, a color, an opacity, a stroke, a radius, or a text size
 //! by itself.
 

@@ -9,7 +9,7 @@
 
 #![cfg(feature = "integration-fonts")]
 
-#[path = "support/virtua.rs"]
+#[path = "../support/virtua.rs"]
 mod virtua;
 
 use std::path::PathBuf;

@@ -72,7 +72,7 @@ fn source_image_install_is_validated_and_saved_without_mutable_font_access() {
     let source = SourceId(0);
     let layer = project.document_source(source).unwrap().default_layer();
     let image_path = PathBuf::from("placed.png");
-    let bytes = include_bytes!("../fixtures/variable/reference.png").to_vec();
+    let bytes = include_bytes!("../../fixtures/variable/reference.png").to_vec();
     let revision = project.document_revision();
 
     assert!(

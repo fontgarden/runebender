@@ -90,7 +90,7 @@ fn populated_font() -> Font {
     font.images
         .insert(
             "reference.png".into(),
-            include_bytes!("fixtures/variable/reference.png").to_vec(),
+            include_bytes!("../fixtures/variable/reference.png").to_vec(),
         )
         .unwrap();
 

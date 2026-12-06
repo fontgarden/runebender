@@ -4,7 +4,7 @@ Look up in-editor features, agent tools, runtimes, and model locations here.
 For installation, see [local model packages](guides/LOCAL-MODELS.md).
 
 Update this reference when a feature, tool, prompt, model location, environment variable, or runtime changes.
-`tests/local_ai_reference.rs` checks the tool and prompt lists against the registries and verifies repository paths.
+`tests/checks/local_ai_reference.rs` checks the tool and prompt lists against the registries and verifies repository paths.
 
 The [typography evaluations](development/AI-EVALS.md) use synthetic fixtures and an offline mock agent by default.
 Their opt-in model driver reads `RUNEBENDER_EVAL_PROVIDER`, `RUNEBENDER_EVAL_MODEL`, and either `GEMINI_API_KEY` for Gemini or `RUNEBENDER_EVAL_PORT` for the local Gemma server.

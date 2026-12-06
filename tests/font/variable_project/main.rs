@@ -19,7 +19,7 @@ use runebender::font::var_model::Location;
 use runebender::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 use runebender::font::{DocumentEditError as EditError, LayerEditDraft, LayerPointType};
 
-const DESIGNSPACE: &str = include_str!("fixtures/variable/TwoAxes.designspace");
+const DESIGNSPACE: &str = include_str!("../../fixtures/variable/TwoAxes.designspace");
 
 fn commit_layer_edit(
     project: &mut Project,
@@ -206,7 +206,7 @@ fn fixture() -> (tempfile::TempDir, Project) {
         font.images
             .insert(
                 "reference.png".into(),
-                include_bytes!("fixtures/variable/reference.png").to_vec(),
+                include_bytes!("../../fixtures/variable/reference.png").to_vec(),
             )
             .unwrap();
         for name in ["A", "B"] {
@@ -379,7 +379,7 @@ fn adversarial_fixture() -> (tempfile::TempDir, Project, BTreeMap<String, Font>)
         font.images
             .insert(
                 "reference.png".into(),
-                include_bytes!("fixtures/variable/reference.png").to_vec(),
+                include_bytes!("../../fixtures/variable/reference.png").to_vec(),
             )
             .unwrap();
         font.default_layer_mut()
@@ -443,39 +443,21 @@ fn assert_single_source_metadata(label: &str, project: Project) {
     );
 }
 
-#[path = "variable_project/background.rs"]
 mod background;
-#[path = "variable_project/cleanup.rs"]
 mod cleanup;
-#[path = "variable_project/clipboard.rs"]
 mod clipboard;
-#[path = "variable_project/components.rs"]
 mod components;
-#[path = "variable_project/contour_structure.rs"]
 mod contour_structure;
-#[path = "variable_project/deletion.rs"]
 mod deletion;
-#[path = "variable_project/drawing.rs"]
 mod drawing;
-#[path = "variable_project/effects.rs"]
 mod effects;
-#[path = "variable_project/geometry.rs"]
 mod geometry;
-#[path = "variable_project/history.rs"]
 mod history;
-#[path = "variable_project/imported_contours.rs"]
 mod imported_contours;
-#[path = "variable_project/interpolation.rs"]
 mod interpolation;
-#[path = "variable_project/knife.rs"]
 mod knife;
-#[path = "variable_project/point_edits.rs"]
 mod point_edits;
-#[path = "variable_project/segments.rs"]
 mod segments;
-#[path = "variable_project/source_metadata.rs"]
 mod source_metadata;
-#[path = "variable_project/sources.rs"]
 mod sources;
-#[path = "variable_project/views.rs"]
 mod views;

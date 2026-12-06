@@ -130,15 +130,114 @@ required-features = ["application"]
 
 [[test]]
 name = "cli"
+path = "tests/cli/cli.rs"
 required-features = ["application"]
 
 [[test]]
 name = "live_agent"
+path = "tests/agent/live_agent.rs"
 required-features = ["application"]
 
 [[test]]
 name = "live_fixture"
+path = "tests/agent/live_fixture.rs"
 required-features = ["application"]
+
+[[test]]
+name = "canonical_component_alignment"
+path = "tests/font/component_alignment.rs"
+
+[[test]]
+name = "canonical_curve_conversion"
+path = "tests/font/curve_conversion.rs"
+
+[[test]]
+name = "canonical_designspace"
+path = "tests/font/designspace.rs"
+
+[[test]]
+name = "canonical_font_info"
+path = "tests/font/font_info.rs"
+
+[[test]]
+name = "canonical_handle_cleanup"
+path = "tests/font/handle_cleanup.rs"
+
+[[test]]
+name = "canonical_history"
+path = "tests/font/history.rs"
+
+[[test]]
+name = "canonical_layer_metadata"
+path = "tests/font/layer_metadata.rs"
+
+[[test]]
+name = "canonical_metadata"
+path = "tests/font/metadata.rs"
+
+[[test]]
+name = "canonical_source_history"
+path = "tests/font/source_history.rs"
+
+[[test]]
+name = "proptest_sources"
+path = "tests/font/proptest_sources.rs"
+
+[[test]]
+name = "source_format_allowlist"
+path = "tests/font/source_format_allowlist.rs"
+
+[[test]]
+name = "canonical_pipeline"
+path = "tests/compilation/canonical_pipeline.rs"
+
+[[test]]
+name = "compiler_include_path"
+path = "tests/compilation/compiler_include_path.rs"
+
+[[test]]
+name = "mark_features"
+path = "tests/compilation/mark_features.rs"
+
+[[test]]
+name = "variable_compile"
+path = "tests/compilation/variable_compile.rs"
+
+[[test]]
+name = "semantic_agent_edits"
+path = "tests/agent/semantic_agent_edits.rs"
+
+[[test]]
+name = "architecture_map"
+path = "tests/checks/architecture_map.rs"
+
+[[test]]
+name = "design_system"
+path = "tests/checks/design_system.rs"
+
+[[test]]
+name = "local_ai_reference"
+path = "tests/checks/local_ai_reference.rs"
+
+[[test]]
+name = "module_layering"
+path = "tests/checks/module_layering.rs"
+
+[[test]]
+name = "norad_boundary_allowlist"
+path = "tests/checks/norad_boundary_allowlist.rs"
+
+[[test]]
+name = "panel_vocabulary"
+path = "tests/checks/panel_vocabulary.rs"
+
+[[test]]
+name = "ai_evals"
+path = "tests/evals/ai_evals.rs"
+
+[[test]]
+name = "variable_project"
+path = "tests/font/variable_project/main.rs"
 
 [[bench]]
 name = "font_engine"

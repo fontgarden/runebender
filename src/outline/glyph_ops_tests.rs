@@ -5,7 +5,7 @@
 
 //! Geometry regressions run against committed canonical drafts, not the historical UFO editor.
 //!
-//! `tests/variable_project.rs` covers identity preservation, atomic failures and persistence.
+//! `tests/font/variable_project/main.rs` covers identity preservation, atomic failures and persistence.
 //! These small fixtures retain the historical geometric expectations independently of that suite.
 
 use std::collections::HashSet;

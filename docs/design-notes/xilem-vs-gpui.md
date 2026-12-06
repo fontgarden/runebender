@@ -52,7 +52,7 @@ In practice, expressive Tailwind-style builder chains (`div().flex().px_2().gap_
 What actually makes an interface AI-friendly is a **closed, theme-driven declarative grammar** — inspired by headless, schema-first design systems like [ui-sdk.dev](https://ui-sdk.dev/) — where:
 
 - Spacing, density, typography, and color rules live in the theme file rather than scattered across view code.
-- Sections, groups, and rows are typed primitives (`PanelSection`, `Group`, `Row`) so double-inset panels or arbitrary pixel literals fail at compile time or in `syn` AST tests (`tests/design_system.rs`, `tests/panel_vocabulary.rs`).
+- Sections, groups, and rows are typed primitives (`PanelSection`, `Group`, `Row`) so double-inset panels or arbitrary pixel literals fail at compile time or in `syn` AST tests (`tests/checks/design_system.rs`, `tests/checks/panel_vocabulary.rs`).
 
 You have to build that design-system discipline regardless of whether the underlying toolkit is GPUI, Xilem, or the browser DOM.
 

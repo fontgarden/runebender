@@ -687,7 +687,7 @@ fn check(
     }
     assert!(
         faults.is_empty(),
-        "tests/module_layering.rs: {name} and the code disagree.\n\n{}\n\n\
+        "tests/checks/module_layering.rs: {name} and the code disagree.\n\n{}\n\n\
          The current table for {table}:\n\n{}",
         faults.join("\n"),
         table_source(&actual)
@@ -784,7 +784,7 @@ fn the_document_states_the_same_orders() {
         assert_eq!(
             documented_order(name),
             order,
-            "{MAP} `{name}` and tests/module_layering.rs state different orders. \
+            "{MAP} `{name}` and tests/checks/module_layering.rs state different orders. \
              Make the document match the constant."
         );
     }

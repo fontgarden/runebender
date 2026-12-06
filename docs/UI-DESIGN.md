@@ -3,7 +3,7 @@
 A new panel section is built from `recipes::Row` values grouped under captions.
 Choose the row in [the panel vocabulary](../src/application/design/recipes/rows.rs).
 Its renderer applies the [shared measurements](../src/application/design/tokens.rs) and the active theme.
-`tests/panel_vocabulary.rs` parses panel modules, resolves renamed imports, and counts direct widget construction and layout overrides against each module’s budget.
+`tests/checks/panel_vocabulary.rs` parses panel modules, resolves renamed imports, and counts direct widget construction and layout overrides against each module’s budget.
 
 ## The design system
 
@@ -21,7 +21,7 @@ Styles come from three layers:
 
 A control names a `ControlKind`.
 The state table then gives it a look at rest, under the pointer, pressed, selected, disabled, and with keyboard focus.
-`tests/design_system.rs` fails the build when a view sets a color, opacity, stroke, radius, or text size by itself.
+`tests/checks/design_system.rs` fails the build when a view sets a color, opacity, stroke, radius, or text size by itself.
 That test counts the older exceptions, and each count can only go down.
 
 ## Four rules
@@ -141,7 +141,7 @@ Check an existing field through a theme switch as well as at startup.
 ## Older sections
 
 Sections written before the vocabulary use `recipes::panel_section`, `recipes::section`, `recipes::panel_group`, and `design::column` and `design::row` with a `Region` directly.
-Each has a count of raw view calls in `tests/panel_vocabulary.rs`, and the count may only go down.
+Each has a count of raw view calls in `tests/checks/panel_vocabulary.rs`, and the count may only go down.
 `panel_group` owns the section inset and full-width divider.
 `section` owns the header and uses the theme’s `sectionGap` before the body.
 The body takes its outer padding from its parent.

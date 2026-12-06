@@ -14,7 +14,7 @@ use runebender::font::project::{
 };
 use runebender::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 
-const DESIGNSPACE: &str = include_str!("fixtures/variable/TwoAxes.designspace");
+const DESIGNSPACE: &str = include_str!("../fixtures/variable/TwoAxes.designspace");
 
 fn glyph(name: &str, x: f64) -> Glyph {
     let mut glyph = Glyph::new(name);

@@ -43,8 +43,9 @@ fn raw_metadata() -> CanonicalFontMetadata {
 
 fn variable_metadata_project() -> (tempfile::TempDir, Project) {
     let scratch = tempfile::tempdir().unwrap();
-    let designspace = designspace_from_str(include_str!("fixtures/variable/TwoAxes.designspace"))
-        .expect("fixture Designspace parses");
+    let designspace =
+        designspace_from_str(include_str!("../fixtures/variable/TwoAxes.designspace"))
+            .expect("fixture Designspace parses");
     let project = Project::from_designspace(designspace, |filename| {
         let source_index = match filename {
             "Regular.ufo" => 0,

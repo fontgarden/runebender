@@ -7,7 +7,7 @@
 //! There is no other way to put content in a section. A panel module
 //! never reaches for a bare label, column, or button; it describes its
 //! section in this vocabulary and the builder owns every measurement,
-//! color, and divider. `tests/panel_vocabulary.rs` fails the build when
+//! color, and divider. `tests/checks/panel_vocabulary.rs` fails the build when
 //! a panel file reaches past this module.
 //!
 //! The four rules, which the builder enforces:
