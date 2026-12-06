@@ -335,7 +335,7 @@ fn moving_only_the_advance_does_not_score_as_an_anchor_or_master_repair() {
 fn live_model() {
     fn ask(_case: Case, input: &Value) -> Result<Value, String> {
         let mut child = Command::new("python3")
-            .arg("evals/chat.py")
+            .arg("tests/evals/chat.py")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()

@@ -106,7 +106,7 @@ fn demo_state() -> Result<(AppState, MemoryBookkeeping), String> {
     let mut workspace = Workspace::from_model(FontModel::from_project(opened.project))?;
     // Open a real, editable graph in memory so Graph is useful on first visit.
     workspace.new_graph_file();
-    let graph = serde_json::from_str(include_str!("../../web/demo.graph.json"))
+    let graph = serde_json::from_str(include_str!("../../web/runtime/demo.graph.json"))
         .map_err(|error| format!("could not read the example graph: {error}"))?;
     workspace.graph_changed(graph);
     let graph = workspace
