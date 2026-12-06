@@ -48,7 +48,7 @@ Library order: `helper_process`, `ui`, `outline`, `font`, `text`, `formats`, `an
 
 | Order | Module | Responsibility | Can depend on |
 |---|---|---|---|
-| 0 | `src/helper_process.rs`, `src/helper_process` | Private scratch directories, process-tree ownership and environment construction for installed helpers. | Standard library and platform process APIs. |
+| 0 | `src/helper_process` | Private scratch directories, process-tree ownership and environment construction for installed helpers. | Standard library and platform process APIs. |
 | 1 | `src/ui` | Interface data that each front end shares: the color type, the theme parser, the viewport, the sidebar filter data, icon geometry, node-graph layout, the Vim key model and syntax highlighting. | No library module. |
 | 2 | `src/outline` | Geometry: the path types, point and segment edits, the knife, effects, emboldening, metaballs, and the builders that make a `kurbo::BezPath` from a layer. | `ui` |
 | 3 | `src/font` | Document, interpolation, history, persistence and compilation. | `outline` and platform-neutral helper infrastructure. The font engine has no UI dependency. |
@@ -224,7 +224,7 @@ The other files in the row are the next ones that the change touches.
 | A file format | The file of the format in `src/formats` | `load_inner` in `src/font/project/source_io.rs`, which selects the importer, and `src/formats/foreign.rs` for the write-back to Glyphs and Fontra sources. |
 | Atomic graph, script and client configuration writes | `src/workflows/guarded_file.rs` | Shared bounded reads, revision checks and synced replacement files. |
 | Font QA | `src/analysis/google_fonts.rs` for source preflight and cmap coverage | `src/analysis/fontspector.rs` for the embedded Google Fonts, Universal, and OpenType profiles and `src/workflows/google_fonts.rs` for external tools. |
-| An installed proof renderer or graph tool | The renderer in `src/formats` or graph runner in `src/workflows/graph_run.rs` | `src/helper_process.rs` for private scratch directories and the child environment allowlist. |
+| An installed proof renderer or graph tool | The renderer in `src/formats` or graph runner in `src/workflows/graph_run.rs` | `src/helper_process/mod.rs` for private scratch directories and the child environment allowlist. |
 | Google Fonts preparation | `src/analysis/google_fonts.rs` for offline font checks | `src/formats/gftools_config.rs` for family settings, `src/workflows/google_fonts.rs` for native family export and installed tools, and `src/application/platform/qa.rs` for live reports. |
 | Compile and export | `src/font/compiler/mod.rs` | `src/application/platform/export.rs` and `src/application/view/panels/export.rs` for the native Export command and its panel, `preview_font` in `src/application/font_model.rs` for the preview compile. Text is not shaped by a compiled font: see `live_layout` there and `src/text/layout_tables.rs`. |
 | Undo | `src/font/project/timeline.rs` owns document history ordering and replay. `src/font/project/history_api.rs` exposes the layer and metadata operations. | `undo_active_edit` in `src/application/editor/agent_history.rs` applies a transaction and restores its canvas selection. |
