@@ -16,7 +16,7 @@ exists and before the app is signed:
 
 or from the shell:
 
-    scripts/bundle_llama.py --resources path/to/Runebender.app/Contents/Resources
+    scripts/release/bundle_llama.py --resources path/to/Runebender.app/Contents/Resources
 
 The files are signed here, one by one, before the packager signs the app:
 codesign does not reach code under Resources on its own, and a signed app

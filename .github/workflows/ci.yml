@@ -50,9 +50,7 @@ jobs:
         run: actionlint
       - name: Release publication gates
         run: |
-          python3 scripts/test_release.py
-          python3 scripts/test_release_archives.py
-          python3 scripts/test_sparkle.py
+          python3 -m unittest discover -s scripts/release
           PYTHONPATH=web python3 -m unittest discover -s web/tests -p 'test_prepare.py'
       - name: Copyright headers
         run: bash .github/scripts/copyright.sh
@@ -123,9 +121,9 @@ jobs:
       - name: Check native macOS updater
         if: runner.os == 'macOS'
         run: |
-          SPARKLE_FRAMEWORK_PATH="$(python3 scripts/sparkle.py)" \
+          SPARKLE_FRAMEWORK_PATH="$(python3 scripts/release/sparkle.py)" \
             cargo clippy --workspace --lib --bins --features macos-updater --locked -- -D warnings
-          SPARKLE_FRAMEWORK_PATH="$(python3 scripts/sparkle.py)" \
+          SPARKLE_FRAMEWORK_PATH="$(python3 scripts/release/sparkle.py)" \
             cargo clippy --workspace --tests --examples --benches --features macos-updater,integration-fonts --locked -- -D warnings
       - name: Browser clippy
         if: runner.os == 'Linux'
@@ -168,7 +166,7 @@ jobs:
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "macOS" ]]; then
-            framework_path="$(python3 scripts/sparkle.py)"
+            framework_path="$(python3 scripts/release/sparkle.py)"
             SPARKLE_FRAMEWORK_PATH="$framework_path" DYLD_FRAMEWORK_PATH="$framework_path" \
               cargo test --workspace --features macos-updater,integration-fonts --locked
           else

@@ -15,7 +15,7 @@ import tarfile
 import tomllib
 import urllib.request
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 
 def configuration():

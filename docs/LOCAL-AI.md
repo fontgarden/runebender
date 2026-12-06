@@ -42,7 +42,7 @@ designer installs it, only the designer grades a glyph green, and no tool saves 
 ### 2.1 Chat
 
 Rail tab Chat. Source: `src/application/view/panels/chat.rs`,
-`src/application/editor/tools/chat.rs`, `src/application/editor/tools/chat_endpoint.rs`,
+`src/application/editor/tools/chat/mod.rs`, `src/application/editor/tools/chat/endpoint.rs`,
 `src/workflows/llama_server.rs`, `src/workflows/local_chat.rs`.
 
 - Controls: the field "Ask about the open font", the model picker, and three icon
@@ -534,7 +534,7 @@ A `presets.ini` at the model root holds each chat model's settings for a shared
 `llama-server` in router mode, one section per folder name; see
 [the shared model server](guides/LOCAL-MODELS.md#one-server-for-every-local-agent).
 
-The editor downloads no models. `scripts/bundle_llama.py` copies a pinned
+The editor downloads no models. `scripts/release/bundle_llama.py` copies a pinned
 `llama-server` build into the macOS app bundle.
 
 ## 5. Status

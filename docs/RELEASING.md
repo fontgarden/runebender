@@ -76,19 +76,19 @@ Public packages require a clean committed checkout; preserve other work by using
 
 ```sh
 # Local candidate, with the icon and updater included.
-./scripts/build_dmg.sh
+./scripts/release/build_dmg.sh
 
 # Public candidate, after installing the certificate and storing the notary profile.
-python3 scripts/package_macos.py \
+python3 scripts/release/package_macos.py \
   --identity 'Developer ID Application: YOUR LEGAL NAME (TEAMID)' \
   --notary-profile runebender-notary
 
 # OUT is the completed timestamped package directory printed above.
-python3 scripts/release.py prepare OUT
-python3 scripts/release.py draft OUT --installation-tested
+python3 scripts/release/release.py prepare OUT
+python3 scripts/release/release.py draft OUT --installation-tested
 
 # Publish only after reviewing the draft and testing that exact signed artifact.
-python3 scripts/release.py publish OUT --website ../runebender-dot-org
+python3 scripts/release/release.py publish OUT --website ../runebender-dot-org
 ```
 
 `prepare` uses Sparkle's official `generate_appcast` tool and the Keychain key to sign the final DMG's update metadata.
@@ -132,7 +132,7 @@ The optional `macos-updater` feature uses the reviewed `sparkle-updater = 0.1.0`
 It does not add unsafe code to this workspace, and its new package sources and build script were inspected before adoption.
 It is MIT-licensed and links the native framework without downloading it from a Cargo build.
 The separately pinned official Sparkle 2.10.1 archive is checked against its SHA-256 and its framework's signature before use.
-`scripts/sparkle.py` fetches it explicitly into the ignored vendor cache and signs nested framework executables, helpers, and bundles from the inside out.
+`scripts/release/sparkle.py` fetches it explicitly into the ignored vendor cache and signs nested framework executables, helpers, and bundles from the inside out.
 The application includes the framework's license notice.
 Dependency review and the advisory check are not claims of a complete third-party code or license audit.
 
@@ -144,7 +144,7 @@ For a bundle that includes Sparkle, set `RUNEBENDER_DISABLE_UPDATES=1` or the Bo
 ### Hosting and website downloads
 
 - Host versioned artifacts and checksums on [GitHub Releases](https://github.com/fontgarden/runebender/releases).
-- Review the `release.json` and `SHA256SUMS` produced by `scripts/release.py prepare` for the tested artifact.
+- Review the `release.json` and `SHA256SUMS` produced by `scripts/release/release.py prepare` for the tested artifact.
 - After publication, review the download metadata and signed appcast in the website checkout.
 - Build and deploy the website through its normal process and verify the public download against the tested checksum.
 - Report browser build and validation results separately when distributing the web editor.
@@ -210,7 +210,7 @@ Submission to Homebrew's main cask repository can come later.
 Run on macOS with Rust from `rust-toolchain.toml`, Python 3.12 or later, and Apple's command-line tools installed:
 
 ```sh
-./scripts/build_dmg.sh
+./scripts/release/build_dmg.sh
 ```
 
 This runs `cargo build --release --locked --bin runebender --features macos-updater` before packaging.
@@ -234,7 +234,7 @@ To package another architecture, first install its Rust target and pass it expli
 
 ```sh
 rustup target add x86_64-apple-darwin
-python3 scripts/package_macos.py --unsigned --target x86_64-apple-darwin
+python3 scripts/release/package_macos.py --unsigned --target x86_64-apple-darwin
 ```
 
 The supported target names are `aarch64-apple-darwin` and `x86_64-apple-darwin`.
@@ -270,7 +270,7 @@ The packaging command accepts a Keychain profile name rather than credentials.
 ## Signed public package
 
 ```sh
-python3 scripts/package_macos.py \
+python3 scripts/release/package_macos.py \
   --identity 'Developer ID Application: YOUR LEGAL NAME (TEAMID)' \
   --notary-profile runebender-notary
 ```

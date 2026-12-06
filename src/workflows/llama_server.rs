@@ -10,7 +10,7 @@
 //! quits. No model is downloaded or loaded here without a running server
 //! request; this module only runs what is already on disk.
 //!
-//! The binary comes from the app bundle first (`scripts/bundle_llama.py`
+//! The binary comes from the app bundle first (`scripts/release/bundle_llama.py`
 //! puts a pinned llama.cpp release in `Resources/llama/`), then from
 //! `RUNEBENDER_LLAMA_SERVER`, then from PATH and Homebrew's folders.
 //!

@@ -9,7 +9,7 @@ Test disposable copies of fonts and keep important source files under version co
 From the Runebender checkout:
 
 ```sh
-./scripts/build_dmg.sh
+./scripts/release/build_dmg.sh
 ```
 
 This builds the current working tree, converts `assets/icons/runebender.png` into a macOS icon, bundles the app and sample Shapes font, and creates a drag-to-Applications DMG.
@@ -18,7 +18,7 @@ The output includes `SHA256SUMS` and `build-info.json`, which records the source
 Local candidates deliberately allow uncommitted experiments.
 They use ad-hoc signing and are not the public, notarized download.
 
-Run `./scripts/build_dmg.sh --help` for options such as `--icon`, `--target`, and `--output`.
+Run `./scripts/release/build_dmg.sh --help` for options such as `--icon`, `--target`, and `--output`.
 Replace the square source PNG with a 1024-pixel or larger PNG when the artwork changes; the next build regenerates the ICNS at all standard sizes.
 
 ## Install and use the app

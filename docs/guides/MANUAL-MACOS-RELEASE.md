@@ -127,7 +127,7 @@ Do not generate a replacement just to make an error disappear: existing installa
 From the Runebender checkout, fetch and verify the pinned Sparkle tools:
 
 ```sh
-python3 scripts/sparkle.py
+python3 scripts/release/sparkle.py
 ```
 
 The final output line is the tool directory, normally `target/vendor/Sparkle-VERSION/distribution`.
@@ -232,14 +232,14 @@ If CI names change, update and test the release gate as part of a reviewed sourc
 
 ## 4. Build, sign, and notarize the DMG
 
-For a disposable development DMG only, `./scripts/build_dmg.sh` makes an ad-hoc signed local build.
+For a disposable development DMG only, `./scripts/release/build_dmg.sh` makes an ad-hoc signed local build.
 It is not a public release candidate.
 For a public build, stay in the clean release checkout and run:
 
 ```sh
 SIGNING_IDENTITY='Developer ID Application: YOUR LEGAL NAME (TEAMID)'
 OUT="$RELEASE_ROOT/artifacts"
-CARGO_BUILD_JOBS=2 python3 scripts/package_macos.py \
+CARGO_BUILD_JOBS=2 python3 scripts/release/package_macos.py \
   --identity "$SIGNING_IDENTITY" \
   --notary-profile runebender-notary \
   --target aarch64-apple-darwin \
@@ -313,7 +313,7 @@ Record unresolved checks honestly and resolve release blockers before proceeding
 From the same clean release checkout:
 
 ```sh
-python3 scripts/release.py prepare "$OUT"
+python3 scripts/release/release.py prepare "$OUT"
 ```
 
 This reads the versioned notes, checks the existing Sparkle Keychain key against the app's public key, and signs the final DMG for Sparkle.
@@ -337,7 +337,7 @@ Do not use `--local-test` for publication; it deliberately produces non-publisha
 Only after completing the installation checklist:
 
 ```sh
-python3 scripts/release.py draft "$OUT" --installation-tested
+python3 scripts/release/release.py draft "$OUT" --installation-tested
 gh release view "$TAG" --repo fontgarden/runebender --web
 ```
 
@@ -367,7 +367,7 @@ Review the existing `public/updates/alpha/appcast.xml`: the new build number mus
 **The next command makes the GitHub release public:**
 
 ```sh
-python3 scripts/release.py publish "$OUT" --website "$WEBSITE"
+python3 scripts/release/release.py publish "$OUT" --website "$WEBSITE"
 ```
 
 It rechecks CI, verifies the uploaded DMG's bytes, publishes the draft, verifies the public download, and updates two files in the website checkout:

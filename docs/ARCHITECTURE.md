@@ -172,6 +172,7 @@ Each directory under `src` has one row.
 | `src/application/design/recipes` | The `Row` vocabulary in `src/application/design/recipes/rows.rs`, the section recipes and the proof page recipes. |
 | `src/application/editor` | Commands, sessions, the inspector, the sidebar filters, source commands, in-place component editing and edit-group history. |
 | `src/application/editor/tools` | One file for each tool or tool-like workflow: text, label, metaballs, trace, sketch, AI shapes, chat, voice, scripts, review, proof images, local AI, interpolation and weight debt. |
+| `src/application/editor/tools/chat` | The Chat tool, its local HTTP adapter, and offline endpoint tests. |
 | `src/application/editor/tools/graph` | The node graph in the editor: the open graph, its controls, the live executor, tracing and the workspace state. |
 | `src/application/platform` | One file for each service outside the window. |
 | `src/application/platform/host` | Native workspace command regression tests. |

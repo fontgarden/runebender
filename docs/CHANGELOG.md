@@ -194,7 +194,7 @@ Use the dated release notes above for the public feature and support claims.
   waiting for it side by side at one scale, and both in running text at
   three reading sizes, with Install and Discard at hand. The text is the
   open composition, or a sample built around the glyph.
-- Packaging: `scripts/bundle_llama.py` puts a pinned llama.cpp release's
+- Packaging: `scripts/release/bundle_llama.py` puts a pinned llama.cpp release's
   `llama-server` and libraries into the app bundle, where the editor looks
   first, so a DMG runs the chat without Homebrew.
 - Chat: a `model.json` beside a model's GGUF sets the server's thinking,

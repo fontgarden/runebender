@@ -17,11 +17,10 @@ import shutil
 import subprocess
 import sys
 
-import locked_protoc
 import sparkle
 
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 TARGETS = {
     "aarch64-apple-darwin": ("arm64", "apple-silicon"),
     "x86_64-apple-darwin": ("x86_64", "intel"),
@@ -144,7 +143,7 @@ def package(args):
         command += ["--target", target]
         binary_dir /= target
     env = os.environ.copy()
-    env["PROTOC"] = locked_protoc.locked_protoc()
+    env["PROTOC"] = run(sys.executable, ROOT / "scripts/locked_protoc.py", cwd=ROOT, capture=True).strip()
     if vendor:
         env["SPARKLE_FRAMEWORK_PATH"] = str(vendor)
     try:

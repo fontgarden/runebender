@@ -107,7 +107,7 @@ jobs:
       - name: Validate inventories and assemble archives
         shell: bash
         run: |
-          python3 scripts/release_archives.py \
+          python3 scripts/release/release_archives.py \
             --binary target/release/runebender --output release-output \
             --version "$RELEASE_VERSION" --commit "$(git rev-parse HEAD)" --epoch "$SOURCE_DATE_EPOCH"
       - name: Upload release workflow artifacts

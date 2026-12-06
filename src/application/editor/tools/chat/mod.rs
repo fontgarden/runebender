@@ -8,7 +8,7 @@
 //! live document and expose only read/propose tools.
 
 #[cfg(unix)]
-#[path = "chat_endpoint.rs"]
+#[path = "endpoint.rs"]
 mod chat_endpoint;
 #[cfg(not(unix))]
 mod chat_endpoint {
@@ -26,7 +26,6 @@ mod chat_endpoint {
     }
 }
 #[cfg(all(test, unix))]
-#[path = "chat_endpoint_tests.rs"]
 mod endpoint_tests;
 
 use std::path::{Path, PathBuf};

@@ -20,7 +20,7 @@ import sparkle
 
 MAX_DMG_BYTES = 4 * 1024**3
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 REPOSITORY = "fontgarden/runebender"
 NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 ET.register_namespace("sparkle", NS)

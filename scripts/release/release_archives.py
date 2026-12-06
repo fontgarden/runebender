@@ -17,7 +17,7 @@ import uuid
 
 from release_io import atomic_output, sha256_stream
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 INVENTORIES = ("native", "browser")
 
 
