@@ -3,27 +3,8 @@
 
 //! Reusable font-editing code for Runebender.
 //!
-//! The graphical editor and headless commands share this library.
-//! UFO and Designspace are Runebender's first-class formats.
-//! Importers support most other common font formats.
-//! A [`font::project::Project`] stores canonical Babelfont glyph layers plus exact-value and
-//! metadata extensions, grouping them with one or more source records and their designspace data.
-//! Text preview builds a temporary, outline-free OpenType font for shaping.
-//!
-//! - [`analysis`] computes measurements, curvature, and categories.
-//!   It borrows the in-memory source model and does not change it.
-//! - [`font`] owns canonical glyph layers, source records and designspace metadata.
-//!   It also handles interpolation, edit history, and proposed changes.
-//! - [`automation`] defines the guarded agent and live-editor operation contracts.
-//! - [`workflows`] defines saved and live node graphs.
-//! - [`formats`] interprets UFO lib keys and reads or writes data at the document boundary.
-//!   Its converters cover Glyphs sources, OpenType binaries, SVG, and traced images.
-//! - [`outline`] reads and mutates canonical paths and contains representation-neutral geometry
-//!   algorithms.
-//! - [`text`] builds layout from the source's glyphs, metrics, anchors, and OpenType feature code.
-//!   It also owns the editable text buffer used by the Text tool.
-//! - [`ui`] contains viewport, theme, sidebar, and node-layout data.
-//!   Front-ends share these types without making the library depend on their GUI toolkits.
+//! This crate re-exports [`runebender_core`], the toolkit-free font engine shared by the
+//! Runebender desktop editor, CLI, browser host, and custom downstream font editors.
 
 // LINEBENDER LINT SET - lib.rs - v5
 // See https://linebender.org/wiki/canonical-lints/
@@ -34,21 +15,4 @@
 // END LINEBENDER LINT SET
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
-// These modules form the public, domain-oriented font-engine API.
-pub mod analysis;
-pub mod automation;
-pub mod font;
-pub mod formats;
-mod helper_process;
-pub mod outline;
-// Test fixtures stay private so downstream crates cannot depend on them.
-#[cfg(test)]
-mod testing;
-pub mod text;
-pub mod ui;
-pub mod workflows;
-
-// Common data types are available at the crate root; other APIs stay under their domain module.
-pub use analysis::category::GlyphCategory;
-pub use font::model::GlyphMetadata;
-pub use formats::metadata::mark_color::MarkColor;
+pub use runebender_core::*;

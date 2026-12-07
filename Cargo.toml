@@ -11,9 +11,10 @@ categories = ["graphics", "text-editors"]
 publish = false
 
 [workspace]
-members = ["crates/nufo"]
+members = ["crates/nufo", "crates/runebender_core"]
 
 [dependencies]
+runebender_core = { path = "crates/runebender_core" }
 # Font sources and interchange
 babelfont = { version = "=0.2.5", default-features = false, features = ["types", "glyphs", "fontir"] }
 csv = "1.4"
@@ -361,13 +362,14 @@ wildcard_dependencies = "warn"
 
 [features]
 default = ["application"]
-woff2 = ["dep:ttf2woff2"]
+woff2 = ["dep:ttf2woff2", "runebender_core/woff2"]
 macos-updater = ["application", "dep:sparkle-updater", "dep:objc2-foundation"]
 # Enable tests that use a separate Virtua Grotesk checkout.
 # By default, tests use the fonts in tests/fixtures/
-integration-fonts = []
+integration-fonts = ["runebender_core/integration-fonts"]
 application = [
     "woff2",
+    "runebender_core/application",
     "dep:accesskit_consumer",
     "dep:neuraltype-core",
     "dep:toml_edit",

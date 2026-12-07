@@ -346,7 +346,7 @@ fn production_forbidden_compatibility_items(source: &str) -> Vec<String> {
 
 #[test]
 fn production_norad_is_confined_to_reviewed_boundaries() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/runebender_core/src");
     for boundary in ALLOWED_BOUNDARIES {
         assert!(
             root.join(boundary).is_file(),
@@ -424,7 +424,7 @@ fn gate_detects_aliases_fields_and_retired_round_trip_calls() {
 
 #[test]
 fn retired_mutable_compatibility_entrypoints_cannot_return() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/runebender_core/src");
     let mut files = Vec::new();
     rust_files(&root, &mut files);
     files.sort();
@@ -495,7 +495,7 @@ fn references_domain(source: &str, prefix: &[&str]) -> bool {
 
 #[test]
 fn font_and_workflows_keep_their_dependency_direction() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/runebender_core/src");
     let rules: &[(&str, &[&str])] = &[
         ("font", &["crate", "ui"]),
         ("font", &["crate", "application"]),

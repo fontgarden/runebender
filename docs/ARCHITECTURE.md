@@ -10,14 +10,14 @@ Update this map in the same commit when a named source path changes.
 
 The package has two crate targets.
 
-- The library starts at `src/lib.rs`.
+- The toolkit-free font engine lives in the `runebender_core` workspace crate (`crates/runebender_core/src/lib.rs`), and the root `src/lib.rs` re-exports it.
   It holds the font engine and the interface data that is independent of a GUI toolkit.
 - The executable starts at `src/main.rs`.
   All of its code is in `src/application`.
   It holds the Xilem editor and the command-line interface.
 
 The browser host in `web/` builds the same sources through a compatibility package.
-`src/testing` holds test fixtures and compiles only for `cargo test`.
+`crates/runebender_core/src/testing` holds test fixtures and compiles only for `cargo test`.
 
 These rules apply between the layers.
 
@@ -48,15 +48,15 @@ Library order: `helper_process`, `ui`, `outline`, `font`, `text`, `formats`, `an
 
 | Order | Module | Responsibility | Can depend on |
 |---|---|---|---|
-| 0 | `src/helper_process` | Private scratch directories, process-tree ownership and environment construction for installed helpers. | Standard library and platform process APIs. |
-| 1 | `src/ui` | Interface data that each front end shares: the color type, the theme parser, the viewport, the sidebar filter data, icon geometry, node-graph layout, the Vim key model and syntax highlighting. | No library module. |
-| 2 | `src/outline` | Geometry: the path types, point and segment edits, the knife, effects, emboldening, metaballs, and the builders that make a `kurbo::BezPath` from a layer. | `ui` |
-| 3 | `src/font` | Document, interpolation, history, persistence and compilation. | `outline` and platform-neutral helper infrastructure. The font engine has no UI dependency. |
-| 4 | `src/text` | Shaping with the feature code of the font, mark features from anchors, Arabic joining, and the text buffer of the Text tool. | `ui`, `outline`, `font` |
-| 5 | `src/formats` | UFO lib keys and complete file formats: UFO, Designspace, Glyphs, Fontra, Babelfont, OpenType binaries, SVG and traced images. | `ui`, `outline`, `font`, `text` |
-| 6 | `src/analysis` | Read-only measurement: curvature, dimensions, thickness, Unicode categories, weight debt, collisions in a shaped line and reports. | `ui`, `outline`, `font`, `text`, `formats` |
-| 7 | `src/workflows` | Saved and live node graphs, the bounded process supervisor, and the local model servers. | All modules before it. |
-| 8 | `src/automation` | The agent tool contracts: disk tools, live tools, typed edit, graph and proof requests, prompts, design context, and the Unix socket mailbox. | All modules before it. |
+| 0 | `crates/runebender_core/src/helper_process` | Private scratch directories, process-tree ownership and environment construction for installed helpers. | Standard library and platform process APIs. |
+| 1 | `crates/runebender_core/src/ui` | Interface data that each front end shares: the color type, the theme parser, the viewport, the sidebar filter data, icon geometry, node-graph layout, the Vim key model and syntax highlighting. | No library module. |
+| 2 | `crates/runebender_core/src/outline` | Geometry: the path types, point and segment edits, the knife, effects, emboldening, metaballs, and the builders that make a `kurbo::BezPath` from a layer. | `ui` |
+| 3 | `crates/runebender_core/src/font` | Document, interpolation, history, persistence and compilation. | `outline` and platform-neutral helper infrastructure. The font engine has no UI dependency. |
+| 4 | `crates/runebender_core/src/text` | Shaping with the feature code of the font, mark features from anchors, Arabic joining, and the text buffer of the Text tool. | `ui`, `outline`, `font` |
+| 5 | `crates/runebender_core/src/formats` | UFO lib keys and complete file formats: UFO, Designspace, Glyphs, Fontra, Babelfont, OpenType binaries, SVG and traced images. | `ui`, `outline`, `font`, `text` |
+| 6 | `crates/runebender_core/src/analysis` | Read-only measurement: curvature, dimensions, thickness, Unicode categories, weight debt, collisions in a shaped line and reports. | `ui`, `outline`, `font`, `text`, `formats` |
+| 7 | `crates/runebender_core/src/workflows` | Saved and live node graphs, the bounded process supervisor, and the local model servers. | All modules before it. |
+| 8 | `crates/runebender_core/src/automation` | The agent tool contracts: disk tools, live tools, typed edit, graph and proof requests, prompts, design context, and the Unix socket mailbox. | All modules before it. |
 
 ## Application modules
 
@@ -161,7 +161,7 @@ Each directory under `src` has one row.
 
 | Directory | Contents |
 |---|---|
-| `src/analysis` | One file for each type of measurement. No file here changes a font. |
+| `crates/runebender_core/src/analysis` | One file for each type of measurement. No file here changes a font. |
 | `src/application` | The executable. `src/application/mod.rs` lists the modules. |
 | `src/application/app_action` | Shared tool, panel and preview choices used by commands and launch settings. |
 | `src/application/cli` | One file for each group of subcommands: agent tools, font commands, graph commands, the MCP host, the MCP installer and themes. |
@@ -185,31 +185,31 @@ Each directory under `src` has one row.
 | `src/application/view/panels` | The side panels, one file for each region or feature. |
 | `src/application/widgets` | One file for each widget. |
 | `src/application/workspace` | Background completion events, document bindings, and filesystem subscriptions. |
-| `src/automation` | One file for each tool surface, and the shared contracts. |
-| `src/automation/agent_edit` | The result types of the live edit tools. |
-| `src/automation/agent_graph` | The result types of the live graph tools. |
-| `src/font` | The document model and its services. `src/font/mod.rs` describes the main child modules. |
-| `src/font/babelfont` | The layer adapter: read-only views, the `LayerEditDraft` edit modules, glyph transactions, handle cleanup, curve conversion and the UFO projection. |
-| `src/font/compiler` | In-memory OpenType compilation, the tolerant preview snapshot, proof inputs and the proof job queue. `vertical.rs` supplies authored vertical metrics to fontc. `cross_axis.rs` resolves cross-axis mappings for detached static exports. |
-| `src/font/compiler/proof` | Source, glyph, comparison, and annotation options for model-facing proof images. |
-| `src/font/hoi` | Authoring and evaluation of higher-order interpolation. |
-| `src/font/model` | Value types: font info, glyph metadata, designspace data, kerning lookup, entity ids, HOI data and smart components. |
-| `src/font/persistence` | UFO and Designspace import, staged save and native save recovery, the in-memory codec, and source-format preservation. |
-| `src/font/project` | The project facade, constructors, glyph and proposal transactions, history, import errors, and the file I/O and Save As modules. |
-| `src/font/proposal` | Detached proposal capture. |
-| `src/font/variable` | Glyph-first storage: constructors, glyph transactions, proposal transactions, background layers and the source builder. |
-| `src/formats` | One file for each file format. |
-| `src/formats/fontra` | Fontra variable-component axes, pole mappings and placement records. |
-| `src/formats/metadata` | Codecs for UFO lib keys: mark colors, metaballs and metrics keys. |
-| `src/outline` | One file for each group of geometry operations. |
-| `src/outline/metaballs` | The fit of metaball boundaries to cubic contours. |
-| `src/outline/path` | The bezier and hyperbezier path types, their points and their segments. |
-| `src/testing` | Fixture font paths for the unit tests of the library: `tests/fixtures/core` and `tests/fixtures/arabic`. |
-| `src/text` | Shaping, feature code, layout tables and their variable feature values, joining rules, proof samples and joining context strings. |
-| `src/text/buffer` | The text buffer: bidirectional runs, kerning, layout and shaping. |
-| `src/ui` | One file for each type of interface data. |
-| `src/ui/editing` | The viewport. |
-| `src/workflows` | The graph model, the disk runner, the live graph session, and the local process and server helpers. |
+| `crates/runebender_core/src/automation` | One file for each tool surface, and the shared contracts. |
+| `crates/runebender_core/src/automation/agent_edit` | The result types of the live edit tools. |
+| `crates/runebender_core/src/automation/agent_graph` | The result types of the live graph tools. |
+| `crates/runebender_core/src/font` | The document model and its services. `crates/runebender_core/src/font/mod.rs` describes the main child modules. |
+| `crates/runebender_core/src/font/babelfont` | The layer adapter: read-only views, the `LayerEditDraft` edit modules, glyph transactions, handle cleanup, curve conversion and the UFO projection. |
+| `crates/runebender_core/src/font/compiler` | In-memory OpenType compilation, the tolerant preview snapshot, proof inputs and the proof job queue. `vertical.rs` supplies authored vertical metrics to fontc. `cross_axis.rs` resolves cross-axis mappings for detached static exports. |
+| `crates/runebender_core/src/font/compiler/proof` | Source, glyph, comparison, and annotation options for model-facing proof images. |
+| `crates/runebender_core/src/font/hoi` | Authoring and evaluation of higher-order interpolation. |
+| `crates/runebender_core/src/font/model` | Value types: font info, glyph metadata, designspace data, kerning lookup, entity ids, HOI data and smart components. |
+| `crates/runebender_core/src/font/persistence` | UFO and Designspace import, staged save and native save recovery, the in-memory codec, and source-format preservation. |
+| `crates/runebender_core/src/font/project` | The project facade, constructors, glyph and proposal transactions, history, import errors, and the file I/O and Save As modules. |
+| `crates/runebender_core/src/font/proposal` | Detached proposal capture. |
+| `crates/runebender_core/src/font/variable` | Glyph-first storage: constructors, glyph transactions, proposal transactions, background layers and the source builder. |
+| `crates/runebender_core/src/formats` | One file for each file format. |
+| `crates/runebender_core/src/formats/fontra` | Fontra variable-component axes, pole mappings and placement records. |
+| `crates/runebender_core/src/formats/metadata` | Codecs for UFO lib keys: mark colors, metaballs and metrics keys. |
+| `crates/runebender_core/src/outline` | One file for each group of geometry operations. |
+| `crates/runebender_core/src/outline/metaballs` | The fit of metaball boundaries to cubic contours. |
+| `crates/runebender_core/src/outline/path` | The bezier and hyperbezier path types, their points and their segments. |
+| `crates/runebender_core/src/testing` | Fixture font paths for the unit tests of the library: `tests/fixtures/core` and `tests/fixtures/arabic`. |
+| `crates/runebender_core/src/text` | Shaping, feature code, layout tables and their variable feature values, joining rules, proof samples and joining context strings. |
+| `crates/runebender_core/src/text/buffer` | The text buffer: bidirectional runs, kerning, layout and shaping. |
+| `crates/runebender_core/src/ui` | One file for each type of interface data. |
+| `crates/runebender_core/src/ui/editing` | The viewport. |
+| `crates/runebender_core/src/workflows` | The graph model, the disk runner, the live graph session, and the local process and server helpers. |
 
 ## Where to start a change
 
@@ -218,31 +218,31 @@ The other files in the row are the next ones that the change touches.
 
 | To change | Start in | Then |
 |---|---|---|
-| The document model | `Project` in `src/font/project/mod.rs` | `src/font/variable.rs` for glyph storage, `src/font/babelfont.rs` for layer geometry, `src/font/model` for value types. |
-| An outline edit | The methods of `LayerEditDraft` in `src/font/babelfont` | `src/outline` for the geometry, and `Session` in `src/application/editor/session.rs`, which holds the layer transaction that editor commands and drags change. |
-| Open and save | `Project::load` and `Project::save` in `src/font/project/source_io.rs` | `ImportPlan` and `ExportPlan` in `src/font/persistence/mod.rs` for the staged file work, `src/font/project/save_as.rs`, and `src/application/platform/host.rs` for the open and save commands of the editor; their regressions are in `src/application/platform/host/tests.rs`. |
-| A file format | The file of the format in `src/formats` | `load_inner` in `src/font/project/source_io.rs`, which selects the importer, and `src/formats/foreign.rs` for the write-back to Glyphs and Fontra sources. |
-| Atomic graph, script and client configuration writes | `src/workflows/guarded_file.rs` | Shared bounded reads, revision checks and synced replacement files. |
-| Font QA | `src/analysis/google_fonts.rs` for source preflight and cmap coverage | `src/analysis/fontspector.rs` for the embedded Google Fonts, Universal, and OpenType profiles and `src/workflows/google_fonts.rs` for external tools. |
-| An installed proof renderer or graph tool | The renderer in `src/formats` or graph runner in `src/workflows/graph_run.rs` | `src/helper_process/mod.rs` for private scratch directories and the child environment allowlist. |
-| Google Fonts preparation | `src/analysis/google_fonts.rs` for offline font checks | `src/formats/gftools_config.rs` for family settings, `src/workflows/google_fonts.rs` for native family export and installed tools, and `src/application/platform/qa.rs` for live reports. |
-| Compile and export | `src/font/compiler/mod.rs` | `src/application/platform/export.rs` and `src/application/view/panels/export.rs` for the native Export command and its panel, `preview_font` in `src/application/font_model.rs` for the preview compile. Text is not shaped by a compiled font: see `live_layout` there and `src/text/layout_tables.rs`. |
-| Undo | `src/font/project/timeline.rs` owns document history ordering and replay. `src/font/project/history_api.rs` exposes the layer and metadata operations. | `undo_active_edit` in `src/application/editor/agent_history.rs` applies a transaction and restores its canvas selection. |
+| The document model | `Project` in `crates/runebender_core/src/font/project/mod.rs` | `crates/runebender_core/src/font/variable.rs` for glyph storage, `crates/runebender_core/src/font/babelfont.rs` for layer geometry, `crates/runebender_core/src/font/model` for value types. |
+| An outline edit | The methods of `LayerEditDraft` in `crates/runebender_core/src/font/babelfont` | `crates/runebender_core/src/outline` for the geometry, and `Session` in `src/application/editor/session.rs`, which holds the layer transaction that editor commands and drags change. |
+| Open and save | `Project::load` and `Project::save` in `crates/runebender_core/src/font/project/source_io.rs` | `ImportPlan` and `ExportPlan` in `crates/runebender_core/src/font/persistence/mod.rs` for the staged file work, `crates/runebender_core/src/font/project/save_as.rs`, and `src/application/platform/host.rs` for the open and save commands of the editor; their regressions are in `src/application/platform/host/tests.rs`. |
+| A file format | The file of the format in `crates/runebender_core/src/formats` | `load_inner` in `crates/runebender_core/src/font/project/source_io.rs`, which selects the importer, and `crates/runebender_core/src/formats/foreign.rs` for the write-back to Glyphs and Fontra sources. |
+| Atomic graph, script and client configuration writes | `crates/runebender_core/src/workflows/guarded_file.rs` | Shared bounded reads, revision checks and synced replacement files. |
+| Font QA | `crates/runebender_core/src/analysis/google_fonts.rs` for source preflight and cmap coverage | `crates/runebender_core/src/analysis/fontspector.rs` for the embedded Google Fonts, Universal, and OpenType profiles and `crates/runebender_core/src/workflows/google_fonts.rs` for external tools. |
+| An installed proof renderer or graph tool | The renderer in `crates/runebender_core/src/formats` or graph runner in `crates/runebender_core/src/workflows/graph_run.rs` | `crates/runebender_core/src/helper_process/mod.rs` for private scratch directories and the child environment allowlist. |
+| Google Fonts preparation | `crates/runebender_core/src/analysis/google_fonts.rs` for offline font checks | `crates/runebender_core/src/formats/gftools_config.rs` for family settings, `crates/runebender_core/src/workflows/google_fonts.rs` for native family export and installed tools, and `src/application/platform/qa.rs` for live reports. |
+| Compile and export | `crates/runebender_core/src/font/compiler/mod.rs` | `src/application/platform/export.rs` and `src/application/view/panels/export.rs` for the native Export command and its panel, `preview_font` in `src/application/font_model.rs` for the preview compile. Text is not shaped by a compiled font: see `live_layout` there and `crates/runebender_core/src/text/layout_tables.rs`. |
+| Undo | `crates/runebender_core/src/font/project/timeline.rs` owns document history ordering and replay. `crates/runebender_core/src/font/project/history_api.rs` exposes the layer and metadata operations. | `undo_active_edit` in `src/application/editor/agent_history.rs` applies a transaction and restores its canvas selection. |
 | Application state | `src/application/workspace.rs` | `src/application/editor/session.rs` for one glyph tab, `src/application/font_model.rs` for caches of the font. |
 | A menu item | `ACTIONS` in `src/application/actions.rs` | `AppAction` in `src/application/app_action.rs`, `dispatch` in `src/application/editor/commands.rs`, and the command method that it calls. |
 | Canvas interaction | `src/application/view/canvas/editor/pointer.rs` | `src/application/view/canvas/editor/tools` for each tool, `src/application/view/canvas/editor/keyboard.rs`, `src/application/view/canvas/editor/paint.rs`, `src/application/view/canvas/editor/text_line.rs` for the text line during a gesture, and `src/application/editor/session.rs` for the edit. |
 | A panel section | `src/application/design/recipes/rows.rs` and `docs/UI-DESIGN.md` | The panel file in `src/application/view/panels`. `src/application/view/panels/info.rs` selects the sections of the info panel. |
-| Colors and sizes | The theme files in `assets/themes/default` | `src/ui/theme.rs` for the parser, `src/application/design/theme.rs` for the `Palette`, `src/application/design/tokens.rs` for the scales, `src/application/design/areas.rs` for an exception. |
-| A background job | `with_events` in `src/application/view/background.rs` | `src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/platform/script_jobs.rs`, and `src/workflows/process.rs` with `src/helper_process/process_tree.rs` for a supervised process tree. |
-| An agent tool | `tools` in `src/automation/agent.rs` for a disk tool, `tools` and `call` in `src/automation/live.rs` for a live tool | `src/automation/tool_contracts.rs` for effects, `handle_live` in `src/application/platform/live.rs` for dispatch, `docs/LOCAL-AI.md` for the reference. |
-| The MCP transport | `src/application/cli/mcp.rs` for the stdio host | `src/automation/live_socket.rs` for the socket mailbox, `src/application/platform/live.rs` for the editor side, `src/application/cli/mcp_install.rs` for client registration. |
+| Colors and sizes | The theme files in `assets/themes/default` | `crates/runebender_core/src/ui/theme.rs` for the parser, `src/application/design/theme.rs` for the `Palette`, `src/application/design/tokens.rs` for the scales, `src/application/design/areas.rs` for an exception. |
+| A background job | `with_events` in `src/application/view/background.rs` | `crates/runebender_core/src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/platform/script_jobs.rs`, and `crates/runebender_core/src/workflows/process.rs` with `crates/runebender_core/src/helper_process/process_tree.rs` for a supervised process tree. |
+| An agent tool | `tools` in `crates/runebender_core/src/automation/agent.rs` for a disk tool, `tools` and `call` in `crates/runebender_core/src/automation/live.rs` for a live tool | `crates/runebender_core/src/automation/tool_contracts.rs` for effects, `handle_live` in `src/application/platform/live.rs` for dispatch, `docs/LOCAL-AI.md` for the reference. |
+| The MCP transport | `src/application/cli/mcp.rs` for the stdio host | `crates/runebender_core/src/automation/live_socket.rs` for the socket mailbox, `src/application/platform/live.rs` for the editor side, `src/application/cli/mcp_install.rs` for client registration. |
 | A CLI subcommand | The `Command` enum in `src/application/cli.rs` | The file of the command group in `src/application/cli`. |
-| The node graph | `src/workflows/graph.rs` for the model | `src/workflows/graph_run.rs` for the disk runner, `src/workflows/graph_session.rs` and `src/application/editor/tools/graph` for the live graph, `src/ui/graph.rs` for layout, `src/application/view/canvas/graph.rs` for the canvas. |
-| Text | `src/text/buffer/mod.rs` for the buffer, `src/text/shape.rs` for shaping | `src/application/editor/tools/text.rs` for the Text tool. |
-| Kerning direction | `src/text/kern_direction.rs` for the rules of the kerning writer of fontc | `src/text/buffer/kerning.rs` for the pair of a kerning drag, `src/application/view/canvas/editor/metrics_card.rs` for the warning on the metrics card. |
-| Arabic feature generators | `src/text/arabic_features.rs` | `assets/data/arabic-skeletons.toml` for the skeletons and marks of the letters, `generate_joining_features` in `src/application/editor/inspector.rs` for the feature draft of the panel, and `src/application/cli/font_commands/features.rs` for `runebender features --joining`. |
-| Mark and dot collisions | `find_collisions` in `src/analysis/collisions.rs` | `CollisionCache` there for a line that changes during a drag, and `benches/collisions.rs` for the cost of one line. |
-| Agent spacing review | `scan_page` in `src/analysis/spacing.rs` | `src/analysis/spacing_sheet.rs` renders the same rows for the CLI and live MCP. |
-| Ligature anchors | `propose_ligature_anchors` in `src/font/ligature_anchors.rs` | `classify_anchor` there for the rule of anchor names, `ligature_input_names` in `src/text/arabic_features.rs` for the components, and `write_anchor_proposal_project` in `src/font/proposal.rs` for the proposal layer. |
-| Proof samples and joining contexts | `src/text/proof_samples.rs` and `assets/data/proof-samples.toml` | `src/text/contexts.rs` for the joining context strings, `src/text/joining_data.rs` for their joining table, and `glyph_proof_samples` in `src/application/editor/tools/review_reading.rs` for the samples of the open glyph. |
+| The node graph | `crates/runebender_core/src/workflows/graph.rs` for the model | `crates/runebender_core/src/workflows/graph_run.rs` for the disk runner, `crates/runebender_core/src/workflows/graph_session.rs` and `src/application/editor/tools/graph` for the live graph, `crates/runebender_core/src/ui/graph.rs` for layout, `src/application/view/canvas/graph.rs` for the canvas. |
+| Text | `crates/runebender_core/src/text/buffer/mod.rs` for the buffer, `crates/runebender_core/src/text/shape.rs` for shaping | `src/application/editor/tools/text.rs` for the Text tool. |
+| Kerning direction | `crates/runebender_core/src/text/kern_direction.rs` for the rules of the kerning writer of fontc | `crates/runebender_core/src/text/buffer/kerning.rs` for the pair of a kerning drag, `src/application/view/canvas/editor/metrics_card.rs` for the warning on the metrics card. |
+| Arabic feature generators | `crates/runebender_core/src/text/arabic_features.rs` | `assets/data/arabic-skeletons.toml` for the skeletons and marks of the letters, `generate_joining_features` in `src/application/editor/inspector.rs` for the feature draft of the panel, and `src/application/cli/font_commands/features.rs` for `runebender features --joining`. |
+| Mark and dot collisions | `find_collisions` in `crates/runebender_core/src/analysis/collisions.rs` | `CollisionCache` there for a line that changes during a drag, and `benches/collisions.rs` for the cost of one line. |
+| Agent spacing review | `scan_page` in `crates/runebender_core/src/analysis/spacing.rs` | `crates/runebender_core/src/analysis/spacing_sheet.rs` renders the same rows for the CLI and live MCP. |
+| Ligature anchors | `propose_ligature_anchors` in `crates/runebender_core/src/font/ligature_anchors.rs` | `classify_anchor` there for the rule of anchor names, `ligature_input_names` in `crates/runebender_core/src/text/arabic_features.rs` for the components, and `write_anchor_proposal_project` in `crates/runebender_core/src/font/proposal.rs` for the proposal layer. |
+| Proof samples and joining contexts | `crates/runebender_core/src/text/proof_samples.rs` and `assets/data/proof-samples.toml` | `crates/runebender_core/src/text/contexts.rs` for the joining context strings, `crates/runebender_core/src/text/joining_data.rs` for their joining table, and `glyph_proof_samples` in `src/application/editor/tools/review_reading.rs` for the samples of the open glyph. |
 | Headless capture | `src/application/platform/screenshot.rs` | `src/application/launch_options.rs`, which reads the `RUNEBENDER_*` variables, and the list of variables in `docs/UI-DESIGN.md`. |

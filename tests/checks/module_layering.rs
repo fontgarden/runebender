@@ -274,12 +274,16 @@ impl Visitor<'_> {
     }
 }
 
-fn source_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+fn source_root(target: Target) -> PathBuf {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+    match target {
+        Target::Library => base.join("crates/runebender_core/src"),
+        Target::Executable => base.join("src"),
+    }
 }
 
 fn relative(file: &Path) -> String {
-    file.strip_prefix(source_root())
+    file.strip_prefix(Path::new(env!("CARGO_MANIFEST_DIR")))
         .unwrap_or(file)
         .to_string_lossy()
         .replace('\\', "/")
@@ -325,7 +329,7 @@ fn scan_crate(target: Target) -> Scan {
         Target::Executable => "main.rs",
     };
     let mut scan = Scan::default();
-    scan_file(&mut scan, target, &source_root().join(root), Vec::new());
+    scan_file(&mut scan, target, &source_root(target).join(root), Vec::new());
     scan
 }
 

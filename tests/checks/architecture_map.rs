@@ -107,6 +107,7 @@ fn every_source_directory_is_named() {
     let named: BTreeSet<&str> = text.lines().flat_map(named_paths).collect();
     let mut found = Vec::new();
     directories(&repository().join("src"), &mut found);
+    directories(&repository().join("crates/runebender_core/src"), &mut found);
     let mut missing: Vec<String> = found
         .iter()
         .map(|path| {

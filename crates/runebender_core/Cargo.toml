@@ -1,0 +1,95 @@
+[package]
+name = "runebender_core"
+version = "0.1.0-alpha.1"
+edition = "2024"
+rust-version = "1.100.1"
+license = "Apache-2.0 OR MIT"
+description = "Toolkit-free font engine for Runebender and custom font editors"
+repository = "https://github.com/fontgarden/runebender"
+keywords = ["font", "editor", "typography", "ufo"]
+categories = ["graphics", "text-editors"]
+publish = false
+
+[dependencies]
+# Font sources and interchange
+babelfont = { version = "=0.2.5", default-features = false, features = ["types", "glyphs", "fontir"] }
+csv = "1.4"
+glyphslib = "=0.4.1"
+glyphs-reader = "=1.0.0"
+norad = "0.18"
+nufo = { path = "../nufo" }
+plist = { version = "1.4", features = ["serde"] }
+quick-xml = { version = "0.41", features = ["serialize"] }
+
+# Font compilation and shaping
+fea-rs = "=1.0.0"
+fontbe = "=1.0.0"
+fontc = { version = "=1.0.0", default-features = false }
+fontdrasil = "=1.0.0"
+fontir = "=1.0.0"
+# Later check API releases fetch OpenType data from the network during compilation.
+fontspector-checkapi = "=1.0.1"
+fontspector-profile-googlefonts = "=1.0.2"
+fontspector-profile-opentype = "=1.0.2"
+fontspector-profile-universal = "=1.0.2"
+harfrust = "0.5"
+skrifa = "0.46.2"
+write-fonts = "0.52"
+
+# Outlines and images
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+img2bez = { git = "https://github.com/eliheuer/img2bez", rev = "80bdb2e6d0226449a5e9bf05a49b3339276020c8", default-features = false }
+kurbo = "0.13"
+# spline still uses kurbo 0.9 for hyperbezier paths.
+kurbo_09 = { package = "kurbo", version = "0.9.5" }
+linesweeper = "0.4"
+spline = { git = "https://github.com/linebender/spline", rev = "83f46cbfebb1f5d6042059c867719c0010073d42" }
+
+# Unicode text
+# Match the Unicode property data used by the Google Fonts compiler.
+icu_properties = { version = "=2.1.2", features = ["unicode_bidi"] }
+unicode-bidi = { version = "0.3.18", default-features = false }
+unicode-normalization = "0.1"
+
+# Shared data and timing
+base64 = "0.22.1"
+schemars = "1.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "=0.10.0"
+sha2 = "0.10"
+ttf2woff2 = { version = "=0.14.1", default-features = false, optional = true }
+toml = "0.8"
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+web-time = "1.1"
+clap = { version = "4", features = ["derive"], optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# System randomness for supervised model-server credentials and request boundaries.
+getrandom = "=0.4.3"
+
+[target.'cfg(unix)'.dependencies]
+subtle = { version = "=2.6.1", default-features = false }
+# Directory-relative file operations and effective user identity.
+rustix = { version = "1.1.6", features = ["fs", "process"] }
+# Safe wrappers for the kernel's Unix socket peer credentials.
+nix = { version = "0.31.3", default-features = false, features = ["socket", "user"] }
+
+[target.'cfg(windows)'.dependencies]
+process-wrap = { version = "=10.0.1", default-features = false, features = ["std", "job-object"] }
+
+[dev-dependencies]
+wuff = { version = "=0.2.10", default-features = false, features = ["brotli"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
+
+[features]
+default = []
+application = ["dep:clap"]
+woff2 = ["dep:ttf2woff2"]
+# Enable tests that use a separate Virtua Grotesk checkout.
+# By default, tests use the fonts in tests/fixtures/
+integration-fonts = []
