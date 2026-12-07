@@ -97,14 +97,38 @@ impl ThemeCatalog {
             if let Some((id, _)) = self.themes.get_key_value(&requested) {
                 return id;
             }
-            tracing::warn!(theme = requested, "Unknown Runebender theme. Using Gray.");
+            tracing::warn!(theme = requested, "Unknown Runebender theme. Using Dark Gray.");
         }
-        "gray"
+        "dark-gray"
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     fn discover_external(&mut self) {
         use std::path::PathBuf;
+
+        // In debug builds, bind the repository's built-in theme files on disk so edits
+        // hot-reload live without recompiling Rust.
+        #[cfg(debug_assertions)]
+        {
+            let repo_themes =
+                PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/themes/default");
+            if let Ok(entries) = std::fs::read_dir(&repo_themes) {
+                for entry in entries.filter_map(Result::ok) {
+                    let path = entry.path();
+                    if path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| name.ends_with(".theme.toml"))
+                        && let Ok(source) = read_theme(&path)
+                        && let Ok(theme) = runebender::ui::theme::parse_theme(&source)
+                    {
+                        let id = theme.id.clone();
+                        self.themes.insert(id.clone(), theme);
+                        self.files.insert(id, path);
+                    }
+                }
+            }
+        }
 
         let config_root = std::env::var_os("XDG_CONFIG_HOME")
             .filter(|root| !root.is_empty())

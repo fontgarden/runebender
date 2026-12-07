@@ -51,7 +51,7 @@ where
     // The frame draws its outline inside the panel box. Clip the face to the
     // outline's inner edge with a concentric radius, so antialiased corner pixels
     // never mix the light face into the outline's outer edge.
-    let outline = pal.stroke;
+    let outline = pal.panel_stroke;
     // The lower-left shadow extent is ground: it, and the corners outside the panel's
     // rounded shape, take the window ground; the panel's own face is never tinted beneath.
     let shadow = pal.shadow_offset;

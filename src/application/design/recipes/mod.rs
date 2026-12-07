@@ -355,7 +355,7 @@ where
         .padding(Space::Sm)
         .background_color(pal.field())
         .border_color(pal.field_outline)
-        .border_width(Length::px(pal.stroke))
+        .border_width(Length::px(pal.field_stroke))
         .corner_radius(Length::px(pal.control_radius))
 }
 
@@ -405,7 +405,7 @@ where
         ))
         .background_color(fill)
         .border_color(pal.field_outline)
-        .border_width(Length::px(pal.stroke))
+        .border_width(Length::px(pal.field_stroke))
         .corner_radius(Length::px(pal.control_radius))
         .dims(Dimensions::new(Dim::Stretch, Dim::Auto))
 }
@@ -471,14 +471,14 @@ where
 
 /// A divider at the theme's normal stroke width for rails and list sections.
 pub(crate) fn hairline(pal: &Palette) -> impl WidgetView<Workspace, Widget: Sized> + use<> {
-    divider(pal, Length::px(pal.stroke))
+    divider(pal, Length::px(pal.divider_stroke))
 }
 
 /// A themed divider spanning the content width of a panel, group, or proof section.
 pub(crate) fn section_rule<State: 'static>(
     pal: &Palette,
 ) -> impl WidgetView<State, Widget: Sized> + use<State> {
-    divider(pal, Length::px(pal.stroke))
+    divider(pal, Length::px(pal.divider_stroke))
 }
 
 fn divider<State: 'static>(

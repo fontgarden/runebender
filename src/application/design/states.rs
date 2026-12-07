@@ -297,6 +297,21 @@ impl ControlStyle {
         } else if kind == ControlKind::Disclosure {
             // No state paints: the header reads as part of the group.
             (rest, rest)
+        } else if kind == ControlKind::Row && !selected {
+            // Material 3 state layer for unselected sidebar rows: subtle borderless tint on hover/press
+            // so hover is unmistakably distinct from the solid, outlined selected row.
+            (
+                Face {
+                    fill: pal.text.with_alpha(0.08),
+                    outline: none,
+                    ..rest
+                },
+                Face {
+                    fill: pal.text.with_alpha(0.12),
+                    outline: none,
+                    ..rest
+                },
+            )
         } else if matches!(kind, ControlKind::Bare | ControlKind::Tool) {
             // The ground shows through, so the ink takes the steps. An ink
             // already at the end of the lightness range steps the other way.

@@ -41,7 +41,7 @@ deep = "oklch(-0.26 0.0 0)"
 [drawing]
 # Gray's filled glyph tiles use berry ink and keylines.
 markStep = "base"
-markStyle = "fill"
+markStyle = "footer"
 markOutline = "baseUi.00"
 markInk = "baseUi.00"
 # Filled points like Gray's: leaf-green interiors with a deep stem-green keyline.

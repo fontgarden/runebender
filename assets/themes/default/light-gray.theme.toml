@@ -46,7 +46,7 @@ deep = "oklch(-0.26 0.0 0)"
 # Rainbow step used for glyph marks: dim, base, bright, or deep.
 markStep = "base"
 # Keep Gray's filled glyph tiles with dark, readable ink.
-markStyle = "fill"
+markStyle = "footer"
 markOutline = "baseUi.00"
 markInk = "baseUi.00"
 # Darker colored rings stay legible on the light canvas.

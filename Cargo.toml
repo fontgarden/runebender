@@ -294,9 +294,9 @@ vello_encoding.opt-level = 3
 zune-jpeg.opt-level = 3
 
 # Development builds: dependencies are optimized once and cached, and the workspace's own
-# crates use a light optimization level so the editor is responsive and rebuilds stay short.
+# crates stay unoptimized so UI/UX rebuilds stay fast while rendering stays responsive.
 [profile.dev]
-opt-level = 1
+opt-level = 0
 
 [profile.dev.package."*"]
 opt-level = 3

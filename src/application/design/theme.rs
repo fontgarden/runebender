@@ -129,6 +129,14 @@ pub(crate) struct Palette {
     pub stroke: f64,
     /// The theme's emphasized line width, in logical pixels.
     pub stroke_emphasis: f64,
+    /// Border width for floating panels (`0.0` for tonal/borderless panels).
+    pub panel_stroke: f64,
+    /// Border width for buttons (`0.0` for flat tonal buttons).
+    pub button_stroke: f64,
+    /// Border width for text inputs (`0.0` for recessed borderless fields).
+    pub field_stroke: f64,
+    /// Rule width for section dividers (`0.0` for whitespace-separated sections).
+    pub divider_stroke: f64,
     /// Normal slider knob fill.
     pub slider_thumb: Color,
     /// Slider knob fill while focused or dragged.
@@ -161,6 +169,8 @@ pub(crate) struct Palette {
     mark_order: Vec<String>,
     /// Whether glyph marks color the tile face rather than its outline and ink.
     pub marks_filled: bool,
+    /// How glyph grid tiles apply semantic mark colors (`Border`, `Fill`, or `Footer`).
+    pub mark_style: runebender::ui::theme::MarkStyle,
     /// The keyline a filled mark cell carries, when the theme names one.
     pub mark_outline: Option<Color>,
     /// The ink on a filled mark cell, when the theme names one.
@@ -242,6 +252,10 @@ impl Palette {
             focus_ring: color(t.role("focusRing")),
             stroke: f64::from(t.geometry.stroke),
             stroke_emphasis: f64::from(t.geometry.stroke_emphasis),
+            panel_stroke: f64::from(t.geometry.panel_stroke),
+            button_stroke: f64::from(t.geometry.button_stroke),
+            field_stroke: f64::from(t.geometry.field_stroke),
+            divider_stroke: f64::from(t.geometry.divider_stroke),
             slider_thumb: color(t.surface("sliderThumb")),
             slider_thumb_active: color(t.surface("sliderThumbActive")),
             canvas: color(t.surface("canvas")),
@@ -272,6 +286,7 @@ impl Palette {
                 .collect(),
             mark_order: t.marks.iter().map(|(k, _)| k.clone()).collect(),
             marks_filled: t.mark_style == runebender::ui::theme::MarkStyle::Fill,
+            mark_style: t.mark_style,
             mark_outline: t.mark_outline.map(color),
             mark_ink: t.mark_ink.map(color),
             points_filled: t.point_style == runebender::ui::theme::PointStyle::Fill,

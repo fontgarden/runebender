@@ -47,7 +47,8 @@ deep = "oklch(-0.26 0.0 0)"
 markStep = "base"
 # Glyph mark treatment: fill colors the tile; border colors its outline.
 # Dark keeps colored glyphs and thin colored outlines on charcoal tiles.
-markStyle = "border"
+markStyle = "footer"
+markInk = "baseUi.00"
 # Outline point treatment: fill uses colored interiors; ring uses colored rings.
 pointStyle = "ring"
 # Add a canvas-colored halo around points and anchors to separate them from paths.

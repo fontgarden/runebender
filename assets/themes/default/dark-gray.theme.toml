@@ -1,83 +1,101 @@
-# A charcoal counterpart to Gray, using the same panel and control recipes.
-# Ten Base UI stops, 00–09, progress from darkest to lightest.
+# Material 3–aligned neutral charcoal desktop theme.
+# Ten Base UI stops, 00–09, follow M3 dark tonal elevation with zero chroma.
 # See https://runebender.org/docs/themes.html for the full format.
 formatVersion = 1
 id = "dark-gray"
 name = "Dark Gray"
 
 [baseUi]
-"00" = "oklch(0.15 0 0)"
-"01" = "oklch(0.21 0 0)"
-"02" = "oklch(0.265 0 0)"
-"03" = "oklch(0.30 0 0)"
-"04" = "oklch(0.33 0 0)"
-"05" = "oklch(0.40 0 0)"
-"06" = "oklch(0.59 0 0)"
-"07" = "oklch(0.69 0 0)"
-"08" = "oklch(0.78 0 0)"
-"09" = "oklch(0.88 0 0)"
+# M3 Dark tonal surface ladder (pure neutral charcoal, chroma = 0):
+"00" = "oklch(0.145 0 0)"
+"01" = "oklch(0.180 0 0)"
+"02" = "oklch(0.220 0 0)"
+"03" = "oklch(0.265 0 0)"
+"04" = "oklch(0.315 0 0)"
+"05" = "oklch(0.420 0 0)"
+"06" = "oklch(0.560 0 0)"
+"07" = "oklch(0.730 0 0)"
+"08" = "oklch(0.840 0 0)"
+"09" = "oklch(0.940 0 0)"
 
 [rainbow]
 marks = ["red", "orange", "yellow", "green", "blue", "purple", "pink"]
 
 [rainbow.hues]
-red = "oklch(0.61 0.167 27)"
-orange = "oklch(0.68 0.15 46)"
-yellow = "oklch(0.82 0.135 96)"
-green = "oklch(0.69 0.126 152)"
-blue = "oklch(0.64 0.119 248)"
-purple = "oklch(0.61 0.15 292)"
-pink = "oklch(0.68 0.15 350)"
+red = "oklch(0.64 0.165 25)"
+orange = "oklch(0.71 0.145 48)"
+yellow = "oklch(0.82 0.130 92)"
+green = "oklch(0.68 0.125 150)"
+blue = "oklch(0.74 0.125 252)"
+purple = "oklch(0.68 0.140 292)"
+pink = "oklch(0.70 0.140 350)"
 
 # Signed OKLCH offsets added to each hue; the final 0 preserves the hue.
+# `dim` produces clean, jewel-toned dark semantic colors for mark footers and swatches.
 [rainbow.steps]
-dim = "oklch(-0.17 -0.02 0)"
+dim = "oklch(-0.16 -0.01 0)"
 base = "oklch(0.0 0.0 0)"
-bright = "oklch(0.13 -0.03 0)"
-deep = "oklch(-0.26 0.0 0)"
+bright = "oklch(0.10 -0.02 0)"
+deep = "oklch(-0.26 -0.02 0)"
+
+# Dedicated glyph mark palette for grid footers and mark swatches, independent of canvas points.
+[semanticRainbow]
+marks = ["red", "orange", "yellow", "green", "blue", "purple", "pink"]
+
+[semanticRainbow.hues]
+red = "oklch(0.50 0.145 25)"
+orange = "oklch(0.54 0.125 48)"
+yellow = "oklch(0.56 0.110 88)"
+green = "oklch(0.50 0.115 150)"
+blue = "oklch(0.52 0.125 252)"
+purple = "oklch(0.50 0.130 292)"
+pink = "oklch(0.52 0.130 350)"
+
+[semanticRainbow.steps]
+dim = "oklch(-0.10 -0.01 0)"
+base = "oklch(0.0 0.0 0)"
+bright = "oklch(0.12 0.0 0)"
+deep = "oklch(-0.18 -0.02 0)"
 
 [drawing]
-# Keep Gray's filled glyph tiles and dark ink.
+# Clean dark-tinted semantic footers with crisp white text; glyphs stay neutral on top.
 markStep = "base"
-markStyle = "fill"
-markOutline = "baseUi.00"
-markInk = "baseUi.00"
-# Colored rings remain distinct against the charcoal editing canvas.
+markStyle = "footer"
+markInk = "baseUi.09"
+# Colored rings remain crisp against the charcoal editing canvas.
 pointStyle = "ring"
 pointHalo = true
 
 [surfaces]
-app = "baseUi.02"
-# Independent tint over the native material, slightly lighter than Dark's tint.
-backdropTint = "#505050"
-panel = "baseUi.03"
-cardQuestion = "oklch(0.34 0.026 96)"
-cardProblem = "oklch(0.34 0.038 23)"
-cardWorkingStart = "oklch(0.34 0.035 150)"
-cardWorkingEnd = "oklch(0.34 0.035 205)"
-titlebar = "baseUi.02"
-control = "baseUi.04"
+app = "baseUi.01"
+# Neutral tint over the native macOS material.
+backdropTint = "#222222"
+panel = "baseUi.02"
+cardQuestion = "oklch(0.27 0.024 92)"
+cardProblem = "oklch(0.27 0.036 25)"
+cardWorkingStart = "oklch(0.27 0.030 252)"
+cardWorkingEnd = "oklch(0.27 0.030 215)"
+titlebar = "baseUi.01"
+control = "baseUi.03"
 button = "baseUi.03"
 buttonHover = "baseUi.04"
 buttonPressed = "baseUi.02"
-field = "baseUi.04"
+field = "baseUi.00"
 outline = "baseUi.05"
-fieldOutline = "baseUi.05"
-divider = "baseUi.05"
+fieldOutline = "baseUi.04"
+divider = "baseUi.03"
 canvas = "baseUi.01"
-# Independent inspector preview surface; keep the drawing canvas unchanged.
 glyphPreview = "baseUi.01"
-# Proof strip under the edit canvas: one step darker than the canvas.
 proofStrip = "baseUi.00"
-tabRail = "baseUi.02"
-inactiveTab = "baseUi.03"
-header = "baseUi.02"
-gridBackground = "baseUi.01"
+tabRail = "baseUi.01"
+inactiveTab = "baseUi.02"
+header = "baseUi.01"
+gridBackground = "baseUi.00"
 cellShadow = "baseUi.00"
-floatingPaneHeader = "baseUi.04"
-sliderTrack = "baseUi.05"
-sliderThumb = "baseUi.02"
-sliderThumbActive = "baseUi.03"
+floatingPaneHeader = "baseUi.03"
+sliderTrack = "baseUi.04"
+sliderThumb = "baseUi.08"
+sliderThumbActive = "baseUi.09"
 panelShadow = "baseUi.00"
 
 [text]
@@ -87,65 +105,71 @@ secondary = "baseUi.08"
 muted = "baseUi.07"
 subdued = "baseUi.06"
 overlay = "baseUi.09"
-glyph = "baseUi.09"
+# Calmer neutral ink for unselected glyphs; selected glyphs brighten to baseUi.09.
+glyph = "baseUi.08"
 headerInk = "baseUi.09"
-headerMutedInk = "baseUi.08"
+headerMutedInk = "baseUi.07"
 
 [roles]
-# Selected cells and sidebar labels keep Gray's yellow ink on a darker face.
-gridSelected = "baseUi.00"
-cellSelectedFill = "baseUi.00"
+# Monochrome pro-tool chrome: baseUi handles all UI selection, tabs, headers, and focus.
+# Color is reserved for semantic glyph marks and edit-canvas points/diagnostics.
+gridSelected = "baseUi.08"
+cellSelectedFill = "baseUi.03"
 cellSelectedInk = "baseUi.09"
-controlSelected = "baseUi.00"
+selectedContentInk = "baseUi.09"
+controlSelected = "baseUi.03"
 controlSelectedInk = "baseUi.09"
+controlSelectedOutline = "baseUi.06"
 focusRing = "baseUi.09"
-designGridFine = "baseUi.03"
-designGridCoarse = "baseUi.04"
-accent = "rainbow.green.base"
-warning = "rainbow.orange.base"
-danger = "rainbow.red.base"
-selection = "rainbow.orange.base"
-component = "rainbow.purple.base"
-componentSelected = "rainbow.pink.base"
-pointSmooth = "rainbow.blue.base"
-pointCorner = "rainbow.green.base"
-pointOffcurve = "rainbow.purple.base"
-pointHyper = "rainbow.blue.base"
-pointSelected = "rainbow.yellow.base"
+headerActiveInk = "baseUi.09"
+designGridFine = "baseUi.02"
+designGridCoarse = "baseUi.03"
+accent = "baseUi.08"
+warning = "rainbowUi.orange.base"
+danger = "rainbowUi.red.base"
+selection = "rainbowUi.orange.base"
+component = "rainbowUi.purple.base"
+componentSelected = "rainbowUi.pink.base"
+pointSmooth = "rainbowUi.blue.base"
+pointCorner = "rainbowUi.green.base"
+pointOffcurve = "rainbowUi.purple.base"
+pointHyper = "rainbowUi.blue.bright"
+pointSelected = "rainbowUi.yellow.bright"
 pointInner = "baseUi.01"
-startNode = "rainbow.orange.base"
-textCursor = "rainbow.orange.base"
-kernActive = "rainbow.blue.base"
-kernPrevious = "rainbow.orange.base"
+startNode = "rainbowUi.orange.base"
+textCursor = "rainbowUi.orange.base"
+kernActive = "rainbowUi.blue.base"
+kernPrevious = "rainbowUi.orange.base"
 pathStroke = "baseUi.08"
-pathSelected = "rainbow.yellow.base"
-# Neutral proof text, following Gray's hierarchy.
+pathSelected = "rainbowUi.yellow.bright"
 previewFill = "baseUi.08"
-background = "baseUi.05"
-reference = "baseUi.04"
+background = "baseUi.04"
+reference = "baseUi.03"
 halo = "baseUi.01"
-metricQuiet = "baseUi.03"
-outlineFill = "baseUi.04"
-metricsLine = "baseUi.05"
+metricQuiet = "baseUi.02"
+outlineFill = "baseUi.03"
+metricsLine = "baseUi.04"
 readonlyPoint = "baseUi.07"
-continuityG2 = "rainbow.blue.base"
-continuityG1 = "rainbow.yellow.base"
+continuityG2 = "rainbowUi.blue.base"
+continuityG1 = "rainbowUi.yellow.base"
 continuityLine = "baseUi.06"
-continuityKink = "rainbow.red.base"
+continuityKink = "rainbowUi.red.base"
 
 [window]
 # Native macOS blur; other hosts retain the solid app/header colors.
-# View > Translucent Window flips this while the application runs.
 blurBackground = true
 blurTintOpacity = 0.25
-# Hide only main-panel shadows while macOS blur is active.
 shadowPanels = false
 
-# Same rounding, strokes, and shadow behavior as Gray.
 [geometry]
 radius = 8.0
 radiusPanel = 10.0
 shadowPanel = true
-radiusControl = 4.0
+radiusControl = 6.0
 stroke = 1.0
 strokeEmphasis = 2.0
+# Crisp 1px panel outlines (like Rex, slightly higher contrast); tonal borderless buttons.
+panelStroke = 1.0
+buttonStroke = 0.0
+fieldStroke = 1.0
+dividerStroke = 1.0

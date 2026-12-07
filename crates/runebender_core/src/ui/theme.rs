@@ -156,7 +156,10 @@ struct ThemeFile {
     name: String,
     #[serde(rename = "baseUi")]
     base_ui: HashMap<String, String>,
+    #[serde(alias = "rainbowUi")]
     rainbow: RainbowDef,
+    #[serde(default, rename = "semanticRainbow")]
+    semantic_rainbow: Option<RainbowDef>,
     surfaces: HashMap<String, String>,
     text: HashMap<String, String>,
     roles: HashMap<String, String>,
@@ -403,6 +406,14 @@ struct GeometryDef {
     stroke: Option<f32>,
     #[serde(rename = "strokeEmphasis")]
     stroke_emphasis: Option<f32>,
+    #[serde(rename = "panelStroke")]
+    panel_stroke: Option<f32>,
+    #[serde(rename = "buttonStroke")]
+    button_stroke: Option<f32>,
+    #[serde(rename = "fieldStroke")]
+    field_stroke: Option<f32>,
+    #[serde(rename = "dividerStroke")]
+    divider_stroke: Option<f32>,
 }
 
 /// How a theme draws a point.
@@ -425,6 +436,8 @@ pub enum MarkStyle {
     /// Fill the cell with the hue and key it with a rule. The only
     /// treatment that survives a mid-grey ground.
     Fill,
+    /// Keep the top glyph preview neutral and fill only the divided bottom footer band.
+    Footer,
 }
 
 /// Shape tokens, resolved: a theme's own value where it names one,
@@ -449,6 +462,14 @@ pub struct Geometry {
     /// rather than `stroke` doubled: doubling works from a 1px base
     /// and breaks from a 2px one.
     pub stroke_emphasis: f32,
+    /// Border width for floating panels; defaults to `stroke`. Set to `0.0` for tonal/borderless panels.
+    pub panel_stroke: f32,
+    /// Border width for buttons; defaults to `stroke`. Set to `0.0` for flat tonal buttons.
+    pub button_stroke: f32,
+    /// Border width for text inputs; defaults to `stroke`. Set to `0.0` for recessed borderless fields.
+    pub field_stroke: f32,
+    /// Rule width for section dividers; defaults to `stroke`. Set to `0.0` for whitespace-separated sections.
+    pub divider_stroke: f32,
 }
 
 impl Default for Geometry {
@@ -462,6 +483,10 @@ impl Default for Geometry {
             radius_control: 6.0,
             stroke: 1.0,
             stroke_emphasis: 2.0,
+            panel_stroke: 1.0,
+            button_stroke: 1.0,
+            field_stroke: 1.0,
+            divider_stroke: 1.0,
         }
     }
 }
@@ -730,10 +755,20 @@ fn resolve_token(file: &ThemeFile, token: &str) -> Option<ColorRgba> {
     let mut parts = token.split('.');
     match (parts.next()?, parts.next(), parts.next(), parts.next()) {
         ("baseUi", Some(step), None, None) => parse_color(file.base_ui.get(step)?),
-        ("rainbow", Some(name), Some(step), None) => {
+        ("rainbow" | "rainbowUi", Some(name), Some(step), None) => {
             let hue = file.rainbow.hues.get(name)?;
             let offsets = file.rainbow.steps.get(step)?;
             // Preserve the original palette's chroma-reducing gamut recipe.
+            Some(oklch_to_rgb(
+                (hue.lightness + offsets.lightness).clamp(0.08, 0.93),
+                (hue.chroma + offsets.chroma).max(0.0),
+                hue.hue,
+            ))
+        }
+        ("semanticRainbow", Some(name), Some(step), None) => {
+            let palette = file.semantic_rainbow.as_ref().unwrap_or(&file.rainbow);
+            let hue = palette.hues.get(name)?;
+            let offsets = palette.steps.get(step)?;
             Some(oklch_to_rgb(
                 (hue.lightness + offsets.lightness).clamp(0.08, 0.93),
                 (hue.chroma + offsets.chroma).max(0.0),
@@ -868,22 +903,28 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
             ));
         }
     }
-    for (name, hue) in &file.rainbow.hues {
-        if !(0.0..=1.0).contains(&hue.lightness)
-            || !hue.chroma.is_finite()
-            || hue.chroma < 0.0
-            || !hue.hue.is_finite()
-        {
-            return Err(format!(
-                "theme '{theme_id}' rainbow.hues.{name} has invalid OKLCH"
-            ));
+    for (group, palette) in std::iter::once(("rainbow", &file.rainbow)).chain(
+        file.semantic_rainbow
+            .as_ref()
+            .map(|semantic| ("semanticRainbow", semantic)),
+    ) {
+        for (name, hue) in &palette.hues {
+            if !(0.0..=1.0).contains(&hue.lightness)
+                || !hue.chroma.is_finite()
+                || hue.chroma < 0.0
+                || !hue.hue.is_finite()
+            {
+                return Err(format!(
+                    "theme '{theme_id}' {group}.hues.{name} has invalid OKLCH"
+                ));
+            }
         }
-    }
-    for (name, step) in &file.rainbow.steps {
-        if !step.lightness.is_finite() || !step.chroma.is_finite() {
-            return Err(format!(
-                "theme '{theme_id}' rainbow.steps.{name} has invalid offsets"
-            ));
+        for (name, step) in &palette.steps {
+            if !step.lightness.is_finite() || !step.chroma.is_finite() {
+                return Err(format!(
+                    "theme '{theme_id}' {group}.steps.{name} has invalid offsets"
+                ));
+            }
         }
     }
     let surfaces = resolve_map(
@@ -914,17 +955,21 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         roles.entry(name.to_owned()).or_insert(value);
     }
     let mark_step = file.drawing.mark_step.as_deref().unwrap_or("base");
+    let (mark_prefix, mark_palette) = match file.semantic_rainbow.as_ref() {
+        Some(semantic) => ("semanticRainbow", semantic),
+        None => ("rainbow", &file.rainbow),
+    };
     let marks_at = |step: &str| {
-        file.rainbow
+        mark_palette
             .marks
             .iter()
             .map(|mark| {
-                let token = format!("rainbow.{mark}.{step}");
+                let token = format!("{mark_prefix}.{mark}.{step}");
                 resolve_token(&file, &token)
                     .map(|color| (mark.clone(), color))
                     .ok_or_else(|| {
                         format!(
-                            "theme '{theme_id}' rainbow.marks.{mark} has unknown color '{token}'"
+                            "theme '{theme_id}' {mark_prefix}.marks.{mark} has unknown color '{token}'"
                         )
                     })
             })
@@ -945,6 +990,7 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
     }
     let own = file.geometry.unwrap_or_default();
     let fallback = Geometry::default();
+    let stroke = own.stroke.unwrap_or(fallback.stroke);
     let geometry = Geometry {
         radius: own.radius.unwrap_or(fallback.radius),
         radius_panel: own
@@ -955,8 +1001,12 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         shadow_offset: own.shadow_offset.unwrap_or(fallback.shadow_offset),
         shadow_opacity: own.shadow_opacity.unwrap_or(fallback.shadow_opacity),
         radius_control: own.radius_control.unwrap_or(fallback.radius_control),
-        stroke: own.stroke.unwrap_or(fallback.stroke),
+        stroke,
         stroke_emphasis: own.stroke_emphasis.unwrap_or(fallback.stroke_emphasis),
+        panel_stroke: own.panel_stroke.unwrap_or(stroke),
+        button_stroke: own.button_stroke.unwrap_or(stroke),
+        field_stroke: own.field_stroke.unwrap_or(stroke),
+        divider_stroke: own.divider_stroke.unwrap_or(stroke),
     };
     for (name, value) in [
         ("radius", geometry.radius),
@@ -964,6 +1014,10 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         ("radiusControl", geometry.radius_control),
         ("stroke", geometry.stroke),
         ("strokeEmphasis", geometry.stroke_emphasis),
+        ("panelStroke", geometry.panel_stroke),
+        ("buttonStroke", geometry.button_stroke),
+        ("fieldStroke", geometry.field_stroke),
+        ("dividerStroke", geometry.divider_stroke),
     ] {
         if !value.is_finite() || value < 0.0 {
             return Err(format!(
@@ -983,6 +1037,7 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
     }
     let mark_style = match file.drawing.mark_style.as_deref() {
         Some("fill") => MarkStyle::Fill,
+        Some("footer") => MarkStyle::Footer,
         Some("border") | None => MarkStyle::Border,
         Some(value) => {
             return Err(format!(
@@ -1982,7 +2037,7 @@ mod mark_contrast {
                     }
                     // A filled mark IS the ground, so what has to be
                     // legible is the label on top of it.
-                    MarkStyle::Fill => {
+                    MarkStyle::Fill | MarkStyle::Footer => {
                         let ink = theme
                             .mark_ink
                             .expect("a fill theme names the ink drawn on it");

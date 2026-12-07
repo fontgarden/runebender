@@ -55,7 +55,7 @@ deep = "oklch(-0.26 0.0 0)"
 # Rainbow step used for glyph marks: dim, base, bright, or deep.
 markStep = "base"
 # Glyph mark treatment: fill colors the tile; border colors its outline.
-markStyle = "fill"
+markStyle = "footer"
 # Outline around a tile with a filled rainbow mark.
 markOutline = "baseUi.00"
 # Glyph and caption color on filled rainbow tiles.

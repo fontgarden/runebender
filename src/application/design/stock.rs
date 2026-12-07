@@ -61,18 +61,23 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         properties.insert_stack::<Label>(stack);
     }
 
-    // A plain button is the Secondary control: the button face in an outline.
+    // A plain button is the Secondary control: the button face in an outline (or flat when button_stroke == 0).
     // Keep the stock button's content box fixed when focus widens its border.
+    let button_stroke = BorderWidth {
+        width: Length::px(pal.button_stroke),
+    };
+    let button_extra_stroke = pal.stroke_emphasis - pal.button_stroke;
+    let button_focus_reserve = button_extra_stroke.max(0.0);
     let button_padding = |extra: f64| {
         Padding::from_vh(
-            Length::px(6.0_f64.max(focus_reserve) - extra),
-            Length::px(16.0_f64.max(focus_reserve) - extra),
+            Length::px(6.0_f64.max(button_focus_reserve) - extra),
+            Length::px(16.0_f64.max(button_focus_reserve) - extra),
         )
     };
     properties.insert::<Button, _>(button_padding(0.0));
     properties.insert::<Button, _>(Background::Color(pal.button));
     properties.insert::<Button, _>(BorderColor { color: pal.outline });
-    properties.insert::<Button, _>(stroke);
+    properties.insert::<Button, _>(button_stroke);
     properties.insert::<Button, _>(control_radius);
     {
         let mut stack = PropertyStack::new();
@@ -86,7 +91,7 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         );
         stack.push_layer(
             Selector::new().with_focused(true),
-            (focus, focus_stroke, button_padding(extra_stroke)),
+            (focus, focus_stroke, button_padding(button_extra_stroke)),
         );
         stack.push_layer(
             Selector::new().with_disabled(true),
@@ -100,10 +105,16 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         properties.insert_stack::<Button>(stack);
     }
 
-    let spare = pal.layout.control_height - pal.typography.body_line_height() - 2.0 * pal.stroke;
-    let vertical_inset = (spare * 0.5).min(INPUT_INSET).max(focus_reserve);
-    let horizontal_inset = INPUT_HORIZONTAL_INSET.max(focus_reserve);
-    let baseline = (vertical_inset - focus_reserve).clamp(0.0, INPUT_BASELINE_OFFSET);
+    let field_stroke = BorderWidth {
+        width: Length::px(pal.field_stroke),
+    };
+    let field_extra_stroke = pal.stroke_emphasis - pal.field_stroke;
+    let field_focus_reserve = field_extra_stroke.max(0.0);
+    let spare =
+        pal.layout.control_height - pal.typography.body_line_height() - 2.0 * pal.field_stroke;
+    let vertical_inset = (spare * 0.5).min(INPUT_INSET).max(field_focus_reserve);
+    let horizontal_inset = INPUT_HORIZONTAL_INSET.max(field_focus_reserve);
+    let baseline = (vertical_inset - field_focus_reserve).clamp(0.0, INPUT_BASELINE_OFFSET);
     let input_padding = |extra_stroke| Padding {
         left: Length::px(horizontal_inset - extra_stroke),
         right: Length::px(horizontal_inset - extra_stroke),
@@ -115,7 +126,7 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     properties.insert::<TextInput, _>(BorderColor {
         color: pal.field_outline,
     });
-    properties.insert::<TextInput, _>(stroke);
+    properties.insert::<TextInput, _>(field_stroke);
     properties.insert::<TextInput, _>(control_radius);
     properties.insert::<TextInput, _>(PlaceholderColor::new(pal.placeholder_ink()));
     properties.insert::<TextInput, _>(CaretColor { color: pal.text });
@@ -124,7 +135,7 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         let mut stack = PropertyStack::new();
         stack.push_layer(
             Selector::new().with_focused(true),
-            (focus, focus_stroke, input_padding(extra_stroke)),
+            (focus, focus_stroke, input_padding(field_extra_stroke)),
         );
         // A recessed field keeps its dark face when the neutral control fill would brighten it.
         let field = pal.field();
