@@ -34,10 +34,11 @@ use crate::application::widgets::text_label::{self, Anchor};
 use runebender::outline::glyph_paths::round_units;
 
 const GAP: f64 = 8.0;
-/// The label block has a little air over the first line, close line spacing,
-/// and the same inset below as at the sides.
-const LABEL_TOP: f64 = 6.0;
-const LABEL_BOTTOM: f64 = 4.0;
+/// Match the visible left inset to the space above and below the caption ink.
+const LABEL_INSET_X: f64 = 8.0;
+/// Lift the line boxes slightly so the visible text sits centered in the footer.
+const LABEL_TOP: f64 = 4.0;
+const LABEL_BOTTOM: f64 = 6.0;
 const LABEL_GAP: f64 = 0.0;
 
 /// Caption size, line count, and total height for a base-width cell.
@@ -572,7 +573,7 @@ impl GridWidget {
                         1
                     } else {
                         (1..=columns)
-                            .find(|&span| span_width(span) >= label_width + 2.0 * LABEL_TOP)
+                            .find(|&span| span_width(span) >= label_width + 2.0 * LABEL_INSET_X)
                             .unwrap_or(columns)
                     };
                     let shape_span = if fills {
@@ -1072,6 +1073,12 @@ impl Widget for GridWidget {
                 // On narrow thumbnail tiles (edit-mode left rail, where `block == 0`), paint a
                 // 4px bottom color strip so both glyph grids stay automatically in sync.
                 let is_footer_style = pal.mark_style == runebender::ui::theme::MarkStyle::Footer;
+                // Footer-style selection changes the keyline color without changing its width.
+                let stroke_color = if picked && is_footer_style {
+                    pal.role("gridSelected")
+                } else {
+                    border
+                };
                 let footer_mode = is_footer_style && block > 0.0;
                 if footer_mode {
                     let divider_y = rect.y1 - block;
@@ -1093,7 +1100,7 @@ impl Widget for GridWidget {
                                 Point::new(rect.x1 - width, div_y),
                             ),
                             &Stroke::new(width),
-                            border,
+                            stroke_color,
                         )
                         .draw();
                 } else if is_footer_style && let Some(mark) = cell.mark {
@@ -1108,35 +1115,22 @@ impl Widget for GridWidget {
                     painter.pop_clip();
                 }
 
-                // Selected tiles get a crisp emphasis ring using `grid_selected` so selection
-                // reads immediately without erasing the tile's semantic footer color.
-                let (stroke_w, stroke_color) = if picked && is_footer_style {
-                    (pal.stroke_emphasis.max(width), pal.role("gridSelected"))
-                } else {
-                    (width, border)
-                };
-                let stroke_half = stroke_w / 2.0;
-                let stroke_rect = Rect::new(
-                    rect.x0 + stroke_half,
-                    rect.y0 + stroke_half,
-                    rect.x1 - stroke_half,
-                    rect.y1 - stroke_half,
-                );
+                let stroke_rect = rect.inset(-half);
                 // Square themes retain the rectangle path: a zero-radius
                 // RoundedRect can lose later same-color draws in Vello CPU.
                 // Keep the keyline inside the cell, like a layout border.
                 // A centered stroke at the edge blurs into the surrounding gap.
-                if radius > stroke_half {
+                if radius > half {
                     painter
                         .stroke(
-                            stroke_rect.to_rounded_rect(radius - stroke_half),
-                            &Stroke::new(stroke_w),
+                            stroke_rect.to_rounded_rect(radius - half),
+                            &Stroke::new(width),
                             stroke_color,
                         )
                         .draw();
                 } else {
                     painter
-                        .stroke(stroke_rect, &Stroke::new(stroke_w), stroke_color)
+                        .stroke(stroke_rect, &Stroke::new(width), stroke_color)
                         .draw();
                 }
 
@@ -1177,8 +1171,8 @@ impl Widget for GridWidget {
                     rect.y1 - 1.0,
                 ));
                 let top = rect.y1 - block + LABEL_TOP;
-                // Baseline inside its own line box, not the box edge.
-                let baseline = |n: f64| top + (line + LABEL_GAP) * n + line * 0.5;
+                // The text renderer anchors each caption at the center of its line box.
+                let line_center = |n: f64| top + (line + LABEL_GAP) * n + line * 0.5;
                 // The name sits on the last line of the name and Unicode pair, so an
                 // unencoded glyph's name has no empty line below it.
                 let unicode_line = encoded && label_lines > 1;
@@ -1189,7 +1183,7 @@ impl Widget for GridWidget {
                 };
                 text_label::draw(
                     painter,
-                    Point::new(rect.x0 + LABEL_TOP, baseline(name_line)),
+                    Point::new(rect.x0 + LABEL_INSET_X, line_center(name_line)),
                     &cell.name,
                     px32(label_size),
                     name_color,
@@ -1198,7 +1192,7 @@ impl Widget for GridWidget {
                 if unicode_line && let Some(cp) = cell.codepoint {
                     text_label::draw(
                         painter,
-                        Point::new(rect.x0 + LABEL_TOP, baseline(1.0)),
+                        Point::new(rect.x0 + LABEL_INSET_X, line_center(1.0)),
                         &format!("U+{:04X}", cp as u32),
                         px32(label_size),
                         muted,
@@ -1209,7 +1203,7 @@ impl Widget for GridWidget {
                     let detail_line = (label_lines - 1) as f64;
                     text_label::draw(
                         painter,
-                        Point::new(rect.x0 + LABEL_TOP, baseline(detail_line)),
+                        Point::new(rect.x0 + LABEL_INSET_X, line_center(detail_line)),
                         &detail_caption(cell.codepoint, cell.advance),
                         px32(label_size),
                         muted,
@@ -1578,6 +1572,8 @@ mod thumbnail_tests {
     #[test]
     fn mark_treatment_keeps_selection_and_unmarked_tiles_consistent() {
         let mut palette = Palette::load("gray");
+        // Exercise border and fill marks independently of the built-in theme's default.
+        palette.mark_style = runebender::ui::theme::MarkStyle::Border;
         let mark = palette.mark("green").expect("green mark");
         let unmarked = (palette.panel, palette.glyph_ink, palette.outline);
         let selected = (
@@ -2233,7 +2229,9 @@ mod thumbnail_tests {
         grid.size = Size::new(300.0, 400.0);
         let span = grid.packed()[0][0].1;
         assert_eq!(span, 2, "a narrow drawing still needs room for its name");
-        assert!(grid.cell_width(span) >= text_label::width("bracketright", 13.0) + 2.0 * LABEL_TOP);
+        assert!(
+            grid.cell_width(span) >= text_label::width("bracketright", 13.0) + 2.0 * LABEL_INSET_X
+        );
 
         grid.metrics.cell = 140.0;
         grid.size.width = 600.0;
