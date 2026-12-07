@@ -12,6 +12,8 @@ The package has two crate targets.
 
 - The toolkit-free font engine lives in the `runebender_core` workspace crate (`crates/runebender_core/src/lib.rs`), and the root `src/lib.rs` re-exports it.
   It holds the font engine and the interface data that is independent of a GUI toolkit.
+- The toolkit-free headless editing session, serializable `EditorCommand` engine, interactive tool state machines, and `CanvasScene` model live in `crates/runebender_editor/src/lib.rs`.
+  Interactive frontends (Xilem, GPUI, React/Wasm) and headless AI agents (MCP, CLI batches) share this layer so human tools and AI automation execute the same commands.
 - The executable starts at `src/main.rs`.
   All of its code is in `src/application`.
   It holds the Xilem editor and the command-line interface.

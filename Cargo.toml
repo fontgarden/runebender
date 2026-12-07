@@ -11,7 +11,7 @@ categories = ["graphics", "text-editors"]
 publish = false
 
 [workspace]
-members = ["crates/nufo", "crates/runebender_core"]
+members = ["crates/nufo", "crates/runebender_core", "crates/runebender_editor"]
 
 [dependencies]
 runebender_core = { path = "crates/runebender_core" }

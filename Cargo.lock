@@ -6112,6 +6112,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "runebender_editor"
+version = "0.1.0-alpha.1"
+dependencies = [
+ "kurbo 0.13.1",
+ "runebender_core",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
