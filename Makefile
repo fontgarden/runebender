@@ -1,5 +1,8 @@
 with_protoc = PROTOC="$$(python3 scripts/locked_protoc.py)" && export PROTOC &&
 
+# Expand a home-relative font path while preserving spaces in the argument.
+with_font = case "$$FONT" in "~/"*) FONT="$$HOME/$${FONT\#??}" ;; esac &&
+
 help:
 	@printf '%-46s %s\n' \
 		'make help' 'List available commands' \
@@ -11,9 +14,9 @@ install:
 	$(with_protoc) cargo install --path . --locked
 
 run:
-	$(with_protoc) cargo run --locked -- $${FONT:+"$$FONT"}
+	$(with_protoc) $(with_font) cargo run --locked -- $${FONT:+"$$FONT"}
 
 run-release:
-	$(with_protoc) cargo run --release --locked -- $${FONT:+"$$FONT"}
+	$(with_protoc) $(with_font) cargo run --release --locked -- $${FONT:+"$$FONT"}
 
 .PHONY: help install run run-release
