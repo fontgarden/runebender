@@ -1228,7 +1228,7 @@ mod size_tests {
 
     #[test]
     fn kerning_and_groups_validate_refresh_shaping_and_roundtrip() {
-        use crate::application::controller::tools::text::{TextInputs, TextState};
+        use crate::application::controller::features::text::{TextInputs, TextState};
 
         let path = disposable_font("kerning-roundtrip");
         let mut font = norad::Font::new();

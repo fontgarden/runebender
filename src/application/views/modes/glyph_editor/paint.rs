@@ -150,7 +150,7 @@ impl EditorWidget {
         &self,
         painter: &mut Painter<'_>,
         pal: &Palette,
-        text: &crate::application::controller::tools::text::TextState,
+        text: &crate::application::controller::features::text::TextState,
     ) -> bool {
         let view_affine = self.session.viewport.affine();
         let m = &self.session.metrics;
@@ -161,7 +161,7 @@ impl EditorWidget {
         let mark = (sort_height_px * 0.05).clamp(1.5, 24.0);
         let metric_ys = text_sort_metric_ys(m);
         let placed = text.placed();
-        let sort_box = |sort: &crate::application::controller::tools::text::PlacedSort| {
+        let sort_box = |sort: &crate::application::controller::features::text::PlacedSort| {
             let bounds = sort.vertical_cell.unwrap_or_else(|| {
                 Rect::new(
                     sort.origin.x,

@@ -60,7 +60,6 @@ const APPLICATION_ORDER: &[&str] = &[
     "services",
     "controller",
     "views",
-    "cli",
     "launch",
     "browser",
 ];

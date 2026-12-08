@@ -971,7 +971,7 @@ impl Workspace {
 
     fn dispatch_inner(&mut self, action: crate::application::app_action::AppAction) {
         if self.interpolation_is_active() && matches!(self.mode, Mode::Editor(_)) {
-            use super::tools::interpolation::{InterpolationEvent, command_allowed};
+            use super::features::interpolation::{InterpolationEvent, command_allowed};
             if !command_allowed(action) {
                 self.note = "Leave interpolation mode to edit a source drawing".into();
                 return;
@@ -1036,10 +1036,10 @@ impl Workspace {
             // In the graph, Undo and Redo step the graph's own history first.
             A::Undo
                 if matches!(self.mode, Mode::Graph)
-                    && super::tools::graph::controls::live_graph_step(self, false) => {}
+                    && super::features::graph::controls::live_graph_step(self, false) => {}
             A::Redo
                 if matches!(self.mode, Mode::Graph)
-                    && super::tools::graph::controls::live_graph_step(self, true) => {}
+                    && super::features::graph::controls::live_graph_step(self, true) => {}
             A::Undo => self.undo_active_edit(false),
             A::Redo => self.undo_active_edit(true),
             A::Overview => {
@@ -1200,7 +1200,7 @@ impl Workspace {
             A::GraphSave => self.save_graph_file(),
             A::GraphRun => {
                 if self.graph.live_selected {
-                    super::tools::graph::controls::run_live_comparison(self);
+                    super::features::graph::controls::run_live_comparison(self);
                 } else {
                     if self.graph.open.is_none() {
                         self.enter_graph_mode();

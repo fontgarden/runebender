@@ -1,0 +1,1398 @@
+// Copyright 2026 the Runebender Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The editor's state: the `Workspace` struct and the types it is made of.
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod notifications;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod watch;
+
+use crate::application::app_action::choices::{Rail, ViewOptions};
+use crate::application::design::{controls::icon_button::CommandHintOwner, theme::Palette};
+use crate::application::controller::session::Session;
+use crate::application::controller::features::{chat, graph, local_ai, scripts, sketch, voice};
+use crate::application::state::font_model::FontModel;
+use crate::application::services::{dialogs, export, script_jobs};
+use crate::application::views::modes::glyph_grid::Cell;
+use runebender::GlyphCategory;
+use runebender::analysis::google_fonts::{QaProfile, QaReport, Severity};
+use std::borrow::Cow;
+use std::sync::Arc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sort {
+    Name,
+    Unicode,
+}
+
+type QaResult = Result<QaReport, String>;
+
+/// The profile and glyphset captured when a QA check starts.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct QaSettings {
+    pub(crate) profile: QaProfile,
+    pub(crate) glyphset: Option<&'static str>,
+}
+
+/// Which findings the open QA panel displays.
+pub(crate) struct QaFilter(Vec<Severity>);
+
+impl Default for QaFilter {
+    fn default() -> Self {
+        Self(vec![Severity::Error, Severity::Fail, Severity::Warn])
+    }
+}
+
+impl QaFilter {
+    pub(crate) fn matches(&self, severity: Severity) -> bool {
+        self.0.contains(&severity)
+    }
+
+    pub(crate) fn toggle_severity(&mut self, severity: Severity) {
+        if let Some(index) = self.0.iter().position(|&shown| shown == severity) {
+            self.0.swap_remove(index);
+        } else {
+            self.0.push(severity);
+        }
+    }
+}
+
+/// An editor revision and the result slot owned by its QA worker.
+#[derive(Clone)]
+pub(crate) struct QaJob {
+    pub(crate) revision: u64,
+    pub(crate) settings: QaSettings,
+    pub(crate) finished: Arc<std::sync::Mutex<Option<QaResult>>>,
+}
+
+/// The completed report and the settings it checked.
+pub(crate) struct QaCompletion {
+    pub(crate) revision: u64,
+    pub(crate) settings: QaSettings,
+    pub(crate) result: QaResult,
+}
+
+/// QA state belonging to one open document.
+#[derive(Default)]
+pub(crate) struct QaState {
+    pub(crate) settings: QaSettings,
+    pub(crate) filter: QaFilter,
+    pub(crate) expanded_finding: Option<usize>,
+    pub(crate) pending: Option<QaJob>,
+    pub(crate) report: Option<QaCompletion>,
+    #[cfg(unix)]
+    pub(crate) live_history: runebender::automation::live::LiveQa,
+}
+
+impl QaState {
+    pub(crate) fn publish(&mut self, revision: u64, settings: QaSettings, result: QaResult) {
+        self.report = Some(QaCompletion {
+            revision,
+            settings,
+            result,
+        });
+        self.expanded_finding = None;
+    }
+}
+
+/// The active sidebar selection: a category chip, a language group, or a
+/// builtin or Google Fonts coverage filter.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Sel {
+    Category(GlyphCategory),
+    /// A row under a category: the subfilter's id.
+    Subfilter(GlyphCategory, &'static str),
+    Language(usize),
+    /// A row under a language group: the group and its filter index.
+    LanguageFilter(usize, usize),
+    Filter(usize),
+}
+
+/// One interpolated preview outline and the inputs that made it.
+pub(crate) struct InterpPreview {
+    pub(crate) glyph: String,
+    pub(crate) axis_values: Vec<u64>,
+    pub(crate) revision: u64,
+    pub(crate) outline: Option<Arc<kurbo::BezPath>>,
+}
+
+/// Every input of `Workspace::filtered_cells`.
+#[derive(Clone)]
+pub(crate) struct FilteredKey {
+    /// The unfiltered cells; held so that the pointer cannot be reused by a later list.
+    pub(crate) cells: Arc<Vec<Cell>>,
+    pub(crate) revision: u64,
+    pub(crate) filter: String,
+    pub(crate) sel: Sel,
+    pub(crate) sort: Sort,
+    pub(crate) regex: bool,
+    pub(crate) mode: u8,
+    pub(crate) case: bool,
+}
+
+impl FilteredKey {
+    /// Equal inputs, with the cell list compared by identity and not by content.
+    pub(crate) fn cells_are(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.cells, &other.cells)
+            && self.revision == other.revision
+            && self.filter == other.filter
+            && self.sel == other.sel
+            && self.sort == other.sort
+            && self.regex == other.regex
+            && self.mode == other.mode
+            && self.case == other.case
+    }
+}
+
+/// One bounded, session-only UI command receipt for live diagnostics.
+#[derive(serde::Serialize)]
+pub(crate) struct UiActionRecord {
+    pub(crate) sequence: u64,
+    pub(crate) surface: &'static str,
+    pub(crate) action: String,
+    pub(crate) message: Option<String>,
+    pub(crate) message_changed: bool,
+    pub(crate) document_revision_before: u64,
+    pub(crate) document_revision_after: u64,
+}
+
+pub(crate) use crate::application::app_action::choices::Tool;
+
+/// Where an ordinary Undo may reach a canonical multi-layer history group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DocumentGroupScope {
+    /// Agent edits follow the glyph and source which they changed.
+    Contextual,
+    /// Whole-font commands remain reachable from any active glyph or source.
+    Document,
+}
+
+/// View-only state associated with a retained Project transaction.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum HistoryView {
+    /// Stable component selection before and after a canvas action.
+    Selection(
+        Option<runebender::font::ComponentId>,
+        Option<runebender::font::ComponentId>,
+    ),
+    /// An agent action is offered in the editing context of the addressed glyphs.
+    Contextual,
+}
+
+/// One exact live request that the editor can authorize for a bounded time.
+#[cfg(unix)]
+pub(crate) struct PendingLiveApproval {
+    pub(crate) call: runebender::automation::agent::ToolCall,
+    pub(crate) details: String,
+    pub(crate) revision: u64,
+    pub(crate) expires: std::time::Instant,
+    pub(crate) approved: bool,
+}
+
+/// Uncommitted field values and selection bounds shown in the inspector.
+pub(crate) struct InspectorDrafts {
+    pub(crate) layer_name_buf: String,
+    pub(crate) advance_buf: String,
+    pub(crate) lsb_buf: String,
+    pub(crate) rsb_buf: String,
+    pub(crate) name_buf: String,
+    /// The label panel's text while it is typed, with the glyph and sample it belongs to.
+    pub(crate) label_buf: Option<(String, usize, String)>,
+    /// The image panel's height and lower-edge fields while they are typed.
+    pub(crate) image_height_buf: Option<String>,
+    pub(crate) image_x_buf: Option<String>,
+    pub(crate) image_y_buf: Option<String>,
+    /// The trace threshold as typed; empty means automatic.
+    pub(crate) trace_threshold_buf: String,
+    pub(crate) unicode_buf: String,
+    /// Kerning group names for the open glyph, left side then right.
+    pub(crate) kern1_buf: String,
+    pub(crate) kern2_buf: String,
+    /// A glyph name to show behind the drawing, empty for none.
+    pub(crate) reference_buf: String,
+    /// Base glyph typed in the Shapes panel when adding a component.
+    pub(crate) component_base_buf: String,
+    /// Uncommitted inspector text for the selected anchor.
+    pub(crate) anchor_name_draft: Option<(runebender::font::AnchorId, String)>,
+    /// Reference corner for the Coordinates fields (the 9-point picker).
+    pub(crate) coord_quadrant: runebender::outline::path::Quadrant,
+    /// The unrounded selection bounds used to populate the Coordinates inspector.
+    pub(crate) coord_bounds: Option<kurbo::Rect>,
+    pub(crate) coord_x_buf: String,
+    pub(crate) coord_y_buf: String,
+    pub(crate) coord_w_buf: String,
+    pub(crate) coord_h_buf: String,
+    /// Typed parameters shared by the Transformations fields and Filter menu.
+    pub(crate) slant_buf: String,
+    /// Width in font units for expanding selected contours into strokes.
+    pub(crate) stroke_buf: String,
+    pub(crate) offset_buf: String,
+    pub(crate) extrude_buf: String,
+    pub(crate) roughen_buf: String,
+    pub(crate) roughen_seed: u64,
+    /// The Kerning section's fields: filter, then the pair being
+    /// edited.
+    pub(crate) kern_filter_buf: String,
+    pub(crate) kern_first_buf: String,
+    pub(crate) kern_second_buf: String,
+    pub(crate) kern_value_buf: String,
+    /// The Groups section's name field.
+    pub(crate) group_name_buf: String,
+    /// The editable `features.fea` draft for the active master.
+    pub(crate) features_buf: String,
+    /// Whether `features_buf` differs from the active master's applied text.
+    pub(crate) features_edited: bool,
+    /// What the Features section last did.
+    pub(crate) features_status: Option<String>,
+}
+
+/// Sidebar search, category selection and cached grid results.
+pub(crate) struct FilterState {
+    /// The last result of `filtered_cells` with the inputs that made it.
+    /// The grid compares its cells by pointer, so the same inputs must give the same `Arc`.
+    pub(crate) filtered: std::cell::RefCell<Option<(FilteredKey, Arc<Vec<Cell>>)>>,
+    pub(crate) filter: String,
+    pub(crate) sel: Sel,
+    pub(crate) sort: Sort,
+    /// Categories whose subfilter rows are open, by display name,
+    /// since the category type carries no hash.
+    pub(crate) expanded_categories: std::collections::HashSet<&'static str>,
+    /// Language groups whose filter rows are open.
+    pub(crate) expanded_scripts: std::collections::HashSet<usize>,
+    /// Treat the search as a regular expression.
+    pub(crate) search_regex: bool,
+    /// The compiled search, when `search_regex` is on and it parses.
+    pub(crate) search_re: Option<regex::Regex>,
+    /// Search scope: 0 name and unicode, 1 name only, 2 unicode only.
+    pub(crate) search_mode: u8,
+    /// Case-sensitive search.
+    pub(crate) search_case: bool,
+}
+
+/// Proof content, presentation settings and retained rendering data.
+pub(crate) struct PreviewState {
+    /// Temporary visual boundary and snapped displacement during a text-tool kern drag.
+    pub(crate) proof_drag_gap: Option<(usize, f64)>,
+    /// Text rendered in the proof strip; empty shows the current glyph.
+    pub(crate) preview_text: String,
+    /// Gaussian blur radius for the proof strip in logical pixels.
+    pub(crate) preview_blur: f64,
+    /// Whether the proof strip is visible below the edit canvas.
+    pub(crate) preview_visible: bool,
+    /// Reverse the proof foreground and background contrast.
+    pub(crate) preview_invert: bool,
+    /// Show the proof view in the edit area instead of the canvas: the glyph
+    /// and the proposal waiting for it, as drawings and in running text.
+    pub(crate) proof_view: bool,
+    /// The proof samples of the project of the font: the defaults and its sample file.
+    pub(crate) proof_samples: crate::application::services::proof_samples::ProofSamples,
+    /// The key of the sample of the Proof section; `None` is the first sample of the glyph.
+    pub(crate) panel_sample: Option<String>,
+    /// The em size of the Proof section's sample, in pixels.
+    pub(crate) panel_proof_size: f64,
+    /// Lay out East Asian proof samples in vertical columns.
+    pub(crate) panel_vertical: bool,
+    /// What the proof strip shows for a neural source: the outline, or the labeled pieces.
+    pub(crate) preview_view: crate::application::state::pieces::PreviewView,
+}
+
+/// Pending document work and results shown by the editor.
+pub(crate) struct BackgroundJobs {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) file_job: Option<PendingWorkspaceIo>,
+    /// A font build running outside the UI thread.
+    pub(crate) export_job: Option<export::ExportJob>,
+    /// The current editor revision's Google Fonts preparation job and report.
+    pub(crate) qa: QaState,
+    /// The one native recipe queue shared by Scripts and Graph.
+    pub(crate) script_jobs: Option<script_jobs::ScriptJobQueue>,
+}
+
+/// Document-local state for sketch, training, chat and voice tools.
+pub(crate) struct AiToolsState {
+    /// Installed local sketch models presented by the Brush inspector.
+    pub(crate) sketch_models: Vec<crate::application::state::local_models::ModelEntry>,
+    /// Explicit model choice for new Virtua draft requests.
+    pub(crate) sketch_selected_model: String,
+    /// Session-only classifier-free letter identity strength, zero through 1.5.
+    pub(crate) sketch_identity: f64,
+    /// Retained native brush trace handle and its visible guarded status.
+    pub(crate) sketch_trace: Option<sketch::SketchTraceUi>,
+    /// Training a neural font from the open source: the run, its status, the versions.
+    pub(crate) train: crate::application::services::train::TrainState,
+    /// The Local AI panel: models, tasks, a run, proposals.
+    pub(crate) ai: local_ai::LocalAiState,
+    /// The local AI shapes tool: its models, the box in hand, and training.
+    pub(crate) shapes: crate::application::controller::features::ai_shapes::AiShapesState,
+    /// Local chat transcript, model choice, and current process.
+    pub(crate) chat: chat::ChatState,
+    /// Spoken requests for the Chat panel.
+    pub(crate) voice: voice::VoiceState,
+}
+
+pub(crate) struct Workspace {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) notifications: notifications::Notifications,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) disk_watch: watch::DiskWatch,
+    /// Native full-screen windows do not need a traffic-light inset.
+    pub(crate) fullscreen: bool,
+    /// Identity of this particular in-memory document session. Reopening or
+    /// reloading the same path creates a new session, so background work can
+    /// never apply a result to a replacement document by accident.
+    pub(crate) document_id: u64,
+    /// The live document's private agent endpoint, serviced on the UI thread.
+    #[cfg(unix)]
+    pub(crate) live: Option<runebender::automation::live_socket::Server>,
+    #[cfg(unix)]
+    pub(crate) pending_live_approval: Option<PendingLiveApproval>,
+    /// Bounded actor ledgers, bound lazily to the live endpoint's exact epoch.
+    #[cfg(unix)]
+    pub(crate) agent_sessions:
+        std::collections::BTreeMap<String, runebender::automation::agent_session::AgentSession>,
+
+    /// Bounded proof handles for this endpoint lifetime.
+    #[cfg(unix)]
+    pub(crate) proof_jobs: crate::application::services::live_proofs::LiveProofSession,
+
+    pub(crate) font: FontModel,
+    pub(crate) palette: Arc<Palette>,
+    pub(crate) cells: Arc<Vec<Cell>>,
+    /// The last interpolated preview outline with its inputs: glyph, axis values, revision.
+    /// The canvas compares the outline by pointer, so the same inputs must give the same `Arc`.
+    pub(crate) interp_preview_cache: std::cell::RefCell<Option<InterpPreview>>,
+    pub(crate) mode: Mode,
+    pub(crate) selected: Option<usize>,
+    pub(crate) multi_selected: Arc<std::collections::HashSet<usize>>,
+    /// Presentation associated with stable history handles; Project owns replay and ordering.
+    pub(crate) history_views:
+        std::collections::BTreeMap<runebender::font::project::EditHistoryGroupId, HistoryView>,
+    /// The grid's Detail view: cells carry their category and advance.
+    pub(crate) detail: bool,
+    /// The List view in place of the grid, from the bottom bar's box.
+    pub(crate) list: bool,
+    /// Which tab the editor's left rail is showing.
+    pub(crate) rail: Rail,
+    /// Writing direction for the text tool, or `None` for automatic.
+    /// The chips that set it are in the title bar, which is why this is
+    /// application state and not the buffer's.
+    pub(crate) text_dir: Option<runebender::text::buffer::TextDirection>,
+    /// Explicit OpenType feature overrides for text-tool and preview shaping.
+    pub(crate) text_feature_overrides: std::collections::BTreeMap<String, bool>,
+    /// Feature currently displayed by the Shaping inspector.
+    pub(crate) panel_shape_feature: Option<String>,
+    /// Optional shaping script and language selected in the preview controls.
+    pub(crate) text_script: Option<String>,
+    pub(crate) text_language: Option<String>,
+    /// Whether the left column is folded away.
+    pub(crate) left_collapsed: bool,
+    /// Whether the right column is folded away.
+    pub(crate) right_collapsed: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) export: export::ExportPanel,
+    /// Sidebar groups that are folded shut, by title.
+    pub(crate) collapsed: std::collections::HashSet<Cow<'static, str>>,
+    // Editor session, when a glyph is open. This is the live one: the
+    // active tab's copy is only written back when tabs change.
+    pub(crate) session: Arc<Session>,
+    /// One parked session per open tab, in strip order. Each carries its
+    /// own selection, viewport and undo stack, and it tracks its glyph by
+    /// name, so a rename or a master switch does not lose it.
+    pub(crate) tabs: Vec<Tab>,
+    pub(crate) active_tab: usize,
+    pub(crate) interpolation: crate::application::controller::features::interpolation::InterpolationState,
+    pub(crate) tool: Tool,
+    /// The persistent tool restored when a temporary Space-held pan ends.
+    /// `None` distinguishes a selected Hand tool from the temporary override.
+    pub(crate) tool_before_space_pan: Option<Tool>,
+    /// Session-only brush raster; never serialized into the font.
+    pub(crate) sketch: Arc<std::sync::Mutex<sketch::SketchLayer>>,
+    /// The live edit canvas. Toolbar controls use this to transfer native
+    /// keyboard/IME focus without making the view-owned text buffer `Send`.
+    pub(crate) editor_focus: Arc<std::sync::Mutex<Option<masonry::core::WidgetId>>>,
+    /// Coordinates hover and keyboard hints across this workspace's command controls.
+    pub(crate) command_hint_owner: CommandHintOwner,
+    pub(crate) modified: bool,
+    /// This template has no user-chosen destination; first Save must use Save As.
+    pub(crate) untitled: bool,
+    /// Source paths whose disk contents define the conflict baseline.
+    pub(crate) source_roots: Vec<std::path::PathBuf>,
+    /// Hash of the source tree at open or last successful save.
+    pub(crate) source_fingerprint: u64,
+    pub(crate) note: String,
+    /// Recent menu/shortcut and shared panel-button receipts; never saved with the font.
+    pub(crate) ui_actions: Vec<UiActionRecord>,
+    pub(crate) ui_action_sequence: u64,
+    /// Which analysis overlays the editor draws.
+    pub(crate) view: ViewOptions,
+    /// What the text tool starts with, from `RUNEBENDER_TEXT`.
+    pub(crate) initial_text: String,
+    /// Whether this tab owns an open text composition.
+    ///
+    /// This is deliberately independent of `tool`: the composed line remains
+    /// on the canvas when Select or another outline tool is picked, so the
+    /// active sort can be edited without losing its neighbours.
+    pub(crate) has_text_session: bool,
+    /// Grid cell size, driven by the bottom bar's zoom.
+    pub(crate) cell_size: f64,
+    /// Independent thumbnail size for the editor's navigation rail.
+    pub(crate) rail_cell_size: f64,
+    /// The placed picture of the open glyph, decoded once for the canvas.
+    pub(crate) image_cache:
+        Arc<std::sync::Mutex<Option<crate::application::controller::features::trace::DecodedImage>>>,
+    /// How the placed picture is shown: brightness, contrast, saturation and opacity.
+    pub(crate) image_adjust: crate::application::controller::features::trace::ImageAdjust,
+    /// How the placed picture is traced; the threshold comes from its own field.
+    pub(crate) trace: runebender::formats::image_trace::PlacedTraceOptions,
+    /// Copied contours. The system clipboard carries text, not outlines.
+    pub(crate) clipboard: Vec<runebender::font::CopiedContour>,
+    /// Draw the UFO background layer under the outline.
+    pub(crate) show_background: bool,
+    /// Ghost every attachable mark on the open glyph's anchors.
+    pub(crate) show_mark_cloud: bool,
+    /// Current axis location in user units, one per designspace axis.
+    pub(crate) axis_values: Vec<f64>,
+    /// Last widget-owned text proof selection, bound to its tab and source.
+    pub(crate) text_proof_selection: Option<TextProofCapture>,
+    /// Pinned drawing and explicit comparison preferences for the proof view.
+    pub(crate) review: crate::application::controller::features::review::ReviewState,
+    /// The labeled pieces of every sample, for the piece view.
+    pub(crate) pieces: crate::application::state::pieces::PieceCache,
+    /// The trained font's drawing, for the model view.
+    pub(crate) model: crate::application::services::model::ModelState,
+    /// Masters drawn as ghost outlines under the active one. The Layers
+    /// section toggles these, one per thumbnail click.
+    pub(crate) reference_layers: std::collections::HashSet<usize>,
+    /// Glyph layers drawn as outlines behind the layer being edited: the eyes of the
+    /// Layers panel.
+    pub(crate) visible_layers:
+        std::collections::BTreeSet<runebender::font::variable::GlyphLayerAddress>,
+    /// Whether every non-active master is shown as a reference outline.
+    pub(crate) show_all_masters: bool,
+    /// Current built-in proof string selected from the View menu.
+    pub(crate) sample_index: usize,
+    /// The nodes file, the files beside the font, and a run.
+    pub(crate) graph: graph::GraphState,
+    #[cfg(unix)]
+    pub(crate) live_graph: Option<graph::workspace::LiveGraphState>,
+    /// The Weight debt block: what the active master owes, and its measurements.
+    pub(crate) debt: crate::application::controller::features::weight_debt::WeightDebtState,
+    /// The non-executing script draft opened explicitly from Chat or the library.
+    pub(crate) scripts: scripts::ScriptsState,
+    pub(crate) inspector: InspectorDrafts,
+    pub(crate) filters: FilterState,
+    pub(crate) preview: PreviewState,
+    pub(crate) jobs: BackgroundJobs,
+    pub(crate) ai_tools: AiToolsState,
+}
+
+impl Workspace {
+    /// How many points the open glyph has selected.
+    pub(crate) fn selected_points(&self) -> usize {
+        self.session.selection.len()
+    }
+
+    /// Retain a small receipt after a shared UI action, without interpreting success from a click.
+    pub(crate) fn record_ui_action(
+        &mut self,
+        surface: &'static str,
+        action: String,
+        previous_message: &str,
+        document_revision_before: u64,
+    ) {
+        self.ui_action_sequence = self.ui_action_sequence.wrapping_add(1);
+        if self.ui_actions.len() == 16 {
+            self.ui_actions.remove(0);
+        }
+        self.ui_actions.push(UiActionRecord {
+            sequence: self.ui_action_sequence,
+            surface,
+            action: action.chars().take(96).collect(),
+            message: (!self.note.is_empty()).then(|| self.note.chars().take(512).collect()),
+            message_changed: self.note != previous_message,
+            document_revision_before,
+            document_revision_after: self.font.project.document_revision(),
+        });
+    }
+
+    /// Borrow the single shared recipe queue without draining another workflow's jobs.
+    pub(crate) fn script_job_queue(&self) -> Option<&script_jobs::ScriptJobQueue> {
+        self.jobs.script_jobs.as_ref()
+    }
+}
+
+/// The window's document boundary.
+///
+/// A running editor has a [`Workspace`]; the window itself can also exist
+/// before a document has been opened, or after a command-line load fails.
+/// Keeping that distinction outside `Workspace` preserves the latter's
+/// invariant that every font-facing operation has a live core project.
+pub(crate) struct AppState {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) background_inbox: notifications::BackgroundInbox,
+    /// The active font workspace, absent on the welcome screen.
+    pub(crate) workspace: Option<Workspace>,
+    /// The theme used when no document is open.
+    pub(crate) welcome_palette: Arc<Palette>,
+    /// A load failure to report on the welcome screen.
+    pub(crate) notice: Option<String>,
+    /// False only after an accepted window-close or Quit request.
+    pub(crate) running: bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) opening: Option<PendingOpen>,
+    #[cfg(not(target_arch = "wasm32"))]
+    after_save: Option<AfterSave>,
+    #[cfg(target_os = "macos")]
+    #[cfg(feature = "macos-updater")]
+    pub(crate) update_restart_ready: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct OpenedFont {
+    pub(crate) font: FontModel,
+    pub(crate) roots: Vec<std::path::PathBuf>,
+    pub(crate) fingerprint: u64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingOpen {
+    pub(crate) job: crate::application::state::font_model::DocumentJob<OpenedFont>,
+    pub(crate) replaced: Option<(u64, u64)>,
+    pub(crate) replaced_feature_draft: Option<String>,
+    pub(crate) replaced_modified: bool,
+    pub(crate) apply_launch_options: bool,
+    pub(crate) startup_notice: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct PendingWorkspaceIo {
+    pub(crate) job: crate::application::state::font_model::DocumentJob<WorkspaceIoResult>,
+    pub(crate) revision: u64,
+    pub(crate) save: bool,
+    pub(crate) feature_draft: Option<String>,
+    pub(crate) allow_dirty_reload: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) enum WorkspaceIoResult {
+    Reload(Option<Box<OpenedFont>>),
+    Conflict(u64),
+    Saved(Box<SavedFont>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct SavedFont {
+    pub(crate) project: runebender::font::project::Project,
+    pub(crate) roots: Vec<std::path::PathBuf>,
+    pub(crate) fingerprint: u64,
+    pub(crate) directory: Option<std::path::PathBuf>,
+    pub(crate) overwritten: bool,
+    pub(crate) error: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum AfterSave {
+    Open(std::path::PathBuf),
+    NewFont,
+    Quit,
+    #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+    RestartAfterUpdate,
+}
+
+impl AsRef<Palette> for Workspace {
+    fn as_ref(&self) -> &Palette {
+        &self.palette
+    }
+}
+
+impl AsRef<Palette> for AppState {
+    fn as_ref(&self) -> &Palette {
+        self.active_palette()
+    }
+}
+
+/// User decision when an operation would discard a dirty document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DirtyDecision {
+    Save,
+    Discard,
+    Cancel,
+}
+
+fn dialog_home(
+    windows: bool,
+    env: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<std::path::PathBuf> {
+    let var = |key| env(key).filter(|value| !value.is_empty());
+    if windows {
+        var("USERPROFILE")
+            .or_else(|| {
+                let mut path = var("HOMEDRIVE")?;
+                path.push(var("HOMEPATH")?);
+                Some(path)
+            })
+            .map(Into::into)
+    } else {
+        var("HOME").map(Into::into)
+    }
+}
+
+impl AppState {
+    /// Opens `path`, or starts an in-memory untitled font in the glyph grid.
+    pub(crate) fn open(path: Option<&std::path::Path>) -> Self {
+        let theme_id = crate::application::services::themes::catalog().initial_id();
+        let mut app = Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            background_inbox: notifications::BackgroundInbox::default(),
+            workspace: None,
+            welcome_palette: Arc::new(Palette::load(theme_id)),
+            notice: None,
+            running: true,
+            #[cfg(not(target_arch = "wasm32"))]
+            opening: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            after_save: None,
+            #[cfg(target_os = "macos")]
+            #[cfg(feature = "macos-updater")]
+            update_restart_ready: false,
+        };
+        if let Some(path) = path {
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::application::state::font_model::background_documents() {
+                app.begin_open(path, true);
+                return app;
+            }
+            app.open_path(path);
+        } else {
+            app.dispatch(crate::application::app_action::AppAction::NewFont);
+        }
+        app
+    }
+
+    /// The palette shared by the live workspace, window chrome and rendering hosts.
+    pub(crate) fn active_palette(&self) -> &Arc<Palette> {
+        self.workspace
+            .as_ref()
+            .map(|workspace| &workspace.palette)
+            .unwrap_or(&self.welcome_palette)
+    }
+
+    /// Attach a newly opened document to the window's current theme.
+    pub(crate) fn install_workspace(&mut self, mut workspace: Workspace) {
+        let active = self.active_palette().clone();
+        if workspace.palette.id == active.id {
+            // The fresh cells already carry this theme's mark colors.
+            workspace.palette = active;
+        } else {
+            workspace.set_palette(active);
+        }
+        self.workspace = Some(workspace);
+        self.notice = None;
+    }
+
+    /// A file dropped on the window. A picture is placed behind the open glyph, as Place Image
+    /// does; a font source opens. Anything else is named in the status line and ignored.
+    pub(crate) fn file_dropped(&mut self, path: std::path::PathBuf) {
+        let extension = path
+            .extension()
+            .map(|extension| extension.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        match extension.as_str() {
+            "png" | "jpg" | "jpeg" => {
+                let Some(workspace) = self.workspace.as_mut() else {
+                    return;
+                };
+                if !matches!(workspace.mode, Mode::Editor(_)) {
+                    workspace.note = "Open a glyph to place a picture behind it".into();
+                } else if let Err(error) = workspace.place_image_file(&path) {
+                    workspace.note = format!("Place image: {error}");
+                }
+            }
+            "ufo" | "nufo" | "designspace" | "glyphs" | "glyphspackage" | "fontra"
+            | "babelfont" | "ttf" | "otf" => {
+                self.open_path(&path);
+            }
+            _ => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.note = format!("Runebender cannot use {}", path.display());
+                }
+            }
+        }
+    }
+
+    /// Opens `path` as the current document without discarding a document when
+    /// core rejects the new source.
+    ///
+    /// The font engine owns format dispatch and conversion through [`Workspace::open`].
+    /// This application boundary only changes which workspace the window shows.
+    pub(crate) fn open_path(&mut self, path: &std::path::Path) -> bool {
+        if self.workspace.as_ref().is_some_and(|workspace| {
+            workspace.modified
+                || workspace.inspector.features_edited
+                || workspace.session.gesture_in_progress()
+        }) {
+            let error = "Save or discard changes before opening another font".to_string();
+            if let Some(workspace) = self.workspace.as_mut() {
+                workspace.note = error.clone();
+            }
+            self.notice = Some(error);
+            return false;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::application::state::font_model::background_documents() {
+            return self.begin_open(path, false);
+        }
+        match Workspace::open(path) {
+            Ok(workspace) => {
+                self.install_workspace(workspace);
+                true
+            }
+            Err(error) => {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.note = error.clone();
+                }
+                self.notice = Some(error);
+                false
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn file_notice(&mut self, note: String) {
+        if let Some(workspace) = self.workspace.as_mut() {
+            workspace.note = note.clone();
+        }
+        self.notice = Some(note);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn document_identity(&self) -> Option<(u64, u64)> {
+        self.workspace.as_ref().map(|workspace| {
+            (
+                workspace.document_id,
+                workspace.font.project.document_revision(),
+            )
+        })
+    }
+
+    /// Deliver file results without replacing a document edited after a request started.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn poll_document_jobs(&mut self) {
+        if let Some(result) = self.opening.as_ref().and_then(|opening| opening.job.take()) {
+            let opening = self.opening.take().expect("just polled this open request");
+            if opening.replaced != self.document_identity()
+                || self.workspace.as_ref().is_some_and(|workspace| {
+                    let draft = workspace
+                        .inspector
+                        .features_edited
+                        .then_some(workspace.inspector.features_buf.as_str());
+                    draft != opening.replaced_feature_draft.as_deref()
+                        || workspace.modified != opening.replaced_modified
+                        || workspace.session.gesture_in_progress()
+                        || workspace.file_save_running()
+                })
+            {
+                self.file_notice("The current document changed while the other font opened".into());
+            } else {
+                match result
+                    .and_then(|font| Workspace::from_opened(font, opening.apply_launch_options))
+                {
+                    Ok(mut workspace) => {
+                        if let Some(notice) = opening.startup_notice {
+                            workspace.note = notice;
+                        }
+                        self.install_workspace(workspace);
+                    }
+                    Err(error) => self.file_notice(error),
+                }
+            }
+        }
+        if self.opening.is_some() {
+            return;
+        }
+        if let Some(saved) = self.workspace.as_mut().and_then(Workspace::poll_file_job)
+            && let Some(action) = self.after_save.take()
+            && saved
+        {
+            self.resume_document_action(action);
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn request_document_action(&mut self, action: AfterSave, label: &str) -> bool {
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(Workspace::file_save_running)
+        {
+            self.file_notice(format!("Wait for the save to finish before {label}"));
+            return false;
+        }
+        if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.session.gesture_in_progress())
+        {
+            self.file_notice(format!("Finish the current edit before {label}"));
+            return false;
+        }
+        let dirty = self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.modified || workspace.inspector.features_edited);
+        let decision = if dirty {
+            dialogs::dirty_decision(label)
+        } else {
+            DirtyDecision::Discard
+        };
+        match decision {
+            DirtyDecision::Save => {
+                if self.workspace.as_mut().is_some_and(Workspace::request_save) {
+                    self.after_save = Some(action);
+                    true
+                } else {
+                    false
+                }
+            }
+            DirtyDecision::Discard => {
+                self.resume_document_action(action);
+                true
+            }
+            DirtyDecision::Cancel => false,
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn resume_document_action(&mut self, action: AfterSave) {
+        match action {
+            AfterSave::Open(path) => {
+                self.begin_open(&path, false);
+            }
+            AfterSave::NewFont => {
+                self.opening = None;
+                match Workspace::untitled() {
+                    Ok(workspace) => self.install_workspace(workspace),
+                    Err(error) => self.file_notice(error),
+                }
+            }
+            #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+            AfterSave::RestartAfterUpdate => {
+                self.opening = None;
+                self.update_restart_ready = true;
+            }
+            AfterSave::Quit => {
+                self.opening = None;
+                self.running = false;
+            }
+        }
+    }
+
+    /// The base colour of whichever window state is active.
+    pub(crate) fn background(&self) -> xilem::Color {
+        self.active_palette().app
+    }
+
+    /// Dispatch an application command, routing document commands to the live
+    /// workspace while keeping application-level theme state available on the
+    /// welcome screen.
+    pub(crate) fn dispatch(&mut self, action: crate::application::app_action::AppAction) {
+        use crate::application::app_action::AppAction;
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            let modified = self
+                .workspace
+                .as_ref()
+                .is_some_and(|workspace| workspace.modified);
+            if let Some(note) = crate::application::browser::intercept(action, modified) {
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.note = note;
+                }
+                return;
+            }
+        }
+        if action == AppAction::Quit {
+            self.request_quit();
+            return;
+        }
+        if action == AppAction::ToggleTranslucency {
+            // The native window follows the palette on the next view rebuild; the theme's
+            // own setting applies again after a restart.
+            crate::application::design::theme::set_translucency_override(Some(
+                !self.active_palette().blur_background,
+            ));
+            self.dispatch(AppAction::Theme(self.active_palette().id));
+            return;
+        }
+        if self.workspace.is_none()
+            && let AppAction::Theme(id) = action
+        {
+            self.welcome_palette = Arc::new(Palette::load(id));
+            return;
+        }
+        if matches!(action, AppAction::OpenFont | AppAction::OpenFontFolder) {
+            let directory = self
+                .workspace
+                .as_ref()
+                .filter(|workspace| !workspace.untitled)
+                .and_then(|workspace| workspace.font.document_source().parent())
+                .map(std::path::Path::to_path_buf)
+                .or_else(|| dialog_home(cfg!(windows), |key| std::env::var_os(key)))
+                .unwrap_or_else(|| std::path::PathBuf::from("."));
+            let path = if action == AppAction::OpenFontFolder {
+                dialogs::folder(&directory)
+            } else {
+                dialogs::font(&directory)
+            };
+            if let Some(path) = path {
+                #[cfg(not(target_arch = "wasm32"))]
+                if crate::application::state::font_model::background_documents() {
+                    self.request_document_action(AfterSave::Open(path), "opening another font");
+                    return;
+                }
+                if self.confirm_replacement("opening another font") {
+                    self.open_path(&path);
+                }
+            }
+            return;
+        }
+        if action == AppAction::NewFont && self.workspace.is_none() {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.opening = None;
+            }
+            match Workspace::untitled() {
+                Ok(workspace) => self.install_workspace(workspace),
+                Err(error) => self.notice = Some(format!("could not create new font: {error}")),
+            }
+            return;
+        }
+        if action == AppAction::NewFont {
+            #[cfg(not(target_arch = "wasm32"))]
+            if crate::application::state::font_model::background_documents() {
+                self.request_document_action(AfterSave::NewFont, "creating a new font");
+                return;
+            }
+            if !self.confirm_replacement("creating a new font") {
+                return;
+            }
+        }
+        if let Some(workspace) = self.workspace.as_mut() {
+            workspace.dispatch(action);
+            self.welcome_palette = workspace.palette.clone();
+        }
+    }
+
+    /// Handle a close or Quit request, asking before a dirty document is lost.
+    pub(crate) fn request_quit(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::application::state::font_model::background_documents() {
+            self.request_document_action(AfterSave::Quit, "quitting Runebender");
+            return;
+        }
+        let decision = if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.modified)
+        {
+            dialogs::dirty_decision("quitting Runebender")
+        } else {
+            DirtyDecision::Discard
+        };
+        self.request_quit_with(decision);
+    }
+
+    fn confirm_replacement(&mut self, action: &str) -> bool {
+        let decision = if self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.modified)
+        {
+            dialogs::dirty_decision(action)
+        } else {
+            DirtyDecision::Discard
+        };
+        self.resolve_dirty(decision)
+    }
+
+    fn resolve_dirty(&mut self, decision: DirtyDecision) -> bool {
+        let Some(workspace) = self.workspace.as_mut() else {
+            return true;
+        };
+        if !workspace.modified {
+            return true;
+        }
+        match decision {
+            DirtyDecision::Save => workspace.save(),
+            DirtyDecision::Discard => {
+                workspace.modified = false;
+                true
+            }
+            DirtyDecision::Cancel => false,
+        }
+    }
+
+    /// Apply an already-collected close decision; separated for deterministic tests.
+    pub(crate) fn request_quit_with(&mut self, decision: DirtyDecision) {
+        if self.resolve_dirty(decision) {
+            self.running = false;
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl AppState {
+    /// Preserve the normal save/discard/cancel behavior before Sparkle restarts the app.
+    #[cfg(feature = "macos-updater")]
+    pub(crate) fn request_update_restart(&mut self) -> bool {
+        self.request_document_action(
+            AfterSave::RestartAfterUpdate,
+            "installing an update and restarting Runebender",
+        )
+    }
+
+    #[cfg(all(feature = "macos-updater", test))]
+    fn resolve_update_restart(&mut self, decision: DirtyDecision) -> bool {
+        // Sparkle owns termination after this succeeds; do not stop the event loop here.
+        self.resolve_dirty(decision)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl xilem::AppState for AppState {
+    fn keep_running(&self) -> bool {
+        self.running
+    }
+}
+
+/// Which surface is showing.
+pub(crate) enum Mode {
+    /// The glyph grid.
+    Overview,
+    /// The editor, on the glyph at this index.
+    Editor(usize),
+    /// The nodes canvas: the open `.graph.json` as boxes and wires.
+    Graph,
+}
+
+/// One editing tab: a parked session and the tool it was left on.
+pub(crate) struct Tab {
+    /// Stable widget-state identity, distinct even for two tabs on one glyph.
+    pub(crate) text_context_id: u64,
+    pub(crate) session: Arc<Session>,
+    pub(crate) tool: Tool,
+    pub(crate) text_context: TextContext,
+}
+
+/// Plain-data text and preview state parked with an editor tab.
+#[derive(Clone, Default)]
+pub(crate) struct TextContext {
+    pub(crate) editor_text: String,
+    pub(crate) has_text_session: bool,
+    pub(crate) preview_text: String,
+    pub(crate) direction: Option<runebender::text::buffer::TextDirection>,
+    pub(crate) feature_overrides: std::collections::BTreeMap<String, bool>,
+    pub(crate) script: Option<String>,
+    pub(crate) language: Option<String>,
+}
+
+/// Widget-owned selected text context, tied to the tab, source and slider position that emitted it.
+pub(crate) struct TextProofCapture {
+    pub(crate) context: (u64, u64),
+    pub(crate) source: Option<runebender::font::variable::SourceId>,
+    pub(crate) document_revision: u64,
+    pub(crate) axis_values: Vec<f64>,
+    pub(crate) selection: Result<runebender::text::buffer::TextProofSelection, String>,
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn open_dialog_uses_the_platform_home_directory() {
+        let get = |key: &str| match key {
+            "HOME" => Some("/home/editor".into()),
+            "HOMEDRIVE" => Some("C:".into()),
+            "HOMEPATH" => Some(r"\Users\editor".into()),
+            _ => None,
+        };
+        let home = |path: &str| Some(std::path::PathBuf::from(path));
+        assert_eq!(dialog_home(false, get), home("/home/editor"));
+        assert_eq!(dialog_home(true, get), home(r"C:\Users\editor"));
+        assert_eq!(
+            dialog_home(true, |k| if k == "USERPROFILE" {
+                Some("profile".into())
+            } else {
+                get(k)
+            }),
+            home("profile")
+        );
+    }
+
+    use super::*;
+
+    #[test]
+    fn no_path_starts_with_a_pristine_untitled_grid() {
+        let app = AppState::open(None);
+        let workspace = app.workspace.as_ref().expect("the starter font opens");
+        assert!(workspace.untitled);
+        assert!(!workspace.modified);
+        assert!(matches!(workspace.mode, Mode::Overview));
+        assert_eq!(workspace.font.glyphs.len(), 324);
+        assert!(!workspace.font.source().exists());
+        assert_eq!(app.notice, None);
+    }
+
+    #[test]
+    fn untouched_starter_closes_but_edited_starter_honors_cancel() {
+        let mut app = AppState::open(None);
+        assert!(app.confirm_replacement("opening another font"));
+        let workspace = app.workspace.as_mut().unwrap();
+        let index = workspace.font.index_of("A").unwrap();
+        workspace.open_glyph(index);
+        workspace.set_advance_from_buf("710".into());
+        assert!(workspace.modified);
+        assert!(!app.resolve_dirty(DirtyDecision::Cancel));
+        app.request_quit_with(DirtyDecision::Cancel);
+        assert!(app.running);
+        assert!(app.workspace.as_ref().unwrap().modified);
+        app.request_quit_with(DirtyDecision::Discard);
+        assert!(!app.running);
+    }
+
+    #[test]
+    fn welcome_new_font_opens_the_canonical_project() {
+        let mut app = AppState::open(None);
+        app.workspace = None;
+        app.dispatch(crate::application::app_action::AppAction::Theme("dark"));
+        let palette = app.active_palette().clone();
+        assert_eq!(palette.id, "dark");
+        app.dispatch(crate::application::app_action::AppAction::NewFont);
+        let workspace = app.workspace.as_ref().expect("the new project opens");
+        assert!(Arc::ptr_eq(&palette, &workspace.palette));
+        let source = workspace.font.project.source_id(0).unwrap();
+        let layer = workspace
+            .font
+            .project
+            .document_source(source)
+            .unwrap()
+            .default_layer();
+        assert_eq!(workspace.font.project.glyph_names().count(), 324);
+        assert_eq!(
+            workspace
+                .font
+                .project
+                .document_layer("space", &layer)
+                .unwrap()
+                .width(),
+            260.0
+        );
+        assert!(workspace.untitled);
+        let path = workspace.font.source().to_path_buf();
+        assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
+    }
+
+    #[test]
+    fn chosen_theme_survives_opening_a_font() {
+        let path = std::env::temp_dir().join(format!(
+            "runebender-xilem-themed-open-{}-{}.ufo",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the system clock is after the Unix epoch")
+                .as_nanos(),
+        ));
+        norad::Font::new()
+            .save(&path)
+            .expect("the empty UFO fixture saves");
+        let mut app = AppState::open(None);
+        // A workspace can choose its theme directly, as happens in headless captures.
+        app.workspace.as_mut().unwrap().set_theme("dark");
+        let palette = app.active_palette().clone();
+        assert_eq!(app.as_ref().id, "dark");
+        assert!(app.open_path(&path));
+        assert_eq!(app.active_palette().id, "dark");
+        assert!(Arc::ptr_eq(
+            &palette,
+            &app.workspace.as_ref().expect("font opens").palette
+        ));
+
+        std::fs::remove_dir_all(path).expect("the empty UFO fixture is removed");
+    }
+
+    #[test]
+    fn failed_path_keeps_the_window_open_with_an_error() {
+        let path = std::env::temp_dir().join(format!(
+            "runebender-xilem-missing-{}-{}.ufo",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the system clock is after the Unix epoch")
+                .as_nanos(),
+        ));
+        let app = AppState::open(Some(&path));
+        assert!(app.workspace.is_none());
+        assert!(app.notice.is_some());
+    }
+
+    #[test]
+    fn failed_open_preserves_the_current_document() {
+        let path = std::env::temp_dir().join(format!(
+            "runebender-xilem-open-{}-{}.ufo",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the system clock is after the Unix epoch")
+                .as_nanos(),
+        ));
+        norad::Font::new()
+            .save(&path)
+            .expect("the empty UFO fixture saves");
+        let mut app = AppState::open(Some(&path));
+        let source = app
+            .workspace
+            .as_ref()
+            .expect("the fixture opens")
+            .font
+            .source()
+            .to_path_buf();
+
+        let missing = path.with_file_name("runebender-xilem-does-not-exist.ufo");
+        assert!(!app.open_path(&missing));
+        assert_eq!(
+            app.workspace
+                .as_ref()
+                .expect("the earlier document remains")
+                .font
+                .source(),
+            source,
+        );
+        assert!(app.notice.is_some());
+        assert_eq!(
+            app.workspace
+                .as_ref()
+                .expect("the earlier document remains")
+                .note,
+            app.notice.as_deref().expect("the failure is retained"),
+        );
+
+        std::fs::remove_dir_all(path).expect("the empty UFO fixture is removed");
+    }
+
+    #[test]
+    fn open_keeps_a_dirty_document_open() {
+        let path = std::env::temp_dir().join(format!(
+            "runebender-xilem-dirty-open-{}-{}.ufo",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the system clock is after the Unix epoch")
+                .as_nanos(),
+        ));
+        let replacement = path.with_file_name("runebender-xilem-dirty-open-replacement.ufo");
+        norad::Font::new()
+            .save(&path)
+            .expect("the source fixture saves");
+        norad::Font::new()
+            .save(&replacement)
+            .expect("the replacement fixture saves");
+        let mut app = AppState::open(Some(&path));
+        app.workspace
+            .as_mut()
+            .expect("the source fixture opens")
+            .modified = true;
+
+        assert!(!app.open_path(&replacement));
+        assert_eq!(
+            app.workspace
+                .as_ref()
+                .expect("the source remains open")
+                .font
+                .source(),
+            path
+        );
+        assert_eq!(
+            app.notice.as_deref(),
+            Some("Save or discard changes before opening another font")
+        );
+
+        std::fs::remove_dir_all(path).expect("the source fixture is removed");
+        std::fs::remove_dir_all(replacement).expect("the replacement fixture is removed");
+    }
+
+    #[cfg(all(target_os = "macos", feature = "macos-updater"))]
+    #[test]
+    fn update_restart_preserves_cancel_save_and_discard_without_exiting_early() {
+        let path = std::env::temp_dir().join(format!(
+            "runebender-update-save-{}-{}.ufo",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the clock is after the Unix epoch")
+                .as_nanos(),
+        ));
+        norad::Font::new()
+            .save(&path)
+            .expect("save the font fixture");
+        let mut app = AppState::open(Some(&path));
+        let workspace = app.workspace.as_mut().expect("open the font fixture");
+        workspace.filters.filter = "A".into();
+        workspace.new_glyph();
+
+        assert!(!app.resolve_update_restart(DirtyDecision::Cancel));
+        assert!(app.running);
+        assert!(app.workspace.as_ref().unwrap().modified);
+        assert!(norad::Font::load(&path).unwrap().get_glyph("A").is_none());
+
+        assert!(app.resolve_update_restart(DirtyDecision::Save));
+        assert!(app.running, "Sparkle must own the eventual termination");
+        assert!(!app.workspace.as_ref().unwrap().modified);
+        assert!(norad::Font::load(&path).unwrap().get_glyph("A").is_some());
+
+        let workspace = app.workspace.as_mut().unwrap();
+        workspace.filters.filter = "B".into();
+        workspace.new_glyph();
+        assert!(app.resolve_update_restart(DirtyDecision::Discard));
+        assert!(app.running);
+        assert!(!app.workspace.as_ref().unwrap().modified);
+        assert!(norad::Font::load(&path).unwrap().get_glyph("B").is_none());
+        std::fs::remove_dir_all(path).expect("remove the owned fixture");
+    }
+
+    #[test]
+    fn quit_only_exits_after_an_explicit_safe_decision() {
+        let path = std::env::temp_dir().join(format!(
+            "runebender-xilem-dirty-quit-{}-{}.ufo",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("the system clock is after the Unix epoch")
+                .as_nanos(),
+        ));
+        norad::Font::new()
+            .save(&path)
+            .expect("the source fixture saves");
+        let mut app = AppState::open(Some(&path));
+        let workspace = app.workspace.as_mut().expect("the source fixture opens");
+        workspace.filters.filter = "A".into();
+        workspace.new_glyph();
+
+        app.request_quit_with(DirtyDecision::Cancel);
+        assert!(app.running);
+        assert!(app.workspace.as_ref().unwrap().modified);
+        assert!(norad::Font::load(&path).unwrap().get_glyph("A").is_none());
+
+        app.request_quit_with(DirtyDecision::Save);
+        assert!(!app.running);
+        assert!(!app.workspace.as_ref().unwrap().modified);
+        assert!(norad::Font::load(&path).unwrap().get_glyph("A").is_some());
+
+        app.running = true;
+        app.workspace.as_mut().unwrap().modified = true;
+        app.request_quit_with(DirtyDecision::Discard);
+        assert!(!app.running);
+
+        std::fs::remove_dir_all(path).expect("the source fixture is removed");
+    }
+}

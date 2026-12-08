@@ -24,7 +24,7 @@ pub(crate) fn label_colors(pal: &Palette) -> Vec<xilem::Color> {
 
 impl EditorWidget {
     pub(super) fn paint_labels(&self, painter: &mut Painter<'_>, affine: Affine) {
-        use crate::application::controller::tools::label::{LabelHit, LabelSelection};
+        use crate::application::controller::features::label::{LabelHit, LabelSelection};
         let pal = &self.palette;
         let colors = label_colors(pal);
         let outline = affine * self.session.outline();
@@ -199,7 +199,7 @@ impl EditorWidget {
 
     /// What a click would do where the label tool's pointer is.
     pub(super) fn label_caption(&self) -> Option<String> {
-        use crate::application::controller::tools::label::LabelHit;
+        use crate::application::controller::features::label::LabelHit;
         if let Some(error) = &self.session.label.error {
             return Some(error.clone());
         }

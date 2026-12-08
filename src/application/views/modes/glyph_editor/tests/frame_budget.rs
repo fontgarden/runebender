@@ -437,7 +437,7 @@ fn frame_budget_report() {
 
     section_costs(&headless.app, true);
     if !headless.app.preview.preview_text.is_empty() {
-        use crate::application::controller::tools::text::{TextInputs, TextState};
+        use crate::application::controller::features::text::{TextInputs, TextState};
         let app = &headless.app;
         let start = Instant::now();
         let inputs = TextInputs::new(&app.font);
@@ -498,7 +498,7 @@ fn frame_budget_report() {
     // RUNEBENDER_BENCH_TEXT=<text> times the text line the canvas reads on each paint and
     // each pointer move while a composition is on the tab.
     if let Ok(text) = std::env::var("RUNEBENDER_BENCH_TEXT") {
-        use crate::application::controller::tools::text::{TextInputs, TextState};
+        use crate::application::controller::features::text::{TextInputs, TextState};
         let app = &headless.app;
         let inputs = TextInputs::new(&app.font)
             .with_location(&app.font, &app.axis_values)

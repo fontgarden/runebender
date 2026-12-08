@@ -150,7 +150,7 @@ fn attach(workspace: &mut Workspace) {
         reference_fonts::project_root,
     );
     #[cfg(unix)]
-    crate::application::controller::tools::graph::controls::schedule_live_autorun(workspace);
+    crate::application::controller::features::graph::controls::schedule_live_autorun(workspace);
 }
 
 fn update(workspace: &mut Workspace, job: BackgroundJob) {

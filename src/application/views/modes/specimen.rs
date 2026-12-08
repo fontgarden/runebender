@@ -22,7 +22,7 @@ use xilem::view::sized_box;
 
 use crate::application::design::recipes::{Group, Row};
 use crate::application::design::{self, recipes};
-use crate::application::controller::tools::text as text_tool;
+use crate::application::controller::features::text as text_tool;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::state::workspace::Workspace;
 

@@ -222,12 +222,12 @@ const BUDGET: &[(&str, &str, usize)] = &[
     ("views/modes/node_graph.rs", "literal dimension", 2),
     ("views/modes/glyph_grid.rs", "literal dimension", 1),
     ("views/modes/specimen.rs", "literal dimension", 1),
-    ("views/panels/graph.rs", "literal dimension", 1),
+    ("views/panels/core/graph.rs", "literal dimension", 1),
     // The native command picker constructs its panel and result list directly in Masonry.
-    ("widgets/command_picker.rs", "local face", 1),
-    ("widgets/command_picker.rs", "stock button", 1),
-    ("widgets/drag_region.rs", "literal dimension", 1),
-    ("widgets/model_strip.rs", "literal dimension", 1),
+    ("widgets/font/model_strip.rs", "literal dimension", 1),
+    ("widgets/primitives/command_picker.rs", "local face", 1),
+    ("widgets/primitives/command_picker.rs", "stock button", 1),
+    ("widgets/primitives/drag_region.rs", "literal dimension", 1),
     // The editor canvas draws many overlays (selection, warnings,
     // kerning, metrics), each faded for its own reason. Name them as
     // `areas::editor` overrides rather than raising these numbers.
@@ -239,8 +239,8 @@ const BUDGET: &[(&str, &str, usize)] = &[
     ("views/modes/glyph_editor/paint.rs", "literal opacity", 16),
     ("views/modes/glyph_editor/paint.rs", "literal stroke", 5),
     ("views/chrome.rs", "local face", 1),
-    ("views/panels/graph.rs", "local face", 3),
-    ("views/panels/preview.rs", "local face", 3),
+    ("views/panels/core/graph.rs", "local face", 3),
+    ("views/panels/core/preview.rs", "local face", 3),
     ("views/render.rs", "local face", 4),
 ];
 

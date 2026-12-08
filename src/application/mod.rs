@@ -13,8 +13,6 @@ pub(crate) mod actions;
 pub(crate) mod app_action;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod browser;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod cli;
 pub(crate) mod controller;
 pub(crate) mod design;
 #[cfg(not(target_arch = "wasm32"))]

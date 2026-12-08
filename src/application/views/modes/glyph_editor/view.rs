@@ -54,7 +54,7 @@ pub(crate) struct EditorView<F> {
     ghosts: Arc<Vec<Arc<kurbo::BezPath>>>,
     interp: Option<Arc<kurbo::BezPath>>,
     underlay: Underlay,
-    text: Option<crate::application::controller::tools::text::TextInputs>,
+    text: Option<crate::application::controller::features::text::TextInputs>,
     ai_ghost: Option<Arc<ShapeGhost>>,
     focus_target: Arc<Mutex<Option<WidgetId>>>,
     on_event: F,
@@ -79,7 +79,7 @@ pub(crate) fn editor<F: Fn(&mut Workspace, EditorEvent) + 'static>(
     ghosts: Arc<Vec<Arc<kurbo::BezPath>>>,
     interp: Option<Arc<kurbo::BezPath>>,
     underlay: Underlay,
-    text: Option<crate::application::controller::tools::text::TextInputs>,
+    text: Option<crate::application::controller::features::text::TextInputs>,
     ai_ghost: Option<Arc<ShapeGhost>>,
     focus_target: Arc<Mutex<Option<WidgetId>>>,
     on_event: F,
@@ -213,7 +213,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
             text: self
                 .text
                 .as_ref()
-                .map(crate::application::controller::tools::text::TextState::new),
+                .map(crate::application::controller::features::text::TextState::new),
             text_inputs: self.text.clone(),
             size: Size::ZERO,
             drag: Drag::None,
@@ -417,7 +417,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                         .is_some_and(|old| !inputs.same_context(old)) =>
                 {
                     element.widget.text = Some(
-                        crate::application::controller::tools::text::TextState::new(inputs),
+                        crate::application::controller::features::text::TextState::new(inputs),
                     );
                     element.widget.fit_text();
                     element.ctx.request_layout();
@@ -430,7 +430,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                         inputs.replaced_text(old) && state.buffer.text() != inputs.initial_text()
                     }) =>
                 {
-                    *state = crate::application::controller::tools::text::TextState::new(inputs);
+                    *state = crate::application::controller::features::text::TextState::new(inputs);
                     element.widget.fit_text();
                     element.ctx.request_layout();
                 }
@@ -445,7 +445,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                 }
                 (Some(inputs), None) => {
                     element.widget.text = Some(
-                        crate::application::controller::tools::text::TextState::new(inputs),
+                        crate::application::controller::features::text::TextState::new(inputs),
                     );
                     element.widget.fit_text();
                     element.ctx.request_layout();

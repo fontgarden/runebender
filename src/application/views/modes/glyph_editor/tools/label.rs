@@ -87,7 +87,7 @@ pub(in super::super) fn hover(
     glyph_design: Point,
 ) {
     if editor.tool == Tool::Label && matches!(editor.drag, Drag::None) {
-        use crate::application::controller::tools::label::LabelHit;
+        use crate::application::controller::features::label::LabelHit;
         let hit = editor
             .session
             .label_hit(glyph_design, HIT_RADIUS_PX / editor.session.viewport.zoom);
@@ -217,7 +217,7 @@ pub(in super::super) fn key(
                 | NamedKey::ArrowDown),
             ) if editor.session.label.selected.is_some() => {
                 // One grid step, or eight with Shift.
-                use crate::application::controller::tools::label::LABEL_GRID;
+                use crate::application::controller::features::label::LABEL_GRID;
                 let step = LABEL_GRID * if shift { 8.0 } else { 1.0 };
                 let by = match arrow {
                     NamedKey::ArrowLeft => kurbo::Vec2::new(-step, 0.0),

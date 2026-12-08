@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use crate::application::controller::tools::local_ai::InstalledProposalEdit;
+use crate::application::controller::features::local_ai::InstalledProposalEdit;
 use crate::application::state::workspace::Workspace;
 
 /// The local host, rather than the socket request, selects the approval policy.
@@ -74,7 +74,7 @@ impl Workspace {
         {
             self.review.last_vision = Some(image);
         }
-        crate::application::controller::tools::graph::controls::live_autorun_tick(self);
+        crate::application::controller::features::graph::controls::live_autorun_tick(self);
         if self.live_graph_need_pump() {
             self.live_graph_pump();
             self.sync_live_graph_presentation();
@@ -717,7 +717,7 @@ impl Workspace {
         context
     }
     fn live_editor_review(&mut self, arguments: &serde_json::Value) -> serde_json::Value {
-        use crate::application::controller::tools::review::ReviewMode;
+        use crate::application::controller::features::review::ReviewMode;
         use crate::application::state::workspace::Mode;
         use serde_json::json;
         let Some(object) = arguments.as_object() else {

@@ -292,11 +292,11 @@ pub(crate) struct FontModel {
     pub axes: Vec<Axis>,
     /// The text inputs last read from this model, reused while nothing they read has changed.
     pub(crate) text_inputs:
-        Mutex<Option<crate::application::controller::tools::text::CachedTextInputs>>,
+        Mutex<Option<crate::application::controller::features::text::CachedTextInputs>>,
     /// The interpolated advances and outlines of the text between masters, at the location last
     /// asked for.
     pub(crate) interpolated_text:
-        Mutex<Option<crate::application::controller::tools::text::CachedInterpolatedText>>,
+        Mutex<Option<crate::application::controller::features::text::CachedInterpolatedText>>,
     /// The layout tables at the location last asked for, built from live values; see
     /// [`Self::live_layout`].
     live_layout: Mutex<LiveLayoutCache>,

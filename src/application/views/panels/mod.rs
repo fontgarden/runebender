@@ -8,29 +8,17 @@ use crate::application::app_action::AppAction;
 use crate::application::design::recipes::{Row, click, rows::IconCommand};
 use crate::application::state::workspace::Workspace;
 
-pub(crate) mod ai_shapes;
-pub(crate) mod chat;
-pub(crate) mod glyph_editor;
-pub(crate) mod glyph_editor_info;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod export;
-pub(crate) mod graph;
-pub(crate) mod info;
-pub(crate) mod interpolation;
-pub(crate) mod live_proof;
-pub(crate) mod local_ai;
-pub(crate) mod preview;
-pub(crate) mod qa;
-pub(crate) mod scripts;
-pub(crate) mod sections;
-pub(crate) mod sketch;
-pub(crate) mod tabs;
-pub(crate) mod weight_debt;
+pub(crate) mod core;
+pub(crate) mod tools;
 
-pub(crate) mod image;
-pub(crate) mod label;
-pub(crate) mod metaballs;
-pub(crate) mod neural;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::core::export;
+pub(crate) use self::core::{
+    glyph_editor, glyph_editor_info, graph, info, live_proof, preview, sections, tabs,
+};
+pub(crate) use self::tools::{
+    ai_shapes, chat, image, interpolation, label, local_ai, metaballs, neural, scripts, sketch,
+};
 
 /// Build a panel row from menu actions and their icons in keyboard and reading order.
 fn menu_command_grid(

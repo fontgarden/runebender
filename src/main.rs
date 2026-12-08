@@ -15,6 +15,8 @@
 
 // Load the program's interface, platform, and command-line modules from `application/`.
 mod application;
+#[cfg(not(target_arch = "wasm32"))]
+mod cli;
 
 #[cfg(test)]
 #[cfg(feature = "integration-fonts")]
@@ -24,7 +26,7 @@ mod integration_fonts;
 // The browser builds this file as a library and starts through `application::browser`.
 // Only the native executable needs the CLI, window launcher, event loop, and exit code.
 #[cfg(not(target_arch = "wasm32"))]
-use application::{cli, launch};
+use application::launch;
 #[cfg(not(target_arch = "wasm32"))]
 use std::process::ExitCode;
 #[cfg(not(target_arch = "wasm32"))]
