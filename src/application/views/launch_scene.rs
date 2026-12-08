@@ -7,7 +7,7 @@ use crate::application::controller::features::chat::ChatEntry;
 use crate::application::controller::features::review::ReviewMode;
 use crate::application::controller::features::review_reading::Sample;
 use crate::application::controller::features::{scripts, voice};
-use crate::application::launch_options::{ChatSample, LaunchOptions, ProofView};
+use crate::application::env::{ChatSample, LaunchOptions, ProofView};
 use crate::application::state::pieces::PreviewView;
 use crate::application::state::workspace::{Tool, Workspace};
 use std::sync::Arc;

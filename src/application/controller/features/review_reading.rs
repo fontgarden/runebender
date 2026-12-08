@@ -5,7 +5,7 @@
 //! Compilation owns immutable engine inputs. Neither sample edits nor proof axes mutate the font.
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::application::launch_options::CompileMode;
+use crate::application::env::CompileMode;
 #[cfg(target_arch = "wasm32")]
 use crate::application::services::font_worker;
 use crate::application::services::reference_fonts::References;

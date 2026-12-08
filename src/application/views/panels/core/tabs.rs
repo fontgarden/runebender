@@ -18,7 +18,7 @@ use std::sync::Arc;
 use xilem::WidgetView;
 use xilem::view::FlexExt as _;
 
-pub(crate) use crate::application::app_action::choices::Rail;
+pub(crate) use crate::application::command::choices::Rail;
 
 /// Shared search controls keep filtering identical in overview and the editor rail.
 fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

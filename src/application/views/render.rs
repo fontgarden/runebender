@@ -3,7 +3,7 @@
 
 //! The render tree: how the workspace's state becomes a frame.
 
-use crate::application::actions;
+use crate::application::menus;
 use crate::application::design;
 use crate::application::design::Space;
 use crate::application::design::{DOCK_WIDTH, PROOF_STRIP_HEIGHT};
@@ -396,9 +396,9 @@ pub(crate) fn root_logic(app: &mut AppState) -> impl WidgetView<AppState> + use<
 
     // Native menu installation and the in-window fallback belong to the
     // application boundary so they remain present without an open document.
-    actions::install(app);
+    menus::install(app);
     #[cfg(target_os = "macos")]
-    let root = if crate::application::launch_options::LaunchOptions::current().in_window_menu {
+    let root = if crate::application::env::LaunchOptions::current().in_window_menu {
         OneOf2::A(menu_shell::menu_shell(
             content,
             app.active_palette().clone(),
@@ -410,7 +410,7 @@ pub(crate) fn root_logic(app: &mut AppState) -> impl WidgetView<AppState> + use<
     .boxed();
     #[cfg(not(target_os = "macos"))]
     let root = menu_shell::menu_shell(content, app.active_palette().clone(), app).boxed();
-    let root = actions::with_menu_events(shortcuts::shortcut_host(root));
+    let root = menus::with_menu_events(shortcuts::shortcut_host(root));
     #[cfg(not(target_arch = "wasm32"))]
     let root = super::background::with_events(root, app);
     root

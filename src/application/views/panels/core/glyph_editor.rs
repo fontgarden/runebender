@@ -69,7 +69,7 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
             // Headless evidence can start with one logical range
             // selected; live selection remains widget-owned.
             let selection =
-                crate::application::launch_options::LaunchOptions::current().text_selection;
+                crate::application::env::LaunchOptions::current().text_selection;
             text_tool::TextInputs::for_editor(app)
                 .with_context(app.text_context_id())
                 .with_text(&app.initial_text)

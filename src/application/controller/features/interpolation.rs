@@ -443,8 +443,8 @@ impl Workspace {
 }
 
 /// Outline-changing commands are unavailable while the endpoint drawings are locked.
-pub(crate) fn command_allowed(action: crate::application::app_action::AppAction) -> bool {
-    use crate::application::app_action::AppAction as A;
+pub(crate) fn command_allowed(action: crate::application::command::AppAction) -> bool {
+    use crate::application::command::AppAction as A;
     #[cfg(target_arch = "wasm32")]
     if matches!(action, A::DownloadSources | A::ExportWoff2) {
         return true;
@@ -514,7 +514,7 @@ pub(crate) fn command_allowed(action: crate::application::app_action::AppAction)
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::app_action::AppAction;
+    use crate::application::command::AppAction;
 
     fn shapes() -> Workspace {
         let mut app = Workspace::open(std::path::Path::new(

@@ -8,7 +8,7 @@ pub(crate) mod notifications;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod watch;
 
-use crate::application::app_action::choices::{Rail, ViewOptions};
+use crate::application::command::choices::{Rail, ViewOptions};
 use crate::application::design::{controls::icon_button::CommandHintOwner, theme::Palette};
 use crate::application::controller::session::Session;
 use crate::application::controller::features::{chat, graph, local_ai, scripts, sketch, voice};
@@ -157,7 +157,7 @@ pub(crate) struct UiActionRecord {
     pub(crate) document_revision_after: u64,
 }
 
-pub(crate) use crate::application::app_action::choices::Tool;
+pub(crate) use crate::application::command::choices::Tool;
 
 /// Where an ordinary Undo may reach a canonical multi-layer history group.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -665,7 +665,7 @@ impl AppState {
             }
             app.open_path(path);
         } else {
-            app.dispatch(crate::application::app_action::AppAction::NewFont);
+            app.dispatch(crate::application::command::AppAction::NewFont);
         }
         app
     }
@@ -896,8 +896,8 @@ impl AppState {
     /// Dispatch an application command, routing document commands to the live
     /// workspace while keeping application-level theme state available on the
     /// welcome screen.
-    pub(crate) fn dispatch(&mut self, action: crate::application::app_action::AppAction) {
-        use crate::application::app_action::AppAction;
+    pub(crate) fn dispatch(&mut self, action: crate::application::command::AppAction) {
+        use crate::application::command::AppAction;
 
         #[cfg(target_arch = "wasm32")]
         {
@@ -1164,10 +1164,10 @@ mod tests {
     fn welcome_new_font_opens_the_canonical_project() {
         let mut app = AppState::open(None);
         app.workspace = None;
-        app.dispatch(crate::application::app_action::AppAction::Theme("dark"));
+        app.dispatch(crate::application::command::AppAction::Theme("dark"));
         let palette = app.active_palette().clone();
         assert_eq!(palette.id, "dark");
-        app.dispatch(crate::application::app_action::AppAction::NewFont);
+        app.dispatch(crate::application::command::AppAction::NewFont);
         let workspace = app.workspace.as_ref().expect("the new project opens");
         assert!(Arc::ptr_eq(&palette, &workspace.palette));
         let source = workspace.font.project.source_id(0).unwrap();

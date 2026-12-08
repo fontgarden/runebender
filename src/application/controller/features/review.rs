@@ -118,7 +118,7 @@ impl ReviewQaJob {
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use crate::application::launch_options::CompileMode;
+            use crate::application::env::CompileMode;
 
             let mode = CompileMode::current();
             let compute = move || {
@@ -796,7 +796,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn proposal_triage_reuses_guarded_apply_and_discard_and_qa_leaves_foreground_alone() {
-        use crate::application::app_action::AppAction;
+        use crate::application::command::AppAction;
 
         let mut app = workspace();
         let original = app.session.advance();

@@ -9,15 +9,15 @@
 //! need. See `https://runebender.org/docs/architecture.html` for the dependency
 //! map and change routing guide.
 
-pub(crate) mod actions;
-pub(crate) mod app_action;
 #[cfg(target_arch = "wasm32")]
 pub(crate) mod browser;
+pub(crate) mod command;
 pub(crate) mod controller;
 pub(crate) mod design;
+pub(crate) mod env;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod launch;
-pub(crate) mod launch_options;
+pub(crate) mod menus;
 pub(crate) mod services;
 pub(crate) mod state;
 pub(crate) mod views;

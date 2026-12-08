@@ -21,7 +21,7 @@ impl Workspace {
         if self.session.glyph_name == glyph && matches!(self.mode, Mode::Editor(_)) {
             self.collapsed.remove("Editor Axes");
             if !self.show_all_masters {
-                self.dispatch(crate::application::app_action::AppAction::ShowAllMasters);
+                self.dispatch(crate::application::command::AppAction::ShowAllMasters);
             }
         }
     }
@@ -391,7 +391,7 @@ mod layer_tests {
 
     #[test]
     fn comparing_a_glyph_can_repair_a_rotated_master_and_undo_it() {
-        use crate::application::app_action::AppAction;
+        use crate::application::command::AppAction;
         use runebender::font::LayerPointType::{Curve, Line, OffCurve};
         use runebender::font::generated::{GeneratedContour, GeneratedPoint};
 
@@ -462,7 +462,7 @@ mod layer_tests {
 
     #[test]
     fn undo_and_redo_restore_and_repeat_layer_additions_and_deletions() {
-        use crate::application::app_action::AppAction;
+        use crate::application::command::AppAction;
         let root = std::env::temp_dir().join(format!(
             "runebender-layer-undo-{}-{}",
             std::process::id(),
@@ -585,7 +585,7 @@ mod layer_tests {
 
     #[test]
     fn a_backup_layer_is_renamed_with_its_drawing_and_eye_and_undo_restores_the_name() {
-        use crate::application::app_action::AppAction;
+        use crate::application::command::AppAction;
         let root = std::env::temp_dir().join(format!(
             "runebender-layer-rename-{}-{}",
             std::process::id(),
@@ -623,7 +623,7 @@ mod layer_tests {
 
     #[test]
     fn use_as_master_swaps_the_drawings_and_undo_swaps_them_back() {
-        use crate::application::app_action::AppAction;
+        use crate::application::command::AppAction;
         let root = std::env::temp_dir().join(format!(
             "runebender-layer-master-{}-{}",
             std::process::id(),

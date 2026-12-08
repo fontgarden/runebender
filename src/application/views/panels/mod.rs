@@ -3,8 +3,8 @@
 
 //! The panels either side of the canvas, one file per region.
 
-use crate::application::actions::entry_for_action;
-use crate::application::app_action::AppAction;
+use crate::application::menus::entry_for_action;
+use crate::application::command::AppAction;
 use crate::application::design::recipes::{Row, click, rows::IconCommand};
 use crate::application::state::workspace::Workspace;
 

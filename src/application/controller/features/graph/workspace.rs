@@ -1036,12 +1036,12 @@ mod tests {
             before.graph
         );
 
-        app.dispatch(crate::application::app_action::AppAction::Undo);
+        app.dispatch(crate::application::command::AppAction::Undo);
         assert_eq!(
             app.live_graph_session().unwrap().snapshot().graph,
             before.graph
         );
-        app.dispatch(crate::application::app_action::AppAction::Redo);
+        app.dispatch(crate::application::command::AppAction::Redo);
         assert_ne!(
             app.live_graph_session().unwrap().snapshot().graph,
             before.graph

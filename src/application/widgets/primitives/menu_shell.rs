@@ -28,8 +28,8 @@ use xilem::style::Style as _;
 use xilem::view::{FlexExt as _, flex_col, sized_box};
 use xilem::{Pod, ViewCtx, WidgetView};
 
-use crate::application::actions::{MENUS, actions};
-use crate::application::app_action::AppAction;
+use crate::application::menus::{MENUS, actions};
+use crate::application::command::AppAction;
 use crate::application::design::Space;
 use crate::application::design::theme::Palette;
 use crate::application::widgets::icon_paint;
@@ -45,7 +45,7 @@ const BAR_HEIGHT: f64 = crate::application::design::TITLEBAR_HEIGHT;
 /// Platforms without an OS menu share one application header row.
 pub(crate) fn in_window() -> bool {
     !cfg!(target_os = "macos")
-        || crate::application::launch_options::LaunchOptions::current().in_window_menu
+        || crate::application::env::LaunchOptions::current().in_window_menu
 }
 const TITLE_SIZE: f32 = 13.0;
 const TITLE_PAD: f64 = Space::Md.px();
@@ -87,7 +87,7 @@ fn menu_at(point: Point) -> Option<usize> {
 
 fn indexed_entries(
     menu: usize,
-) -> impl Iterator<Item = (usize, &'static crate::application::actions::Entry)> {
+) -> impl Iterator<Item = (usize, &'static crate::application::menus::Entry)> {
     actions()
         .iter()
         .enumerate()
@@ -192,7 +192,7 @@ impl MenuShell {
             active_submenu: None,
             selected: 0,
             focus_before: None,
-            initial_menu: crate::application::launch_options::LaunchOptions::current()
+            initial_menu: crate::application::env::LaunchOptions::current()
                 .menu_open
                 .as_deref()
                 .and_then(|title| MENUS.iter().position(|menu| *menu == title)),
@@ -510,7 +510,7 @@ impl Widget for MenuShell {
             return;
         }
         if let Some(action) =
-            crate::application::actions::action_for_key_in_window(&key.key, key.modifiers)
+            crate::application::menus::action_for_key_in_window(&key.key, key.modifiers)
         {
             if actions()
                 .iter()
@@ -1232,7 +1232,7 @@ where
         if message.remaining_path().is_empty() {
             return match message.take_message::<AppAction>() {
                 Some(action) => {
-                    if crate::application::actions::action_enabled(*action, app) {
+                    if crate::application::menus::action_enabled(*action, app) {
                         app.dispatch(*action);
                     }
                     MessageResult::Action(())

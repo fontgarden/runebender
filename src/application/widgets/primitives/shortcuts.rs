@@ -25,12 +25,12 @@ use masonry::widgets::{ButtonPress, TextAction};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx, WidgetView};
 
-use crate::application::app_action::AppAction;
+use crate::application::command::AppAction;
 use crate::application::state::workspace::AppState;
 
 #[path = "command_picker.rs"]
 mod picker;
-use crate::application::actions;
+use crate::application::menus;
 use crate::application::design::theme::Palette;
 use picker::{Command, Picker};
 use std::sync::Arc;
@@ -139,7 +139,7 @@ impl ShortcutHost {
 
     fn sync(&mut self, app: &AppState) {
         self.palette = Some(app.active_palette().clone());
-        self.commands = actions::actions()
+        self.commands = menus::actions()
             .iter()
             .filter(|entry| entry.enabled(app))
             .map(|entry| Command {
@@ -264,7 +264,7 @@ impl Widget for ShortcutHost {
         if key.state != KeyState::Down {
             return;
         }
-        if let Some(action) = actions::action_for_key(&key.key, key.modifiers) {
+        if let Some(action) = menus::action_for_key(&key.key, key.modifiers) {
             ctx.submit_action::<AppAction>(action);
             ctx.set_handled();
         }
@@ -461,7 +461,7 @@ where
         if message.remaining_path().is_empty() {
             return match message.take_message::<AppAction>() {
                 Some(action) => {
-                    if actions::action_enabled(*action, app) {
+                    if menus::action_enabled(*action, app) {
                         app.dispatch(*action);
                     }
                     MessageResult::Action(())

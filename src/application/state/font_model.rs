@@ -16,7 +16,7 @@ use std::sync::{
     mpsc,
 };
 
-use crate::application::launch_options::CompileMode;
+use crate::application::env::CompileMode;
 
 use kurbo::{BezPath, Rect};
 use runebender::analysis::category::GlyphCategory;

@@ -4,8 +4,8 @@
 //! Exercise the Transformations panel as a keyboard user at a resizable dock.
 
 use super::panel_resize_tests_support::{context, workspace_for_layout};
-use crate::application::actions::actions;
-use crate::application::app_action::AppAction as A;
+use crate::application::menus::actions;
+use crate::application::command::AppAction as A;
 use crate::application::design::controls::icon_button::{IconClicked, IconWidget};
 use crate::application::design::{ControlSize, Space};
 use crate::application::views::{default_property_set, panels::sections::transformations_section};

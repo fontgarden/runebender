@@ -11,7 +11,7 @@ use runebender::outline::piece_assembly::{Piece, pieces_of_sample};
 
 use crate::application::state::workspace::Workspace;
 
-pub(crate) use crate::application::app_action::choices::PreviewView;
+pub(crate) use crate::application::command::choices::PreviewView;
 
 /// The pieces of every sample, kept until the labels or the ink change.
 #[derive(Default)]

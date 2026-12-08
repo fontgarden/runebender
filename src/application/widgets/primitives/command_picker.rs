@@ -3,7 +3,7 @@
 
 //! A searchable command panel made of stock text input and button widgets.
 
-use crate::application::app_action::AppAction;
+use crate::application::command::AppAction;
 use crate::application::design::{Space, UI_FONT_FAMILY, theme::Palette};
 use masonry::core::{
     CollectionWidget, MutateCtx, NewWidget, StyleProperty, Widget, WidgetId, WidgetPod,

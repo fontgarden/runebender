@@ -88,7 +88,7 @@ pub(super) fn with_events<V: WidgetView<AppState>>(
             |app: &mut AppState, event: Wake| match event {
                 Wake::Theme(id) => {
                     if app.active_palette().id == id {
-                        app.dispatch(crate::application::app_action::AppAction::Theme(id));
+                        app.dispatch(crate::application::command::AppAction::Theme(id));
                     }
                 }
                 Wake::Documents => app.poll_document_jobs(),

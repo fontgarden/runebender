@@ -8,7 +8,7 @@
 //! [`VARIABLES`] names each variable with its help text, and a test compares that table with the
 //! table in `docs/UI-DESIGN.md`.
 
-use crate::application::app_action::choices::{PreviewView, Rail, Tool, ViewOptions};
+use crate::application::command::choices::{PreviewView, Rail, Tool, ViewOptions};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::OnceLock;

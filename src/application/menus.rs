@@ -22,7 +22,7 @@
 //! Linux and Windows use the in-window menu bar drawn with Masonry's layer
 //! system. They do not initialize `muda` or its global event channel.
 
-use crate::application::app_action::AppAction;
+use crate::application::command::AppAction;
 use crate::application::state::workspace::{AppState, Mode, Sel, Sort, Tool, Workspace};
 use masonry::core::keyboard::{Key, Modifiers, NamedKey};
 

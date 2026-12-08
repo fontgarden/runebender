@@ -114,7 +114,7 @@ fn legacy_projection(app: &Workspace) -> Option<CanvasProjection> {
     let state = app.graph.open.as_ref()?;
     let mut content = NodeContentMap::default();
     let fixture =
-        crate::application::launch_options::LaunchOptions::current().nodes_content_fixture;
+        crate::application::env::LaunchOptions::current().nodes_content_fixture;
     for node in &state.graph.nodes {
         match node.type_name.as_str() {
             "live.python" => {

@@ -257,7 +257,7 @@ impl Workspace {
             }
         }
         self.scan_graph_files();
-        if crate::application::launch_options::LaunchOptions::current().nodes_content_fixture {
+        if crate::application::env::LaunchOptions::current().nodes_content_fixture {
             self.open_graph_content_fixture();
         }
     }

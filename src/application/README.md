@@ -11,7 +11,9 @@ See `docs/ARCHITECTURE.md` for the full module dependency order and change routi
 src/
 ├── cli/                           # Headless CLI subcommands and MCP stdio host
 └── application/                   # Xilem desktop and browser editor
-    ├── actions.rs / app_action/   # Menu table, keymap, and AppAction choices
+    ├── command/                   # AppAction enum and shared tool/panel choices
+    ├── env.rs                     # Parsed RUNEBENDER_* environment options
+    ├── menus.rs                   # Native menu bar and keyboard shortcut table
     ├── state/                     # workspace/, font_model, pieces, local_models
     ├── services/                  # Outside-the-window services: fs/, jobs/, live/
     ├── controller/                # commands, session, inspector, sidebar, features/

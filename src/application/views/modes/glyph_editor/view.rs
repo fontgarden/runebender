@@ -111,7 +111,7 @@ pub(crate) fn editor<F: Fn(&mut Workspace, EditorEvent) + 'static>(
     }
 }
 
-pub(crate) use crate::application::app_action::choices::ViewOptions;
+pub(crate) use crate::application::command::choices::ViewOptions;
 
 impl ViewOptions {
     /// Whether anything in the measure group is on.

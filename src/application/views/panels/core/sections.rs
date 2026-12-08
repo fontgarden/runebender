@@ -217,7 +217,7 @@ pub(crate) fn axes_section(
             details.push(Row::Secondary {
                 text: "Use Selected Start Point".into(),
                 on_click: click(|app| {
-                    app.dispatch(crate::application::app_action::AppAction::SetStartPoint);
+                    app.dispatch(crate::application::command::AppAction::SetStartPoint);
                 }),
             });
         }
@@ -395,7 +395,7 @@ fn shaping_font_options(
 
 /// The editor commands in keyboard and reading order, with their inspector icons.
 pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::app_action::AppAction as A;
+    use crate::application::command::AppAction as A;
 
     let commands = super::super::menu_command_grid(
         app,

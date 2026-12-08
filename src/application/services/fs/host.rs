@@ -11,7 +11,7 @@ use crate::application::controller::features::{
     chat, graph, local_ai, scripts, sketch, voice, weight_debt,
 };
 use crate::application::state::font_model::FontModel;
-use crate::application::launch_options::LaunchOptions;
+use crate::application::env::LaunchOptions;
 use crate::application::views::modes;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;

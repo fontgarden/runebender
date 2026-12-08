@@ -957,7 +957,7 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn dispatch(&mut self, action: crate::application::app_action::AppAction) {
+    pub(crate) fn dispatch(&mut self, action: crate::application::command::AppAction) {
         let previous_message = self.note.clone();
         let revision = self.font.project.document_revision();
         self.dispatch_inner(action);
@@ -969,7 +969,7 @@ impl Workspace {
         );
     }
 
-    fn dispatch_inner(&mut self, action: crate::application::app_action::AppAction) {
+    fn dispatch_inner(&mut self, action: crate::application::command::AppAction) {
         if self.interpolation_is_active() && matches!(self.mode, Mode::Editor(_)) {
             use super::features::interpolation::{InterpolationEvent, command_allowed};
             if !command_allowed(action) {
@@ -977,13 +977,13 @@ impl Workspace {
                 return;
             }
             let selection = match action {
-                crate::application::app_action::AppAction::SelectAll => {
+                crate::application::command::AppAction::SelectAll => {
                     Some(InterpolationEvent::SelectAll)
                 }
-                crate::application::app_action::AppAction::DeselectAll => {
+                crate::application::command::AppAction::DeselectAll => {
                     Some(InterpolationEvent::Select(Vec::new()))
                 }
-                crate::application::app_action::AppAction::InvertSelection => {
+                crate::application::command::AppAction::InvertSelection => {
                     self.interpolation_canvas().ok().map(|canvas| {
                         InterpolationEvent::Select(
                             (0..canvas.connections.len())
@@ -1004,7 +1004,7 @@ impl Workspace {
             self.note = note;
             return;
         }
-        use crate::application::app_action::AppAction as A;
+        use crate::application::command::AppAction as A;
         match action {
             A::Quit => unreachable!("Quit is handled at the application shell"),
             A::Save => {
@@ -1629,7 +1629,7 @@ mod tests {
         assert_eq!(app.history_step_count(false), 1);
         app.undo_active_edit(false);
         assert_eq!(projected_glyph(&app.session).contours, original);
-        use crate::application::app_action::AppAction;
+        use crate::application::command::AppAction;
         app.dispatch(AppAction::CubicsToQuads);
         let quadratic = projected_glyph(&app.session).contours;
         assert!(
@@ -2097,7 +2097,7 @@ mod tests {
             .collect(),
         );
         assert_eq!(workspace.selected_glyph_text(), "hn");
-        workspace.dispatch(crate::application::app_action::AppAction::UpdateMetrics);
+        workspace.dispatch(crate::application::command::AppAction::UpdateMetrics);
         let h = workspace.font.index_of("h").expect("h remains present");
         assert_eq!(workspace.font.glyphs[h].ink.x0, 60.0);
         assert_eq!(
@@ -2105,7 +2105,7 @@ mod tests {
             510.0
         );
         let address = workspace.font.active_layer_address("h").unwrap();
-        workspace.dispatch(crate::application::app_action::AppAction::Undo);
+        workspace.dispatch(crate::application::command::AppAction::Undo);
         assert_eq!(
             workspace
                 .font
@@ -2125,7 +2125,7 @@ mod tests {
                 .x0,
             0.0
         );
-        workspace.dispatch(crate::application::app_action::AppAction::Redo);
+        workspace.dispatch(crate::application::command::AppAction::Redo);
         assert!(workspace.modified);
         assert!(workspace.save());
         let reopened = Workspace::open(&path).expect("the saved fixture reopens");
@@ -2221,7 +2221,7 @@ mod tests {
         let mut app = two_source_workspace(fonts);
         app.selected = None;
         let before = app.font.project.document_snapshot();
-        app.dispatch(crate::application::app_action::AppAction::UpdateMetrics);
+        app.dispatch(crate::application::command::AppAction::UpdateMetrics);
         assert_eq!(app.history_step_count(false), 1);
         for (source, (left, width)) in app
             .font
@@ -2258,26 +2258,26 @@ mod tests {
         app.set_master(1);
         app.mode = Mode::Graph;
         assert!(app.can_overview_history_step(false));
-        app.dispatch(crate::application::app_action::AppAction::Undo);
+        app.dispatch(crate::application::command::AppAction::Undo);
         assert_eq!(app.font.project.document_snapshot(), before);
-        app.dispatch(crate::application::app_action::AppAction::Redo);
+        app.dispatch(crate::application::command::AppAction::Redo);
         assert_eq!(app.font.project.document_snapshot(), after);
-        app.dispatch(crate::application::app_action::AppAction::UpdateMetrics);
+        app.dispatch(crate::application::command::AppAction::UpdateMetrics);
         assert_eq!(
             app.history_step_count(false),
             1,
             "an in-sync command adds no history"
         );
         app.open_glyph(app.font.index_of("n").unwrap());
-        app.dispatch(crate::application::app_action::AppAction::Undo);
+        app.dispatch(crate::application::command::AppAction::Undo);
         assert_eq!(app.font.project.document_snapshot(), before);
-        app.dispatch(crate::application::app_action::AppAction::UpdateMetrics);
+        app.dispatch(crate::application::command::AppAction::UpdateMetrics);
         assert_eq!(app.history_step_count(false), 1);
         assert_eq!(app.font.project.document_snapshot(), after);
         assert!(app.can_editor_history_step(false));
-        app.dispatch(crate::application::app_action::AppAction::Undo);
+        app.dispatch(crate::application::command::AppAction::Undo);
         assert_eq!(app.font.project.document_snapshot(), before);
-        app.dispatch(crate::application::app_action::AppAction::Redo);
+        app.dispatch(crate::application::command::AppAction::Redo);
         assert_eq!(app.font.project.document_snapshot(), after);
     }
 
@@ -2307,7 +2307,7 @@ mod tests {
                     app.open_glyph(app.selected.unwrap());
                 }
                 let before = app.font.project.document_snapshot();
-                app.dispatch(crate::application::app_action::AppAction::BakeMasks);
+                app.dispatch(crate::application::command::AppAction::BakeMasks);
                 let after = app.font.project.document_snapshot();
                 assert_ne!(before, after);
                 assert_eq!(app.history_step_count(false), 1);
@@ -2324,11 +2324,11 @@ mod tests {
                         app.font.project.source_id(0).unwrap()
                     );
                 }
-                app.dispatch(crate::application::app_action::AppAction::Undo);
+                app.dispatch(crate::application::command::AppAction::Undo);
                 assert_eq!(app.font.project.document_snapshot(), before);
-                app.dispatch(crate::application::app_action::AppAction::Redo);
+                app.dispatch(crate::application::command::AppAction::Redo);
                 assert_eq!(app.font.project.document_snapshot(), after);
-                app.dispatch(crate::application::app_action::AppAction::BakeMasks);
+                app.dispatch(crate::application::command::AppAction::BakeMasks);
                 assert_eq!(
                     app.history_step_count(false),
                     1,
@@ -2342,7 +2342,7 @@ mod tests {
     fn stale_multi_source_command_undo_never_replays_a_partial_group() {
         let mut app = two_source_workspace([mask_font(true), mask_font(true)]);
         app.selected = app.font.index_of("A");
-        app.dispatch(crate::application::app_action::AppAction::BakeMasks);
+        app.dispatch(crate::application::command::AppAction::BakeMasks);
         let source = app.font.project.source_id(1).unwrap();
         let layer = app
             .font
@@ -2360,7 +2360,7 @@ mod tests {
         let before = app.font.project.document_snapshot();
         let revision = app.font.project.document_revision();
         assert!(!app.can_overview_history_step(false));
-        app.dispatch(crate::application::app_action::AppAction::Undo);
+        app.dispatch(crate::application::command::AppAction::Undo);
         assert_eq!(app.font.project.document_snapshot(), before);
         assert_eq!(app.font.project.document_revision(), revision);
         assert_eq!(app.history_step_count(false), 1);
@@ -2372,7 +2372,7 @@ mod tests {
         let mut app = two_source_workspace([mask_font(false), mask_font(true)]);
         app.open_glyph(app.font.index_of("A").unwrap());
         app.set_advance_from_buf("650".into());
-        app.dispatch(crate::application::app_action::AppAction::BakeMasks);
+        app.dispatch(crate::application::command::AppAction::BakeMasks);
         assert_eq!(app.history_step_count(false), 2);
         let source = app.font.project.source_id(1).unwrap();
         let layer = app
@@ -2390,7 +2390,7 @@ mod tests {
             .unwrap();
         let before = app.font.project.document_snapshot();
         assert!(!app.can_editor_history_step(false));
-        app.dispatch(crate::application::app_action::AppAction::Undo);
+        app.dispatch(crate::application::command::AppAction::Undo);
         assert_eq!(app.font.project.document_snapshot(), before);
         assert_eq!(app.history_step_count(false), 2);
         assert!(app.history_step_count(true) == 0);
@@ -2434,14 +2434,14 @@ mod tests {
             app.mode = Mode::Overview;
             app.selected = app.font.index_of("A");
             assert!(app.can_overview_history_step(false));
-            app.dispatch(crate::application::app_action::AppAction::Undo);
+            app.dispatch(crate::application::command::AppAction::Undo);
             assert_eq!(app.font.project.document_snapshot(), before);
             assert!(app.history_step_count(false) == 0);
             assert_eq!(app.history_step_count(true), 1);
             assert!(Arc::ptr_eq(&app.session, &unrelated));
             assert_eq!(app.tabs[0].session.advance(), 500.0);
             assert!(app.can_overview_history_step(true));
-            app.dispatch(crate::application::app_action::AppAction::Redo);
+            app.dispatch(crate::application::command::AppAction::Redo);
             assert_eq!(app.font.project.document_snapshot(), after);
             assert_eq!(app.history_step_count(false), 1);
             assert!(app.history_step_count(true) == 0);
@@ -2482,7 +2482,7 @@ mod tests {
                     .unwrap();
             }
             assert!(app.can_overview_history_step(false));
-            app.dispatch(crate::application::app_action::AppAction::Undo);
+            app.dispatch(crate::application::command::AppAction::Undo);
             assert_eq!(
                 app.font.glyphs[app.font.index_of("B").unwrap()].advance,
                 500.0
@@ -2492,7 +2492,7 @@ mod tests {
                 Some(EditHistoryGroupState::Applied)
             );
             assert!(app.can_overview_history_step(true));
-            app.dispatch(crate::application::app_action::AppAction::Redo);
+            app.dispatch(crate::application::command::AppAction::Redo);
             assert_eq!(
                 app.font.glyphs[app.font.index_of("B").unwrap()].advance,
                 650.0
@@ -2501,7 +2501,7 @@ mod tests {
             if stale {
                 let before = app.font.project.document_snapshot();
                 assert!(!app.can_overview_history_step(false));
-                app.dispatch(crate::application::app_action::AppAction::Undo);
+                app.dispatch(crate::application::command::AppAction::Undo);
                 assert_eq!(app.font.project.document_snapshot(), before);
                 assert!(
                     app.font
@@ -2511,7 +2511,7 @@ mod tests {
                 );
             } else {
                 assert!(app.can_overview_history_step(false));
-                app.dispatch(crate::application::app_action::AppAction::Undo);
+                app.dispatch(crate::application::command::AppAction::Undo);
                 assert_eq!(
                     app.font.project.document_edit_history_group_state(group),
                     Some(EditHistoryGroupState::Undone)
@@ -2525,19 +2525,19 @@ mod tests {
         let mut app = command_history_workspace();
         app.selected = app.font.index_of("A");
         let before = app.font.project.document_snapshot();
-        app.dispatch(crate::application::app_action::AppAction::UpdateMetrics);
+        app.dispatch(crate::application::command::AppAction::UpdateMetrics);
         let metrics = app.font.project.document_snapshot();
         app.overview_set_advance("700".into());
         let advance = app.font.project.document_snapshot();
         app.open_glyph(app.font.index_of("A").unwrap());
         for (action, expected) in [
-            (crate::application::app_action::AppAction::Undo, &metrics),
-            (crate::application::app_action::AppAction::Undo, &before),
-            (crate::application::app_action::AppAction::Redo, &metrics),
-            (crate::application::app_action::AppAction::Redo, &advance),
+            (crate::application::command::AppAction::Undo, &metrics),
+            (crate::application::command::AppAction::Undo, &before),
+            (crate::application::command::AppAction::Redo, &metrics),
+            (crate::application::command::AppAction::Redo, &advance),
         ] {
             assert!(app.can_editor_history_step(
-                action == crate::application::app_action::AppAction::Redo
+                action == crate::application::command::AppAction::Redo
             ));
             app.dispatch(action);
             assert_eq!(&app.font.project.document_snapshot(), expected);
@@ -2555,7 +2555,7 @@ mod tests {
         let mut app = command_history_workspace();
         app.open_glyph(app.font.index_of("A").unwrap());
         app.set_advance_from_buf("600".into());
-        app.dispatch(crate::application::app_action::AppAction::Undo);
+        app.dispatch(crate::application::command::AppAction::Undo);
         let address = app.font.active_layer_address("A").unwrap();
         assert_eq!(
             app.font
@@ -2563,7 +2563,7 @@ mod tests {
                 .document_layer_history_depth(&address, HistoryDirection::Redo),
             1
         );
-        app.dispatch(crate::application::app_action::AppAction::UpdateMetrics);
+        app.dispatch(crate::application::command::AppAction::UpdateMetrics);
         assert_eq!(
             app.font
                 .project
@@ -2576,14 +2576,14 @@ mod tests {
                 .document_layer_history_depth(&address, HistoryDirection::Undo),
             0
         );
-        app.dispatch(crate::application::app_action::AppAction::Undo);
+        app.dispatch(crate::application::command::AppAction::Undo);
         app.open_glyph(app.font.index_of("B").unwrap());
         app.set_advance_from_buf("650".into());
         assert!(app.history_step_count(true) == 0);
         app.open_glyph(app.font.index_of("A").unwrap());
         let before_redo = app.font.project.document_snapshot();
         assert!(!app.can_editor_history_step(true));
-        app.dispatch(crate::application::app_action::AppAction::Redo);
+        app.dispatch(crate::application::command::AppAction::Redo);
         assert_eq!(app.font.project.document_snapshot(), before_redo);
     }
 }

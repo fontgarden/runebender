@@ -3,7 +3,7 @@
 
 //! The launch path: the event loop, the window, and the first frame.
 
-use crate::application::launch_options::{CompileMode, LaunchOptions};
+use crate::application::env::{CompileMode, LaunchOptions};
 use crate::application::services::frame_times;
 use crate::application::services::screenshot;
 use crate::application::views::render::root_logic;

@@ -305,9 +305,9 @@ fn a_kerning_drag_shapes_with_the_dragged_value_and_the_commit_moves_nothing() {
     assert_eq!(line(&editor), dragged, "the commit does not move the line");
     assert_eq!(editor.glyph_affine() * Point::ORIGIN, screen);
     assert_eq!(fresh_line(&app, TEXT), dragged);
-    app.dispatch(crate::application::app_action::AppAction::Undo);
+    app.dispatch(crate::application::command::AppAction::Undo);
     assert_eq!(fresh_line(&app, TEXT), before);
-    app.dispatch(crate::application::app_action::AppAction::Redo);
+    app.dispatch(crate::application::command::AppAction::Redo);
     assert_eq!(fresh_line(&app, TEXT), dragged);
 }
 
