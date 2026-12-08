@@ -23,9 +23,9 @@ use masonry::widgets::{Portal, SizedBox};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewId, ViewMarker, ViewPathTracker};
 use xilem::{Pod, ViewCtx, WidgetView};
 
-use crate::application::state::workspace::Workspace;
+use std::marker::PhantomData;
 
-pub(super) struct RowWindow {
+pub(crate) struct RowWindow {
     portal: Portal<SizedBox>,
     rows: BTreeMap<usize, WidgetPod<dyn Widget>>,
     extent: f64,
@@ -179,42 +179,46 @@ impl Widget for RowWindow {
     }
 }
 
-pub(super) struct Rows<F> {
+pub(crate) struct Rows<F, State> {
     len: usize,
     height: f64,
     extent: f64,
     row: F,
+    state: PhantomData<fn() -> State>,
 }
 
-pub(super) fn rows<F, V>(len: usize, height: f64, gap: f64, row: F) -> Rows<F>
+pub(crate) fn rows<State, F, V>(len: usize, height: f64, gap: f64, row: F) -> Rows<F, State>
 where
-    F: Fn(&Workspace, usize) -> V + 'static,
-    V: WidgetView<Workspace>,
+    State: 'static,
+    F: Fn(&State, usize) -> V + 'static,
+    V: WidgetView<State>,
 {
     Rows {
         len,
         height,
         extent: height + gap,
         row,
+        state: PhantomData,
     }
 }
 
-impl<F> Rows<F> {
+impl<F, State> Rows<F, State> {
     fn content_height(&self) -> Length {
         let gap = self.extent - self.height;
         Length::px((self.len as f64 * self.extent - gap).max(0.0))
     }
 }
 
-impl<F> ViewMarker for Rows<F> {}
-impl<F, V> View<Workspace, (), ViewCtx> for Rows<F>
+impl<F, State> ViewMarker for Rows<F, State> {}
+impl<State, F, V> View<State, (), ViewCtx> for Rows<F, State>
 where
-    F: Fn(&Workspace, usize) -> V + 'static,
-    V: WidgetView<Workspace>,
+    State: 'static,
+    F: Fn(&State, usize) -> V + 'static,
+    V: WidgetView<State>,
 {
     type Element = Pod<RowWindow>;
     type ViewState = BTreeMap<usize, (V, V::ViewState)>;
-    fn build(&self, ctx: &mut ViewCtx, _: &mut Workspace) -> (Self::Element, Self::ViewState) {
+    fn build(&self, ctx: &mut ViewCtx, _: &mut State) -> (Self::Element, Self::ViewState) {
         let spacer = SizedBox::empty().height(self.content_height());
         let pod = ctx.with_action_widget(|ctx| {
             ctx.create_pod(RowWindow {
@@ -234,7 +238,7 @@ where
         state: &mut Self::ViewState,
         ctx: &mut ViewCtx,
         mut el: Mut<'_, Self::Element>,
-        app: &mut Workspace,
+        app: &mut State,
     ) {
         if self.len != prev.len {
             el.widget.len = self.len;
@@ -291,7 +295,7 @@ where
         state: &mut Self::ViewState,
         message: &mut MessageCtx,
         mut el: Mut<'_, Self::Element>,
-        app: &mut Workspace,
+        app: &mut State,
     ) -> MessageResult<()> {
         if let Some(id) = message.take_first() {
             let Ok(idx) = usize::try_from(id.routing_id()) else {

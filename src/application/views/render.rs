@@ -9,7 +9,7 @@ use crate::application::design::Space;
 use crate::application::design::{DOCK_WIDTH, PROOF_STRIP_HEIGHT};
 use crate::application::views::chrome::{marks_bar, status, titlebar};
 use crate::application::views::label;
-use crate::application::views::panels::editor::{editor_pane, overview};
+use crate::application::views::panels::glyph_editor::{editor_pane, overview};
 use crate::application::views::panels::graph::graph_pane;
 use crate::application::views::panels::info::info_panel;
 use crate::application::views::panels::preview::{glyph_preview, preview_strip};

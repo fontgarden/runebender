@@ -39,7 +39,7 @@ fn frame_budget_report() {
 
     /// Print what each inspector section costs to build, so a slow one stands out.
     fn section_costs(app: &Workspace, editing: bool) {
-        use crate::application::views::panels::{editor_info, sections};
+        use crate::application::views::panels::{glyph_editor_info, sections};
         fn cost<V>(label: &str, build: impl FnOnce() -> V) {
             let start = Instant::now();
             let view = build();
@@ -61,19 +61,19 @@ fn frame_budget_report() {
             cost("path operations", || sections::path_operations_section(app));
             cost("background", || sections::background_section(app));
             cost("shaping", || sections::shaping_section(app));
-            cost("related", || editor_info::related_section(app));
+            cost("related", || glyph_editor_info::related_section(app));
             cost("axes", || sections::axes_section(app, "Axes"));
             cost("measure", || sections::measure_section(app));
             cost("interpolation status", || app.interpolation_status());
             cost("preview request", || app.font.preview_font());
         } else {
             cost("font info", || sections::font_info_section(app));
-            cost("dimensions", || editor_info::dimensions_section(app));
+            cost("dimensions", || glyph_editor_info::dimensions_section(app));
             cost("font advanced", || sections::font_advanced_section(app));
-            cost("kerning", || editor_info::kerning_section(app));
-            cost("groups", || editor_info::groups_section(app));
-            cost("compare", || editor_info::compare_section(app));
-            cost("features", || editor_info::features_section(app));
+            cost("kerning", || glyph_editor_info::kerning_section(app));
+            cost("groups", || glyph_editor_info::groups_section(app));
+            cost("compare", || glyph_editor_info::compare_section(app));
+            cost("features", || glyph_editor_info::features_section(app));
             cost("filtered cells", || app.filtered_cells());
         }
     }

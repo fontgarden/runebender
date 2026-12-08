@@ -5,7 +5,7 @@
 //! the bottom bar's List box: a mark cell, the name, Unicode, width,
 //! LSB, RSB, the two kerning groups, and the category.
 
-use super::glyph_list_viewport::rows;
+use crate::application::widgets::row_window::rows;
 use crate::application::design::controls::control::control;
 use crate::application::design::{
     ControlKind, ControlStyle, Region, Space, column as xcolumn, row as xrow,
@@ -60,7 +60,7 @@ pub(crate) fn glyph_list(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     );
     let cells = app.filtered_cells();
     let count = cells.len();
-    let rows = rows(count, 24.0, Space::Xs.px(), move |app, row| {
+    let rows = rows(count, 24.0, Space::Xs.px(), move |app: &Workspace, row| {
         let pal = &app.palette;
         let cell = &cells[row];
         let index = cell.index;

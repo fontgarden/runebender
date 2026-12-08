@@ -8,7 +8,7 @@ use crate::application::design::recipes::{
     self, Group, Row,
     rows::{TextField, section_of_with_header_height},
 };
-use crate::application::views::panels::editor_info::{
+use crate::application::views::panels::glyph_editor_info::{
     compare_section, dimensions_section, features_section, groups_section, kerning_section,
     related_section,
 };

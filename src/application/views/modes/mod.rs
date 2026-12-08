@@ -7,7 +7,6 @@
 pub(crate) mod glyph_editor;
 pub(crate) mod glyph_grid;
 pub(crate) mod glyph_list;
-mod glyph_list_viewport;
 pub(crate) mod node_graph;
 pub(crate) mod proof;
 pub(crate) mod specimen;

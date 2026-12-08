@@ -10,8 +10,8 @@ use crate::application::state::workspace::Workspace;
 
 pub(crate) mod ai_shapes;
 pub(crate) mod chat;
-pub(crate) mod editor;
-pub(crate) mod editor_info;
+pub(crate) mod glyph_editor;
+pub(crate) mod glyph_editor_info;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod export;
 pub(crate) mod graph;

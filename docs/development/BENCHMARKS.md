@@ -495,7 +495,7 @@ Grid held at 130 accessibility DOM elements for both synthetic sizes and 179 for
 
 ### Virtualized glyph List
 
-The [List viewport](../../src/application/views/modes/glyph_list_viewport.rs) mounts the visible rows and up to two neighbors on either side.
+The [RowWindow widget](../../src/application/widgets/row_window.rs) mounts the visible rows and up to two neighbors on either side.
 Each glyph button exposes its name, position in the filtered font, and column values as a single browser accessibility control.
 The scrollbar covers the full filtered font, and rows that stay mounted retain their focus identities.
 
