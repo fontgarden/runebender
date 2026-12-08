@@ -37,4 +37,4 @@ The final section records substantial questions that still need a reproducer or 
 [Publication]: ../src/font/persistence/mod.rs
 [Fontra write-back]: ../src/formats/fontra.rs
 [Context samples]: ../src/text/contexts.rs
-[The grid]: ../src/application/view/canvas/grid.rs
+[The grid]: ../src/application/views/modes/glyph_grid.rs

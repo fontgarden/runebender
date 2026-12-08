@@ -19,7 +19,7 @@ pull_request:
 Runebender needs a splitter that keeps pointer, keyboard, focus and accessibility behavior and paints nothing, because the panels draw their own edges.
 Masonry `Split` always paints a bar, and when it is the focus target it also paints a focus rectangle.
 Runebender carries a copy of `Split` with an empty `paint`: `src/application/widgets/quiet_split.rs` (233 lines) and `src/application/widgets/quiet_split_widget.rs` (558 lines), 791 lines in total, copied from upstream revision `b81d8d7a`.
-Runebender already configures every splitter with `.bar_thickness(Length::ZERO)`, `.min_bar_area(...)` and `.solid_bar(false)` (`src/application/view/render.rs`).
+Runebender already configures every splitter with `.bar_thickness(Length::ZERO)`, `.min_bar_area(...)` and `.solid_bar(false)` (`src/application/views/render.rs`).
 
 ## Upstream context
 

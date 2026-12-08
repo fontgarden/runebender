@@ -98,7 +98,7 @@ fn width_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 
 `recipes::section_of` owns the header, collapse state, inset, group dividers, and the full-width rule.
 Use an empty group caption when a single group is already named by its section title.
-Mount an editor inspector section in the appropriate mode of [the inspector](../src/application/view/panels/info.rs), alongside Coordinates or Transformations.
+Mount an editor inspector section in the appropriate mode of [the inspector](../src/application/views/panels/info.rs), alongside Coordinates or Transformations.
 Choose the container that owns the scrolling boundary.
 
 - **Inspector section.** Call `section_of(...).mount()` inside the inspector's existing `panel_stack`.
@@ -108,17 +108,17 @@ Choose the container that owns the scrolling boundary.
   Give a standalone pane its own portal only when its parent provides none.
 `recipes::section_with_details` adds a Details strip under the section rule.
 `recipes::panel_stack` stacks sections.
-The reference section is `src/application/view/panels/ai_shapes.rs`; the Local AI rail in `panels/local_ai.rs` is the second.
+The reference section is `src/application/views/panels/ai_shapes.rs`; the Local AI rail in `panels/local_ai.rs` is the second.
 Views read workspace state and forward edits to existing workspace intents; font mutations and undo stay in the commands and font engine.
 
-For a section of icon commands, use [Transformations](../src/application/view/panels/sections.rs) as the working example.
-Pass the action IDs and icon names to [`menu_command_grid`](../src/application/view/panels/mod.rs) in reading order.
+For a section of icon commands, use [Transformations](../src/application/views/panels/sections.rs) as the working example.
+Pass the action IDs and icon names to [`menu_command_grid`](../src/application/views/panels/mod.rs) in reading order.
 The helper resolves each action's label, keyboard shortcut and availability from the [menu action table](../src/application/actions.rs).
 The grid owns the slot sizes, gaps and pointer targets and leaves unused slots empty.
 Keep a command in place when it becomes unavailable so the other targets stay under the pointer.
 Review the section beside its neighbors at the minimum and a wider dock width, and check the same edit with the keyboard and Undo.
 
-For a selection's position and size, use [Coordinates](../src/application/view/panels/sections.rs) as the working example.
+For a selection's position and size, use [Coordinates](../src/application/views/panels/sections.rs) as the working example.
 Give [`BoundsEditor`](../src/application/design/recipes/bounds.rs) the reference point and four fields with their current values, edit callbacks and availability.
 The recipe owns field order, target sizes, labels and the spacing between them.
 Leave the reference picker available with an empty selection so a designer can set the origin for the next edit.
@@ -279,7 +279,7 @@ Painting a flat background over their square corners fails when the real backdro
 The rounded clip brackets child painting with matching pre-paint and post-paint clips; keep panel descendants in the inline paint layer.
 The user accepted the rebuilt native result after the rounded clipping change.
 Verify the result on the actual desktop, since isolated window captures showed flat gray even when the minimal probe visibly blurred.
-The experiment and tested settings are recorded beside `set_backdrop` in `src/application/platform/window.rs`.
+The experiment and tested settings are recorded beside `set_backdrop` in `src/application/services/window.rs`.
 
 ## Center-panel footers
 

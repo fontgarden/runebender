@@ -41,8 +41,8 @@ designer installs it, only the designer grades a glyph green, and no tool saves 
 
 ### 2.1 Chat
 
-Rail tab Chat. Source: `src/application/view/panels/chat.rs`,
-`src/application/editor/tools/chat/mod.rs`, `src/application/editor/tools/chat/endpoint.rs`,
+Rail tab Chat. Source: `src/application/views/panels/chat.rs`,
+`src/application/controller/tools/chat/mod.rs`, `src/application/controller/tools/chat/endpoint.rs`,
 `src/workflows/llama_server.rs`, `src/workflows/local_chat.rs`.
 
 - Controls: the field "Ask about the open font", the model picker, and three icon
@@ -70,7 +70,7 @@ Rail tab Chat. Source: `src/application/view/panels/chat.rs`,
   B has, grey where both do. The pictures go to the model as images when the
   model folder holds an `mmproj*.gguf` vision projector; the server passes it with
   `--mmproj`. Each picture is also written to `runebender-proof-images/` in the
-  temporary folder. Source: `src/application/editor/tools/proof_image.rs`.
+  temporary folder. Source: `src/application/controller/tools/proof_image.rs`.
   Known limit: the sentence that introduces attached pictures to the model
   describes `proof_image`'s pair and difference; a `review_proof` picture from
   the chat gets that same sentence. Checked findings on what a vision model
@@ -84,7 +84,7 @@ Rail tab Chat. Source: `src/application/view/panels/chat.rs`,
 
 ### 2.2 Voice input
 
-Microphone button in Chat. Source: `src/application/editor/tools/voice.rs`,
+Microphone button in Chat. Source: `src/application/controller/tools/voice.rs`,
 `src/workflows/whisper_server.rs`.
 
 - Records up to 90 s and sends 16 kHz mono WAV to `POST /inference`, with a
@@ -140,7 +140,7 @@ retained externally. Bounds:128 strokes per drawing,2048 points per stroke,
 
 
 Editor footer, the fourth button.
-Sources: `src/application/view/canvas/proof.rs`, `src/application/editor/tools/review.rs`, and `src/application/design/recipes/proof.rs`.
+Sources: `src/application/views/modes/proof.rs`, `src/application/controller/tools/review.rs`, and `src/application/design/recipes/proof.rs`.
 
 - Replaces the canvas with a native review page for the open glyph; the same footer button returns to editing.
 - The outlined Dark toggle changes the entire center proof area above the editor footer, including its heading, controls, fields, and unused space.
@@ -202,7 +202,7 @@ Sources: `src/application/view/canvas/proof.rs`, `src/application/editor/tools/r
 The Proof section of the editor panel shows the open glyph in a proof sample of its script, shaped from the live outline, so it follows each edit before the font is saved.
 It sets the sample on one line, or on two lines when one line would be too small, and its Sample pills choose among the same samples as the proof view.
 `RUNEBENDER_EXPAND=Proof` opens it in a headless capture.
-Source: `src/application/view/panels/live_proof.rs`.
+Source: `src/application/views/panels/live_proof.rs`.
 
 To test the review loop, open a glyph, open Proof view to pin Before, return to the canvas and edit it, then reopen Proof view and switch between Compare and Toggle.
 Test a different glyph or source as well: it must not inherit another glyph's baseline.
@@ -210,8 +210,8 @@ Review layout and fitting tests run with `cargo test --bin runebender --locked v
 
 ### 2.4 Local AI rail
 
-Rail tab Local AI. Source: `src/application/view/panels/local_ai.rs`,
-`src/application/view/panels/weight_debt.rs`, `src/application/editor/tools/local_ai.rs`.
+Rail tab Local AI. Source: `src/application/views/panels/local_ai.rs`,
+`src/application/views/panels/weight_debt.rs`, `src/application/controller/tools/local_ai.rs`.
 
 | Section | Contents |
 | --- | --- |
@@ -227,8 +227,8 @@ Rail tab Local AI. Source: `src/application/view/panels/local_ai.rs`,
 
 ### 2.5 Local AI Shapes
 
-Toolbar Shapes group, Local AI Shapes. Source: `src/application/editor/tools/ai_shapes.rs`,
-`src/application/view/panels/ai_shapes.rs`.
+Toolbar Shapes group, Local AI Shapes. Source: `src/application/controller/tools/ai_shapes.rs`,
+`src/application/views/panels/ai_shapes.rs`.
 
 - Drag a box and choose a word. The model draws a ghost in the box. Enter keeps
   it, Tab draws another and Esc removes it. Resizing the box draws it again.
@@ -245,8 +245,8 @@ Toolbar Shapes group, Local AI Shapes. Source: `src/application/editor/tools/ai_
 
 ### 2.6 Brush and Draft with Virtua
 
-Toolbar Brush tile. Source: `src/application/view/panels/sketch.rs`,
-`src/application/editor/tools/sketch.rs`, `src/workflows/local_sketch.rs`,
+Toolbar Brush tile. Source: `src/application/views/panels/sketch.rs`,
+`src/application/controller/tools/sketch.rs`, `src/workflows/local_sketch.rs`,
 `src/application/local_models.rs`. Unix only.
 
 - Trace to draft traces the ink with `img2bez`. It uses no model.
@@ -258,9 +258,9 @@ Toolbar Brush tile. Source: `src/application/view/panels/sketch.rs`,
 
 ### 2.7 Neural fonts
 
-Source: `crates/nufo`, `src/application/editor/tools/label.rs`,
-`src/application/view/panels/neural.rs`, `src/application/platform/train.rs`,
-`src/application/platform/model.rs`, `src/application/pieces.rs`.
+Source: `crates/nufo`, `src/application/controller/tools/label.rs`,
+`src/application/views/panels/neural.rs`, `src/application/services/train.rs`,
+`src/application/services/model.rs`, `src/application/pieces.rs`.
 
 - A `.nufo` is a UFO whose glyphs are canvases of samples. Labels are in the glyph
   lib key `com.runebender.neuralItem`.
