@@ -3,7 +3,7 @@
 
 //! The overview and the editor pane.
 
-use crate::application::editor::tools::text as text_tool;
+use crate::application::controller::tools::text as text_tool;
 use crate::application::views::modes;
 use crate::application::views::modes::glyph_editor::editor;
 use crate::application::views::modes::glyph_grid::{GridEvent, grid};

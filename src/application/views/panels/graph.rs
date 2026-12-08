@@ -13,13 +13,13 @@ use crate::application::design;
 use crate::application::design::recipes;
 use crate::application::design::theme::Palette;
 use crate::application::design::{Region, Space, row as xrow};
-use crate::application::editor::tools::graph::controls::{
+use crate::application::controller::tools::graph::controls::{
     add_live_specimen_script, apply_live_comparison, cancel_live_comparison, change_live_graph,
     clear_live_results, edit_live_code, edit_live_scope, move_live_node, open_live_comparison_file,
     run_live_comparison, save_live_comparison_file, save_proof_image, select_live_comparison,
     select_live_specimen,
 };
-use crate::application::editor::tools::graph::file_label;
+use crate::application::controller::tools::graph::file_label;
 use crate::application::views::modes::node_graph::{GraphEvent, graph_canvas};
 use crate::application::views::render::{bottom_keyline, px32};
 use crate::application::views::{label, text_input};
@@ -45,7 +45,7 @@ use xilem::view::FlexExt as _;
 use xilem::view::{FlexSpacer, flex_col, portal, sized_box};
 
 #[cfg(unix)]
-use crate::application::editor::tools::graph::execution::LiveGraphPhase;
+use crate::application::controller::tools::graph::execution::LiveGraphPhase;
 #[cfg(unix)]
 use runebender::formats::specimen_script::ScriptLanguage;
 #[cfg(unix)]
@@ -67,7 +67,7 @@ struct CanvasProjection {
     graph: Arc<NodeGraph>,
 
     registry: Arc<Registry>,
-    rows: Arc<std::collections::BTreeMap<u32, crate::application::editor::tools::graph::RowState>>,
+    rows: Arc<std::collections::BTreeMap<u32, crate::application::controller::tools::graph::RowState>>,
     content: Arc<NodeContentMap>,
     problems: Vec<String>,
     live: bool,
@@ -258,7 +258,7 @@ fn content_size(app: &Workspace, node: u32, height: f64) -> [f32; 2] {
 
 #[cfg(unix)]
 fn proof_images(
-    state: &crate::application::editor::tools::graph::workspace::LiveGraphState,
+    state: &crate::application::controller::tools::graph::workspace::LiveGraphState,
     handle: GraphRunHandle,
     cache: &std::collections::BTreeMap<String, ImmutablePng>,
 ) -> Option<std::collections::BTreeMap<u32, ImmutablePng>> {
@@ -464,7 +464,7 @@ fn live_projection(app: &Workspace) -> Option<CanvasProjection> {
         .and_then(|node| node.values.get("source"))
         .and_then(serde_json::Value::as_u64)
         .and_then(|source| usize::try_from(source).ok());
-    let selected_result = crate::application::editor::tools::graph::controls::live_result_node(
+    let selected_result = crate::application::controller::tools::graph::controls::live_result_node(
         &snapshot.graph,
         app.graph.selected,
     );

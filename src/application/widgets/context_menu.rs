@@ -51,7 +51,7 @@ const PAD: f64 = 4.0;
 #[derive(Clone)]
 pub(crate) enum MenuAction {
     /// Run a session operation, and report whether the glyph changed.
-    Op(fn(&mut crate::application::editor::session::Session) -> bool),
+    Op(fn(&mut crate::application::controller::session::Session) -> bool),
     /// Add an anchor where the menu was opened.
     AddAnchor,
     /// Switch the selected component between manual and automatic placement.

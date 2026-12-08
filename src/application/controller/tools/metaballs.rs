@@ -3,7 +3,7 @@
 
 //! Live metaball selection, gestures, and inspector commands.
 
-use crate::application::editor::session::Session;
+use crate::application::controller::session::Session;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{DocumentGroupScope, Mode, Workspace};
 use runebender::formats::metadata::metaballs::{Metaball, MetaballGroup};
@@ -496,7 +496,7 @@ mod tests {
 
     #[test]
     fn metaball_sliders_preview_group_changes_and_commit_once() {
-        use crate::application::editor::tools::text::{TextInputs, TextState};
+        use crate::application::controller::tools::text::{TextInputs, TextState};
         let path =
             std::env::temp_dir().join(format!("xilem-metaball-sliders-{}.ufo", std::process::id()));
         let mut font = norad::Font::new();

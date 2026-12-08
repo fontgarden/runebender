@@ -40,7 +40,7 @@ use xilem::{Pod, ViewCtx};
 
 use crate::application::design::theme::Palette;
 use crate::application::design::{ControlSize, ControlStyle, Space, areas};
-use crate::application::editor::tools::graph::RowState;
+use crate::application::controller::tools::graph::RowState;
 use crate::application::widgets::code_editor::CodeEditor;
 use crate::application::widgets::context_menu::{ContextMenu, MenuAction, MenuRow, MenuTarget};
 use crate::application::widgets::icon_paint;

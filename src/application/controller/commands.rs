@@ -4,8 +4,8 @@
 //! What the menus and shortcuts call. One method is the whole of one user-facing command.
 
 use crate::application::design::theme::Palette;
-use crate::application::editor::session;
-use crate::application::editor::session::{Session, SessionSyncOutcome};
+use crate::application::controller::session;
+use crate::application::controller::session::{Session, SessionSyncOutcome};
 use crate::application::platform::dialogs;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{DocumentGroupScope, Mode, Sel, Sort, Tool, Workspace};

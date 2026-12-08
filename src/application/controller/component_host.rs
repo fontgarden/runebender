@@ -11,7 +11,7 @@
 //! With View > Components on, the canvas shows their points and a click on one moves the
 //! session into that part.
 
-use crate::application::editor::session::{PointView, Session};
+use crate::application::controller::session::{PointView, Session};
 use crate::application::font_model::FontModel;
 use crate::application::platform::host;
 use crate::application::workspace::{Tab, TextContext, Workspace};
@@ -253,7 +253,7 @@ fn place(
             layer: layer.clone(),
         };
         let resolved =
-            crate::application::editor::session::resolved_document_components(project, &address)
+            crate::application::controller::session::resolved_document_components(project, &address)
                 .ok()?;
         let top = depth == 0;
         // The open glyph draws itself; the levels above it are parts.

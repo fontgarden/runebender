@@ -8,7 +8,7 @@
 //! in `docs/design-notes/ARABIC-TEXT-LAYOUT-PLAN.md`.
 
 use super::*;
-use crate::application::editor::tools::text::{TextInputs, TextState};
+use crate::application::controller::tools::text::{TextInputs, TextState};
 use crate::application::font_model::FontModel;
 
 fn arabic_workspace(glyph: &str) -> Workspace {

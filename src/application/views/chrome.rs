@@ -11,7 +11,7 @@ use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, Ground, Region, Space, row as xrow,
 };
 use crate::application::design::{MARK_SWATCH_GAP, STATUS_ICON_SIZE, TITLEBAR_HEIGHT};
-use crate::application::editor::tools::graph;
+use crate::application::controller::tools::graph;
 use crate::application::views::label;
 use crate::application::views::panels::tabs::tab_strip;
 use crate::application::widgets::drag_region::drag_region;

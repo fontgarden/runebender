@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::application::design::{Alpha, Space};
-use crate::application::editor::tools::interpolation::InterpolationEvent;
+use crate::application::controller::tools::interpolation::InterpolationEvent;
 use kurbo::{CubicBez, ParamCurveNearest};
 
 #[derive(Clone, Copy, Debug, PartialEq)]

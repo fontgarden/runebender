@@ -31,7 +31,7 @@ use self::marks::{
     grid_index, horizontal_rule_rect, paint_metric_crosses, point_grid_marks, point_marker_shape,
     text_sort_metric_ys, vertical_rule_rect,
 };
-use crate::application::editor::tools::interpolation::InterpolationCanvas;
+use crate::application::controller::tools::interpolation::InterpolationCanvas;
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -54,13 +54,13 @@ use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx};
 
 use crate::application::design::theme::Palette;
-use crate::application::editor::component_host::PartOwner;
-use crate::application::editor::session::{
+use crate::application::controller::component_host::PartOwner;
+use crate::application::controller::session::{
     LabelModifiers, LabelPress, SelectionShape, SelectionTarget, Session, SessionSyncOutcome,
 };
-use crate::application::editor::tools::ai_shapes::ShapeGhost;
-use crate::application::editor::tools::label::LABEL_GRID;
-use crate::application::editor::tools::sketch::SketchLayer;
+use crate::application::controller::tools::ai_shapes::ShapeGhost;
+use crate::application::controller::tools::label::LABEL_GRID;
+use crate::application::controller::tools::sketch::SketchLayer;
 use crate::application::widgets::context_menu::{ContextMenu, MenuAction, MenuRow, MenuTarget};
 use crate::application::widgets::text_label::{self, Anchor};
 use crate::application::workspace::Tool;
@@ -96,7 +96,7 @@ pub(crate) enum EditorEvent {
     PreviewKern(Option<(usize, f64)>),
     KernPair(String, String, f64),
     RemoveKernPair(String, String),
-    Interpolation(crate::application::editor::tools::interpolation::InterpolationEvent),
+    Interpolation(crate::application::controller::tools::interpolation::InterpolationEvent),
     /// The glyph changed; the app should refresh its cached preview.
     Edited,
     /// The selection changed.
@@ -271,9 +271,9 @@ pub(crate) struct EditorWidget {
     /// Background layer and reference glyph, drawn under everything.
     underlay: Underlay,
     /// The tab's text composition, kept while outline tools edit one sort.
-    text: Option<crate::application::editor::tools::text::TextState>,
+    text: Option<crate::application::controller::tools::text::TextState>,
     /// The master the buffer was built from.
-    text_inputs: Option<crate::application::editor::tools::text::TextInputs>,
+    text_inputs: Option<crate::application::controller::tools::text::TextInputs>,
     size: Size,
     /// The picture's transform while it is dragged, drawn before it is committed.
     image_preview: Option<Affine>,
@@ -289,7 +289,7 @@ pub(crate) struct EditorWidget {
     /// whether that point splits a curve.
     insert_preview: Option<(Point, bool)>,
     /// What the label tool's pointer is over, for the glow, the cursor and the caption.
-    label_hover: Option<crate::application::editor::tools::label::LabelHit>,
+    label_hover: Option<crate::application::controller::tools::label::LabelHit>,
     /// The open context-menu layer, if there is one.
     menu: Option<WidgetId>,
     view: ViewOptions,

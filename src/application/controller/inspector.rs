@@ -3,7 +3,7 @@
 
 //! The info panel's fields, and what typing in them does to the font.
 
-use crate::application::editor::session::{Session, semantic_mark};
+use crate::application::controller::session::{Session, semantic_mark};
 use crate::application::font_model::FontModel;
 use crate::application::views::modes;
 use crate::application::views::modes::glyph_grid::cells_of;
@@ -1228,7 +1228,7 @@ mod size_tests {
 
     #[test]
     fn kerning_and_groups_validate_refresh_shaping_and_roundtrip() {
-        use crate::application::editor::tools::text::{TextInputs, TextState};
+        use crate::application::controller::tools::text::{TextInputs, TextState};
 
         let path = disposable_font("kerning-roundtrip");
         let mut font = norad::Font::new();

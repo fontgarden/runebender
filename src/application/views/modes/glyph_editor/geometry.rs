@@ -40,7 +40,7 @@ impl EditorWidget {
     pub(super) fn active_sort_origin(&self) -> Point {
         self.text
             .as_ref()
-            .and_then(crate::application::editor::tools::text::TextState::active_origin)
+            .and_then(crate::application::controller::tools::text::TextState::active_origin)
             .unwrap_or(Point::ORIGIN)
     }
 

@@ -17,7 +17,7 @@
 //!
 //! `runebender::font::model::neural_item` owns the data. This module owns the gestures.
 
-use crate::application::editor::session::Session;
+use crate::application::controller::session::Session;
 use crate::application::workspace::Workspace;
 use kurbo::{BezPath, Line, Point, Shape as _};
 use runebender::font::model::neural_item::{NeuralItem, NeuralRegion, NeuralSample};

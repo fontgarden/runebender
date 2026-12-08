@@ -1016,7 +1016,7 @@ mod tests {
 
     #[test]
     fn undo_in_the_graph_steps_the_graph_history() {
-        use crate::application::editor::tools::graph::controls::{
+        use crate::application::controller::tools::graph::controls::{
             move_live_node, select_live_specimen,
         };
         use runebender::workflows::graph_session::GraphGuard;
@@ -1050,7 +1050,7 @@ mod tests {
 
     #[test]
     fn opening_a_live_graph_forgets_a_node_selected_in_another_graph() {
-        use crate::application::editor::tools::graph::controls::select_live_specimen;
+        use crate::application::controller::tools::graph::controls::select_live_specimen;
         let project = Project::new_font(std::env::temp_dir().join("graph-selection.ufo"));
         let mut app = Workspace::from_model(FontModel::from_project(project)).unwrap();
         app.mode = crate::application::workspace::Mode::Graph;
@@ -1064,7 +1064,7 @@ mod tests {
 
     #[test]
     fn the_specimen_renders_on_open_and_again_after_edits_settle() {
-        use crate::application::editor::tools::graph::controls::{
+        use crate::application::controller::tools::graph::controls::{
             live_autorun_tick, live_autorun_waiting, select_live_specimen,
         };
         let mut project = Project::new_font(std::env::temp_dir().join("graph-specimen.ufo"));

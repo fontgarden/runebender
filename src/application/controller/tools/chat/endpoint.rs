@@ -16,7 +16,7 @@ use runebender::workflows::local_chat::{LocalChatEndpoint, LocalChatLimits};
 use runebender::workflows::process::ProcessCancellation;
 
 use super::ChatJob;
-use crate::application::editor::tools::proof_image;
+use crate::application::controller::tools::proof_image;
 
 const MAX_TOOL_CALLS: usize = 8;
 const MAX_COMPLETIONS: usize = 10;

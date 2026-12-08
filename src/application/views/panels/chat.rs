@@ -8,8 +8,8 @@ use crate::application::design::recipes;
 use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, Region, Space, column as xcolumn, row as xrow,
 };
-use crate::application::editor::tools::chat::ChatEntry;
-use crate::application::editor::tools::scripts::ScriptArtifact;
+use crate::application::controller::tools::chat::ChatEntry;
+use crate::application::controller::tools::scripts::ScriptArtifact;
 use crate::application::views::label;
 use crate::application::widgets::selectable_text::selectable_text;
 use crate::application::widgets::tail_list::tail_list;
@@ -170,7 +170,7 @@ fn transcript_row(
         } if name == "propose_edits" => card(Message::Note, note.clone()),
         ChatEntry::Tool { .. } => return None,
         ChatEntry::Error(text) => {
-            match crate::application::editor::tools::chat::plain_error(text) {
+            match crate::application::controller::tools::chat::plain_error(text) {
                 None => card(Message::Problem, text.clone()),
                 // The plain sentence, and the original in small type under it.
                 Some(plain) => recipes::message_card(

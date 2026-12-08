@@ -6,7 +6,7 @@
 use crate::application::design;
 use crate::application::design::Space;
 use crate::application::design::point_marker::{self, PointKind};
-use crate::application::editor::tools::text as text_tool;
+use crate::application::controller::tools::text as text_tool;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::preview_blur;
 use crate::application::workspace::Workspace;

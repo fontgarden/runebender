@@ -9,9 +9,9 @@
 //! transactions.
 //! UFO contours and images appear only as explicit import or format-boundary payloads.
 
-use crate::application::editor::component_host::{self, ComponentHost, Part};
-use crate::application::editor::tools::label;
-use crate::application::editor::tools::metaballs;
+use crate::application::controller::component_host::{self, ComponentHost, Part};
+use crate::application::controller::tools::label;
+use crate::application::controller::tools::metaballs;
 use crate::application::font_model::FontModel;
 use crate::application::platform::host;
 use crate::application::views::modes::glyph_grid::cells_of;

@@ -236,7 +236,7 @@ pub(super) fn direction_marker_shape(
 /// Metric heights shared by every text sort, deduplicated so equal font
 /// metrics do not paint darker than their neighbours.
 pub(super) fn text_sort_metric_ys(
-    metrics: &crate::application::editor::session::Metrics,
+    metrics: &crate::application::controller::session::Metrics,
 ) -> Vec<f64> {
     let mut ys = vec![
         metrics.descender,

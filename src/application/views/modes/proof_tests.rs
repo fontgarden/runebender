@@ -5,7 +5,7 @@
 
 use super::proof_view;
 use crate::application::design::stock;
-use crate::application::editor::tools::review::ReviewMode;
+use crate::application::controller::tools::review::ReviewMode;
 use crate::application::views::render::panel_resize_tests_support::context;
 use crate::application::workspace::Workspace;
 use masonry::core::{Widget, WidgetRef, WindowEvent};

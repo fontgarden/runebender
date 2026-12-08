@@ -108,7 +108,7 @@ fn a_click_on_another_word_opens_it_and_a_click_outside_every_word_closes_it() {
 
 #[test]
 fn label_clicks_through_the_workspace_keep_the_sample_and_make_only_polygons() {
-    use crate::application::editor::tools::label::LabelSelection;
+    use crate::application::controller::tools::label::LabelSelection;
     let path = std::path::Path::new("assets/font-sources/neural-fonts/NastaliqDemo.nufo");
     let mut workspace = Workspace::open(path).expect("the demo source opens");
     workspace.open_glyph(workspace.font.index_of("bismillah-001").unwrap());
@@ -477,7 +477,7 @@ fn hand_tool_primary_drag_pans_without_editing() {
 
 #[test]
 fn hoi_pointer_drag_control_cancel_and_undo_preserve_the_master() {
-    use crate::application::editor::tools::interpolation::InterpolationEvent;
+    use crate::application::controller::tools::interpolation::InterpolationEvent;
     use kurbo::{CubicBez, ParamCurve, Vec2};
     use masonry::core::keyboard::{Code, KeyboardEvent, Modifiers};
     let mut app = Workspace::open(std::path::Path::new(

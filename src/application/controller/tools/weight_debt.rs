@@ -21,7 +21,7 @@ use runebender::font::variable::{GlyphLayerAddress, SourceId};
 use runebender::outline::embolden;
 use runebender::workflows::process::{OutputStream, ProcessCancellation, ProcessLimits};
 
-use crate::application::editor::session::semantic_mark;
+use crate::application::controller::session::semantic_mark;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{Mode, Workspace};
 

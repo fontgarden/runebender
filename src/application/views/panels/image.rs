@@ -10,7 +10,7 @@ use crate::application::design::recipes::{
     rows::{RowButton, SliderOptions, TextField},
     section_of,
 };
-use crate::application::editor::tools::trace::ImageAdjust;
+use crate::application::controller::tools::trace::ImageAdjust;
 use crate::application::workspace::Workspace;
 use runebender::formats::image_trace::TraceProfile;
 use xilem::WidgetView;

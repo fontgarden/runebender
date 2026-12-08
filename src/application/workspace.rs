@@ -10,8 +10,8 @@ pub(crate) mod watch;
 
 use crate::application::app_action::choices::{Rail, ViewOptions};
 use crate::application::design::{controls::icon_button::CommandHintOwner, theme::Palette};
-use crate::application::editor::session::Session;
-use crate::application::editor::tools::{chat, graph, local_ai, scripts, sketch, voice};
+use crate::application::controller::session::Session;
+use crate::application::controller::tools::{chat, graph, local_ai, scripts, sketch, voice};
 use crate::application::font_model::FontModel;
 use crate::application::platform::{dialogs, export, script_jobs};
 use crate::application::views::modes::glyph_grid::Cell;
@@ -324,7 +324,7 @@ pub(crate) struct AiToolsState {
     /// The Local AI panel: models, tasks, a run, proposals.
     pub(crate) ai: local_ai::LocalAiState,
     /// The local AI shapes tool: its models, the box in hand, and training.
-    pub(crate) shapes: crate::application::editor::tools::ai_shapes::AiShapesState,
+    pub(crate) shapes: crate::application::controller::tools::ai_shapes::AiShapesState,
     /// Local chat transcript, model choice, and current process.
     pub(crate) chat: chat::ChatState,
     /// Spoken requests for the Chat panel.
@@ -401,7 +401,7 @@ pub(crate) struct Workspace {
     /// name, so a rename or a master switch does not lose it.
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active_tab: usize,
-    pub(crate) interpolation: crate::application::editor::tools::interpolation::InterpolationState,
+    pub(crate) interpolation: crate::application::controller::tools::interpolation::InterpolationState,
     pub(crate) tool: Tool,
     /// The persistent tool restored when a temporary Space-held pan ends.
     /// `None` distinguishes a selected Hand tool from the temporary override.
@@ -440,9 +440,9 @@ pub(crate) struct Workspace {
     pub(crate) rail_cell_size: f64,
     /// The placed picture of the open glyph, decoded once for the canvas.
     pub(crate) image_cache:
-        Arc<std::sync::Mutex<Option<crate::application::editor::tools::trace::DecodedImage>>>,
+        Arc<std::sync::Mutex<Option<crate::application::controller::tools::trace::DecodedImage>>>,
     /// How the placed picture is shown: brightness, contrast, saturation and opacity.
-    pub(crate) image_adjust: crate::application::editor::tools::trace::ImageAdjust,
+    pub(crate) image_adjust: crate::application::controller::tools::trace::ImageAdjust,
     /// How the placed picture is traced; the threshold comes from its own field.
     pub(crate) trace: runebender::formats::image_trace::PlacedTraceOptions,
     /// Copied contours. The system clipboard carries text, not outlines.
@@ -456,7 +456,7 @@ pub(crate) struct Workspace {
     /// Last widget-owned text proof selection, bound to its tab and source.
     pub(crate) text_proof_selection: Option<TextProofCapture>,
     /// Pinned drawing and explicit comparison preferences for the proof view.
-    pub(crate) review: crate::application::editor::tools::review::ReviewState,
+    pub(crate) review: crate::application::controller::tools::review::ReviewState,
     /// The labeled pieces of every sample, for the piece view.
     pub(crate) pieces: crate::application::pieces::PieceCache,
     /// The trained font's drawing, for the model view.
@@ -477,7 +477,7 @@ pub(crate) struct Workspace {
     #[cfg(unix)]
     pub(crate) live_graph: Option<graph::workspace::LiveGraphState>,
     /// The Weight debt block: what the active master owes, and its measurements.
-    pub(crate) debt: crate::application::editor::tools::weight_debt::WeightDebtState,
+    pub(crate) debt: crate::application::controller::tools::weight_debt::WeightDebtState,
     /// The non-executing script draft opened explicitly from Chat or the library.
     pub(crate) scripts: scripts::ScriptsState,
     pub(crate) inspector: InspectorDrafts,

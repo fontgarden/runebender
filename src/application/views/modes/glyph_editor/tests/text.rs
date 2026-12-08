@@ -13,7 +13,7 @@ fn text_cursor_animation_hides_then_resets_on_input() {
 
     let mut editor = widget();
     editor.tool = Tool::Text;
-    editor.text = Some(crate::application::editor::tools::text::TextState::test_buffer());
+    editor.text = Some(crate::application::controller::tools::text::TextState::test_buffer());
     let mut harness =
         TestHarness::create_with_size(default_property_set(), editor.prepare(), (600, 400));
     harness.focus_on(Some(harness.root_id()));
@@ -42,7 +42,7 @@ fn text_cursor_stops_its_blink_after_the_timeout_and_restarts_on_input() {
 
     let mut editor = widget();
     editor.tool = Tool::Text;
-    editor.text = Some(crate::application::editor::tools::text::TextState::test_buffer());
+    editor.text = Some(crate::application::controller::tools::text::TextState::test_buffer());
     let mut harness =
         TestHarness::create_with_size(default_property_set(), editor.prepare(), (600, 400));
     harness.focus_on(Some(harness.root_id()));
@@ -73,7 +73,7 @@ fn text_cursor_stops_its_blink_after_the_timeout_and_restarts_on_input() {
 #[test]
 fn outline_tools_use_the_active_sorts_origin() {
     let mut editor = widget();
-    let mut text = crate::application::editor::tools::text::TextState::test_buffer();
+    let mut text = crate::application::controller::tools::text::TextState::test_buffer();
     assert!(text.buffer.insert_character('B'));
     assert!(text.buffer.activate_sort(1));
     editor.text = Some(text);
@@ -97,7 +97,7 @@ fn vertical_text_keys_follow_columns_and_extend_the_selection() {
     use runebender::text::buffer::TextDirection;
 
     let mut editor = widget();
-    let mut text = crate::application::editor::tools::text::TextState::test_buffer();
+    let mut text = crate::application::controller::tools::text::TextState::test_buffer();
     text.buffer.clear();
     text.buffer.set_direction(TextDirection::TopToBottom);
     text.buffer.insert_text("AB\nAB");
@@ -132,7 +132,7 @@ fn parked_text_does_not_consume_outline_tool_typing() {
     use masonry::core::Ime;
     use masonry::core::keyboard::{Code, KeyboardEvent, Modifiers};
     let mut editor = widget();
-    editor.text = Some(crate::application::editor::tools::text::TextState::test_buffer());
+    editor.text = Some(crate::application::controller::tools::text::TextState::test_buffer());
     let mut harness =
         TestHarness::create_with_size(default_property_set(), editor.prepare(), (600, 400));
     harness.focus_on(Some(harness.root_id()));
@@ -325,7 +325,7 @@ fn text_tool_consumes_space_as_text() {
     use masonry::core::keyboard::{Code, KeyboardEvent};
     let mut editor = widget();
     editor.tool = Tool::Text;
-    editor.text = Some(crate::application::editor::tools::text::TextState::test_buffer());
+    editor.text = Some(crate::application::controller::tools::text::TextState::test_buffer());
     let mut harness =
         TestHarness::create_with_size(default_property_set(), editor.prepare(), (600, 400));
     harness.focus_on(Some(harness.root_id()));
@@ -349,7 +349,7 @@ fn text_tool_consumes_space_as_text() {
 #[test]
 fn select_double_click_activates_the_composed_sort() {
     let mut editor = widget();
-    let mut text = crate::application::editor::tools::text::TextState::test_buffer();
+    let mut text = crate::application::controller::tools::text::TextState::test_buffer();
     assert!(text.buffer.insert_character('B'));
     editor.text = Some(text);
     editor.tool = Tool::Select;
@@ -398,7 +398,7 @@ fn select_double_click_activates_the_composed_sort() {
 #[test]
 fn option_drag_in_text_moves_teh_toward_reh_and_commits_one_snapped_group_pair() {
     let mut editor = widget();
-    let mut text = crate::application::editor::tools::text::TextState::test_buffer();
+    let mut text = crate::application::controller::tools::text::TextState::test_buffer();
     text.buffer = runebender::text::buffer::TextBuffer::new();
     text.buffer.insert_glyph("reh-ar.fina", Some('ر'), 496.);
     text.buffer.insert_glyph("teh-ar.init", Some('ت'), 260.);

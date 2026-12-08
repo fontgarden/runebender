@@ -692,14 +692,14 @@ impl Workspace {
             if brush.phase != phase {
                 install_virtua = trace.phase == GraphTracePhase::Completed
                     && brush.backend
-                        == crate::application::editor::tools::sketch::SketchBackend::Virtua;
+                        == crate::application::controller::tools::sketch::SketchBackend::Virtua;
                 brush.phase = phase.into();
                 self.note = match trace.phase {
                     GraphTracePhase::Running => match brush.backend {
-                        crate::application::editor::tools::sketch::SketchBackend::Virtua => {
+                        crate::application::controller::tools::sketch::SketchBackend::Virtua => {
                             "Virtua is generating a draft; this may take up to two minutes".into()
                         }
-                        crate::application::editor::tools::sketch::SketchBackend::Trace => {
+                        crate::application::controller::tools::sketch::SketchBackend::Trace => {
                             "Tracing the sketch into a draft".into()
                         }
                     },
@@ -1312,9 +1312,9 @@ mod tests {
             error: None,
         });
         app.ai_tools.sketch_trace =
-            Some(crate::application::editor::tools::sketch::SketchTraceUi {
+            Some(crate::application::controller::tools::sketch::SketchTraceUi {
                 handle: 7,
-                backend: crate::application::editor::tools::sketch::SketchBackend::Virtua,
+                backend: crate::application::controller::tools::sketch::SketchBackend::Virtua,
                 identity: snapshot.identity,
                 phase: "queued".into(),
                 error: None,
@@ -1389,9 +1389,9 @@ mod tests {
                 error: None,
             });
             app.ai_tools.sketch_trace =
-                Some(crate::application::editor::tools::sketch::SketchTraceUi {
+                Some(crate::application::controller::tools::sketch::SketchTraceUi {
                     handle: 1,
-                    backend: crate::application::editor::tools::sketch::SketchBackend::Trace,
+                    backend: crate::application::controller::tools::sketch::SketchBackend::Trace,
                     identity: graph.identity.clone(),
                     phase: "queued".into(),
                     error: None,

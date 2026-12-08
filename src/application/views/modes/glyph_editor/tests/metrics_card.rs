@@ -155,7 +155,7 @@ fn left_kern_field_submits_the_shaped_arabic_pair_on_enter() {
     use masonry::core::keyboard::KeyboardEvent;
     use runebender::text::buffer::TextBuffer;
     let mut editor = widget();
-    let mut state = crate::application::editor::tools::text::TextState::test_buffer();
+    let mut state = crate::application::controller::tools::text::TextState::test_buffer();
     state.buffer = TextBuffer::new();
     state.buffer.insert_glyph("reh-ar.fina", Some('ر'), 496.0);
     state.buffer.insert_glyph("teh-ar.init", Some('ت'), 260.0);
@@ -198,7 +198,7 @@ fn left_kern_field_submits_the_shaped_arabic_pair_on_enter() {
 fn rtl_pair_scope_can_remove_an_exception_or_edit_the_group() {
     use masonry::core::keyboard::KeyboardEvent;
     let mut editor = widget();
-    let mut state = crate::application::editor::tools::text::TextState::test_buffer();
+    let mut state = crate::application::controller::tools::text::TextState::test_buffer();
     state.buffer = runebender::text::buffer::TextBuffer::new();
     state.buffer.insert_glyph("reh-ar.fina", Some('ر'), 496.0);
     state.buffer.insert_glyph("teh-ar.init", Some('ت'), 260.0);

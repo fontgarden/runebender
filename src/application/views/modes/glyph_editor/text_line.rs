@@ -15,10 +15,10 @@
 //!   screen, so the glyph under the pointer stays where it is, in left-to-right and
 //!   right-to-left lines.
 //!
-//! [`TextState::follow`]: crate::application::editor::tools::text::TextState::follow
+//! [`TextState::follow`]: crate::application::controller::tools::text::TextState::follow
 
 use super::*;
-use crate::application::editor::tools::text::{TextInputs, TextState};
+use crate::application::controller::tools::text::{TextInputs, TextState};
 use runebender::text::layout_tables::LayoutOverrides;
 
 impl EditorWidget {

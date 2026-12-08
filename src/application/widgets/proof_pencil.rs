@@ -199,7 +199,7 @@ pub(crate) fn prefix(app: &crate::application::workspace::Workspace) -> String {
 }
 pub(crate) fn key(
     app: &crate::application::workspace::Workspace,
-    drawing: &crate::application::editor::tools::review::ReviewDrawing,
+    drawing: &crate::application::controller::tools::review::ReviewDrawing,
 ) -> String {
     use sha2::{Digest, Sha256};
     format!(
@@ -210,7 +210,7 @@ pub(crate) fn key(
 }
 pub(crate) fn card_key(
     app: &crate::application::workspace::Workspace,
-    drawing: &crate::application::editor::tools::review::ReviewDrawing,
+    drawing: &crate::application::controller::tools::review::ReviewDrawing,
     caption: &str,
 ) -> String {
     format!("{}:{caption}", key(app, drawing))

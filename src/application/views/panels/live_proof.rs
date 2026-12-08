@@ -13,7 +13,7 @@ use crate::application::workspace::Workspace;
 use xilem::WidgetView;
 
 /// The collapse key and the title of the section.
-pub(crate) const KEY: &str = crate::application::editor::tools::review_reading::PROOF_SECTION_KEY;
+pub(crate) const KEY: &str = crate::application::controller::tools::review_reading::PROOF_SECTION_KEY;
 
 pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let samples = app.glyph_proof_samples();
@@ -87,7 +87,7 @@ pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 
 /// The characters of `text` that no glyph of the font has, at most eight, as `U+05B8` codes.
 fn missing_characters(app: &Workspace, text: &str) -> String {
-    let inputs = crate::application::editor::tools::text::TextInputs::new(&app.font);
+    let inputs = crate::application::controller::tools::text::TextInputs::new(&app.font);
     let mut missing: Vec<char> = text
         .chars()
         .filter(|c| !c.is_whitespace() && !inputs.covers(*c))

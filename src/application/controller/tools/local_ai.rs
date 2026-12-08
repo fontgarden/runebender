@@ -26,7 +26,7 @@ use runebender::workflows::process::{
 #[cfg(not(target_arch = "wasm32"))]
 use crate::application::workspace::DocumentGroupScope;
 
-use crate::application::editor::session::Session;
+use crate::application::controller::session::Session;
 use crate::application::font_model::FontModel;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{Mode, Workspace};

@@ -301,7 +301,7 @@ fn start_marker_replaces_the_node_and_softens_only_smooth_starts() {
 
 #[test]
 fn coincident_metric_heights_have_one_intersection() {
-    let metrics = crate::application::editor::session::Metrics {
+    let metrics = crate::application::controller::session::Metrics {
         upm: 750.0,
         ascender: 750.0,
         descender: -250.0,

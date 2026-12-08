@@ -6,8 +6,8 @@
 use crate::application::design;
 use crate::application::design::controls::icon_button::CommandHintOwner;
 use crate::application::design::theme::Palette;
-use crate::application::editor::session::Session;
-use crate::application::editor::tools::{
+use crate::application::controller::session::Session;
+use crate::application::controller::tools::{
     chat, graph, local_ai, scripts, sketch, voice, weight_debt,
 };
 use crate::application::font_model::FontModel;
@@ -416,7 +416,7 @@ impl Workspace {
             show_background,
             show_mark_cloud: options.mark_cloud,
             image_cache: Arc::default(),
-            image_adjust: crate::application::editor::tools::trace::ImageAdjust::default(),
+            image_adjust: crate::application::controller::tools::trace::ImageAdjust::default(),
             trace: runebender::formats::image_trace::PlacedTraceOptions::default(),
             tabs: first
                 .map(|_| Tab {
@@ -468,7 +468,7 @@ impl Workspace {
             },
             session,
             interpolation:
-                crate::application::editor::tools::interpolation::InterpolationState::default(),
+                crate::application::controller::tools::interpolation::InterpolationState::default(),
             tool,
             tool_before_space_pan: None,
             sketch,
@@ -488,7 +488,7 @@ impl Workspace {
             rail_cell_size: design::RAIL_CELL_SIZE,
             axis_values,
             text_proof_selection: None,
-            review: crate::application::editor::tools::review::ReviewState::default(),
+            review: crate::application::controller::tools::review::ReviewState::default(),
             reference_layers: std::collections::HashSet::new(),
             visible_layers: std::collections::BTreeSet::new(),
             show_all_masters: false,
@@ -566,7 +566,7 @@ impl Workspace {
                 sketch_identity: 0.0,
                 train: crate::application::platform::train::TrainState::default(),
                 ai: local_ai::LocalAiState::default(),
-                shapes: crate::application::editor::tools::ai_shapes::AiShapesState::default(),
+                shapes: crate::application::controller::tools::ai_shapes::AiShapesState::default(),
                 chat: chat::ChatState::default(),
                 voice: voice::VoiceState::default(),
             },

@@ -1572,7 +1572,7 @@ fn component_selection_cancel_duplicate_and_delete_keep_stable_identity() {
     );
     assert_eq!(
         workspace.sync_session_from(&mut cancelled),
-        crate::application::editor::session::SessionSyncOutcome::Unchanged
+        crate::application::controller::session::SessionSyncOutcome::Unchanged
     );
 
     workspace.apply_op(|session| session.duplicate());

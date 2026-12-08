@@ -292,11 +292,11 @@ pub(crate) struct FontModel {
     pub axes: Vec<Axis>,
     /// The text inputs last read from this model, reused while nothing they read has changed.
     pub(crate) text_inputs:
-        Mutex<Option<crate::application::editor::tools::text::CachedTextInputs>>,
+        Mutex<Option<crate::application::controller::tools::text::CachedTextInputs>>,
     /// The interpolated advances and outlines of the text between masters, at the location last
     /// asked for.
     pub(crate) interpolated_text:
-        Mutex<Option<crate::application::editor::tools::text::CachedInterpolatedText>>,
+        Mutex<Option<crate::application::controller::tools::text::CachedInterpolatedText>>,
     /// The layout tables at the location last asked for, built from live values; see
     /// [`Self::live_layout`].
     live_layout: Mutex<LiveLayoutCache>,
@@ -1026,7 +1026,7 @@ impl FontModel {
             glyph: glyph.to_owned(),
             layer: layer.clone(),
         };
-        if let Ok(components) = crate::application::editor::session::resolved_document_components(
+        if let Ok(components) = crate::application::controller::session::resolved_document_components(
             &self.project,
             &address,
         ) {
@@ -1726,7 +1726,7 @@ mod tests {
                 )
         );
         assert_eq!(model.units_per_em(), 2048.0);
-        let session = crate::application::editor::session::Session::new_from_model(&model, "A")
+        let session = crate::application::controller::session::Session::new_from_model(&model, "A")
             .expect("the canonical source glyph opens");
         assert_eq!(session.metrics.upm, 2048.0);
         assert_eq!(session.metrics.ascender, 2048.0 * 0.8);

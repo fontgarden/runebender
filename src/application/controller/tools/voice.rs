@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use runebender::workflows::whisper_server::{self, WhisperServer};
 
-use crate::application::editor::tools::chat::ChatJob;
+use crate::application::controller::tools::chat::ChatJob;
 use crate::application::workspace::Workspace;
 
 /// The longest one recording may run before it stops on its own.

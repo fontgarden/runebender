@@ -24,7 +24,7 @@ use runebender::workflows::process::{
     self, OutputStream, ProcessCancellation, ProcessLimits, ProcessOutcome,
 };
 
-use crate::application::editor::session::SessionSyncOutcome;
+use crate::application::controller::session::SessionSyncOutcome;
 use crate::application::workspace::Workspace;
 
 /// The outcome of a drawing request, once the worker has one.
@@ -992,7 +992,7 @@ mod tests {
             DrawContextChange::Glyph => {
                 // Bypass switch cleanup to exercise the authoritative publication/accept guard.
                 app.session = Arc::new(
-                    crate::application::editor::session::Session::new_from_model(&app.font, "B")
+                    crate::application::controller::session::Session::new_from_model(&app.font, "B")
                         .unwrap(),
                 );
             }

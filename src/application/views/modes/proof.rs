@@ -11,7 +11,7 @@ use crate::application::design::areas::proof as design;
 use crate::application::design::recipes::{self, proof as page};
 use crate::application::design::theme::Palette;
 use crate::application::design::{Region, Space, column, row};
-use crate::application::editor::tools::review::{ReviewComparison, ReviewDrawing, ReviewMode};
+use crate::application::controller::tools::review::{ReviewComparison, ReviewDrawing, ReviewMode};
 use crate::application::views::label;
 use crate::application::workspace::Workspace;
 use masonry::imaging::Painter;

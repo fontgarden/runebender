@@ -3,10 +3,10 @@
 
 //! Apply parsed launch settings to an open editor.
 
-use crate::application::editor::tools::chat::ChatEntry;
-use crate::application::editor::tools::review::ReviewMode;
-use crate::application::editor::tools::review_reading::Sample;
-use crate::application::editor::tools::{scripts, voice};
+use crate::application::controller::tools::chat::ChatEntry;
+use crate::application::controller::tools::review::ReviewMode;
+use crate::application::controller::tools::review_reading::Sample;
+use crate::application::controller::tools::{scripts, voice};
 use crate::application::launch_options::{ChatSample, LaunchOptions, ProofView};
 use crate::application::pieces::PreviewView;
 use crate::application::workspace::{Tool, Workspace};
@@ -186,13 +186,13 @@ impl LaunchOptions {
             && workspace.live_graph.is_some()
         {
             if let Some(example) = self.graph_script {
-                crate::application::editor::tools::graph::controls::add_live_specimen_script(
+                crate::application::controller::tools::graph::controls::add_live_specimen_script(
                     workspace, None, example,
                 );
             }
             // A capture shows the graph rendered, as if the designer pressed Run.
             workspace.graph.auto_run = true;
-            crate::application::editor::tools::graph::controls::live_autorun_tick(workspace);
+            crate::application::controller::tools::graph::controls::live_autorun_tick(workspace);
             for _ in 0..1200 {
                 workspace.live_graph_pump();
                 workspace.sync_live_graph_presentation();

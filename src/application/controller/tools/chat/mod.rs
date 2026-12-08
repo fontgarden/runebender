@@ -39,7 +39,7 @@ use runebender::workflows::process::{
     OutputStream, ProcessCancellation, ProcessLimits, ProcessOutcome,
 };
 
-use crate::application::editor::tools::scripts::{ScriptArtifact, python_artifacts};
+use crate::application::controller::tools::scripts::{ScriptArtifact, python_artifacts};
 use crate::application::workspace::Workspace;
 
 /// One visible transcript row.

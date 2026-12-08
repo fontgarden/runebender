@@ -169,7 +169,7 @@ impl Entry {
         use AppAction as A;
         let editor = matches!(app.mode, Mode::Editor(_));
         if editor && app.interpolation_is_active() {
-            if !crate::application::editor::tools::interpolation::command_allowed(self.action) {
+            if !crate::application::controller::tools::interpolation::command_allowed(self.action) {
                 return false;
             }
             if matches!(self.action, A::DeselectAll | A::InvertSelection) {
@@ -196,7 +196,7 @@ impl Entry {
                 Mode::Editor(_) => app.can_editor_history_step(false),
                 Mode::Overview => app.can_overview_history_step(false),
                 Mode::Graph => {
-                    crate::application::editor::tools::graph::controls::live_graph_can_step(
+                    crate::application::controller::tools::graph::controls::live_graph_can_step(
                         app, false,
                     ) || app.can_overview_history_step(false)
                 }
@@ -205,7 +205,7 @@ impl Entry {
                 Mode::Editor(_) => app.can_editor_history_step(true),
                 Mode::Overview => app.can_overview_history_step(true),
                 Mode::Graph => {
-                    crate::application::editor::tools::graph::controls::live_graph_can_step(
+                    crate::application::controller::tools::graph::controls::live_graph_can_step(
                         app, true,
                     ) || app.can_overview_history_step(true)
                 }
