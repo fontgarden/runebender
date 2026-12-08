@@ -523,7 +523,7 @@ mod tests {
     use super::*;
     use crate::application::design::ControlKind;
     use crate::application::design::theme::Palette;
-    use crate::application::view::default_property_set;
+    use crate::application::views::default_property_set;
     use masonry::core::NewWidget;
     use masonry::widgets::{Button, Flex, Label};
     use masonry_testing::TestHarness;

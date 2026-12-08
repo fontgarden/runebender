@@ -1,0 +1,480 @@
+// Copyright 2026 the Runebender Authors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! The left edge: the tab strip, the editor's rail, and the sidebar of
+//! categories, languages, and filters.
+
+use crate::application::design::recipes::{self, click, navigation, rows::TextField};
+use crate::application::design::{Ground, RAIL_CELL_MAX, RAIL_CELL_MIN};
+use crate::application::views::modes::glyph_grid::{GridEvent, grid};
+use crate::application::views::panels::chat::chat_panel;
+use crate::application::views::panels::local_ai::local_ai_panel;
+use crate::application::views::panels::scripts::scripts_panel;
+use crate::application::views::panels::sections::axes_section;
+use crate::application::widgets::scroll_viewport::portal;
+use crate::application::workspace::{Mode, Sel, Workspace};
+use runebender::GlyphCategory;
+use std::sync::Arc;
+use xilem::WidgetView;
+use xilem::view::FlexExt as _;
+
+pub(crate) use crate::application::app_action::choices::Rail;
+
+/// Shared search controls keep filtering identical in overview and the editor rail.
+fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    use navigation::TextTab;
+    let filters = &app.filters;
+    navigation::search_strip(
+        &app.palette,
+        TextField::new("", "Search glyphs", filters.filter.clone(), |app, value| {
+            app.filters.filter = value;
+            app.rebuild_search_regex();
+        }),
+        [
+            TextTab {
+                name: match filters.search_mode {
+                    1 => "N",
+                    2 => "U",
+                    _ => "A",
+                }
+                .into(),
+                selected: filters.search_mode != 0,
+                on_select: click(|app| app.filters.search_mode = (app.filters.search_mode + 1) % 3),
+            },
+            TextTab {
+                name: ".*".into(),
+                selected: filters.search_regex,
+                on_select: click(|app| {
+                    app.filters.search_regex = !app.filters.search_regex;
+                    app.rebuild_search_regex();
+                }),
+            },
+            TextTab {
+                name: "Aa".into(),
+                selected: filters.search_case,
+                on_select: click(|app| {
+                    app.filters.search_case = !app.filters.search_case;
+                    app.rebuild_search_regex();
+                }),
+            },
+        ],
+    )
+}
+
+/// Contour and component selection for the editor canvas.
+fn shapes_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    use recipes::rows::{ActionItem, RowButton};
+    use recipes::{Group, Row};
+
+    let mut items: Vec<_> = app
+        .session
+        .contour_point_counts()
+        .into_iter()
+        .enumerate()
+        .map(|(index, points)| ActionItem {
+            name: format!("Contour {}", index + 1),
+            detail: format!("{points} nodes"),
+            selected: app.session.contour_selected(index),
+            action: None,
+            on_click: click(move |app| {
+                Arc::make_mut(&mut app.session).select_contour(index);
+                app.refresh_coord_bufs();
+            }),
+        })
+        .collect();
+    items.extend(
+        app.session
+            .component_references()
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| ActionItem {
+                name,
+                detail: "Component".into(),
+                selected: app.session.component_selected(index),
+                action: None,
+                on_click: click(move |app| {
+                    Arc::make_mut(&mut app.session).select_component(index);
+                    app.refresh_coord_bufs();
+                }),
+            }),
+    );
+    let mut rows = vec![];
+    if !items.is_empty() {
+        rows.push(Row::ActionList(items));
+    }
+    rows.push(Row::InlineField(TextField::new(
+        "Base glyph",
+        "Glyph name",
+        app.inspector.component_base_buf.clone(),
+        |app, value| app.inspector.component_base_buf = value,
+    )));
+    rows.push(Row::Secondary {
+        text: "Add".into(),
+        on_click: click(|app| {
+            app.command_add_component();
+        }),
+    });
+    if let Some(aligned) = app.session.selected_component_aligned() {
+        rows.push(Row::Secondary {
+            text: if aligned { "Unlock" } else { "Lock" }.into(),
+            on_click: click(|app| {
+                app.command_toggle_component_alignment();
+            }),
+        });
+        rows.push(Row::ButtonRow([
+            RowButton::new("Duplicate", |app| {
+                app.apply_op(|session| session.duplicate());
+            }),
+            RowButton::new("Delete", |app| {
+                app.apply_op(|session| session.delete_selected());
+            }),
+        ]));
+    }
+    if app.session.outline_is_empty() {
+        rows.push(Row::meta("No contours or components".into()));
+    }
+    portal(recipes::section_of(app, "Shapes", "Shapes", vec![Group::new("", rows)]).mount())
+}
+
+/// One navigation strip for the font, node, and glyph workspaces: a row of equal icon
+/// buttons, where the open one takes the panel's face and the others stay dimmer.
+fn rail_tabs(app: &Workspace, editing: bool) -> impl WidgetView<Workspace> + use<> {
+    let tabs = [
+        Some(("hyperpen", Rail::Glyphs, false)),
+        editing.then_some(("shapes", Rail::Shapes, true)),
+        (!app.font.axes.is_empty()).then_some(("glyph-grid", Rail::Axes, false)),
+        Some(("invert", Rail::LocalAi, false)),
+        Some(("text", Rail::Chat, true)),
+        Some(("save", Rail::Scripts, true)),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|(icon, rail, fills_frame)| navigation::IconTab {
+        icon,
+        name: rail_name(rail, editing),
+        fills_frame,
+        selected: app.rail == rail
+            || (!editing && app.rail == Rail::Shapes && rail == Rail::Glyphs),
+        on_select: click(move |app| app.rail = rail),
+    })
+    .collect();
+    navigation::icon_tabs(&app.palette, tabs)
+}
+
+/// The glyph grid owns its cell inset.
+fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    let cells = app.filtered_cells();
+    let count = cells.len();
+    let current = match app.mode {
+        Mode::Editor(index) => Some(index),
+        _ => None,
+    };
+    let view = grid(
+        cells,
+        app.rail_cell_metrics(),
+        app.palette.clone(),
+        current,
+        app.multi_selected.clone(),
+        |app: &mut Workspace, event| match event {
+            GridEvent::Selected { index, cmd, shift } => app.grid_pick(index, cmd, shift),
+            GridEvent::Open(index) => app.open_glyph(index),
+        },
+    );
+    let status = navigation::scale_status(
+        &app.palette,
+        format!("{count} glyphs"),
+        RAIL_CELL_MIN..=RAIL_CELL_MAX,
+        app.rail_cell_size,
+        |app, value| app.rail_cell_size = value,
+    );
+    navigation::filter_rail(&app.palette, glyph_search(app), view, Some(status))
+}
+
+/// What a rail panel is called: the accessible name of its tab, and its name in tests and docs.
+/// The name is not drawn; the tab icon is the visible label.
+pub(crate) fn rail_name(rail: Rail, editing: bool) -> &'static str {
+    match rail {
+        Rail::Glyphs if editing => "Glyph grid",
+        Rail::Glyphs => "Glyphs",
+        Rail::Shapes => "Shapes",
+        Rail::Axes => "Axes",
+        Rail::LocalAi => "Local AI",
+        Rail::Chat => "Chat",
+        Rail::Scripts => "Scripts",
+    }
+}
+
+fn axes_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    portal(recipes::panel_stack((
+        axes_section(app, "Axes"),
+        crate::application::views::panels::sections::masters_section(app),
+    )))
+    .trailing_rule_clearance(app.palette.layout.panel_inset)
+    .constrain_horizontal(true)
+}
+
+pub(crate) fn editor_nav(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    // Each pane owns its inset: the grid fills the rail, Axes uses the section
+    // recipe, and standalone tool panes retain their own Region::Panel inset.
+    let content = match app.rail {
+        Rail::Glyphs => editor_glyph_rail(app).boxed(),
+        Rail::Axes => axes_rail(app).boxed(),
+        Rail::LocalAi => local_ai_panel(app).boxed(),
+        Rail::Shapes => shapes_panel(app).boxed(),
+        Rail::Chat => chat_panel(app).boxed(),
+        Rail::Scripts => scripts_panel(app).boxed(),
+    };
+    navigation::rail_frame(rail_tabs(app, true), content)
+}
+
+/// The longest tab label in characters, before the ellipsis.
+const TAB_LABEL_CHARS: usize = 24;
+
+/// A one-line tab label: the first line of the text, or the glyph name when there is no text.
+/// A label with a line break would make the chip two rows high in the title bar.
+fn tab_label(text: &str, glyph_name: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return glyph_name.to_string();
+    };
+    let more = lines.next().is_some();
+    let mut label: String = first.chars().take(TAB_LABEL_CHARS).collect();
+    if more || first.chars().count() > TAB_LABEL_CHARS {
+        label.push('…');
+    }
+    label
+}
+
+pub(crate) fn tab_strip(app: &Workspace, ground: Ground) -> impl WidgetView<Workspace> + use<> {
+    use navigation::{DocumentTab, TextTab};
+    let editing = matches!(app.mode, Mode::Editor(_));
+    let closable = app.tabs.len() > 1;
+    let tabs = app
+        .tabs
+        .iter()
+        .enumerate()
+        .map(|(index, tab)| DocumentTab {
+            tab: TextTab {
+                name: tab_label(&tab.text_context.editor_text, &tab.session.glyph_name),
+                selected: editing && index == app.active_tab,
+                on_select: click(move |app| app.activate_tab(index)),
+            },
+            on_close: closable.then(|| click(move |app| app.close_tab(index))),
+        })
+        .collect();
+    navigation::document_tabs(
+        &app.palette,
+        ground,
+        [
+            TextTab {
+                name: "Font".into(),
+                selected: matches!(app.mode, Mode::Overview),
+                on_select: click(Workspace::back_to_overview),
+            },
+            TextTab {
+                name: "Graph".into(),
+                selected: matches!(app.mode, Mode::Graph),
+                on_select: click(Workspace::enter_graph_mode),
+            },
+        ],
+        tabs,
+        click(Workspace::new_tab),
+    )
+}
+
+/// One folding sidebar group: a header that toggles, and its rows.
+///
+/// This cannot be a closure inside `sidebar`, because the three groups
+/// hold three different row types and a closure cannot be generic. It is
+/// a small thing, and it is the shape of most of the scaffolding in this
+/// build: anything that takes children has to be a named generic
+/// function with a `Send + Sync` bound on the sequence.
+pub(crate) fn sidebar_group<V>(
+    app: &Workspace,
+    title: &'static str,
+    rows: Vec<V>,
+) -> impl WidgetView<Workspace> + use<V>
+where
+    V: WidgetView<Workspace> + 'static,
+{
+    recipes::list_section(app, title, title, rows)
+}
+
+pub(crate) fn sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    let content = match app.rail {
+        Rail::Axes if !app.font.axes.is_empty() => axes_rail(app).boxed(),
+        Rail::LocalAi => local_ai_panel(app).boxed(),
+        Rail::Chat => chat_panel(app).boxed(),
+        Rail::Scripts => scripts_panel(app).boxed(),
+        _ => category_sidebar(app).boxed(),
+    };
+    navigation::rail_frame(rail_tabs(app, false), content)
+}
+
+fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    use xilem::core::one_of::Either;
+    let pal = &app.palette;
+
+    let cats = GlyphCategory::all_categories();
+    // Categories: a chevron on one with subfilters, a bullet on one
+    // without. Clicking a selected expandable row folds it, as the
+    // GPUI sidebar does; the rows under it are bulleted leaves.
+    let mut cat_rows: Vec<_> = Vec::new();
+    for c in cats.iter().copied().filter(|c| app.category_count(*c) > 0) {
+        let subs = runebender::ui::sidebar::category_subfilters(c.display_name());
+        let key = c.display_name();
+        let open = app.filters.expanded_categories.contains(key);
+        let selected = app.filters.sel == Sel::Category(c)
+            || matches!(app.filters.sel, Sel::Subfilter(cat, _) if cat == c);
+        let marker = if subs.is_empty() {
+            recipes::Marker::Bullet
+        } else if open {
+            recipes::Marker::Open
+        } else {
+            recipes::Marker::Closed
+        };
+        cat_rows.push(Either::A(recipes::list_row_marked(
+            pal,
+            marker,
+            c.display_name().to_string(),
+            format!("{}", app.category_count(c)),
+            app.filters.sel == Sel::Category(c),
+            move |app: &mut Workspace| {
+                if selected && !subs.is_empty() && !app.filters.expanded_categories.remove(key) {
+                    app.filters.expanded_categories.insert(key);
+                }
+                app.filters.sel = Sel::Category(c);
+            },
+        )));
+        if open {
+            for (sub, sub_label) in subs {
+                cat_rows.push(Either::B(recipes::list_row_marked(
+                    pal,
+                    recipes::Marker::Bullet,
+                    (*sub_label).to_string(),
+                    format!("{}", app.subfilter_count(c, sub)),
+                    app.filters.sel == Sel::Subfilter(c, sub),
+                    move |app: &mut Workspace| app.filters.sel = Sel::Subfilter(c, sub),
+                )));
+            }
+        }
+    }
+
+    // Languages: script groups with their coverage sets under them.
+    let mut lang_rows: Vec<_> = Vec::new();
+    for (i, g) in runebender::ui::sidebar::language_groups()
+        .iter()
+        .enumerate()
+    {
+        let open = app.filters.expanded_scripts.contains(&i);
+        let selected = app.filters.sel == Sel::Language(i)
+            || matches!(app.filters.sel, Sel::LanguageFilter(gi, _) if gi == i);
+        let marker = if g.filters.is_empty() {
+            recipes::Marker::Bullet
+        } else if open {
+            recipes::Marker::Open
+        } else {
+            recipes::Marker::Closed
+        };
+        let expandable = !g.filters.is_empty();
+        lang_rows.push(Either::A(recipes::list_row_marked(
+            pal,
+            marker,
+            g.label.clone(),
+            format!("{}", app.language_count(i)),
+            app.filters.sel == Sel::Language(i),
+            move |app: &mut Workspace| {
+                if expandable {
+                    if selected {
+                        if !app.filters.expanded_scripts.remove(&i) {
+                            app.filters.expanded_scripts.insert(i);
+                        }
+                    } else {
+                        app.filters.expanded_scripts.insert(i);
+                    }
+                }
+                app.filters.sel = Sel::Language(i);
+            },
+        )));
+        if open {
+            for (fi, f) in g.filters.iter().enumerate() {
+                let (present, expected) = app.language_filter_count(i, fi);
+                let count = match expected {
+                    Some(e) => format!("{present}/{e}"),
+                    None => format!("{present}"),
+                };
+                lang_rows.push(Either::B(recipes::list_row_marked(
+                    pal,
+                    recipes::Marker::Bullet,
+                    f.label.clone(),
+                    count,
+                    app.filters.sel == Sel::LanguageFilter(i, fi),
+                    move |app: &mut Workspace| app.filters.sel = Sel::LanguageFilter(i, fi),
+                )));
+            }
+        }
+    }
+
+    let filter_rows: Vec<_> = runebender::ui::sidebar::builtin_filters()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, b)| {
+            let gs = b.glyphset.as_ref()?;
+            let expected = gs
+                .expected_count
+                .unwrap_or(gs.glyph_names.len().max(gs.targets.len()));
+            // A row that is short of its target gets a plus that adds
+            // the glyphs it is missing, named and encoded, to every
+            // master. Selecting the row and filling it are different
+            // buttons on purpose: one is navigation, one writes.
+            // No plus in the row: filter rows are
+            // plain, and generating the missing glyphs is a command.
+            let count = format!("{}/{}", app.filter_present(i), expected);
+            let selected = app.filters.sel == Sel::Filter(i);
+            Some(recipes::list_row(
+                pal,
+                b.label.clone(),
+                count,
+                selected,
+                move |app: &mut Workspace| app.filters.sel = Sel::Filter(i),
+            ))
+        })
+        .collect();
+
+    let total = |name, value| navigation::list_total(pal, name, value).boxed();
+    let mut filters = vec![
+        total("Exporting glyphs", app.font.exporting_count()),
+        total("Incompatible masters", app.font.incompatible_count()),
+    ];
+    filters.extend(filter_rows.into_iter().map(|view| view.boxed()));
+    let continuation = crate::application::views::modes::specimen::spacing_canvas(app);
+    let has_continuation = continuation.is_some();
+    let content = recipes::panel_stack((
+        sidebar_group(app, "Categories", cat_rows),
+        (!lang_rows.is_empty()).then(|| sidebar_group(app, "Global Scripts", lang_rows)),
+        sidebar_group(app, "Filters", filters),
+        crate::application::views::modes::specimen::glyph_specimen(app),
+        continuation.map(|view| view.flex(1.0)),
+    ));
+    let query = app.filters.filter.trim();
+    let create = (!query.is_empty() && app.font.index_of(query).is_none())
+        .then(|| recipes::action(pal, format!("+ New {query}"), Workspace::new_glyph));
+    let search = navigation::filter_header(glyph_search(app), create);
+    let body = navigation::scroll_list(pal, content, has_continuation);
+    navigation::filter_rail(pal, search, body, None::<xilem::view::Label>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tab_label;
+
+    #[test]
+    fn a_tab_label_is_one_line() {
+        assert_eq!(tab_label("", "reh-ar.fina"), "reh-ar.fina");
+        assert_eq!(tab_label("Hamburg", "a"), "Hamburg");
+        assert_eq!(tab_label("וירטואה\nفيرتوا", "a"), "וירטואה…");
+        assert_eq!(tab_label("\n  \nHamburg", "a"), "Hamburg");
+        let long = "a".repeat(30);
+        assert_eq!(tab_label(&long, "a"), format!("{}…", "a".repeat(24)));
+    }
+}

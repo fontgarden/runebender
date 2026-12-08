@@ -441,7 +441,7 @@ mod tests {
         let three = even_row((0..3).map(tab).collect(), 6.0, 6.0);
         let (pod, mut state) = three.build(&mut ctx, &mut clicked);
         let mut harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             pod.new_widget,
             (200, 40),
         );
@@ -505,7 +505,7 @@ mod tests {
         );
         let (pod, _) = View::<(), (), ViewCtx>::build(&view, &mut ctx, &mut ());
         let mut harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             pod.new_widget,
             (100, 100),
         );
@@ -545,7 +545,7 @@ mod tests {
         let (pod, _) = View::<(), (), ViewCtx>::build(&view, &mut ctx, &mut ());
         // 244 - 12 inset - 24 gaps leaves 208, which five slots cannot share evenly.
         let harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             pod.new_widget,
             (244, 38),
         );

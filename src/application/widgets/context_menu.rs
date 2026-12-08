@@ -32,8 +32,8 @@ use masonry::kurbo::{Axis, Point, Rect, Size, Stroke};
 use masonry::layout::{LenReq, Length};
 
 use crate::application::design::theme::Palette;
-use crate::application::view::canvas::editor::EditorWidget;
-use crate::application::view::canvas::graph::GraphWidget;
+use crate::application::views::modes::glyph_editor::EditorWidget;
+use crate::application::views::modes::node_graph::GraphWidget;
 use crate::application::widgets::text_label::{self, Anchor};
 use runebender::outline::glyph_paths::round_units;
 

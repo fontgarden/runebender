@@ -433,8 +433,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::view::panels::sections::coordinates_section;
-    use crate::application::view::render::panel_resize_tests_support::workspace_for_layout;
+    use crate::application::views::panels::sections::coordinates_section;
+    use crate::application::views::render::panel_resize_tests_support::workspace_for_layout;
     use xilem::view::sized_box;
 
     #[test]
@@ -442,7 +442,7 @@ mod tests {
         let light = Arc::new(Palette::load("light"));
         let gray = Arc::new(Palette::load("gray"));
         let field = |_: &mut Arc<Palette>| {
-            sized_box(crate::application::view::text_input(
+            sized_box(crate::application::views::text_input(
                 String::new(),
                 |_, _| (),
             ))

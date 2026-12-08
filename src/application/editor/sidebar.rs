@@ -5,7 +5,7 @@
 
 use crate::application::design;
 use crate::application::font_model as model;
-use crate::application::view::canvas::grid::{Cell, CellMetrics};
+use crate::application::views::modes::glyph_grid::{Cell, CellMetrics};
 use crate::application::workspace::{FilteredKey, Mode, Sel, Sort, Workspace};
 use runebender::GlyphCategory;
 use runebender::outline::glyph_paths::round_units;

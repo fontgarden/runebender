@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::application::editor::tools::review::ReviewMode;
-use crate::application::view::canvas::proof::{
+use crate::application::views::modes::proof::{
     comparison_bounds, comparison_transforms, references,
 };
 use crate::application::workspace::Workspace;

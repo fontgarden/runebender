@@ -22,7 +22,7 @@ use crate::application::platform::script_jobs::{
     ScriptJobCancelOutcome, ScriptJobConfig, ScriptJobHandle, ScriptJobOutcome, ScriptJobQueue,
     ScriptJobRequest, ScriptJobStatus,
 };
-use crate::application::view::panels::tabs::Rail;
+use crate::application::views::panels::tabs::Rail;
 use crate::application::workspace::{Mode, Workspace};
 
 /// A complete Python artifact offered by chat.

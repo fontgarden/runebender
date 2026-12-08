@@ -264,7 +264,7 @@ mod tests {
         contents: String,
     ) -> impl WidgetView<String, Widget = InputTypography> + use<> {
         input_typography(
-            crate::application::view::text_input(contents, |value: &mut String, next| {
+            crate::application::views::text_input(contents, |value: &mut String, next| {
                 *value = next;
             })
             .placeholder("Glyph name")
@@ -284,7 +284,7 @@ mod tests {
             let mut view = themed_input(&Palette::load("light-gray"), value.clone());
             let (pod, mut state) = view.build(&mut ctx, &mut value);
             let mut harness = TestHarness::create_with_size(
-                crate::application::view::default_property_set(),
+                crate::application::views::default_property_set(),
                 pod.new_widget,
                 (280, 28),
             );
@@ -349,7 +349,7 @@ mod tests {
                 let mut fresh_ctx = context();
                 let (fresh_pod, _) = fresh.build(&mut fresh_ctx, &mut value);
                 let mut fresh_harness = TestHarness::create_with_size(
-                    crate::application::view::default_property_set(),
+                    crate::application::views::default_property_set(),
                     fresh_pod.new_widget,
                     (280, 28),
                 );
@@ -410,7 +410,7 @@ mod tests {
             .prepare()
             .with_props(PlaceholderColor::new(Color::BLACK));
         let mut harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             InputTypography {
                 child: input.to_pod(),
                 text_color: Color::BLACK,
@@ -457,7 +457,7 @@ mod tests {
             .prepare()
             .with_props(PlaceholderColor::new(Color::BLACK));
         let mut harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             InputTypography {
                 child: input.to_pod(),
                 text_color: Color::BLACK,
@@ -499,7 +499,7 @@ mod tests {
                 Arc::new(Palette::load("gray")),
                 Color::BLACK,
                 |_| {
-                    xilem::view::sized_box(crate::application::view::text_input(
+                    xilem::view::sized_box(crate::application::views::text_input(
                         contents.to_owned(),
                         |_, _| (),
                     ))

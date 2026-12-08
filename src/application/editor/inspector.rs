@@ -5,9 +5,9 @@
 
 use crate::application::editor::session::{Session, semantic_mark};
 use crate::application::font_model::FontModel;
-use crate::application::view::canvas;
-use crate::application::view::canvas::grid::cells_of;
-use crate::application::view::panels::sections::metric_bufs;
+use crate::application::views::modes;
+use crate::application::views::modes::glyph_grid::cells_of;
+use crate::application::views::panels::sections::metric_bufs;
 #[cfg(unix)]
 use crate::application::workspace::Tool;
 use crate::application::workspace::{DocumentGroupScope, Mode, Workspace};
@@ -97,9 +97,9 @@ impl Workspace {
 
     /// What sits under the drawing: the background layer if it is turned
     /// on, and the reference glyph if one is named.
-    pub(crate) fn underlay(&self) -> canvas::editor::Underlay {
+    pub(crate) fn underlay(&self) -> modes::glyph_editor::Underlay {
         if !matches!(self.mode, Mode::Editor(_)) {
-            return canvas::editor::Underlay::default();
+            return modes::glyph_editor::Underlay::default();
         }
         let background = self
             .show_background
@@ -131,7 +131,7 @@ impl Workspace {
         } else {
             Vec::new()
         };
-        canvas::editor::Underlay {
+        modes::glyph_editor::Underlay {
             background,
             reference,
             comparison_anchors: self

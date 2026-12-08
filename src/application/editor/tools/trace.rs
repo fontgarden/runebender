@@ -10,7 +10,7 @@
 //! the decoded picture the canvas draws, and the commands.
 
 use crate::application::platform::dialogs;
-use crate::application::view::canvas::editor::PlacedImage;
+use crate::application::views::modes::glyph_editor::PlacedImage;
 use crate::application::workspace::{Mode, Workspace};
 use masonry::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
 use runebender::formats::image_trace::{PlacedTraceOptions, trace_image_placed};

@@ -1406,7 +1406,7 @@ mod tests {
                 background,
                 |workspace: &mut Workspace| {
                     xilem::view::sized_box(
-                        crate::application::view::render::app_logic(workspace).boxed(),
+                        crate::application::views::render::app_logic(workspace).boxed(),
                     )
                 },
                 (1440, 900),

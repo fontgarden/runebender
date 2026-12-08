@@ -24,6 +24,6 @@ pub(crate) mod launch_options;
 pub(crate) mod local_models;
 pub(crate) mod pieces;
 pub(crate) mod platform;
-pub(crate) mod view;
+pub(crate) mod views;
 pub(crate) mod widgets;
 pub(crate) mod workspace;

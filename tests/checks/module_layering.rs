@@ -62,7 +62,7 @@ const APPLICATION_ORDER: &[&str] = &[
     "actions",
     "platform",
     "editor",
-    "view",
+    "views",
     "cli",
     "launch",
     "browser",
@@ -86,13 +86,13 @@ const LIBRARY_BACK_EDGES: &[(&str, &str, usize)] = &[
 /// Permitted back edges between application modules, in the form of [`LIBRARY_BACK_EDGES`].
 const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("widgets", "workspace", 18),
-    ("editor", "view", 16),
+    ("editor", "views", 16),
     ("platform", "editor", 16),
     ("workspace", "editor", 13),
     ("workspace", "platform", 8),
-    ("platform", "view", 7),
+    ("platform", "views", 7),
     ("widgets", "actions", 6),
-    ("widgets", "view", 6),
+    ("widgets", "views", 6),
     ("actions", "platform", 4),
     ("actions", "editor", 3),
     ("design::recipes", "workspace", 3),
@@ -105,7 +105,7 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("widgets", "design::recipes", 1),
     ("widgets", "platform", 1),
     ("workspace", "browser", 1),
-    ("workspace", "view", 1),
+    ("workspace", "views", 1),
     // 21 pairs, 115 references
 ];
 

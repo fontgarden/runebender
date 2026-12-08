@@ -414,7 +414,7 @@ mod tests {
 
     fn harness() -> TestHarness<GestureSliderWidget> {
         TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             GestureSliderWidget {
                 child: Slider::new(0.0, 100.0, 25.0)
                     .with_step(5.0)

@@ -4,7 +4,7 @@
 //! Live metaball selection, gestures, and inspector commands.
 
 use crate::application::editor::session::Session;
-use crate::application::view::canvas::grid::cells_of;
+use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{DocumentGroupScope, Mode, Workspace};
 use runebender::formats::metadata::metaballs::{Metaball, MetaballGroup};
 use runebender::outline::metaballs::OutlineOptions;
@@ -567,7 +567,7 @@ mod tests {
                     app,
                     background,
                     |app| {
-                        xilem::view::sized_box(crate::application::view::panels::metaballs::panel(
+                        xilem::view::sized_box(crate::application::views::panels::metaballs::panel(
                             app,
                         ))
                     },

@@ -422,7 +422,7 @@ mod tests {
         ));
         let id = widget.id();
         let harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             widget,
             (200, 40),
         );

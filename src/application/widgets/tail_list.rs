@@ -504,10 +504,10 @@ mod tests {
     #[test]
     fn the_newest_row_sits_on_the_bottom_and_a_cut_row_is_not_shown() {
         let view = tail_list(rows(20), 8.0);
-        let mut ctx = crate::application::view::render::panel_resize_tests_support::context();
+        let mut ctx = crate::application::views::render::panel_resize_tests_support::context();
         let (pod, _) = View::<(), (), ViewCtx>::build(&view, &mut ctx, &mut ());
         let harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             pod.new_widget,
             (200, 150),
         );

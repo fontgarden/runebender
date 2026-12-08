@@ -28,7 +28,7 @@ use crate::application::workspace::DocumentGroupScope;
 
 use crate::application::editor::session::Session;
 use crate::application::font_model::FontModel;
-use crate::application::view::canvas::grid::cells_of;
+use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{Mode, Workspace};
 
 /// One task as `font-ml tasks --json` describes it, kept to what a

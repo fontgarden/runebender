@@ -14,7 +14,7 @@ use crate::application::editor::session::Session;
 use crate::application::editor::tools::{chat, graph, local_ai, scripts, sketch, voice};
 use crate::application::font_model::FontModel;
 use crate::application::platform::{dialogs, export, script_jobs};
-use crate::application::view::canvas::grid::Cell;
+use crate::application::views::modes::glyph_grid::Cell;
 use runebender::GlyphCategory;
 use runebender::analysis::google_fonts::{QaProfile, QaReport, Severity};
 use std::borrow::Cow;

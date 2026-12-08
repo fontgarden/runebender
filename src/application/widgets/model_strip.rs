@@ -124,7 +124,7 @@ impl ModelStripWidget {
             )
             .reduce(|bounds, next| bounds.union(next))
             .unwrap_or(Rect::ZERO);
-        crate::application::view::panels::preview::proof_transform(bounds, 0.0, self.size)
+        crate::application::views::panels::preview::proof_transform(bounds, 0.0, self.size)
     }
 
     /// The caret index whose node is nearest `at`.
@@ -604,7 +604,7 @@ mod tests {
             pointer: Point::ZERO,
         };
         let mut harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             NewWidget::new(widget),
             (300, 100),
         );

@@ -223,10 +223,10 @@ mod tests {
             sized_box(label("Thinking")).padding(crate::application::design::Space::Md),
             style(),
         );
-        let mut ctx = crate::application::view::render::panel_resize_tests_support::context();
+        let mut ctx = crate::application::views::render::panel_resize_tests_support::context();
         let (pod, _) = View::<(), (), ViewCtx>::build(&view, &mut ctx, &mut ());
         let mut harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             pod.new_widget,
             (200, 40),
         );

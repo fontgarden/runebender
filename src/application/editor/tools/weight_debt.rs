@@ -22,7 +22,7 @@ use runebender::outline::embolden;
 use runebender::workflows::process::{OutputStream, ProcessCancellation, ProcessLimits};
 
 use crate::application::editor::session::semantic_mark;
-use crate::application::view::canvas::grid::cells_of;
+use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{Mode, Workspace};
 
 /// The proposal task of a no-model draft. Distinct from font-ml's

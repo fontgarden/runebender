@@ -155,7 +155,7 @@ pub(crate) struct Mapping {
 }
 impl Mapping {
     pub(crate) fn slots(&self, size: Size) -> Vec<(String, kurbo::Affine)> {
-        let (l, r) = crate::application::view::canvas::proof::comparison_transforms(
+        let (l, r) = crate::application::views::modes::proof::comparison_transforms(
             self.bounds,
             size,
             self.paired,

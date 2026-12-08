@@ -218,11 +218,11 @@ fn masonry_buttons_and_background_properties_are_counted() {
 
 /// Bypasses that predate this gate, by file and rule. Shrink, never grow.
 const BUDGET: &[(&str, &str, usize)] = &[
-    ("view/canvas/editor/mod.rs", "literal dimension", 1),
-    ("view/canvas/graph.rs", "literal dimension", 2),
-    ("view/canvas/grid.rs", "literal dimension", 1),
-    ("view/canvas/specimen.rs", "literal dimension", 1),
-    ("view/panels/graph.rs", "literal dimension", 1),
+    ("views/modes/glyph_editor/mod.rs", "literal dimension", 1),
+    ("views/modes/node_graph.rs", "literal dimension", 2),
+    ("views/modes/glyph_grid.rs", "literal dimension", 1),
+    ("views/modes/specimen.rs", "literal dimension", 1),
+    ("views/panels/graph.rs", "literal dimension", 1),
     // The native command picker constructs its panel and result list directly in Masonry.
     ("widgets/command_picker.rs", "local face", 1),
     ("widgets/command_picker.rs", "stock button", 1),
@@ -231,17 +231,17 @@ const BUDGET: &[(&str, &str, usize)] = &[
     // The editor canvas draws many overlays (selection, warnings,
     // kerning, metrics), each faded for its own reason. Name them as
     // `areas::editor` overrides rather than raising these numbers.
-    ("view/canvas/editor/ai_shapes.rs", "literal opacity", 1),
-    ("view/canvas/editor/ai_shapes.rs", "literal stroke", 1),
-    ("view/canvas/editor/labels.rs", "literal opacity", 7),
-    ("view/canvas/editor/labels.rs", "literal stroke", 1),
-    ("view/canvas/editor/metrics_card.rs", "literal opacity", 1),
-    ("view/canvas/editor/paint.rs", "literal opacity", 16),
-    ("view/canvas/editor/paint.rs", "literal stroke", 5),
-    ("view/chrome.rs", "local face", 1),
-    ("view/panels/graph.rs", "local face", 3),
-    ("view/panels/preview.rs", "local face", 3),
-    ("view/render.rs", "local face", 4),
+    ("views/modes/glyph_editor/ai_shapes.rs", "literal opacity", 1),
+    ("views/modes/glyph_editor/ai_shapes.rs", "literal stroke", 1),
+    ("views/modes/glyph_editor/labels.rs", "literal opacity", 7),
+    ("views/modes/glyph_editor/labels.rs", "literal stroke", 1),
+    ("views/modes/glyph_editor/metrics_card.rs", "literal opacity", 1),
+    ("views/modes/glyph_editor/paint.rs", "literal opacity", 16),
+    ("views/modes/glyph_editor/paint.rs", "literal stroke", 5),
+    ("views/chrome.rs", "local face", 1),
+    ("views/panels/graph.rs", "local face", 3),
+    ("views/panels/preview.rs", "local face", 3),
+    ("views/render.rs", "local face", 4),
 ];
 
 fn application_dir() -> PathBuf {

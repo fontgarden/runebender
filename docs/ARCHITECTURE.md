@@ -67,14 +67,14 @@ Each module is below `src/application`.
 `design` and `design::recipes` are two layers, because the widgets use the first and the second uses the widgets.
 
 <!-- check: application-order -->
-Application order: `design`, `app_action`, `launch_options`, `widgets`, `design::recipes`, `local_models`, `pieces`, `font_model`, `workspace`, `actions`, `platform`, `editor`, `view`, `cli`, `launch`, `browser`.
+Application order: `design`, `app_action`, `launch_options`, `widgets`, `design::recipes`, `local_models`, `pieces`, `font_model`, `workspace`, `actions`, `platform`, `editor`, `views`, `cli`, `launch`, `browser`.
 <!-- end -->
 
 | Order | Module | Path | Responsibility |
 |---|---|---|---|
 | 1 | `design` | `src/application/design` | The design system without the recipes: the `Palette`, the scales, the control states, the control widgets, the themed stock widgets and the area exceptions. |
 | 2 | `app_action` | `src/application/app_action.rs` | `AppAction`: the workspace-level actions that shortcuts and menu items fire. |
-| 3 | `launch_options` | `src/application/launch_options.rs` | Parse the capture and scene variables into shared choices; `view/launch_scene.rs` applies them to a workspace. |
+| 3 | `launch_options` | `src/application/launch_options.rs` | Parse the capture and scene variables into shared choices; `views/launch_scene.rs` applies them to a workspace. |
 | 4 | `widgets` | `src/application/widgets` | The Masonry widgets that the editor owns, and the shortcut host. |
 | 5 | `design::recipes` | `src/application/design/recipes` | Panel sections, rows, fields and the proof page blocks. |
 | 6 | `local_models` | `src/application/local_models.rs` | Discovery of local model packages. |
@@ -84,7 +84,7 @@ Application order: `design`, `app_action`, `launch_options`, `widgets`, `design:
 | 10 | `actions` | `src/application/actions.rs` | The `ACTIONS` table for the menus and the keymap, and the native menu bar. |
 | 11 | `platform` | `src/application/platform` | Files, dialogs, file watching, export, browser font worker bindings, configuration, themes, updates, headless capture, script jobs, and the live editor host. |
 | 12 | `editor` | `src/application/editor` | Commands, edit sessions, the inspector fields, history, and the tools. |
-| 13 | `view` | `src/application/view` | The canvases, the panels, the window chrome and the render tree. |
+| 13 | `views` | `src/application/views` | The center modes, the panels, the window chrome and the render tree. |
 | 14 | `cli` | `src/application/cli.rs` | Argument parsing and the headless subcommands. |
 | 15 | `launch` | `src/application/launch.rs` | The event loop, the window and the first frame. |
 | 16 | `browser` | `src/application/browser.rs` | The Wasm host presents the shared widget scene, exposes its AccessKit tree, and registers the preview worker for each opened document. The surface and accessibility adapters live in `src/application/browser`. |
@@ -178,13 +178,13 @@ Each directory under `src` has one row.
 | `src/application/editor/tools/graph` | The node graph in the editor: the open graph, its controls, the live executor, tracing and the workspace state. |
 | `src/application/platform` | One file for each service outside the window. |
 | `src/application/platform/host` | Native workspace command regression tests. |
-| `src/application/view` | `src/application/view/render.rs` builds the frame, and `src/application/view/chrome.rs` builds the bars around the canvas. |
-| `src/application/view/canvas` | The center canvases: the glyph grid, the glyph list, the glyph editor, the graph, the proof and the specimen. |
-| `src/application/view/canvas/editor` | The glyph editor widget: pointer and keyboard input, painting, and the Xilem view. |
-| `src/application/view/canvas/editor/tools` | One module per edit canvas tool, with its press, hover, drag, release and key handlers. |
-| `src/application/view/canvas/editor/tests` | Unit tests of the glyph editor widget. |
-| `src/application/view/canvas/proof` | The reading proof and the reference font cards. |
-| `src/application/view/panels` | The side panels, one file for each region or feature. |
+| `src/application/views` | `src/application/views/render.rs` builds the frame, and `src/application/views/chrome.rs` builds the bars around the center mode. |
+| `src/application/views/modes` | The center workspace modes: the glyph grid, the glyph list, the glyph editor, the node graph, the proof and the specimen. |
+| `src/application/views/modes/glyph_editor` | The glyph editor widget: pointer and keyboard input, painting, and the Xilem view. |
+| `src/application/views/modes/glyph_editor/tools` | One module per edit mode tool, with its press, hover, drag, release and key handlers. |
+| `src/application/views/modes/glyph_editor/tests` | Unit tests of the glyph editor widget. |
+| `src/application/views/modes/proof` | The reading proof and the reference font cards. |
+| `src/application/views/panels` | The side panels, one file for each region or feature. |
 | `src/application/widgets` | One file for each widget. |
 | `src/application/workspace` | Background completion events, document bindings, and filesystem subscriptions. |
 | `crates/runebender_core/src/automation` | One file for each tool surface, and the shared contracts. |
@@ -228,20 +228,20 @@ The other files in the row are the next ones that the change touches.
 | Font QA | `crates/runebender_core/src/analysis/google_fonts.rs` for source preflight and cmap coverage | `crates/runebender_core/src/analysis/fontspector.rs` for the embedded Google Fonts, Universal, and OpenType profiles and `crates/runebender_core/src/workflows/google_fonts.rs` for external tools. |
 | An installed proof renderer or graph tool | The renderer in `crates/runebender_core/src/formats` or graph runner in `crates/runebender_core/src/workflows/graph_run.rs` | `crates/runebender_core/src/helper_process/mod.rs` for private scratch directories and the child environment allowlist. |
 | Google Fonts preparation | `crates/runebender_core/src/analysis/google_fonts.rs` for offline font checks | `crates/runebender_core/src/formats/gftools_config.rs` for family settings, `crates/runebender_core/src/workflows/google_fonts.rs` for native family export and installed tools, and `src/application/platform/qa.rs` for live reports. |
-| Compile and export | `crates/runebender_core/src/font/compiler/mod.rs` | `src/application/platform/export.rs` and `src/application/view/panels/export.rs` for the native Export command and its panel, `preview_font` in `src/application/font_model.rs` for the preview compile. Text is not shaped by a compiled font: see `live_layout` there and `crates/runebender_core/src/text/layout_tables.rs`. |
+| Compile and export | `crates/runebender_core/src/font/compiler/mod.rs` | `src/application/platform/export.rs` and `src/application/views/panels/export.rs` for the native Export command and its panel, `preview_font` in `src/application/font_model.rs` for the preview compile. Text is not shaped by a compiled font: see `live_layout` there and `crates/runebender_core/src/text/layout_tables.rs`. |
 | Undo | `crates/runebender_core/src/font/project/timeline.rs` owns document history ordering and replay. `crates/runebender_core/src/font/project/history_api.rs` exposes the layer and metadata operations. | `undo_active_edit` in `src/application/editor/agent_history.rs` applies a transaction and restores its canvas selection. |
 | Application state | `src/application/workspace.rs` | `src/application/editor/session.rs` for one glyph tab, `src/application/font_model.rs` for caches of the font. |
 | A menu item | `ACTIONS` in `src/application/actions.rs` | `AppAction` in `src/application/app_action.rs`, `dispatch` in `src/application/editor/commands.rs`, and the command method that it calls. |
-| Canvas interaction | `src/application/view/canvas/editor/pointer.rs` | `src/application/view/canvas/editor/tools` for each tool, `src/application/view/canvas/editor/keyboard.rs`, `src/application/view/canvas/editor/paint.rs`, `src/application/view/canvas/editor/text_line.rs` for the text line during a gesture, and `src/application/editor/session.rs` for the edit. |
-| A panel section | `src/application/design/recipes/rows.rs` and `docs/UI-DESIGN.md` | The panel file in `src/application/view/panels`. `src/application/view/panels/info.rs` selects the sections of the info panel. |
+| Canvas interaction | `src/application/views/modes/glyph_editor/pointer.rs` | `src/application/views/modes/glyph_editor/tools` for each tool, `src/application/views/modes/glyph_editor/keyboard.rs`, `src/application/views/modes/glyph_editor/paint.rs`, `src/application/views/modes/glyph_editor/text_line.rs` for the text line during a gesture, and `src/application/editor/session.rs` for the edit. |
+| A panel section | `src/application/design/recipes/rows.rs` and `docs/UI-DESIGN.md` | The panel file in `src/application/views/panels`. `src/application/views/panels/info.rs` selects the sections of the info panel. |
 | Colors and sizes | The theme files in `assets/themes/default` | `crates/runebender_core/src/ui/theme.rs` for the parser, `src/application/design/theme.rs` for the `Palette`, `src/application/design/tokens.rs` for the scales, `src/application/design/areas.rs` for an exception. |
-| A background job | `with_events` in `src/application/view/background.rs` | `crates/runebender_core/src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/platform/script_jobs.rs`, and `crates/runebender_core/src/workflows/process.rs` with `crates/runebender_core/src/helper_process/process_tree.rs` for a supervised process tree. |
+| A background job | `with_events` in `src/application/views/background.rs` | `crates/runebender_core/src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/platform/script_jobs.rs`, and `crates/runebender_core/src/workflows/process.rs` with `crates/runebender_core/src/helper_process/process_tree.rs` for a supervised process tree. |
 | An agent tool | `tools` in `crates/runebender_core/src/automation/agent.rs` for a disk tool, `tools` and `call` in `crates/runebender_core/src/automation/live.rs` for a live tool | `crates/runebender_core/src/automation/tool_contracts.rs` for effects, `handle_live` in `src/application/platform/live.rs` for dispatch, `docs/LOCAL-AI.md` for the reference. |
 | The MCP transport | `src/application/cli/mcp.rs` for the stdio host | `crates/runebender_core/src/automation/live_socket.rs` for the socket mailbox, `src/application/platform/live.rs` for the editor side, `src/application/cli/mcp_install.rs` for client registration. |
 | A CLI subcommand | The `Command` enum in `src/application/cli.rs` | The file of the command group in `src/application/cli`. |
-| The node graph | `crates/runebender_core/src/workflows/graph.rs` for the model | `crates/runebender_core/src/workflows/graph_run.rs` for the disk runner, `crates/runebender_core/src/workflows/graph_session.rs` and `src/application/editor/tools/graph` for the live graph, `crates/runebender_core/src/ui/graph.rs` for layout, `src/application/view/canvas/graph.rs` for the canvas. |
+| The node graph | `crates/runebender_core/src/workflows/graph.rs` for the model | `crates/runebender_core/src/workflows/graph_run.rs` for the disk runner, `crates/runebender_core/src/workflows/graph_session.rs` and `src/application/editor/tools/graph` for the live graph, `crates/runebender_core/src/ui/graph.rs` for layout, `src/application/views/modes/node_graph.rs` for the canvas. |
 | Text | `crates/runebender_core/src/text/buffer/mod.rs` for the buffer, `crates/runebender_core/src/text/shape.rs` for shaping | `src/application/editor/tools/text.rs` for the Text tool. |
-| Kerning direction | `crates/runebender_core/src/text/kern_direction.rs` for the rules of the kerning writer of fontc | `crates/runebender_core/src/text/buffer/kerning.rs` for the pair of a kerning drag, `src/application/view/canvas/editor/metrics_card.rs` for the warning on the metrics card. |
+| Kerning direction | `crates/runebender_core/src/text/kern_direction.rs` for the rules of the kerning writer of fontc | `crates/runebender_core/src/text/buffer/kerning.rs` for the pair of a kerning drag, `src/application/views/modes/glyph_editor/metrics_card.rs` for the warning on the metrics card. |
 | Arabic feature generators | `crates/runebender_core/src/text/arabic_features.rs` | `assets/data/arabic-skeletons.toml` for the skeletons and marks of the letters, `generate_joining_features` in `src/application/editor/inspector.rs` for the feature draft of the panel, and `src/application/cli/font_commands/features.rs` for `runebender features --joining`. |
 | Mark and dot collisions | `find_collisions` in `crates/runebender_core/src/analysis/collisions.rs` | `CollisionCache` there for a line that changes during a drag, and `benches/collisions.rs` for the cost of one line. |
 | Agent spacing review | `scan_page` in `crates/runebender_core/src/analysis/spacing.rs` | `crates/runebender_core/src/analysis/spacing_sheet.rs` renders the same rows for the CLI and live MCP. |

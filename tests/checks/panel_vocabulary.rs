@@ -192,7 +192,7 @@ fn layout_constructors_are_distinguished_from_panel_and_domain_functions() {
     let raw = raw_views(
         r#"
         use crate::application::design::recipes::{self as recipe, panel_section as legacy};
-        use crate::application::view::canvas::grid::grid;
+        use crate::application::views::modes::glyph_grid::grid;
         use recipe::section_with_header_height as legacy_header;
         use xilem::view::{self as widgets, grid as layout_grid};
 
@@ -238,7 +238,7 @@ fn sizing_methods_are_counted_but_geometry_queries_are_allowed() {
 }
 
 fn panels_dir() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/application/view/panels")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/application/views/panels")
 }
 
 #[test]
@@ -297,7 +297,7 @@ fn budgeted_panels_still_exist() {
 
 #[test]
 fn nothing_in_the_view_uppercases_text() {
-    let view = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/application/view");
+    let view = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/application/views");
     let mut stack = vec![view];
     while let Some(dir) = stack.pop() {
         for entry in fs::read_dir(&dir).expect("view directory") {

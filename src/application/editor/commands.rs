@@ -7,7 +7,7 @@ use crate::application::design::theme::Palette;
 use crate::application::editor::session;
 use crate::application::editor::session::{Session, SessionSyncOutcome};
 use crate::application::platform::dialogs;
-use crate::application::view::canvas::grid::cells_of;
+use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{DocumentGroupScope, Mode, Sel, Sort, Tool, Workspace};
 use std::sync::Arc;
 

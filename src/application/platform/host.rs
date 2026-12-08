@@ -12,10 +12,10 @@ use crate::application::editor::tools::{
 };
 use crate::application::font_model::FontModel;
 use crate::application::launch_options::LaunchOptions;
-use crate::application::view::canvas;
-use crate::application::view::canvas::grid::cells_of;
-use crate::application::view::panels::sections::metric_bufs;
-use crate::application::view::panels::tabs::Rail;
+use crate::application::views::modes;
+use crate::application::views::modes::glyph_grid::cells_of;
+use crate::application::views::panels::sections::metric_bufs;
+use crate::application::views::panels::tabs::Rail;
 use crate::application::workspace::{Mode, Sel, Sort, Tab, TextContext, Tool, Workspace};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::application::{
@@ -547,7 +547,7 @@ impl Workspace {
                 proof_view: options.proof_view.is_some(),
                 proof_samples: crate::application::platform::proof_samples::ProofSamples::default(),
                 panel_sample: None,
-                panel_proof_size: canvas::specimen::LIVE_EM_DEFAULT,
+                panel_proof_size: modes::specimen::LIVE_EM_DEFAULT,
                 panel_vertical: false,
                 preview_view: crate::application::pieces::PreviewView::default(),
             },

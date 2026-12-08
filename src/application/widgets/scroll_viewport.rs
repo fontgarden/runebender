@@ -292,7 +292,7 @@ mod tests {
             let mut viewport = ScrollViewport::new(widgets::Portal::new(content));
             viewport.trailing_rule_clearance = Some(8.0);
             let mut harness = TestHarness::create_with_size(
-                crate::application::view::default_property_set(),
+                crate::application::views::default_property_set(),
                 SizedBox::new(viewport.prepare())
                     .prepare()
                     .with_props(Background::Color(ground)),
@@ -329,7 +329,7 @@ mod tests {
         let mut viewport = ScrollViewport::new(widgets::Portal::new(content));
         viewport.trailing_rule_clearance = Some(8.0);
         let mut harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             viewport.prepare().with_props(Background::Color(ground)),
             (200, 80),
         );
@@ -351,7 +351,7 @@ mod tests {
             .prepare()
             .with_props(Background::Color(fill));
         let mut harness = TestHarness::create_with_size(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             ScrollViewport::new(widgets::Portal::new(content)).prepare(),
             (200, 200),
         );

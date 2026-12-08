@@ -204,7 +204,7 @@ impl View<Workspace, (), ViewCtx> for ProofText {
 mod tests {
     use super::*;
     use crate::application::design::stock;
-    use crate::application::view::render::panel_resize_tests_support::context;
+    use crate::application::views::render::panel_resize_tests_support::context;
     use masonry::core::keyboard::{Code, Key, KeyState, KeyboardEvent, Modifiers};
     use masonry::core::{TextEvent, WidgetRef};
     use masonry_testing::TestHarness;

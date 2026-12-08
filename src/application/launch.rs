@@ -6,8 +6,8 @@
 use crate::application::launch_options::{CompileMode, LaunchOptions};
 use crate::application::platform::frame_times;
 use crate::application::platform::screenshot;
-use crate::application::view::render::root_logic;
-use crate::application::view::{UI_FONT, default_property_set};
+use crate::application::views::render::root_logic;
+use crate::application::views::{UI_FONT, default_property_set};
 use crate::application::widgets::shortcuts::PickerKey;
 use crate::application::workspace::AppState;
 use masonry::core::{ErasedAction, WidgetId};
@@ -132,7 +132,7 @@ pub(crate) fn run(
         // An open document cannot shrink the window past its panels' minimum widths.
         // The option is reactive, so collapsing a dock lowers the limit.
         let min_width = app.workspace.as_ref().map(|workspace| {
-            crate::application::view::render::workspace_min_width(
+            crate::application::views::render::workspace_min_width(
                 workspace.left_collapsed,
                 workspace.right_collapsed,
                 workspace.palette.shadow_offset,
@@ -174,7 +174,7 @@ pub(crate) fn run(
     })
     .with_font(xilem::Blob::new(Arc::new(UI_FONT)))
     .with_font(xilem::Blob::new(Arc::new(
-        crate::application::view::UI_FONT_MEDIUM,
+        crate::application::views::UI_FONT_MEDIUM,
     )))
     .with_default_base_color(initial_background);
     // The pinned Xilem WindowOptions lacks a native appearance setter.

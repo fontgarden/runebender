@@ -407,7 +407,7 @@ impl Workspace {
                     .copied()
                     .unwrap_or_else(|| self.axis_values.get(index).copied().unwrap_or(axis.default))
             });
-        crate::application::view::render::px32(weight)
+        crate::application::views::render::px32(weight)
     }
     pub(super) fn review_compiler_notification(&self) -> impl FnOnce() + Send + 'static + use<> {
         #[cfg(not(target_arch = "wasm32"))]

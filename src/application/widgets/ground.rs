@@ -257,7 +257,7 @@ mod tests {
         );
         let (pod, _) = View::<(), (), ViewCtx>::build(&view, &mut ctx, &mut ());
         let mut harness = TestHarness::create_with(
-            crate::application::view::default_property_set(),
+            crate::application::views::default_property_set(),
             pod.new_widget,
             TestHarnessParams::default()
                 .with_size((100, 100))

@@ -11,7 +11,7 @@ use runebender::font::project::{
     DocumentChange, DocumentEditHistoryReplayOutcome, EditHistoryGroupId,
 };
 
-use crate::application::view::canvas::grid::cells_of;
+use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{DocumentGroupScope, HistoryView, Mode, Workspace};
 
 impl Workspace {
@@ -71,7 +71,7 @@ impl Workspace {
         self.font.refresh_entry(index);
         if index < self.cells.len() {
             Arc::make_mut(&mut self.cells)[index] =
-                crate::application::view::canvas::grid::cell_of(&self.font, index, &self.palette);
+                crate::application::views::modes::glyph_grid::cell_of(&self.font, index, &self.palette);
         }
     }
 

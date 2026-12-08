@@ -10,8 +10,8 @@ mod gpu;
 use crate::application::design::theme::Palette;
 use crate::application::font_model::FontModel;
 use crate::application::platform::font_worker;
-use crate::application::view::UI_FONT;
-use crate::application::view::render::root_logic;
+use crate::application::views::UI_FONT;
+use crate::application::views::render::root_logic;
 use crate::application::workspace::{AppState, Mode, Workspace};
 use masonry::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
@@ -801,7 +801,7 @@ where
     root.handle_window_event(WindowEvent::EnableAccessTree);
     root.register_fonts(xilem::Blob::new(Arc::new(UI_FONT)));
     root.register_fonts(xilem::Blob::new(Arc::new(
-        crate::application::view::UI_FONT_MEDIUM,
+        crate::application::views::UI_FONT_MEDIUM,
     )));
     let mut host = Host {
         scale,
