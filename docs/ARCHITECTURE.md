@@ -163,8 +163,9 @@ Each directory under `src` has one row.
 | `crates/runebender_core/src/analysis` | One file for each type of measurement. No file here changes a font. |
 | `src/application` | The executable. `src/application/mod.rs` lists the modules. |
 | `src/application/app_action` | Shared tool, panel and preview choices used by commands and launch settings. |
-| `src/cli` | One file for each group of subcommands: agent tools, font commands, graph commands, the MCP host, the MCP installer and themes. |
-| `src/cli/font_commands` | The font subcommands: features, inspection, outlines and proposals. |
+| `src/cli` | One file or folder for each group of subcommands: `agent`, `font`, `graph`, `mcp`, `proof_check`, and `theme`. |
+| `src/cli/font` | The font subcommands: features, inspection, outlines, proposals, and QA. |
+| `src/cli/mcp` | The stdio MCP host and client installer. |
 | `src/cli/proof_check` | HarfBuzz lookup traces for a named proof case in the compiled font. |
 | `src/application/design` | The design system. See `src/application/design/mod.rs` for the module overview and `src/application/design/typography.rs` for shared text controls. |
 | `src/application/design/controls` | The pressable control widget and the icon button. |
@@ -242,12 +243,12 @@ The other files in the row are the next ones that the change touches.
 | Colors and sizes | The theme files in `assets/themes/default` | `crates/runebender_core/src/ui/theme.rs` for the parser, `src/application/design/theme.rs` for the `Palette`, `src/application/design/tokens.rs` for the scales, `src/application/design/areas.rs` for an exception. |
 | A background job | `with_events` in `src/application/views/background.rs` | `crates/runebender_core/src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/services/jobs/script_jobs.rs`, and `crates/runebender_core/src/workflows/process.rs` with `crates/runebender_core/src/helper_process/process_tree.rs` for a supervised process tree. |
 | An agent tool | `tools` in `crates/runebender_core/src/automation/agent.rs` for a disk tool, `tools` and `call` in `crates/runebender_core/src/automation/live.rs` for a live tool | `crates/runebender_core/src/automation/tool_contracts.rs` for effects, `handle_live` in `src/application/services/live/live.rs` for dispatch, `docs/LOCAL-AI.md` for the reference. |
-| The MCP transport | `src/cli/mcp.rs` for the stdio host | `crates/runebender_core/src/automation/live_socket.rs` for the socket mailbox, `src/application/services/live/live.rs` for the editor side, `src/cli/mcp_install.rs` for client registration. |
+| The MCP transport | `src/cli/mcp/mod.rs` for the stdio host | `crates/runebender_core/src/automation/live_socket.rs` for the socket mailbox, `src/application/services/live/live.rs` for the editor side, `src/cli/mcp/install.rs` for client registration. |
 | A CLI subcommand | The `Command` enum in `src/cli/mod.rs` | The file of the command group in `src/cli`. |
 | The node graph | `crates/runebender_core/src/workflows/graph.rs` for the model | `crates/runebender_core/src/workflows/graph_run.rs` for the disk runner, `crates/runebender_core/src/workflows/graph_session.rs` and `src/application/controller/features/graph` for the live graph, `crates/runebender_core/src/ui/graph.rs` for layout, `src/application/views/modes/node_graph.rs` for the canvas. |
 | Text | `crates/runebender_core/src/text/buffer/mod.rs` for the buffer, `crates/runebender_core/src/text/shape.rs` for shaping | `src/application/controller/features/text.rs` for the Text tool. |
 | Kerning direction | `crates/runebender_core/src/text/kern_direction.rs` for the rules of the kerning writer of fontc | `crates/runebender_core/src/text/buffer/kerning.rs` for the pair of a kerning drag, `src/application/views/modes/glyph_editor/metrics_card.rs` for the warning on the metrics card. |
-| Arabic feature generators | `crates/runebender_core/src/text/arabic_features.rs` | `assets/data/arabic-skeletons.toml` for the skeletons and marks of the letters, `generate_joining_features` in `src/application/controller/inspector.rs` for the feature draft of the panel, and `src/cli/font_commands/features.rs` for `runebender features --joining`. |
+| Arabic feature generators | `crates/runebender_core/src/text/arabic_features.rs` | `assets/data/arabic-skeletons.toml` for the skeletons and marks of the letters, `generate_joining_features` in `src/application/controller/inspector.rs` for the feature draft of the panel, and `src/cli/font/features.rs` for `runebender features --joining`. |
 | Mark and dot collisions | `find_collisions` in `crates/runebender_core/src/analysis/collisions.rs` | `CollisionCache` there for a line that changes during a drag, and `benches/collisions.rs` for the cost of one line. |
 | Agent spacing review | `scan_page` in `crates/runebender_core/src/analysis/spacing.rs` | `crates/runebender_core/src/analysis/spacing_sheet.rs` renders the same rows for the CLI and live MCP. |
 | Ligature anchors | `propose_ligature_anchors` in `crates/runebender_core/src/font/ligature_anchors.rs` | `classify_anchor` there for the rule of anchor names, `ligature_input_names` in `crates/runebender_core/src/text/arabic_features.rs` for the components, and `write_anchor_proposal_project` in `crates/runebender_core/src/font/proposal.rs` for the proposal layer. |

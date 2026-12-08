@@ -5,8 +5,9 @@
 
 use runebender::workflows::process::{self, ProcessCancellation, ProcessLimits, ProcessOutcome};
 
-use super::font_commands::find_font_ml;
+use super::font::find_font_ml;
 use super::*;
+use runebender::workflows::graph;
 
 #[derive(clap::Subcommand)]
 pub(super) enum GraphAction {

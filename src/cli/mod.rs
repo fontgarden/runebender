@@ -13,33 +13,30 @@
 
 use std::path::{Path, PathBuf};
 
-mod agent_commands;
-mod font_commands;
-mod graph_commands;
+mod agent;
+mod font;
+mod graph;
 mod mcp;
-mod mcp_install;
 mod output;
 mod proof_check;
 mod theme;
 
-use agent_commands::{AgentAction, agent_command};
-use font_commands::{
+use agent::{AgentAction, agent_command};
+use font::{
     BoldenArgs, CollapseMetaballsArgs, CompileArgs, ComposeArgs, FeaturesArgs, InfoArgs, ProofArgs,
     ProposalAction, ProposeArgs, bolden, collapse_metaballs, compile, compose, features, info,
     proof, proposal_command, propose,
 };
-use graph_commands::{GraphAction, graph_command};
+use graph::{GraphAction, graph_command};
 use mcp::{McpArgs, mcp_command};
 use output::{CliError, CommandOutput, CommandResult, emit, exit, push_line};
 use theme::{ThemeAction, theme_command};
 
 use clap::{Parser, Subcommand};
-use runebender::automation::agent;
 use runebender::font::compose as font_compose;
 use runebender::font::project::Project;
 use runebender::font::proposal;
 use runebender::font::variable::{GlyphLayerAddress, LayerId};
-use runebender::workflows::graph;
 use runebender::workflows::graph_run;
 use serde_json::json;
 
@@ -75,7 +72,7 @@ enum Command {
     /// Compile a UFO or Designspace with the same Rust pipeline as live preview.
     Compile(CompileArgs),
     /// Export a family with the native compiler and a saved builder configuration.
-    Export(font_commands::qa::FamilyExportArgs),
+    Export(font::qa::FamilyExportArgs),
     /// Convert all live metaballs in a UFO to cubic outlines in a new UFO.
     CollapseMetaballs(CollapseMetaballsArgs),
 
@@ -85,15 +82,15 @@ enum Command {
     /// waiting in it.
     Info(InfoArgs),
     /// Report Google Fonts preparation checks on a source, binary, or builder family.
-    Qa(font_commands::qa::QaArgs),
+    Qa(font::qa::QaArgs),
     /// Read or write a gftools builder configuration without running it.
-    GfConfig(font_commands::qa::GfConfigArgs),
+    GfConfig(font::qa::GfConfigArgs),
     /// Run gftools builder for a family and its configured output formats.
-    GfBuild(font_commands::qa::GfBuildArgs),
+    GfBuild(font::qa::GfBuildArgs),
     /// Draw a proof sheet as SVG, with metrics per glyph.
     Proof(ProofArgs),
     /// Rank spacing proof strings for one source and optionally write a review sheet.
-    SpacingScan(font_commands::SpacingScanArgs),
+    SpacingScan(font::SpacingScanArgs),
     /// Compile a UFO or designspace and check its project-owned shaping proofs.
     CheckProof(proof_check::Args),
     /// Render SVG path data in font units (y up) with the editor’s Gray thickness palette.
@@ -231,14 +228,14 @@ pub(crate) fn run() -> Startup {
     let code = match &command {
         Command::Theme { action } => emit(json, theme_command(action)),
         Command::Compile(args) => emit(json, compile(args)),
-        Command::Export(args) => emit(json, font_commands::qa::export(args)),
+        Command::Export(args) => emit(json, font::qa::export(args)),
         Command::CollapseMetaballs(args) => emit(json, collapse_metaballs(args)),
         Command::Sessions => emit(true, sessions()),
         Command::Info(args) => emit(json, info(args)),
-        Command::Qa(args) => emit(json, font_commands::qa::qa(args)),
-        Command::GfConfig(args) => emit(json, font_commands::qa::config(args)),
-        Command::GfBuild(args) => emit(json, font_commands::qa::build(args)),
-        Command::SpacingScan(args) => emit(json, font_commands::spacing_scan(args)),
+        Command::Qa(args) => emit(json, font::qa::qa(args)),
+        Command::GfConfig(args) => emit(json, font::qa::config(args)),
+        Command::GfBuild(args) => emit(json, font::qa::build(args)),
+        Command::SpacingScan(args) => emit(json, font::spacing_scan(args)),
         Command::Proof(args) => emit(json, proof(args)),
         Command::CheckProof(args) => emit(json, proof_check::check(args)),
         Command::Thickness {

@@ -3,10 +3,13 @@
 
 //! The stdio MCP host for native and live editor tools.
 
-use super::agent_commands::dispatch_call;
-use super::font_commands::proof_content;
-use super::mcp_install::{self, McpClient};
+pub(super) mod install;
+
+use super::agent::dispatch_call;
+use super::font::proof_content;
+use self::install::{self as mcp_install, McpClient};
 use super::*;
+use runebender::automation::agent;
 use runebender::automation::tool_contracts::{self, ToolSurface};
 
 /// Published and callable operations for one MCP session.
@@ -864,6 +867,7 @@ fn mcp_instructions(font: &Path) -> String {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
+use runebender::automation::agent;
 
     #[test]
     fn disk_and_live_schemas_use_gemini_compatible_keywords() {

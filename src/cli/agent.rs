@@ -6,12 +6,13 @@
 //! A disk tool that is also a command calls the command function in process and returns its
 //! JSON document, so the reach of a model is exactly the reach of the command line.
 
-use super::font_commands::{
+use super::font::{
     PROOF_COLUMNS, ProposalDiscardArgs, ProposalListArgs, proposal_discard, proposal_list,
 };
-use super::graph_commands::{GraphRunArgs, graph_run};
+use super::graph::{GraphRunArgs, graph_run};
 use super::output::document;
 use super::*;
+use runebender::automation::agent;
 
 #[derive(clap::Subcommand)]
 pub(super) enum AgentAction {
@@ -623,12 +624,12 @@ fn agent_call_value(
                 }
             },
         };
-        return document(font_commands::qa::qa_font(
+        return document(font::qa::qa_font(
             font,
             args.get("glyphset").and_then(|value| value.as_str()),
             false,
             profile,
-            font_commands::qa::FailOn::Fail,
+            font::qa::FailOn::Fail,
             None,
         ));
     }
