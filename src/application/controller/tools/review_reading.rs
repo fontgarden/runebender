@@ -7,8 +7,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 use crate::application::launch_options::CompileMode;
 #[cfg(target_arch = "wasm32")]
-use crate::application::platform::font_worker;
-use crate::application::platform::reference_fonts::References;
+use crate::application::services::font_worker;
+use crate::application::services::reference_fonts::References;
 use crate::application::workspace::Workspace;
 use runebender::font::compiler::{CompiledFont, proof};
 use runebender::text::contexts::{self, ContextMark};

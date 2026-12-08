@@ -10,7 +10,7 @@ use xilem::WidgetView;
 use xilem::core::{MessageProxy, fork};
 use xilem::view::task_raw;
 
-use crate::application::platform::reference_fonts;
+use crate::application::services::reference_fonts;
 use crate::application::workspace::notifications::{BackgroundEvent, BackgroundJob, Notifications};
 use crate::application::workspace::watch::WatchRequest;
 use crate::application::workspace::{AppState, Workspace};
@@ -41,7 +41,7 @@ pub(super) fn with_events<V: WidgetView<AppState>>(
                     };
                     let theme_proxy = proxy.clone();
                     let _theme_watch =
-                        crate::application::platform::themes::catalog().watch(move |id| {
+                        crate::application::services::themes::catalog().watch(move |id| {
                             let _ = theme_proxy.message(Wake::Theme(id));
                         });
                     let mut scheduled =

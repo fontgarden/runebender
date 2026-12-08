@@ -9,7 +9,7 @@ mod gpu;
 
 use crate::application::design::theme::Palette;
 use crate::application::font_model::FontModel;
-use crate::application::platform::font_worker;
+use crate::application::services::font_worker;
 use crate::application::views::UI_FONT;
 use crate::application::views::render::root_logic;
 use crate::application::workspace::{AppState, Mode, Workspace};

@@ -218,7 +218,7 @@ impl Workspace {
     /// Start a training run on the saved source. Unsaved edits are saved first, because the
     /// script reads the file on disk.
     pub(crate) fn command_train(&mut self) {
-        let epochs = crate::application::platform::config::neural().epochs;
+        let epochs = crate::application::services::config::neural().epochs;
         self.start_training(epochs, None);
     }
 
@@ -232,7 +232,7 @@ impl Workspace {
             self.note = "Label every letter of the sample first".into();
             return;
         }
-        let epochs = crate::application::platform::config::neural().sample_epochs;
+        let epochs = crate::application::services::config::neural().sample_epochs;
         let only = format!("{} #{}", self.session.glyph_name, position + 1);
         self.start_training(epochs, Some(only));
     }
@@ -252,7 +252,7 @@ impl Workspace {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let settings = crate::application::platform::config::neural();
+        let settings = crate::application::services::config::neural();
         let Some(checkout) = &settings.post_opentype else {
             self.note =
                 "Set [neural] post_opentype to the training checkout in the config file".into();
@@ -383,7 +383,7 @@ fn status_of(line: &str, place: &str) -> Option<String> {
 )]
 fn run(
     job: &TrainJob,
-    settings: &crate::application::platform::config::Neural,
+    settings: &crate::application::services::config::Neural,
     epochs: u32,
     only: Option<&str>,
     script: &Path,
@@ -529,7 +529,7 @@ mod tests {
             place: Arc::new(Mutex::new(String::new())),
             notifications: None,
         };
-        let settings = crate::application::platform::config::Neural {
+        let settings = crate::application::services::config::Neural {
             post_opentype: Some(dir.clone()),
             train_host: None,
             epochs: 7,

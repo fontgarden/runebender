@@ -15,7 +15,7 @@ use super::*;
 #[test]
 #[ignore = "prints frame timings for a point drag on the Virtua Grotesk sources"]
 fn frame_budget_report() {
-    use crate::application::platform::screenshot::Headless;
+    use crate::application::services::screenshot::Headless;
     use crate::application::views::render::app_logic;
     use masonry::core::{PointerButton, PointerButtonEvent, PointerEvent, PointerUpdate};
     use std::time::{Duration, Instant};

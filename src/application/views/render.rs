@@ -250,7 +250,7 @@ where
 
 pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use<> {
     use xilem::core::one_of::{Either, OneOf3};
-    crate::application::platform::frame_times::context(|| match app.mode {
+    crate::application::services::frame_times::context(|| match app.mode {
         Mode::Overview => "overview".into(),
         Mode::Editor(_) => format!("editor {} {:?}", app.session.glyph_name, app.tool),
         Mode::Graph => "graph".into(),
@@ -2186,7 +2186,7 @@ mod idle_tests {
 
     use super::app_logic;
     use super::panel_resize_tests_support::workspace_for_layout;
-    use crate::application::platform::screenshot::Headless;
+    use crate::application::services::screenshot::Headless;
     use std::time::Duration;
     use xilem::view::sized_box;
 

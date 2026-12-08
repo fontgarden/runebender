@@ -23,7 +23,7 @@ pub(crate) mod launch;
 pub(crate) mod launch_options;
 pub(crate) mod local_models;
 pub(crate) mod pieces;
-pub(crate) mod platform;
+pub(crate) mod services;
 pub(crate) mod views;
 pub(crate) mod widgets;
 pub(crate) mod workspace;

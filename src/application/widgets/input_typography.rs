@@ -495,7 +495,7 @@ mod tests {
                 std::process::id()
             ));
             let path_string = path.to_string_lossy().into_owned();
-            crate::application::platform::screenshot::render_to(
+            crate::application::services::screenshot::render_to(
                 Arc::new(Palette::load("gray")),
                 Color::BLACK,
                 |_| {

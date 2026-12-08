@@ -10,7 +10,7 @@ use crate::application::workspace::Workspace;
 use runebender::font::variable::SourceId;
 use runebender::workflows::graph_session::GraphGuard;
 
-use crate::application::platform::dialogs;
+use crate::application::services::dialogs;
 #[cfg(unix)]
 use runebender::automation::agent::ToolCall;
 use runebender::ui::graph::ImmutablePng;

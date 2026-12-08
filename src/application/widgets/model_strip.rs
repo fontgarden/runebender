@@ -25,7 +25,7 @@ use std::sync::Arc;
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Color, Pod, ViewCtx};
 
-use crate::application::platform::model::ModelRender;
+use crate::application::services::model::ModelRender;
 
 /// What the strip reports upward. Distances are in font units, y up.
 #[derive(Debug)]

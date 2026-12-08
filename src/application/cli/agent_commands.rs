@@ -272,7 +272,7 @@ fn agent_serve(
     allow_test_automation: bool,
 ) -> Result<(), CliError> {
     #[cfg(unix)]
-    return crate::application::platform::live_host::serve_font(
+    return crate::application::services::live_host::serve_font(
         font,
         glyph,
         std::time::Duration::from_secs(duration_seconds),
@@ -289,7 +289,7 @@ fn agent_serve(
 /// `agent fixture`: the synthetic live fixture until the deadline or the end of standard input.
 fn agent_fixture(duration_seconds: u64, allow_test_automation: bool) -> Result<(), CliError> {
     #[cfg(unix)]
-    return crate::application::platform::live_fixture::serve(
+    return crate::application::services::live_fixture::serve(
         std::time::Duration::from_secs(duration_seconds),
         allow_test_automation,
     )

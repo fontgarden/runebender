@@ -6,7 +6,7 @@
 use crate::application::design::theme::Palette;
 use crate::application::controller::session;
 use crate::application::controller::session::{Session, SessionSyncOutcome};
-use crate::application::platform::dialogs;
+use crate::application::services::dialogs;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::workspace::{DocumentGroupScope, Mode, Sel, Sort, Tool, Workspace};
 use std::sync::Arc;
@@ -879,7 +879,7 @@ impl Workspace {
     /// Advance to the next theme, reloading the palette and the baked cell
     /// colors. Exercises the design-token kernel: one id swaps every role.
     pub(crate) fn cycle_theme(&mut self) {
-        let ids = crate::application::platform::themes::catalog().ids();
+        let ids = crate::application::services::themes::catalog().ids();
         let i = ids.iter().position(|id| id == self.palette.id).unwrap_or(0);
         self.set_theme(&ids[(i + 1) % ids.len()]);
     }

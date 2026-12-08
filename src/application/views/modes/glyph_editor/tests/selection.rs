@@ -364,7 +364,7 @@ fn a_locked_picture_can_be_selected_but_not_changed() {
 fn every_arrow_nudges_a_point_the_same_distance() {
     // A nudge smaller than the grid used to round back to the start in two directions and
     // jump double in the others.
-    let step = crate::application::platform::config::nudge().step;
+    let step = crate::application::services::config::nudge().step;
     for (key, delta) in [
         (NamedKey::ArrowRight, (step, 0.0)),
         (NamedKey::ArrowLeft, (-step, 0.0)),
@@ -429,7 +429,7 @@ fn a_double_click_switches_a_point_between_corner_and_smooth() {
 #[test]
 fn an_option_nudge_moves_a_smooth_point_without_its_handles() {
     use masonry::core::keyboard::{Code, KeyboardEvent, Modifiers};
-    let nudge = crate::application::platform::config::nudge();
+    let nudge = crate::application::services::config::nudge();
     let (step, shift_step, command_step) = (nudge.step, nudge.shift, nudge.command);
     let mut editor = widget();
     editor.session = smooth_curve_session();

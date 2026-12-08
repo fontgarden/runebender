@@ -26,8 +26,8 @@ use sha2::{Digest as _, Sha256};
 
 use super::execution::{LiveGraphExecution, LiveGraphPhase, LiveGraphProofOutputs};
 use super::trace::TraceSession;
-use crate::application::platform::graph_file::{self, LiveGraphFileMetadata};
-use crate::application::platform::graph_proofs::{NodeProofInspection, NodeProofJobs};
+use crate::application::services::graph_file::{self, LiveGraphFileMetadata};
+use crate::application::services::graph_proofs::{NodeProofInspection, NodeProofJobs};
 use crate::application::workspace::Workspace;
 
 static NEXT_GRAPH_SESSION: AtomicU64 = AtomicU64::new(1);
@@ -1401,7 +1401,7 @@ mod tests {
         for theme in ["gray", "light"] {
             app.set_theme(theme);
             let background = app.palette.app;
-            app = crate::application::platform::screenshot::render_to(
+            app = crate::application::services::screenshot::render_to(
                 app,
                 background,
                 |workspace: &mut Workspace| {

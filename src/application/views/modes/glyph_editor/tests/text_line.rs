@@ -574,7 +574,7 @@ fn a_base_anchor_drag_moves_the_marks_on_composites_that_use_the_base() {
 /// frame after the release and before the commit reaches the app, and the frame after it.
 #[test]
 fn the_frames_around_a_release_show_the_same_layout() {
-    use crate::application::platform::screenshot::Headless;
+    use crate::application::services::screenshot::Headless;
     use crate::application::views::render::app_logic;
     use masonry::core::{PointerButtonEvent, PointerUpdate};
     use std::time::Duration;
@@ -733,7 +733,7 @@ fn text_hover_names_the_shaped_glyph_without_changing_selection() {
 /// glyphs, and the dots, open in the editor, are edited at their own place in the line.
 #[test]
 fn a_decomposed_letter_draws_every_glyph_and_edits_its_dots_in_place() {
-    use crate::application::platform::screenshot::Headless;
+    use crate::application::services::screenshot::Headless;
     use crate::application::views::render::app_logic;
     use std::time::Duration;
     use xilem::view::sized_box;

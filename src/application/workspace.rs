@@ -13,7 +13,7 @@ use crate::application::design::{controls::icon_button::CommandHintOwner, theme:
 use crate::application::controller::session::Session;
 use crate::application::controller::tools::{chat, graph, local_ai, scripts, sketch, voice};
 use crate::application::font_model::FontModel;
-use crate::application::platform::{dialogs, export, script_jobs};
+use crate::application::services::{dialogs, export, script_jobs};
 use crate::application::views::modes::glyph_grid::Cell;
 use runebender::GlyphCategory;
 use runebender::analysis::google_fonts::{QaProfile, QaReport, Severity};
@@ -286,7 +286,7 @@ pub(crate) struct PreviewState {
     /// and the proposal waiting for it, as drawings and in running text.
     pub(crate) proof_view: bool,
     /// The proof samples of the project of the font: the defaults and its sample file.
-    pub(crate) proof_samples: crate::application::platform::proof_samples::ProofSamples,
+    pub(crate) proof_samples: crate::application::services::proof_samples::ProofSamples,
     /// The key of the sample of the Proof section; `None` is the first sample of the glyph.
     pub(crate) panel_sample: Option<String>,
     /// The em size of the Proof section's sample, in pixels.
@@ -320,7 +320,7 @@ pub(crate) struct AiToolsState {
     /// Retained native brush trace handle and its visible guarded status.
     pub(crate) sketch_trace: Option<sketch::SketchTraceUi>,
     /// Training a neural font from the open source: the run, its status, the versions.
-    pub(crate) train: crate::application::platform::train::TrainState,
+    pub(crate) train: crate::application::services::train::TrainState,
     /// The Local AI panel: models, tasks, a run, proposals.
     pub(crate) ai: local_ai::LocalAiState,
     /// The local AI shapes tool: its models, the box in hand, and training.
@@ -354,7 +354,7 @@ pub(crate) struct Workspace {
 
     /// Bounded proof handles for this endpoint lifetime.
     #[cfg(unix)]
-    pub(crate) proof_jobs: crate::application::platform::live_proofs::LiveProofSession,
+    pub(crate) proof_jobs: crate::application::services::live_proofs::LiveProofSession,
 
     pub(crate) font: FontModel,
     pub(crate) palette: Arc<Palette>,
@@ -460,7 +460,7 @@ pub(crate) struct Workspace {
     /// The labeled pieces of every sample, for the piece view.
     pub(crate) pieces: crate::application::pieces::PieceCache,
     /// The trained font's drawing, for the model view.
-    pub(crate) model: crate::application::platform::model::ModelState,
+    pub(crate) model: crate::application::services::model::ModelState,
     /// Masters drawn as ghost outlines under the active one. The Layers
     /// section toggles these, one per thumbnail click.
     pub(crate) reference_layers: std::collections::HashSet<usize>,
@@ -641,7 +641,7 @@ fn dialog_home(
 impl AppState {
     /// Opens `path`, or starts an in-memory untitled font in the glyph grid.
     pub(crate) fn open(path: Option<&std::path::Path>) -> Self {
-        let theme_id = crate::application::platform::themes::catalog().initial_id();
+        let theme_id = crate::application::services::themes::catalog().initial_id();
         let mut app = Self {
             #[cfg(not(target_arch = "wasm32"))]
             background_inbox: notifications::BackgroundInbox::default(),

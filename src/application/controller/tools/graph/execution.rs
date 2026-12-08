@@ -29,7 +29,7 @@ use runebender::workflows::graph_session::{
 use runebender::workflows::receipt_ledger::ReceiptLedger;
 use serde_json::Value;
 
-use crate::application::platform::script_jobs::{
+use crate::application::services::script_jobs::{
     ScriptJobFailure, ScriptJobHandle, ScriptJobOutcome, ScriptJobQueue, ScriptJobRequest,
     ScriptJobStatus, ScriptJobSubmitError,
 };
@@ -1421,7 +1421,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::application::platform::script_jobs::{ScriptJobConfig, ScriptRuntimeAvailability};
+    use crate::application::services::script_jobs::{ScriptJobConfig, ScriptRuntimeAvailability};
     use runebender::automation::agent_edit::AgentLayerGuard;
     use runebender::automation::script_recipe::ScriptRecipeLayer;
     use runebender::font::compiler::proof as compiled_proof;

@@ -45,7 +45,7 @@ pub(super) fn theme_command(action: &ThemeAction) -> CommandResult {
 }
 
 fn theme_list() -> CommandResult {
-    let catalog = crate::application::platform::themes::catalog();
+    let catalog = crate::application::services::themes::catalog();
     let themes: Vec<_> = catalog
         .ids()
         .iter()

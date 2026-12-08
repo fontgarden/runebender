@@ -501,7 +501,7 @@ pub(crate) fn actions() -> &'static [Entry] {
     static ALL: std::sync::OnceLock<Vec<Entry>> = std::sync::OnceLock::new();
     ALL.get_or_init(|| {
         let mut entries = ACTIONS.to_vec();
-        let catalog = crate::application::platform::themes::catalog();
+        let catalog = crate::application::services::themes::catalog();
         for id in catalog.ids() {
             let theme = catalog.get(id).expect("catalog id has a theme");
             entries.push(Entry {
@@ -648,7 +648,7 @@ mod tests {
 
     #[test]
     fn theme_menu_matches_the_catalog_once_in_catalog_order() {
-        let catalog = crate::application::platform::themes::catalog();
+        let catalog = crate::application::services::themes::catalog();
         let rows: Vec<_> = actions()
             .iter()
             .filter_map(|entry| match entry.action {
@@ -789,7 +789,7 @@ mod platform {
     pub(crate) fn install(app: &crate::application::workspace::AppState) {
         UPDATE_ITEM.with(|slot| {
             if let Some(item) = slot.borrow().as_ref() {
-                item.set_enabled(crate::application::platform::updates::can_check());
+                item.set_enabled(crate::application::services::updates::can_check());
             }
         });
         if IDS.get().is_some() {
@@ -1035,11 +1035,11 @@ pub(crate) fn with_menu_events<V: xilem::WidgetView<AppState>>(
             },
             |app: &mut AppState, id: Option<muda::MenuId>| {
                 let Some(id) = id else {
-                    crate::application::platform::updates::poll(app);
+                    crate::application::services::updates::poll(app);
                     return;
                 };
                 if platform::is_update(&id) {
-                    crate::application::platform::updates::check(app);
+                    crate::application::services::updates::check(app);
                 } else if let Some(action) = platform::action_for(&id) {
                     app.dispatch(action);
                 }

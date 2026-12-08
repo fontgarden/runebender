@@ -18,7 +18,7 @@ use serde_json::Value;
 #[cfg(unix)]
 use serde_json::json;
 
-use crate::application::platform::script_jobs::{
+use crate::application::services::script_jobs::{
     ScriptJobCancelOutcome, ScriptJobConfig, ScriptJobHandle, ScriptJobOutcome, ScriptJobQueue,
     ScriptJobRequest, ScriptJobStatus,
 };
@@ -85,9 +85,9 @@ pub(crate) struct ScriptsState {
     pub(crate) proposal: Option<ScriptProposal>,
     pub(crate) next_job: u64,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) library: Option<crate::application::platform::script_library::ScriptLibrary>,
+    pub(crate) library: Option<crate::application::services::script_library::ScriptLibrary>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) library_items: Vec<crate::application::platform::script_library::ScriptMetadata>,
+    pub(crate) library_items: Vec<crate::application::services::script_library::ScriptMetadata>,
 }
 
 impl Default for ScriptsState {
@@ -141,10 +141,10 @@ impl Workspace {
             .document_source()
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."));
-        let Some(path) = crate::application::platform::dialogs::folder(start) else {
+        let Some(path) = crate::application::services::dialogs::folder(start) else {
             return;
         };
-        match crate::application::platform::script_library::ScriptLibrary::open(path) {
+        match crate::application::services::script_library::ScriptLibrary::open(path) {
             Ok(library) => {
                 self.scripts.library = Some(library);
                 self.refresh_script_library();

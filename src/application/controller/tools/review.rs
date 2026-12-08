@@ -138,7 +138,7 @@ impl ReviewQaJob {
         }
         #[cfg(target_arch = "wasm32")]
         {
-            use crate::application::platform::font_worker;
+            use crate::application::services::font_worker;
 
             async fn run(input: QaInput) -> Result<QaReport, String> {
                 let snapshot = serde_json::to_vec(&input).map_err(|error| error.to_string())?;

@@ -563,7 +563,7 @@ mod tests {
             for theme in ["gray", "light"] {
                 app.set_theme(theme);
                 let background = app.palette.panel;
-                app = crate::application::platform::screenshot::render_to(
+                app = crate::application::services::screenshot::render_to(
                     app,
                     background,
                     |app| {

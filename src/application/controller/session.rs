@@ -13,7 +13,7 @@ use crate::application::controller::component_host::{self, ComponentHost, Part};
 use crate::application::controller::tools::label;
 use crate::application::controller::tools::metaballs;
 use crate::application::font_model::FontModel;
-use crate::application::platform::host;
+use crate::application::services::host;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;
 use crate::application::workspace::{Mode, Tab, TextContext, Tool, Workspace};
@@ -234,7 +234,7 @@ impl Session {
     fn inactive_with_metrics(metrics: Metrics) -> Self {
         Self {
             glyph_name: String::new(),
-            grid_spacing: crate::application::platform::config::grid_spacing(),
+            grid_spacing: crate::application::services::config::grid_spacing(),
             metaball_preview: BezPath::new(),
             components: BezPath::new(),
             component_cache: Vec::new(),
@@ -301,7 +301,7 @@ impl Session {
         let canonical_base = project.begin_document_layer_transaction(&address).ok();
         let mut session = Self {
             glyph_name: name.to_string(),
-            grid_spacing: crate::application::platform::config::grid_spacing(),
+            grid_spacing: crate::application::services::config::grid_spacing(),
             metaball_preview: BezPath::new(),
             components,
             component_cache,

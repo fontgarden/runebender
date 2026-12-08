@@ -9,7 +9,7 @@
 //! is shown. `runebender::formats::image_trace` owns the tracing. This module owns the placement,
 //! the decoded picture the canvas draws, and the commands.
 
-use crate::application::platform::dialogs;
+use crate::application::services::dialogs;
 use crate::application::views::modes::glyph_editor::PlacedImage;
 use crate::application::workspace::{Mode, Workspace};
 use masonry::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};

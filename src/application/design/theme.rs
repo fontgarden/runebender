@@ -187,7 +187,7 @@ pub(crate) struct Palette {
 
 impl Palette {
     pub(crate) fn load(theme_id: &str) -> Self {
-        let mut palette = crate::application::platform::themes::catalog()
+        let mut palette = crate::application::services::themes::catalog()
             .with_current(theme_id, Self::from_theme)
             .unwrap_or_else(|| panic!("unknown Runebender theme '{theme_id}'"));
         if let Some(translucent) = translucency_override() {
@@ -410,7 +410,7 @@ impl Palette {
         }
         #[cfg(target_os = "macos")]
         {
-            crate::application::platform::window::backdrop_active()
+            crate::application::services::window::backdrop_active()
         }
         #[cfg(not(target_os = "macos"))]
         {

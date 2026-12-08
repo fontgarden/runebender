@@ -19,7 +19,7 @@ pub(crate) mod render;
 /// Stock widget properties in the initial theme, for hosts and tests
 /// that start before a window can follow the active theme.
 pub(crate) fn default_property_set() -> masonry::core::DefaultProperties {
-    let theme_id = crate::application::platform::themes::catalog().initial_id();
+    let theme_id = crate::application::services::themes::catalog().initial_id();
     crate::application::design::stock::widget_properties(
         &crate::application::design::theme::Palette::load(theme_id),
     )

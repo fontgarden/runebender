@@ -250,7 +250,7 @@ impl Workspace {
                 )
             }
         };
-        let theme_id = crate::application::platform::themes::catalog().initial_id();
+        let theme_id = crate::application::services::themes::catalog().initial_id();
         let palette = Arc::new(Palette::load(theme_id));
         let cells = Arc::new(cells_of(&font, &palette));
         let first =
@@ -497,7 +497,7 @@ impl Workspace {
             #[cfg(unix)]
             live_graph: None,
             pieces: crate::application::pieces::PieceCache::default(),
-            model: crate::application::platform::model::ModelState::default(),
+            model: crate::application::services::model::ModelState::default(),
             debt: weight_debt::WeightDebtState::default(),
             scripts: scripts::ScriptsState::default(),
             #[cfg(unix)]
@@ -512,7 +512,7 @@ impl Workspace {
             #[cfg(unix)]
             agent_sessions: std::collections::BTreeMap::new(),
             #[cfg(unix)]
-            proof_jobs: super::live_proofs::LiveProofSession::default(),
+            proof_jobs: super::super::live_proofs::LiveProofSession::default(),
             filters: crate::application::workspace::FilterState {
                 filtered: std::cell::RefCell::new(None),
                 filter: String::new(),
@@ -545,7 +545,7 @@ impl Workspace {
                 preview_visible: true,
                 preview_invert: options.preview_invert,
                 proof_view: options.proof_view.is_some(),
-                proof_samples: crate::application::platform::proof_samples::ProofSamples::default(),
+                proof_samples: crate::application::services::proof_samples::ProofSamples::default(),
                 panel_sample: None,
                 panel_proof_size: modes::specimen::LIVE_EM_DEFAULT,
                 panel_vertical: false,
@@ -564,7 +564,7 @@ impl Workspace {
                 sketch_selected_model: "virtua-12m-v1".into(),
                 // A designer's sketch supplies the form; letter identity must not replace it.
                 sketch_identity: 0.0,
-                train: crate::application::platform::train::TrainState::default(),
+                train: crate::application::services::train::TrainState::default(),
                 ai: local_ai::LocalAiState::default(),
                 shapes: crate::application::controller::tools::ai_shapes::AiShapesState::default(),
                 chat: chat::ChatState::default(),

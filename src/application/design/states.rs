@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn every_kind_in_every_theme_shows_hover_and_pressed() {
-        for id in crate::application::platform::themes::catalog().ids() {
+        for id in crate::application::services::themes::catalog().ids() {
             let pal = Palette::load(id);
             for kind in KINDS {
                 for selected in [false, true] {
@@ -567,7 +567,7 @@ mod tests {
 
     #[test]
     fn bare_icons_keep_the_ground_and_move_their_ink() {
-        for id in crate::application::platform::themes::catalog().ids() {
+        for id in crate::application::services::themes::catalog().ids() {
             let pal = Palette::load(id);
             for kind in [ControlKind::Bare, ControlKind::Tool] {
                 for ground in [Ground::Panel, Ground::Header, Ground::Titlebar] {
@@ -592,7 +592,7 @@ mod tests {
 
     #[test]
     fn a_control_on_a_colored_surface_shades_that_surface() {
-        for id in crate::application::platform::themes::catalog().ids() {
+        for id in crate::application::services::themes::catalog().ids() {
             let pal = Palette::load(id);
             let fill = pal.selected_bg();
             let style = ControlStyle::on_surface(&pal, fill, pal.text);

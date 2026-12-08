@@ -4,8 +4,8 @@
 //! The launch path: the event loop, the window, and the first frame.
 
 use crate::application::launch_options::{CompileMode, LaunchOptions};
-use crate::application::platform::frame_times;
-use crate::application::platform::screenshot;
+use crate::application::services::frame_times;
+use crate::application::services::screenshot;
 use crate::application::views::render::root_logic;
 use crate::application::views::{UI_FONT, default_property_set};
 use crate::application::widgets::shortcuts::PickerKey;
@@ -31,7 +31,7 @@ pub(crate) fn run(
     event_loop: EventLoopBuilder,
     path: Option<&FsPath>,
 ) -> Result<(), EventLoopError> {
-    let (config, config_error) = crate::application::platform::config::load();
+    let (config, config_error) = crate::application::services::config::load();
     config.apply();
     let options = LaunchOptions::current();
     // A capture compiles its previews before it renders its one frame; a window compiles them
@@ -92,13 +92,13 @@ pub(crate) fn run(
         theme_for_view.set(app.active_palette().window_theme());
         #[cfg(target_os = "macos")]
         if let Some(workspace) = app.workspace.as_mut() {
-            workspace.fullscreen = crate::application::platform::window::is_fullscreen();
+            workspace.fullscreen = crate::application::services::window::is_fullscreen();
         }
         #[cfg(target_os = "macos")]
-        crate::application::platform::window::set_backdrop(app.active_palette().backdrop_style());
+        crate::application::services::window::set_backdrop(app.active_palette().backdrop_style());
         let background = app.background();
         #[cfg(target_os = "macos")]
-        let background = if crate::application::platform::window::backdrop_active() {
+        let background = if crate::application::services::window::backdrop_active() {
             xilem::Color::TRANSPARENT
         } else {
             background
@@ -116,16 +116,16 @@ pub(crate) fn run(
         let content = xilem::view::resize_observer(
             |app: &mut AppState, _| {
                 if let Some(workspace) = app.workspace.as_mut() {
-                    workspace.fullscreen = crate::application::platform::window::is_fullscreen();
+                    workspace.fullscreen = crate::application::services::window::is_fullscreen();
                 }
-                crate::application::platform::window::set_backdrop(
+                crate::application::services::window::set_backdrop(
                     app.active_palette().backdrop_style(),
                 );
             },
             content,
         );
         #[cfg(target_os = "macos")]
-        let content = crate::application::platform::window::with_backdrop(
+        let content = crate::application::services::window::with_backdrop(
             content,
             app.active_palette().blur_background,
         );

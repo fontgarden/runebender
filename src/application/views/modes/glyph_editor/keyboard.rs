@@ -78,7 +78,7 @@ impl EditorWidget {
         // From the config file; by default one grid step, so a nudge cannot round back to
         // where it started.
         // Command and Shift together make large moves.
-        let step = crate::application::platform::config::nudge().for_modifiers(shift, cmd);
+        let step = crate::application::services::config::nudge().for_modifiers(shift, cmd);
 
         if text::command_key(self, ctx, key, cmd) {
             return;

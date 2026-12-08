@@ -14,7 +14,7 @@ use runebender::font::compiler::proof_jobs::{
     ProofJobHandle, ProofJobLineage, ProofJobOutcome, ProofJobRequest,
 };
 
-use super::live_proofs::{ProofService, service};
+use super::super::live_proofs::{ProofService, service};
 
 const MAX_PROOFS: usize = 32;
 

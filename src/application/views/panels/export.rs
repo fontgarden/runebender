@@ -8,7 +8,7 @@ use std::sync::Arc;
 use xilem::WidgetView;
 
 use crate::application::design::recipes::{Group, Row, click, section_of};
-use crate::application::platform::export::{ExportFormat, ExportSettings};
+use crate::application::services::export::{ExportFormat, ExportSettings};
 use crate::application::workspace::Workspace;
 
 fn settings_rows(app: &Workspace) -> Vec<Row> {
