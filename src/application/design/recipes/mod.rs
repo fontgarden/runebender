@@ -34,7 +34,7 @@ use xilem::view::FlexExt as _;
 use xilem::view::{FlexSpacer, sized_box};
 
 use crate::application::design::theme::Palette;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// The application's base button: a [`control`] in the given style.
 ///

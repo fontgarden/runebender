@@ -10,7 +10,7 @@ use crate::application::design::recipes::{
     rows::{RowButton, SliderDrag, SliderOptions, Tone},
     section_of,
 };
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use xilem::WidgetView;
 
 pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

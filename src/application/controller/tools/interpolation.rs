@@ -11,7 +11,7 @@ use runebender::font::hoi::HoiInterval;
 use runebender::font::model::hoi_trajectories::{HoiEasing, HoiTrajectory};
 use runebender::font::variable::GlyphLayerAddress;
 
-use crate::application::workspace::{Tool, Workspace};
+use crate::application::state::workspace::{Tool, Workspace};
 
 #[derive(Clone, Debug)]
 pub(crate) struct InterpolationState {

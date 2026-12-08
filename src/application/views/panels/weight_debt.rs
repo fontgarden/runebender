@@ -9,7 +9,7 @@
 
 use crate::application::design::recipes::{Row, click};
 use crate::application::controller::tools::weight_debt::{BATCH, ModelScore};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use runebender::analysis::weight_debt::OffsetFit;
 
 /// The rows, or nothing when the font has one master. The section

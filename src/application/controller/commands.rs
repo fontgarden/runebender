@@ -8,7 +8,7 @@ use crate::application::controller::session;
 use crate::application::controller::session::{Session, SessionSyncOutcome};
 use crate::application::services::dialogs;
 use crate::application::views::modes::glyph_grid::cells_of;
-use crate::application::workspace::{DocumentGroupScope, Mode, Sel, Sort, Tool, Workspace};
+use crate::application::state::workspace::{DocumentGroupScope, Mode, Sel, Sort, Tool, Workspace};
 use std::sync::Arc;
 
 const SAMPLE_STRINGS: &[&str] = &[
@@ -2195,7 +2195,7 @@ mod tests {
             ))
         })
         .unwrap();
-        Workspace::from_model(crate::application::font_model::FontModel::from_project(
+        Workspace::from_model(crate::application::state::font_model::FontModel::from_project(
             project,
         ))
         .unwrap()

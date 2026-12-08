@@ -4,9 +4,9 @@
 //! The sidebar's filters and the grid selection.
 
 use crate::application::design;
-use crate::application::font_model as model;
+use crate::application::state::font_model as model;
 use crate::application::views::modes::glyph_grid::{Cell, CellMetrics};
-use crate::application::workspace::{FilteredKey, Mode, Sel, Sort, Workspace};
+use crate::application::state::workspace::{FilteredKey, Mode, Sel, Sort, Workspace};
 use runebender::GlyphCategory;
 use runebender::outline::glyph_paths::round_units;
 use std::sync::Arc;

@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::application::design::recipes::{self, Group, Row, Tile, click};
 use crate::application::controller::tools::ai_shapes::{TrainSource, fit_path, sample_shapes_ufo};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use xilem::WidgetView;
 
 /// The time a quick or thorough run takes from scratch, in minutes.

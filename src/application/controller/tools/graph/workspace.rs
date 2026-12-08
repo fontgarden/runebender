@@ -28,7 +28,7 @@ use super::execution::{LiveGraphExecution, LiveGraphPhase, LiveGraphProofOutputs
 use super::trace::TraceSession;
 use crate::application::services::graph_file::{self, LiveGraphFileMetadata};
 use crate::application::services::graph_proofs::{NodeProofInspection, NodeProofJobs};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 static NEXT_GRAPH_SESSION: AtomicU64 = AtomicU64::new(1);
 
@@ -410,7 +410,7 @@ impl Workspace {
                             request.identity.graph.document_epoch,
                             request.input,
                             request.proof_recipe,
-                            move || notifications.ready(crate::application::workspace::notifications::BackgroundJob::Live),
+                            move || notifications.ready(crate::application::state::workspace::notifications::BackgroundJob::Live),
                         ) {
                             let _ = state.execution.fail_proofs(
                                 &mut state.session,
@@ -723,7 +723,7 @@ impl Workspace {
                 state.next_job = state.next_job.saturating_add(1);
                 state.handles.insert(submitted.graph.receipt.handle);
                 self.notifications
-                    .ready(crate::application::workspace::notifications::BackgroundJob::Live);
+                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Live);
                 let response = GraphRunResult {
                     ok: true,
                     run: submitted.graph,
@@ -974,7 +974,7 @@ fn run_is_current(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::font_model::FontModel;
+    use crate::application::state::font_model::FontModel;
     use runebender::automation::agent::ToolCall;
     use runebender::automation::agent_edit::EditAuthorization;
     use runebender::font::project::Project;
@@ -1022,7 +1022,7 @@ mod tests {
         use runebender::workflows::graph_session::GraphGuard;
         let project = Project::new_font(std::env::temp_dir().join("graph-undo.ufo"));
         let mut app = Workspace::from_model(FontModel::from_project(project)).unwrap();
-        app.mode = crate::application::workspace::Mode::Graph;
+        app.mode = crate::application::state::workspace::Mode::Graph;
         select_live_specimen(&mut app);
         let before = app.live_graph_session().unwrap().snapshot();
         let node = before.graph.nodes[0].id;
@@ -1053,7 +1053,7 @@ mod tests {
         use crate::application::controller::tools::graph::controls::select_live_specimen;
         let project = Project::new_font(std::env::temp_dir().join("graph-selection.ufo"));
         let mut app = Workspace::from_model(FontModel::from_project(project)).unwrap();
-        app.mode = crate::application::workspace::Mode::Graph;
+        app.mode = crate::application::state::workspace::Mode::Graph;
         app.graph.selected = Some(1);
         select_live_specimen(&mut app);
         assert_eq!(
@@ -1084,7 +1084,7 @@ mod tests {
                 .unwrap();
         }
         let mut app = Workspace::from_model(FontModel::from_project(project)).unwrap();
-        app.mode = crate::application::workspace::Mode::Graph;
+        app.mode = crate::application::state::workspace::Mode::Graph;
         select_live_specimen(&mut app);
         assert!(
             !live_autorun_waiting(&app),
@@ -1195,7 +1195,7 @@ mod tests {
             occurrence: 1,
             reference_pen_x: 500.0,
         };
-        app.text_proof_selection = Some(crate::application::workspace::TextProofCapture {
+        app.text_proof_selection = Some(crate::application::state::workspace::TextProofCapture {
             context: (0, 0),
             source: Some(source),
             document_revision: app.font.project.document_revision(),
@@ -1389,7 +1389,7 @@ mod tests {
         let Some(directory) = std::env::var_os("RUNEBENDER_NODES_PROOFS") else {
             return app;
         };
-        use crate::application::workspace::Mode;
+        use crate::application::state::workspace::Mode;
         use xilem::WidgetView as _;
 
         let directory = std::path::PathBuf::from(directory);
@@ -1827,7 +1827,7 @@ mod tests {
                 .unwrap(),
             green
         );
-        app.mode = crate::application::workspace::Mode::Graph;
+        app.mode = crate::application::state::workspace::Mode::Graph;
         app.undo_active_edit(false);
         assert_eq!(
             app.font.project.capture_document_layer(&address).unwrap(),
@@ -2038,7 +2038,7 @@ json.dump({"schema_version":1,"job_id":p["job_id"],"input_hash":p["input_hash"],
                 .width(),
             500.0
         );
-        app.mode = crate::application::workspace::Mode::Graph;
+        app.mode = crate::application::state::workspace::Mode::Graph;
         let graph_before_undo =
             serde_json::to_value(app.live_graph_session().unwrap().snapshot()).unwrap();
         assert!(app.can_editor_history_step(false));

@@ -309,12 +309,12 @@ mod native {
 
     struct SharedQueue {
         state: Mutex<QueueState>,
-        notifications: Mutex<Option<crate::application::workspace::notifications::Notifications>>,
+        notifications: Mutex<Option<crate::application::state::workspace::notifications::Notifications>>,
     }
 
     impl SharedQueue {
         fn signal(&self) {
-            use crate::application::workspace::notifications::BackgroundJob;
+            use crate::application::state::workspace::notifications::BackgroundJob;
             if let Some(notifications) = lock(&self.notifications).as_ref() {
                 notifications.ready(BackgroundJob::Script);
                 #[cfg(unix)]
@@ -428,7 +428,7 @@ mod native {
 
         pub(crate) fn set_notifications(
             &self,
-            notifications: crate::application::workspace::notifications::Notifications,
+            notifications: crate::application::state::workspace::notifications::Notifications,
         ) {
             *lock(&self.shared.notifications) = Some(notifications);
         }

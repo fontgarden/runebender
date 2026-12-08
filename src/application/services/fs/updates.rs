@@ -14,7 +14,7 @@ mod native {
 
     use sparkle_updater::{MainThreadMarker, RelaunchContinuation, SparkleUpdater, UpdaterConfig};
 
-    use crate::application::workspace::AppState;
+    use crate::application::state::workspace::AppState;
 
     thread_local! {
         static STARTED: Cell<bool> = const { Cell::new(false) };
@@ -134,10 +134,10 @@ pub(crate) fn can_check() -> bool {
 }
 
 #[cfg(not(feature = "macos-updater"))]
-pub(crate) fn poll(_app: &mut crate::application::workspace::AppState) {}
+pub(crate) fn poll(_app: &mut crate::application::state::workspace::AppState) {}
 
 #[cfg(not(feature = "macos-updater"))]
-pub(crate) fn check(_app: &mut crate::application::workspace::AppState) {}
+pub(crate) fn check(_app: &mut crate::application::state::workspace::AppState) {}
 
 #[cfg(any(feature = "macos-updater", test))]
 fn updates_disabled(environment: Option<&std::ffi::OsStr>, preference: bool) -> bool {

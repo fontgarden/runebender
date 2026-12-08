@@ -12,11 +12,11 @@
 use crate::application::controller::component_host::{self, ComponentHost, Part};
 use crate::application::controller::tools::label;
 use crate::application::controller::tools::metaballs;
-use crate::application::font_model::FontModel;
+use crate::application::state::font_model::FontModel;
 use crate::application::services::host;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;
-use crate::application::workspace::{Mode, Tab, TextContext, Tool, Workspace};
+use crate::application::state::workspace::{Mode, Tab, TextContext, Tool, Workspace};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -3414,7 +3414,7 @@ impl Workspace {
             .interpolate_outline(&self.session.glyph_name, &self.axis_location())
             .map(Arc::new);
         *self.interp_preview_cache.borrow_mut() =
-            Some(crate::application::workspace::InterpPreview {
+            Some(crate::application::state::workspace::InterpPreview {
                 glyph: self.session.glyph_name.clone(),
                 axis_values,
                 revision,

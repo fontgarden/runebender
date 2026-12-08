@@ -12,7 +12,7 @@ use crate::application::views::panels::local_ai::local_ai_panel;
 use crate::application::views::panels::scripts::scripts_panel;
 use crate::application::views::panels::sections::axes_section;
 use crate::application::widgets::scroll_viewport::portal;
-use crate::application::workspace::{Mode, Sel, Workspace};
+use crate::application::state::workspace::{Mode, Sel, Workspace};
 use runebender::GlyphCategory;
 use std::sync::Arc;
 use xilem::WidgetView;

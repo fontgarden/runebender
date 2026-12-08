@@ -23,7 +23,7 @@ use masonry::widgets::{Portal, SizedBox};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewId, ViewMarker, ViewPathTracker};
 use xilem::{Pod, ViewCtx, WidgetView};
 
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 pub(super) struct RowWindow {
     portal: Portal<SizedBox>,

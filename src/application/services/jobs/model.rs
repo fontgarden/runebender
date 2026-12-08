@@ -263,7 +263,7 @@ fn draw(
     }
 }
 
-impl crate::application::workspace::Workspace {
+impl crate::application::state::workspace::Workspace {
     /// The font the model view draws with: the chosen version's, else the newest with one.
     pub(crate) fn model_font(&self) -> Option<PathBuf> {
         let versions = &self.ai_tools.train.versions;
@@ -293,7 +293,7 @@ impl crate::application::workspace::Workspace {
             self.model.job = Some(ModelJob::start(&font, move || {
                 #[cfg(not(target_arch = "wasm32"))]
                 notifications
-                    .ready(crate::application::workspace::notifications::BackgroundJob::Model);
+                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Model);
             }));
             self.model.render = None;
             self.model.error = None;
@@ -508,7 +508,7 @@ mod tests {
     fn typing_in_the_strip_edits_its_text_like_the_web_demo() {
         use crate::application::widgets::model_strip::ModelStripEvent as E;
         let path = Path::new("assets/font-sources/neural-fonts/NastaliqDemo.nufo");
-        let mut app = crate::application::workspace::Workspace::open(path).unwrap();
+        let mut app = crate::application::state::workspace::Workspace::open(path).unwrap();
         app.preview.preview_text = "بب".into();
         app.model.text = "بب".into();
         app.model.selection = (1, 1);
@@ -538,7 +538,7 @@ mod tests {
     #[test]
     fn reset_puts_the_preview_back_to_the_open_sample() {
         let path = Path::new("assets/font-sources/neural-fonts/NastaliqDemo.nufo");
-        let mut app = crate::application::workspace::Workspace::open(path).unwrap();
+        let mut app = crate::application::state::workspace::Workspace::open(path).unwrap();
         app.open_glyph(app.font.index_of("ba-basic").unwrap());
         let start = app.piece_preview_text();
         app.preview.preview_text = "بببب".into();

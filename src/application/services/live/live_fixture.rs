@@ -7,8 +7,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
 
-use crate::application::font_model::FontModel;
-use crate::application::workspace::Workspace;
+use crate::application::state::font_model::FontModel;
+use crate::application::state::workspace::Workspace;
 use runebender::font::project::Project;
 
 fn workspace() -> Result<Workspace, String> {

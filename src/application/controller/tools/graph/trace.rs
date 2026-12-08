@@ -43,7 +43,7 @@ use runebender::workflows::process::ProcessCancellation;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
-use crate::application::workspace::{Tool, Workspace};
+use crate::application::state::workspace::{Tool, Workspace};
 
 const MAX_GLOBAL_TRACE_JOBS: usize = 2;
 pub(super) const TRACE_WORKER_AT_CAPACITY: &str = "global image candidate worker capacity is full";
@@ -57,7 +57,7 @@ struct TraceWork {
     backend: TraceWorkBackend,
     cancelled: ProcessCancellation,
     events: mpsc::Sender<TraceEvent>,
-    notifications: crate::application::workspace::notifications::Notifications,
+    notifications: crate::application::state::workspace::notifications::Notifications,
 }
 
 enum TraceWorkBackend {
@@ -94,7 +94,7 @@ fn worker() -> &'static SyncSender<TraceWork> {
         // Admission counts running and queued jobs. Both admitted jobs can be queued
         // before the worker is first scheduled.
         let (sender, receiver) = mpsc::sync_channel::<TraceWork>(MAX_GLOBAL_TRACE_JOBS);
-        use crate::application::workspace::notifications::BackgroundJob;
+        use crate::application::state::workspace::notifications::BackgroundJob;
         std::thread::spawn(move || {
             while let Ok(work) = receiver.recv() {
                 if !work.cancelled.is_cancelled() {
@@ -533,7 +533,7 @@ impl Workspace {
                 }
                 let worker_backend = match request.local_sketch {
                     Some(settings) => TraceWorkBackend::LocalSketch {
-                        runtime: Box::new(crate::application::local_models::resolve(
+                        runtime: Box::new(crate::application::state::local_models::resolve(
                             settings.model.as_deref(),
                         )?),
                         settings,
@@ -858,7 +858,7 @@ fn publish_trace(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::font_model::FontModel;
+    use crate::application::state::font_model::FontModel;
     use runebender::font::model::glyph_metadata::MarkColor;
     use runebender::font::project::Project;
     use runebender::outline::drawing::{DrawingContour, DrawingPoint, DrawingPointType};

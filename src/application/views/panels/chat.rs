@@ -13,7 +13,7 @@ use crate::application::controller::tools::scripts::ScriptArtifact;
 use crate::application::views::label;
 use crate::application::widgets::selectable_text::selectable_text;
 use crate::application::widgets::tail_list::tail_list;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use masonry::layout::Dim;
 use masonry::properties::Dimensions;
 use xilem::WidgetView;

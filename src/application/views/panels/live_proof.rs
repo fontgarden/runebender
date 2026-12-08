@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::application::design::recipes::{self, Group, Row, rows::SliderOptions};
 use crate::application::views::modes::specimen;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use xilem::WidgetView;
 
 /// The collapse key and the title of the section.

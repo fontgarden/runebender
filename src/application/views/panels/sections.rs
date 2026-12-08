@@ -15,7 +15,7 @@ use crate::application::design::recipes::{
     section_of,
 };
 use crate::application::controller::session::Session;
-use crate::application::workspace::{Mode, Workspace};
+use crate::application::state::workspace::{Mode, Workspace};
 
 use xilem::WidgetView;
 

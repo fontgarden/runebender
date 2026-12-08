@@ -11,7 +11,7 @@ use runebender::ui::sidebar::gf_glyphsets;
 use xilem::WidgetView;
 
 use crate::application::design::recipes::{DisclosureTone, Group, Row, click, section_of};
-use crate::application::workspace::{QaSettings, Workspace};
+use crate::application::state::workspace::{QaSettings, Workspace};
 
 const PROFILES: [QaProfile; 4] = [
     QaProfile::GoogleFonts,
@@ -277,7 +277,7 @@ pub(crate) fn section(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::workspace::{AppState, Mode};
+    use crate::application::state::workspace::{AppState, Mode};
 
     #[test]
     fn severity_chips_filter_independently() {

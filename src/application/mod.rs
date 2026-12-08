@@ -15,15 +15,12 @@ pub(crate) mod app_action;
 pub(crate) mod browser;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod cli;
-pub(crate) mod design;
 pub(crate) mod controller;
-pub(crate) mod font_model;
+pub(crate) mod design;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod launch;
 pub(crate) mod launch_options;
-pub(crate) mod local_models;
-pub(crate) mod pieces;
 pub(crate) mod services;
+pub(crate) mod state;
 pub(crate) mod views;
 pub(crate) mod widgets;
-pub(crate) mod workspace;

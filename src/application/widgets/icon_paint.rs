@@ -13,7 +13,7 @@ use xilem::style::Style as _;
 use xilem::view::sized_box;
 use xilem::{Color, WidgetView};
 
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// Fit and paint a named icon in a control's frame.
 pub(crate) fn paint(painter: &mut Painter<'_>, name: &str, frame: Rect, color: Color) {

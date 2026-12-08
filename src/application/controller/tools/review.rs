@@ -13,7 +13,7 @@ use runebender::analysis::google_fonts::{QaInput, QaProfile, QaReport, Severity}
 use runebender::font::project::Project;
 use runebender::font::variable::SourceId;
 
-use crate::application::workspace::{QaSettings, Workspace};
+use crate::application::state::workspace::{QaSettings, Workspace};
 
 /// How the same comparison drawings are presented.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

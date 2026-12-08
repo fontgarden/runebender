@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use runebender::outline::piece_assembly::{Piece, pieces_of_sample};
 
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 pub(crate) use crate::application::app_action::choices::PreviewView;
 

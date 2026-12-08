@@ -9,7 +9,7 @@
 
 use super::*;
 use crate::application::controller::tools::text::{TextInputs, TextState};
-use crate::application::font_model::FontModel;
+use crate::application::state::font_model::FontModel;
 
 fn arabic_workspace(glyph: &str) -> Workspace {
     workspace_at(

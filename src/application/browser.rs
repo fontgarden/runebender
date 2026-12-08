@@ -8,11 +8,11 @@ mod access;
 mod gpu;
 
 use crate::application::design::theme::Palette;
-use crate::application::font_model::FontModel;
+use crate::application::state::font_model::FontModel;
 use crate::application::services::font_worker;
 use crate::application::views::UI_FONT;
 use crate::application::views::render::root_logic;
-use crate::application::workspace::{AppState, Mode, Workspace};
+use crate::application::state::workspace::{AppState, Mode, Workspace};
 use masonry::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
 };

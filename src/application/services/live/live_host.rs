@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::application::font_model::FontModel;
-use crate::application::workspace::Workspace;
+use crate::application::state::font_model::FontModel;
+use crate::application::state::workspace::Workspace;
 use runebender::font::history::HistoryDirection;
 
 use super::live::RemoteLivePolicy;

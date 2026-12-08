@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use crate::application::controller::tools::local_ai::InstalledProposalEdit;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// The local host, rather than the socket request, selects the approval policy.
 pub(crate) enum RemoteLivePolicy {
@@ -52,7 +52,7 @@ fn installed_in_active_source(
 impl Workspace {
     /// Drain mailbox and graph work on the interface thread.
     pub(crate) fn service_live_events(&mut self) {
-        use crate::application::workspace::notifications::BackgroundJob;
+        use crate::application::state::workspace::notifications::BackgroundJob;
 
         for _ in 0..runebender::automation::live_socket::MAX_PENDING_REQUESTS {
             let Some(request) = self.live.as_ref().and_then(|server| server.try_recv()) else {
@@ -141,7 +141,7 @@ impl Workspace {
         self.call_live(call)
     }
 
-    fn current_live_approval(&self) -> Option<&crate::application::workspace::PendingLiveApproval> {
+    fn current_live_approval(&self) -> Option<&crate::application::state::workspace::PendingLiveApproval> {
         self.pending_live_approval.as_ref().filter(|approval| {
             approval.expires > std::time::Instant::now()
                 && approval.revision == self.font.project.document_revision()
@@ -152,7 +152,7 @@ impl Workspace {
         &mut self,
         call: &runebender::automation::agent::ToolCall,
     ) -> Option<(&'static str, &'static str)> {
-        use crate::application::workspace::PendingLiveApproval;
+        use crate::application::state::workspace::PendingLiveApproval;
 
         let mut details = serde_json::to_string_pretty(call).expect("the live request is JSON");
         if call.name == "graph_run"
@@ -372,7 +372,7 @@ impl Workspace {
     }
 
     fn live_google_fonts_qa(&mut self, args: &serde_json::Value) -> serde_json::Value {
-        use crate::application::workspace::QaSettings;
+        use crate::application::state::workspace::QaSettings;
         use serde_json::json;
 
         let qa = &mut self.jobs.qa;
@@ -397,7 +397,7 @@ impl Workspace {
     }
 
     fn live_resource(&self, args: &serde_json::Value) -> serde_json::Value {
-        use crate::application::workspace::Mode;
+        use crate::application::state::workspace::Mode;
         use runebender::automation::live::{LiveResource, source_rows};
         use serde_json::{Value, json};
 
@@ -533,7 +533,7 @@ impl Workspace {
     }
 
     fn live_context(&self) -> serde_json::Value {
-        use crate::application::workspace::Mode;
+        use crate::application::state::workspace::Mode;
         use serde_json::json;
         use sha2::{Digest as _, Sha256};
 
@@ -704,7 +704,7 @@ impl Workspace {
             return json!({"ok":false,"error":format!("glyph not found: {glyph}"), "error_code":"glyph_not_found"});
         };
         let previous = self.session.glyph_name.clone();
-        if previous != glyph || !matches!(self.mode, crate::application::workspace::Mode::Editor(_))
+        if previous != glyph || !matches!(self.mode, crate::application::state::workspace::Mode::Editor(_))
         {
             if self.session.gesture_in_progress() {
                 return json!({"ok":false,"error":"finish the canvas gesture before opening another glyph", "error_code":"busy_gesture"});
@@ -718,7 +718,7 @@ impl Workspace {
     }
     fn live_editor_review(&mut self, arguments: &serde_json::Value) -> serde_json::Value {
         use crate::application::controller::tools::review::ReviewMode;
-        use crate::application::workspace::Mode;
+        use crate::application::state::workspace::Mode;
         use serde_json::json;
         let Some(object) = arguments.as_object() else {
             return json!({"ok":false,"error_code":"invalid_arguments"});
@@ -797,7 +797,7 @@ impl Workspace {
     }
 
     fn live_select_points(&mut self, arguments: &serde_json::Value) -> serde_json::Value {
-        use crate::application::workspace::{Mode, Tool};
+        use crate::application::state::workspace::{Mode, Tool};
         use serde_json::json;
 
         let Some(object) = arguments.as_object() else {
@@ -862,7 +862,7 @@ impl Workspace {
     }
 
     fn live_set_text(&mut self, arguments: &serde_json::Value) -> serde_json::Value {
-        use crate::application::workspace::{Mode, Tool};
+        use crate::application::state::workspace::{Mode, Tool};
         use serde_json::json;
 
         let Some(object) = arguments.as_object() else {
@@ -1139,7 +1139,7 @@ mod tests {
 
     #[test]
     fn native_point_selection_is_guarded_and_does_not_edit_geometry() {
-        use crate::application::font_model::FontModel;
+        use crate::application::state::font_model::FontModel;
         use serde_json::json;
         let mut project = Project::new_font("selection-test.ufo".into());
         project.add_document_glyph("A", 400.0, None).unwrap();
@@ -1435,7 +1435,7 @@ mod tests {
 
     #[test]
     fn context_revision_binds_identical_state_to_its_document_epoch() {
-        use crate::application::font_model::FontModel;
+        use crate::application::state::font_model::FontModel;
         let path = std::env::temp_dir().join("live-epoch-never-saved.ufo");
         let mut app =
             Workspace::from_model(FontModel::from_project(Project::new_font(path))).unwrap();

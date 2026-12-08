@@ -6,7 +6,7 @@
 //! Views project immutable graph and proof state; this module owns selection, guarded graph
 //! edits, explicit run/cancel/release/apply requests, and the presentation byte cache.
 
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use runebender::font::variable::SourceId;
 use runebender::workflows::graph_session::GraphGuard;
 
@@ -677,7 +677,7 @@ const RENDER_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 /// Automatic rendering is limited to graphs without user-authored code.
 #[cfg(unix)]
 pub(crate) fn live_autorun_waiting(app: &Workspace) -> bool {
-    matches!(app.mode, crate::application::workspace::Mode::Graph)
+    matches!(app.mode, crate::application::state::workspace::Mode::Graph)
         && app.graph.live_selected
         && app.graph.auto_run
         && !app.live_graph_need_pump()
@@ -729,7 +729,7 @@ pub(crate) fn live_autorun_tick(app: &mut Workspace) {
 /// Schedule the first render or the end of the current edit's debounce.
 #[cfg(unix)]
 pub(crate) fn schedule_live_autorun(app: &Workspace) {
-    use crate::application::workspace::notifications::BackgroundJob;
+    use crate::application::state::workspace::notifications::BackgroundJob;
 
     if !live_autorun_waiting(app) {
         return;

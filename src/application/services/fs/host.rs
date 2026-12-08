@@ -10,17 +10,17 @@ use crate::application::controller::session::Session;
 use crate::application::controller::tools::{
     chat, graph, local_ai, scripts, sketch, voice, weight_debt,
 };
-use crate::application::font_model::FontModel;
+use crate::application::state::font_model::FontModel;
 use crate::application::launch_options::LaunchOptions;
 use crate::application::views::modes;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;
 use crate::application::views::panels::tabs::Rail;
-use crate::application::workspace::{Mode, Sel, Sort, Tab, TextContext, Tool, Workspace};
+use crate::application::state::workspace::{Mode, Sel, Sort, Tab, TextContext, Tool, Workspace};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::application::{
-    font_model::{background_documents, submit_document_job},
-    workspace::{
+    state::font_model::{background_documents, submit_document_job},
+    state::workspace::{
         AppState, OpenedFont, PendingOpen, PendingWorkspaceIo, SavedFont, WorkspaceIoResult,
     },
 };
@@ -335,12 +335,12 @@ impl Workspace {
             session.advance(),
         )));
         #[cfg(not(target_arch = "wasm32"))]
-        let notifications = crate::application::workspace::notifications::Notifications::default();
+        let notifications = crate::application::state::workspace::notifications::Notifications::default();
         let mut app = Self {
             #[cfg(not(target_arch = "wasm32"))]
             notifications: notifications.clone(),
             #[cfg(not(target_arch = "wasm32"))]
-            disk_watch: crate::application::workspace::watch::DiskWatch::default(),
+            disk_watch: crate::application::state::workspace::watch::DiskWatch::default(),
             fullscreen: false,
             document_id: NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             font,
@@ -428,7 +428,7 @@ impl Workspace {
                 .into_iter()
                 .collect(),
             active_tab: 0,
-            inspector: crate::application::workspace::InspectorDrafts {
+            inspector: crate::application::state::workspace::InspectorDrafts {
                 layer_name_buf: "sketch".into(),
                 advance_buf: format!("{}", round_units(session.advance())),
                 lsb_buf: metric_bufs(&session).0,
@@ -496,14 +496,14 @@ impl Workspace {
             graph: graph::GraphState::default(),
             #[cfg(unix)]
             live_graph: None,
-            pieces: crate::application::pieces::PieceCache::default(),
+            pieces: crate::application::state::pieces::PieceCache::default(),
             model: crate::application::services::model::ModelState::default(),
             debt: weight_debt::WeightDebtState::default(),
             scripts: scripts::ScriptsState::default(),
             #[cfg(unix)]
             live: runebender::automation::live_socket::Server::start_notifying(move || {
                 notifications
-                    .ready(crate::application::workspace::notifications::BackgroundJob::Live);
+                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Live);
             })
             .inspect_err(|error| tracing::warn!(%error, "Live tools unavailable"))
             .ok(),
@@ -513,7 +513,7 @@ impl Workspace {
             agent_sessions: std::collections::BTreeMap::new(),
             #[cfg(unix)]
             proof_jobs: super::super::live_proofs::LiveProofSession::default(),
-            filters: crate::application::workspace::FilterState {
+            filters: crate::application::state::workspace::FilterState {
                 filtered: std::cell::RefCell::new(None),
                 filter: String::new(),
                 sel: match start_script {
@@ -535,7 +535,7 @@ impl Workspace {
                 search_mode: 0,
                 search_case: false,
             },
-            preview: crate::application::workspace::PreviewState {
+            preview: crate::application::state::workspace::PreviewState {
                 // An empty override previews the active glyph itself, which is
                 // GPUI's resting edit state. Shaping text remains opt-in through
                 // the inspector, sample commands, or the headless environment.
@@ -549,18 +549,18 @@ impl Workspace {
                 panel_sample: None,
                 panel_proof_size: modes::specimen::LIVE_EM_DEFAULT,
                 panel_vertical: false,
-                preview_view: crate::application::pieces::PreviewView::default(),
+                preview_view: crate::application::state::pieces::PreviewView::default(),
             },
-            jobs: crate::application::workspace::BackgroundJobs {
+            jobs: crate::application::state::workspace::BackgroundJobs {
                 export_job: None,
-                qa: crate::application::workspace::QaState::default(),
+                qa: crate::application::state::workspace::QaState::default(),
                 script_jobs: None,
                 #[cfg(not(target_arch = "wasm32"))]
                 file_job: None,
             },
-            ai_tools: crate::application::workspace::AiToolsState {
+            ai_tools: crate::application::state::workspace::AiToolsState {
                 sketch_trace: None,
-                sketch_models: crate::application::local_models::discover(),
+                sketch_models: crate::application::state::local_models::discover(),
                 sketch_selected_model: "virtua-12m-v1".into(),
                 // A designer's sketch supplies the form; letter identity must not replace it.
                 sketch_identity: 0.0,

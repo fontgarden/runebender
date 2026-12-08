@@ -10,7 +10,7 @@ use crate::application::design::typography::label;
 use crate::application::design::{Ground, Space};
 use crate::application::views::chrome::header_tools;
 use crate::application::views::panels::tabs::tab_strip;
-use crate::application::workspace::{AppState, Mode, Workspace};
+use crate::application::state::workspace::{AppState, Mode, Workspace};
 use masonry::properties::types::CrossAxisAlignment;
 use xilem::WidgetView;
 use xilem::core::lens;

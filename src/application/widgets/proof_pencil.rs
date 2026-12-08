@@ -185,7 +185,7 @@ impl Mapping {
             .collect()
     }
 }
-pub(crate) fn prefix(app: &crate::application::workspace::Workspace) -> String {
+pub(crate) fn prefix(app: &crate::application::state::workspace::Workspace) -> String {
     format!(
         "{}:{}:{}:",
         app.document_id,
@@ -198,7 +198,7 @@ pub(crate) fn prefix(app: &crate::application::workspace::Workspace) -> String {
     )
 }
 pub(crate) fn key(
-    app: &crate::application::workspace::Workspace,
+    app: &crate::application::state::workspace::Workspace,
     drawing: &crate::application::controller::tools::review::ReviewDrawing,
 ) -> String {
     use sha2::{Digest, Sha256};
@@ -209,7 +209,7 @@ pub(crate) fn key(
     )
 }
 pub(crate) fn card_key(
-    app: &crate::application::workspace::Workspace,
+    app: &crate::application::state::workspace::Workspace,
     drawing: &crate::application::controller::tools::review::ReviewDrawing,
     caption: &str,
 ) -> String {

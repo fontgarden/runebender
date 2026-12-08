@@ -12,7 +12,7 @@ use runebender::font::project::{
 };
 
 use crate::application::views::modes::glyph_grid::cells_of;
-use crate::application::workspace::{DocumentGroupScope, HistoryView, Mode, Workspace};
+use crate::application::state::workspace::{DocumentGroupScope, HistoryView, Mode, Workspace};
 
 impl Workspace {
     pub(crate) fn record_document_group(

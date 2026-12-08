@@ -18,7 +18,7 @@ use crate::application::widgets::ground::ground;
 use crate::application::widgets::menu_shell;
 use crate::application::widgets::scroll_viewport::portal;
 use crate::application::widgets::shortcuts;
-use crate::application::workspace::{AppState, Mode, Workspace};
+use crate::application::state::workspace::{AppState, Mode, Workspace};
 use masonry::kurbo::Insets;
 use masonry::layout::UnitPoint;
 use masonry::layout::{Dim, Length};
@@ -262,9 +262,9 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         && app.font.project.is_neural()
     {
         match app.preview.preview_view {
-            crate::application::pieces::PreviewView::Pieces => app.refresh_pieces(),
-            crate::application::pieces::PreviewView::Model => app.refresh_model(),
-            crate::application::pieces::PreviewView::Outline => {}
+            crate::application::state::pieces::PreviewView::Pieces => app.refresh_pieces(),
+            crate::application::state::pieces::PreviewView::Model => app.refresh_model(),
+            crate::application::state::pieces::PreviewView::Outline => {}
         }
     }
     let pal = &app.palette;
@@ -445,7 +445,7 @@ fn welcome(app: &mut AppState) -> impl WidgetView<AppState> + use<> {
 #[cfg(test)]
 mod tab_tests {
     use super::*;
-    use crate::application::workspace::Tool;
+    use crate::application::state::workspace::Tool;
     use std::sync::Arc;
 
     /// A two-glyph UFO on disk, because `Workspace::open` takes a path. Each
@@ -1954,7 +1954,7 @@ mod rail_width_tests {
     use super::panel_resize_tests_support::{context, workspace_for_layout};
     use crate::application::design::DOCK_WIDTH;
     use crate::application::views::panels::tabs::Rail;
-    use crate::application::workspace::Mode;
+    use crate::application::state::workspace::Mode;
     use masonry::core::{Widget, WidgetRef};
     use masonry_testing::TestHarness;
     use xilem::core::View;
@@ -2128,8 +2128,8 @@ mod rail_width_tests {
 #[cfg(test)]
 pub(crate) mod panel_resize_tests_support {
     //! Shared pieces for the view layout tests.
-    use crate::application::font_model::FontModel;
-    use crate::application::workspace::Workspace;
+    use crate::application::state::font_model::FontModel;
+    use crate::application::state::workspace::Workspace;
     use runebender::font::project::Project;
     use std::sync::Arc;
     use xilem::ViewCtx;
@@ -2212,7 +2212,7 @@ mod idle_tests {
     /// pointer, so the filter must return the same list while its inputs are the same.
     #[test]
     fn an_idle_overview_with_a_category_selected_requests_no_frame() {
-        use crate::application::workspace::Sel;
+        use crate::application::state::workspace::Sel;
         let mut app = workspace_for_layout();
         app.back_to_overview();
         app.filters.sel = Sel::Category(runebender::GlyphCategory::Letter);
@@ -2242,8 +2242,8 @@ mod idle_tests {
         settles(app);
     }
 
-    fn settles(app: crate::application::workspace::Workspace) {
-        let logic = |app: &mut crate::application::workspace::Workspace| sized_box(app_logic(app));
+    fn settles(app: crate::application::state::workspace::Workspace) {
+        let logic = |app: &mut crate::application::state::workspace::Workspace| sized_box(app_logic(app));
         let mut headless = Headless::new(app, logic, (1400, 900), 1.0);
         // Settle: the first rebuilds record the canvases and lay the tree out.
         for _ in 0..3 {

@@ -23,7 +23,7 @@ use runebender::font::compiler::proof_jobs::{
 };
 use serde_json::{Value, json};
 
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 pub(crate) const MAX_SESSION_PROOFS: usize = 8;
 const MAX_PNG_BYTES: usize = 5 * 1024 * 1024;
@@ -365,7 +365,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::font_model::FontModel;
+    use crate::application::state::font_model::FontModel;
     use runebender::font::project::Project;
 
     fn app() -> Workspace {

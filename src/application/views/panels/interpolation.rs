@@ -5,7 +5,7 @@
 
 use crate::application::design::recipes::rows::{Group, Row, SliderOptions, click, section_of};
 use crate::application::controller::tools::interpolation::InterpolationEvent;
-use crate::application::workspace::{Tool, Workspace};
+use crate::application::state::workspace::{Tool, Workspace};
 use runebender::font::model::hoi_trajectories::HoiEasing;
 use std::sync::Arc;
 use xilem::WidgetView;

@@ -18,7 +18,7 @@ use crate::application::widgets::drag_region::drag_region;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::text_label::{self, Anchor};
 use crate::application::widgets::tool_group::{ToolGroup, tool_group};
-use crate::application::workspace::{Mode, Tool, Workspace};
+use crate::application::state::workspace::{Mode, Tool, Workspace};
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
 use masonry::properties::Padding;
@@ -511,7 +511,7 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                     .tile_size(STATUS_ICON_SIZE),
                     // A neural source can show its text set from the labeled pieces.
                     app.font.project.is_neural().then(|| {
-                        use crate::application::pieces::PreviewView;
+                        use crate::application::state::pieces::PreviewView;
                         icon_button(
                             ControlStyle::new(pal, ControlKind::Tool)
                                 .selected(pal, app.preview.preview_view == PreviewView::Pieces),
@@ -529,7 +529,7 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
                     }),
                     // Or drawn by the latest trained font.
                     app.font.project.is_neural().then(|| {
-                        use crate::application::pieces::PreviewView;
+                        use crate::application::state::pieces::PreviewView;
                         icon_button(
                             ControlStyle::new(pal, ControlKind::Tool)
                                 .selected(pal, app.preview.preview_view == PreviewView::Model),

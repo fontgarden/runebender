@@ -18,7 +18,7 @@ use std::time::Duration;
 use runebender::workflows::whisper_server::{self, WhisperServer};
 
 use crate::application::controller::tools::chat::ChatJob;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// The longest one recording may run before it stops on its own.
 const MAX_RECORDING: Duration = Duration::from_secs(90);
@@ -348,7 +348,7 @@ impl Workspace {
             #[cfg(not(target_arch = "wasm32"))]
             wake: Some((
                 self.notifications.clone(),
-                crate::application::workspace::notifications::BackgroundJob::Voice,
+                crate::application::state::workspace::notifications::BackgroundJob::Voice,
             )),
             ..ChatJob::default()
         };

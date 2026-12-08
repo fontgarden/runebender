@@ -92,16 +92,16 @@ pub(crate) fn swatch_face<V>(face: V) -> SwatchStripView<V> {
 }
 
 impl<V> ViewMarker for SwatchStripView<V> {}
-impl<V> View<crate::application::workspace::Workspace, (), ViewCtx> for SwatchStripView<V>
+impl<V> View<crate::application::state::workspace::Workspace, (), ViewCtx> for SwatchStripView<V>
 where
-    V: WidgetView<crate::application::workspace::Workspace, Widget: Sized>,
+    V: WidgetView<crate::application::state::workspace::Workspace, Widget: Sized>,
 {
     type Element = Pod<SwatchStrip<V::Widget>>;
     type ViewState = V::ViewState;
     fn build(
         &self,
         ctx: &mut ViewCtx,
-        state: &mut crate::application::workspace::Workspace,
+        state: &mut crate::application::state::workspace::Workspace,
     ) -> (Self::Element, Self::ViewState) {
         let (child, state) = self.0.build(ctx, state);
         (
@@ -118,7 +118,7 @@ where
         state: &mut Self::ViewState,
         ctx: &mut ViewCtx,
         mut element: Mut<'_, Self::Element>,
-        app: &mut crate::application::workspace::Workspace,
+        app: &mut crate::application::state::workspace::Workspace,
     ) {
         let mut child = SwatchStrip::child_mut(&mut element);
         self.0
@@ -143,7 +143,7 @@ where
         state: &mut Self::ViewState,
         message: &mut MessageCtx,
         mut element: Mut<'_, Self::Element>,
-        app: &mut crate::application::workspace::Workspace,
+        app: &mut crate::application::state::workspace::Workspace,
     ) -> MessageResult<()> {
         self.0
             .message(state, message, SwatchStrip::child_mut(&mut element), app)

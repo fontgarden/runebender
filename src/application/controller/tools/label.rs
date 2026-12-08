@@ -18,7 +18,7 @@
 //! `runebender::font::model::neural_item` owns the data. This module owns the gestures.
 
 use crate::application::controller::session::Session;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use kurbo::{BezPath, Line, Point, Shape as _};
 use runebender::font::model::neural_item::{NeuralItem, NeuralRegion, NeuralSample};
 use runebender::outline::label_pieces::{nearest_on_segment, simplify_loop};
@@ -838,7 +838,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::workspace::Tool;
+    use crate::application::state::workspace::Tool;
 
     fn rect_contour(x0: f64, y0: f64, x1: f64, y1: f64) -> norad::Contour {
         let point =

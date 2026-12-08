@@ -21,7 +21,7 @@ use runebender::font::project::CanonicalDocumentEditTransaction;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::application::workspace::{DocumentGroupScope, Workspace};
+use crate::application::state::workspace::{DocumentGroupScope, Workspace};
 
 pub(crate) const MAX_ACTORS: usize = 8;
 pub(crate) const RECEIPTS_PER_ACTOR: usize = 256;
@@ -343,7 +343,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::application::font_model::FontModel;
+    use crate::application::state::font_model::FontModel;
     use runebender::automation::agent_edit::results::{AgentCancelResponse, AgentReceiptOutcome};
     use runebender::automation::live_socket;
     use runebender::font::edit_batch;
@@ -973,7 +973,7 @@ mod tests {
 
     #[test]
     fn overview_history_keeps_older_and_later_human_batches_in_order() {
-        use crate::application::workspace::Mode;
+        use crate::application::state::workspace::Mode;
         let mut app = workspace(project());
         app.mode = Mode::Overview;
         app.selected = app.font.index_of("C");

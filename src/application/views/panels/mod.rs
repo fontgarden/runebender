@@ -6,7 +6,7 @@
 use crate::application::actions::entry_for_action;
 use crate::application::app_action::AppAction;
 use crate::application::design::recipes::{Row, click, rows::IconCommand};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 pub(crate) mod ai_shapes;
 pub(crate) mod chat;

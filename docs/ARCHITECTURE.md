@@ -67,7 +67,7 @@ Each module is below `src/application`.
 `design` and `design::recipes` are two layers, because the widgets use the first and the second uses the widgets.
 
 <!-- check: application-order -->
-Application order: `design`, `app_action`, `launch_options`, `widgets`, `design::recipes`, `local_models`, `pieces`, `font_model`, `workspace`, `actions`, `services`, `controller`, `views`, `cli`, `launch`, `browser`.
+Application order: `design`, `app_action`, `launch_options`, `widgets`, `design::recipes`, `state`, `actions`, `services`, `controller`, `views`, `cli`, `launch`, `browser`.
 <!-- end -->
 
 | Order | Module | Path | Responsibility |
@@ -77,19 +77,16 @@ Application order: `design`, `app_action`, `launch_options`, `widgets`, `design:
 | 3 | `launch_options` | `src/application/launch_options.rs` | Parse the capture and scene variables into shared choices; `views/launch_scene.rs` applies them to a workspace. |
 | 4 | `widgets` | `src/application/widgets` | The Masonry widgets that the editor owns, and the shortcut host. |
 | 5 | `design::recipes` | `src/application/design/recipes` | Panel sections, rows, fields and the proof page blocks. |
-| 6 | `local_models` | `src/application/local_models.rs` | Discovery of local model packages. |
-| 7 | `pieces` | `src/application/pieces.rs` | The piece preview of a neural source. |
-| 8 | `font_model` | `src/application/font_model.rs` | `FontModel`: the `Project` and the glyph cache that the grid paints from. |
-| 9 | `workspace` | `src/application/workspace.rs` | `Workspace` and `AppState`: the state of one open document and of the window. |
-| 10 | `actions` | `src/application/actions.rs` | The `ACTIONS` table for the menus and the keymap, and the native menu bar. |
-| 11 | `services` | `src/application/services` | Files, dialogs, file watching, export, browser font worker bindings, configuration, themes, updates, headless capture, script jobs, and the live editor host. |
-| 12 | `controller` | `src/application/controller` | Commands, edit sessions, the inspector fields, history, and the tools. |
-| 13 | `views` | `src/application/views` | The center modes, the panels, the window chrome and the render tree. |
-| 14 | `cli` | `src/application/cli.rs` | Argument parsing and the headless subcommands. |
-| 15 | `launch` | `src/application/launch.rs` | The event loop, the window and the first frame. |
-| 16 | `browser` | `src/application/browser.rs` | The Wasm host presents the shared widget scene, exposes its AccessKit tree, and registers the preview worker for each opened document. The surface and accessibility adapters live in `src/application/browser`. |
+| 6 | `state` | `src/application/state` | `Workspace` and `AppState` (`workspace`), `FontModel` glyph cache (`font_model`), neural piece previews (`pieces`), and local model discovery (`local_models`). |
+| 7 | `actions` | `src/application/actions.rs` | The `ACTIONS` table for the menus and the keymap, and the native menu bar. |
+| 8 | `services` | `src/application/services` | Files, dialogs, file watching, export, browser font worker bindings, configuration, themes, updates, headless capture, script jobs, and the live editor host. |
+| 9 | `controller` | `src/application/controller` | Commands, edit sessions, the inspector fields, history, and the tools. |
+| 10 | `views` | `src/application/views` | The center modes, the panels, the window chrome and the render tree. |
+| 11 | `cli` | `src/application/cli.rs` | Argument parsing and the headless subcommands. |
+| 12 | `launch` | `src/application/launch.rs` | The event loop, the window and the first frame. |
+| 13 | `browser` | `src/application/browser.rs` | The Wasm host presents the shared widget scene, exposes its AccessKit tree, and registers the preview worker for each opened document. The surface and accessibility adapters live in `src/application/browser`. |
 
-`local_models`, `pieces`, `font_model`, `workspace` and `actions` are the state layer.
+`state` and `actions` are the state layer.
 `cli`, `launch` and `browser` are the entry layer.
 
 The native view receives worker progress, completions, and filesystem changes through one background event inbox.
@@ -189,7 +186,8 @@ Each directory under `src` has one row.
 | `src/application/views/modes/proof` | The reading proof and the reference font cards. |
 | `src/application/views/panels` | The side panels, one file for each region or feature. |
 | `src/application/widgets` | One file for each widget. |
-| `src/application/workspace` | Background completion events, document bindings, and filesystem subscriptions. |
+| `src/application/state` | Application state: `workspace`, `font_model`, `pieces`, and `local_models`. |
+| `src/application/state/workspace` | Background completion events, document bindings, and filesystem subscriptions. |
 | `crates/runebender_core/src/automation` | One file for each tool surface, and the shared contracts. |
 | `crates/runebender_core/src/automation/agent_edit` | The result types of the live edit tools. |
 | `crates/runebender_core/src/automation/agent_graph` | The result types of the live graph tools. |
@@ -231,9 +229,9 @@ The other files in the row are the next ones that the change touches.
 | Font QA | `crates/runebender_core/src/analysis/google_fonts.rs` for source preflight and cmap coverage | `crates/runebender_core/src/analysis/fontspector.rs` for the embedded Google Fonts, Universal, and OpenType profiles and `crates/runebender_core/src/workflows/google_fonts.rs` for external tools. |
 | An installed proof renderer or graph tool | The renderer in `crates/runebender_core/src/formats` or graph runner in `crates/runebender_core/src/workflows/graph_run.rs` | `crates/runebender_core/src/helper_process/mod.rs` for private scratch directories and the child environment allowlist. |
 | Google Fonts preparation | `crates/runebender_core/src/analysis/google_fonts.rs` for offline font checks | `crates/runebender_core/src/formats/gftools_config.rs` for family settings, `crates/runebender_core/src/workflows/google_fonts.rs` for native family export and installed tools, and `src/application/services/jobs/qa.rs` for live reports. |
-| Compile and export | `crates/runebender_core/src/font/compiler/mod.rs` | `src/application/services/fs/export.rs` and `src/application/views/panels/export.rs` for the native Export command and its panel, `preview_font` in `src/application/font_model.rs` for the preview compile. Text is not shaped by a compiled font: see `live_layout` there and `crates/runebender_core/src/text/layout_tables.rs`. |
+| Compile and export | `crates/runebender_core/src/font/compiler/mod.rs` | `src/application/services/fs/export.rs` and `src/application/views/panels/export.rs` for the native Export command and its panel, `preview_font` in `src/application/state/font_model.rs` for the preview compile. Text is not shaped by a compiled font: see `live_layout` there and `crates/runebender_core/src/text/layout_tables.rs`. |
 | Undo | `crates/runebender_core/src/font/project/timeline.rs` owns document history ordering and replay. `crates/runebender_core/src/font/project/history_api.rs` exposes the layer and metadata operations. | `undo_active_edit` in `src/application/controller/agent_history.rs` applies a transaction and restores its canvas selection. |
-| Application state | `src/application/workspace.rs` | `src/application/controller/session.rs` for one glyph tab, `src/application/font_model.rs` for caches of the font. |
+| Application state | `src/application/state/workspace.rs` | `src/application/controller/session.rs` for one glyph tab, `src/application/state/font_model.rs` for caches of the font. |
 | A menu item | `ACTIONS` in `src/application/actions.rs` | `AppAction` in `src/application/app_action.rs`, `dispatch` in `src/application/controller/commands.rs`, and the command method that it calls. |
 | Canvas interaction | `src/application/views/modes/glyph_editor/pointer.rs` | `src/application/views/modes/glyph_editor/tools` for each tool, `src/application/views/modes/glyph_editor/keyboard.rs`, `src/application/views/modes/glyph_editor/paint.rs`, `src/application/views/modes/glyph_editor/text_line.rs` for the text line during a gesture, and `src/application/controller/session.rs` for the edit. |
 | A panel section | `src/application/design/recipes/rows.rs` and `docs/UI-DESIGN.md` | The panel file in `src/application/views/panels`. `src/application/views/panels/info.rs` selects the sections of the info panel. |

@@ -26,8 +26,8 @@ pub(crate) fn save_png(_: &Path, _: &str) -> Option<PathBuf> {
 pub(crate) fn confirm_revert() -> bool {
     false
 }
-pub(crate) fn dirty_decision(_: &str) -> crate::application::workspace::DirtyDecision {
-    crate::application::workspace::DirtyDecision::Cancel
+pub(crate) fn dirty_decision(_: &str) -> crate::application::state::workspace::DirtyDecision {
+    crate::application::state::workspace::DirtyDecision::Cancel
 }
 
 pub(crate) fn save_conflict() -> super::host::SaveConflict {

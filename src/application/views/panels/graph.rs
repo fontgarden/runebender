@@ -24,7 +24,7 @@ use crate::application::views::modes::node_graph::{GraphEvent, graph_canvas};
 use crate::application::views::render::{bottom_keyline, px32};
 use crate::application::views::{label, text_input};
 use crate::application::widgets::input_typography;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
 use masonry::properties::LineBreaking;
@@ -206,7 +206,7 @@ fn font_preview(app: &Workspace, node: u32) -> Option<runebender::ui::graph::Gly
         "0123456789",
     ];
     use masonry::kurbo::{Affine, BezPath};
-    let by_char: std::collections::HashMap<char, &crate::application::font_model::GlyphEntry> = app
+    let by_char: std::collections::HashMap<char, &crate::application::state::font_model::GlyphEntry> = app
         .font
         .glyphs
         .iter()

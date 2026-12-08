@@ -40,7 +40,7 @@ use runebender::workflows::process::{
 };
 
 use crate::application::controller::tools::scripts::{ScriptArtifact, python_artifacts};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// One visible transcript row.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,8 +68,8 @@ pub(crate) enum ChatEntry {
 pub(crate) struct ChatJob {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) wake: Option<(
-        crate::application::workspace::notifications::Notifications,
-        crate::application::workspace::notifications::BackgroundJob,
+        crate::application::state::workspace::notifications::Notifications,
+        crate::application::state::workspace::notifications::BackgroundJob,
     )>,
     /// Document lifetime captured before starting inference.
     pub(crate) document_epoch: Option<String>,
@@ -471,7 +471,7 @@ impl Workspace {
             #[cfg(not(target_arch = "wasm32"))]
             wake: Some((
                 self.notifications.clone(),
-                crate::application::workspace::notifications::BackgroundJob::Chat,
+                crate::application::state::workspace::notifications::BackgroundJob::Chat,
             )),
             ..ChatJob::default()
         };

@@ -5,7 +5,7 @@
 //! Before, Working and references may share source family names without colliding.
 //! Masonry owns shaping, bidi layout, wrapping, selection, accessibility and clipboard behavior.
 
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use masonry::accesskit::{Node, Role};
 use masonry::core::{
     AccessCtx, ChildrenIds, LayoutCtx, MeasureCtx, NewWidget, PaintCtx, PropertiesMut,

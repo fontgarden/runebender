@@ -33,8 +33,8 @@ use runebender::formats::image_trace::TraceCalibration;
 use runebender::workflows::graph_session::GraphGuard;
 use runebender::workflows::graph_session::GraphIdentity;
 
-use crate::application::workspace::Mode;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Mode;
+use crate::application::state::workspace::Workspace;
 
 const EDGE: u32 = 512;
 const PIXEL_UNITS: f64 = 2.0;
@@ -984,8 +984,8 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn brush_keeps_selected_arabic_occurrence_after_document_revision_changes() {
-        use crate::application::font_model::FontModel;
-        use crate::application::workspace::TextProofCapture;
+        use crate::application::state::font_model::FontModel;
+        use crate::application::state::workspace::TextProofCapture;
         use runebender::font::project::Project;
         use runebender::text::buffer::TextProofSelection;
 
@@ -1033,7 +1033,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn brush_infers_green_reference_from_the_same_arabic_letter() {
-        use crate::application::font_model::FontModel;
+        use crate::application::state::font_model::FontModel;
         use runebender::automation::glyph_grading::capture_replacement_context;
         use runebender::font::model::glyph_metadata::MarkColor;
         use runebender::font::project::Project;
@@ -1065,7 +1065,7 @@ mod tests {
         let mut app = Workspace::from_model(FontModel::from_project(project)).unwrap();
         app.edit_text_sort_glyph(
             app.font.index_of("kaf-ar.medi").unwrap(),
-            crate::application::workspace::Tool::Sketch,
+            crate::application::state::workspace::Tool::Sketch,
         );
         assert_eq!(app.sketch_reference_names(), vec!["kaf-ar.init"]);
         let references = app

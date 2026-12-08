@@ -55,10 +55,7 @@ const APPLICATION_ORDER: &[&str] = &[
     "launch_options",
     "widgets",
     "design::recipes",
-    "local_models",
-    "pieces",
-    "font_model",
-    "workspace",
+    "state",
     "actions",
     "services",
     "controller",
@@ -85,28 +82,26 @@ const LIBRARY_BACK_EDGES: &[(&str, &str, usize)] = &[
 
 /// Permitted back edges between application modules, in the form of [`LIBRARY_BACK_EDGES`].
 const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
-    ("widgets", "workspace", 18),
+    ("widgets", "state", 18),
     ("controller", "views", 16),
     ("services", "controller", 16),
-    ("workspace", "controller", 13),
-    ("workspace", "services", 8),
+    ("state", "controller", 16),
+    ("state", "services", 8),
     ("services", "views", 7),
     ("widgets", "actions", 6),
     ("widgets", "views", 6),
     ("actions", "services", 4),
     ("actions", "controller", 3),
-    ("design::recipes", "workspace", 3),
-    ("font_model", "controller", 3),
+    ("design::recipes", "state", 3),
     ("widgets", "controller", 3),
     ("design", "services", 2),
     ("design", "widgets", 1),
     ("controller", "browser", 1),
-    ("pieces", "workspace", 1),
     ("widgets", "design::recipes", 1),
     ("widgets", "services", 1),
-    ("workspace", "browser", 1),
-    ("workspace", "views", 1),
-    // 21 pairs, 115 references
+    ("state", "browser", 1),
+    ("state", "views", 1),
+    // 19 pairs, 114 references
 ];
 
 /// The document that states the two orders for readers.

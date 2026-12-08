@@ -17,7 +17,7 @@ use std::sync::Arc;
 use masonry::kurbo::{BezPath, Point, Rect};
 use runebender::text::buffer::{TextBuffer, TextDirection, TextGlyphInventory, TextKerningModel};
 
-use crate::application::font_model::{FontModel, LiveLayoutSource};
+use crate::application::state::font_model::{FontModel, LiveLayoutSource};
 use runebender::text::kern_direction::{KernDirection, KernDirections};
 use runebender::text::layout_tables::LayoutOverrides;
 
@@ -134,7 +134,7 @@ enum MasterOutlineSet {
         outlines: Vec<Arc<BezPath>>,
     },
     /// Another master, by glyph name.
-    Listed(crate::application::font_model::MasterOutlines),
+    Listed(crate::application::state::font_model::MasterOutlines),
 }
 
 impl MasterOutlineSet {
@@ -435,7 +435,7 @@ impl TextInputs {
         }
     }
 
-    pub(crate) fn for_editor(app: &crate::application::workspace::Workspace) -> Self {
+    pub(crate) fn for_editor(app: &crate::application::state::workspace::Workspace) -> Self {
         let inputs = Self::for_glyph(&app.font, app.session.root_glyph());
         inputs.located(&app.font, &app.axis_values)
     }
@@ -1291,7 +1291,7 @@ mod tests {
     #[cfg(feature = "integration-fonts")]
     #[test]
     fn nudging_reh_keeps_the_composed_word_in_place() {
-        use crate::application::workspace::Workspace;
+        use crate::application::state::workspace::Workspace;
         let path = crate::integration_fonts::dir().join("VirtuaGrotesk.designspace");
         let mut app = Workspace::open(&path).unwrap();
         let name = "reh-ar.fina";

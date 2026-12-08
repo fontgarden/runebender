@@ -34,7 +34,7 @@ use crate::application::design::Space;
 use crate::application::design::theme::Palette;
 use crate::application::widgets::icon_paint;
 use crate::application::widgets::text_label::{self, Anchor};
-use crate::application::workspace::AppState;
+use crate::application::state::workspace::AppState;
 use runebender::outline::glyph_paths::round_units;
 
 #[path = "menu_header.rs"]

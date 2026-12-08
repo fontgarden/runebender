@@ -25,7 +25,7 @@ use runebender::workflows::process::{
 };
 
 use crate::application::controller::session::SessionSyncOutcome;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// The outcome of a drawing request, once the worker has one.
 type DrawOutcome = Arc<Mutex<Option<Result<Vec<GeneratedContour>, String>>>>;
@@ -576,7 +576,7 @@ impl Workspace {
             *job.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
             #[cfg(not(target_arch = "wasm32"))]
             notifications
-                .ready(crate::application::workspace::notifications::BackgroundJob::Shapes);
+                .ready(crate::application::state::workspace::notifications::BackgroundJob::Shapes);
         });
     }
 
@@ -777,7 +777,7 @@ impl Workspace {
             let signal = || {
                 #[cfg(not(target_arch = "wasm32"))]
                 notifications
-                    .ready(crate::application::workspace::notifications::BackgroundJob::Shapes);
+                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Shapes);
             };
             let mut cmd = std::process::Command::new(font_ml);
             cmd.arg("run")
@@ -912,7 +912,7 @@ mod tests {
     use super::*;
 
     fn drawing_workspace() -> Workspace {
-        use crate::application::font_model::FontModel;
+        use crate::application::state::font_model::FontModel;
         use runebender::font::project::{Project, SourceInput};
 
         let document = norad::designspace::DesignSpaceDocument::load(

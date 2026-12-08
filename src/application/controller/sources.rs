@@ -5,7 +5,7 @@
 
 use runebender::font::variable::{GlyphLayerAddress, LayerId};
 
-use crate::application::workspace::{Mode, Workspace};
+use crate::application::state::workspace::{Mode, Workspace};
 
 impl Workspace {
     pub(crate) fn can_manage_glyph_layers(&self) -> bool {
@@ -323,7 +323,7 @@ impl Workspace {
                 self.record_document_group(
                     group,
                     &change,
-                    crate::application::workspace::DocumentGroupScope::Contextual,
+                    crate::application::state::workspace::DocumentGroupScope::Contextual,
                 );
                 self.modified = true;
                 self.note = format!("{} is now the master drawing", address.layer.name);
@@ -346,8 +346,8 @@ impl Workspace {
 mod layer_tests {
     use runebender::font::project::Project;
 
-    use crate::application::font_model::FontModel;
-    use crate::application::workspace::{Mode, Workspace};
+    use crate::application::state::font_model::FontModel;
+    use crate::application::state::workspace::{Mode, Workspace};
 
     fn workspace(root: &std::path::Path) -> Workspace {
         let mut project = Project::new_font(root.join("Layers.ufo"));

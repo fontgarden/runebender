@@ -18,7 +18,7 @@ use xilem::{Color, Pod, ViewCtx};
 
 use crate::application::design::theme::Palette;
 use crate::application::design::{SLIDER_THUMB_RADIUS, SLIDER_TRACK_THICKNESS};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct GestureEnded {

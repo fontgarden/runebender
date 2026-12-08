@@ -45,7 +45,7 @@ use crate::application::widgets::code_editor::CodeEditor;
 use crate::application::widgets::context_menu::{ContextMenu, MenuAction, MenuRow, MenuTarget};
 use crate::application::widgets::icon_paint;
 use crate::application::widgets::text_label::{self, Anchor};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// The smallest zoom the canvas allows: a large graph fits at this scale.
 pub(crate) const ZOOM_MIN: f64 = 0.1;

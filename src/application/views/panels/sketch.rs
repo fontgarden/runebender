@@ -10,7 +10,7 @@ use crate::application::design::recipes::{
     rows::{RowButton, SliderOptions, Tone},
     section_of,
 };
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use xilem::WidgetView;
 
 pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
@@ -175,11 +175,11 @@ fn model_controls(app: &Workspace) -> Group {
             Row::meta(selected_status.into()),
             Row::ButtonRow([
                 RowButton::new("Refresh", |app| {
-                    app.ai_tools.sketch_models = crate::application::local_models::discover();
+                    app.ai_tools.sketch_models = crate::application::state::local_models::discover();
                     app.note = "Local Virtua models refreshed".into();
                 }),
                 RowButton::new("Open Folder", |app| {
-                    app.note = crate::application::local_models::open_folder()
+                    app.note = crate::application::state::local_models::open_folder()
                         .map(|()| "Opened local models folder".to_owned())
                         .unwrap_or_else(|error| error);
                 }),

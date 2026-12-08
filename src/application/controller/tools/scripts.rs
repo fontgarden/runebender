@@ -23,7 +23,7 @@ use crate::application::services::script_jobs::{
     ScriptJobRequest, ScriptJobStatus,
 };
 use crate::application::views::panels::tabs::Rail;
-use crate::application::workspace::{Mode, Workspace};
+use crate::application::state::workspace::{Mode, Workspace};
 
 /// A complete Python artifact offered by chat.
 ///
@@ -639,7 +639,7 @@ fn python_fence_name(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::font_model::FontModel;
+    use crate::application::state::font_model::FontModel;
     use runebender::automation::agent_edit::{AgentEditOperation, AgentLayerEdits};
     use runebender::font::project::Project;
 

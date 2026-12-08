@@ -13,7 +13,7 @@ use crate::application::design::theme::Palette;
 use crate::application::design::{Region, Space, column, row};
 use crate::application::controller::tools::review::{ReviewComparison, ReviewDrawing, ReviewMode};
 use crate::application::views::label;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use masonry::imaging::Painter;
 use masonry::kurbo::{Affine, Rect, Shape, Size};
 use masonry::layout::{Dim, Length};

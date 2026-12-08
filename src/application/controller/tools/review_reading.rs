@@ -9,7 +9,7 @@ use crate::application::launch_options::CompileMode;
 #[cfg(target_arch = "wasm32")]
 use crate::application::services::font_worker;
 use crate::application::services::reference_fonts::References;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use runebender::font::compiler::{CompiledFont, proof};
 use runebender::text::contexts::{self, ContextMark};
 use runebender::text::proof_samples::{self, ProofSample, SampleScript};
@@ -414,7 +414,7 @@ impl Workspace {
         let notifications = self.notifications.clone();
         move || {
             #[cfg(not(target_arch = "wasm32"))]
-            notifications.ready(crate::application::workspace::notifications::BackgroundJob::Proof);
+            notifications.ready(crate::application::state::workspace::notifications::BackgroundJob::Proof);
         }
     }
 
@@ -561,7 +561,7 @@ mod tests {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/arabic/Arabic-Regular.ufo");
         let project = runebender::font::project::Project::load(&path).expect("the fixture loads");
-        let model = crate::application::font_model::FontModel::from_project(project);
+        let model = crate::application::state::font_model::FontModel::from_project(project);
         let mut app = Workspace::from_model(model).expect("the fixture opens");
         let index = app.font.index_of(glyph).expect("the fixture has the glyph");
         app.open_glyph(index);

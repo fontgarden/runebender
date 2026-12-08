@@ -4,7 +4,7 @@
 //! macOS window state and optional native backdrop, outside the font engine.
 
 use crate::application::design::theme::BackdropStyle;
-use crate::application::workspace::AppState;
+use crate::application::state::workspace::AppState;
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{

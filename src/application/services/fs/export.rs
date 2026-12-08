@@ -16,7 +16,7 @@ use runebender::workflows::guarded_file;
 
 #[cfg(target_arch = "wasm32")]
 use super::font_worker;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// One export in progress.
 #[derive(Clone)]
@@ -253,7 +253,7 @@ impl Workspace {
             let result = export_native(snapshot, path, settings, overwrite);
             *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
             notifications
-                .ready(crate::application::workspace::notifications::BackgroundJob::Export);
+                .ready(crate::application::state::workspace::notifications::BackgroundJob::Export);
         });
         self.jobs.export_job = Some(ExportJob { finished });
         self.export.result = None;
@@ -361,7 +361,7 @@ impl Workspace {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    use crate::application::workspace::AppState;
+    use crate::application::state::workspace::AppState;
 
     #[test]
     fn native_export_destination_follows_the_selected_format() {

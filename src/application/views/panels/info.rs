@@ -17,7 +17,7 @@ use crate::application::views::panels::sections::{
     font_info_section, layers_section, mark_row, mark_section, measure_section,
     path_operations_section, shaping_section, transformations_section,
 };
-use crate::application::workspace::{Mode, Tool, Workspace};
+use crate::application::state::workspace::{Mode, Tool, Workspace};
 use xilem::WidgetView;
 
 fn pen_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

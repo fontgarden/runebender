@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use crate::application::design::recipes::{self, Group, Row, click, rows::SliderOptions};
 use crate::application::controller::tools::graph::file_label;
-use crate::application::workspace::{Mode, Workspace};
+use crate::application::state::workspace::{Mode, Workspace};
 use xilem::WidgetView;
 
 pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

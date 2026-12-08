@@ -23,7 +23,7 @@
 //! system. They do not initialize `muda` or its global event channel.
 
 use crate::application::app_action::AppAction;
-use crate::application::workspace::{AppState, Mode, Sel, Sort, Tool, Workspace};
+use crate::application::state::workspace::{AppState, Mode, Sel, Sort, Tool, Workspace};
 use masonry::core::keyboard::{Key, Modifiers, NamedKey};
 
 /// One row of the application's action table.
@@ -786,7 +786,7 @@ mod platform {
     ///
     /// Must run on the main thread, which is where the view function runs.
     /// Later calls update enabled and checked state without rebuilding the bar.
-    pub(crate) fn install(app: &crate::application::workspace::AppState) {
+    pub(crate) fn install(app: &crate::application::state::workspace::AppState) {
         UPDATE_ITEM.with(|slot| {
             if let Some(item) = slot.borrow().as_ref() {
                 item.set_enabled(crate::application::services::updates::can_check());
@@ -976,7 +976,7 @@ mod platform {
 mod platform {
     /// The native menu is macOS-only; [`crate::application::widgets::menu_shell`] owns the
     /// in-window menu on these platforms.
-    pub(crate) fn install(_app: &crate::application::workspace::AppState) {}
+    pub(crate) fn install(_app: &crate::application::state::workspace::AppState) {}
 }
 
 pub(crate) use platform::install;

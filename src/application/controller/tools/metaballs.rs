@@ -5,7 +5,7 @@
 
 use crate::application::controller::session::Session;
 use crate::application::views::modes::glyph_grid::cells_of;
-use crate::application::workspace::{DocumentGroupScope, Mode, Workspace};
+use crate::application::state::workspace::{DocumentGroupScope, Mode, Workspace};
 use runebender::formats::metadata::metaballs::{Metaball, MetaballGroup};
 use runebender::outline::metaballs::OutlineOptions;
 use std::collections::{HashMap, HashSet};
@@ -459,7 +459,7 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::workspace::Tool;
+    use crate::application::state::workspace::Tool;
 
     #[test]
     fn new_center_defaults_use_the_shared_radius_and_threshold() {

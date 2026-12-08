@@ -12,7 +12,7 @@ use crate::application::controller::tools::review::ReviewMode;
 use crate::application::views::modes::proof::{
     comparison_bounds, comparison_transforms, references,
 };
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]

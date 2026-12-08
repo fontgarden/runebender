@@ -8,8 +8,8 @@ use crate::application::controller::tools::review::ReviewMode;
 use crate::application::controller::tools::review_reading::Sample;
 use crate::application::controller::tools::{scripts, voice};
 use crate::application::launch_options::{ChatSample, LaunchOptions, ProofView};
-use crate::application::pieces::PreviewView;
-use crate::application::workspace::{Tool, Workspace};
+use crate::application::state::pieces::PreviewView;
+use crate::application::state::workspace::{Tool, Workspace};
 use std::sync::Arc;
 
 impl LaunchOptions {
@@ -182,7 +182,7 @@ impl LaunchOptions {
         }
         // In the Graph view, wait for the specimen's first render.
         #[cfg(unix)]
-        if matches!(workspace.mode, crate::application::workspace::Mode::Graph)
+        if matches!(workspace.mode, crate::application::state::workspace::Mode::Graph)
             && workspace.live_graph.is_some()
         {
             if let Some(example) = self.graph_script {

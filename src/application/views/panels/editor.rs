@@ -7,7 +7,7 @@ use crate::application::controller::tools::text as text_tool;
 use crate::application::views::modes;
 use crate::application::views::modes::glyph_editor::editor;
 use crate::application::views::modes::glyph_grid::{GridEvent, grid};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use std::sync::Arc;
 use xilem::WidgetView;
 
@@ -122,7 +122,7 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
                 app.note = "Sketch ink changed; the glyph outline is unchanged".into();
             }
             modes::glyph_editor::EditorEvent::TextProofSelection(selection) => {
-                app.text_proof_selection = Some(crate::application::workspace::TextProofCapture {
+                app.text_proof_selection = Some(crate::application::state::workspace::TextProofCapture {
                     context: app.text_context_id(),
                     source: app.font.project.source_id(app.font.active()),
                     document_revision: app.font.project.document_revision(),

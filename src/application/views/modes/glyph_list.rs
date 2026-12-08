@@ -11,7 +11,7 @@ use crate::application::design::{
     ControlKind, ControlStyle, Region, Space, column as xcolumn, row as xrow,
 };
 use crate::application::views::label;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
 use xilem::WidgetView;

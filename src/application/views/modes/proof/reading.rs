@@ -11,7 +11,7 @@ use crate::application::controller::tools::review::ReviewMode;
 use crate::application::controller::tools::review_reading::{Sample, missing_coverage};
 use crate::application::widgets::scroll_viewport::portal;
 use crate::application::widgets::source_text_area::source_text_area;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
 use xilem::style::Style;

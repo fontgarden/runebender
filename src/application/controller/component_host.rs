@@ -12,9 +12,9 @@
 //! session into that part.
 
 use crate::application::controller::session::{PointView, Session};
-use crate::application::font_model::FontModel;
+use crate::application::state::font_model::FontModel;
 use crate::application::services::host;
-use crate::application::workspace::{Tab, TextContext, Workspace};
+use crate::application::state::workspace::{Tab, TextContext, Workspace};
 use std::sync::Arc;
 
 use masonry::kurbo::{Affine, BezPath, Line, Point, Vec2};

@@ -9,7 +9,7 @@ use xilem::WidgetView;
 
 use crate::application::design::recipes::{Group, Row, click, section_of};
 use crate::application::services::export::{ExportFormat, ExportSettings};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 fn settings_rows(app: &Workspace) -> Vec<Row> {
     let settings = &app.export.settings;
@@ -135,7 +135,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::workspace::AppState;
+    use crate::application::state::workspace::AppState;
 
     #[test]
     fn native_export_controls_update_the_compiler_settings() {

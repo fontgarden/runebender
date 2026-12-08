@@ -11,9 +11,9 @@ use xilem::core::{MessageProxy, fork};
 use xilem::view::task_raw;
 
 use crate::application::services::reference_fonts;
-use crate::application::workspace::notifications::{BackgroundEvent, BackgroundJob, Notifications};
-use crate::application::workspace::watch::WatchRequest;
-use crate::application::workspace::{AppState, Workspace};
+use crate::application::state::workspace::notifications::{BackgroundEvent, BackgroundJob, Notifications};
+use crate::application::state::workspace::watch::WatchRequest;
+use crate::application::state::workspace::{AppState, Workspace};
 
 #[derive(Debug)]
 enum Wake {
@@ -62,7 +62,7 @@ pub(super) fn with_events<V: WidgetView<AppState>>(
                                     None => return,
                                 }
                             }
-                            () = crate::application::font_model::document_job_ready().notified() => {
+                            () = crate::application::state::font_model::document_job_ready().notified() => {
                                 if proxy.message(Wake::Documents).is_err() {
                                     return;
                                 }
@@ -131,7 +131,7 @@ fn attach(workspace: &mut Workspace) {
     let has_proof = references
         || (matches!(
             workspace.mode,
-            crate::application::workspace::Mode::Editor(_)
+            crate::application::state::workspace::Mode::Editor(_)
         ) && !workspace
             .collapsed
             .contains(crate::application::views::panels::live_proof::KEY));

@@ -9,7 +9,7 @@ use crate::application::design::point_marker::{self, PointKind};
 use crate::application::controller::tools::text as text_tool;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::preview_blur;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use masonry::layout::Dim;
 use masonry::properties::Dimensions;
 use xilem::WidgetView;
@@ -17,7 +17,7 @@ use xilem::style::Style;
 use xilem::view::{canvas, sized_box};
 
 pub(crate) fn preview_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::pieces::PreviewView;
+    use crate::application::state::pieces::PreviewView;
     use xilem::core::one_of::OneOf3;
     if app.font.project.is_neural() {
         match app.preview.preview_view {
@@ -297,7 +297,7 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
     let stable_bounds = hoi.as_ref().map(|data| data.reference_bounds());
     let data = if app.interpolation_is_active() {
         hoi.map(|data| (data.preview.clone(), Vec::new()))
-    } else if matches!(app.mode, crate::application::workspace::Mode::Editor(_)) {
+    } else if matches!(app.mode, crate::application::state::workspace::Mode::Editor(_)) {
         app.session.current_layer().map(|layer| {
             let mut outline = app.session.outline();
             outline.extend(app.session.components.clone());

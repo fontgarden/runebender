@@ -5,7 +5,7 @@
 //! the text the proof strip shows.
 
 use crate::application::design::recipes::{Group, Row, body_of, click, rows::ActionItem};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use xilem::WidgetView;
 
 pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
@@ -55,14 +55,14 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         on_click: click(move |app| {
                             app.model.version = Some(name.clone());
                             app.preview.preview_view =
-                                crate::application::pieces::PreviewView::Model;
+                                crate::application::state::pieces::PreviewView::Model;
                         }),
                     }
                 })
                 .collect(),
         ));
     }
-    if app.preview.preview_view == crate::application::pieces::PreviewView::Model {
+    if app.preview.preview_view == crate::application::state::pieces::PreviewView::Model {
         if let Some(error) = &app.model.error {
             rows.push(Row::meta(error.clone()));
         }

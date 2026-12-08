@@ -16,7 +16,7 @@ use runebender::workflows::process::{
     self, OutputStream, ProcessCancellation, ProcessLimits, ProcessOutcome,
 };
 
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// Longest supervised training run, the maximum the shared process runner accepts.
 const TRAIN_DEADLINE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -29,7 +29,7 @@ const TAIL_LINES: usize = 12;
 #[derive(Clone)]
 pub(crate) struct TrainJob {
     #[cfg(not(target_arch = "wasm32"))]
-    notifications: Option<crate::application::workspace::notifications::Notifications>,
+    notifications: Option<crate::application::state::workspace::notifications::Notifications>,
     /// Lines the script printed, in order; the pump drains them.
     pub(crate) lines: Arc<Mutex<Vec<String>>>,
     /// Filled once when the script exits.
@@ -45,7 +45,7 @@ impl TrainJob {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(notifications) = &self.notifications {
             notifications
-                .ready(crate::application::workspace::notifications::BackgroundJob::Training);
+                .ready(crate::application::state::workspace::notifications::BackgroundJob::Training);
         }
     }
 }

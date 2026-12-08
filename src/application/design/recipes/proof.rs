@@ -11,7 +11,7 @@ use crate::application::design::areas::proof as design;
 use crate::application::design::theme::Palette;
 use crate::application::design::typography::label;
 use crate::application::design::{ControlKind, ControlStyle, Region, Space, column, row};
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use masonry::layout::{Dim, Length};
 use masonry::properties::{Dimensions, LineBreaking, Padding};
 use xilem::WidgetView;

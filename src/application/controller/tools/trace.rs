@@ -11,7 +11,7 @@
 
 use crate::application::services::dialogs;
 use crate::application::views::modes::glyph_editor::PlacedImage;
-use crate::application::workspace::{Mode, Workspace};
+use crate::application::state::workspace::{Mode, Workspace};
 use masonry::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
 use runebender::formats::image_trace::{PlacedTraceOptions, trace_image_placed};
 use std::path::{Path, PathBuf};
@@ -429,7 +429,7 @@ mod tests {
         let picture = directory.join("page.jpg");
         block_jpeg(&picture);
 
-        let mut app = crate::application::workspace::AppState::open(Some(&path));
+        let mut app = crate::application::state::workspace::AppState::open(Some(&path));
         // in the glyph grid a picture has nowhere to go
         app.file_dropped(picture.clone());
         let workspace = app.workspace.as_mut().unwrap();

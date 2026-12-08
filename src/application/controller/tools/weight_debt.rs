@@ -23,7 +23,7 @@ use runebender::workflows::process::{OutputStream, ProcessCancellation, ProcessL
 
 use crate::application::controller::session::semantic_mark;
 use crate::application::views::modes::glyph_grid::cells_of;
-use crate::application::workspace::{Mode, Workspace};
+use crate::application::state::workspace::{Mode, Workspace};
 
 /// The proposal task of a no-model draft. Distinct from font-ml's
 /// `bolden`, so both can wait in the same master.
@@ -305,7 +305,7 @@ impl Workspace {
             let result = run_eval(&font_ml, &model, &light, &heavy, drawn, &device, &job);
             *job.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
             #[cfg(not(target_arch = "wasm32"))]
-            notifications.ready(crate::application::workspace::notifications::BackgroundJob::Debt);
+            notifications.ready(crate::application::state::workspace::notifications::BackgroundJob::Debt);
         });
     }
 

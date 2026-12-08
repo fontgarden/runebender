@@ -9,7 +9,7 @@ use crate::application::services::screenshot;
 use crate::application::views::render::root_logic;
 use crate::application::views::{UI_FONT, default_property_set};
 use crate::application::widgets::shortcuts::PickerKey;
-use crate::application::workspace::AppState;
+use crate::application::state::workspace::AppState;
 use masonry::core::{ErasedAction, WidgetId};
 use masonry_winit::app::{
     AppDriver, DriverCtx, MasonryState, MasonryUserEvent, WgpuContext, WindowId,

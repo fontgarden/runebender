@@ -29,7 +29,7 @@ use runebender::workflows::graph_run::{self, Event, RunReport, Status};
 use runebender::workflows::process::{self, ProcessCancellation, ProcessLimits, ProcessOutcome};
 
 use crate::application::controller::tools::local_ai::{foreground_is_current, foreground_revisions};
-use crate::application::workspace::{Mode, Workspace};
+use crate::application::state::workspace::{Mode, Workspace};
 
 /// How one node looks between runs.
 #[derive(Debug, Clone, PartialEq)]
@@ -586,7 +586,7 @@ impl Workspace {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 notifications
-                    .ready(crate::application::workspace::notifications::BackgroundJob::Graph);
+                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Graph);
             };
             let mut ctx = graph_run::RunContext {
                 font: &font,
@@ -604,7 +604,7 @@ impl Workspace {
             let report = graph_run::run(&graph, &registry, &mut ctx);
             *finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
             #[cfg(not(target_arch = "wasm32"))]
-            notifications.ready(crate::application::workspace::notifications::BackgroundJob::Graph);
+            notifications.ready(crate::application::state::workspace::notifications::BackgroundJob::Graph);
         });
         self.graph.job = Some(job);
         self.note = note;
@@ -827,7 +827,7 @@ mod tests {
         let project =
             runebender::font::project::Project::new_font(PathBuf::from("graph-ownership.ufo"));
         let mut app = Workspace::from_model(
-            crate::application::font_model::FontModel::from_project(project),
+            crate::application::state::font_model::FontModel::from_project(project),
         )
         .expect("the in-memory font opens");
         app.new_graph_file();

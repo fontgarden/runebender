@@ -12,7 +12,7 @@ use crate::application::app_action::choices::{Rail, ViewOptions};
 use crate::application::design::{controls::icon_button::CommandHintOwner, theme::Palette};
 use crate::application::controller::session::Session;
 use crate::application::controller::tools::{chat, graph, local_ai, scripts, sketch, voice};
-use crate::application::font_model::FontModel;
+use crate::application::state::font_model::FontModel;
 use crate::application::services::{dialogs, export, script_jobs};
 use crate::application::views::modes::glyph_grid::Cell;
 use runebender::GlyphCategory;
@@ -294,7 +294,7 @@ pub(crate) struct PreviewState {
     /// Lay out East Asian proof samples in vertical columns.
     pub(crate) panel_vertical: bool,
     /// What the proof strip shows for a neural source: the outline, or the labeled pieces.
-    pub(crate) preview_view: crate::application::pieces::PreviewView,
+    pub(crate) preview_view: crate::application::state::pieces::PreviewView,
 }
 
 /// Pending document work and results shown by the editor.
@@ -312,7 +312,7 @@ pub(crate) struct BackgroundJobs {
 /// Document-local state for sketch, training, chat and voice tools.
 pub(crate) struct AiToolsState {
     /// Installed local sketch models presented by the Brush inspector.
-    pub(crate) sketch_models: Vec<crate::application::local_models::ModelEntry>,
+    pub(crate) sketch_models: Vec<crate::application::state::local_models::ModelEntry>,
     /// Explicit model choice for new Virtua draft requests.
     pub(crate) sketch_selected_model: String,
     /// Session-only classifier-free letter identity strength, zero through 1.5.
@@ -458,7 +458,7 @@ pub(crate) struct Workspace {
     /// Pinned drawing and explicit comparison preferences for the proof view.
     pub(crate) review: crate::application::controller::tools::review::ReviewState,
     /// The labeled pieces of every sample, for the piece view.
-    pub(crate) pieces: crate::application::pieces::PieceCache,
+    pub(crate) pieces: crate::application::state::pieces::PieceCache,
     /// The trained font's drawing, for the model view.
     pub(crate) model: crate::application::services::model::ModelState,
     /// Masters drawn as ghost outlines under the active one. The Layers
@@ -557,7 +557,7 @@ pub(crate) struct OpenedFont {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PendingOpen {
-    pub(crate) job: crate::application::font_model::DocumentJob<OpenedFont>,
+    pub(crate) job: crate::application::state::font_model::DocumentJob<OpenedFont>,
     pub(crate) replaced: Option<(u64, u64)>,
     pub(crate) replaced_feature_draft: Option<String>,
     pub(crate) replaced_modified: bool,
@@ -567,7 +567,7 @@ pub(crate) struct PendingOpen {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct PendingWorkspaceIo {
-    pub(crate) job: crate::application::font_model::DocumentJob<WorkspaceIoResult>,
+    pub(crate) job: crate::application::state::font_model::DocumentJob<WorkspaceIoResult>,
     pub(crate) revision: u64,
     pub(crate) save: bool,
     pub(crate) feature_draft: Option<String>,
@@ -659,7 +659,7 @@ impl AppState {
         };
         if let Some(path) = path {
             #[cfg(not(target_arch = "wasm32"))]
-            if crate::application::font_model::background_documents() {
+            if crate::application::state::font_model::background_documents() {
                 app.begin_open(path, true);
                 return app;
             }
@@ -740,7 +740,7 @@ impl AppState {
             return false;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::application::font_model::background_documents() {
+        if crate::application::state::font_model::background_documents() {
             return self.begin_open(path, false);
         }
         match Workspace::open(path) {
@@ -947,7 +947,7 @@ impl AppState {
             };
             if let Some(path) = path {
                 #[cfg(not(target_arch = "wasm32"))]
-                if crate::application::font_model::background_documents() {
+                if crate::application::state::font_model::background_documents() {
                     self.request_document_action(AfterSave::Open(path), "opening another font");
                     return;
                 }
@@ -970,7 +970,7 @@ impl AppState {
         }
         if action == AppAction::NewFont {
             #[cfg(not(target_arch = "wasm32"))]
-            if crate::application::font_model::background_documents() {
+            if crate::application::state::font_model::background_documents() {
                 self.request_document_action(AfterSave::NewFont, "creating a new font");
                 return;
             }
@@ -987,7 +987,7 @@ impl AppState {
     /// Handle a close or Quit request, asking before a dirty document is lost.
     pub(crate) fn request_quit(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::application::font_model::background_documents() {
+        if crate::application::state::font_model::background_documents() {
             self.request_document_action(AfterSave::Quit, "quitting Runebender");
             return;
         }

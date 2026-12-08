@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::*;
-use crate::application::font_model::FontModel;
+use crate::application::state::font_model::FontModel;
 use runebender::font::project::Project;
 use runebender::workflows::local_chat::LocalChatEndpoint;
 

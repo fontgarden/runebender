@@ -11,7 +11,7 @@ use crate::application::design::recipes::{
     section_of,
 };
 use crate::application::controller::tools::trace::ImageAdjust;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use runebender::formats::image_trace::TraceProfile;
 use xilem::WidgetView;
 

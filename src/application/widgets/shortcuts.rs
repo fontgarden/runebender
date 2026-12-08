@@ -26,7 +26,7 @@ use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx, WidgetView};
 
 use crate::application::app_action::AppAction;
-use crate::application::workspace::AppState;
+use crate::application::state::workspace::AppState;
 
 #[path = "command_picker.rs"]
 mod picker;
@@ -478,7 +478,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::workspace::Tool;
+    use crate::application::state::workspace::Tool;
     use masonry::core::keyboard::{Code, Key, KeyState, KeyboardEvent, Modifiers, NamedKey};
     use masonry::core::{NewWidget, TextEvent};
     use masonry::properties::Dimensions;

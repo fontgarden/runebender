@@ -55,7 +55,7 @@ use crate::application::design::{
 use crate::application::widgets::gesture_slider::gesture_slider;
 use crate::application::widgets::scroll_viewport::portal;
 use crate::application::widgets::source_text_area::source_text_area;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 
 /// A click handler a row carries. Boxed so rows of different kinds can
 /// share one list.

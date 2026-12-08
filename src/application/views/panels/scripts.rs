@@ -13,7 +13,7 @@ use crate::application::design::recipes::{
     section_of,
 };
 use crate::application::widgets::scroll_viewport::portal;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use xilem::WidgetView;
 
 pub(crate) fn scripts_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

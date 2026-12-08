@@ -63,8 +63,8 @@ use crate::application::controller::tools::label::LABEL_GRID;
 use crate::application::controller::tools::sketch::SketchLayer;
 use crate::application::widgets::context_menu::{ContextMenu, MenuAction, MenuRow, MenuTarget};
 use crate::application::widgets::text_label::{self, Anchor};
-use crate::application::workspace::Tool;
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Tool;
+use crate::application::state::workspace::Workspace;
 
 use crate::application::design::{
     ANCHOR_DIAMOND_SCALE, METRICS_CARD_BOTTOM, METRICS_CARD_HEADER as PANEL_HEADER,

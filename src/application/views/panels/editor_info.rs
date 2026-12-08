@@ -10,7 +10,7 @@ use crate::application::design::recipes::{
     rows::{ActionIcon, ActionItem, RowButton, TextAreaSize, TextField, Tone},
     section_of,
 };
-use crate::application::workspace::Workspace;
+use crate::application::state::workspace::Workspace;
 use xilem::WidgetView;
 
 /// Dimensions: the narrowest stem and bar of the reference glyphs.

@@ -11,7 +11,7 @@ use std::time::Duration;
 use notify::event::ModifyKind;
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 
-use crate::application::workspace::notifications::{BackgroundJob, Notifications};
+use crate::application::state::workspace::notifications::{BackgroundJob, Notifications};
 
 const SETTLE: Duration = Duration::from_millis(400);
 
@@ -217,7 +217,7 @@ impl DiskWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::application::workspace::notifications::{BackgroundEvent, BackgroundInbox};
+    use crate::application::state::workspace::notifications::{BackgroundEvent, BackgroundInbox};
 
     #[test]
     fn replacing_a_source_directory_invalidates_its_watch() {

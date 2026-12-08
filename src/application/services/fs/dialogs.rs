@@ -101,7 +101,7 @@ pub(crate) fn confirm_revert() -> bool {
 }
 
 /// Ask how to handle unsaved edits before a destructive application action.
-pub(crate) fn dirty_decision(action: &str) -> crate::application::workspace::DirtyDecision {
+pub(crate) fn dirty_decision(action: &str) -> crate::application::state::workspace::DirtyDecision {
     let result = rfd::MessageDialog::new()
         .set_level(rfd::MessageLevel::Warning)
         .set_title("Unsaved Changes")
@@ -113,15 +113,15 @@ pub(crate) fn dirty_decision(action: &str) -> crate::application::workspace::Dir
         ))
         .show();
     match result {
-        rfd::MessageDialogResult::Yes => crate::application::workspace::DirtyDecision::Save,
-        rfd::MessageDialogResult::No => crate::application::workspace::DirtyDecision::Discard,
+        rfd::MessageDialogResult::Yes => crate::application::state::workspace::DirtyDecision::Save,
+        rfd::MessageDialogResult::No => crate::application::state::workspace::DirtyDecision::Discard,
         rfd::MessageDialogResult::Custom(label) if label == "Save" => {
-            crate::application::workspace::DirtyDecision::Save
+            crate::application::state::workspace::DirtyDecision::Save
         }
         rfd::MessageDialogResult::Custom(label) if label == "Discard" => {
-            crate::application::workspace::DirtyDecision::Discard
+            crate::application::state::workspace::DirtyDecision::Discard
         }
-        _ => crate::application::workspace::DirtyDecision::Cancel,
+        _ => crate::application::state::workspace::DirtyDecision::Cancel,
     }
 }
 

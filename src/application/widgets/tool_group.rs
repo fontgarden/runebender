@@ -22,7 +22,7 @@ use crate::application::design::theme::Palette;
 use crate::application::design::{ControlSize, Space, TITLEBAR_HEIGHT};
 use crate::application::widgets::icon_paint;
 use crate::application::widgets::text_label::{self, Anchor};
-use crate::application::workspace::{Tool, Workspace};
+use crate::application::state::workspace::{Tool, Workspace};
 
 const ROW_HEIGHT: f64 = 26.0;
 const MENU_WIDTH: f64 = 178.0;

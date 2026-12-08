@@ -28,7 +28,7 @@ use crate::application::design::theme::Palette;
 use crate::application::design::{
     GRID_CELL_SELECTED_SHADOW_OFFSET, GRID_CELL_SHADOW_OFFSET, Stroke as DesignStroke,
 };
-use crate::application::font_model::FontModel;
+use crate::application::state::font_model::FontModel;
 use crate::application::views::render::px32;
 use crate::application::widgets::text_label::{self, Anchor};
 use runebender::outline::glyph_paths::round_units;
