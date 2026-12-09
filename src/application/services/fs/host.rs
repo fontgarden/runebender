@@ -374,7 +374,7 @@ impl Workspace {
             collapsed: {
                 let mut set: std::collections::HashSet<_> =
                     options.collapsed.iter().cloned().map(Cow::Owned).collect();
-                // Axes and Masters start expanded together in the Axes tab.
+                // Axes and Masters start expanded together at the top of the Proof tab.
                 set.extend(
                     [
                         "Global Scripts",

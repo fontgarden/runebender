@@ -279,7 +279,7 @@ mod tests {
         app.pin_review_before();
         app.review.reading.references.faces.push(
             runebender::font::reference::ReferenceFace::parse(std::sync::Arc::new(
-                include_bytes!("../../../assets/fonts/VirtuaGrotesk-Regular.ttf").to_vec(),
+                include_bytes!("../../../../assets/fonts/VirtuaGrotesk-Regular.ttf").to_vec(),
             ))
             .unwrap(),
         );

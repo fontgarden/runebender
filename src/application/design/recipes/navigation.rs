@@ -106,7 +106,12 @@ pub(crate) struct IconTab {
 }
 
 /// Equal-width rail tabs on a shared background and bottom rule.
-pub(crate) fn icon_tabs(pal: &Palette, tabs: Vec<IconTab>) -> impl WidgetView<Workspace> + use<> {
+/// Each tab shows its name in a hover and focus hint, because the icon is the only visible label.
+pub(crate) fn icon_tabs(
+    pal: &Palette,
+    hints: &crate::application::design::controls::icon_button::CommandHintOwner,
+    tabs: Vec<IconTab>,
+) -> impl WidgetView<Workspace> + use<> {
     use crate::application::design::{RAIL_TAB_ICON, RAIL_TAB_ICON_FULL_FRAME};
     use masonry::imaging::Painter;
     use masonry::kurbo::Rect;
@@ -127,7 +132,8 @@ pub(crate) fn icon_tabs(pal: &Palette, tabs: Vec<IconTab>) -> impl WidgetView<Wo
                     move |app| (tab.on_select)(app),
                 )
                 .icon_size(size)
-                .rail_tab(),
+                .rail_tab()
+                .command_hint(pal, None, hints),
             )
             .dims(Dimensions::new(
                 Dim::Stretch,

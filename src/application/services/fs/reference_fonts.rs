@@ -155,7 +155,7 @@ mod tests {
         let path = refs.join("Regular.TTF");
         std::fs::write(
             &path,
-            include_bytes!("../../../assets/fonts/VirtuaGrotesk-Regular.ttf"),
+            include_bytes!("../../../../assets/fonts/VirtuaGrotesk-Regular.ttf"),
         )
         .unwrap();
         std::fs::write(refs.join("broken.otf"), "invalid").unwrap();

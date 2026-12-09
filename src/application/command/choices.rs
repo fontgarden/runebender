@@ -48,7 +48,8 @@ pub(crate) enum PreviewView {
 pub(crate) enum Rail {
     Glyphs,
     Shapes,
-    Axes,
+    /// Axes, masters, and the proof sections that read them.
+    Proof,
     /// Local models installed for the editor.
     LocalAi,
     /// Chat availability, until the conversation backend is connected.

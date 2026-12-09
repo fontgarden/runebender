@@ -795,7 +795,7 @@ fn view_options(spec: Option<&str>) -> ViewOptions {
 mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::application::{editor::tools::review::ReviewMode, workspace::Workspace};
+    use crate::application::{controller::features::review::ReviewMode, state::workspace::Workspace};
     use std::collections::BTreeSet;
     use std::path::Path;
 

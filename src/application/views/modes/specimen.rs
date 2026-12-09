@@ -75,7 +75,7 @@ thread_local! {
     static CACHE: RefCell<Vec<(Key, Arc<Specimen>)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The independently folding proofs below Categories, Global Scripts, and Filters.
+/// The independently folding proofs in the Proof tab, below Axes and Masters.
 pub(crate) fn glyph_specimen(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let specimen = specimen(app);
     let sections = specimen

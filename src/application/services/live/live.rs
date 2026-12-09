@@ -1202,7 +1202,7 @@ mod tests {
 
     #[test]
     fn live_socket_context_unsaved_apply_and_editor_undo() {
-        use crate::application::{font_model::FontModel, workspace::Mode};
+        use crate::application::state::{font_model::FontModel, workspace::Mode};
         use serde_json::json;
         let path =
             std::env::temp_dir().join(format!("live-app-never-saved-{}.ufo", std::process::id()));
@@ -1320,7 +1320,7 @@ mod tests {
 
     #[test]
     fn live_open_glyph_preserves_the_active_tab_context() {
-        use crate::application::{font_model::FontModel, workspace::Tool};
+        use crate::application::state::{font_model::FontModel, workspace::Tool};
         use serde_json::json;
 
         let path = std::env::temp_dir().join(format!(
@@ -1375,7 +1375,7 @@ mod tests {
 
     #[test]
     fn live_set_text_then_open_glyph_preserves_the_line_without_editing_font() {
-        use crate::application::{font_model::FontModel, workspace::Tool};
+        use crate::application::state::{font_model::FontModel, workspace::Tool};
         use serde_json::json;
 
         let path =

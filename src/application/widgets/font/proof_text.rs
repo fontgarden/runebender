@@ -215,7 +215,7 @@ mod tests {
         let original = "Hamburgefonts 0123456789 — العربية\nA second line of specimen text";
         let view = ProofText {
             bytes: Arc::new(
-                include_bytes!("../../../assets/fonts/VirtuaGrotesk-Regular.ttf").to_vec(),
+                include_bytes!("../../../../assets/fonts/VirtuaGrotesk-Regular.ttf").to_vec(),
             ),
             text: original.into(),
             size: 32.0,

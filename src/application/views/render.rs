@@ -2014,7 +2014,7 @@ mod rail_width_tests {
         for rail in [
             Rail::Glyphs,
             Rail::Shapes,
-            Rail::Axes,
+            Rail::Proof,
             Rail::LocalAi,
             Rail::Chat,
             Rail::Scripts,
