@@ -318,7 +318,7 @@ fn cell_colors(palette: &Palette, mark: Option<Color>, selected: bool) -> (Color
             palette.outline,
         )
     } else if let Some(mark) = mark {
-        if palette.mark_style == runebender::ui::theme::MarkStyle::Footer {
+        if palette.mark_style.uses_footer_layout() {
             (palette.panel, palette.glyph_ink, palette.outline)
         } else if palette.marks_filled {
             (
@@ -1072,7 +1072,8 @@ impl Widget for GridWidget {
                 // (preserved even when selected so semantic status is never hidden).
                 // On narrow thumbnail tiles (edit-mode left rail, where `block == 0`), paint a
                 // 4px bottom color strip so both glyph grids stay automatically in sync.
-                let is_footer_style = pal.mark_style == runebender::ui::theme::MarkStyle::Footer;
+                let mark_style = pal.mark_style;
+                let is_footer_style = mark_style.uses_footer_layout();
                 // Footer-style selection changes the keyline color without changing its width.
                 let stroke_color = if picked && is_footer_style {
                     pal.role("gridSelected")
@@ -1082,15 +1083,55 @@ impl Widget for GridWidget {
                 let footer_mode = is_footer_style && block > 0.0;
                 if footer_mode {
                     let divider_y = rect.y1 - block;
-                    if let Some(mark) = cell.mark {
+                    let footer_rect = Rect::new(rect.x0, divider_y, rect.x1, rect.y1);
+                    if matches!(
+                        mark_style,
+                        runebender::ui::theme::MarkStyle::Dot
+                            | runebender::ui::theme::MarkStyle::Bar
+                    ) {
                         if radius > 0.0 {
                             painter.push_fill_clip(rect.to_rounded_rect(radius));
                         } else {
                             painter.push_fill_clip(rect);
                         }
-                        let footer_rect = Rect::new(rect.x0, divider_y, rect.x1, rect.y1);
-                        painter.fill(footer_rect, mark).draw();
+                        painter.fill(footer_rect, pal.grid_bg()).draw();
                         painter.pop_clip();
+                    }
+                    if let Some(mark) = cell.mark {
+                        match mark_style {
+                            runebender::ui::theme::MarkStyle::Footer => {
+                                if radius > 0.0 {
+                                    painter.push_fill_clip(rect.to_rounded_rect(radius));
+                                } else {
+                                    painter.push_fill_clip(rect);
+                                }
+                                painter.fill(footer_rect, mark).draw();
+                                painter.pop_clip();
+                            }
+                            runebender::ui::theme::MarkStyle::Tonal => {
+                                if radius > 0.0 {
+                                    painter.push_fill_clip(rect.to_rounded_rect(radius));
+                                } else {
+                                    painter.push_fill_clip(rect);
+                                }
+                                painter.fill(footer_rect, pal.tonal_mark_fill(mark)).draw();
+                                painter.pop_clip();
+                            }
+                            runebender::ui::theme::MarkStyle::Bar => {
+                                let bar_h = 3.5;
+                                if radius > 0.0 {
+                                    painter.push_fill_clip(rect.to_rounded_rect(radius));
+                                } else {
+                                    painter.push_fill_clip(rect);
+                                }
+                                let bar_rect =
+                                    Rect::new(rect.x0, rect.y1 - bar_h, rect.x1, rect.y1);
+                                painter.fill(bar_rect, pal.mark_accent(mark)).draw();
+                                painter.pop_clip();
+                            }
+                            runebender::ui::theme::MarkStyle::Dot => {}
+                            _ => {}
+                        }
                     }
                     let div_y = divider_y + half;
                     painter
@@ -1111,7 +1152,7 @@ impl Widget for GridWidget {
                         painter.push_fill_clip(rect);
                     }
                     let strip_rect = Rect::new(rect.x0, rect.y1 - strip_h, rect.x1, rect.y1);
-                    painter.fill(strip_rect, mark).draw();
+                    painter.fill(strip_rect, pal.mark_accent(mark)).draw();
                     painter.pop_clip();
                 }
 
@@ -1156,9 +1197,25 @@ impl Widget for GridWidget {
                 if label_lines == 0 {
                     continue;
                 }
-                let (name_color, muted) = if footer_mode && cell.mark.is_some() {
-                    let footer_ink = pal.mark_ink.unwrap_or(pal.text);
-                    (footer_ink, footer_ink)
+                let (name_color, muted) = if footer_mode && let Some(mark) = cell.mark {
+                    match mark_style {
+                        runebender::ui::theme::MarkStyle::Footer => {
+                            let footer_ink = pal.mark_ink.unwrap_or(pal.text);
+                            (footer_ink, footer_ink)
+                        }
+                        runebender::ui::theme::MarkStyle::Tonal => {
+                            let tonal_ink = pal.tonal_mark_ink(mark);
+                            (tonal_ink, tonal_ink)
+                        }
+                        runebender::ui::theme::MarkStyle::Bar => {
+                            (ink, if picked { ink } else { self.palette.text_muted })
+                        }
+                        runebender::ui::theme::MarkStyle::Dot => {
+                            let dot_ink = pal.mark_accent(mark);
+                            (dot_ink, dot_ink)
+                        }
+                        _ => (ink, ink),
+                    }
                 } else if picked || cell.mark.is_some() {
                     (ink, ink)
                 } else {

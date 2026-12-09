@@ -179,6 +179,7 @@ struct ThemeFile {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DrawingDef {
     mark_step: Option<String>,
+    swatch_step: Option<String>,
     mark_style: Option<String>,
     mark_outline: Option<String>,
     mark_ink: Option<String>,
@@ -438,6 +439,20 @@ pub enum MarkStyle {
     Fill,
     /// Keep the top glyph preview neutral and fill only the divided bottom footer band.
     Footer,
+    /// Material 3 tonal container footer with hue-tinted `onContainer` text.
+    Tonal,
+    /// Neutral footer with a crisp colored accent bar along the bottom edge.
+    Bar,
+    /// Neutral footer with a crisp colored status dot beside the glyph metadata.
+    Dot,
+}
+
+impl MarkStyle {
+    /// Whether this style divides the tile into a neutral glyph preview and a bottom footer band.
+    #[must_use]
+    pub const fn uses_footer_layout(self) -> bool {
+        matches!(self, Self::Footer | Self::Tonal | Self::Bar | Self::Dot)
+    }
 }
 
 /// Shape tokens, resolved: a theme's own value where it names one,
@@ -509,6 +524,9 @@ pub struct Theme {
     /// Glyph mark colours in palette order, drawn at this theme's
     /// `markStep`. Matches the web's `--rb-mark-{name}` variables.
     pub marks: Vec<(String, ColorRgba)>,
+    /// Brighter semantic mark accents for small indicators (swatches, dots, accent bars),
+    /// resolved at `swatchStep` (defaulting to `markStep`).
+    pub mark_accents: Vec<(String, ColorRgba)>,
     /// Corner radii and stroke width for this theme.
     pub geometry: Geometry,
     /// Panel spacing and control sizes in logical pixels.
@@ -976,6 +994,8 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
             .collect::<Result<Vec<_>, _>>()
     };
     let marks = marks_at(mark_step)?;
+    let swatch_step = file.drawing.swatch_step.as_deref().unwrap_or(mark_step);
+    let mark_accents = marks_at(swatch_step)?;
     for label in MARK_LABELS {
         if marks.iter().filter(|(name, _)| name == label).count() != 1 {
             return Err(format!(
@@ -1038,6 +1058,9 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
     let mark_style = match file.drawing.mark_style.as_deref() {
         Some("fill") => MarkStyle::Fill,
         Some("footer") => MarkStyle::Footer,
+        Some("tonal") => MarkStyle::Tonal,
+        Some("bar") => MarkStyle::Bar,
+        Some("dot") => MarkStyle::Dot,
         Some("border") | None => MarkStyle::Border,
         Some(value) => {
             return Err(format!(
@@ -1091,6 +1114,7 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         text,
         roles,
         marks,
+        mark_accents,
     })
 }
 
@@ -2025,7 +2049,7 @@ mod mark_contrast {
             for (name, mark) in &theme.marks {
                 match theme.mark_style {
                     // A tinted rule is read against the surfaces behind it.
-                    MarkStyle::Border => {
+                    MarkStyle::Border | MarkStyle::Bar | MarkStyle::Dot => {
                         for surface in ["canvas", "panel"] {
                             let ratio = contrast(*mark, theme.surface(surface));
                             assert!(
@@ -2037,7 +2061,7 @@ mod mark_contrast {
                     }
                     // A filled mark IS the ground, so what has to be
                     // legible is the label on top of it.
-                    MarkStyle::Fill | MarkStyle::Footer => {
+                    MarkStyle::Fill | MarkStyle::Footer | MarkStyle::Tonal => {
                         let ink = theme
                             .mark_ink
                             .expect("a fill theme names the ink drawn on it");

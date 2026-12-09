@@ -6,17 +6,17 @@ id = "dark-gray"
 name = "Dark Gray"
 
 [baseUi]
-# M3 Dark tonal surface ladder (pure neutral charcoal, chroma = 0):
-"00" = "oklch(0.145 0 0)"
-"01" = "oklch(0.180 0 0)"
-"02" = "oklch(0.220 0 0)"
-"03" = "oklch(0.265 0 0)"
-"04" = "oklch(0.315 0 0)"
-"05" = "oklch(0.390 0 0)"
-"06" = "oklch(0.500 0 0)"
-"07" = "oklch(0.610 0 0)"
-"08" = "oklch(0.700 0 0)"
-"09" = "oklch(0.780 0 0)"
+# Velvety neutral charcoal tonal ladder (no crushed blacks, no glaring whites):
+"00" = "oklch(0.185 0 0)"
+"01" = "oklch(0.215 0 0)"
+"02" = "oklch(0.245 0 0)"
+"03" = "oklch(0.290 0 0)"
+"04" = "oklch(0.340 0 0)"
+"05" = "oklch(0.375 0 0)"
+"06" = "oklch(0.515 0 0)"
+"07" = "oklch(0.620 0 0)"
+"08" = "oklch(0.710 0 0)"
+"09" = "oklch(0.790 0 0)"
 
 [rainbow]
 marks = ["red", "orange", "yellow", "green", "blue", "purple", "pink"]
@@ -43,25 +43,32 @@ deep = "oklch(-0.26 -0.02 0)"
 marks = ["red", "orange", "yellow", "green", "blue", "purple", "pink"]
 
 [semanticRainbow.hues]
-red = "oklch(0.50 0.145 25)"
-orange = "oklch(0.54 0.125 48)"
-yellow = "oklch(0.56 0.110 88)"
-green = "oklch(0.50 0.115 150)"
-blue = "oklch(0.52 0.125 252)"
-purple = "oklch(0.50 0.130 292)"
-pink = "oklch(0.52 0.130 350)"
+# True dark-mode semantic colors (Linear / GitHub Dark / Radix Dark calibration):
+# Yellow is genuinely golden yellow; `tonal` paints a subtle 14% tinted charcoal footer
+# with bright true-hue text, matching the filter swatches 1:1.
+red = "oklch(0.71 0.155 22)"
+orange = "oklch(0.76 0.140 52)"
+yellow = "oklch(0.84 0.145 90)"
+green = "oklch(0.75 0.135 155)"
+blue = "oklch(0.74 0.130 252)"
+purple = "oklch(0.74 0.140 296)"
+pink = "oklch(0.75 0.145 352)"
 
 [semanticRainbow.steps]
-dim = "oklch(-0.10 -0.01 0)"
+dim = "oklch(-0.14 -0.02 0)"
 base = "oklch(0.0 0.0 0)"
-bright = "oklch(0.12 0.0 0)"
-deep = "oklch(-0.18 -0.02 0)"
+bright = "oklch(0.06 0.01 0)"
+deep = "oklch(-0.24 -0.03 0)"
 
 [drawing]
-# Clean dark-tinted semantic footers with crisp white text; glyphs stay neutral on top.
+# • "tonal" — Solution A: 14% subtle tinted charcoal footer + bright true-hue text (matches swatches 1:1)
+# • "footer" — Solution B: solid bright Tone 75–84 fill + dark baseUi.00 text (M3 dark pill style)
+# • "bar" — Neutral charcoal footer + crisp 3.5px bright colored bar along the bottom edge
+# • "dot" — Neutral charcoal footer + crisp bright colored status dot on the right side of the footer
 markStep = "base"
-markStyle = "footer"
-markInk = "baseUi.09"
+swatchStep = "base"
+markStyle = "dot"
+markInk = "baseUi.00"
 # Colored rings remain crisp against the charcoal editing canvas.
 pointStyle = "ring"
 pointHalo = true
@@ -80,17 +87,17 @@ control = "baseUi.03"
 button = "baseUi.03"
 buttonHover = "baseUi.04"
 buttonPressed = "baseUi.02"
-field = "baseUi.00"
+field = "baseUi.01"
 outline = "baseUi.05"
 fieldOutline = "baseUi.04"
-divider = "baseUi.03"
+divider = "baseUi.05"
 canvas = "baseUi.01"
 glyphPreview = "baseUi.01"
 proofStrip = "baseUi.00"
 tabRail = "baseUi.01"
 inactiveTab = "baseUi.02"
 header = "baseUi.01"
-gridBackground = "baseUi.00"
+gridBackground = "baseUi.01"
 cellShadow = "baseUi.00"
 floatingPaneHeader = "baseUi.03"
 sliderTrack = "baseUi.04"

@@ -166,6 +166,7 @@ pub(crate) struct Palette {
     pub field_outline: Color,
     roles: HashMap<String, Color>,
     marks: HashMap<String, Color>,
+    mark_accents: HashMap<String, Color>,
     mark_order: Vec<String>,
     /// Whether glyph marks color the tile face rather than its outline and ink.
     pub marks_filled: bool,
@@ -281,6 +282,11 @@ impl Palette {
                 .collect(),
             marks: t
                 .marks
+                .iter()
+                .map(|(k, v)| (k.clone(), color(*v)))
+                .collect(),
+            mark_accents: t
+                .mark_accents
                 .iter()
                 .map(|(k, v)| (k.clone(), color(*v)))
                 .collect(),
@@ -733,12 +739,46 @@ impl Palette {
             .unwrap_or_else(|| panic!("view requested unknown theme role '{name}'"))
     }
 
-    /// Theme mark labels with their colors, in theme order.
+    /// Theme mark labels with their swatch accent colors, in theme order.
     pub(crate) fn mark_list(&self) -> Vec<(String, Color)> {
         self.mark_order
             .iter()
-            .filter_map(|k| self.marks.get(k).map(|c| (k.clone(), *c)))
+            .filter_map(|k| self.mark_accents.get(k).map(|c| (k.clone(), *c)))
             .collect()
+    }
+
+    /// Resolve a mark container color to its brighter accent twin for small indicators
+    /// (swatches, status dots, accent bars, and narrow thumbnail strips).
+    pub(crate) fn mark_accent(&self, mark: Color) -> Color {
+        for (name, &container) in &self.marks {
+            if container == mark
+                && let Some(&accent) = self.mark_accents.get(name)
+            {
+                return accent;
+            }
+        }
+        mark
+    }
+
+    /// Subtle dark-mode tinted container fill (Linear / GitHub Dark / Radix formula):
+    /// blends 14% of the bright semantic mark into the dark panel surface so 30+ marked
+    /// tiles stay calm and velvety while letting bright true-hue text shine on top.
+    pub(crate) fn tonal_mark_fill(&self, mark: Color) -> Color {
+        let ground = self.panel.to_rgba8();
+        let tint = self.mark_accent(mark).to_rgba8();
+        let mix = |g: u8, t: u8| -> u8 {
+            ((f32::from(g) * 0.86 + f32::from(t) * 0.14).round()).clamp(0.0, 255.0) as u8
+        };
+        Color::from_rgb8(
+            mix(ground.r, tint.r),
+            mix(ground.g, tint.g),
+            mix(ground.b, tint.b),
+        )
+    }
+
+    /// True-hue primary ink on a `tonal_mark_fill` container, matching the mark swatch 1:1.
+    pub(crate) fn tonal_mark_ink(&self, mark: Color) -> Color {
+        self.mark_accent(mark)
     }
 
     /// Popcount tier ramp, shared with the web editor: one power of two
