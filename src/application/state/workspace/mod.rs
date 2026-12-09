@@ -374,6 +374,10 @@ pub(crate) struct Workspace {
     pub(crate) list: bool,
     /// Which tab the editor's left rail is showing.
     pub(crate) rail: Rail,
+    /// Whether the Masters section shows the spatial designspace map instead of the flat list.
+    pub(crate) masters_map: bool,
+    /// Which two designspace axes are mapped to X and Y in the Masters map when a font has 3+ axes.
+    pub(crate) masters_map_axes: [usize; 2],
     /// Writing direction for the text tool, or `None` for automatic.
     /// The chips that set it are in the title bar, which is why this is
     /// application state and not the buffer's.

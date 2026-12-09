@@ -3,6 +3,7 @@
 
 //! Font- and proof-specific widgets.
 
+pub(crate) mod designspace_map;
 pub(crate) mod letter_chips;
 pub(crate) mod model_strip;
 pub(crate) mod preview_blur;

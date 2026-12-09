@@ -3423,27 +3423,40 @@ impl Workspace {
         outline
     }
 
-    /// Status shown under the axis sliders when the location is between masters.
-    pub(crate) fn interpolation_status(&self) -> Option<String> {
-        if !self.on_active_master()
-            && let Some(detail) = self.font.project.compat_detail(&self.session.glyph_name)
-        {
-            return Some(format!("Cannot interpolate: {detail}"));
-        }
-        if !self.font.project.axes().is_empty() {
-            match self.font.preview_font() {
-                Err(error) => return Some(format!("Variable preview unavailable: {error}")),
-                Ok(None) => return Some("Compiling variable preview…".into()),
-                Ok(Some(_)) => (),
-            }
-        }
-        (!self.on_active_master()).then(|| "interpolated".into())
-    }
-
     pub(crate) fn set_axis(&mut self, index: usize, value: f64) {
         if let Some(v) = self.axis_values.get_mut(index) {
             *v = value;
         }
+        self.apply_axis_values();
+    }
+
+    /// Update one or two axes together from a 2D designspace map drag, rebuilding previews once.
+    pub(crate) fn set_axis_pair(
+        &mut self,
+        x_axis: usize,
+        x_value: f64,
+        y: Option<(usize, f64)>,
+    ) {
+        if let Some(v) = self.axis_values.get_mut(x_axis) {
+            *v = x_value;
+        }
+        if let Some((y_axis, y_value)) = y
+            && let Some(v) = self.axis_values.get_mut(y_axis)
+        {
+            *v = y_value;
+        }
+        self.apply_axis_values();
+    }
+
+    /// Jump the live preview location to all axis coordinates at once (e.g., a named instance).
+    pub(crate) fn set_axis_location(&mut self, values: &[f64]) {
+        for (dst, src) in self.axis_values.iter_mut().zip(values.iter().copied()) {
+            *dst = src;
+        }
+        self.apply_axis_values();
+    }
+
+    fn apply_axis_values(&mut self) {
         self.font.project.set_preview_location(
             self.font
                 .axes

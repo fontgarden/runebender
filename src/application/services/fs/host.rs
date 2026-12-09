@@ -354,6 +354,8 @@ impl Workspace {
             detail: false,
             list: options.list,
             rail: Rail::Glyphs,
+            masters_map: true,
+            masters_map_axes: [0, 1],
             text_dir: None,
             text_feature_overrides: options
                 .text_features_disabled

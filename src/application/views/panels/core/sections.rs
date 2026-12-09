@@ -5,16 +5,16 @@
 
 use std::sync::Arc;
 
+use crate::application::controller::session::Session;
 use crate::application::design;
 use crate::application::design::recipes::{
     self, BoundsEditor, BoundsField, Group, Row, click,
     rows::{
-        ActionIcon, ActionItem, RowButton, SliderOptions, TextField, Tone,
-        section_of_with_header_height,
+        ActionIcon, ActionItem, AxisPosition, RowButton, SliderOptions, SliderSnap, TextField,
+        Tone, section_of_with_header_height,
     },
     section_of,
 };
-use crate::application::controller::session::Session;
 use crate::application::state::workspace::{Mode, Workspace};
 
 use xilem::WidgetView;
@@ -146,31 +146,206 @@ fn icon_command(
     }
 }
 
-/// Masters: one compact row per designspace source.
+/// Masters: a toggleable spatial designspace map or flat list of sources.
 pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    use crate::application::widgets::font::designspace_map::{
+        DesignspaceMapEvent, DesignspaceMapModel, MapAxis, MapInstance, MapMaster,
+    };
+
     app.font.project.document_designspace()?;
-    let items = app
-        .font
-        .short_master_names()
-        .into_iter()
-        .enumerate()
-        .map(|(index, name)| ActionItem {
-            name,
-            detail: String::new(),
-            selected: index == app.font.active(),
-            on_click: click(move |app| app.set_master(index)),
-            action: None,
-        })
-        .collect();
-    Some(
-        section_of(
-            app,
-            "Masters",
-            "Masters",
-            vec![Group::new("", vec![Row::ActionList(items)])],
-        )
-        .mount(),
-    )
+    let has_axes = !app.font.axes.is_empty();
+    let mut rows = Vec::new();
+    if has_axes {
+        rows.push(Row::Choice {
+            options: vec!["Map".into(), "List".into()],
+            chosen: usize::from(!app.masters_map),
+            on_pick: Arc::new(|app, index| app.masters_map = index == 0),
+        });
+    }
+
+    if has_axes && app.masters_map {
+        let axis_count = app.font.axes.len();
+        let x_idx = app.masters_map_axes[0].min(axis_count - 1);
+        let y_idx = (axis_count > 1).then(|| {
+            let candidate = app.masters_map_axes[1].min(axis_count - 1);
+            if candidate == x_idx {
+                usize::from(x_idx == 0)
+            } else {
+                candidate
+            }
+        });
+
+        let make_axis = |index: usize| {
+            let ax = &app.font.axes[index];
+            MapAxis {
+                index,
+                tag: ax.tag.clone(),
+                min: ax.min,
+                max: ax.max,
+                current: app.axis_values.get(index).copied().unwrap_or(ax.default),
+            }
+        };
+        let x_axis = make_axis(x_idx);
+        let y_axis = y_idx.map(make_axis);
+        let normalize = |min: f64, max: f64, val: f64| {
+            let span = max - min;
+            if span.abs() <= f64::EPSILON {
+                0.5
+            } else {
+                ((val - min) / span).clamp(0.0, 1.0)
+            }
+        };
+        let on_current_slice = |values: &[f64]| {
+            app.font.axes.iter().enumerate().all(|(i, ax)| {
+                if i == x_idx || Some(i) == y_idx {
+                    return true;
+                }
+                let cur = app.axis_values.get(i).copied().unwrap_or(ax.default);
+                let val = values.get(i).copied().unwrap_or(ax.default);
+                let tol = ((ax.max - ax.min) * 0.01).max(0.5);
+                (cur - val).abs() <= tol
+            })
+        };
+
+        let active_master = app.font.active();
+        let masters: Vec<MapMaster> = app
+            .font
+            .short_master_names()
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let values = app.font.master_axis_values(index);
+                let x_val = values
+                    .get(x_idx)
+                    .copied()
+                    .unwrap_or(app.font.axes[x_idx].default);
+                let y_val = y_idx.map(|yi| {
+                    values
+                        .get(yi)
+                        .copied()
+                        .unwrap_or(app.font.axes[yi].default)
+                });
+                MapMaster {
+                    index,
+                    name,
+                    nx: normalize(app.font.axes[x_idx].min, app.font.axes[x_idx].max, x_val),
+                    ny: y_idx.zip(y_val).map_or(0.5, |(yi, yv)| {
+                        normalize(app.font.axes[yi].min, app.font.axes[yi].max, yv)
+                    }),
+                    x_val,
+                    y_val,
+                    on_slice: on_current_slice(&values),
+                    active: index == active_master,
+                }
+            })
+            .collect();
+
+        // Plot named designspace instances that do not sit directly on top of a master.
+        let instances: Vec<MapInstance> = app
+            .font
+            .project
+            .instances()
+            .iter()
+            .filter_map(|(name, loc)| {
+                let values: Vec<f64> = app
+                    .font
+                    .axes
+                    .iter()
+                    .map(|ax| match loc.get(&ax.name) {
+                        Some(&1.0) => ax.max,
+                        Some(&-1.0) => ax.min,
+                        Some(v) => ax.normalized_to_user(*v),
+                        None => ax.default,
+                    })
+                    .collect();
+                let x_val = values[x_idx];
+                let y_val = y_idx.map(|yi| values[yi]);
+                let nx = normalize(app.font.axes[x_idx].min, app.font.axes[x_idx].max, x_val);
+                let ny = y_idx.zip(y_val).map_or(0.5, |(yi, yv)| {
+                    normalize(app.font.axes[yi].min, app.font.axes[yi].max, yv)
+                });
+                let on_master = masters
+                    .iter()
+                    .any(|m| (m.nx - nx).abs() < 0.01 && (m.ny - ny).abs() < 0.01);
+                if on_master {
+                    return None;
+                }
+                Some(MapInstance {
+                    name: name.to_string(),
+                    nx,
+                    ny,
+                    x_val,
+                    y_val,
+                    on_slice: on_current_slice(&values),
+                    values,
+                })
+            })
+            .collect();
+
+        let model = DesignspaceMapModel {
+            x_axis,
+            y_axis,
+            masters,
+            instances,
+            at_active_master: app.font.at_active_master(&app.axis_values),
+        };
+        rows.push(Row::DesignspaceMap {
+            model,
+            on_event: Arc::new(move |app, event| match event {
+                DesignspaceMapEvent::SelectMaster(index) => app.set_master(index),
+                DesignspaceMapEvent::SelectInstance(values) => app.set_axis_location(&values),
+                DesignspaceMapEvent::SetLocation { x, y } => {
+                    app.set_axis_pair(x_idx, x, y_idx.zip(y));
+                }
+            }),
+        });
+
+        // For 3+ axis fonts, let the designer pick which two axes form the 2D slice.
+        if axis_count > 2 {
+            let tags: Vec<String> = app.font.axes.iter().map(|ax| ax.tag.clone()).collect();
+            rows.push(Row::Dropdown {
+                key: "Masters Map X",
+                caption: "X Axis".into(),
+                choices: tags.clone(),
+                chosen: Some(x_idx),
+                on_pick: Arc::new(move |app, picked| {
+                    if Some(picked) == y_idx {
+                        app.masters_map_axes[1] = x_idx;
+                    }
+                    app.masters_map_axes[0] = picked;
+                }),
+            });
+            rows.push(Row::Dropdown {
+                key: "Masters Map Y",
+                caption: "Y Axis".into(),
+                choices: tags,
+                chosen: y_idx,
+                on_pick: Arc::new(move |app, picked| {
+                    if picked == x_idx {
+                        app.masters_map_axes[0] = y_idx.unwrap_or(0);
+                    }
+                    app.masters_map_axes[1] = picked;
+                }),
+            });
+        }
+    } else {
+        let items = app
+            .font
+            .short_master_names()
+            .into_iter()
+            .enumerate()
+            .map(|(index, name)| ActionItem {
+                name,
+                detail: String::new(),
+                selected: index == app.font.active(),
+                on_click: click(move |app| app.set_master(index)),
+                action: None,
+            })
+            .collect();
+        rows.push(Row::ActionList(items));
+    }
+
+    Some(section_of(app, "Masters", "Masters", vec![Group::new("", rows)]).mount())
 }
 
 /// Axes: one labeled slider per designspace axis.
@@ -181,8 +356,15 @@ pub(crate) fn axes_section(
     if app.font.axes.is_empty() {
         return None;
     }
-    let current_master_values = app.font.master_axis_values(app.font.active());
-    let mut rows = app
+    let axis_position = if app.font.at_master_location(&app.axis_values) {
+        AxisPosition::Master
+    } else {
+        AxisPosition::BetweenMasters
+    };
+    let masters: Vec<_> = (0..app.font.master_count())
+        .map(|index| app.font.master_axis_values(index))
+        .collect();
+    let rows = app
         .font
         .axes
         .iter()
@@ -198,7 +380,12 @@ pub(crate) fn axes_section(
                 options: SliderOptions {
                     readout: Some(format!("{value:.0}")),
                     accessibility_name: Some(axis.name.clone()),
-                    highlighted: (value - current_master_values[index]).abs() > 0.001,
+                    axis_position: Some(axis_position),
+                    pointer_snap: Some(SliderSnap {
+                        values: masters.iter().map(|master| master[index]).collect(),
+                        // Keep short-range axes usable between snap targets.
+                        tolerance: 10.0_f64.min((axis.max - axis.min) * 0.10),
+                    }),
                     ..Default::default()
                 },
             }
@@ -207,35 +394,26 @@ pub(crate) fn axes_section(
     let mismatch = (matches!(app.mode, Mode::Editor(_)) && !app.collapsed.contains(key))
         .then(|| app.font.incompatibility_detail(&app.session.glyph_name))
         .flatten();
-    let mut groups = Vec::new();
+    let mut groups = vec![Group::new("", rows)];
     if let Some(text) = mismatch {
-        let mut details = vec![Row::Prose {
-            text,
-            tone: Tone::Warning,
-        }];
-        if app.selected_start_matches_master() {
-            details.push(Row::Secondary {
-                text: "Use Selected Start Point".into(),
-                on_click: click(|app| {
-                    app.dispatch(crate::application::command::AppAction::SetStartPoint);
-                }),
-            });
+        let start_point = Row::Secondary {
+            text: "Use Selected Start Point".into(),
+            on_click: click(|app| {
+                app.dispatch(crate::application::command::AppAction::SetStartPoint);
+            }),
         }
-        groups.push(Group::new("Incompatible Masters", details));
-    } else if let Some(status) = app.interpolation_status() {
-        let (summary, detail) = status
-            .split_once(": ")
-            .map_or((status.as_str(), None), |(summary, detail)| {
-                (summary, Some(detail))
-            });
-        rows.push(Row::body_text(if summary == "interpolated" {
-            "Interpolated preview".to_owned()
-        } else {
-            summary.to_owned()
-        }));
-        rows.extend(detail.map(|detail| Row::meta(detail.to_owned())));
+        .enabled(app.selected_start_matches_master());
+        groups.push(Group::new(
+            "Incompatible Masters",
+            vec![
+                Row::Prose {
+                    text,
+                    tone: Tone::Warning,
+                },
+                start_point,
+            ],
+        ));
     }
-    groups.insert(0, Group::new("", rows));
     Some(section_of(app, key, "Axes", groups).mount())
 }
 

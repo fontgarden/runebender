@@ -44,7 +44,7 @@ use xilem::view::FlexExt as _;
 use xilem::view::{canvas, checkbox, sized_box};
 use xilem::{AnyWidgetView, ViewCtx, WidgetView};
 
-use super::{Marker, button, kv, marker, prose, prose_muted};
+use super::{Marker, button, kv, marker, panel_label, panel_value, prose, prose_muted};
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::typography::label;
@@ -52,10 +52,14 @@ use crate::application::design::{
     ControlKind, ControlStyle, PANEL_SLIDER_MIN_WIDTH, Region, SLIDER_READOUT_EM, Space, column,
     row,
 };
+use crate::application::state::workspace::Workspace;
+use crate::application::widgets::font::designspace_map::{
+    DesignspaceMapHandler, DesignspaceMapModel, designspace_map,
+};
 use crate::application::widgets::gesture_slider::gesture_slider;
+pub(crate) use crate::application::widgets::gesture_slider::{AxisPosition, SliderSnap};
 use crate::application::widgets::scroll_viewport::portal;
 use crate::application::widgets::source_text_area::source_text_area;
-use crate::application::state::workspace::Workspace;
 
 /// A click handler a row carries. Boxed so rows of different kinds can
 /// share one list.
@@ -161,7 +165,8 @@ pub(crate) struct SliderOptions {
     pub(crate) readout: Option<String>,
     pub(crate) drag: Option<SliderDrag>,
     pub(crate) accessibility_name: Option<String>,
-    pub(crate) highlighted: bool,
+    pub(crate) axis_position: Option<AxisPosition>,
+    pub(crate) pointer_snap: Option<SliderSnap>,
 }
 
 /// One icon command in reading order. Its caller supplies the existing command's intent and state.
@@ -315,6 +320,11 @@ pub(crate) enum Row {
     /// Shaped font proof lines, sized by their existing spacing or waterfall layout.
     /// This keeps each sidebar proof inside the standard folding section vocabulary.
     Specimen(Box<AnyWidgetView<Workspace>>),
+    /// A spatial 1D/2D designspace map of masters, instances, and the live preview probe.
+    DesignspaceMap {
+        model: DesignspaceMapModel,
+        on_event: DesignspaceMapHandler<Workspace>,
+    },
     /// Facts: name left, value right, one row each.
     KeyValue(Vec<(String, String)>),
     /// Rows nobody needs every day, behind a disclosure. The key is the
@@ -428,8 +438,9 @@ pub(crate) fn section_of_with_header_height(
     groups: Vec<Group>,
     height: f64,
 ) -> super::PanelSection<impl WidgetView<Workspace> + use<>> {
-    super::PanelSection(super::panel_group(
-        &app.palette,
+    super::PanelSection(super::folding_panel_group(
+        app,
+        key,
         super::section_with_header_height(app, key, title, body_of(app, groups), height),
     ))
 }
@@ -468,7 +479,7 @@ fn group_view(app: &Workspace, group: Group) -> impl WidgetView<Workspace> + use
     let pal = &app.palette;
     let mut children: Vec<Box<AnyWidgetView<Workspace>>> = Vec::new();
     if !group.caption.is_empty() {
-        children.push(caption(pal, group.caption).boxed());
+        children.push(panel_label(pal, group.caption).boxed());
     }
     for row in group.rows {
         children.push(row_view(app, row));
@@ -476,17 +487,13 @@ fn group_view(app: &Workspace, group: Group) -> impl WidgetView<Workspace> + use
     column(Region::List, children).gap(Length::px(pal.layout.row_gap))
 }
 
-/// The name of a group: caption size, muted, title case as written.
-fn caption(pal: &Palette, text: &'static str) -> impl WidgetView<Workspace> + use<> {
-    label(text)
-        .text_size(pal.typography.caption_size)
-        .color(pal.text_muted)
-}
-
 fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
     let pal = &app.palette;
     match item {
         Row::Specimen(view) => view,
+        Row::DesignspaceMap { model, on_event } => {
+            designspace_map((**pal).clone(), model, on_event).boxed()
+        }
         Row::Meta { text, tone } => panel_text(
             text,
             pal.typography.caption_size,
@@ -1076,16 +1083,9 @@ fn details(
 
 /// The shared leading column for dropdowns, sliders, and inline fields.
 fn inline_label(pal: &Palette, caption: String) -> impl WidgetView<Workspace> + use<> {
-    sized_box(
-        label(caption)
-            .text_size(pal.typography.body_size)
-            .color(pal.text_muted)
-            .line_break_mode(masonry::properties::LineBreaking::WordWrap),
+    sized_box(panel_label(pal, caption).prop(masonry::properties::LineBreaking::WordWrap)).dims(
+        Dimensions::new(Dim::Fixed(Length::px(pal.layout.label_width)), Dim::Auto),
     )
-    .dims(Dimensions::new(
-        Dim::Fixed(Length::px(pal.layout.label_width)),
-        Dim::Auto,
-    ))
 }
 
 /// The closed row of a [`Row::Dropdown`] and, while it is open, its list of choices.
@@ -1224,10 +1224,7 @@ fn disclosure_view(
                                 if open { Marker::Open } else { Marker::Closed },
                                 marker_color,
                             ),
-                            label(title.clone())
-                                .text_size(pal.typography.caption_size)
-                                .color(disclosure.ink())
-                                .flex(1.0),
+                            panel_label(pal, title.clone()).flex(1.0),
                         ),
                     ),
                     move |app| on_toggle(app),
@@ -1259,7 +1256,8 @@ fn slider(
         readout,
         drag,
         accessibility_name,
-        highlighted,
+        axis_position,
+        pointer_snap,
     } = options;
     let on_drag = drag.as_ref().map(|drag| drag.on_change.clone());
     let slider = gesture_slider(
@@ -1281,11 +1279,8 @@ fn slider(
         },
     )
     .accessibility_name(accessibility_name.unwrap_or_else(|| caption_text.clone()))
-    .track_color(if highlighted {
-        pal.text
-    } else {
-        pal.slider_track()
-    })
+    .axis_position(axis_position)
+    .pointer_snap(pointer_snap)
     .step(step.unwrap_or_default());
     row(
         Region::Inline,
@@ -1298,11 +1293,8 @@ fn slider(
                 ))
                 .flex(1.0),
             sized_box(
-                label(readout.unwrap_or_else(|| format!("{value:.2}")))
-                    .text_size(pal.typography.body_size)
-                    .text_alignment(masonry::TextAlign::End)
-                    .color(pal.text)
-                    .line_break_mode(masonry::properties::LineBreaking::Clip),
+                panel_value(pal, readout.unwrap_or_else(|| format!("{value:.2}")))
+                    .prop(masonry::properties::LineBreaking::Clip),
             )
             .dims(Dimensions::new(
                 Dim::Fixed(Length::px(
