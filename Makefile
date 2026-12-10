@@ -8,7 +8,7 @@ help:
 		'make help' 'List available commands' \
 		'make install' 'Install the runebender command with Cargo' \
 		'make run FONT=path/to/Font.designspace' 'Run the development build' \
-		'make run-release FONT=path/to/Font.designspace' 'Run the release build'
+		'make run-release FONT=path/to/Font.designspace' 'Run an optimized build for local testing'
 
 install:
 	$(with_protoc) cargo install --path . --locked
@@ -17,6 +17,6 @@ run:
 	$(with_protoc) $(with_font) cargo run --locked -- $${FONT:+"$$FONT"}
 
 run-release:
-	$(with_protoc) $(with_font) cargo run --release --locked -- $${FONT:+"$$FONT"}
+	$(with_protoc) $(with_font) cargo run --profile local-release --locked -- $${FONT:+"$$FONT"}
 
 .PHONY: help install run run-release

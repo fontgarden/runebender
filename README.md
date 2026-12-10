@@ -30,7 +30,9 @@ From a checkout, open a font with the pinned toolchain.
 make run FONT=path/to/Font.designspace
 ```
 
-Use `make run-release` for an optimized build or `make install` to install the checkout’s binary.
+Use `make run-release` for an optimized local build with incremental recompilation.
+The first run populates its own cache in `target/local-release`.
+`make install` installs the checkout’s binary with the distribution release profile.
 These Make targets use Python 3 to locate the protocol compiler pinned by the checkout unless you set `PROTOC` yourself.
 For direct Cargo commands from a checkout on macOS or Linux, set it in your shell first.
 

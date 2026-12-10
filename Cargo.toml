@@ -293,6 +293,13 @@ vello_cpu.opt-level = 3
 vello_encoding.opt-level = 3
 zune-jpeg.opt-level = 3
 
+# Optimized editor for repeated local runs, with a separate incremental build cache.
+[profile.local-release]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
 # Development builds: dependencies are optimized once and cached, and the workspace's own
 # crates stay unoptimized so UI/UX rebuilds stay fast while rendering stays responsive.
 [profile.dev]
