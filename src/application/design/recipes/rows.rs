@@ -998,7 +998,7 @@ fn choice(
             super::toggle(pal, text, i == chosen, move |app| on_pick(app, i)).flex(1.0)
         })
         .collect();
-    row(Region::Inline, cells)
+    row(Region::Inline, cells).gap(Length::px(pal.layout.panel_inset))
 }
 
 /// A sentence and, when the fraction is known, a thin bar under it.

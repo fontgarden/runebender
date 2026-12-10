@@ -155,13 +155,6 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
     app.font.project.document_designspace()?;
     let has_axes = !app.font.axes.is_empty();
     let mut rows = Vec::new();
-    if has_axes {
-        rows.push(Row::Choice {
-            options: vec!["Map".into(), "List".into()],
-            chosen: usize::from(!app.masters_map),
-            on_pick: Arc::new(|app, index| app.masters_map = index == 0),
-        });
-    }
 
     if has_axes && app.masters_map {
         let axis_count = app.font.axes.len();
@@ -343,6 +336,14 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
             })
             .collect();
         rows.push(Row::ActionList(items));
+    }
+
+    if has_axes {
+        rows.push(Row::Choice {
+            options: vec!["Map".into(), "List".into()],
+            chosen: usize::from(!app.masters_map),
+            on_pick: Arc::new(|app, index| app.masters_map = index == 0),
+        });
     }
 
     Some(section_of(app, "Masters", "Masters", vec![Group::new("", rows)]).mount())

@@ -21,7 +21,7 @@ use masonry::peniko::{Extend, Gradient};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Color, Pod, ViewCtx};
 
-use crate::application::design::Alpha;
+use crate::application::design::{Alpha, SLIDER_TRACK_THICKNESS};
 use crate::application::design::theme::Palette;
 use crate::application::widgets::primitives::text_label::{self, Anchor};
 
@@ -468,42 +468,38 @@ impl Widget for DesignspaceMapWidget {
     ) {
         let size = ctx.content_box().size();
         let rect = size.to_rect();
-        let pal = &self.pal;
-        let radius = pal.control_radius;
-        let card = RoundedRect::from_rect(rect.inset(-0.5), radius);
-
         let plot_bottom = (size.height - READOUT_HEIGHT).max(20.0);
         let plot = self.plot_rect(size);
         let has_y = self.model.y_axis.is_some();
 
-        // Recessed card with subtle border matching text fields and previews.
-        painter.fill(card, pal.field()).draw();
+        let pal = &self.pal;
+        let radius = pal.control_radius;
+        let card = RoundedRect::from_rect(rect.inset(-0.5), radius);
+        let bg = pal.field();
+        let track = pal.slider_track();
 
-        // Superpolator / Skateboard-inspired ambient gradient field inside the plot area:
-        // a quiet cool-to-warm dimensional wash plus a soft radial spotlight that tracks
-        // the live preview location across the space.
-        let plot_card = RoundedRect::new(
-            0.5,
-            0.5,
-            (size.width - 0.5).max(1.0),
-            plot_bottom,
-            (radius, radius, 0.0, 0.0),
-        );
-        let highlight = pal.role("pointSelected");
-        let cool_tint = pal
-            .mark("blue")
-            .map_or(pal.focus_ring, |c| pal.mark_accent(c));
-        let warm_tint = pal
-            .mark("purple")
-            .map_or(highlight, |c| pal.mark_accent(c));
-        let field_wash = Gradient::new_linear((0.0, 0.0), (size.width, plot_bottom))
-            .with_extend(Extend::Pad)
-            .with_stops([
-                (0.0, cool_tint.with_alpha(Alpha::Underlay.value())),
-                (0.55, Color::TRANSPARENT),
-                (1.0, warm_tint.with_alpha(Alpha::Underlay.value())),
-            ]);
-        painter.fill(plot_card, &field_wash).draw();
+        // Plain dark recessed card matching text fields and previews.
+        painter.fill(card, bg).draw();
+
+        // Uniform slider-thickness lines in the slider track color connecting aligned masters.
+        let line_stroke = Stroke::new(SLIDER_TRACK_THICKNESS);
+        if !has_y {
+            painter
+                .stroke(
+                    Line::new((plot.x0, plot.y0), (plot.x1, plot.y0)),
+                    &line_stroke,
+                    track,
+                )
+                .draw();
+        } else {
+            draw_lattice(
+                painter,
+                &self.model.masters,
+                |nx, ny| self.to_screen(plot, nx, ny),
+                track,
+                &line_stroke,
+            );
+        }
 
         let cur_nx = self.model.x_axis.normalize(self.model.x_axis.current);
         let cur_ny = self
@@ -513,137 +509,22 @@ impl Widget for DesignspaceMapWidget {
             .map_or(0.5, |axis| axis.normalize(axis.current));
         let probe = self.to_screen(plot, cur_nx, cur_ny);
 
-        let glow_radius = (size.width * 0.42).max(52.0) as f32;
-        let peak_alpha = if self.dragging {
-            Alpha::TextSelection.value()
-        } else {
-            Alpha::ScrollThumb.value()
-        };
-        let probe_glow = Gradient::new_radial(probe, glow_radius)
-            .with_extend(Extend::Pad)
-            .with_stops([
-                (0.0, highlight.with_alpha(peak_alpha)),
-                (0.5, highlight.with_alpha(Alpha::Underlay.value())),
-                (1.0, Color::TRANSPARENT),
-            ]);
-        painter.fill(plot_card, &probe_glow).draw();
-
-        // Subtle coordinate grid ticks across the plot area.
-        if has_y {
-            let grid_color = pal.text_muted.with_alpha(Alpha::Underlay.value());
-            let grid_stroke = Stroke::new(pal.stroke);
-            for step in 1..4 {
-                let t = step as f64 / 4.0;
-                let gx = plot.x0 + t * plot.width();
-                let gy = plot.y0 + t * plot.height();
-                painter
-                    .stroke(
-                        Line::new((gx, plot.y0), (gx, plot.y1)),
-                        &grid_stroke,
-                        grid_color,
-                    )
-                    .draw();
-                painter
-                    .stroke(
-                        Line::new((plot.x0, gy), (plot.x1, gy)),
-                        &grid_stroke,
-                        grid_color,
-                    )
-                    .draw();
-            }
-        }
-
-        // Card border and separator between plot and bottom readout strip.
-        painter
-            .stroke(card, &Stroke::new(pal.stroke), pal.field_outline)
-            .draw();
-        painter
-            .stroke(
-                Line::new((0.5, plot_bottom), (size.width - 0.5, plot_bottom)),
-                &Stroke::new(pal.stroke),
-                pal.divider,
-            )
-            .draw();
-
-        // Subtle axis tags inside the plot corners.
-        let tag_size = (pal.typography.caption_size - 1.5).max(9.0);
-        let tag_color = pal.text_muted.with_alpha(Alpha::HeaderInk.value());
-        text_label::draw(
-            painter,
-            Point::new(size.width - 6.0, plot_bottom - 8.0),
-            &self.model.x_axis.tag,
-            tag_size,
-            tag_color,
-            Anchor::End,
-        );
-        if let Some(y_axis) = &self.model.y_axis {
-            text_label::draw(
-                painter,
-                Point::new(6.0, 9.0),
-                &y_axis.tag,
-                tag_size,
-                tag_color,
-                Anchor::Start,
-            );
-        }
-
-        // Draw 1D track or 2D topological lattice connecting aligned masters.
-        let lattice_color = pal.text_muted.with_alpha(Alpha::Disabled.value());
-        let lattice_stroke = Stroke::new(pal.stroke);
-        if !has_y {
-            painter
-                .stroke(
-                    Line::new((plot.x0, plot.y0), (plot.x1, plot.y0)),
-                    &lattice_stroke,
-                    lattice_color,
-                )
-                .draw();
-        } else {
-            draw_lattice(
-                painter,
-                &self.model.masters,
-                |nx, ny| self.to_screen(plot, nx, ny),
-                lattice_color,
-                &lattice_stroke,
-            );
-        }
-
-        // Current preview location crosshairs when between masters or dragging.
+        // Full-bleed crosshairs at the same uniform thickness when moving or between masters.
         if !self.model.at_active_master || self.dragging {
-            let guide_stroke = Stroke::new(pal.stroke);
-            let v_grad = Gradient::new_linear((probe.x, 2.0), (probe.x, plot_bottom - 2.0))
-                .with_extend(Extend::Pad)
-                .with_stops([
-                    (0.0, Color::TRANSPARENT),
-                    (
-                        ((probe.y - 2.0) / (plot_bottom - 4.0).max(1.0)).clamp(0.05, 0.95) as f32,
-                        highlight.with_alpha(Alpha::Disabled.value()),
-                    ),
-                    (1.0, Color::TRANSPARENT),
-                ]);
+            let guide_color = pal.text_muted.with_alpha(Alpha::HeaderInk.value());
             painter
                 .stroke(
-                    Line::new((probe.x, 2.0), (probe.x, plot_bottom - 2.0)),
-                    &guide_stroke,
-                    &v_grad,
+                    Line::new((probe.x, 0.5), (probe.x, plot_bottom)),
+                    &line_stroke,
+                    guide_color,
                 )
                 .draw();
             if has_y {
-                let h_grad = Gradient::new_linear((2.0, probe.y), (size.width - 2.0, probe.y))
-                    .with_extend(Extend::Pad)
-                    .with_stops([
-                        (0.0, Color::TRANSPARENT),
-                        (
-                            ((probe.x - 2.0) / (size.width - 4.0).max(1.0)).clamp(0.05, 0.95) as f32,
-                            highlight.with_alpha(Alpha::Disabled.value()),
-                        ),
-                        (1.0, Color::TRANSPARENT),
-                    ]);
                 painter
                     .stroke(
-                        Line::new((2.0, probe.y), (size.width - 2.0, probe.y)),
-                        &guide_stroke,
-                        &h_grad,
+                        Line::new((0.5, probe.y), (size.width - 0.5, probe.y)),
+                        &line_stroke,
+                        guide_color,
                     )
                     .draw();
             }
@@ -653,27 +534,22 @@ impl Widget for DesignspaceMapWidget {
         for (i, inst) in self.model.instances.iter().enumerate() {
             let p = self.to_screen(plot, inst.nx, inst.ny);
             let hovered = self.hovered == Some(HoverTarget::Instance(i));
-            let r = if hovered { 4.0 } else { 3.0 };
+            let r = if hovered { 4.5 } else { 3.5 };
             let mut diamond = BezPath::new();
             diamond.move_to((p.x, p.y - r));
             diamond.line_to((p.x + r, p.y));
             diamond.line_to((p.x, p.y + r));
             diamond.line_to((p.x - r, p.y));
             diamond.close_path();
-            let alpha = if inst.on_slice {
-                Alpha::HeaderInk.value()
-            } else {
-                Alpha::ScrollThumb.value()
-            };
             let stroke_color = if hovered {
                 pal.text
+            } else if inst.on_slice {
+                track
             } else {
-                pal.text_muted.with_alpha(alpha)
+                track.with_alpha(Alpha::Disabled.value())
             };
-            painter.fill(&diamond, pal.field()).draw();
-            painter
-                .stroke(&diamond, &Stroke::new(pal.stroke), stroke_color)
-                .draw();
+            painter.fill(&diamond, bg).draw();
+            painter.stroke(&diamond, &line_stroke, stroke_color).draw();
         }
 
         // Master nodes: off-slice first, then on-slice, then active master on top.
@@ -690,65 +566,57 @@ impl Widget for DesignspaceMapWidget {
                 let p = self.to_screen(plot, master.nx, master.ny);
                 let hovered = self.hovered == Some(HoverTarget::Master(i));
                 if hovered {
-                    let halo = Gradient::new_radial(p, 13.0)
+                    let halo = Gradient::new_radial(p, 12.0)
                         .with_extend(Extend::Pad)
                         .with_stops([
                             (0.0, pal.text.with_alpha(Alpha::TextSelection.value())),
                             (1.0, Color::TRANSPARENT),
                         ]);
-                    painter.fill(Circle::new(p, 13.0), &halo).draw();
+                    painter.fill(Circle::new(p, 12.0), &halo).draw();
                 }
                 if master.active {
-                    // Active master: crisp outer ring + warm accent inner ring (Superpolator/sketch style).
+                    // Active master: crisp outer ring with a solid center dot.
                     let outer_r = if hovered { 7.5 } else { 6.5 };
-                    painter.fill(Circle::new(p, outer_r), pal.field()).draw();
+                    painter.fill(Circle::new(p, outer_r), bg).draw();
                     painter
-                        .stroke(
-                            Circle::new(p, outer_r),
-                            &Stroke::new(pal.stroke_emphasis),
-                            pal.text,
-                        )
+                        .stroke(Circle::new(p, outer_r), &line_stroke, pal.text)
                         .draw();
-                    painter
-                        .stroke(
-                            Circle::new(p, 3.6),
-                            &Stroke::new(pal.stroke_emphasis),
-                            highlight,
-                        )
-                        .draw();
+                    painter.fill(Circle::new(p, 2.8), pal.text).draw();
                 } else if master.on_slice {
                     let r = if hovered { 5.5 } else { 4.5 };
-                    let ring = if hovered { pal.text } else { pal.text_muted };
-                    painter.fill(Circle::new(p, r), pal.field()).draw();
-                    painter
-                        .stroke(Circle::new(p, r), &Stroke::new(pal.stroke_emphasis), ring)
-                        .draw();
+                    let ring = if hovered { pal.text } else { track };
+                    painter.fill(Circle::new(p, r), bg).draw();
+                    painter.stroke(Circle::new(p, r), &line_stroke, ring).draw();
                 } else {
                     let r = if hovered { 4.5 } else { 3.5 };
                     let ring = if hovered {
-                        pal.text.with_alpha(Alpha::HeaderInk.value())
+                        pal.text
                     } else {
-                        pal.text_muted.with_alpha(Alpha::Disabled.value())
+                        track.with_alpha(Alpha::Disabled.value())
                     };
-                    painter.fill(Circle::new(p, r), pal.field()).draw();
-                    painter
-                        .stroke(Circle::new(p, r), &Stroke::new(pal.stroke), ring)
-                        .draw();
+                    painter.fill(Circle::new(p, r), bg).draw();
+                    painter.stroke(Circle::new(p, r), &line_stroke, ring).draw();
                 }
             }
         }
 
         // Live preview probe dot when scrubbed away from the active master.
         if !self.model.at_active_master {
-            painter.fill(Circle::new(probe, 4.0), highlight).draw();
-            painter
-                .stroke(
-                    Circle::new(probe, 4.0),
-                    &Stroke::new(pal.stroke),
-                    pal.field(),
-                )
-                .draw();
+            painter.fill(Circle::new(probe, 4.0), pal.text).draw();
         }
+
+        // Card border and separator between plot and bottom readout strip (drawn on top
+        // so crosshairs and gradient edges stay crisply framed).
+        painter
+            .stroke(card, &Stroke::new(pal.stroke), pal.field_outline)
+            .draw();
+        painter
+            .stroke(
+                Line::new((0.5, plot_bottom), (size.width - 0.5, plot_bottom)),
+                &Stroke::new(pal.stroke),
+                pal.divider,
+            )
+            .draw();
 
         // Bottom readout bar.
         let readout = self.readout_text();
