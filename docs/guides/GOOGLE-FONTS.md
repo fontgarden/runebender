@@ -5,7 +5,8 @@ Use File → Open to edit another source, for example the italic designspace in 
 The editor resolves source paths beneath the configuration directory and keeps builder recipes as data while opening and editing.
 
 Expand the **QA** section in the font overview to check the current edits in the background and see findings for the checked revision.
-The desktop and browser versions run the embedded Google Fonts profile by default, alongside Runebender's source and binary preflight checks.
+On desktop, Runebender runs the separately installed `fontspector` CLI (`cargo install fontspector --locked`) offline alongside Runebender's source and binary preflight checks.
+In the browser, Runebender lazily loads a dedicated WebAssembly Fontspector worker on demand when a Fontspector profile is run.
 
 ```sh
 runebender qa sources/Family.designspace
@@ -13,9 +14,9 @@ runebender qa fonts/variable/Family.ttf --profile opentype --glyphset GF_Latin_C
 runebender qa sources/config.yaml --profile googlefonts --fail-on warn --json
 ```
 
-The embedded profiles run offline.
-Use `--profile googlefonts`, `universal`, or `opentype` to select the embedded profile, or `--profile preflight` to run only Runebender's checks.
-Use `--fontspector` to select the installed Google Fonts runner with network checks disabled.
+The Fontspector profiles run offline with `--skip-network`.
+Use `--profile googlefonts`, `universal`, or `opentype` to select the Fontspector profile, or `--profile preflight` to run only Runebender's built-in checks without Fontspector.
+Use `--fontspector` to include the standalone `fontspector` JSON report.
 Run the profile on the published binary paths to include their actual filenames and neighboring family metadata.
 The JSON report includes a `passed` field, check identifiers, and findings per source.
 The default `--fail-on fail` exits with code 4 when a check fails or errors.
@@ -28,7 +29,7 @@ To export and check a configured family in one command, run:
 runebender export --config sources/config.yaml --out build --qa --json
 ```
 
-Runebender checks the staged TrueType binaries with the embedded Google Fonts profile.
+Runebender checks the staged TrueType binaries with the Google Fonts Fontspector profile.
 A completed report with failures still publishes the binaries for inspection and exits with code 4.
 In the desktop Export Font panel, enable Google Fonts QA to see the failure and warning counts for the exported binary.
 

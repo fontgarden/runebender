@@ -18,15 +18,13 @@ sudo apt-get install build-essential pkg-config \
 
 git clone https://github.com/fontgarden/runebender.git
 cd runebender
-export PROTOC="$(python3 scripts/locked_protoc.py)"
 cargo build --locked
 ```
 
-The embedded Fontspector profiles compile a bundled axis registry schema with a host protocol compiler.
-For direct Cargo builds on macOS or Linux, set `PROTOC` as shown above, or install `protoc` on your path.
-In PowerShell use `$env:PROTOC = python scripts/locked_protoc.py`.
+Default native builds do not require `protoc`; only the browser QA worker (`web/build.sh`) and optional `--features embedded-fontspector` builds compile Fontspector’s bundled axis registry schema.
+When building with `--features embedded-fontspector`, set `export PROTOC="$(python3 scripts/locked_protoc.py)"` (or `$env:PROTOC = python scripts/locked_protoc.py` in PowerShell).
 The locator uses the platform binary in locked Cargo dependencies and works with `CARGO_NET_OFFLINE=true` after `cargo fetch --locked`.
-The browser build script and macOS packager locate the compiler automatically.
+The browser build script locates the compiler automatically.
 The clone and Cargo commands apply on macOS too; only the package installation is Linux-specific.
 Use the [local native build instructions](../README.md#local-native-builds) to launch the editor.
 See the [installation guide](https://runebender.org/docs/install.html) for Windows prerequisites and support limits; Windows desktop support is not a release guarantee.
@@ -34,6 +32,13 @@ The browser has a separate workspace and lockfile: follow [web/README.md](../web
 Local models are optional for ordinary development; follow the [local AI setup guide](https://runebender.org/docs/local-ai-setup.html), [model package reference](guides/LOCAL-MODELS.md), and [worker contract](development/WORKER-CONTRACT.md) rather than installing model runtimes for every test.
 
 ## Native test prerequisites
+
+Font QA tests and desktop QA profiles require `fontspector` on `PATH`.
+Install it with Cargo:
+
+```sh
+cargo install fontspector --locked
+```
 
 Proof and graph integration tests require `designbot` on `PATH`.
 Install the same pinned renderer as [.github/workflows/ci.yml](../.github/workflows/ci.yml):

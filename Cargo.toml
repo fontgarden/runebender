@@ -31,11 +31,6 @@ fontbe = "=1.0.0"
 fontc = { version = "=1.0.0", default-features = false }
 fontdrasil = "=1.0.0"
 fontir = "=1.0.0"
-# Later check API releases fetch OpenType data from the network during compilation.
-fontspector-checkapi = "=1.0.1"
-fontspector-profile-googlefonts = "=1.0.2"
-fontspector-profile-opentype = "=1.0.2"
-fontspector-profile-universal = "=1.0.2"
 harfrust = "0.5"
 skrifa = "0.46.2"
 write-fonts = "0.52"
@@ -369,6 +364,7 @@ wildcard_dependencies = "warn"
 
 [features]
 default = ["application"]
+embedded-fontspector = ["runebender_core/embedded-fontspector"]
 woff2 = ["dep:ttf2woff2", "runebender_core/woff2"]
 macos-updater = ["application", "dep:sparkle-updater", "dep:objc2-foundation"]
 # Enable tests that use a separate Virtua Grotesk checkout.

@@ -387,7 +387,7 @@ fn exports_the_named_static_family_and_woff2_companions() {
 }
 
 #[test]
-fn reports_embedded_google_fonts_qa_for_staged_family_binaries() {
+fn reports_google_fonts_qa_for_staged_family_binaries() {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/core");
     let (scratch, sources) = scratch_copy(&source);
     let config = sources.join("config.yaml");
@@ -405,7 +405,19 @@ fn reports_embedded_google_fonts_qa_for_staged_family_binaries() {
         .as_bool()
         .unwrap_or_else(|| panic!("{result}"));
     assert_eq!(code, if passed { 0 } else { 4 }, "{result}");
-    assert!(!result["qa"]["findings"].as_array().unwrap().is_empty());
+    let findings = result["qa"]["findings"].as_array().unwrap();
+    assert!(
+        findings.iter().any(|finding| finding["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("googlefonts/"))),
+        "{result}"
+    );
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| finding["id"] == "fontspector" && finding["severity"] == "error"),
+        "{result}"
+    );
     let file = result["files"][0].as_str().unwrap();
     assert!(Path::new(file).is_file());
 }

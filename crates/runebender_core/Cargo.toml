@@ -28,10 +28,10 @@ fontc = { version = "=1.0.0", default-features = false }
 fontdrasil = "=1.0.0"
 fontir = "=1.0.0"
 # Later check API releases fetch OpenType data from the network during compilation.
-fontspector-checkapi = "=1.0.1"
-fontspector-profile-googlefonts = "=1.0.2"
-fontspector-profile-opentype = "=1.0.2"
-fontspector-profile-universal = "=1.0.2"
+fontspector-checkapi = { version = "=1.0.1", optional = true }
+fontspector-profile-googlefonts = { version = "=1.0.2", optional = true }
+fontspector-profile-opentype = { version = "=1.0.2", optional = true }
+fontspector-profile-universal = { version = "=1.0.2", optional = true }
 harfrust = "0.5"
 skrifa = "0.46.2"
 write-fonts = "0.52"
@@ -90,6 +90,14 @@ workspace = true
 default = []
 application = ["dep:clap"]
 woff2 = ["dep:ttf2woff2"]
+# Link Fontspector profiles in-process (used by the lazy-loaded browser QA worker).
+# Native desktop builds invoke the separately installed `fontspector` CLI instead.
+embedded-fontspector = [
+    "dep:fontspector-checkapi",
+    "dep:fontspector-profile-googlefonts",
+    "dep:fontspector-profile-opentype",
+    "dep:fontspector-profile-universal",
+]
 # Enable tests that use a separate Virtua Grotesk checkout.
 # By default, tests use the fonts in tests/fixtures/
 integration-fonts = []

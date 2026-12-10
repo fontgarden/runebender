@@ -3,18 +3,25 @@
 
 //! Offline Fontspector profiles on in-memory font binaries.
 
+#[cfg(any(feature = "embedded-fontspector", not(target_arch = "wasm32")))]
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
 
+#[cfg(feature = "embedded-fontspector")]
 use fontspector_checkapi::{
     Context, Plugin as _, Registry, StatusCode, Testable, TestableCollection, TestableType,
 };
+#[cfg(feature = "embedded-fontspector")]
 use fontspector_profile_googlefonts::GoogleFonts;
+#[cfg(feature = "embedded-fontspector")]
 use fontspector_profile_opentype::OpenType;
+#[cfg(feature = "embedded-fontspector")]
 use fontspector_profile_universal::Universal;
 use skrifa::{FontRef, MetadataProvider as _, string::StringId};
 
-use super::google_fonts::{Finding, QaProfile, Severity};
+#[cfg(any(feature = "embedded-fontspector", not(target_arch = "wasm32")))]
+use super::google_fonts::Severity;
+use super::google_fonts::{Finding, QaProfile};
 
 /// Maximum total SFNT input accepted by native family QA commands.
 pub const MAX_FAMILY_BYTES: usize = 128 * 1024 * 1024;
@@ -81,34 +88,11 @@ pub(crate) fn family_filename_stem(
     }
 }
 
-/// Run the selected profile on individual font binaries and on their family as a collection.
-///
-/// File names label the results and select applicable checks.
-/// The implementation consumes supplied bytes and never opens the paths.
-pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec<Finding>, String> {
-    if fonts.is_empty() {
-        return Err("Fontspector needs at least one compiled font".into());
-    }
-    let mut registry = Registry::new();
-    OpenType.register(&mut registry)?;
-    let name = match profile {
-        QaProfile::GoogleFonts => {
-            Universal.register(&mut registry)?;
-            GoogleFonts.register(&mut registry)?;
-            "googlefonts"
-        }
-        QaProfile::Universal => {
-            Universal.register(&mut registry)?;
-            "universal"
-        }
-        QaProfile::OpenType => "opentype",
-        QaProfile::Preflight => return Ok(Vec::new()),
-    };
-    let profile = registry
-        .get_profile(name)
-        .ok_or_else(|| format!("Fontspector profile {name} is missing"))?;
+/// Normalize and deduplicate file names for Fontspector inputs.
+#[cfg(any(feature = "embedded-fontspector", not(target_arch = "wasm32")))]
+fn prepare_named_fonts(fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
     let mut used_names = HashSet::new();
-    let files = fonts
+    fonts
         .into_iter()
         .map(|(name, bytes)| {
             // Upstream matches file extensions case-sensitively.
@@ -133,9 +117,42 @@ pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec
                 name = PathBuf::from(unique).with_extension(suffix);
                 ordinal += 1;
             }
-            Ok(Testable::new_with_contents(name, bytes))
+            Ok((name, bytes))
         })
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect()
+}
+
+/// Run the selected profile on individual font binaries and on their family as a collection.
+///
+/// File names label the results and select applicable checks.
+/// The implementation consumes supplied bytes and never opens the paths.
+#[cfg(feature = "embedded-fontspector")]
+pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec<Finding>, String> {
+    if fonts.is_empty() {
+        return Err("Fontspector needs at least one compiled font".into());
+    }
+    let mut registry = Registry::new();
+    OpenType.register(&mut registry)?;
+    let name = match profile {
+        QaProfile::GoogleFonts => {
+            Universal.register(&mut registry)?;
+            GoogleFonts.register(&mut registry)?;
+            "googlefonts"
+        }
+        QaProfile::Universal => {
+            Universal.register(&mut registry)?;
+            "universal"
+        }
+        QaProfile::OpenType => "opentype",
+        QaProfile::Preflight => return Ok(Vec::new()),
+    };
+    let profile = registry
+        .get_profile(name)
+        .ok_or_else(|| format!("Fontspector profile {name} is missing"))?;
+    let files = prepare_named_fonts(fonts)?
+        .into_iter()
+        .map(|(name, bytes)| Testable::new_with_contents(name, bytes))
+        .collect::<Vec<_>>();
     let collection = TestableCollection::from_testables(files, Some("Family".into()));
     let mut findings = Vec::new();
     for testable in collection.collection_and_files() {
@@ -199,8 +216,177 @@ pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec
     Ok(findings)
 }
 
+/// Run the selected profile via the separately installed `fontspector` CLI binary.
+#[cfg(all(not(feature = "embedded-fontspector"), not(target_arch = "wasm32")))]
+pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec<Finding>, String> {
+    use std::collections::HashMap;
+    use std::io::Read as _;
+    use std::process::Command;
+
+    if fonts.is_empty() {
+        return Err("Fontspector needs at least one compiled font".into());
+    }
+    let profile_arg = match profile {
+        QaProfile::GoogleFonts => "googlefonts",
+        QaProfile::Universal => "universal",
+        QaProfile::OpenType => "opentype",
+        QaProfile::Preflight => return Ok(Vec::new()),
+    };
+    let named = prepare_named_fonts(fonts)?;
+    let temp = crate::helper_process::TemporaryDirectory::new("runebender-fontspector")
+        .map_err(|error| error.to_string())?;
+    let mut staged_paths = Vec::with_capacity(named.len());
+    let mut by_file: HashMap<String, Vec<u8>> = HashMap::with_capacity(named.len());
+    for (name, bytes) in named {
+        let path = temp.path().join(&name);
+        std::fs::write(&path, &bytes).map_err(|error| error.to_string())?;
+        by_file.insert(name.to_string_lossy().into_owned(), bytes);
+        staged_paths.push(path);
+    }
+
+    let report_path = temp.path().join("report.json");
+    let output = Command::new("fontspector")
+        .args([
+            "--profile",
+            profile_arg,
+            "--skip-network",
+            "--jobs",
+            "2",
+            "--quiet",
+            "--json",
+        ])
+        .arg(&report_path)
+        .arg("--")
+        .args(&staged_paths)
+        .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "Fontspector CLI not found. Install it with: cargo install fontspector".to_owned()
+            } else {
+                format!("could not launch fontspector: {error}")
+            }
+        })?;
+    if !matches!(output.status.code(), Some(0 | 1)) {
+        return Err(format!(
+            "Fontspector failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+
+    const MAX_REPORT_BYTES: u64 = 16 * 1024 * 1024;
+    let mut raw = Vec::new();
+    std::fs::File::open(&report_path)
+        .and_then(|file| file.take(MAX_REPORT_BYTES + 1).read_to_end(&mut raw))
+        .map_err(|error| format!("Fontspector did not write its report: {error}"))?;
+    if raw.len() as u64 > MAX_REPORT_BYTES {
+        return Err("Fontspector report exceeds 16 MiB".into());
+    }
+    parse_cli_report(&raw, &by_file)
+}
+
+#[cfg(all(not(feature = "embedded-fontspector"), not(target_arch = "wasm32")))]
+fn parse_cli_report(
+    raw: &[u8],
+    by_file: &std::collections::HashMap<String, Vec<u8>>,
+) -> Result<Vec<Finding>, String> {
+    use std::collections::BTreeMap;
+
+    #[derive(serde::Deserialize)]
+    struct CliReport {
+        results: BTreeMap<String, BTreeMap<String, Vec<CliCheck>>>,
+    }
+    #[derive(serde::Deserialize)]
+    struct CliCheck {
+        check_id: String,
+        #[serde(default)]
+        check_name: String,
+        #[serde(default)]
+        check_rationale: String,
+        #[serde(default)]
+        subresults: Vec<CliSubresult>,
+    }
+    #[derive(serde::Deserialize)]
+    struct CliSubresult {
+        severity: String,
+        message: Option<String>,
+        code: Option<String>,
+    }
+
+    let report: CliReport = serde_json::from_slice(raw)
+        .map_err(|error| format!("invalid Fontspector report: {error}"))?;
+    let mut findings = Vec::new();
+    for (target_key, sections) in report.results {
+        let base_name = std::path::Path::new(&target_key)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_owned);
+        let font_bytes = base_name.as_deref().and_then(|name| by_file.get(name));
+        let file_label = if font_bytes.is_some() {
+            base_name
+        } else {
+            Some("Family".to_owned())
+        };
+        let font = font_bytes.and_then(|bytes| FontRef::new(bytes).ok());
+        let names: HashSet<String> = font
+            .as_ref()
+            .into_iter()
+            .flat_map(|font| font.glyph_names().iter().map(|(_, name)| name.to_string()))
+            .collect();
+        for (section, checks) in sections {
+            for check in checks {
+                for status in check.subresults {
+                    let severity = match status.severity.as_str() {
+                        "PASS" => Severity::Pass,
+                        "WARN" => Severity::Warn,
+                        "FAIL" => Severity::Fail,
+                        "SKIP" => Severity::Skip,
+                        "INFO" => Severity::Info,
+                        _ => Severity::Error,
+                    };
+                    let mut finding = Finding::new(
+                        &check.check_id,
+                        severity,
+                        status.message.unwrap_or_else(|| check.check_name.clone()),
+                    );
+                    finding.section = Some(section.clone());
+                    finding.rationale = Some(check.check_rationale.clone());
+                    finding.file.clone_from(&file_label);
+                    finding.code = status.code;
+                    if finding.code.as_deref() == Some("unattached-dotted-circle-marks") {
+                        finding.suggested_operations.push("align_anchor".into());
+                    }
+                    if let Some(font) = &font
+                        && matches!(
+                            severity,
+                            Severity::Fail | Severity::Warn | Severity::Error | Severity::Info
+                        )
+                    {
+                        collect_references(&mut finding, font, &names);
+                    }
+                    findings.push(finding);
+                }
+            }
+        }
+    }
+    Ok(findings)
+}
+
+/// On WebAssembly without `embedded-fontspector`, Fontspector runs in the lazy-loaded QA worker.
+#[cfg(all(not(feature = "embedded-fontspector"), target_arch = "wasm32"))]
+pub fn inspect(profile: QaProfile, fonts: Vec<(PathBuf, Vec<u8>)>) -> Result<Vec<Finding>, String> {
+    if fonts.is_empty() {
+        return Err("Fontspector needs at least one compiled font".into());
+    }
+    if profile == QaProfile::Preflight {
+        return Ok(Vec::new());
+    }
+    Err("Fontspector checks are provided by the lazy-loaded browser QA worker".into())
+}
+
 // These pinned profiles report glyphs in prose, as quoted names, bullet items, and U+ scalars.
 // Require exact font names for navigation and retain missing Unicode scalars as information.
+#[cfg(any(feature = "embedded-fontspector", not(target_arch = "wasm32")))]
 fn collect_references(finding: &mut Finding, font: &FontRef<'_>, names: &HashSet<String>) {
     const LIMIT: usize = 12;
     let charmap = font.charmap();
@@ -259,8 +445,8 @@ mod tests {
 
     #[test]
     fn checks_production_named_binaries_as_a_family_offline() {
-        let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/core/Core-Regular.ufo");
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/core/Core-Regular.ufo");
         let project = Project::load(&path).unwrap();
         let compiled = CompiledFont::export(
             project.babelfont_snapshot().unwrap(),

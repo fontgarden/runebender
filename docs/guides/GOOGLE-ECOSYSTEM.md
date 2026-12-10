@@ -13,7 +13,9 @@ Use [Prepare a Google Fonts family](GOOGLE-FONTS.md) for CLI build commands, [An
 
 ## Google Fonts production capabilities
 
-- **Embedded offline Fontspector QA**: Native desktop, CLI (`runebender qa`), live/disk MCP (`google_fonts_qa`), local Chat, and the Wasm browser editor all run embedded Fontspector profiles (`googlefonts`, `universal`, `opentype`, and `preflight`) with `skip_network: true`.
+- **Offline Fontspector QA**: The desktop editor, CLI (`runebender qa`), and MCP (`google_fonts_qa`) use the standalone Fontspector executable.
+  The browser editor loads the Fontspector Wasm module when running a Fontspector profile.
+  The `preflight` profile runs Runebender's built-in checks on every platform.
   Findings remap compiled production glyph names and unambiguous codepoints back to editable source glyph names so designers can click directly from a QA finding into the glyph canvas.
 - **Google Fonts glyphsets**: `assets/data/gf-glyphsets.json` powers sidebar filters and `cmap`-based coverage checks across Latin, Arabic, Cyrillic, Greek, Phonetics, and TransLatin sets.
 - **Source formats and `gftools` config**: Runebender opens and saves UFO and Designspace sources with exact-byte preservation, opens `sources/config.yaml` (`gftools builder`) family repos, and supports guarded `.glyphspackage`/`.glyphs` import and structural write-back (export flags, production names, GDEF categories, vertical advances, inline and external features, master metrics, axes, Virtual Masters, instances, and brace/bracket layers).

@@ -14,6 +14,10 @@ if (output) fs.mkdirSync(output, { recursive: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: dpr });
       const errors = [];
       page.on('pageerror', error => errors.push(error.message));
+      const fontspectorWasm = response => response.ok()
+        && new URL(response.url()).pathname.endsWith('/runebender_qa_worker_bg.wasm');
+      let fontspectorLoaded = false;
+      page.on('response', response => { if (fontspectorWasm(response)) fontspectorLoaded = true; });
       // A Rust panic reaches the page as a console error, not as a page error.
       const consoleErrors = [];
       page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text()); });
@@ -166,14 +170,18 @@ if (output) fs.mkdirSync(output, { recursive: true });
           try { await window.runebender.checkGoogleFonts(new Uint8Array([0])); return false; }
           catch { return true; }
         }), true, 'an invalid QA request is rejected independently');
-        const checks = await frame.evaluate(async () => {
-          const font = JSON.parse(new TextDecoder().decode(window.fontOutputProbe.snapshot));
-          const snapshot = new TextEncoder().encode(JSON.stringify({
-            font, incompatible: [], has_masters: false, glyphset: null, profile: 'googlefonts',
-          }));
-          const report = await window.runebender.checkGoogleFonts(snapshot);
-          return JSON.parse(new TextDecoder().decode(report)).findings;
-        });
+        assert.equal(fontspectorLoaded, false, 'startup and exports leave Fontspector unloaded');
+        const [checks] = await Promise.all([
+          frame.evaluate(async () => {
+            const font = JSON.parse(new TextDecoder().decode(window.fontOutputProbe.snapshot));
+            const snapshot = new TextEncoder().encode(JSON.stringify({
+              font, incompatible: [], has_masters: false, glyphset: null, profile: 'googlefonts',
+            }));
+            const report = await window.runebender.checkGoogleFonts(snapshot);
+            return JSON.parse(new TextDecoder().decode(report)).findings;
+          }),
+          page.waitForResponse(fontspectorWasm),
+        ]);
         assert.ok(checks.some(check => check.id.startsWith('googlefonts/')),
           'the output worker runs the embedded Google Fonts profile in Wasm');
         assert.ok(!checks.some(check => check.id === 'fontspector' && check.severity === 'error'),

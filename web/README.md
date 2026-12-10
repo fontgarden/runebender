@@ -183,6 +183,7 @@ This host uses a current-thread context and does not start desktop async task pu
 
 The browser is a separate Cargo workspace and lockfile so this manifest
 adaptation and browser dependencies cannot change native dependency selection.
+The Fontspector QA module in `qa-worker/` has its own lockfile and loads only when a Fontspector profile runs.
 The font is under the SIL Open Font License in `licenses/`.
 Redistribute the [Fontspector notices and source links](licenses/fontspector/NOTICE.txt) with the compiled editor.
 

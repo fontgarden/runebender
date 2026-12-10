@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use skrifa::{
@@ -44,13 +45,13 @@ pub fn load_source(path: &Path) -> Result<Project, String> {
 pub enum QaProfile {
     /// Runebender's offline source and binary preparation checks.
     Preflight,
-    /// Include the embedded Fontspector Google Fonts profile and its inherited checks.
+    /// Include the Fontspector Google Fonts profile and its inherited checks.
     #[default]
     #[cfg_attr(feature = "application", value(name = "googlefonts"))]
     GoogleFonts,
-    /// Include the embedded Fontspector Universal profile and its OpenType checks.
+    /// Include the Fontspector Universal profile and its OpenType checks.
     Universal,
-    /// Include the embedded Fontspector OpenType specification profile.
+    /// Include the Fontspector OpenType specification profile.
     #[cfg_attr(feature = "application", value(name = "opentype"))]
     OpenType,
 }
@@ -371,6 +372,49 @@ impl QaInput {
     ///
     /// A compile failure is reported as a finding and returns no binary for follow-up checks.
     pub fn run(self) -> (QaReport, Option<CompiledFont>) {
+        let profile = self.profile;
+        let (mut report, compiled, production_to_source) = self.run_preflight();
+        if let Some(compiled) = &compiled
+            && profile != QaProfile::Preflight
+        {
+            let filename = super::fontspector::compiled_filename(&compiled.bytes);
+            match super::fontspector::inspect(
+                profile,
+                vec![(filename, compiled.bytes.as_ref().clone())],
+            ) {
+                Ok(mut findings) => {
+                    for finding in &mut findings {
+                        remap_finding_glyphs(finding, &production_to_source);
+                    }
+                    report.findings.extend(findings);
+                }
+                Err(error) => report.add("fontspector", Severity::Error, error),
+            }
+        }
+        (report, compiled)
+    }
+
+    /// Run the shared preflight checks and prepare the optional browser Fontspector task.
+    pub fn run_for_browser_worker(self) -> BrowserQaStage {
+        let profile = self.profile;
+        let (report, compiled, production_to_source) = self.run_preflight();
+        let fontspector = compiled
+            .filter(|_| profile != QaProfile::Preflight)
+            .map(|compiled| BrowserFontspectorTask {
+                profile,
+                filename: super::fontspector::compiled_filename(&compiled.bytes)
+                    .to_string_lossy()
+                    .into_owned(),
+                bytes: Arc::unwrap_or_clone(compiled.bytes),
+                production_to_source,
+            });
+        BrowserQaStage {
+            report,
+            fontspector,
+        }
+    }
+
+    fn run_preflight(self) -> (QaReport, Option<CompiledFont>, HashMap<String, String>) {
         let mut report = QaReport::default();
         if !self.has_masters {
             report.add("interpolation", Severity::Skip, "The source has one master");
@@ -408,16 +452,7 @@ impl QaInput {
             .map(|glyph| glyph.name.to_string())
             .chain(production_to_source.keys().cloned())
             .collect();
-        let source_glyphs = |finding: &mut Finding| {
-            for glyph in &mut finding.glyphs {
-                if let Some(source) = production_to_source.get(glyph) {
-                    glyph.clone_from(source);
-                }
-            }
-            let mut seen = HashSet::new();
-            finding.glyphs.retain(|glyph| seen.insert(glyph.clone()));
-        };
-        match CompiledFont::export(self.font, ExportCompileOptions::default()) {
+        let compiled = match CompiledFont::export(self.font, ExportCompileOptions::default()) {
             Ok(compiled) => {
                 report.add(
                     "compile",
@@ -426,32 +461,74 @@ impl QaInput {
                 );
                 match OfflineQa.inspect(&compiled.bytes, self.glyphset.as_deref(), &names) {
                     Ok(mut checks) => {
-                        checks.findings.iter_mut().for_each(source_glyphs);
+                        for finding in &mut checks.findings {
+                            remap_finding_glyphs(finding, &production_to_source);
+                        }
                         report.findings.extend(checks.findings);
                     }
                     Err(error) => report.add("opentype", Severity::Fail, error),
                 }
-                if self.profile != QaProfile::Preflight {
-                    let filename = super::fontspector::compiled_filename(&compiled.bytes);
-                    match super::fontspector::inspect(
-                        self.profile,
-                        vec![(filename, compiled.bytes.as_ref().clone())],
-                    ) {
-                        Ok(mut findings) => {
-                            findings.iter_mut().for_each(source_glyphs);
-                            report.findings.extend(findings);
-                        }
-                        Err(error) => report.add("fontspector", Severity::Error, error),
-                    }
-                }
-                (report, Some(compiled))
+                Some(compiled)
             }
             Err(error) => {
                 report.add("compile", Severity::Fail, error.message());
-                (report, None)
+                None
             }
+        };
+        (report, compiled, production_to_source)
+    }
+}
+
+/// Output of the editor Wasm QA stage before the optional lazy-loaded Fontspector worker runs.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BrowserQaStage {
+    /// Source + offline OpenType findings already computed.
+    pub report: QaReport,
+    /// Present when the selected profile also requires Fontspector checks.
+    pub fontspector: Option<BrowserFontspectorTask>,
+}
+
+impl BrowserQaStage {
+    /// Merge Fontspector findings into the report, using source glyph names.
+    pub fn finish(mut self, result: Result<Option<Vec<Finding>>, String>) -> QaReport {
+        match result {
+            Ok(Some(mut findings)) => {
+                if let Some(task) = &self.fontspector {
+                    for finding in &mut findings {
+                        remap_finding_glyphs(finding, &task.production_to_source);
+                    }
+                }
+                self.report.findings.extend(findings);
+            }
+            Ok(None) => {}
+            Err(error) => self.report.add("fontspector", Severity::Error, error),
+        }
+        self.report
+    }
+}
+
+/// Payload handed from `export-worker.js` to the lazy-loaded `runebender_qa_worker.wasm`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct BrowserFontspectorTask {
+    /// Fontspector profile to run.
+    pub profile: QaProfile,
+    /// Production filename for Fontspector.
+    pub filename: String,
+    /// Compiled SFNT binary bytes.
+    pub bytes: Vec<u8>,
+    /// Map from production glyph names back to source glyph names.
+    pub production_to_source: HashMap<String, String>,
+}
+
+/// Remap production glyph names in a finding back to source glyph names, deduplicated.
+fn remap_finding_glyphs(finding: &mut Finding, production_to_source: &HashMap<String, String>) {
+    for glyph in &mut finding.glyphs {
+        if let Some(source) = production_to_source.get(glyph) {
+            glyph.clone_from(source);
         }
     }
+    let mut seen = HashSet::new();
+    finding.glyphs.retain(|glyph| seen.insert(glyph.clone()));
 }
 
 /// A runner for the checks that can operate on an immutable font binary.
@@ -1006,8 +1083,8 @@ mod tests {
 
     #[test]
     fn reports_compile_and_interpolation_failures_for_unfinished_arabic_family() {
-        let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/arabic/Arabic.designspace");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/arabic/Arabic.designspace");
         let font = Project::load(&path).unwrap();
         let (report, compiled) = QaInput::capture(&font, Some("GF_Arabic_Core".into()))
             .unwrap()

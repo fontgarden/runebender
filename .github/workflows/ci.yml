@@ -96,8 +96,6 @@ jobs:
       - name: Prepare browser adapter
         if: runner.os == 'Linux'
         run: python3 web/prepare.py
-      - name: Locate the locked protocol compiler for font QA
-        run: python3 scripts/locked_protoc.py --github-env
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: runner.os == 'Linux'
         with:
@@ -149,6 +147,26 @@ jobs:
           cargo install --locked --git https://github.com/eliheuer/designbot
           --rev d723b6b891c9a9c7e5d79790738134bc2d0ce765
           --bin designbot designbot-cli
+      - name: Install Fontspector for native QA tests
+        shell: bash
+        run: |
+          version=1.9.3
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          case "$host" in
+            aarch64-apple-darwin) sha=591189a77cf60ed364100deb7ec8bccab3701378ca975cd749b4ae6aa3dcf5c4 ;;
+            x86_64-apple-darwin) sha=dcd83b9efab2d32707701590dd53331480c0e262e9c78013e233781a729fe1b4 ;;
+            x86_64-unknown-linux-gnu) sha=4e2c04c91ed9961786e038dca51ce793ab730596255807eeb13e8fa55ac3ca52 ;;
+            *) echo "Unsupported Fontspector host: $host" >&2; exit 1 ;;
+          esac
+          directory="$RUNNER_TEMP/fontspector"
+          mkdir -p "$directory/bin"
+          archive="$directory/fontspector.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 -o "$archive" \
+            "https://github.com/fonttools/fontspector/releases/download/fontspector-v$version/fontspector-$version-$host.tar.gz"
+          printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c
+          tar -xzf "$archive" -C "$directory"
+          install -m 755 "$(find "$directory" -type f -name fontspector -print -quit)" "$directory/bin/fontspector"
+          echo "$directory/bin" >> "$GITHUB_PATH"
       - name: Compare the exported Arabic word with the project proof
         if: runner.os == 'Linux'
         run: >-
@@ -193,8 +211,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           toolchain: stable
-      - name: Locate the locked protocol compiler for font QA
-        run: python3 scripts/locked_protoc.py --github-env
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       # Explicit +stable overrides the repository's pinned rust-toolchain.toml.
       - name: Production compatibility
@@ -224,7 +240,9 @@ jobs:
         run: python3 web/prepare.py
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: web -> target
+          workspaces: |
+            web -> target
+            web/qa-worker -> target
       # web/build.sh refuses any other wasm-bindgen version.
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:

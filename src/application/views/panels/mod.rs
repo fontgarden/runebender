@@ -3,18 +3,18 @@
 
 //! The panels either side of the canvas, one file per region.
 
-use crate::application::menus::entry_for_action;
 use crate::application::command::AppAction;
 use crate::application::design::recipes::{Row, click, rows::IconCommand};
+use crate::application::menus::entry_for_action;
 use crate::application::state::workspace::Workspace;
 
 pub(crate) mod core;
 pub(crate) mod tools;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use self::core::export;
+pub(crate) use self::core::{export, live_proof};
 pub(crate) use self::core::{
-    glyph_editor, glyph_editor_info, graph, info, live_proof, preview, sections, tabs,
+    glyph_editor, glyph_editor_info, graph, info, preview, sections, tabs,
 };
 pub(crate) use self::tools::{
     ai_shapes, chat, image, interpolation, label, local_ai, metaballs, neural, scripts, sketch,

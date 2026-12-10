@@ -35,7 +35,16 @@ def locked_protoc():
         return compiler
     wanted = host_package()
     metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--format-version", "1"], cwd=ROOT,
+        [
+            "cargo",
+            "metadata",
+            "--locked",
+            "--features",
+            "embedded-fontspector",
+            "--format-version",
+            "1",
+        ],
+        cwd=ROOT,
     ))
     package = next((p for p in metadata["packages"] if p["name"] == wanted), None)
     if package is None:

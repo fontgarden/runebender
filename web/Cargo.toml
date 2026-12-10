@@ -6,7 +6,7 @@ license = "Apache-2.0 OR MIT"
 publish = false
 [workspace]
 members = ["."]
-exclude = ["compat", "target/xilem_masonry"]
+exclude = ["compat", "qa-worker", "target/xilem_masonry"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -8,17 +8,19 @@ pub(crate) mod fs;
 pub(crate) mod jobs;
 pub(crate) mod live;
 
-pub(crate) use self::fs::{config, dialogs, export, host, reference_fonts, themes};
 #[cfg(unix)]
 pub(crate) use self::fs::graph_file;
+pub(crate) use self::fs::{config, dialogs, export, host, reference_fonts, themes};
 #[cfg(target_os = "macos")]
 pub(crate) use self::fs::{updates, window};
 
-pub(crate) use self::jobs::{frame_times, model, proof_samples, screenshot, script_jobs, train};
 #[cfg(unix)]
 pub(crate) use self::jobs::graph_proofs;
 #[cfg(not(target_arch = "wasm32"))]
+pub(crate) use self::jobs::screenshot;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use self::jobs::script_library;
+pub(crate) use self::jobs::{frame_times, model, proof_samples, script_jobs, train};
 
 #[cfg(unix)]
 pub(crate) use self::live::{live_fixture, live_host, live_proofs};

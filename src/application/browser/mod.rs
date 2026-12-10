@@ -8,11 +8,11 @@ mod access;
 mod gpu;
 
 use crate::application::design::theme::Palette;
-use crate::application::state::font_model::FontModel;
 use crate::application::services::font_worker;
+use crate::application::state::font_model::FontModel;
+use crate::application::state::workspace::{AppState, Mode, Workspace};
 use crate::application::views::UI_FONT;
 use crate::application::views::render::root_logic;
-use crate::application::state::workspace::{AppState, Mode, Workspace};
 use masonry::app::{
     RenderRoot, RenderRootOptions, RenderRootSignal, VisualLayerKind, WindowSizePolicy,
 };
@@ -67,12 +67,36 @@ pub fn compile_export(snapshot: &[u8], operation: &str) -> Result<Vec<u8>, JsErr
 }
 
 /// Compile and check an immutable source snapshot in the browser's module worker.
+/// Returns a `BrowserQaStage` so `export-worker.js` can lazily load `runebender_qa_worker.wasm`
+/// only when a Fontspector profile is requested.
 #[wasm_bindgen]
 #[expect(unreachable_pub, reason = "exported to JavaScript by wasm-bindgen")]
 pub fn check_google_fonts(snapshot: &[u8]) -> Result<Vec<u8>, JsError> {
     let input: runebender::analysis::google_fonts::QaInput = serde_json::from_slice(snapshot)?;
-    let (report, _) = input.run();
-    Ok(serde_json::to_vec(&report)?)
+    let stage = input.run_for_browser_worker();
+    Ok(serde_json::to_vec(&stage)?)
+}
+
+/// Merge findings from the lazy-loaded Fontspector worker back into the QA report,
+/// remapping production glyph names to source glyph names.
+#[wasm_bindgen]
+#[expect(unreachable_pub, reason = "exported to JavaScript by wasm-bindgen")]
+pub fn finish_google_fonts_qa(
+    stage_bytes: &[u8],
+    findings_bytes: Option<Vec<u8>>,
+    fontspector_error: Option<String>,
+) -> Result<Vec<u8>, JsError> {
+    use runebender::analysis::google_fonts::BrowserQaStage;
+
+    let stage: BrowserQaStage = serde_json::from_slice(stage_bytes)?;
+    let result = match fontspector_error {
+        Some(error) => Err(error),
+        None => Ok(findings_bytes
+            .as_deref()
+            .map(serde_json::from_slice)
+            .transpose()?),
+    };
+    Ok(serde_json::to_vec(&stage.finish(result))?)
 }
 use xilem::WidgetView;
 use xilem::core::ViewPathTracker;
@@ -98,7 +122,7 @@ fn start_preview(snapshot: Vec<u8>, job: runebender::font::compiler::PreviewJob)
 }
 
 fn demo_state() -> Result<(AppState, MemoryBookkeeping), String> {
-    let files = parse_bundle(include_bytes!("../../web/target/demo.bundle"))
+    let files = parse_bundle(include_bytes!("../../../web/target/demo.bundle"))
         .map_err(|error| format!("could not read the bundled Virtua Grotesk files: {error}"))?;
     let opened = open_memory_project(None, &files)
         .map_err(|error| format!("could not open the bundled Virtua Grotesk: {error}"))?;
@@ -106,7 +130,7 @@ fn demo_state() -> Result<(AppState, MemoryBookkeeping), String> {
     let mut workspace = Workspace::from_model(FontModel::from_project(opened.project))?;
     // Open a real, editable graph in memory so Graph is useful on first visit.
     workspace.new_graph_file();
-    let graph = serde_json::from_str(include_str!("../../web/runtime/demo.graph.json"))
+    let graph = serde_json::from_str(include_str!("../../../web/runtime/demo.graph.json"))
         .map_err(|error| format!("could not read the example graph: {error}"))?;
     workspace.graph_changed(graph);
     let graph = workspace

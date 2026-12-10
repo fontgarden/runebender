@@ -7,6 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use runebender::analysis::google_fonts::QaInput;
 
+#[cfg(target_arch = "wasm32")]
+use crate::application::services::font_worker;
 use crate::application::state::workspace::{QaJob, QaSettings, Workspace};
 
 impl Workspace {
@@ -34,7 +36,8 @@ impl Workspace {
         std::thread::spawn(move || {
             let result = capture(&snapshot, settings).map(|input| input.run().0);
             *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
-            notifications.ready(crate::application::state::workspace::notifications::BackgroundJob::Qa);
+            notifications
+                .ready(crate::application::state::workspace::notifications::BackgroundJob::Qa);
         });
         #[cfg(target_arch = "wasm32")]
         {
@@ -48,7 +51,6 @@ impl Workspace {
                 }
             };
             wasm_bindgen_futures::spawn_local(async move {
-                use super::font_worker;
                 let report = font_worker::check_google_fonts(input)
                     .await
                     .map_err(|error| error.as_string().unwrap_or_else(|| format!("{error:?}")))

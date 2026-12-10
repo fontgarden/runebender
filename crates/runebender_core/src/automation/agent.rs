@@ -80,7 +80,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "google_fonts_qa".into(),
-            description: "Runs offline Google Fonts preparation checks on the source or family, including glyphset coverage, naming, metrics, interpolation, outlines, and layout tables. Runs the embedded Fontspector Google Fonts profile by default.".into(),
+            description: "Runs offline Google Fonts preparation checks on the source or family, including glyphset coverage, naming, metrics, interpolation, outlines, and layout tables. Runs the Fontspector Google Fonts profile by default.".into(),
             parameters: params(json!({
                 "profile": {"type":"string","enum":["googlefonts","universal","opentype","preflight"]},
                 "glyphset": { "type": "string", "description": "Bundled Google Fonts glyphset such as GF_Latin_Core or GF_Arabic_Core." }

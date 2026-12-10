@@ -36,7 +36,7 @@ pub(in crate::cli) struct QaArgs {
     /// Check this bundled Google Fonts glyphset instead of inferring the script.
     #[arg(long)]
     glyphset: Option<String>,
-    /// Select the embedded Fontspector profile to run alongside source preparation checks.
+    /// Select the Fontspector profile to run alongside source preparation checks.
     #[arg(
         long,
         value_enum,
@@ -47,10 +47,10 @@ pub(in crate::cli) struct QaArgs {
     /// Minimum finding severity that makes QA return a failed exit status.
     #[arg(long, value_enum, default_value = "fail")]
     fail_on: FailOn,
-    /// Also run the installed Fontspector Google Fonts profile without network checks.
+    /// Include the standalone Fontspector Google Fonts JSON report.
     #[arg(long)]
     fontspector: bool,
-    /// Compare the embedded QA findings with this baseline source or binary.
+    /// Compare the QA findings with this baseline source or binary.
     #[arg(long, value_name = "BASELINE")]
     compare: Option<PathBuf>,
 }
@@ -81,7 +81,7 @@ pub(in crate::cli) struct FamilyExportArgs {
     /// A new directory in which to publish the compiled family.
     #[arg(long)]
     out: PathBuf,
-    /// Run the embedded Google Fonts QA profile on the exported family.
+    /// Run the Google Fonts QA profile on the exported family.
     #[arg(long)]
     qa: bool,
 }

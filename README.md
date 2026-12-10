@@ -18,10 +18,15 @@ Python `.babelfont` directories and compiled TTF/OTF fonts are import-only. [For
 ## Local native builds
 
 To install the development CLI and editor from GitHub, use Rust 1.100.1 or later.
-Install `protoc` on your path so the embedded Fontspector profiles can build.
 
 ```sh
 cargo install --locked --git https://github.com/fontgarden/runebender
+```
+
+To run the Google Fonts, Universal, and OpenType QA profiles in the desktop editor and CLI, install [Fontspector](https://github.com/fonttools/fontspector) separately on your `PATH`.
+
+```sh
+cargo install fontspector --locked
 ```
 
 From a checkout, open a font with the pinned toolchain.
@@ -33,14 +38,8 @@ make run FONT=path/to/Font.designspace
 Use `make run-release` for an optimized local build with incremental recompilation.
 The first run populates its own cache in `target/local-release`.
 `make install` installs the checkout’s binary with the distribution release profile.
-These Make targets use Python 3 to locate the protocol compiler pinned by the checkout unless you set `PROTOC` yourself.
-For direct Cargo commands from a checkout on macOS or Linux, set it in your shell first.
-
-```sh
-export PROTOC="$(python3 scripts/locked_protoc.py)"
-```
-
-The [contributor guide](docs/CONTRIBUTING.md) includes the PowerShell equivalent.
+Only the browser QA worker and optional `--features embedded-fontspector` builds need `protoc`, which `scripts/locked_protoc.py` resolves automatically.
+See the [contributor guide](docs/CONTRIBUTING.md) for platform packages and test prerequisites.
 
 ## MCP
 
@@ -69,4 +68,4 @@ See the [MCP guide](https://runebender.org/docs/mcp.html) for other clients, man
 
 Runebender is available under either the [Apache 2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT) license.
 The bundled Virtua Grotesk font uses the [SIL Open Font License 1.1](assets/fonts/VirtuaGrotesk-OFL.txt).
-The embedded Fontspector checks ship with [third-party notices and corresponding source links](web/licenses/fontspector/NOTICE.txt).
+The browser QA worker’s embedded Fontspector checks ship with [third-party notices and corresponding source links](web/licenses/fontspector/NOTICE.txt).

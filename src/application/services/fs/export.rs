@@ -15,7 +15,7 @@ use runebender::font::project::Project;
 use runebender::workflows::guarded_file;
 
 #[cfg(target_arch = "wasm32")]
-use super::font_worker;
+use crate::application::services::font_worker;
 use crate::application::state::workspace::Workspace;
 
 /// One export in progress.
