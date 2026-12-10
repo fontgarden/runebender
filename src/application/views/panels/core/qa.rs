@@ -271,7 +271,7 @@ pub(crate) fn section(
     }
     let mut groups = vec![Group::new("", rows)];
     groups.extend(result_rows(app).map(|rows| Group::new("Results", rows)));
-    section_of(app, "Google Fonts QA", "Google Fonts QA", groups)
+    section_of(app, "Google Fonts QA", "QA", groups)
 }
 
 #[cfg(test)]

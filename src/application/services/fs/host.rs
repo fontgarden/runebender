@@ -162,11 +162,6 @@ impl AppState {
             self.file_notice("Wait for the save to finish before opening another font".into());
             return false;
         }
-        let label = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy();
-        let label = format!("Opening {label}…");
         let path = path.to_owned();
         let job = submit_document_job(move || open_document(&path));
         match job {
@@ -186,7 +181,7 @@ impl AppState {
                         .filter(|workspace| workspace.inspector.features_edited)
                         .map(|workspace| workspace.inspector.features_buf.clone()),
                 });
-                self.file_notice(label);
+                self.file_notice("Loading".into());
                 true
             }
             Err(error) => {
@@ -369,6 +364,7 @@ impl Workspace {
                 // Axes and Masters start expanded together at the top of the Proof tab.
                 set.extend(
                     [
+                        "Categories",
                         "Global Scripts",
                         "Filters",
                         "Sidebar Waterfall",
@@ -386,6 +382,7 @@ impl Workspace {
                         "Compare",
                         "Features",
                         "Layers",
+                        "Google Fonts QA",
                         "Related",
                         "Mark",
                         "Shaping",

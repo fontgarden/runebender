@@ -36,6 +36,9 @@ pub(crate) mod footer {
     );
 }
 
+/// Size of the bundled app icon on the loading screen.
+pub(crate) const LOADING_LOGO_SIZE: f64 = 64.0;
+
 /// Keep a visible curve when the panel inset nearly consumes the corner radius.
 pub(crate) fn overview_tile_radius(pal: &super::theme::Palette, grid_inset: f64) -> f64 {
     let inset = pal.panel_stroke + grid_inset;

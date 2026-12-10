@@ -416,23 +416,41 @@ pub(crate) fn root_logic(app: &mut AppState) -> impl WidgetView<AppState> + use<
     root
 }
 
-/// A stable first frame for a window that has no document yet.
-fn welcome(app: &mut AppState) -> impl WidgetView<AppState> + use<> {
+/// The first frame while a document loads, or the welcome state when no load is pending.
+fn welcome(app: &mut AppState) -> impl WidgetView<AppState, Widget: Sized> + use<> {
     use xilem::view::MainAxisAlignment;
 
     let palette = app.active_palette();
-    let detail = app
-        .notice
-        .clone()
-        .unwrap_or_else(|| "Open a font to begin.".into());
+    #[cfg(not(target_arch = "wasm32"))]
+    let loading = app.opening.is_some();
+    #[cfg(target_arch = "wasm32")]
+    let loading = false;
+    let logo = loading.then(|| {
+        let size = Dim::Fixed(Length::px(design::areas::LOADING_LOGO_SIZE));
+        xilem::view::image(loading_logo())
+            .decorative(true)
+            .dims(Dimensions::new(size, size))
+    });
+    let detail = (!loading).then(|| {
+        label(
+            app.notice
+                .clone()
+                .unwrap_or_else(|| "Open a font to begin.".into()),
+        )
+        .text_size(palette.typography.body_size)
+        .color(palette.app_ink)
+    });
     sized_box(
         flex_col((
-            label("No font open")
-                .text_size(palette.typography.heading_size)
+            logo,
+            label(if loading { "Loading" } else { "No font open" })
+                .text_size(if loading {
+                    palette.typography.body_size
+                } else {
+                    palette.typography.heading_size
+                })
                 .color(palette.app_ink),
-            label(detail)
-                .text_size(palette.typography.body_size)
-                .color(palette.app_ink),
+            detail,
         ))
         .main_axis_alignment(MainAxisAlignment::Center)
         .cross_axis_alignment(CrossAxisAlignment::Center)
@@ -442,11 +460,71 @@ fn welcome(app: &mut AppState) -> impl WidgetView<AppState> + use<> {
     .background_color(palette.app_background())
 }
 
+fn loading_logo() -> masonry::peniko::ImageData {
+    use masonry::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+    use std::sync::{Arc, OnceLock};
+
+    static LOGO: OnceLock<ImageData> = OnceLock::new();
+    LOGO.get_or_init(|| {
+        let rgba = image::load_from_memory_with_format(
+            include_bytes!("../../../assets/icons/runebender-192.png"),
+            image::ImageFormat::Png,
+        )
+        .expect("the bundled Runebender icon is a PNG")
+        .into_rgba8();
+        let (width, height) = rgba.dimensions();
+        ImageData {
+            data: Blob::new(Arc::new(rgba.into_raw())),
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::Alpha,
+            width,
+            height,
+        }
+    })
+    .clone()
+}
+
 #[cfg(test)]
 mod tab_tests {
     use super::*;
     use crate::application::state::workspace::Tool;
     use std::sync::Arc;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn pending_open_shows_a_logo_and_loading_message() {
+        use masonry::widgets::{Image, Label};
+        use masonry_testing::TestHarness;
+        use xilem::core::View;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("Missing.ufo");
+        let mut app = AppState::open(Some(&path));
+        let make_harness = |app: &mut AppState| {
+            let (pod, _) = welcome(app).build(&mut panel_resize_tests_support::context(), app);
+            TestHarness::create_with_size(
+                crate::application::views::default_property_set(),
+                pod.new_widget,
+                (900, 540),
+            )
+        };
+        let failed = make_harness(&mut app);
+        let failed_column = failed.root_widget().children()[0];
+        let failed_labels = failed_column.children();
+        let heading = failed_labels[0].downcast::<Label>().unwrap();
+        let detail = failed_labels[1].downcast::<Label>().unwrap();
+        assert_eq!(&**heading.inner().text(), "No font open");
+        assert!(detail.inner().text().contains("Missing.ufo"));
+
+        assert!(app.begin_open(&path, true));
+        let pending = make_harness(&mut app);
+        let pending_column = pending.root_widget().children()[0];
+        let loading_children = pending_column.children();
+        assert_eq!(loading_children.len(), 2);
+        assert!(loading_children[0].downcast::<Image>().is_some());
+        let label = loading_children[1].downcast::<Label>().unwrap();
+        assert_eq!(&**label.inner().text(), "Loading");
+    }
 
     /// A two-glyph UFO on disk, because `Workspace::open` takes a path. Each
     /// test gets its own directory so they can run in parallel.

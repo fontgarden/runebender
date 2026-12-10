@@ -18,6 +18,8 @@ use xilem::view::{Flex, FlexSequence, Prop, flex_col, flex_row};
 pub(crate) const MARK_SWATCH_GAP: f64 = 6.0;
 /// Place the selection ring inside the face so it does not consume its gutter.
 pub(crate) const MARK_SELECTED_RING_INSET: f64 = 2.0;
+/// Keep the clear-color cross comfortably inside its ring.
+pub(crate) const MARK_CLEAR_ICON_SIZE: f64 = 8.0;
 
 /// Shared single-line input inset. Virtua's line box needs a one-pixel
 /// downward optical correction to balance the visible capitals/descenders.

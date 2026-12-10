@@ -22,7 +22,7 @@ use crate::application::widgets::input_typography;
 
 use crate::application::design::typography::{label, text_input};
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, ROW_MARKER_SIZE, Region, Space, section_bottom_inset,
+    ControlKind, ControlStyle, ROW_MARKER_SIZE, Region, Space, section_bottom_inset,
     section_top_inset,
 };
 use crate::application::design::{column, row};
@@ -796,35 +796,21 @@ pub(crate) fn mark_swatch<F>(
 where
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
-    use crate::application::design::MARK_SELECTED_RING_INSET;
+    use crate::application::design::{MARK_CLEAR_ICON_SIZE, MARK_SELECTED_RING_INSET};
     let clear = mark.is_none();
     let label = mark.map_or_else(
         || "Clear glyph mark".to_owned(),
         |name| format!("Mark {name}"),
     );
-    let is_dark = pal.window_theme() == winit::window::Theme::Dark;
     let outline = if clear {
-        pal.field_outline
-    } else if is_dark {
-        pal.field()
+        pal.divider
     } else {
         pal.field_outline
     };
     let selected_ring = pal.text;
-    let panel_gap = pal.panel;
     let clear_ink = pal.editor_control_ink();
     let line = pal.stroke;
-    let key = (
-        color,
-        selected,
-        clear,
-        is_dark,
-        outline,
-        selected_ring,
-        panel_gap,
-        clear_ink,
-        line,
-    );
+    let key = (color, selected, clear, outline, selected_ring, clear_ink, line);
     let face = sized_box(
         keyed_canvas(key, move |_, scene, size| {
             use masonry::imaging::Painter;
@@ -832,9 +818,8 @@ where
             let mut painter = Painter::new(scene);
             let center = (size.width / 2.0, size.height / 2.0);
             let outer_r = (size.width.min(size.height) / 2.0 - line).max(1.0);
-            if selected {
+            let dot_r = if selected {
                 // Crisp outer selection ring separated from the color dot by a clean panel gap.
-                let dot_r = (outer_r - MARK_SELECTED_RING_INSET).max(1.0);
                 painter
                     .stroke(
                         Circle::new(center, outer_r - line / 2.0),
@@ -842,34 +827,20 @@ where
                         selected_ring,
                     )
                     .draw();
-                painter.fill(Circle::new(center, dot_r), color).draw();
-                if clear || !is_dark {
-                    painter
-                        .stroke(
-                            Circle::new(center, dot_r - line / 2.0),
-                            &Pen::new(line),
-                            outline,
-                        )
-                        .draw();
-                }
+                (outer_r - MARK_SELECTED_RING_INSET).max(1.0)
             } else {
-                // Inset slightly from the canvas bounds so anti-aliasing never clips flat.
-                // On dark themes, colored dots sit clean and borderless; on light themes
-                // (and for the clear button), a subtle hairline keeps edges crisp.
-                let dot_r = (outer_r - line).max(1.0);
-                painter.fill(Circle::new(center, dot_r), color).draw();
-                if clear || !is_dark {
-                    painter
-                        .stroke(
-                            Circle::new(center, dot_r - line / 2.0),
-                            &Pen::new(line),
-                            outline,
-                        )
-                        .draw();
-                }
-            }
+                (outer_r - line).max(1.0)
+            };
+            painter.fill(Circle::new(center, dot_r), color).draw();
+            painter
+                .stroke(
+                    Circle::new(center, dot_r - line / 2.0),
+                    &Pen::new(line),
+                    outline,
+                )
+                .draw();
             if clear {
-                let r = ControlSize::Dot.px() / 2.0;
+                let r = MARK_CLEAR_ICON_SIZE / 2.0;
                 icon_paint::paint(
                     &mut painter.as_dyn(),
                     "close",

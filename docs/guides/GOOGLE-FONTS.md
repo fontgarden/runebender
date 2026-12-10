@@ -4,7 +4,7 @@ Open a family repository, its `sources/` folder, or its gftools `config.yaml` in
 Use File → Open to edit another source, for example the italic designspace in a split family.
 The editor resolves source paths beneath the configuration directory and keeps builder recipes as data while opening and editing.
 
-The Google Fonts QA section in the font overview checks the current edits in the background and shows findings for the checked revision.
+Expand the **QA** section in the font overview to check the current edits in the background and see findings for the checked revision.
 The desktop and browser versions run the embedded Google Fonts profile by default, alongside Runebender's source and binary preflight checks.
 
 ```sh
