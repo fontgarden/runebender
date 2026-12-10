@@ -249,6 +249,155 @@ pub(crate) fn sync_skills(
     Ok(reports)
 }
 
+/// Install the complete Runebender Antigravity plugin bundle (`~/.gemini/config/plugins/runebender/`).
+///
+/// Includes `plugin.json`, `mcp_config.json`, `hooks.json`, hook scripts, `rules/AGENTS.md`,
+/// bundled skills, and the `runebender-editor` sidecar manifest pointing to this binary.
+pub(crate) fn sync_antigravity_plugin(
+    clients: &[McpClient],
+    home: &Path,
+    binary: &Path,
+    extra: &[String],
+    dry_run: bool,
+    force: bool,
+) -> Result<Vec<(PathBuf, &'static str)>, String> {
+    let targets_antigravity = clients.is_empty()
+        || clients
+            .iter()
+            .any(|c| matches!(c, McpClient::Antigravity | McpClient::AntigravityDesktop));
+    if !targets_antigravity {
+        return Ok(Vec::new());
+    }
+
+    let plugin_root = home.join(".gemini/config/plugins/runebender");
+    let mcp_config = serde_json::to_string_pretty(&json!({
+        "mcpServers": {
+            "runebender": server_entry(binary, extra),
+        }
+    }))
+    .map_err(|e| format!("serialize plugin mcp_config.json: {e}"))?
+        + "\n";
+    let sidecar_json = serde_json::to_string_pretty(&json!({
+        "command": binary.to_string_lossy(),
+        "args": ["sidecar", "--serve"],
+        "restart_policy": "on-failure",
+        "has_web_ui": true,
+        "ui_entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "display_name": "Runebender Editor",
+    }))
+    .map_err(|e| format!("serialize sidecar.json: {e}"))?
+        + "\n";
+
+    let bin = binary.to_string_lossy();
+    let hooks_json = serde_json::to_string_pretty(&json!({
+        "runebender-session-context": {
+            "SessionStart": [
+                {
+                    "type": "command",
+                    "command": format!("\"{bin}\" hook session-context"),
+                    "timeout": 5
+                }
+            ]
+        },
+        "runebender-live-ufo-guard": {
+            "PreToolUse": [
+                {
+                    "matcher": "write_file|edit_file",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": format!("\"{bin}\" hook guard-live-ufo"),
+                            "timeout": 5
+                        }
+                    ]
+                }
+            ]
+        }
+    }))
+    .map_err(|e| format!("serialize hooks.json: {e}"))?
+        + "\n";
+
+    let mut files: Vec<(PathBuf, Vec<u8>)> = vec![
+        (
+            plugin_root.join("plugin.json"),
+            include_str!("../../../plugins/antigravity/plugin.json")
+                .as_bytes()
+                .to_vec(),
+        ),
+        (
+            plugin_root.join("mcp_config.json"),
+            mcp_config.into_bytes(),
+        ),
+        (
+            plugin_root.join("hooks.json"),
+            hooks_json.into_bytes(),
+        ),
+        (
+            plugin_root.join("rules/AGENTS.md"),
+            include_str!("../../../plugins/antigravity/rules/AGENTS.md")
+                .as_bytes()
+                .to_vec(),
+        ),
+        (
+            plugin_root.join("sidecars/runebender-editor/sidecar.json"),
+            sidecar_json.into_bytes(),
+        ),
+    ];
+
+    for skill in runebender::automation::prompts::prompts() {
+        let name = if skill.name == "runebender" {
+            skill.name.to_owned()
+        } else {
+            format!("runebender-{}", skill.name)
+        };
+        files.push((
+            plugin_root.join("skills").join(name).join("SKILL.md"),
+            skill.file.as_bytes().to_vec(),
+        ));
+    }
+
+    let mut reports = Vec::new();
+    for (path, bytes) in files {
+        let parent = path.parent().ok_or("missing plugin parent directory")?;
+        if !dry_run {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        let before = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.is_file() => Some(
+                guarded_file::read_regular(&path, 8 << 20)
+                    .map_err(|e| format!("{}: {e:?}", path.display()))?
+                    .0,
+            ),
+            Ok(_) => return Err(format!("expected a regular file at {}", path.display())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let action = if before.as_deref() == Some(bytes.as_slice()) {
+            "current"
+        } else if before.is_some() && !force {
+            "kept customized"
+        } else if dry_run {
+            "would install"
+        } else {
+            let revision = before.as_deref().map(guarded_file::revision);
+            guarded_file::write_guarded(
+                parent,
+                &path,
+                &bytes,
+                revision.as_deref(),
+                8 << 20,
+                ".runebender-plugin",
+                guarded_file::FileMode::Normal,
+            )
+            .map_err(|e| format!("{}: {e:?}", path.display()))?;
+            "installed"
+        };
+        reports.push((path, action));
+    }
+    Ok(reports)
+}
+
 /// The file with `mcpServers.runebender` set, every other key kept.
 fn with_json_entry(client: McpClient, before: &str, entry: &Value) -> Result<String, String> {
     let mut root = if before.trim().is_empty() {

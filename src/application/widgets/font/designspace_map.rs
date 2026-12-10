@@ -13,16 +13,16 @@ use std::sync::Arc;
 use masonry::accesskit::{Node, Role};
 use masonry::core::{
     AccessCtx, ChildrenIds, EventCtx, LayoutCtx, MeasureCtx, PaintCtx, PointerButton,
-    PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, Widget,
+    PointerButtonEvent, PointerEvent, PropertiesMut, PropertiesRef, RegisterCtx, Update, UpdateCtx,
+    Widget,
 };
-use masonry::kurbo::{Axis, BezPath, Circle, Line, Point, Rect, RoundedRect, Size, Stroke};
+use masonry::kurbo::{Axis, Circle, Line, Point, Rect, RoundedRect, Size, Stroke};
 use masonry::layout::{LenReq, Length};
-use masonry::peniko::{Extend, Gradient};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Color, Pod, ViewCtx};
 
-use crate::application::design::{Alpha, SLIDER_TRACK_THICKNESS};
 use crate::application::design::theme::Palette;
+use crate::application::design::{Alpha, SLIDER_TRACK_THICKNESS};
 use crate::application::widgets::primitives::text_label::{self, Anchor};
 
 /// Width bounds for the map card inside the dock.
@@ -42,7 +42,6 @@ const PAD_BOTTOM: f64 = 18.0;
 /// Pointer hit/snap radii in logical pixels.
 const MASTER_HIT_RADIUS: f64 = 10.0;
 const MASTER_SNAP_RADIUS: f64 = 9.0;
-const INSTANCE_HIT_RADIUS: f64 = 8.0;
 const DRAG_THRESHOLD: f64 = 3.0;
 /// Normalized tolerance for considering two masters aligned on the same grid line.
 const LATTICE_EPS: f64 = 0.015;
@@ -86,19 +85,7 @@ pub(crate) struct MapMaster {
     pub(crate) y_val: Option<f64>,
     /// True when all other axes (on 3+ axis fonts) match the current preview location.
     pub(crate) on_slice: bool,
-    pub(crate) active: bool,
-}
-
-/// One named designspace instance plotted as a small diamond.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct MapInstance {
-    pub(crate) name: String,
-    pub(crate) nx: f64,
-    pub(crate) ny: f64,
-    pub(crate) x_val: f64,
-    pub(crate) y_val: Option<f64>,
-    pub(crate) values: Vec<f64>,
-    pub(crate) on_slice: bool,
+    pub(crate) current: bool,
 }
 
 /// Static snapshot of the designspace passed into the map widget each rebuild.
@@ -107,32 +94,28 @@ pub(crate) struct DesignspaceMapModel {
     pub(crate) x_axis: MapAxis,
     pub(crate) y_axis: Option<MapAxis>,
     pub(crate) masters: Vec<MapMaster>,
-    pub(crate) instances: Vec<MapInstance>,
-    pub(crate) at_active_master: bool,
 }
 
 /// Events emitted by the designspace map back to `Workspace`.
 #[derive(Debug, PartialEq)]
 pub(crate) enum DesignspaceMapEvent {
     SelectMaster(usize),
-    SelectInstance(Vec<f64>),
-    SetLocation { x: f64, y: Option<f64> },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum HoverTarget {
-    Master(usize),
-    Instance(usize),
+    SetLocation {
+        x: f64,
+        y: Option<f64>,
+        commit: bool,
+    },
 }
 
 pub(crate) struct DesignspaceMapWidget {
     model: DesignspaceMapModel,
-    pal: Palette,
-    hovered: Option<HoverTarget>,
+    pal: Arc<Palette>,
+    hovered: Option<usize>,
     dragging: bool,
+    /// Immediate local crosshair coordinates while dragging so visual feedback never lags.
+    drag_location: Option<(f64, Option<f64>)>,
     press_pos: Option<Point>,
     pressed_master: Option<usize>,
-    pressed_instance: Option<usize>,
     moved_past_threshold: bool,
 }
 
@@ -193,7 +176,7 @@ impl DesignspaceMapWidget {
         (nx, ny)
     }
 
-    fn hit_test(&self, plot: Rect, pos: Point) -> Option<HoverTarget> {
+    fn hit_test(&self, plot: Rect, pos: Point) -> Option<usize> {
         let mut best_master: Option<(usize, f64)> = None;
         for (i, master) in self.model.masters.iter().enumerate() {
             let p = self.to_screen(plot, master.nx, master.ny);
@@ -206,22 +189,7 @@ impl DesignspaceMapWidget {
                 }
             }
         }
-        if let Some((i, _)) = best_master {
-            return Some(HoverTarget::Master(i));
-        }
-
-        let mut best_instance: Option<(usize, f64)> = None;
-        for (i, inst) in self.model.instances.iter().enumerate() {
-            if !inst.on_slice {
-                continue;
-            }
-            let p = self.to_screen(plot, inst.nx, inst.ny);
-            let dist = p.distance(pos);
-            if dist <= INSTANCE_HIT_RADIUS && best_instance.is_none_or(|(_, best)| dist < best) {
-                best_instance = Some((i, dist));
-            }
-        }
-        best_instance.map(|(i, _)| HoverTarget::Instance(i))
+        best_master.map(|(i, _)| i)
     }
 
     fn snap_location(&self, plot: Rect, pos: Point) -> (f64, Option<f64>) {
@@ -275,41 +243,41 @@ impl DesignspaceMapWidget {
         (x, y)
     }
 
-    fn readout_text(&self) -> String {
-        if let Some(hover) = self.hovered {
-            match hover {
-                HoverTarget::Master(i) => {
-                    if let Some(m) = self.model.masters.get(i) {
-                        return match m.y_val {
-                            Some(yv) => format!("{} · {:.0}, {:.0}", m.name, m.x_val, yv),
-                            None => format!("{} · {:.0}", m.name, m.x_val),
-                        };
-                    }
-                }
-                HoverTarget::Instance(i) => {
-                    if let Some(inst) = self.model.instances.get(i) {
-                        return match inst.y_val {
-                            Some(yv) => format!("{} · {:.0}, {:.0}", inst.name, inst.x_val, yv),
-                            None => format!("{} · {:.0}", inst.name, inst.x_val),
-                        };
-                    }
-                }
-            }
+    fn active_location(&self) -> (f64, Option<f64>) {
+        if let Some(loc) = self.drag_location {
+            return loc;
         }
-        if self.model.at_active_master
-            && let Some(active) = self.model.masters.iter().find(|m| m.active)
+        (
+            self.model.x_axis.current,
+            self.model.y_axis.as_ref().map(|axis| axis.current),
+        )
+    }
+
+    fn readout_text(&self) -> String {
+        if !self.dragging
+            && let Some(i) = self.hovered
+            && let Some(m) = self.model.masters.get(i)
+        {
+            return match m.y_val {
+                Some(yv) => format!("{} · {:.0}, {:.0}", m.name, m.x_val, yv),
+                None => format!("{} · {:.0}", m.name, m.x_val),
+            };
+        }
+        if !self.dragging
+            && let Some(active) = self.model.masters.iter().find(|m| m.current)
         {
             return match active.y_val {
                 Some(yv) => format!("{} · {:.0}, {:.0}", active.name, active.x_val, yv),
                 None => format!("{} · {:.0}", active.name, active.x_val),
             };
         }
-        match &self.model.y_axis {
-            Some(y_axis) => format!(
+        let (cur_x, cur_y) = self.active_location();
+        match (&self.model.y_axis, cur_y) {
+            (Some(y_axis), Some(yv)) => format!(
                 "{} {:.0}, {} {:.0}",
-                self.model.x_axis.tag, self.model.x_axis.current, y_axis.tag, y_axis.current
+                self.model.x_axis.tag, cur_x, y_axis.tag, yv
             ),
-            None => format!("{} {:.0}", self.model.x_axis.tag, self.model.x_axis.current),
+            _ => format!("{} {:.0}", self.model.x_axis.tag, cur_x),
         }
     }
 }
@@ -364,21 +332,20 @@ impl Widget for DesignspaceMapWidget {
                 let hit = self.hit_test(plot, pos);
                 self.hovered = hit;
                 match hit {
-                    Some(HoverTarget::Master(i)) => {
+                    Some(i) => {
                         self.pressed_master = Some(i);
-                        self.pressed_instance = None;
-                    }
-                    Some(HoverTarget::Instance(i)) => {
-                        self.pressed_master = None;
-                        self.pressed_instance = Some(i);
                     }
                     None => {
                         self.pressed_master = None;
-                        self.pressed_instance = None;
                         self.moved_past_threshold = true;
                         let (x, y) = self.snap_location(plot, pos);
+                        self.drag_location = Some((x, y));
                         ctx.submit_action::<DesignspaceMapEvent>(
-                            DesignspaceMapEvent::SetLocation { x, y },
+                            DesignspaceMapEvent::SetLocation {
+                                x,
+                                y,
+                                commit: false,
+                            },
                         );
                     }
                 }
@@ -398,8 +365,13 @@ impl Widget for DesignspaceMapWidget {
                     if self.moved_past_threshold {
                         self.hovered = self.hit_test(plot, pos);
                         let (x, y) = self.snap_location(plot, pos);
+                        self.drag_location = Some((x, y));
                         ctx.submit_action::<DesignspaceMapEvent>(
-                            DesignspaceMapEvent::SetLocation { x, y },
+                            DesignspaceMapEvent::SetLocation {
+                                x,
+                                y,
+                                commit: false,
+                            },
                         );
                         ctx.request_render();
                     }
@@ -418,6 +390,7 @@ impl Widget for DesignspaceMapWidget {
             }
             PointerEvent::Up(PointerButtonEvent {
                 button: Some(PointerButton::Primary),
+                state,
                 ..
             }) => {
                 if self.dragging {
@@ -428,18 +401,20 @@ impl Widget for DesignspaceMapWidget {
                             ctx.submit_action::<DesignspaceMapEvent>(
                                 DesignspaceMapEvent::SelectMaster(master.index),
                             );
-                        } else if let Some(i) = self.pressed_instance
-                            && let Some(inst) = self.model.instances.get(i)
-                        {
-                            ctx.submit_action::<DesignspaceMapEvent>(
-                                DesignspaceMapEvent::SelectInstance(inst.values.clone()),
-                            );
                         }
+                    } else {
+                        // Always commit the exact final snapped location on release so any
+                        // throttled drag ticks settle cleanly at the release point.
+                        let pos = ctx.local_position(state.position);
+                        let (x, y) = self.snap_location(plot, pos);
+                        ctx.submit_action::<DesignspaceMapEvent>(
+                            DesignspaceMapEvent::SetLocation { x, y, commit: true },
+                        );
                     }
                     self.dragging = false;
+                    self.drag_location = None;
                     self.press_pos = None;
                     self.pressed_master = None;
-                    self.pressed_instance = None;
                     self.moved_past_threshold = false;
                     ctx.request_render();
                     ctx.set_handled();
@@ -447,16 +422,28 @@ impl Widget for DesignspaceMapWidget {
             }
             PointerEvent::Leave(_) | PointerEvent::Cancel(_) => {
                 let changed = self.hovered.take().is_some() || self.dragging;
+                if let Some((x, y)) = self.drag_location.take() {
+                    ctx.submit_action::<DesignspaceMapEvent>(DesignspaceMapEvent::SetLocation {
+                        x,
+                        y,
+                        commit: true,
+                    });
+                }
                 self.dragging = false;
                 self.press_pos = None;
                 self.pressed_master = None;
-                self.pressed_instance = None;
                 self.moved_past_threshold = false;
                 if changed {
                     ctx.request_render();
                 }
             }
             _ => {}
+        }
+    }
+
+    fn update(&mut self, ctx: &mut UpdateCtx<'_>, _: &mut PropertiesMut<'_>, event: &Update) {
+        if matches!(event, Update::HoveredChanged(false)) && self.hovered.take().is_some() {
+            ctx.request_render();
         }
     }
 
@@ -476,12 +463,19 @@ impl Widget for DesignspaceMapWidget {
         let radius = pal.control_radius;
         let card = RoundedRect::from_rect(rect.inset(-0.5), radius);
         let bg = pal.field();
-        let track = pal.slider_track();
+        let opaque = Alpha::Opaque.value();
+        let track = pal.slider_track().with_alpha(opaque);
+        let guide = pal.text_subdued.with_alpha(opaque);
+        let current_ink = pal.text.with_alpha(opaque);
+        let hover_ink = pal.text_muted.with_alpha(opaque);
+        let off_slice = pal.field_outline.with_alpha(opaque);
 
         // Plain dark recessed card matching text fields and previews.
         painter.fill(card, bg).draw();
 
-        // Uniform slider-thickness lines in the slider track color connecting aligned masters.
+        // Keep the full-width guides inside the same rounded plot as the lattice.
+        painter.push_fill_clip(card);
+        // Opaque neutral lines keep their tone even where edges overlap.
         let line_stroke = Stroke::new(SLIDER_TRACK_THICKNESS);
         if !has_y {
             painter
@@ -501,112 +495,64 @@ impl Widget for DesignspaceMapWidget {
             );
         }
 
-        let cur_nx = self.model.x_axis.normalize(self.model.x_axis.current);
+        let (cur_x, cur_y) = self.active_location();
+        let cur_nx = self.model.x_axis.normalize(cur_x);
         let cur_ny = self
             .model
             .y_axis
             .as_ref()
-            .map_or(0.5, |axis| axis.normalize(axis.current));
+            .zip(cur_y)
+            .map_or(0.5, |(axis, yv)| axis.normalize(yv));
         let probe = self.to_screen(plot, cur_nx, cur_ny);
 
-        // Full-bleed crosshairs at the same uniform thickness when moving or between masters.
-        if !self.model.at_active_master || self.dragging {
-            let guide_color = pal.text_muted.with_alpha(Alpha::HeaderInk.value());
+        painter
+            .stroke(
+                Line::new((probe.x, 0.5), (probe.x, plot_bottom)),
+                &line_stroke,
+                guide,
+            )
+            .draw();
+        if has_y {
             painter
                 .stroke(
-                    Line::new((probe.x, 0.5), (probe.x, plot_bottom)),
+                    Line::new((0.5, probe.y), (size.width - 0.5, probe.y)),
                     &line_stroke,
-                    guide_color,
+                    guide,
                 )
                 .draw();
-            if has_y {
-                painter
-                    .stroke(
-                        Line::new((0.5, probe.y), (size.width - 0.5, probe.y)),
-                        &line_stroke,
-                        guide_color,
-                    )
-                    .draw();
-            }
         }
 
-        // Named designspace instances as small diamonds.
-        for (i, inst) in self.model.instances.iter().enumerate() {
-            let p = self.to_screen(plot, inst.nx, inst.ny);
-            let hovered = self.hovered == Some(HoverTarget::Instance(i));
-            let r = if hovered { 4.5 } else { 3.5 };
-            let mut diamond = BezPath::new();
-            diamond.move_to((p.x, p.y - r));
-            diamond.line_to((p.x + r, p.y));
-            diamond.line_to((p.x, p.y + r));
-            diamond.line_to((p.x - r, p.y));
-            diamond.close_path();
-            let stroke_color = if hovered {
-                pal.text
-            } else if inst.on_slice {
-                track
-            } else {
-                track.with_alpha(Alpha::Disabled.value())
-            };
-            painter.fill(&diamond, bg).draw();
-            painter.stroke(&diamond, &line_stroke, stroke_color).draw();
-        }
-
-        // Master nodes: off-slice first, then on-slice, then active master on top.
-        for pass in 0..3 {
+        // Draw the master at the preview location last so it stays legible in dense maps.
+        for current in [false, true] {
             for (i, master) in self.model.masters.iter().enumerate() {
-                let is_pass = match pass {
-                    0 => !master.on_slice && !master.active,
-                    1 => master.on_slice && !master.active,
-                    _ => master.active,
-                };
-                if !is_pass {
+                if master.current != current {
                     continue;
                 }
                 let p = self.to_screen(plot, master.nx, master.ny);
-                let hovered = self.hovered == Some(HoverTarget::Master(i));
-                if hovered {
-                    let halo = Gradient::new_radial(p, 12.0)
-                        .with_extend(Extend::Pad)
-                        .with_stops([
-                            (0.0, pal.text.with_alpha(Alpha::TextSelection.value())),
-                            (1.0, Color::TRANSPARENT),
-                        ]);
-                    painter.fill(Circle::new(p, 12.0), &halo).draw();
-                }
-                if master.active {
-                    // Active master: crisp outer ring with a solid center dot.
-                    let outer_r = if hovered { 7.5 } else { 6.5 };
-                    painter.fill(Circle::new(p, outer_r), bg).draw();
-                    painter
-                        .stroke(Circle::new(p, outer_r), &line_stroke, pal.text)
-                        .draw();
-                    painter.fill(Circle::new(p, 2.8), pal.text).draw();
+                let hovered = !self.dragging && self.hovered == Some(i);
+                let (radius, ring) = if current {
+                    (6.5, current_ink)
                 } else if master.on_slice {
-                    let r = if hovered { 5.5 } else { 4.5 };
-                    let ring = if hovered { pal.text } else { track };
-                    painter.fill(Circle::new(p, r), bg).draw();
-                    painter.stroke(Circle::new(p, r), &line_stroke, ring).draw();
+                    (4.5, if hovered { hover_ink } else { track })
                 } else {
-                    let r = if hovered { 4.5 } else { 3.5 };
-                    let ring = if hovered {
-                        pal.text
-                    } else {
-                        track.with_alpha(Alpha::Disabled.value())
-                    };
-                    painter.fill(Circle::new(p, r), bg).draw();
-                    painter.stroke(Circle::new(p, r), &line_stroke, ring).draw();
+                    (3.5, off_slice)
+                };
+                painter.fill(Circle::new(p, radius), bg).draw();
+                painter
+                    .stroke(Circle::new(p, radius), &line_stroke, ring)
+                    .draw();
+                if current {
+                    painter.fill(Circle::new(p, 2.8), ring).draw();
                 }
             }
         }
 
-        // Live preview probe dot when scrubbed away from the active master.
-        if !self.model.at_active_master {
-            painter.fill(Circle::new(probe, 4.0), pal.text).draw();
+        if !self.model.masters.iter().any(|master| master.current) {
+            painter.fill(Circle::new(probe, 4.0), current_ink).draw();
         }
+        painter.pop_clip();
 
-        // Card border and separator between plot and bottom readout strip (drawn on top
-        // so crosshairs and gradient edges stay crisply framed).
+        // Draw the outer frame and readout divider on top of the plot.
         painter
             .stroke(card, &Stroke::new(pal.stroke), pal.field_outline)
             .draw();
@@ -625,13 +571,15 @@ impl Widget for DesignspaceMapWidget {
         } else {
             pal.text_muted
         };
-        text_label::draw(
+        let inset = pal.layout.panel_inset;
+        text_label::draw_elided(
             painter,
-            Point::new(8.0, plot_bottom + READOUT_HEIGHT * 0.5),
+            Point::new(inset, plot_bottom + READOUT_HEIGHT * 0.5),
             &readout,
-            pal.typography.caption_size,
+            pal.typography.body_size,
             readout_color,
             Anchor::Start,
+            size.width - 2.0 * inset,
         );
     }
 
@@ -639,7 +587,12 @@ impl Widget for DesignspaceMapWidget {
         Role::Group
     }
 
-    fn accessibility(&mut self, _ctx: &mut AccessCtx<'_>, _props: &PropertiesRef<'_>, node: &mut Node) {
+    fn accessibility(
+        &mut self,
+        _ctx: &mut AccessCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        node: &mut Node,
+    ) {
         node.set_label("Designspace map");
     }
 
@@ -659,10 +612,10 @@ fn draw_lattice(
     // Group into horizontal rows (shared ny) and connect consecutive X neighbors.
     let mut rows: Vec<Vec<(f64, f64)>> = Vec::new();
     for m in masters {
-        if let Some(row) = rows
-            .iter_mut()
-            .find(|r| r.first().is_some_and(|(_, y)| (y - m.ny).abs() <= LATTICE_EPS))
-        {
+        if let Some(row) = rows.iter_mut().find(|r| {
+            r.first()
+                .is_some_and(|(_, y)| (y - m.ny).abs() <= LATTICE_EPS)
+        }) {
             row.push((m.nx, m.ny));
         } else {
             rows.push(vec![(m.nx, m.ny)]);
@@ -680,10 +633,10 @@ fn draw_lattice(
     // Group into vertical columns (shared nx) and connect consecutive Y neighbors.
     let mut cols: Vec<Vec<(f64, f64)>> = Vec::new();
     for m in masters {
-        if let Some(col) = cols
-            .iter_mut()
-            .find(|c| c.first().is_some_and(|(x, _)| (x - m.nx).abs() <= LATTICE_EPS))
-        {
+        if let Some(col) = cols.iter_mut().find(|c| {
+            c.first()
+                .is_some_and(|(x, _)| (x - m.nx).abs() <= LATTICE_EPS)
+        }) {
             col.push((m.nx, m.ny));
         } else {
             cols.push(vec![(m.nx, m.ny)]);
@@ -705,12 +658,12 @@ pub(crate) type DesignspaceMapHandler<State> =
 
 pub(crate) struct DesignspaceMapView<State> {
     model: DesignspaceMapModel,
-    pal: Palette,
+    pal: Arc<Palette>,
     on_event: DesignspaceMapHandler<State>,
 }
 
 pub(crate) fn designspace_map<State: 'static>(
-    pal: Palette,
+    pal: Arc<Palette>,
     model: DesignspaceMapModel,
     on_event: DesignspaceMapHandler<State>,
 ) -> DesignspaceMapView<State> {
@@ -734,9 +687,9 @@ impl<State: 'static> View<State, (), ViewCtx> for DesignspaceMapView<State> {
                 pal: self.pal.clone(),
                 hovered: None,
                 dragging: false,
+                drag_location: None,
                 press_pos: None,
                 pressed_master: None,
-                pressed_instance: None,
                 moved_past_threshold: false,
             })
         });
@@ -757,7 +710,7 @@ impl<State: 'static> View<State, (), ViewCtx> for DesignspaceMapView<State> {
             element.widget.model = self.model.clone();
             changed = true;
         }
-        if self.pal.id != prev.pal.id || self.pal.field() != prev.pal.field() {
+        if !Arc::ptr_eq(&self.pal, &prev.pal) {
             element.widget.pal = self.pal.clone();
             changed = true;
         }

@@ -4,27 +4,28 @@
 //! The sidebar specimen: the selected glyph in the contexts a type designer reads it in,
 //! then the basic sets of the scripts the font covers.
 //!
-//! Every proof uses the same folding section header as the rest of the sidebar.
+//! The Proof tab uses folding section headers, while the Glyphs tab fills its spare space.
 //! The sidebar owns scrolling; this module shapes and paints only the proof bodies.
 //! Left-to-right lines start at the left margin and right-to-left lines at the right one.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 use masonry::imaging::Painter;
-use masonry::kurbo::{Affine, BezPath, Shape, Size};
+use masonry::kurbo::{Affine, BezPath, Rect, Shape, Size};
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
 use xilem::WidgetView;
 use xilem::style::Style;
 use xilem::view::sized_box;
 
+use crate::application::controller::features::text as text_tool;
 use crate::application::design::recipes::{Group, Row};
 use crate::application::design::{self, recipes};
-use crate::application::controller::features::text as text_tool;
-use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::state::workspace::Workspace;
+use crate::application::widgets::keyed_canvas::keyed_canvas;
 
 /// One shaped line in font units, baseline at zero, starting at x = 0.
 #[derive(Clone, Debug, PartialEq)]
@@ -190,6 +191,163 @@ pub(crate) fn spacing_canvas(app: &Workspace) -> Option<impl WidgetView<Workspac
             Dim::Fixed(Length::px(natural)),
         )),
     )
+}
+
+const SIDEBAR_LATIN: &str =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789HANGLOVEShandgloves123";
+
+/// One left-aligned string wrapped to the vacant sidebar space at the largest size that fits.
+pub(crate) fn sidebar_basic_proof(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    let inputs = text_tool::TextInputs::new(&app.font).with_location(&app.font, &app.axis_values);
+    let em = (app.font.ascender() - app.font.descender()).max(1.0);
+    let body_size = f64::from(app.palette.typography.body_size);
+    let inset = app.palette.layout.panel_inset;
+    let ink = app.palette.proof_ink();
+    let key = (
+        app.document_id,
+        app.font.project.document_revision(),
+        app.font.active(),
+        app.axis_values
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<_>>(),
+        inset,
+        ink,
+        body_size,
+    );
+    let sample = OnceLock::new();
+    keyed_canvas(key, move |_, scene, size: Size| {
+        let width = size.width - 2.0 * inset;
+        let height = size.height - 2.0 * inset;
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
+        let (sorts, clusters) = sample.get_or_init(|| {
+            let covered: String = SIDEBAR_LATIN
+                .chars()
+                .filter(|c| inputs.covers(*c))
+                .collect();
+            let sorts = text_tool::TextState::new(&inputs.clone().with_text(&covered)).placed();
+            let mut start = 0;
+            let clusters: Vec<_> = sorts
+                .chunk_by(|a, b| a.index == b.index)
+                .filter_map(|cluster| {
+                    let range = start..start + cluster.len();
+                    start = range.end;
+                    let bounds = cluster
+                        .iter()
+                        .filter(|sort| !sort.outline.elements().is_empty())
+                        .map(|sort| sort.outline.bounding_box() + sort.origin.to_vec2())
+                        .reduce(|a, b| a.union(b))?;
+                    Some((range, bounds))
+                })
+                .collect();
+            (sorts, clusters)
+        });
+        let Some((scale, leading, lines)) =
+            fit_sidebar_sample(clusters, width, height, em, body_size)
+        else {
+            return;
+        };
+        let first_bounds = lines[0].1;
+        let top = if lines.len() == 1 {
+            inset + (height - first_bounds.height() * scale) / 2.0
+        } else {
+            inset
+        };
+        let first = top + first_bounds.y1 * scale;
+        let mut painter = Painter::new(scene);
+        for (index, (range, bounds)) in lines.into_iter().enumerate() {
+            let x = inset - bounds.x0 * scale;
+            let baseline = first + index as f64 * leading * scale;
+            let line = Affine::new([scale, 0.0, 0.0, -scale, x, baseline]);
+            for sort in &sorts[range] {
+                painter
+                    .fill(sort.outline.as_ref(), ink)
+                    .transform(line * Affine::translate(sort.origin.to_vec2()))
+                    .draw();
+            }
+        }
+    })
+    .alt_text("Latin glyph preview")
+    // A Canvas requests an intrinsic height by default. The flex slot should only take the
+    // space left in the viewport, so the scroll area never clips the bottom of a proof line.
+    .dims(Dimensions::new(Dim::Stretch, Dim::Fixed(Length::ZERO)))
+}
+
+type SampleLine = (Range<usize>, Rect);
+
+fn wrap_sidebar_sample(clusters: &[SampleLine], width: f64, lines: &mut Vec<SampleLine>) {
+    lines.clear();
+    for (range, bounds) in clusters {
+        if let Some((last_range, last_bounds)) = lines.last_mut() {
+            let combined = last_bounds.union(*bounds);
+            if combined.width() <= width {
+                last_range.end = range.end;
+                *last_bounds = combined;
+                continue;
+            }
+        }
+        lines.push((range.clone(), *bounds));
+    }
+}
+
+fn fit_sidebar_sample(
+    clusters: &[SampleLine],
+    width: f64,
+    height: f64,
+    em: f64,
+    body_size: f64,
+) -> Option<(f64, f64, Vec<SampleLine>)> {
+    let ink = clusters
+        .iter()
+        .map(|(_, bounds)| *bounds)
+        .reduce(|a, b| a.union(b))?;
+    let widest = clusters
+        .iter()
+        .map(|(_, bounds)| bounds.width())
+        .fold(1.0, f64::max);
+    let leading = ink.height() + em * (LINE - 1.0);
+    let mut low = 0.0;
+    let max_scale = (width / widest).min(height / ink.height().max(1.0));
+    let mut high = max_scale;
+    let mut lines = Vec::new();
+    // Rewrap at each size. Fit the actual ink at the first and last baselines.
+    for _ in 0..16 {
+        let scale = (low + high) / 2.0;
+        wrap_sidebar_sample(clusters, width / scale, &mut lines);
+        let ink_height = leading * (lines.len() - 1) as f64 + lines[0].1.y1 - lines.last()?.1.y0;
+        if ink_height * scale <= height {
+            low = scale;
+        } else {
+            high = scale;
+        }
+    }
+    if low * em < body_size {
+        // Show a readable prefix at short heights. Each baseline must fit in full.
+        let scale = max_scale.min(2.0 * body_size / em);
+        if scale * em < SMALLEST_EM {
+            return None;
+        }
+        wrap_sidebar_sample(clusters, width / scale, &mut lines);
+        let top = lines[0].1.y1;
+        let visible = lines
+            .iter()
+            .enumerate()
+            .take_while(|(index, (_, bounds))| {
+                (leading * *index as f64 + top - bounds.y0) * scale <= height
+            })
+            .count()
+            .max(1);
+        lines.truncate(visible);
+        return Some((scale, leading, lines));
+    }
+    wrap_sidebar_sample(clusters, width / low, &mut lines);
+    // Share leftover height between baselines without stretching the block too loosely.
+    let gaps = (lines.len() - 1).max(1) as f64;
+    let available_leading = (height / low - lines[0].1.y1 + lines.last()?.1.y0) / gaps;
+    let leading = available_leading.clamp(leading, leading + em * (LINE - 1.0));
+    Some((low, leading, lines))
 }
 
 /// One proof body without a second caption, divider, or scrolling area.
@@ -792,8 +950,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spacing_uses_the_extra_height_of_the_glyph_sidebar() {
-        use crate::application::views::panels::tabs::sidebar;
+    fn a_short_sidebar_shows_a_complete_first_line() {
+        let clusters: Vec<_> = (0..80)
+            .map(|index| {
+                let x = index as f64 * 500.0;
+                (index..index + 1, Rect::new(x, -200.0, x + 450.0, 750.0))
+            })
+            .collect();
+        let (scale, _, lines) = fit_sidebar_sample(&clusters, 226.0, 24.0, 1024.0, 13.0).unwrap();
+        let [(range, bounds)] = lines.as_slice() else {
+            panic!("the second line should be dropped: {lines:?}");
+        };
+        assert_eq!(range.start, 0);
+        assert!(range.end < clusters.len());
+        assert!(bounds.height() * scale <= 24.0);
+    }
+
+    #[test]
+    fn spacing_uses_the_extra_height_of_the_proof_tab() {
+        use crate::application::views::panels::tabs::{Rail, sidebar};
         use crate::application::views::render::panel_resize_tests_support::context;
         use masonry::core::{Widget, WidgetRef};
         use masonry_testing::TestHarness;
@@ -815,6 +990,7 @@ mod tests {
         let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("assets/font-sources/variable-fonts/VirtuaGrotesk/VirtuaGrotesk-Regular.ufo");
         let mut app = Workspace::open(&fixture).unwrap();
+        app.rail = Rail::Proof;
         app.selected = app.font.index_of("A");
         let height = |app: &mut Workspace, window_height| {
             let (pod, _) = sized_box(sidebar(app)).build(&mut context(), app);

@@ -319,10 +319,10 @@ The `design_context` tool and the Chat prompt read these files.
 | `runebender agent call <tool>` | One tool call |
 | `runebender sessions` | Lists editor sockets |
 | `runebender graph check\|types\|run\|schema` | File graph commands |
-| `runebender propose`, `runebender proposal`, `runebender bolden` | font-ml tasks from the shell |
+| `runebender propose`, `runebender proposal`, `runebender bolden`, `runebender trace` | font-ml tasks and in-process `img2bez` draft tracing from the shell |
 
-`runebender agent tools` does not list the three host tools `editor_sessions`,
-`editor_connect` and `export_proof`. MCP `tools/list` lists all of them.
+`runebender agent tools` does not list the four host tools `editor_sessions`,
+`editor_connect`, `export_proof` and `trace_image_proposal`. MCP `tools/list` lists all of them.
 
 To enable file export, pass `--proof-output-dir DIR` to the live host or installer, where DIR is an existing directory chosen by the user.
 The installer passes `--toolset core` through to the client entry.
@@ -350,13 +350,13 @@ It accepts an optional bundled `glyphset` identifier and returns findings per so
 ### 3.2 Live tools
 
 <!-- check: live-tools -->
-The live server publishes 54 tools.
+The live server publishes 55 tools.
 
 | Group | Tools |
 | --- | --- |
 | Connection and state | `editor_sessions`, `editor_connect`, `project_info`, `editor_context`, `editor_set_source`, `editor_open_glyph`, `editor_review`, `editor_select_points`, `editor_set_text` |
 | Read and analysis | `gf_config_inspect`, `google_fonts_qa`, `font_info`, `read_glyph`, `glyph_inventory`, `design_context`, `analyze_glyph`, `analyze_font`, `spacing_scan`, `read_kerning`, `proof`, `specimen`, `review_proof`, `export_proof` |
-| Proposals and marks | `propose_edits`, `proposal_list`, `proposal_discard`, `proposal_install`, `flag_glyph` |
+| Proposals and marks | `propose_edits`, `proposal_list`, `proposal_discard`, `proposal_install`, `flag_glyph`, `trace_image_proposal` |
 | Experiments | `experiment_fork`, `experiment_list`, `experiment_kern`, `experiment_apply`, `experiment_undo_apply` |
 | Guarded apply | `agent_apply`, `agent_receipt`, `agent_cancel`, `agent_history` |
 | Compiled proofs | `proof_start`, `proof_status`, `proof_cancel`, `proof_release` |
@@ -452,8 +452,8 @@ The default `--toolset full` includes graph and advanced editing tools.
 ### 3.4 Prompts
 
 <!-- check: prompts -->
-The live server serves 8 prompts: `runebender`, `review-glyph`, `triage-font`,
-`compatibility-check`, `spacing-pass`, `kerning-pass`, `draft-weight`, `google-fonts-qa`.
+The live server serves 9 prompts: `runebender`, `review-glyph`, `triage-font`,
+`compatibility-check`, `spacing-pass`, `kerning-pass`, `draft-weight`, `google-fonts-qa`, `draft-glyph`.
 <!-- end -->
 
 The spacing prompt uses whole-glyph translation and an advance adjustment so components and anchors follow a left-sidebearing edit.

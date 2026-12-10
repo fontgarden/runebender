@@ -28,9 +28,9 @@ use crate::application::widgets::icon_paint;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::scroll_viewport::portal;
 
-use super::Workspace;
 use super::keyline::top_keyline;
 use super::rows::{Click, TextField};
+use super::{Workspace, panel_label};
 
 /// A compact text control that accompanies a field or selects a document.
 pub(crate) struct TextTab {
@@ -213,13 +213,9 @@ pub(crate) fn list_total(
     sized_box(row(
         Region::Inline,
         (
-            label(name)
-                .text_size(pal.typography.body_size)
-                .color(pal.text),
+            panel_label(pal, name),
             FlexSpacer::Flex(1.0),
-            label(value.to_string())
-                .text_size(pal.typography.body_size)
-                .color(pal.text_muted),
+            panel_label(pal, value.to_string()),
         ),
     ))
     .padding(Padding::horizontal(Length::px(sidebar_row_inset(pal))))

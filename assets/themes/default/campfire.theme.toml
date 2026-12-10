@@ -77,8 +77,8 @@ gridBackground = "baseUi.01"
 cellShadow = "baseUi.00"
 floatingPaneHeader = "baseUi.04"
 sliderTrack = "baseUi.05"
-sliderThumb = "baseUi.02"
-sliderThumbActive = "baseUi.03"
+sliderThumb = "baseUi.03"
+sliderThumbActive = "baseUi.04"
 panelShadow = "baseUi.00"
 
 [text]

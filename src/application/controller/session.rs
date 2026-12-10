@@ -3309,6 +3309,7 @@ impl Workspace {
             if !self.on_active_master() {
                 self.axis_values = self.font.master_axis_values(index);
                 self.font.project.snap_location_to_master(index);
+                self.axis_preview.reset();
                 self.cells = Arc::new(cells_of(&self.font, &self.palette));
             }
             return;
@@ -3334,6 +3335,7 @@ impl Workspace {
                 .collect();
         }
         self.axis_values = self.font.master_axis_values(index);
+        self.axis_preview.reset();
         self.cells = Arc::new(cells_of(&self.font, &self.palette));
         // A parked session contains one master's glyph data. Rebuild every tab
         // by glyph name so activating another tab cannot write the old master
@@ -3427,15 +3429,18 @@ impl Workspace {
         if let Some(v) = self.axis_values.get_mut(index) {
             *v = value;
         }
-        self.apply_axis_values();
+        self.apply_axis_values(false);
     }
 
     /// Update one or two axes together from a 2D designspace map drag, rebuilding previews once.
+    /// When `commit` is true (e.g. pointer release), bypasses coalescing so the exact final
+    /// location renders immediately for visible glyphs.
     pub(crate) fn set_axis_pair(
         &mut self,
         x_axis: usize,
         x_value: f64,
         y: Option<(usize, f64)>,
+        commit: bool,
     ) {
         if let Some(v) = self.axis_values.get_mut(x_axis) {
             *v = x_value;
@@ -3445,18 +3450,62 @@ impl Workspace {
         {
             *v = y_value;
         }
-        self.apply_axis_values();
+        self.apply_axis_values(commit);
     }
 
-    /// Jump the live preview location to all axis coordinates at once (e.g., a named instance).
-    pub(crate) fn set_axis_location(&mut self, values: &[f64]) {
-        for (dst, src) in self.axis_values.iter_mut().zip(values.iter().copied()) {
-            *dst = src;
+    /// Advance coalesced visible-glyph previews or off-screen backfill chunks on background ticks.
+    pub(crate) fn pump_preview_cells(&mut self) {
+        if self.on_active_master() {
+            self.axis_preview.reset();
+            return;
         }
-        self.apply_axis_values();
+        if self.axis_preview.pending_visible {
+            self.refresh_preview_cells(true);
+            return;
+        }
+        // If the compiled variable font just became ready after a fallback pass, upgrade all cells.
+        if !self.axis_preview.used_compiled && self.try_apply_compiled_preview_cells() {
+            self.axis_preview.used_compiled = true;
+            self.axis_preview.backfill_active = false;
+            return;
+        }
+        if !self.axis_preview.backfill_active {
+            return;
+        }
+        const BACKFILL_CHUNK: usize = 64;
+        let total = self.cells.len();
+        let start = self.axis_preview.backfill_cursor;
+        if start >= total {
+            self.axis_preview.backfill_active = false;
+            return;
+        }
+        let end = (start + BACKFILL_CHUNK).min(total);
+        let location = self.font.project.preview_location().clone();
+        let cells = Arc::make_mut(&mut self.cells);
+        for cell in &mut cells[start..end] {
+            if let Ok(path) = self.font.project.interpolated_outline_at(&cell.name, &location) {
+                cell.outline = Arc::new(path);
+            }
+        }
+        self.axis_preview.backfill_cursor = end;
+        if end < total {
+            self.schedule_preview_pump(std::time::Duration::from_millis(16));
+        } else {
+            self.axis_preview.backfill_active = false;
+        }
     }
 
-    fn apply_axis_values(&mut self) {
+    fn schedule_preview_pump(&self, delay: std::time::Duration) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.notifications.schedule(
+            crate::application::state::workspace::notifications::BackgroundJob::Preview,
+            delay,
+        );
+        #[cfg(target_arch = "wasm32")]
+        let _ = delay;
+    }
+
+    fn apply_axis_values(&mut self, commit: bool) {
         self.font.project.set_preview_location(
             self.font
                 .axes
@@ -3465,46 +3514,106 @@ impl Workspace {
                 .map(|(axis, value)| (axis.name.clone(), axis.user_to_normalized(*value)))
                 .collect(),
         );
+        if self.on_active_master() {
+            self.axis_preview.reset();
+            self.cells = Arc::new(cells_of(&self.font, &self.palette));
+            return;
+        }
+        const COALESCE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
+        let now = std::time::Instant::now();
+        if !commit
+            && self
+                .axis_preview
+                .last_refresh
+                .is_some_and(|prev| now.saturating_duration_since(prev) < COALESCE_INTERVAL)
         {
-            let mut cells = cells_of(&self.font, &self.palette);
-            if !self.on_active_master() {
-                let compiled = self.font.preview_font().ok().flatten().and_then(|font| {
-                    let coords: Vec<_> = font
-                        .axis_tags
+            self.axis_preview.pending_visible = true;
+            self.axis_preview.backfill_active = false;
+            self.schedule_preview_pump(COALESCE_INTERVAL);
+            return;
+        }
+        self.refresh_preview_cells(commit);
+    }
+
+    fn try_apply_compiled_preview_cells(&mut self) -> bool {
+        let compiled = self.font.preview_font().ok().flatten().and_then(|font| {
+            let coords: Vec<_> = font
+                .axis_tags
+                .iter()
+                .map(|tag| {
+                    self.font
+                        .axes
                         .iter()
-                        .map(|tag| {
-                            self.font
-                                .axes
-                                .iter()
-                                .find(|axis| &axis.tag == tag)
-                                .and_then(|axis| {
-                                    self.font.project.preview_location().get(&axis.name)
-                                })
-                                .copied()
-                                .unwrap_or(0.0)
-                        })
-                        .collect();
-                    font.outlines(&coords).ok()
-                });
-                if let Some(paths) = compiled {
-                    let paths: HashMap<_, _> = paths.into_iter().collect();
-                    for cell in &mut cells {
-                        if let Some(path) = paths.get(cell.name.as_ref()) {
-                            cell.outline = path.clone();
-                        }
-                    }
-                } else {
-                    for cell in &mut cells {
-                        if let Ok(path) = self.font.project.interpolated_outline_at(
-                            &cell.name,
-                            self.font.project.preview_location(),
-                        ) {
-                            cell.outline = Arc::new(path);
-                        }
-                    }
-                }
+                        .find(|axis| &axis.tag == tag)
+                        .and_then(|axis| self.font.project.preview_location().get(&axis.name))
+                        .copied()
+                        .unwrap_or(0.0)
+                })
+                .collect();
+            font.outlines(&coords).ok()
+        });
+        let Some(paths) = compiled else {
+            return false;
+        };
+        let paths: HashMap<_, _> = paths.into_iter().collect();
+        let cells = Arc::make_mut(&mut self.cells);
+        for cell in cells {
+            if let Some(path) = paths.get(cell.name.as_ref()) {
+                cell.outline = path.clone();
             }
-            self.cells = Arc::new(cells);
+        }
+        true
+    }
+
+    fn refresh_preview_cells(&mut self, schedule_backfill: bool) {
+        self.axis_preview.last_refresh = Some(std::time::Instant::now());
+        self.axis_preview.pending_visible = false;
+        if self.try_apply_compiled_preview_cells() {
+            self.axis_preview.used_compiled = true;
+            self.axis_preview.backfill_active = false;
+            return;
+        }
+        self.axis_preview.used_compiled = false;
+        // Fallback when the compiled variable font is unavailable: interpolate only
+        // the currently visible slice (plus selected/open glyphs) on the UI thread,
+        // then catch up off-screen cells incrementally via background ticks.
+        const VISIBLE_PREVIEW_CAP: usize = 64;
+        let filtered = self.filtered_cells();
+        let (hint_start, hint_end) = self.axis_preview.visible_hint.get();
+        let (start, end) = if hint_end > hint_start && hint_start < filtered.len() {
+            let capped_end = hint_end.min(hint_start + VISIBLE_PREVIEW_CAP).min(filtered.len());
+            (hint_start, capped_end)
+        } else {
+            (0, VISIBLE_PREVIEW_CAP.min(filtered.len()))
+        };
+        let mut priority_indices: Vec<usize> = filtered[start..end]
+            .iter()
+            .map(|cell| cell.index)
+            .collect();
+        if let Some(selected) = self.selected
+            && !priority_indices.contains(&selected)
+        {
+            priority_indices.push(selected);
+        }
+        if let Mode::Editor(open) = self.mode
+            && !priority_indices.contains(&open)
+        {
+            priority_indices.push(open);
+        }
+
+        let location = self.font.project.preview_location().clone();
+        let cells = Arc::make_mut(&mut self.cells);
+        for index in priority_indices {
+            if let Some(cell) = cells.get_mut(index)
+                && let Ok(path) = self.font.project.interpolated_outline_at(&cell.name, &location)
+            {
+                cell.outline = Arc::new(path);
+            }
+        }
+        self.axis_preview.backfill_cursor = 0;
+        self.axis_preview.backfill_active = schedule_backfill && cells.len() > VISIBLE_PREVIEW_CAP;
+        if self.axis_preview.backfill_active {
+            self.schedule_preview_pump(std::time::Duration::from_millis(16));
         }
     }
 

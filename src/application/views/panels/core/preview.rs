@@ -297,6 +297,24 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
     let stable_bounds = hoi.as_ref().map(|data| data.reference_bounds());
     let data = if app.interpolation_is_active() {
         hoi.map(|data| (data.preview.clone(), Vec::new()))
+    } else if !app.on_active_master() {
+        let name = if matches!(app.mode, crate::application::state::workspace::Mode::Editor(_)) {
+            Some(app.session.glyph_name.as_str())
+        } else {
+            app.selected
+                .and_then(|i| app.font.glyphs.get(i))
+                .map(|entry| entry.name.as_str())
+        };
+        name.and_then(|name| {
+            let loc = app.font.project.preview_location();
+            let path = app.font.project.interpolated_outline_at(name, loc).ok()?;
+            let contours = app
+                .font
+                .project
+                .interpolated_contours_at(name, loc)
+                .unwrap_or_default();
+            Some((std::sync::Arc::new(path), contours))
+        })
     } else if matches!(app.mode, crate::application::state::workspace::Mode::Editor(_)) {
         app.session.current_layer().map(|layer| {
             let mut outline = app.session.outline();

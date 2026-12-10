@@ -45,6 +45,7 @@ impl McpToolset {
                     | "proposal_list"
                     | "proposal_discard"
                     | "propose_edits"
+                    | "trace_image_proposal"
             )
     }
 }
@@ -143,7 +144,13 @@ fn install_server(
         extra.extend(["--toolset".into(), "core".into()]);
     }
     let skills = if install_skills {
-        mcp_install::sync_skills(clients, &home, dry_run, force).map_err(CliError::failed)?
+        let mut all =
+            mcp_install::sync_skills(clients, &home, dry_run, force).map_err(CliError::failed)?;
+        all.extend(
+            mcp_install::sync_antigravity_plugin(clients, &home, &binary, &extra, dry_run, force)
+                .map_err(CliError::failed)?,
+        );
+        all
     } else {
         Vec::new()
     };
@@ -766,6 +773,9 @@ fn live_client_call(
     #[cfg(unix)]
     {
         use runebender::automation::live_socket;
+        if name == "trace_image_proposal" {
+            return handle_trace_image_proposal(args, connected);
+        }
         if name == "export_proof" {
             let run = (|| -> Result<serde_json::Value, String> {
                 let path = args
@@ -850,6 +860,350 @@ fn live_client_call(
             None => json!({"ok":false, "error":"call editor_sessions, then editor_connect first"}),
         }
     }
+}
+
+#[cfg(unix)]
+fn handle_trace_image_proposal(
+    args: &serde_json::Value,
+    connected: &std::sync::Arc<McpSession>,
+) -> serde_json::Value {
+    use runebender::formats::image_trace::{
+        ContactSheetTraceOptions, ReferenceVerticalBounds, SheetCellSpec, SingleTraceOptions,
+        StripTraceOptions, TraceProfile, read_draft_image_bytes, trace_calibrated_strip_draft,
+        trace_contact_sheet_drafts, trace_single_glyph_draft,
+    };
+
+    let run = (|| -> Result<serde_json::Value, String> {
+        let image_path = args
+            .get("image_path")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or("image_path is required")?;
+        let mode = args.get("mode").and_then(|v| v.as_str()).unwrap_or("strip");
+        let profile_name = args
+            .get("profile")
+            .and_then(|v| v.as_str())
+            .unwrap_or("clean");
+        let profile = TraceProfile::from_name(profile_name)?;
+        let invert = args.get("invert").and_then(|v| v.as_bool()).unwrap_or(false);
+        let filter_colored_guides = args
+            .get("filter_colored_guides")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let default_lsb = args.get("lsb").and_then(|v| v.as_f64()).unwrap_or(64.0);
+        let default_rsb = args.get("rsb").and_then(|v| v.as_f64()).unwrap_or(64.0);
+        let stage = args.get("stage").and_then(|v| v.as_bool()).unwrap_or(true);
+        let source = args.get("source").and_then(|v| v.as_u64());
+
+        let with_source = |mut payload: serde_json::Value| {
+            if let Some(id) = source {
+                payload["source"] = json!(id);
+            }
+            payload
+        };
+
+        let read_ref_bounds = |glyph_name: &str| -> Result<ReferenceVerticalBounds, String> {
+            let reply = live_client_call(
+                "read_glyph",
+                &with_source(json!({"glyph": glyph_name})),
+                connected,
+            );
+            if reply["ok"] != true {
+                return Err(format!(
+                    "read reference glyph '{glyph_name}': {}",
+                    reply["error"].as_str().unwrap_or("unknown error")
+                ));
+            }
+            let bounds = reply["bounds"]
+                .as_array()
+                .filter(|b| b.len() == 4)
+                .ok_or_else(|| format!("reference glyph '{glyph_name}' has no drawn bounds"))?;
+            let min_y = bounds[1]
+                .as_f64()
+                .ok_or_else(|| format!("invalid min_y for '{glyph_name}'"))?;
+            let max_y = bounds[3]
+                .as_f64()
+                .ok_or_else(|| format!("invalid max_y for '{glyph_name}'"))?;
+            Ok(ReferenceVerticalBounds { min_y, max_y })
+        };
+
+        let font_info = live_client_call("font_info", &with_source(json!({})), connected);
+        if font_info["ok"] != true {
+            return Err(format!(
+                "font_info failed: {}",
+                font_info["error"].as_str().unwrap_or("not connected")
+            ));
+        }
+        let cap_height = font_info["cap_height"]
+            .as_f64()
+            .or_else(|| font_info["ascender"].as_f64())
+            .unwrap_or(700.0);
+
+        let image_bytes = read_draft_image_bytes(Path::new(image_path))?;
+
+        let drafts = match mode {
+            "single" => {
+                let glyph = args
+                    .get("glyph")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or("glyph is required for single mode")?;
+                let band_bottom = args
+                    .get("band_bottom")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let band_top = args
+                    .get("band_top")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(cap_height);
+                vec![trace_single_glyph_draft(
+                    &image_bytes,
+                    glyph,
+                    &SingleTraceOptions {
+                        profile,
+                        invert,
+                        filter_colored_guides,
+                        band_bottom,
+                        band_top,
+                        lsb: default_lsb,
+                        rsb: default_rsb,
+                    },
+                )?]
+            }
+            "strip" => {
+                let glyph = args
+                    .get("glyph")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or("glyph is required for strip mode")?;
+                let left_name = args
+                    .get("left_reference")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or("left_reference is required for strip mode")?;
+                let right_name = args
+                    .get("right_reference")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or("right_reference is required for strip mode")?;
+                let left_reference = read_ref_bounds(left_name)?;
+                let right_reference = read_ref_bounds(right_name)?;
+                vec![trace_calibrated_strip_draft(
+                    &image_bytes,
+                    glyph,
+                    &StripTraceOptions {
+                        profile,
+                        invert,
+                        filter_colored_guides,
+                        lsb: default_lsb,
+                        rsb: default_rsb,
+                        left_reference,
+                        right_reference,
+                    },
+                )?]
+            }
+            "sheet" => {
+                let rows = args
+                    .get("rows")
+                    .and_then(|v| v.as_u64())
+                    .ok_or("rows is required for sheet mode")? as u32;
+                let cols = args
+                    .get("cols")
+                    .and_then(|v| v.as_u64())
+                    .ok_or("cols is required for sheet mode")? as u32;
+                let raw_cells = args
+                    .get("cells")
+                    .and_then(|v| v.as_array())
+                    .filter(|c| !c.is_empty())
+                    .ok_or("cells array is required for sheet mode")?;
+                let mut cells = Vec::with_capacity(raw_cells.len());
+                for cell in raw_cells {
+                    let row = cell
+                        .get("row")
+                        .and_then(|v| v.as_u64())
+                        .ok_or("each cell requires integer row")?
+                        as u32;
+                    let col = cell
+                        .get("col")
+                        .and_then(|v| v.as_u64())
+                        .ok_or("each cell requires integer col")?
+                        as u32;
+                    let glyph = cell
+                        .get("glyph")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                        .ok_or("each cell requires glyph name")?
+                        .to_owned();
+                    let lsb = cell
+                        .get("lsb")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(default_lsb);
+                    let rsb = cell
+                        .get("rsb")
+                        .and_then(|v| v.as_f64())
+                        .unwrap_or(default_rsb);
+                    cells.push(SheetCellSpec {
+                        row,
+                        col,
+                        glyph,
+                        lsb,
+                        rsb,
+                    });
+                }
+                let reference_cell = if let Some(rc) = args.get("reference_cell") {
+                    let row = rc
+                        .get("row")
+                        .and_then(|v| v.as_u64())
+                        .ok_or("reference_cell requires row")? as u32;
+                    let col = rc
+                        .get("col")
+                        .and_then(|v| v.as_u64())
+                        .ok_or("reference_cell requires col")? as u32;
+                    let glyph = rc
+                        .get("glyph")
+                        .and_then(|v| v.as_str())
+                        .ok_or("reference_cell requires glyph")?;
+                    Some((row, col, read_ref_bounds(glyph)?))
+                } else {
+                    None
+                };
+                let defaults = ContactSheetTraceOptions::default();
+                trace_contact_sheet_drafts(
+                    &image_bytes,
+                    &cells,
+                    &ContactSheetTraceOptions {
+                        profile,
+                        invert,
+                        filter_colored_guides,
+                        rows,
+                        cols,
+                        margin_px: args
+                            .get("margin_px")
+                            .and_then(|v| v.as_u64())
+                            .map_or(defaults.margin_px, |v| v as u32),
+                        cell_inset_px: args
+                            .get("cell_inset_px")
+                            .and_then(|v| v.as_u64())
+                            .map_or(defaults.cell_inset_px, |v| v as u32),
+                        baseline_ratio: args
+                            .get("baseline_ratio")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(defaults.baseline_ratio),
+                        cap_height_ratio: args
+                            .get("cap_height_ratio")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(defaults.cap_height_ratio),
+                        cap_height,
+                        reference_cell,
+                    },
+                )?
+            }
+            other => {
+                return Err(format!(
+                    "unknown mode '{other}'; expected single, strip, or sheet"
+                ));
+            }
+        };
+
+        let task = args
+            .get("task")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                if drafts.len() == 1 {
+                    format!("trace_{}", drafts[0].glyph)
+                } else {
+                    "trace_sheet".into()
+                }
+            });
+        let reason = args
+            .get("reason")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                format!("Traced draft via img2bez ({mode}, profile={})", profile.name())
+            });
+
+        let mut staged = false;
+        let mut missing_in_foreground = Vec::new();
+        let mut proposal_response = serde_json::Value::Null;
+
+        if stage {
+            let mut edits = Vec::new();
+            for draft in &drafts {
+                let read = live_client_call(
+                    "read_glyph",
+                    &with_source(json!({"glyph": draft.glyph})),
+                    connected,
+                );
+                if read["ok"] == true
+                    && let Some(revision) = read["revision"].as_str()
+                {
+                    edits.push(json!({
+                        "glyph": draft.glyph,
+                        "expected_revision": revision,
+                        "operations": [
+                            {"op": "set_outline", "contours": draft.contours, "clear_components": false},
+                            {"op": "set_width", "width": draft.width},
+                        ]
+                    }));
+                } else {
+                    missing_in_foreground.push(draft.glyph.clone());
+                }
+            }
+            if !edits.is_empty() {
+                let batch = with_source(json!({
+                    "task": task,
+                    "reason": reason,
+                    "edits": edits,
+                }));
+                proposal_response = live_client_call("propose_edits", &batch, connected);
+                if proposal_response["ok"] != true {
+                    return Err(format!(
+                        "propose_edits failed: {}",
+                        proposal_response["error"]
+                            .as_str()
+                            .unwrap_or("unknown error")
+                    ));
+                }
+                staged = true;
+            }
+        }
+
+        let glyph_rows: Vec<_> = drafts
+            .iter()
+            .map(|draft| {
+                json!({
+                    "glyph": draft.glyph,
+                    "contours": draft.contours.len(),
+                    "points": draft.contours.iter().map(|c| c.points.len()).sum::<usize>(),
+                    "width": draft.width,
+                    "calibration": draft.calibration,
+                    "cell_bounds_px": draft.cell_bounds_px,
+                    "outline": if staged && !missing_in_foreground.contains(&draft.glyph) {
+                        serde_json::Value::Null
+                    } else {
+                        serde_json::to_value(&draft.contours).unwrap_or(serde_json::Value::Null)
+                    },
+                })
+            })
+            .collect();
+
+        Ok(json!({
+            "ok": true,
+            "mode": mode,
+            "profile": profile.name().to_ascii_lowercase(),
+            "task": task,
+            "staged": staged,
+            "missing_in_foreground": missing_in_foreground,
+            "glyphs": glyph_rows,
+            "proposal": proposal_response,
+            "saved": false,
+        }))
+    })();
+    run.unwrap_or_else(|error| json!({"ok": false, "error": error}))
 }
 
 /// What a client is told at `initialize`: the rule of the tool list.

@@ -82,8 +82,8 @@ gridBackground = "baseUi.06"
 cellShadow = "baseUi.05"
 floatingPaneHeader = "baseUi.06"
 sliderTrack = "baseUi.04"
-# Slider knob: two stops below the panel, then one stop brighter when active.
-sliderThumb = "baseUi.05"
+# Slider thumb centers match the panel at rest.
+sliderThumb = "baseUi.07"
 sliderThumbActive = "baseUi.06"
 # Main-panel shadows in solid mode; glyph shadows use cellShadow above.
 panelShadow = "baseUi.06"

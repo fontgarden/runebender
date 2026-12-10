@@ -644,6 +644,8 @@ const SURFACE_FALLBACKS: &[(&str, &str)] = &[
     ("panelShadow", "outline"),
     ("backdropTint", "app"),
     ("glyphPreview", "canvas"),
+    ("gridCellBackground", "panel"),
+    ("gridFooterBackground", "gridBackground"),
     ("panelTint", "panel"),
     ("proofStrip", "panel"),
     ("sliderThumb", "button"),
@@ -662,6 +664,7 @@ const TEXT_FALLBACKS: &[(&str, &str)] = &[
     ("appInk", "primary"),
     ("activeTabInk", "primary"),
     ("controlInk", "muted"),
+    ("footerInk", "muted"),
 ];
 // These omissions are meaningful to the application, which derives their inks using opacity.
 const OPTIONAL_TEXT: &[&str] = &["headerMutedInk", "inactiveTabInk"];
@@ -704,7 +707,10 @@ const REQUIRED_ROLES: &[&str] = &[
     "continuityLine",
     "continuityKink",
 ];
-const ROLE_FALLBACKS: &[(&str, &str)] = &[("pathSelected", "pointSelected")];
+const ROLE_FALLBACKS: &[(&str, &str)] = &[
+    ("pathSelected", "pointSelected"),
+    ("gridSelectedFill", "cellSelectedFill"),
+];
 const OPTIONAL_ROLES: &[&str] = &[
     "proofDarkBackground",
     "proofInk",
@@ -714,6 +720,7 @@ const OPTIONAL_ROLES: &[&str] = &[
     "toolActiveInk",
     "toolInactiveInk",
     "selectedContentInk",
+    "gridSelectedGlyphInk",
     "controlSelectedOutline",
     "savedInk",
     "unsavedInk",
@@ -1327,11 +1334,14 @@ mod tests {
             }
             for section in ["surfaces", "text"] {
                 for (role, value) in file[section].as_table().unwrap() {
-                    // Native backdrop tints and low-chroma conversation surfaces use their own hues.
+                    // Backdrop and conversation surfaces can use independent hues.
+                    // Slider tracks and glyph tile faces can sit between neutral steps.
                     if section == "surfaces"
                         && matches!(
                             role.as_str(),
-                            "backdropTint"
+                            "sliderTrack"
+                                | "gridCellBackground"
+                                | "backdropTint"
                                 | "panelTint"
                                 | "cardQuestion"
                                 | "cardProblem"

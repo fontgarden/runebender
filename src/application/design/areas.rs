@@ -36,6 +36,13 @@ pub(crate) mod footer {
     );
 }
 
+/// Keep a visible curve when the panel inset nearly consumes the corner radius.
+pub(crate) fn overview_tile_radius(pal: &super::theme::Palette, grid_inset: f64) -> f64 {
+    let inset = pal.panel_stroke + grid_inset;
+    let concentric = pal.panel_radius - inset;
+    concentric.max(super::Space::Sm.px()).min(pal.corner_radius)
+}
+
 /// The graph canvas: nodes as cards, wires between them.
 pub(crate) mod graph {
     use crate::application::design::theme::Palette;

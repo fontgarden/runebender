@@ -902,6 +902,41 @@ try {
     exportFinished: () => { editor.host_result('export-finished', true, ''); schedule(); },
     state: () => JSON.parse(editor.state()),
     metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }) };
+  // Antigravity sidecar bridge: auto-load workspace font and publish live state snapshots.
+  if (options.get('sidecar') === '1' && options.get('token')) {
+    const sidecarToken = options.get('token');
+    const authHeaders = { Authorization: `Bearer ${sidecarToken}` };
+    try {
+      const res = await fetch('/api/workspace', { headers: authHeaders });
+      if (res.ok) {
+        const ws = await res.json();
+        if (ws.ok && Array.isArray(ws.files) && ws.files.length > 0) {
+          const decoded = ws.files.map(([rel, b64]) => {
+            const raw = atob(b64);
+            const buf = new Uint8Array(raw.length);
+            for (let i = 0; i < raw.length; i++) buf[i] = raw.charCodeAt(i);
+            return [rel, buf];
+          });
+          const err = editor.open_bundle(null, bundle(decoded));
+          if (!err) {
+            Object.assign(folder, { name: ws.name || 'workspace', handle: null, portable: true });
+          }
+        }
+      }
+    } catch (sidecarError) { console.warn('sidecar workspace load skipped:', sidecarError); }
+    let lastPublished = '';
+    setInterval(() => {
+      if (stopped || !editor) return;
+      const snapshot = editor.state();
+      if (snapshot === lastPublished) return;
+      lastPublished = snapshot;
+      fetch('/api/editor-state', {
+        method: 'POST',
+        headers: { ...authHeaders, 'Content-Type': 'application/json' },
+        body: snapshot,
+      }).catch(() => {});
+    }, 600);
+  }
   // Test hook insertion point for prepare.py --test-site.
   draw(performance.now());
   if (!stopped) loading.hidden = true;

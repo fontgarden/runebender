@@ -149,7 +149,7 @@ fn icon_command(
 /// Masters: a toggleable spatial designspace map or flat list of sources.
 pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
     use crate::application::widgets::font::designspace_map::{
-        DesignspaceMapEvent, DesignspaceMapModel, MapAxis, MapInstance, MapMaster,
+        DesignspaceMapEvent, DesignspaceMapModel, MapAxis, MapMaster,
     };
 
     app.font.project.document_designspace()?;
@@ -200,7 +200,7 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
             })
         };
 
-        let active_master = app.font.active();
+        let current_master = app.font.master_index_at_location(&app.axis_values);
         let masters: Vec<MapMaster> = app
             .font
             .short_master_names()
@@ -212,12 +212,8 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
                     .get(x_idx)
                     .copied()
                     .unwrap_or(app.font.axes[x_idx].default);
-                let y_val = y_idx.map(|yi| {
-                    values
-                        .get(yi)
-                        .copied()
-                        .unwrap_or(app.font.axes[yi].default)
-                });
+                let y_val =
+                    y_idx.map(|yi| values.get(yi).copied().unwrap_or(app.font.axes[yi].default));
                 MapMaster {
                     index,
                     name,
@@ -228,50 +224,8 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
                     x_val,
                     y_val,
                     on_slice: on_current_slice(&values),
-                    active: index == active_master,
+                    current: Some(index) == current_master,
                 }
-            })
-            .collect();
-
-        // Plot named designspace instances that do not sit directly on top of a master.
-        let instances: Vec<MapInstance> = app
-            .font
-            .project
-            .instances()
-            .iter()
-            .filter_map(|(name, loc)| {
-                let values: Vec<f64> = app
-                    .font
-                    .axes
-                    .iter()
-                    .map(|ax| match loc.get(&ax.name) {
-                        Some(&1.0) => ax.max,
-                        Some(&-1.0) => ax.min,
-                        Some(v) => ax.normalized_to_user(*v),
-                        None => ax.default,
-                    })
-                    .collect();
-                let x_val = values[x_idx];
-                let y_val = y_idx.map(|yi| values[yi]);
-                let nx = normalize(app.font.axes[x_idx].min, app.font.axes[x_idx].max, x_val);
-                let ny = y_idx.zip(y_val).map_or(0.5, |(yi, yv)| {
-                    normalize(app.font.axes[yi].min, app.font.axes[yi].max, yv)
-                });
-                let on_master = masters
-                    .iter()
-                    .any(|m| (m.nx - nx).abs() < 0.01 && (m.ny - ny).abs() < 0.01);
-                if on_master {
-                    return None;
-                }
-                Some(MapInstance {
-                    name: name.to_string(),
-                    nx,
-                    ny,
-                    x_val,
-                    y_val,
-                    on_slice: on_current_slice(&values),
-                    values,
-                })
             })
             .collect();
 
@@ -279,16 +233,13 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
             x_axis,
             y_axis,
             masters,
-            instances,
-            at_active_master: app.font.at_active_master(&app.axis_values),
         };
         rows.push(Row::DesignspaceMap {
             model,
             on_event: Arc::new(move |app, event| match event {
                 DesignspaceMapEvent::SelectMaster(index) => app.set_master(index),
-                DesignspaceMapEvent::SelectInstance(values) => app.set_axis_location(&values),
-                DesignspaceMapEvent::SetLocation { x, y } => {
-                    app.set_axis_pair(x_idx, x, y_idx.zip(y));
+                DesignspaceMapEvent::SetLocation { x, y, commit } => {
+                    app.set_axis_pair(x_idx, x, y_idx.zip(y), commit);
                 }
             }),
         });
@@ -365,6 +316,26 @@ pub(crate) fn axes_section(
     let masters: Vec<_> = (0..app.font.master_count())
         .map(|index| app.font.master_axis_values(index))
         .collect();
+    let size = app.palette.typography.body_size;
+    let width = |text: &str| crate::application::widgets::text_label::width(text, size).ceil();
+    let label_width = app
+        .font
+        .axes
+        .iter()
+        .map(|axis| width(&axis.tag))
+        .fold(0.0, f64::max);
+    let endpoints = || app.font.axes.iter().flat_map(|axis| [axis.min, axis.max]);
+    let digits = endpoints()
+        .map(|value| format!("{:.0}", value.abs()).len())
+        .fold(3, usize::max);
+    let readout = |value: f64| {
+        let rounded = value.round_ties_even();
+        let sign = if rounded < 0.0 { "-" } else { "" };
+        format!("{sign}{:0digits$.0}", rounded.abs())
+    };
+    let readout_width = endpoints()
+        .map(|value| width(&readout(value)))
+        .fold(0.0, f64::max);
     let rows = app
         .font
         .axes
@@ -379,9 +350,10 @@ pub(crate) fn axes_section(
                 value,
                 on_change: Arc::new(move |app, value| app.set_axis(index, value)),
                 options: SliderOptions {
-                    readout: Some(format!("{value:.0}")),
+                    readout: Some(readout(value)),
                     accessibility_name: Some(axis.name.clone()),
                     axis_position: Some(axis_position),
+                    columns: Some((label_width, readout_width)),
                     pointer_snap: Some(SliderSnap {
                         values: masters.iter().map(|master| master[index]).collect(),
                         // Keep short-range axes usable between snap targets.
@@ -415,7 +387,7 @@ pub(crate) fn axes_section(
             ],
         ));
     }
-    Some(section_of(app, key, "Axes", groups).mount())
+    Some(recipes::rows::slider_section(app, key, "Axes", groups).mount())
 }
 
 /// Shaping controls share the editor and preview text state.

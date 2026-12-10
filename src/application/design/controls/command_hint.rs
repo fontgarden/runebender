@@ -67,7 +67,7 @@ impl CommandHint {
         }
     }
 
-    pub(super) fn show(&self, ctx: &mut UpdateCtx<'_>) -> Rect {
+    pub(super) fn show(&self, ctx: &mut UpdateCtx<'_>, below_control: bool) -> Rect {
         let control = ctx.window_transform().transform_rect_bbox(ctx.border_box());
         let owner = ctx.widget_id();
         let mut active = self.active.0.lock().expect("hint owner lock poisoned");
@@ -78,10 +78,10 @@ impl CommandHint {
         }
         let gap = Space::Sm.px();
         let above = control.y0 - self.control_height - gap;
-        let y = if above >= 0.0 {
-            above
-        } else {
+        let y = if below_control || above < 0.0 {
             control.y1 + gap
+        } else {
+            above
         };
         let face = self.style.face(false, false);
         let label = Label::new(Arc::clone(&self.text))

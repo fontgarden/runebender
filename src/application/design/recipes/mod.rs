@@ -5,7 +5,7 @@
 //!
 //! Measurements come from `design`; colors and corner radii come from `design::theme`.
 //! [`panel_section`] is the default for a new folding panel section: it owns the
-//! header, collapse state, symmetric inset, body gap, and full-width divider.
+//! header, collapse state, optical inset, body gap, and full-width divider.
 //! [`panel_stack`] composes sections without duplicating their spacing.
 //! Body layouts use `Region::Form`, `Region::Inline`, or `Region::List` without
 //! adding another outer inset. See `docs/UI-DESIGN.md` for a complete contributor example.
@@ -22,12 +22,13 @@ use crate::application::widgets::input_typography;
 
 use crate::application::design::typography::{label, text_input};
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, ROW_MARKER_SIZE, Region, Space,
+    ControlKind, ControlSize, ControlStyle, ROW_MARKER_SIZE, Region, Space, section_bottom_inset,
+    section_top_inset,
 };
 use crate::application::design::{column, row};
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use masonry::layout::{Dim, Length};
-use masonry::properties::Dimensions;
+use masonry::properties::{Dimensions, Padding};
 use xilem::WidgetView;
 use xilem::style::Style;
 use xilem::view::FlexExt as _;
@@ -64,7 +65,7 @@ where
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
     let style = ControlStyle::new(pal, ControlKind::Disclosure);
-    let muted = style.ink();
+    let ink = pal.text;
     // A stretched row inside the button, because the control centres its
     // child and a section header has to sit at the left edge with the rows
     // it heads.
@@ -74,11 +75,10 @@ where
             row(
                 Region::Inline,
                 (
-                    marker(if open { Marker::Open } else { Marker::Closed }, muted),
+                    marker(if open { Marker::Open } else { Marker::Closed }, ink),
                     label(text.to_owned())
-                        .weight(masonry::parley::style::FontWeight::MEDIUM)
-                        .text_size(pal.typography.title_size)
-                        .color(muted),
+                        .text_size(pal.typography.body_size)
+                        .color(ink),
                     FlexSpacer::Flex(1.0),
                 ),
             ),
@@ -106,9 +106,7 @@ where
     use crate::application::design::FOOTER_INSET;
     keyline::top_keyline(
         sized_box(
-            row(Region::Inline, controls).padding(masonry::properties::Padding::horizontal(
-                Length::px(FOOTER_INSET),
-            )),
+            row(Region::Inline, controls).padding(Padding::horizontal(Length::px(FOOTER_INSET))),
         )
         .dims(Dimensions::new(
             Dim::Stretch,
@@ -130,12 +128,46 @@ where
     State: 'static,
     V: WidgetView<State> + 'static,
 {
+    panel_group_with_padding(pal, body, Padding::all(Length::px(pal.layout.panel_inset)))
+}
+
+fn section_padding(pal: &Palette, horizontal: f64, open: bool) -> Padding {
+    Padding {
+        top: Length::px(section_top_inset(pal)),
+        bottom: Length::px(section_bottom_inset(pal, open)),
+        ..Padding::from_vh(Length::px(pal.layout.panel_inset), Length::px(horizontal))
+    }
+}
+
+fn folding_panel_group<V>(
+    app: &Workspace,
+    key: &str,
+    body: V,
+) -> impl WidgetView<Workspace> + use<V>
+where
+    V: WidgetView<Workspace> + 'static,
+{
+    let pal = &app.palette;
+    let open = !app.collapsed.contains(key);
+    panel_group_with_padding(
+        pal,
+        body,
+        section_padding(pal, pal.layout.panel_inset, open),
+    )
+}
+
+fn panel_group_with_padding<State, V>(
+    pal: &Palette,
+    body: V,
+    padding: Padding,
+) -> impl WidgetView<State> + use<State, V>
+where
+    State: 'static,
+    V: WidgetView<State> + 'static,
+{
     column(
         Region::List,
-        (
-            sized_box(body).padding(Length::px(pal.layout.panel_inset)),
-            section_rule(pal),
-        ),
+        (sized_box(body).padding(padding), section_rule(pal)),
     )
     .gap(Space::None)
 }
@@ -218,7 +250,11 @@ pub(crate) fn panel_section<V>(
 where
     V: WidgetView<Workspace> + 'static,
 {
-    PanelSection(panel_group(&app.palette, section(app, key, title, body)))
+    PanelSection(folding_panel_group(
+        app,
+        key,
+        section(app, key, title, body),
+    ))
 }
 
 /// A folding section of list rows, for the left panel's categories, scripts and filters.
@@ -250,9 +286,7 @@ where
             }
         },
     ))
-    .padding(masonry::properties::Padding::horizontal(Length::px(
-        sidebar_row_inset(pal),
-    )));
+    .padding(Padding::horizontal(Length::px(sidebar_row_inset(pal))));
     column(
         Region::List,
         (
@@ -263,9 +297,10 @@ where
                 )
                 .gap(Length::px(app.palette.layout.section_gap)),
             )
-            .padding(masonry::properties::Padding::from_vh(
-                Length::px(pal.layout.panel_inset),
-                Length::px(pal.layout.panel_inset - sidebar_row_inset(pal)),
+            .padding(section_padding(
+                pal,
+                pal.layout.panel_inset - sidebar_row_inset(pal),
+                open,
             )),
             hairline(pal),
         ),
@@ -273,15 +308,35 @@ where
     .gap(Space::None)
 }
 
+/// Ordinary panel text shares a size and ink across labels and values.
+fn panel_label<T: Into<masonry::core::ArcStr>>(
+    pal: &Palette,
+    text: T,
+) -> impl WidgetView<Workspace, Widget = masonry::widgets::Label> + use<T> {
+    label(text)
+        .text_size(pal.typography.body_size)
+        .color(pal.text)
+}
+
+/// A right-aligned cell uses the same typography as its label.
+fn panel_value<T: Into<masonry::core::ArcStr>>(
+    pal: &Palette,
+    text: T,
+) -> impl WidgetView<Workspace, Widget = masonry::widgets::Label> + use<T> {
+    label(text)
+        .text_size(pal.typography.body_size)
+        .text_alignment(masonry::TextAlign::End)
+        .color(pal.text)
+}
+
 /// A read-only label/value row: name left, value right, one row tall.
 pub(crate) fn kv(pal: &Palette, name: String, value: String) -> impl WidgetView<Workspace> + use<> {
-    let (muted, text) = (pal.text_muted, pal.text);
     sized_box(row(
         Region::Inline,
         (
-            label(name).text_size(pal.typography.body_size).color(muted),
+            panel_label(pal, name),
             FlexSpacer::Flex(1.0),
-            label(value).text_size(pal.typography.body_size).color(text),
+            panel_label(pal, value),
         ),
     ))
     .dims(Dimensions::new(
@@ -329,14 +384,7 @@ where
 {
     column(
         Region::List,
-        (
-            (!name.is_empty()).then(|| {
-                label(name)
-                    .text_size(pal.typography.caption_size)
-                    .color(pal.text_muted)
-            }),
-            control,
-        ),
+        ((!name.is_empty()).then(|| panel_label(pal, name)), control),
     )
     .gap(Length::px(pal.layout.caption_gap))
 }
@@ -399,7 +447,7 @@ where
         Message::Answer | Message::Note => pal.panel,
     };
     sized_box(body)
-        .padding(masonry::properties::Padding::from_vh(
+        .padding(Padding::from_vh(
             Space::Md.length(),
             Length::px(crate::application::design::INPUT_HORIZONTAL_INSET),
         ))
@@ -425,7 +473,7 @@ pub(crate) fn working_card(pal: &Palette, text: String) -> impl WidgetView<Works
                 .color(pal.text)
                 .line_break_mode(masonry::properties::LineBreaking::WordWrap),
         )
-        .padding(masonry::properties::Padding::from_vh(
+        .padding(Padding::from_vh(
             Space::Md.length(),
             Length::px(crate::application::design::INPUT_HORIZONTAL_INSET),
         ))
@@ -590,7 +638,6 @@ pub(crate) fn list_row_marked<F: Fn(&mut Workspace) + Send + Sync + 'static>(
 ) -> impl WidgetView<Workspace> + use<F> {
     let style = ControlStyle::new(pal, ControlKind::Row).selected(pal, active);
     let fg = style.ink();
-    let trailing_color = style.secondary_ink(pal);
     sized_box(
         button(
             style,
@@ -607,12 +654,12 @@ pub(crate) fn list_row_marked<F: Fn(&mut Workspace) + Send + Sync + 'static>(
                         .flex(1.0),
                     label(trailing)
                         .text_size(pal.typography.body_size)
-                        .color(trailing_color),
+                        .color(fg),
                 ),
             ),
             move |app: &mut Workspace| on_click(app),
         )
-        .padding(masonry::properties::Padding::horizontal(Length::px(
+        .padding(Padding::horizontal(Length::px(
             crate::application::design::sidebar_row_inset(pal),
         ))),
     )
@@ -639,7 +686,7 @@ pub(crate) fn toggle<F: Fn(&mut Workspace) + Send + Sync + 'static>(
                 .color(style.ink()),
             move |app: &mut Workspace| on_click(app),
         )
-        .padding(masonry::properties::Padding::horizontal(Space::Md.length())),
+        .padding(Padding::horizontal(Space::Md.length())),
     )
     .dims(Dimensions::new(
         Dim::Auto,
@@ -694,7 +741,7 @@ pub(crate) fn primary_action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
                 .color(style.ink()),
             move |app: &mut Workspace| on_click(app),
         )
-        .padding(masonry::properties::Padding::horizontal(Space::Md.length())),
+        .padding(Padding::horizontal(Space::Md.length())),
     )
     .dims(Dimensions::new(
         Dim::Auto,
@@ -728,7 +775,7 @@ pub(crate) fn action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
                 );
             },
         )
-        .padding(masonry::properties::Padding::horizontal(Space::Md.length())),
+        .padding(Padding::horizontal(Space::Md.length())),
     )
     .dims(Dimensions::new(
         Dim::Auto,
@@ -755,16 +802,26 @@ where
         || "Clear glyph mark".to_owned(),
         |name| format!("Mark {name}"),
     );
-    let outline = pal.mark_outline.unwrap_or(pal.outline);
-    let selected_ring = pal.outline;
+    let is_dark = pal.window_theme() == winit::window::Theme::Dark;
+    let outline = if clear {
+        pal.field_outline
+    } else if is_dark {
+        pal.field()
+    } else {
+        pal.field_outline
+    };
+    let selected_ring = pal.text;
+    let panel_gap = pal.panel;
     let clear_ink = pal.editor_control_ink();
     let line = pal.stroke;
     let key = (
         color,
         selected,
         clear,
+        is_dark,
         outline,
         selected_ring,
+        panel_gap,
         clear_ink,
         line,
     );
@@ -773,31 +830,50 @@ where
             use masonry::imaging::Painter;
             use masonry::kurbo::{Circle, Rect, Stroke as Pen};
             let mut painter = Painter::new(scene);
-            let half = size.width.min(size.height) / 2.0;
-            let center = (half, half);
-            painter.fill(Circle::new(center, half), color).draw();
-            painter
-                .stroke(
-                    Circle::new(center, half - line / 2.0),
-                    &Pen::new(line),
-                    outline,
-                )
-                .draw();
+            let center = (size.width / 2.0, size.height / 2.0);
+            let outer_r = (size.width.min(size.height) / 2.0 - line).max(1.0);
             if selected {
+                // Crisp outer selection ring separated from the color dot by a clean panel gap.
+                let dot_r = (outer_r - MARK_SELECTED_RING_INSET).max(1.0);
                 painter
                     .stroke(
-                        Circle::new(center, half - MARK_SELECTED_RING_INSET - line / 2.0),
+                        Circle::new(center, outer_r - line / 2.0),
                         &Pen::new(line),
                         selected_ring,
                     )
                     .draw();
+                painter.fill(Circle::new(center, dot_r), color).draw();
+                if clear || !is_dark {
+                    painter
+                        .stroke(
+                            Circle::new(center, dot_r - line / 2.0),
+                            &Pen::new(line),
+                            outline,
+                        )
+                        .draw();
+                }
+            } else {
+                // Inset slightly from the canvas bounds so anti-aliasing never clips flat.
+                // On dark themes, colored dots sit clean and borderless; on light themes
+                // (and for the clear button), a subtle hairline keeps edges crisp.
+                let dot_r = (outer_r - line).max(1.0);
+                painter.fill(Circle::new(center, dot_r), color).draw();
+                if clear || !is_dark {
+                    painter
+                        .stroke(
+                            Circle::new(center, dot_r - line / 2.0),
+                            &Pen::new(line),
+                            outline,
+                        )
+                        .draw();
+                }
             }
             if clear {
                 let r = ControlSize::Dot.px() / 2.0;
                 icon_paint::paint(
                     &mut painter.as_dyn(),
                     "close",
-                    Rect::new(half - r, half - r, half + r, half + r),
+                    Rect::new(center.0 - r, center.1 - r, center.0 + r, center.1 + r),
                     clear_ink,
                 );
             }

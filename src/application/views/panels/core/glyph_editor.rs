@@ -27,7 +27,8 @@ pub(crate) fn overview(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             GridEvent::Selected { index, cmd, shift } => app.grid_pick(index, cmd, shift),
             GridEvent::Open(i) => app.open_glyph(i),
         },
-    ))
+    )
+    .visible_hint(app.axis_preview.visible_hint.clone()))
 }
 
 pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

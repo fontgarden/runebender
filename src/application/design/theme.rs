@@ -148,11 +148,17 @@ pub(crate) struct Palette {
     pub proof_strip: Color,
     pub field: Color,
     grid_background: Color,
+    /// Neutral surface of a glyph tile.
+    pub grid_cell_background: Color,
+    /// Neutral caption band used in the dot and bar mark styles.
+    pub grid_footer_background: Color,
     cell_shadow_color: Color,
     floating_pane_header: Color,
     slider_track_color: Color,
     pub text: Color,
     pub text_muted: Color,
+    /// Ink for the document path in the footer.
+    pub footer_ink: Color,
     /// Icon buttons in editor panels and footers: transformations, footer controls.
     control_ink: Color,
     /// Glyph previews and their captions in the glyph grid.
@@ -264,11 +270,14 @@ impl Palette {
             proof_strip: color(t.surface("proofStrip")),
             field: color(t.surface("field")),
             grid_background: color(t.surface("gridBackground")),
+            grid_cell_background: color(t.surface("gridCellBackground")),
+            grid_footer_background: color(t.surface("gridFooterBackground")),
             cell_shadow_color: color(t.surface("cellShadow")),
             floating_pane_header: color(t.surface("floatingPaneHeader")),
             slider_track_color: color(t.surface("sliderTrack")),
             text,
             text_muted: color(t.text("muted")),
+            footer_ink: color(t.text("footerInk")),
             control_ink: color(t.text("controlInk")),
             glyph_ink: color(t.text("glyph")),
             text_subdued: color(t.text("subdued")),
@@ -478,6 +487,11 @@ impl Palette {
         self.role("cellSelectedFill")
     }
 
+    /// A grid tile can use a different selected surface from a sidebar row.
+    pub(crate) fn selected_grid_cell_bg(&self) -> Color {
+        self.role("gridSelectedFill")
+    }
+
     /// Contrasting ink for selected controls, separate from glyph and sidebar labels.
     pub(crate) fn selected_ink(&self) -> Color {
         self.role("controlSelectedInk")
@@ -499,6 +513,14 @@ impl Palette {
             .copied()
             .or_else(|| self.mark("yellow"))
             .unwrap_or_else(|| self.selected_ink())
+    }
+
+    /// Selected preview ink can be brighter than the caption or sidebar label.
+    pub(crate) fn grid_selected_glyph_ink(&self, fallback: Color) -> Color {
+        self.roles
+            .get("gridSelectedGlyphInk")
+            .copied()
+            .unwrap_or(fallback)
     }
 
     /// The ground behind both glyph grids, recessed from the application surface.
@@ -576,8 +598,8 @@ impl Palette {
         page.field_outline = page.outline;
         page.focus_ring = ink;
         page.slider_track_color = page.outline;
-        page.slider_thumb = page.control;
-        page.slider_thumb_active = ink;
+        page.slider_thumb = page.panel;
+        page.slider_thumb_active = selected;
         for (name, color) in [
             ("proofInk", self.canvas),
             ("controlSelected", selected),

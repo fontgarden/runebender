@@ -126,10 +126,9 @@ floatingPaneHeader = "baseUi.06"
 # Slider rail behind its draggable handle; Gray uses two steps lighter than text.secondary.
 # The knob outline uses text.secondary.
 sliderTrack = "baseUi.03"
-# Normal slider knob fill: one step darker than the panel at 07.
-sliderThumb = "baseUi.06"
-# Focused or dragged slider knob fill: one step brighter than its normal fill.
-sliderThumbActive = "baseUi.07"
+# Slider thumb centers match the panel at rest.
+sliderThumb = "baseUi.07"
+sliderThumbActive = "baseUi.06"
 
 # Text and icon colors; kept separate from surface colors for contrast.
 [text]

@@ -542,16 +542,40 @@ impl FontModel {
 
     /// Whether these user-space axis values are the location of the active master.
     pub(crate) fn at_active_master(&self, values: &[f64]) -> bool {
-        match self.project.master_locations().get(self.active()) {
-            Some(master) => self.axes.iter().enumerate().all(|(index, axis)| {
-                // Axis values are user coordinates; the engine stores normalized locations.
-                let current =
-                    axis.user_to_normalized(values.get(index).copied().unwrap_or(axis.default));
-                let at = master.get(&axis.name).copied().unwrap_or(0.0);
-                (current - at).abs() < 1e-6
-            }),
-            None => true,
+        self.project
+            .master_locations()
+            .get(self.active())
+            .is_none_or(|master| self.matches_master_location(values, master))
+    }
+
+    /// Whether the complete axis location matches a source master.
+    pub(crate) fn at_master_location(&self, values: &[f64]) -> bool {
+        self.master_index_at_location(values).is_some()
+    }
+
+    /// Find the source at the full axis location, preferring the editable source on a tie.
+    pub(crate) fn master_index_at_location(&self, values: &[f64]) -> Option<usize> {
+        let masters = self.project.master_locations();
+        let active = self.active();
+        if masters
+            .get(active)
+            .is_some_and(|master| self.matches_master_location(values, master))
+        {
+            return Some(active);
         }
+        masters
+            .iter()
+            .position(|master| self.matches_master_location(values, master))
+    }
+
+    fn matches_master_location(&self, values: &[f64], master: &HashMap<String, f64>) -> bool {
+        self.axes.iter().enumerate().all(|(index, axis)| {
+            // Axis values are user coordinates; the engine stores normalized locations.
+            let current =
+                axis.user_to_normalized(values.get(index).copied().unwrap_or(axis.default));
+            let at = master.get(&axis.name).copied().unwrap_or(0.0);
+            (current - at).abs() < 1e-6
+        })
     }
 
     /// The drawn outlines of one master that is not active, by glyph name.
@@ -1746,6 +1770,9 @@ mod tests {
 
         assert_eq!(model.master_axis_values(0), vec![400.0]);
         assert_eq!(model.master_axis_values(1), vec![700.0]);
+        assert!(model.at_master_location(&[400.0]));
+        assert_eq!(model.master_index_at_location(&[700.0]), Some(1));
+        assert!(!model.at_master_location(&[550.0]));
         assert_eq!(model.source_geometry_comparison(1), Some((1, 0, 1)));
 
         std::fs::remove_dir_all(dir).expect("the fixture is removed");

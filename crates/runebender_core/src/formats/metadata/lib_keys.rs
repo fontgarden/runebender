@@ -91,6 +91,46 @@ pub fn write_babelfont_layer(
     glyph.lib.insert(BABELFONT_LAYER_KEY.into(), value.into());
 }
 
+const GLYPHS_BACKUP_LAYER_KEY: &str = "com.runebender.glyphs.backupLayer";
+
+/// The native ID and name behind a projected Glyphs backup.
+pub(crate) fn read_glyphs_backup_layer<'a>(
+    glyph: &'a norad::Glyph,
+    ufo_name: &str,
+    master: &str,
+) -> Option<(&'a str, &'a str)> {
+    let value = glyph.lib.get(GLYPHS_BACKUP_LAYER_KEY)?.as_dictionary()?;
+    if value.get("ufoName")?.as_string()? != ufo_name || value.get("master")?.as_string()? != master
+    {
+        return None;
+    }
+    Some((
+        value.get("id")?.as_string()?,
+        value.get("name")?.as_string()?,
+    ))
+}
+
+/// Keep the original identity even when a UFO layer needs a distinct name.
+pub(crate) fn write_glyphs_backup_layer(
+    glyph: &mut norad::Glyph,
+    ufo_name: &str,
+    master: &str,
+    id: &str,
+    name: &str,
+) {
+    let value: plist::Dictionary = [
+        ("id", plist::Value::from(id)),
+        ("master", plist::Value::from(master)),
+        ("name", plist::Value::from(name)),
+        ("ufoName", plist::Value::from(ufo_name)),
+    ]
+    .into_iter()
+    .collect();
+    glyph
+        .lib
+        .insert(GLYPHS_BACKUP_LAYER_KEY.into(), value.into());
+}
+
 pub use crate::font::proposal::PROPOSAL_BASE_KEY;
 
 /// Read a proposal's base revision, including an empty revision for a malformed record.

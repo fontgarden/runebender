@@ -154,6 +154,7 @@ pub fn describe(tool: agent::Tool, surface: ToolSurface) -> ToolDescriptor {
         }
         ("editor_sessions", ToolSurface::Live) => Some(editor_sessions_schema()),
         ("export_proof", ToolSurface::Live) => Some(export_proof_schema()),
+        ("trace_image_proposal", ToolSurface::Live) => Some(trace_image_proposal_schema()),
         ("graph_apply", ToolSurface::Live) => {
             super::agent_edit::results::response_schema("agent_apply").map(operation_result_schema)
         }
@@ -218,7 +219,7 @@ fn effects_for(name: &str, surface: ToolSurface) -> Option<ToolEffects> {
             }
             "graph_run" | "graph_trace" => ToolEffects::session().local_code().idempotent(),
             "experiment_kern" => ToolEffects::session().destructive(),
-            "propose_edits" | "flag_glyph" => ToolEffects::document(),
+            "propose_edits" | "flag_glyph" | "trace_image_proposal" => ToolEffects::document(),
             "proposal_discard" => ToolEffects::document().destructive(),
             "proposal_install"
             | "experiment_apply"
@@ -445,6 +446,23 @@ fn export_proof_schema() -> Value {
     }))
 }
 
+fn trace_image_proposal_schema() -> Value {
+    result_schema(json!({
+        "type":"object",
+        "properties":{
+            "ok":{"const":true},
+            "mode":{"type":"string"},
+            "profile":{"type":"string"},
+            "task":{"type":"string"},
+            "staged":{"type":"boolean"},
+            "glyphs":{"type":"array","items":{"type":"object"}},
+            "saved":{"const":false}
+        },
+        "required":["ok","mode","profile","task","staged","glyphs","saved"],
+        "additionalProperties":true
+    }))
+}
+
 /// Additional tools supplied by the live MCP host rather than the editor engine.
 pub fn live_host_tools() -> Vec<agent::Tool> {
     vec![
@@ -452,6 +470,41 @@ pub fn live_host_tools() -> Vec<agent::Tool> {
             name: "export_proof".into(),
             description: "Export an explicit live or branch glyph/text proof using Designbot. Writes a new PNG or PDF file; refuses overwrite. Does not save the font. Supply either glyphs or text, a new filename ending in .png or .pdf inside the host-configured proof directory, and the matching format.".into(),
             parameters: json!({"type":"object","properties":{"source":{"type":"integer","minimum":0},"expected_document_epoch":{"type":"string"},"branch":{"type":"string"},"layer":{"type":"string"},"glyphs":{"type":"array","items":{"type":"string"}},"text":{"type":"string"},"output":{"type":"string"},"format":{"enum":["png","pdf"]}},"required":["output","format"],"additionalProperties":false}),
+        },
+        agent::Tool {
+            name: "trace_image_proposal".into(),
+            description: "Trace a local PNG/raster image (such as a Nano Banana generated strip, single glyph, or batch contact sheet) in-process with img2bez, calibrate it to the open master's font metrics, and stage the traced outline(s) as purple draft proposal(s). Never saves the font. Mode 'strip' calibrates [left_ref] [target] [right_ref] automatically from the flanking reference glyphs; mode 'sheet' batch-traces multiple grid cells; mode 'single' fits an isolated glyph into a vertical band.".into(),
+            parameters: json!({
+                "type":"object",
+                "properties":{
+                    "image_path":{"type":"string","description":"Absolute or workspace-relative path to the local raster image (PNG/JPEG/WebP, up to 16 MiB)."},
+                    "mode":{"type":"string","enum":["single","strip","sheet"],"default":"strip"},
+                    "source":{"type":"integer","minimum":0,"description":"Stable source ID from project_info."},
+                    "glyph":{"type":"string","description":"Target glyph name (required for single and strip modes)."},
+                    "left_reference":{"type":"string","description":"Left flanking reference glyph name in strip mode (e.g. 'H' or 'n')."},
+                    "right_reference":{"type":"string","description":"Right flanking reference glyph name in strip mode (e.g. 'O' or 'o')."},
+                    "rows":{"type":"integer","minimum":1,"description":"Grid row count in sheet mode."},
+                    "cols":{"type":"integer","minimum":1,"description":"Grid column count in sheet mode."},
+                    "cells":{"type":"array","description":"Target cells to trace in sheet mode.","items":{"type":"object","properties":{"row":{"type":"integer","minimum":0},"col":{"type":"integer","minimum":0},"glyph":{"type":"string"},"lsb":{"type":"number"},"rsb":{"type":"number"}},"required":["row","col","glyph"]}},
+                    "reference_cell":{"type":"object","description":"Optional reference glyph cell inside the sheet for exact calibration.","properties":{"row":{"type":"integer","minimum":0},"col":{"type":"integer","minimum":0},"glyph":{"type":"string"}},"required":["row","col","glyph"]},
+                    "margin_px":{"type":"integer","minimum":0},
+                    "cell_inset_px":{"type":"integer","minimum":0},
+                    "baseline_ratio":{"type":"number"},
+                    "cap_height_ratio":{"type":"number"},
+                    "band_bottom":{"type":"number","description":"Bottom font y in single mode (defaults to 0)."},
+                    "band_top":{"type":"number","description":"Top font y in single mode (defaults to cap height)."},
+                    "lsb":{"type":"number","description":"Default left sidebearing in font units (default 64)."},
+                    "rsb":{"type":"number","description":"Default right sidebearing in font units (default 64)."},
+                    "profile":{"type":"string","enum":["clean","wild","photo"],"default":"clean"},
+                    "invert":{"type":"boolean","default":false},
+                    "filter_colored_guides":{"type":"boolean","default":true,"description":"Strip colored non-ink guide lines (e.g. cyan baselines/grid) before tracing."},
+                    "task":{"type":"string","description":"Unique proposal task name (defaults to 'trace_<glyph>' or 'trace_sheet')."},
+                    "reason":{"type":"string","description":"Design intent recorded on the proposal."},
+                    "stage":{"type":"boolean","default":true,"description":"Stage traced glyphs via propose_edits when true; return contours only when false."}
+                },
+                "required":["image_path"],
+                "additionalProperties":false
+            }),
         },
         agent::Tool {
             name: "editor_sessions".into(),

@@ -5,8 +5,8 @@
 
 use crate::application::design;
 use crate::application::state::font_model as model;
-use crate::application::views::modes::glyph_grid::{Cell, CellMetrics};
 use crate::application::state::workspace::{FilteredKey, Mode, Sel, Sort, Workspace};
+use crate::application::views::modes::glyph_grid::{Cell, CellMetrics};
 use runebender::GlyphCategory;
 use runebender::outline::glyph_paths::round_units;
 use std::sync::Arc;
@@ -269,6 +269,7 @@ impl Workspace {
             cell,
             padding: 8.0,
             padding_y: 8.0,
+            align_panel_corners: true,
             captions_below: true,
             baseline_offset: Some(self.font.font_info().metrics.resolved().cap_height * 0.5),
             upm: self.font.units_per_em(),
@@ -282,6 +283,7 @@ impl Workspace {
             cell: self.rail_cell_size,
             padding: design::RAIL_GRID_INSET,
             padding_y: design::RAIL_GRID_INSET,
+            align_panel_corners: false,
             // A neural item has no code point to recognize it by, so it keeps its name.
             captions_below: self.font.project.is_neural(),
             baseline_offset: None,

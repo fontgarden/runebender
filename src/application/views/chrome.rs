@@ -232,7 +232,11 @@ fn document_readout(app: &Workspace, note: String) -> impl WidgetView<Workspace>
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let ink = app.palette.text_muted;
+    let ink = if note.is_empty() {
+        app.palette.footer_ink
+    } else {
+        app.palette.text_muted
+    };
     let text_size = app.palette.typography.body_size;
     let description = if note.is_empty() {
         name.clone()

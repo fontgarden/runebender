@@ -1078,16 +1078,14 @@ fn overview_axes_preview_and_return_to_the_editable_master() {
 }
 
 #[test]
-fn off_master_status_distinguishes_incompatible_glyphs() {
+fn off_master_preview_distinguishes_incompatible_glyphs() {
     let (dir, designspace) = two_master_designspace("incompatible-axis-status");
     let mut workspace = Workspace::open(&designspace).expect("the designspace opens");
     workspace.filters.filter = "A".into();
     workspace.new_glyph();
     workspace.set_axis(0, 550.0);
-    assert_eq!(
-        workspace.interpolation_status().as_deref(),
-        Some("interpolated")
-    );
+    assert!(!workspace.on_active_master());
+    assert!(workspace.font.incompatibility_detail("A").is_none());
 
     let source = workspace
         .font
@@ -1110,12 +1108,12 @@ fn off_master_status_distinguishes_incompatible_glyphs() {
         .expect("the second source outline changes");
     workspace.font.project.recheck_compat("A");
 
-    let status = workspace
-        .interpolation_status()
-        .expect("the off-master location has a status");
-    assert!(status.starts_with("Cannot interpolate:"));
-    assert!(status.contains("Regular 0c"));
-    assert!(status.contains("Bold 1c"));
+    let detail = workspace
+        .font
+        .incompatibility_detail("A")
+        .expect("the mismatched outlines have a diagnostic");
+    assert!(detail.contains("Regular"));
+    assert!(detail.contains("Bold"));
     assert!(workspace.interp_preview().is_none());
 
     std::fs::remove_dir_all(dir).expect("the designspace fixture is removed");
@@ -1870,6 +1868,69 @@ fn view_menu_commands_update_reference_masters_and_sample_text() {
     assert!(workspace.view.sizes && workspace.view.spans);
     workspace.dispatch(crate::application::command::AppAction::MeasureAllOff);
     assert!(!workspace.view.sizes && !workspace.view.spans);
+
+    std::fs::remove_dir_all(dir).expect("the designspace fixture is removed");
+}
+
+#[test]
+fn axis_drag_coalesces_and_commit_renders_exact_final_location() {
+    let (dir, designspace) = two_master_designspace("axis-coalesce");
+    let make_box_font = |x_max: f64| {
+        let mut font = norad::Font::new();
+        let mut glyph = norad::Glyph::new("A");
+        glyph.width = 600.0;
+        let pts = vec![
+            norad::ContourPoint::new(0.0, 0.0, norad::PointType::Line, false, None, None),
+            norad::ContourPoint::new(x_max, 0.0, norad::PointType::Line, false, None, None),
+            norad::ContourPoint::new(x_max, 700.0, norad::PointType::Line, false, None, None),
+            norad::ContourPoint::new(0.0, 700.0, norad::PointType::Line, false, None, None),
+        ];
+        glyph.contours.push(norad::Contour::new(pts, None));
+        font.default_layer_mut().insert_glyph(glyph);
+        font
+    };
+    make_box_font(100.0)
+        .save(dir.join("Regular.ufo"))
+        .expect("regular saves");
+    make_box_font(300.0)
+        .save(dir.join("Bold.ufo"))
+        .expect("bold saves");
+
+    let mut workspace = Workspace::open(&designspace).expect("the designspace opens");
+    let regular_outline = workspace.cells[0].outline.clone();
+
+    // First scrub event refreshes visible glyphs and arms the coalescing window.
+    workspace.set_axis_pair(0, 480.0, None, false);
+    assert_eq!(workspace.axis_values[0], 480.0);
+    assert!(!workspace.axis_preview.pending_visible);
+
+    // A second scrub event immediately inside the coalescing window updates axis values
+    // and preview_location right away, but defers heavy outline work.
+    workspace.set_axis_pair(0, 520.0, None, false);
+    assert_eq!(workspace.axis_values[0], 520.0);
+    assert!(workspace.axis_preview.pending_visible);
+
+    // Releasing the drag (`commit = true`) bypasses coalescing and renders the exact
+    // final location synchronously into the visible glyph cell.
+    workspace.set_axis_pair(0, 610.0, None, true);
+    assert_eq!(workspace.axis_values[0], 610.0);
+    assert!(!workspace.axis_preview.pending_visible);
+    let expected = workspace
+        .font
+        .project
+        .interpolated_outline_at(
+            &workspace.cells[0].name,
+            workspace.font.project.preview_location(),
+        )
+        .expect("interpolated outline at final release location");
+    assert_eq!(
+        kurbo::Shape::bounding_box(&*workspace.cells[0].outline),
+        kurbo::Shape::bounding_box(&expected),
+    );
+    assert_ne!(
+        kurbo::Shape::bounding_box(&*workspace.cells[0].outline),
+        kurbo::Shape::bounding_box(&*regular_outline),
+    );
 
     std::fs::remove_dir_all(dir).expect("the designspace fixture is removed");
 }

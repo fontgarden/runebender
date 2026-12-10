@@ -952,6 +952,37 @@ impl Project {
         })
     }
 
+    /// Interpolated contour points (on-curve, off-curve, and smooth flags) at `location`.
+    pub fn interpolated_contours_at(
+        &self,
+        glyph_name: &str,
+        location: &Location,
+    ) -> Result<Vec<Vec<(f64, f64, super::LayerPointType, bool)>>, InterpolationError> {
+        let layer = self
+            .try_interpolated_layer_at(glyph_name, location)
+            .map_err(|reason| InterpolationError::Outline {
+                glyph: glyph_name.to_owned(),
+                reason,
+            })?;
+        Ok(layer
+            .contours()
+            .map(|contour| {
+                contour
+                    .points
+                    .iter()
+                    .map(|point| {
+                        (
+                            point.position.x,
+                            point.position.y,
+                            point.point_type,
+                            point.smooth,
+                        )
+                    })
+                    .collect()
+            })
+            .collect())
+    }
+
     /// Interpolate resolved glyph-pair kerning, including each source's group fallback.
     pub fn interpolated_kerning_at(
         &self,

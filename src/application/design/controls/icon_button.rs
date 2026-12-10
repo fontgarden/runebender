@@ -287,7 +287,7 @@ impl Widget for IconWidget {
                     ctx.request_anim_frame();
                 }
                 Update::FocusChanged(true) if !ctx.is_hovered() => {
-                    self.hint_bounds = Some(hint.show(ctx));
+                    self.hint_bounds = Some(hint.show(ctx, self.tab));
                 }
                 Update::HoveredChanged(false)
                 | Update::FocusChanged(false)
@@ -314,7 +314,7 @@ impl Widget for IconWidget {
             if *wait >= 450_000_000 {
                 self.hover_wait_ns = None;
                 if let Some(hint) = &self.hint {
-                    self.hint_bounds = Some(hint.show(ctx));
+                    self.hint_bounds = Some(hint.show(ctx, self.tab));
                 }
             } else {
                 ctx.request_anim_frame();
@@ -601,6 +601,43 @@ mod tests {
                 .expect("the focused reference dot paints a halo");
             assert_eq!(halo.center(), center.into());
             assert!(halo.x0 > 0.0 && halo.y0 > 0.0 && halo.x1 < size && halo.y1 < size);
+        }
+    }
+
+    #[test]
+    fn rail_tab_hints_open_below_on_hover_and_focus() {
+        for hover in [true, false] {
+            let palette = Palette::load("gray");
+            let owner = CommandHintOwner::default();
+            let tab = NewWidget::new(IconWidget {
+                label: "Proof".into(),
+                tab: true,
+                hint: Some(CommandHint::new(&palette, "Proof", None, &owner)),
+                ..tool(None)
+            });
+            let id = tab.id();
+            // Leave enough space above for the normal command hint placement.
+            let root = Flex::column()
+                .with_fixed_spacer(Length::px(48.0))
+                .with_fixed(tab)
+                .prepare();
+            let mut harness =
+                TestHarness::create_with_size(default_property_set(), root, (160, 144));
+            if hover {
+                harness.mouse_move_to(id);
+                harness.animate_ms(450);
+            } else {
+                harness.focus_on(Some(id));
+            }
+            let hint = harness
+                .edit_widget_with_id(id, |tab| tab.ctx.get_attached_layer::<HintLayer>())
+                .expect("the rail tab shows a hint");
+            let bounds = |id| {
+                let widget = harness.get_widget_with_id(id);
+                let ctx = widget.ctx();
+                ctx.window_transform().transform_rect_bbox(ctx.border_box())
+            };
+            assert!(bounds(hint).y0 >= bounds(id).y1 + Space::Sm.px());
         }
     }
 

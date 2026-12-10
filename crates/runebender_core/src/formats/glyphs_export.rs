@@ -2158,9 +2158,10 @@ fn sync_backup_layers(
     template: Option<&Layer>,
     sparse: &[SparseLayer],
 ) {
+    use super::metadata::lib_keys::read_glyphs_backup_layer;
+
     let name = glyph.name.clone();
     let default_name = working.font.default_layer().name().to_string();
-    let mut kept: HashSet<String> = HashSet::new();
     let reserved = |name: &str| {
         name == default_name
             || sparse.iter().any(|s| s.name == name)
@@ -2170,32 +2171,59 @@ fn sync_backup_layers(
             || name.starts_with(PROJECTED_LAYER_PREFIX)
             || name.starts_with(['{', '[', ']'])
     };
-    for ufo_layer in working.font.layers.iter() {
-        let layer_name = ufo_layer.name().to_string();
-        if reserved(&layer_name) {
-            continue;
-        }
-        let Some(edited) = ufo_layer.get_glyph(name.as_str()) else {
-            continue;
-        };
-        kept.insert(layer_name.clone());
+    let edits: Vec<_> = working
+        .font
+        .layers
+        .iter()
+        .filter_map(|layer| {
+            let layer_name = layer.name().as_str();
+            if reserved(layer_name) {
+                return None;
+            }
+            let glyph = layer.get_glyph(name.as_str())?;
+            Some((
+                layer_name,
+                glyph,
+                read_glyphs_backup_layer(glyph, layer_name, master),
+            ))
+        })
+        .collect();
+    let identified: HashSet<_> = edits
+        .iter()
+        .filter_map(|(_, _, identity)| identity.map(|(id, _)| id))
+        .collect();
+    let mut kept = HashSet::new();
+    for (layer_name, edited, identity) in edits {
         let position = glyph.layers.iter().position(|layer| {
-            is_backup_layer(layer, master) && layer.name.as_deref() == Some(layer_name.as_str())
+            is_backup_layer(layer, master)
+                && identity.map_or_else(
+                    || {
+                        !identified.contains(layer.layer_id.as_str())
+                            && layer.name.as_deref() == Some(layer_name)
+                    },
+                    |(id, _)| layer.layer_id == id,
+                )
         });
         match position {
             Some(at) => {
                 let imported = before
                     .and_then(|before| layer_to_norad(original, before, &glyph.layers[at]).ok());
                 apply(&mut glyph.layers[at], edited, imported.as_ref());
+                kept.insert(glyph.layers[at].layer_id.clone());
             }
             None => {
                 let Some(template) = template else {
                     continue;
                 };
                 let mut layer = blank_layer(template, master);
-                layer.layer_id = backup_layer_id(master, &name, &layer_name);
+                let (id, original_name) = identity.map_or_else(
+                    || (backup_layer_id(master, &name, layer_name), layer_name),
+                    |(id, name)| (id.to_owned(), name),
+                );
+                kept.insert(id.clone());
+                layer.layer_id = id;
                 layer.associated_master_id = Some(master.to_owned());
-                layer.name = Some(layer_name);
+                layer.name = Some(original_name.to_owned());
                 apply(&mut layer, edited, None);
                 glyph.layers.push(layer);
             }
@@ -2204,10 +2232,8 @@ fn sync_backup_layers(
     // A backup layer that was read on open and is gone from the UFO was deleted.
     glyph.layers.retain(|layer| {
         !is_backup_layer(layer, master)
-            || layer
-                .name
-                .as_ref()
-                .is_some_and(|name| reserved(name) || kept.contains(name))
+            || layer.name.as_deref().is_some_and(reserved)
+            || kept.contains(&layer.layer_id)
             || before.is_none_or(|before| layer_to_norad(original, before, layer).is_err())
     });
 }
@@ -2984,6 +3010,73 @@ shapes = ("#,
             names.contains(&"Wide sketch") && names.contains(&"{500}"),
             "{names:?}"
         );
+    }
+
+    #[test]
+    fn duplicate_backup_names_keep_their_own_identity_on_repeated_saves() {
+        let text = SOURCE.replace(
+            "layerId = m01;\nshapes = (",
+            r#"associatedMasterId = m01; layerId = first; name = "Snapshot"; width = 620;
+}, {
+associatedMasterId = m01; layerId = second; name = "Snapshot"; width = 630;
+}, {
+associatedMasterId = m01; layerId = existing; name = "Snapshot (2)"; width = 640;
+}, {
+layerId = m01;
+shapes = ("#,
+        );
+        let (mut font, mut sources) = convert_source("duplicate-backups", &text);
+        let original = font.clone();
+        merge(&mut font, &sources, None).unwrap();
+        assert_eq!(
+            font, original,
+            "import aliases leave the source names intact"
+        );
+
+        let layers = &mut sources[0].font.layers;
+        assert_eq!(
+            layers
+                .get("Snapshot (2)")
+                .unwrap()
+                .get_glyph("A")
+                .unwrap()
+                .width,
+            640.
+        );
+        let second = layers
+            .get_mut("Snapshot (3)")
+            .unwrap()
+            .get_glyph_mut("A")
+            .unwrap();
+        assert_eq!(second.width, 630.);
+        second.width = 650.;
+        let first = layers.remove("Snapshot").unwrap();
+
+        let mut expected = original.clone();
+        expected.glyphs[0]
+            .layers
+            .retain(|layer| layer.layer_id != "first");
+        expected.glyphs[0].layers[0].width = 650.;
+        for _ in 0..2 {
+            merge(&mut font, &sources, None).unwrap();
+            assert_eq!(font, expected, "only the edited and deleted layers change");
+        }
+
+        // Undoing a deletion also keeps the native name and ID.
+        sources[0]
+            .font
+            .layers
+            .new_layer("Snapshot")
+            .unwrap()
+            .insert_glyph(first.get_glyph("A").unwrap().clone());
+        merge(&mut font, &sources, None).unwrap();
+        let restored = font.glyphs[0]
+            .layers
+            .iter()
+            .find(|layer| layer.layer_id == "first")
+            .unwrap();
+        assert_eq!(restored.name.as_deref(), Some("Snapshot"));
+        assert_eq!(restored.width, 620.);
     }
 
     #[test]

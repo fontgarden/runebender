@@ -167,6 +167,7 @@ fn update(workspace: &mut Workspace, job: BackgroundJob) {
             if workspace.font.project.preview_pending() {
                 let _ = workspace.font.project.request_preview();
             }
+            workspace.pump_preview_cells();
         }
         BackgroundJob::Proof => {}
         BackgroundJob::ProofFiles => {

@@ -84,8 +84,8 @@ floatingPaneHeader = "baseUi.01"
 sliderTrack = "baseUi.05"
 
 # Slider knob fills are separate from the track and outline colors.
-sliderThumb = "baseUi.00"
-sliderThumbActive = "baseUi.01"
+sliderThumb = "baseUi.01"
+sliderThumbActive = "baseUi.02"
 # Main-panel shadows in solid mode; glyph shadows use cellShadow above.
 panelShadow = "baseUi.00"
 

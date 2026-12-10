@@ -16,20 +16,24 @@ use std::path::{Path, PathBuf};
 mod agent;
 mod font;
 mod graph;
+mod hook;
 mod mcp;
 mod output;
 mod proof_check;
+mod sidecar;
 mod theme;
 
 use agent::{AgentAction, agent_command};
 use font::{
     BoldenArgs, CollapseMetaballsArgs, CompileArgs, ComposeArgs, FeaturesArgs, InfoArgs, ProofArgs,
-    ProposalAction, ProposeArgs, bolden, collapse_metaballs, compile, compose, features, info,
-    proof, proposal_command, propose,
+    ProposalAction, ProposeArgs, TraceArgs, bolden, collapse_metaballs, compile, compose, features,
+    info, proof, proposal_command, propose, trace,
 };
 use graph::{GraphAction, graph_command};
+use hook::{HookAction, hook_command};
 use mcp::{McpArgs, mcp_command};
 use output::{CliError, CommandOutput, CommandResult, emit, exit, push_line};
+use sidecar::{SidecarArgs, sidecar_command};
 use theme::{ThemeAction, theme_command};
 
 use clap::{Parser, Subcommand};
@@ -143,6 +147,15 @@ enum Command {
     /// Learn how much weight a heavier master adds, from glyphs drawn
     /// in both, and report what it would do to the rest.
     Bolden(BoldenArgs),
+    /// Trace a single glyph, calibrated 3-glyph strip, or batch contact sheet with `img2bez`.
+    Trace(TraceArgs),
+    /// Serve the embedded Runebender WASM editor and workspace bridge for Antigravity's sidecar pane.
+    Sidecar(SidecarArgs),
+    /// Pure-Rust lifecycle hook handlers for Antigravity (`hooks.json`).
+    Hook {
+        #[command(subcommand)]
+        action: HookAction,
+    },
 }
 
 fn thickness(outline: &Path, reference: f64, units_per_em: u32, out: &Path) -> CommandResult {
@@ -252,6 +265,9 @@ pub(crate) fn run() -> Startup {
         Command::Graph { action } => graph_command(action, json),
         Command::Propose(args) => emit(json, propose(args)),
         Command::Bolden(args) => emit(json, bolden(args)),
+        Command::Trace(args) => emit(json, trace(args)),
+        Command::Sidecar(args) => emit(json, sidecar_command(args)),
+        Command::Hook { action } => emit(true, hook_command(action)),
     };
     Startup::Exit(exit_code(code))
 }

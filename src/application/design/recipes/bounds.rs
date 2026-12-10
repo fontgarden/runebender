@@ -11,7 +11,7 @@ use xilem::WidgetView;
 use xilem::style::Style;
 use xilem::view::{FlexExt as _, sized_box, zstack};
 
-use super::{Workspace, column, icon_paint, input_typography, label, row, text_input};
+use super::{Workspace, column, icon_paint, input_typography, panel_value, row, text_input};
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
@@ -140,13 +140,7 @@ fn field(
     field: BoundsField,
     label_width: f64,
 ) -> impl WidgetView<Workspace> + use<> {
-    let caption = sized_box(
-        label(letter)
-            .text_size(pal.typography.body_size)
-            .text_alignment(masonry::TextAlign::End)
-            .color(pal.text_muted),
-    )
-    .dims(Dimensions::new(
+    let caption = sized_box(panel_value(pal, letter)).dims(Dimensions::new(
         Dim::Fixed(Length::px(label_width)),
         Dim::Auto,
     ));

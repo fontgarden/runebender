@@ -33,8 +33,8 @@
 //!
 //! # Known gaps
 //!
-//! - Backup layers of a master are read as UFO layers of the same name. Not read: the
-//!   background of a layer.
+//! - Backup layers of a master are read as UFO layers, with distinct names when a glyph
+//!   has several backups of the same name. The background of a layer is not read.
 //! - Feature records are projected into shared UFO feature text.
 //! - Open reports unsupported source data and failed glyphs.
 
@@ -251,31 +251,64 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
             text: plist_doc(&format!("<dict>\n{contents}</dict>")),
         });
 
-        // Backup layers of this master become UFO layers of the same name, one folder each.
+        // Keep ordinary backup names, including ones that could otherwise be used as aliases.
+        let backup_names: HashSet<_> = font
+            .glyphs
+            .iter()
+            .flat_map(|glyph| &glyph.layers)
+            .filter(|layer| is_backup_layer(layer, &master.id))
+            .filter_map(|layer| layer.name.as_deref())
+            .collect();
         let mut backups: BTreeMap<String, Vec<(&str, String)>> = BTreeMap::new();
         for glyph in &font.glyphs {
+            let mut used_names = HashSet::new();
             for layer in &glyph.layers {
-                let (name, brace) =
+                let (mut name, brace, backup) =
                     if let Some((name, brace)) = projected_layer(font, master, layer) {
-                        (name, brace)
-                    } else if is_backup_layer(layer, &master.id) {
-                        (layer.name.clone().expect("backup layers have a name"), None)
+                        (name, brace, None)
+                    } else if let Some(name) = layer
+                        .name
+                        .as_deref()
+                        .filter(|_| is_backup_layer(layer, &master.id))
+                    {
+                        (name.to_owned(), None, Some(name))
                     } else {
                         continue;
                     };
-                match layer_to_glif(font, glyph, layer) {
+                if let Some(original_name) = backup
+                    && used_names.contains(&name)
+                {
+                    name = (2_u64..)
+                        .map(|index| format!("{original_name} ({index})"))
+                        .find(|name| {
+                            !backup_names.contains(name.as_str()) && !used_names.contains(name)
+                        })
+                        .expect("there is an unused suffix");
+                }
+                let glif = layer_to_norad(font, glyph, layer).and_then(|mut out| {
+                    if let Some(original_name) = backup {
+                        super::metadata::lib_keys::write_glyphs_backup_layer(
+                            &mut out,
+                            &name,
+                            &master.id,
+                            &layer.layer_id,
+                            original_name,
+                        );
+                    }
+                    encode_glif(&out)
+                });
+                match glif {
                     Ok(xml) => {
-                        if let Some(location) = brace {
-                            brace_sources.insert((master.id.clone(), name.clone()), location);
-                        }
-                        let layers = backups.entry(name.clone()).or_default();
-                        if layers.iter().any(|(previous, _)| *previous == glyph.name) {
+                        if !used_names.insert(name.clone()) {
                             return Err(format!(
                                 "{} has more than one layer at {name}",
                                 glyph.name
                             ));
                         }
-                        layers.push((&glyph.name, xml));
+                        if let Some(location) = brace {
+                            brace_sources.insert((master.id.clone(), name.clone()), location);
+                        }
+                        backups.entry(name).or_default().push((&glyph.name, xml));
                     }
                     Err(e) => {
                         warnings.push(format!("{} ({master_name}, layer {name}): {e}", glyph.name));

@@ -331,6 +331,53 @@ pub(crate) struct AiToolsState {
     pub(crate) voice: voice::VoiceState,
 }
 
+/// Lock-free record of the filtered cell index range currently painted by the glyph grid.
+#[derive(Default)]
+pub(crate) struct VisibleCellsHint {
+    start: std::sync::atomic::AtomicUsize,
+    end: std::sync::atomic::AtomicUsize,
+}
+
+impl VisibleCellsHint {
+    pub(crate) fn set(&self, start: usize, end: usize) {
+        self.start.store(start, std::sync::atomic::Ordering::Relaxed);
+        self.end.store(end, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(crate) fn get(&self) -> (usize, usize) {
+        (
+            self.start.load(std::sync::atomic::Ordering::Relaxed),
+            self.end.load(std::sync::atomic::Ordering::Relaxed),
+        )
+    }
+}
+
+/// Coalesced preview-outline refresh state for axis drags and background catch-up.
+#[derive(Default)]
+pub(crate) struct AxisPreviewState {
+    pub(crate) visible_hint: Arc<VisibleCellsHint>,
+    /// When the last cell-outline pass ran on the UI thread.
+    pub(crate) last_refresh: Option<std::time::Instant>,
+    /// True when `axis_values` changed since the last visible-cell outline pass.
+    pub(crate) pending_visible: bool,
+    /// Next cell index in `Workspace::cells` needing fallback interpolation for the current location.
+    pub(crate) backfill_cursor: usize,
+    /// Whether off-screen cells still need background catch-up for the current preview location.
+    pub(crate) backfill_active: bool,
+    /// Whether the current `cells` outlines were already upgraded from the compiled preview font.
+    pub(crate) used_compiled: bool,
+}
+
+impl AxisPreviewState {
+    pub(crate) fn reset(&mut self) {
+        self.last_refresh = None;
+        self.pending_visible = false;
+        self.backfill_cursor = 0;
+        self.backfill_active = false;
+        self.used_compiled = false;
+    }
+}
+
 pub(crate) struct Workspace {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) notifications: notifications::Notifications,
@@ -378,6 +425,8 @@ pub(crate) struct Workspace {
     pub(crate) masters_map: bool,
     /// Which two designspace axes are mapped to X and Y in the Masters map when a font has 3+ axes.
     pub(crate) masters_map_axes: [usize; 2],
+    /// Coalesced preview-outline refresh state for axis drags.
+    pub(crate) axis_preview: AxisPreviewState,
     /// Writing direction for the text tool, or `None` for automatic.
     /// The chips that set it are in the title bar, which is why this is
     /// application state and not the buffer's.

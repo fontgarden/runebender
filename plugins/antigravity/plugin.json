@@ -1,0 +1,15 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "runebender",
+  "displayName": "Runebender",
+  "version": "0.2.0",
+  "description": "Type design inside Antigravity: live MCP tools, Nano Banana + img2bez missing-glyph drafting, session hooks, and an embedded Runebender sidecar editor.",
+  "homepage": "https://runebender.org",
+  "repository": "https://github.com/fontgarden/runebender",
+  "license": "Apache-2.0 OR MIT",
+  "suggestedPrompts": [
+    "Connect to my open font, read the active glyph and design context, and summarize what needs attention.",
+    "Draft a missing glyph using Nano Banana and img2bez calibrated against H and O, then show it in Proof view.",
+    "Run a spacing scan on the Regular source and show the most unusual sidebearing before proposing an edit."
+  ]
+}

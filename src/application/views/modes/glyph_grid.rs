@@ -273,6 +273,8 @@ pub(crate) struct CellMetrics {
     pub padding: f64,
     /// Vertical grid inset, independent from the horizontal rail inset.
     pub padding_y: f64,
+    /// Whether the grid begins at the surrounding panel's corners.
+    pub align_panel_corners: bool,
     /// Whether each row reserves a caption band below its thumbnail.
     pub captions_below: bool,
     /// Distance in font units from the preview center down to the shared baseline.
@@ -313,13 +315,17 @@ pub(crate) fn cell_of(font: &FontModel, index: usize, palette: &Palette) -> Cell
 fn cell_colors(palette: &Palette, mark: Option<Color>, selected: bool) -> (Color, Color, Color) {
     if selected {
         (
-            palette.selected_cell_bg(),
+            palette.selected_grid_cell_bg(),
             palette.selected_content_ink(),
             palette.outline,
         )
     } else if let Some(mark) = mark {
         if palette.mark_style.uses_footer_layout() {
-            (palette.panel, palette.glyph_ink, palette.outline)
+            (
+                palette.grid_cell_background,
+                palette.glyph_ink,
+                palette.outline,
+            )
         } else if palette.marks_filled {
             (
                 mark,
@@ -327,10 +333,14 @@ fn cell_colors(palette: &Palette, mark: Option<Color>, selected: bool) -> (Color
                 palette.mark_outline.unwrap_or(palette.outline),
             )
         } else {
-            (palette.panel, mark, mark)
+            (palette.grid_cell_background, mark, mark)
         }
     } else {
-        (palette.panel, palette.glyph_ink, palette.outline)
+        (
+            palette.grid_cell_background,
+            palette.glyph_ink,
+            palette.outline,
+        )
     }
 }
 
@@ -428,6 +438,7 @@ pub(crate) struct GridWidget {
     palette: Arc<Palette>,
     selected: Option<usize>,
     multi: Arc<std::collections::HashSet<usize>>,
+    visible_hint: Option<Arc<crate::application::state::workspace::VisibleCellsHint>>,
     scroll: f64,
     /// Unconsumed logical-pixel travel from a high-resolution trackpad.
     ///
@@ -994,6 +1005,12 @@ impl Widget for GridWidget {
         let total = rows.len();
         self.set_scroll_row(self.scroll_row(), total);
         let pal = &self.palette;
+        let tile_radius = if self.metrics.align_panel_corners {
+            let inset = self.inset_x().max(self.inset_y());
+            crate::application::design::areas::overview_tile_radius(pal, inset)
+        } else {
+            pal.corner_radius
+        };
         let encoded = self.encoded();
         painter.fill_rect(self.size.to_rect(), pal.grid_bg());
 
@@ -1014,6 +1031,19 @@ impl Widget for GridWidget {
         // Pixel rounding can leave room for the top edge of another row in
         // the bottom gutter. Only complete fitted rows belong to this viewport.
         let visible = self.visible_row_range();
+        if let Some(hint) = &self.visible_hint {
+            let first = rows
+                .get(visible.start)
+                .and_then(|row| row.first())
+                .map_or(0, |&(ci, _)| ci);
+            let last = visible
+                .end
+                .checked_sub(1)
+                .and_then(|idx| rows.get(idx))
+                .and_then(|row| row.last())
+                .map_or(first, |&(ci, _)| ci + 1);
+            hint.set(first, last);
+        }
         for (r, row) in rows
             .iter()
             .enumerate()
@@ -1044,7 +1074,7 @@ impl Widget for GridWidget {
                 } else {
                     GRID_CELL_SHADOW_OFFSET
                 };
-                let radius = pal.corner_radius.min(rect.width().min(rect.height()) / 2.0);
+                let radius = tile_radius.min(rect.width().min(rect.height()) / 2.0);
                 painter
                     .fill(
                         crate::application::design::hard_shadow_path(rect, radius, shadow_offset),
@@ -1094,7 +1124,7 @@ impl Widget for GridWidget {
                         } else {
                             painter.push_fill_clip(rect);
                         }
-                        painter.fill(footer_rect, pal.grid_bg()).draw();
+                        painter.fill(footer_rect, pal.grid_footer_background).draw();
                         painter.pop_clip();
                     }
                     if let Some(mark) = cell.mark {
@@ -1178,18 +1208,24 @@ impl Widget for GridWidget {
                 let preview_rect = Rect::new(rect.x0, rect.y0, rect.x1, rect.y1 - block);
                 let upm = self.metrics.upm.max(1.0);
                 let scale = 0.60 * (self.cell_height() - block) / upm;
+                let preview_ink = if picked {
+                    pal.grid_selected_glyph_ink(ink)
+                } else {
+                    ink
+                };
                 painter.push_fill_clip(preview_rect.inset(-1.0));
                 if !cell.outline.elements().is_empty() {
                     let preview =
                         self.preview_transform(preview_rect, &cell.outline, cell.advance, scale);
-                    // Glyphs and captions share the resolved tile ink: its
-                    // mark hue for outlined tiles, contrasting ink for filled ones.
-                    painter.fill(&*cell.outline, ink).transform(preview).draw();
+                    painter
+                        .fill(&*cell.outline, preview_ink)
+                        .transform(preview)
+                        .draw();
                 } else if let Some(reference) = empty_cell_reference(cell.codepoint) {
                     let preview =
                         self.preview_transform(preview_rect, &reference, 0.0, scale * upm / 1000.0);
                     painter
-                        .fill(&*reference, self.palette.grid_reference_ink(ink))
+                        .fill(&*reference, pal.grid_reference_ink(preview_ink))
                         .transform(preview)
                         .draw();
                 }
@@ -1514,7 +1550,19 @@ pub(crate) struct GridView<F> {
     palette: Arc<Palette>,
     selected: Option<usize>,
     multi: Arc<std::collections::HashSet<usize>>,
+    visible_hint: Option<Arc<crate::application::state::workspace::VisibleCellsHint>>,
     on_event: F,
+}
+
+impl<F> GridView<F> {
+    /// Record the painted visible cell range so axis previews can prioritize on-screen glyphs.
+    pub(crate) fn visible_hint(
+        mut self,
+        hint: Arc<crate::application::state::workspace::VisibleCellsHint>,
+    ) -> Self {
+        self.visible_hint = Some(hint);
+        self
+    }
 }
 
 pub(crate) fn grid<F, Workspace: 'static>(
@@ -1534,6 +1582,7 @@ where
         palette,
         selected,
         multi,
+        visible_hint: None,
         on_event,
     }
 }
@@ -1553,6 +1602,7 @@ where
             palette: self.palette.clone(),
             selected: self.selected,
             multi: self.multi.clone(),
+            visible_hint: self.visible_hint.clone(),
             scroll: 0.0,
             pixel_scroll_remainder: 0.0,
             size: Size::ZERO,
@@ -1597,6 +1647,7 @@ where
             element.widget.multi = self.multi.clone();
             changed = true;
         }
+        element.widget.visible_hint = self.visible_hint.clone();
         if changed {
             element.ctx.request_render();
             element.ctx.request_layout();
@@ -1632,9 +1683,13 @@ mod thumbnail_tests {
         // Exercise border and fill marks independently of the built-in theme's default.
         palette.mark_style = runebender::ui::theme::MarkStyle::Border;
         let mark = palette.mark("green").expect("green mark");
-        let unmarked = (palette.panel, palette.glyph_ink, palette.outline);
+        let unmarked = (
+            palette.grid_cell_background,
+            palette.glyph_ink,
+            palette.outline,
+        );
         let selected = (
-            palette.selected_cell_bg(),
+            palette.selected_grid_cell_bg(),
             palette.selected_content_ink(),
             palette.outline,
         );
@@ -1642,7 +1697,7 @@ mod thumbnail_tests {
         palette.marks_filled = false;
         assert_eq!(
             cell_colors(&palette, Some(mark), false),
-            (palette.panel, mark, mark)
+            (palette.grid_cell_background, mark, mark)
         );
         assert_eq!(cell_colors(&palette, None, false), unmarked);
         assert_eq!(cell_colors(&palette, Some(mark), true), selected);
@@ -1689,6 +1744,7 @@ mod thumbnail_tests {
                 cell: crate::application::design::RAIL_CELL_SIZE,
                 padding: crate::application::design::RAIL_GRID_INSET,
                 padding_y: crate::application::design::RAIL_GRID_INSET,
+                align_panel_corners: false,
                 captions_below: false,
                 baseline_offset: None,
                 upm: 1000.0,
@@ -1697,6 +1753,7 @@ mod thumbnail_tests {
             palette: Arc::new(Palette::load("gray")),
             selected: None,
             multi: Arc::default(),
+            visible_hint: None,
             scroll: 0.0,
             pixel_scroll_remainder: 0.0,
             size: Size::new(246.0, 538.0),

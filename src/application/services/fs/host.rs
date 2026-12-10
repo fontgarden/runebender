@@ -236,20 +236,9 @@ impl Workspace {
     ) -> Result<Self, String> {
         let modified = font.project.is_modified();
         let features_buf = font.feature_text().to_owned();
-        // A Glyphs or Fontra source opens through UFOs; say what the conversion left out.
-        let import_note = match font.project.import_warnings() {
-            [] => String::new(),
-            warnings => {
-                for warning in warnings {
-                    tracing::warn!(%warning, "Source import skipped an unreadable item");
-                }
-                format!(
-                    "Opened with {} unread item(s), listed in the terminal: {}",
-                    warnings.len(),
-                    warnings[0]
-                )
-            }
-        };
+        for warning in font.project.import_warnings() {
+            tracing::warn!(%warning, "Source import skipped an unreadable item");
+        }
         let theme_id = crate::application::services::themes::catalog().initial_id();
         let palette = Arc::new(Palette::load(theme_id));
         let cells = Arc::new(cells_of(&font, &palette));
@@ -356,6 +345,7 @@ impl Workspace {
             rail: Rail::Glyphs,
             masters_map: true,
             masters_map_axes: [0, 1],
+            axis_preview: crate::application::state::workspace::AxisPreviewState::default(),
             text_dir: None,
             text_feature_overrides: options
                 .text_features_disabled
@@ -480,7 +470,7 @@ impl Workspace {
             untitled: false,
             source_roots,
             source_fingerprint,
-            note: import_note,
+            note: String::new(),
             ui_actions: Vec::new(),
             ui_action_sequence: 0,
             view,

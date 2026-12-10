@@ -6,13 +6,13 @@
 
 use crate::application::design::recipes::{self, click, navigation, rows::TextField};
 use crate::application::design::{Ground, RAIL_CELL_MAX, RAIL_CELL_MIN};
+use crate::application::state::workspace::{Mode, Sel, Workspace};
 use crate::application::views::modes::glyph_grid::{GridEvent, grid};
 use crate::application::views::panels::chat::chat_panel;
 use crate::application::views::panels::local_ai::local_ai_panel;
 use crate::application::views::panels::scripts::scripts_panel;
-use crate::application::views::panels::sections::axes_section;
+use crate::application::views::panels::sections::{axes_section, masters_section};
 use crate::application::widgets::scroll_viewport::portal;
-use crate::application::state::workspace::{Mode, Sel, Workspace};
 use runebender::GlyphCategory;
 use std::sync::Arc;
 use xilem::WidgetView;
@@ -140,12 +140,12 @@ fn shapes_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 /// buttons, where the open one takes the panel's face and the others stay dimmer.
 fn rail_tabs(app: &Workspace, editing: bool) -> impl WidgetView<Workspace> + use<> {
     let tabs = [
-        Some(("glyph-grid", Rail::Glyphs, false)),
+        Some(("hyperpen", Rail::Glyphs, false)),
         editing.then_some(("shapes", Rail::Shapes, true)),
-        Some(("preview", Rail::Proof, false)),
-        Some(("shape-ai", Rail::LocalAi, false)),
-        Some(("send", Rail::Chat, true)),
-        Some(("list", Rail::Scripts, true)),
+        Some(("glyph-grid", Rail::Proof, false)),
+        Some(("invert", Rail::LocalAi, false)),
+        Some(("text", Rail::Chat, true)),
+        Some(("save", Rail::Scripts, true)),
     ]
     .into_iter()
     .flatten()
@@ -179,7 +179,8 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             GridEvent::Selected { index, cmd, shift } => app.grid_pick(index, cmd, shift),
             GridEvent::Open(index) => app.open_glyph(index),
         },
-    );
+    )
+    .visible_hint(app.axis_preview.visible_hint.clone());
     let status = navigation::scale_status(
         &app.palette,
         format!("{count} glyphs"),
@@ -187,7 +188,12 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         app.rail_cell_size,
         |app, value| app.rail_cell_size = value,
     );
-    navigation::filter_rail(&app.palette, glyph_search(app), view, Some(status))
+    let content = recipes::panel_stack((
+        axes_section(app, "Axes"),
+        masters_section(app),
+        view.flex(1.0),
+    ));
+    navigation::filter_rail(&app.palette, glyph_search(app), content, Some(status))
 }
 
 /// What a rail panel is called: the accessible name of its tab, and its name in tests and docs.
@@ -204,24 +210,18 @@ pub(crate) fn rail_name(rail: Rail, editing: bool) -> &'static str {
     }
 }
 
-/// Proofs read the current location, so the axis and master controls sit above them.
-/// A font without axes shows only the proofs.
+/// Proofs follow the location set in the glyph rail.
 fn proof_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use crate::application::views::modes::specimen::{glyph_specimen, spacing_canvas};
     let continuation = spacing_canvas(app);
     let has_continuation = continuation.is_some();
-    let content = recipes::panel_stack((
-        axes_section(app, "Axes"),
-        crate::application::views::panels::sections::masters_section(app),
-        glyph_specimen(app),
-        continuation.map(|view| view.flex(1.0)),
-    ));
+    let content =
+        recipes::panel_stack((glyph_specimen(app), continuation.map(|view| view.flex(1.0))));
     navigation::scroll_list(&app.palette, content, has_continuation)
 }
 
 pub(crate) fn editor_nav(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    // Each pane owns its inset: the grid fills the rail, Axes uses the section
-    // recipe, and standalone tool panes retain their own Region::Panel inset.
+    // Each pane owns its inset; the grid fills the space below Axes and Masters.
     let content = match app.rail {
         Rail::Glyphs => editor_glyph_rail(app).boxed(),
         Rail::Proof => proof_rail(app).boxed(),
@@ -454,9 +454,12 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     ];
     filters.extend(filter_rows.into_iter().map(|view| view.boxed()));
     let content = recipes::panel_stack((
+        axes_section(app, "Axes"),
+        masters_section(app),
         sidebar_group(app, "Categories", cat_rows),
         (!lang_rows.is_empty()).then(|| sidebar_group(app, "Global Scripts", lang_rows)),
         sidebar_group(app, "Filters", filters),
+        crate::application::views::modes::specimen::sidebar_basic_proof(app).flex(1.0),
     ));
     let query = app.filters.filter.trim();
     let create = (!query.is_empty() && app.font.index_of(query).is_none())

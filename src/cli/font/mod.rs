@@ -13,7 +13,9 @@ pub(super) mod qa;
 
 pub(super) use features::{ComposeArgs, FeaturesArgs, compose, features};
 pub(super) use inspection::{InfoArgs, PROOF_COLUMNS, ProofArgs, info, proof, proof_content};
-pub(super) use outlines::{BoldenArgs, CollapseMetaballsArgs, bolden, collapse_metaballs};
+pub(super) use outlines::{
+    BoldenArgs, CollapseMetaballsArgs, TraceArgs, bolden, collapse_metaballs, trace,
+};
 pub(super) use proposals::{
     ProposalAction, ProposalDiscardArgs, ProposalListArgs, ProposeArgs, find_font_ml,
     proposal_command, proposal_discard, proposal_list, propose,

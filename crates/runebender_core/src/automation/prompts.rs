@@ -87,6 +87,14 @@ const PROMPTS: &[Prompt] = &[
         arguments: &[],
         file: include_str!("../../../../skills/runebender-google-fonts-qa/SKILL.md"),
     },
+    Prompt {
+        name: "draft-glyph",
+        arguments: &[
+            ("glyphs", "Missing glyph name(s) to draft", true),
+            ("source", "Stable source id from project_info", false),
+        ],
+        file: include_str!("../../../../skills/runebender-draft-glyph/SKILL.md"),
+    },
 ];
 
 /// Every workflow, in the order clients list them.

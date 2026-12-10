@@ -13,10 +13,10 @@ name = "Dark Gray"
 "03" = "oklch(0.290 0 0)"
 "04" = "oklch(0.340 0 0)"
 "05" = "oklch(0.375 0 0)"
-"06" = "oklch(0.515 0 0)"
-"07" = "oklch(0.620 0 0)"
-"08" = "oklch(0.710 0 0)"
-"09" = "oklch(0.790 0 0)"
+"06" = "oklch(0.590 0 0)"
+"07" = "oklch(0.625 0 0)"
+"08" = "oklch(0.650 0 0)"
+"09" = "oklch(0.675 0 0)"
 
 [rainbow]
 marks = ["red", "orange", "yellow", "green", "blue", "purple", "pink"]
@@ -98,11 +98,13 @@ tabRail = "baseUi.01"
 inactiveTab = "baseUi.02"
 header = "baseUi.01"
 gridBackground = "baseUi.01"
+gridFooterBackground = "baseUi.02"
+gridCellBackground = "oklch(0.270 0 0)"
 cellShadow = "baseUi.00"
 floatingPaneHeader = "baseUi.03"
-sliderTrack = "baseUi.04"
-sliderThumb = "baseUi.08"
-sliderThumbActive = "baseUi.09"
+sliderTrack = "oklch(0.425 0 0)"
+sliderThumb = "baseUi.02"
+sliderThumbActive = "baseUi.03"
 panelShadow = "baseUi.00"
 
 [text]
@@ -112,21 +114,23 @@ secondary = "baseUi.08"
 muted = "baseUi.07"
 subdued = "baseUi.06"
 overlay = "baseUi.09"
-# Calmer neutral ink for unselected glyphs; selected glyphs brighten to baseUi.09.
-glyph = "baseUi.08"
+# Neutral ink for unselected glyph previews.
+glyph = "baseUi.07"
 headerInk = "baseUi.09"
-headerMutedInk = "baseUi.07"
+headerMutedInk = "baseUi.06"
+footerInk = "baseUi.06"
 
 [roles]
-# Monochrome pro-tool chrome: baseUi handles all UI selection, tabs, headers, and focus.
-# Color is reserved for semantic glyph marks and edit-canvas points/diagnostics.
+# The selected glyph tile uses a lighter neutral outline.
 gridSelected = "baseUi.08"
+gridSelectedGlyphInk = "oklch(0.780 0 0)"
 cellSelectedFill = "baseUi.03"
+gridSelectedFill = "baseUi.04"
 cellSelectedInk = "baseUi.09"
 selectedContentInk = "baseUi.09"
 controlSelected = "baseUi.03"
 controlSelectedInk = "baseUi.09"
-controlSelectedOutline = "baseUi.06"
+controlSelectedOutline = "oklch(0.425 0 0)"
 focusRing = "baseUi.09"
 headerActiveInk = "baseUi.09"
 designGridFine = "baseUi.02"
@@ -159,7 +163,7 @@ metricsLine = "baseUi.04"
 readonlyPoint = "baseUi.07"
 continuityG2 = "rainbowUi.blue.base"
 continuityG1 = "rainbowUi.yellow.base"
-continuityLine = "baseUi.06"
+continuityLine = "oklch(0.515 0 0)"
 continuityKink = "rainbowUi.red.base"
 
 [window]

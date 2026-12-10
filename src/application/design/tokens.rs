@@ -171,10 +171,26 @@ pub(crate) const RAIL_TAB_INSET: f64 = 6.0;
 /// above the rail's bottom keyline.
 pub(crate) const RAIL_TAB_BUTTON_HEIGHT: f64 =
     RAIL_TAB_HEIGHT - 2.0 * RAIL_TAB_INSET - Stroke::Hairline.px();
+/// Compensate for the space above the title's ink inside its centered button.
+pub(crate) fn section_top_inset(pal: &super::theme::Palette) -> f64 {
+    let inset = pal.layout.panel_inset;
+    inset - Space::Sm.px().min(inset / 2.0)
+}
+
+/// Reduce padding below the final row, whose own line box already adds clearance.
+pub(crate) fn section_bottom_inset(pal: &super::theme::Palette, open: bool) -> f64 {
+    if open {
+        let inset = pal.layout.panel_inset;
+        inset - Space::Xs.px().min(inset / 2.0)
+    } else {
+        section_top_inset(pal)
+    }
+}
+
 /// Content height that keeps a collapsed node group aligned with the opposite rail.
 pub(crate) fn node_section_header(pal: &super::theme::Palette) -> f64 {
-    (RAIL_TAB_HEIGHT - 2.0 * pal.layout.panel_inset - pal.stroke)
-        .max(pal.typography.title_line_height())
+    (RAIL_TAB_HEIGHT - section_top_inset(pal) - section_bottom_inset(pal, false) - pal.stroke)
+        .max(pal.typography.body_line_height())
 }
 /// Target thumbnail size and compact grid inset; the fitted cells use whole pixels.
 pub(crate) const RAIL_CELL_SIZE: f64 = 44.0;
@@ -201,6 +217,8 @@ pub(crate) const PANEL_SLIDER_MIN_WIDTH: f64 = ControlSize::Control.px() * 2.0;
 pub(crate) const SLIDER_READOUT_EM: f64 = 4.5;
 /// Radius shared by stock sliders and the separate thumb keyline drawn over them.
 pub(crate) const SLIDER_THUMB_RADIUS: f64 = 7.0;
+/// Radius of the dot that marks a master location inside an axis slider thumb.
+pub(crate) const SLIDER_MASTER_DOT_RADIUS: f64 = 2.0;
 /// Thickness of neutral slider tracks, independent of thumb size and hit area.
 pub(crate) const SLIDER_TRACK_THICKNESS: f64 = 2.0;
 /// Square size shared by the overview footer's five icon controls.
@@ -354,6 +372,8 @@ impl ControlSize {
 /// once, with its reason, rather than calling `with_alpha` on a literal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Alpha {
+    /// Solid ink for lines that can overlap.
+    Opaque,
     /// A control that cannot be used now: its ink and outline.
     Disabled,
     /// Selected text behind its glyphs, light enough to keep them legible.
@@ -382,6 +402,7 @@ impl Alpha {
     /// The opacity, 0 to 1.
     pub(crate) const fn value(self) -> f32 {
         match self {
+            Self::Opaque => 1.0,
             Self::Disabled => 0.4,
             Self::TextSelection => 0.35,
             Self::Shadow => 0.5,

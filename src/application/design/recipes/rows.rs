@@ -167,6 +167,8 @@ pub(crate) struct SliderOptions {
     pub(crate) accessibility_name: Option<String>,
     pub(crate) axis_position: Option<AxisPosition>,
     pub(crate) pointer_snap: Option<SliderSnap>,
+    /// Compact columns shared by every slider in a group, in logical pixels.
+    pub(crate) columns: Option<(f64, f64)>,
 }
 
 /// One icon command in reading order. Its caller supplies the existing command's intent and state.
@@ -430,6 +432,20 @@ pub(crate) fn section_of(
     super::panel_section(app, key, title, body_of(app, groups))
 }
 
+/// Add a little clearance below a slider group whose last row centers its ink.
+pub(crate) fn slider_section(
+    app: &Workspace,
+    key: &'static str,
+    title: &str,
+    groups: Vec<Group>,
+) -> super::PanelSection<impl WidgetView<Workspace> + use<>> {
+    let body = sized_box(body_of(app, groups)).padding(masonry::properties::Padding {
+        bottom: Length::px((app.palette.layout.panel_inset / 2.0).min(Space::Xs.px())),
+        ..Default::default()
+    });
+    super::panel_section(app, key, title, body)
+}
+
 /// A section with the compact node inspector's header-height exception.
 pub(crate) fn section_of_with_header_height(
     app: &Workspace,
@@ -492,7 +508,7 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
     match item {
         Row::Specimen(view) => view,
         Row::DesignspaceMap { model, on_event } => {
-            designspace_map((**pal).clone(), model, on_event).boxed()
+            designspace_map(pal.clone(), model, on_event).boxed()
         }
         Row::Meta { text, tone } => panel_text(
             text,
@@ -1083,9 +1099,16 @@ fn details(
 
 /// The shared leading column for dropdowns, sliders, and inline fields.
 fn inline_label(pal: &Palette, caption: String) -> impl WidgetView<Workspace> + use<> {
-    sized_box(panel_label(pal, caption).prop(masonry::properties::LineBreaking::WordWrap)).dims(
-        Dimensions::new(Dim::Fixed(Length::px(pal.layout.label_width)), Dim::Auto),
-    )
+    inline_label_at_width(pal, caption, pal.layout.label_width)
+}
+
+fn inline_label_at_width(
+    pal: &Palette,
+    caption: String,
+    width: f64,
+) -> impl WidgetView<Workspace> + use<> {
+    sized_box(panel_label(pal, caption).prop(masonry::properties::LineBreaking::WordWrap))
+        .dims(Dimensions::new(Dim::Fixed(Length::px(width)), Dim::Auto))
 }
 
 /// The closed row of a [`Row::Dropdown`] and, while it is open, its list of choices.
@@ -1258,7 +1281,12 @@ fn slider(
         accessibility_name,
         axis_position,
         pointer_snap,
+        columns,
     } = options;
+    let (label_width, readout_width) = columns.unwrap_or((
+        pal.layout.label_width,
+        f64::from(pal.typography.body_size) * SLIDER_READOUT_EM,
+    ));
     let on_drag = drag.as_ref().map(|drag| drag.on_change.clone());
     let slider = gesture_slider(
         pal,
@@ -1285,7 +1313,7 @@ fn slider(
     row(
         Region::Inline,
         (
-            inline_label(pal, caption_text),
+            inline_label_at_width(pal, caption_text, label_width),
             slider
                 .dims(Dimensions::new(
                     Dim::Fixed(Length::px(PANEL_SLIDER_MIN_WIDTH)),
@@ -1297,9 +1325,7 @@ fn slider(
                     .prop(masonry::properties::LineBreaking::Clip),
             )
             .dims(Dimensions::new(
-                Dim::Fixed(Length::px(
-                    f64::from(pal.typography.body_size) * SLIDER_READOUT_EM,
-                )),
+                Dim::Fixed(Length::px(readout_width)),
                 Dim::Auto,
             )),
         ),

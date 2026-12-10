@@ -1,0 +1,8 @@
+{
+  "command": "runebender",
+  "args": ["sidecar", "--serve"],
+  "restart_policy": "on-failure",
+  "has_web_ui": true,
+  "ui_entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+  "display_name": "Runebender Editor"
+}

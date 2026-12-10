@@ -64,7 +64,6 @@ fn frame_budget_report() {
             cost("related", || glyph_editor_info::related_section(app));
             cost("axes", || sections::axes_section(app, "Axes"));
             cost("measure", || sections::measure_section(app));
-            cost("interpolation status", || app.interpolation_status());
             cost("preview request", || app.font.preview_font());
         } else {
             cost("font info", || sections::font_info_section(app));

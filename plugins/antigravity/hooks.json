@@ -1,0 +1,25 @@
+{
+  "runebender-session-context": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "runebender hook session-context",
+        "timeout": 5
+      }
+    ]
+  },
+  "runebender-live-ufo-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "runebender hook guard-live-ufo",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -17,7 +17,9 @@ use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Color, Pod, ViewCtx};
 
 use crate::application::design::theme::Palette;
-use crate::application::design::{SLIDER_THUMB_RADIUS, SLIDER_TRACK_THICKNESS};
+use crate::application::design::{
+    SLIDER_MASTER_DOT_RADIUS, SLIDER_THUMB_RADIUS, SLIDER_TRACK_THICKNESS,
+};
 use crate::application::state::workspace::Workspace;
 
 #[derive(Debug, PartialEq)]
@@ -25,12 +27,38 @@ pub(crate) struct GestureEnded {
     cancelled: bool,
 }
 
+/// Whether the full designspace location coincides with a master.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AxisPosition {
+    Master,
+    BetweenMasters,
+}
+
+/// Pointer-only snap targets and their distance in slider units.
+pub(crate) struct SliderSnap {
+    pub(crate) values: Vec<f64>,
+    pub(crate) tolerance: f64,
+}
+
+impl SliderSnap {
+    fn snap(&self, value: f64) -> f64 {
+        self.values
+            .iter()
+            .copied()
+            .map(|target| (target, (target - value).abs()))
+            .filter(|(_, distance)| *distance <= self.tolerance)
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map_or(value, |(target, _)| target)
+    }
+}
+
 /// The overpainted thumb and its keyboard-focus ring follow the active theme.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct ThumbStyle {
     outline: Color,
     fill: Color,
-    active_fill: Color,
+    hover_fill: Color,
+    drag_fill: Color,
     stroke: f64,
     focus: Color,
     focus_width: f64,
@@ -39,8 +67,10 @@ struct ThumbStyle {
 pub(crate) struct GestureSliderWidget {
     child: WidgetPod<Slider>,
     pointer_down: bool,
+    pointer_focus: bool,
     value_from_pointer: bool,
     accessibility_name: Option<String>,
+    axis_position: Option<AxisPosition>,
     min: f64,
     max: f64,
     value: f64,
@@ -99,7 +129,7 @@ impl Widget for GestureSliderWidget {
             ((self.value - self.min) / (self.max - self.min).max(f64::EPSILON)).clamp(0.0, 1.0);
         let width = ctx.content_box().width();
         let thumb_x = SLIDER_THUMB_RADIUS + progress * (width - SLIDER_THUMB_RADIUS * 2.0).max(0.0);
-        let focused = ctx.has_focus_target() && !ctx.is_disabled();
+        let focused = ctx.has_focus_target() && !self.pointer_focus && !ctx.is_disabled();
         let stroke = if focused {
             self.thumb.focus_width
         } else {
@@ -110,30 +140,44 @@ impl Widget for GestureSliderWidget {
             (thumb_x, ctx.content_box().height() / 2.0),
             SLIDER_THUMB_RADIUS - stroke / 2.0,
         );
-        let outline = if ctx.is_disabled() {
-            self.thumb
-                .outline
-                .with_alpha(crate::application::design::Alpha::Disabled.value())
-        } else if focused {
+        let outline = if focused {
             self.thumb.focus
         } else {
             self.thumb.outline
         };
-        let fill = if self.pointer_down || ctx.has_focus_target() {
-            self.thumb.active_fill
+        let dragging = self.pointer_down && !ctx.is_disabled();
+        let fill = if dragging {
+            self.thumb.drag_fill
+        } else if ctx.has_hovered() && !ctx.is_disabled() {
+            self.thumb.hover_fill
         } else {
             self.thumb.fill
         };
-        let fill = if ctx.is_disabled() {
-            fill.with_alpha(crate::application::design::Alpha::Disabled.value())
-        } else {
-            fill
+        let dim_if_disabled = |color: Color| {
+            if ctx.is_disabled() {
+                color.with_alpha(crate::application::design::Alpha::Disabled.value())
+            } else {
+                color
+            }
         };
         // Cover the stock knob before painting the themed keyline or focus ring.
         painter
-            .fill(Circle::new(thumb.center, SLIDER_THUMB_RADIUS), fill)
+            .fill(
+                Circle::new(thumb.center, SLIDER_THUMB_RADIUS),
+                dim_if_disabled(fill),
+            )
             .draw();
-        painter.stroke(thumb, &Stroke::new(stroke), outline).draw();
+        painter
+            .stroke(thumb, &Stroke::new(stroke), dim_if_disabled(outline))
+            .draw();
+        if self.axis_position == Some(AxisPosition::Master) {
+            painter
+                .fill(
+                    Circle::new(thumb.center, SLIDER_MASTER_DOT_RADIUS),
+                    dim_if_disabled(outline),
+                )
+                .draw();
+        }
     }
 
     fn on_pointer_event(
@@ -155,6 +199,7 @@ impl Widget for GestureSliderWidget {
                 ..
             }) => {
                 self.pointer_down = true;
+                self.pointer_focus = true;
                 self.value_from_pointer = true;
             }
             PointerEvent::Move(_) if self.pointer_down => {
@@ -177,11 +222,15 @@ impl Widget for GestureSliderWidget {
 
     fn on_text_event(
         &mut self,
-        _: &mut EventCtx<'_>,
+        ctx: &mut EventCtx<'_>,
         _: &mut PropertiesMut<'_>,
         event: &TextEvent,
     ) {
         if matches!(event, TextEvent::Keyboard(_)) {
+            if self.pointer_focus {
+                self.pointer_focus = false;
+                ctx.request_post_paint();
+            }
             self.value_from_pointer = false;
         }
     }
@@ -196,9 +245,14 @@ impl Widget for GestureSliderWidget {
     }
 
     fn update(&mut self, ctx: &mut UpdateCtx<'_>, _: &mut PropertiesMut<'_>, event: &Update) {
+        if matches!(event, Update::ChildFocusChanged(false)) {
+            self.pointer_focus = false;
+        }
         if matches!(
             event,
-            Update::ChildFocusChanged(_) | Update::DisabledChanged(_)
+            Update::ChildFocusChanged(_)
+                | Update::ChildHoveredChanged(_)
+                | Update::DisabledChanged(_)
         ) {
             ctx.request_post_paint();
         }
@@ -211,6 +265,12 @@ impl Widget for GestureSliderWidget {
     fn accessibility(&mut self, _: &mut AccessCtx<'_>, _: &PropertiesRef<'_>, node: &mut Node) {
         if let Some(name) = &self.accessibility_name {
             node.set_label(name.clone());
+        }
+        if let Some(position) = self.axis_position {
+            node.set_description(match position {
+                AxisPosition::Master => "At a master",
+                AxisPosition::BetweenMasters => "Between masters",
+            });
         }
     }
 
@@ -225,6 +285,8 @@ pub(crate) struct GestureSliderView<F, E> {
     value: f64,
     step: Option<f64>,
     accessibility_name: Option<String>,
+    axis_position: Option<AxisPosition>,
+    pointer_snap: Option<SliderSnap>,
     track: Color,
     thumb: ThumbStyle,
     on_change: F,
@@ -246,20 +308,24 @@ where
     F: Fn(&mut Workspace, f64, bool) + Send + Sync + 'static,
     E: Fn(&mut Workspace, bool) + Send + Sync + 'static,
 {
+    let stroke = pal.stroke.max(SLIDER_TRACK_THICKNESS);
     GestureSliderView {
         min,
         max,
         value,
         step: None,
         accessibility_name: None,
+        axis_position: None,
+        pointer_snap: None,
         track: pal.slider_track(),
         thumb: ThumbStyle {
-            outline: pal.handle_line,
+            outline: pal.text_muted,
             fill: pal.slider_thumb,
-            active_fill: pal.slider_thumb_active,
-            stroke: pal.stroke,
+            hover_fill: pal.slider_thumb_active,
+            drag_fill: pal.slider_thumb.lerp_rect(pal.text_muted, 0.55),
+            stroke,
             focus: pal.focus_ring,
-            focus_width: pal.stroke_emphasis.max(pal.stroke),
+            focus_width: pal.stroke_emphasis.max(stroke),
         },
         on_change,
         on_end,
@@ -267,8 +333,13 @@ where
 }
 
 impl<F, E> GestureSliderView<F, E> {
-    pub(crate) fn track_color(mut self, color: Color) -> Self {
-        self.track = color;
+    pub(crate) fn axis_position(mut self, position: Option<AxisPosition>) -> Self {
+        self.axis_position = position;
+        self
+    }
+
+    pub(crate) fn pointer_snap(mut self, snap: Option<SliderSnap>) -> Self {
+        self.pointer_snap = snap;
         self
     }
 
@@ -316,8 +387,10 @@ where
             ctx.create_pod(GestureSliderWidget {
                 child: child.new_widget.to_pod(),
                 pointer_down: false,
+                pointer_focus: false,
                 value_from_pointer: false,
                 accessibility_name: self.accessibility_name.clone(),
+                axis_position: self.axis_position,
                 min: self.min,
                 max: self.max,
                 value: self.value,
@@ -338,6 +411,11 @@ where
         if self.accessibility_name != prev.accessibility_name {
             element.widget.accessibility_name = self.accessibility_name.clone();
             element.ctx.request_accessibility_update();
+        }
+        if self.axis_position != prev.axis_position {
+            element.widget.axis_position = self.axis_position;
+            element.ctx.request_accessibility_update();
+            element.ctx.request_post_paint();
         }
         if self.min != prev.min
             || self.max != prev.max
@@ -385,14 +463,27 @@ where
         &self,
         _: &mut Self::ViewState,
         message: &mut MessageCtx,
-        element: Mut<'_, Self::Element>,
+        mut element: Mut<'_, Self::Element>,
         app: &mut Workspace,
     ) -> MessageResult<()> {
         if message.take_first().is_some() {
             return MessageResult::Stale;
         }
-        if let Some(value) = message.take_message::<SliderMoved>() {
-            (self.on_change)(app, value.value, element.widget.value_from_pointer);
+        if let Some(moved) = message.take_message::<SliderMoved>() {
+            let from_pointer = element.widget.value_from_pointer;
+            let mut value = moved.value;
+            if from_pointer && let Some(snap) = &self.pointer_snap {
+                value = snap.snap(value);
+                if value != moved.value {
+                    // The stock slider has already recorded the raw pointer value.
+                    // Keep its keyboard starting point in sync even if the view value stays put.
+                    Slider::set_value(&mut GestureSliderWidget::child_mut(&mut element), value);
+                    if value == self.value {
+                        return MessageResult::Nop;
+                    }
+                }
+            }
+            (self.on_change)(app, value, from_pointer);
             MessageResult::Action(())
         } else if let Some(end) = message.take_message::<GestureEnded>() {
             // Clear only after all earlier SliderMoved actions have been delivered.
@@ -421,16 +512,19 @@ mod tests {
                     .prepare()
                     .to_pod(),
                 pointer_down: false,
+                pointer_focus: false,
                 value_from_pointer: false,
                 accessibility_name: Some("Radius".into()),
+                axis_position: None,
                 min: 0.0,
                 max: 100.0,
                 value: 25.0,
                 thumb: ThumbStyle {
                     outline: Color::BLACK,
                     fill: Color::from_rgb8(100, 100, 100),
-                    active_fill: Color::from_rgb8(140, 140, 140),
-                    stroke: 1.0,
+                    hover_fill: Color::from_rgb8(140, 140, 140),
+                    drag_fill: Color::from_rgb8(55, 55, 55),
+                    stroke: SLIDER_TRACK_THICKNESS,
                     focus: Color::WHITE,
                     focus_width: 2.0,
                 },
@@ -441,17 +535,74 @@ mod tests {
     }
 
     #[test]
+    fn pointer_snaps_to_the_nearest_target_within_tolerance() {
+        let snap = SliderSnap {
+            values: vec![400.0, 415.0, 700.0],
+            tolerance: 10.0,
+        };
+        for (value, expected) in [
+            (399.0, 400.0),
+            (401.0, 400.0),
+            (390.0, 400.0),
+            (389.0, 389.0),
+            (408.0, 415.0),
+            (550.0, 550.0),
+            (695.0, 700.0),
+        ] {
+            assert_eq!(snap.snap(value), expected);
+        }
+    }
+
+    #[test]
     fn keyboard_focus_paints_a_ring_around_the_thumb() {
         let mut harness = harness();
         let normal = harness.render();
         let slider = harness.edit_root_widget(|root| root.widget.child.id());
         harness.focus_on(Some(slider));
         let focused = harness.render();
-        // The focus band and the thumb fill both change, independently of a pointer press.
+        // Keyboard focus strengthens the ring and leaves the center for pointer feedback.
         assert!(focused.get_pixel(53, 10)[0] > normal.get_pixel(53, 10)[0]);
-        assert!(focused.get_pixel(53, 16)[0] > normal.get_pixel(53, 16)[0]);
+        assert_eq!(focused.get_pixel(53, 16), normal.get_pixel(53, 16));
         harness.focus_on(None);
         assert_eq!(harness.render(), normal);
+
+        harness.mouse_move(Point::new(53.0, 16.0));
+        harness.mouse_button_press(Some(PointerButton::Primary));
+        harness.mouse_button_release(Some(PointerButton::Primary));
+        harness.mouse_move(Point::new(250.0, 16.0));
+        assert_eq!(harness.focused_widget_id(), Some(slider));
+        assert_eq!(harness.render(), normal);
+
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::ArrowRight)));
+        assert!(harness.render().get_pixel(53, 10)[0] > normal.get_pixel(53, 10)[0]);
+    }
+
+    #[test]
+    fn thumb_center_shows_hover_drag_and_master_location() {
+        let mut harness = harness();
+        let center = |harness: &mut TestHarness<_>| harness.render().get_pixel(53, 16)[0];
+        let rest = center(&mut harness);
+        harness.mouse_move(Point::new(53.0, 16.0));
+        let hover = center(&mut harness);
+        assert_ne!(hover, rest);
+        harness.mouse_button_press(Some(PointerButton::Primary));
+        let drag = center(&mut harness);
+        assert_ne!(drag, rest);
+        assert_ne!(drag, hover);
+        harness.mouse_button_release(Some(PointerButton::Primary));
+        assert_eq!(center(&mut harness), hover);
+        harness.mouse_move(Point::new(250.0, 16.0));
+        harness.focus_on(None);
+        harness.edit_root_widget(|mut root| {
+            root.widget.axis_position = Some(AxisPosition::BetweenMasters);
+            root.ctx.request_post_paint();
+        });
+        assert_eq!(center(&mut harness), rest);
+        harness.edit_root_widget(|mut root| {
+            root.widget.axis_position = Some(AxisPosition::Master);
+            root.ctx.request_post_paint();
+        });
+        assert_ne!(center(&mut harness), rest);
     }
 
     #[test]
