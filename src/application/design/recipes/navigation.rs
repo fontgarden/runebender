@@ -12,7 +12,7 @@ use masonry::properties::{Dimensions, Padding};
 use xilem::WidgetView;
 use xilem::style::Style;
 use xilem::view::FlexExt as _;
-use xilem::view::{FlexSpacer, flex_col, sized_box, zstack};
+use xilem::view::{flex_col, sized_box, zstack};
 
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
@@ -21,16 +21,15 @@ use crate::application::design::{
     ControlKind, ControlStyle, Ground, HEADER_TAB_HEIGHT, HEADER_TAB_ICON_WIDTH,
     HEADER_TAB_TEXT_INSET, RAIL_TAB_BUTTON_HEIGHT, RAIL_TAB_HEIGHT, RAIL_TAB_INSET, Region,
     SEARCH_TOGGLE_WIDTH, SMALL_ICON_SIZE, STATUS_SLIDER_WIDTH, Space, column, row,
-    sidebar_row_inset,
 };
 use crate::application::widgets::even_row::even_row;
 use crate::application::widgets::icon_paint;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::scroll_viewport::portal;
 
+use super::Workspace;
 use super::keyline::top_keyline;
 use super::rows::{Click, TextField};
-use super::{Workspace, panel_label};
 
 /// A compact text control that accompanies a field or selects a document.
 pub(crate) struct TextTab {
@@ -204,27 +203,6 @@ where
     .gap(Space::None)
 }
 
-/// A compact list count with its value aligned with the interactive rows.
-pub(crate) fn list_total(
-    pal: &Palette,
-    name: &'static str,
-    value: usize,
-) -> impl WidgetView<Workspace> + use<> {
-    sized_box(row(
-        Region::Inline,
-        (
-            panel_label(pal, name),
-            FlexSpacer::Flex(1.0),
-            panel_label(pal, value.to_string()),
-        ),
-    ))
-    .padding(Padding::horizontal(Length::px(sidebar_row_inset(pal))))
-    .dims(Dimensions::new(
-        Dim::Stretch,
-        Dim::Fixed(Length::px(pal.layout.row_height)),
-    ))
-}
-
 /// A scrollable list with the same lower inset as the rail's horizontal edges.
 pub(crate) fn scroll_list<V>(
     pal: &Palette,
@@ -289,7 +267,7 @@ pub(crate) struct DocumentTab {
 pub(crate) fn document_tabs(
     pal: &Palette,
     ground: Ground,
-    destinations: [TextTab; 2],
+    destinations: (TextTab, Option<TextTab>),
     tabs: Vec<DocumentTab>,
     on_new: Click,
 ) -> impl WidgetView<Workspace> + use<> {
@@ -336,12 +314,12 @@ pub(crate) fn document_tabs(
             )
         })
         .collect();
-    let [first, second] = destinations.map(tab_chip);
+    let (first, second) = destinations;
     row(
         Region::Inline,
         (
-            first,
-            second,
+            tab_chip(first),
+            second.map(tab_chip),
             row(Region::Inline, tabs),
             icon_chip("plus", "New tab", on_new),
         ),
@@ -357,4 +335,191 @@ where
     S: WidgetView<Workspace>,
 {
     column(Region::List, (search, create))
+}
+
+/// One row inside the anchored Missing Glyphs popover.
+pub(crate) struct MissingGlyphItem {
+    pub(crate) name: String,
+    pub(crate) preview: String,
+    pub(crate) selected: bool,
+}
+
+/// Anchored Missing Glyphs popover modeled on Glyphs: header, scrollable
+/// name + character-preview list with multi-select, and Select All / Generate footer.
+#[expect(clippy::too_many_arguments, reason = "popover recipe")]
+pub(crate) fn missing_glyphs_popover<R, S, G, D>(
+    pal: &Palette,
+    anchor: kurbo::Point,
+    items: Vec<MissingGlyphItem>,
+    selected_count: usize,
+    all_selected: bool,
+    on_row_click: R,
+    on_toggle_all: S,
+    on_generate: G,
+    on_dismiss: D,
+) -> impl WidgetView<Workspace> + use<R, S, G, D>
+where
+    R: Fn(&mut Workspace, usize, crate::application::widgets::popover_overlay::RowClick)
+        + Send
+        + Sync
+        + Clone
+        + 'static,
+    S: Fn(&mut Workspace) + Send + Sync + 'static,
+    G: Fn(&mut Workspace) + Send + Sync + 'static,
+    D: Fn(&mut Workspace) + Send + Sync + 'static,
+{
+    use crate::application::design::areas::missing_popover as pop;
+    use crate::application::widgets::popover_overlay::{
+        PopoverStyle, SurfaceColors, popover_overlay, select_row,
+    };
+    use xilem::view::{FlexSpacer, MainAxisAlignment, flex_row};
+
+    let header = sized_box(
+        flex_row((
+            FlexSpacer::Flex(1.0),
+            label("Missing Glyphs")
+                .text_size(pal.typography.body_size)
+                .color(pal.text),
+            FlexSpacer::Flex(1.0),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Center),
+    )
+    .dims(Dimensions::new(
+        Dim::Stretch,
+        Dim::Fixed(Length::px(pop::HEADER_HEIGHT)),
+    ));
+
+    let rows: Vec<_> = items
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let row_style = ControlStyle::new(pal, ControlKind::Row).selected(pal, item.selected);
+            let rest = row_style.face(false, false);
+            let hover = row_style.face(true, false);
+            let colors = SurfaceColors {
+                fill: rest.fill,
+                hover_fill: hover.fill,
+                outline: rest.outline,
+                hover_outline: hover.outline,
+                radius: pal.control_radius,
+                stroke: pal.stroke,
+            };
+            let on_click = on_row_click.clone();
+            sized_box(select_row(
+                colors,
+                sized_box(row(
+                    Region::Inline,
+                    (
+                        label(item.name)
+                            .text_size(pal.typography.body_size)
+                            .color(rest.ink)
+                            .prop(masonry::properties::LineBreaking::Clip)
+                            .dims(Dimensions::new(Dim::Fixed(Length::ZERO), Dim::Auto))
+                            .flex(1.0),
+                        (!item.preview.is_empty()).then(|| {
+                            label(item.preview)
+                                .text_size(pop::PREVIEW_TEXT_SIZE)
+                                .color(rest.ink)
+                        }),
+                    ),
+                ))
+                .padding(Padding::horizontal(Space::Lg.length())),
+                move |app, click| on_click(app, index, click),
+            ))
+            .dims(Dimensions::new(
+                Dim::Stretch,
+                Dim::Fixed(Length::px(pal.layout.row_height)),
+            ))
+        })
+        .collect();
+
+    let list = portal(
+        sized_box(
+            flex_col(rows)
+                .cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .gap(Space::Xs),
+        )
+        .padding(Space::Sm),
+    )
+    .constrain_horizontal(true);
+
+    let select_label = if all_selected {
+        "Select None"
+    } else {
+        "Select All"
+    };
+    let select_style = ControlStyle::new(pal, ControlKind::Secondary);
+    let select_btn = sized_box(
+        super::button(
+            select_style,
+            label(select_label)
+                .text_size(pal.typography.body_size)
+                .color(select_style.ink()),
+            on_toggle_all,
+        )
+        .padding(Padding::horizontal(Space::Md.length())),
+    )
+    .dims(Dimensions::new(
+        Dim::Auto,
+        Dim::Fixed(Length::px(pal.layout.control_height)),
+    ));
+
+    let generate_label = if selected_count > 1 {
+        format!("Generate ({selected_count})")
+    } else {
+        "Generate".to_string()
+    };
+    let generate_style = ControlStyle::new(pal, ControlKind::Primary)
+        .disabled(pal, selected_count == 0);
+    let generate_btn = sized_box(
+        super::button(
+            generate_style,
+            label(generate_label)
+                .text_size(pal.typography.body_size)
+                .color(generate_style.ink()),
+            on_generate,
+        )
+        .padding(Padding::horizontal(Space::Lg.length())),
+    )
+    .dims(Dimensions::new(
+        Dim::Auto,
+        Dim::Fixed(Length::px(pal.layout.control_height)),
+    ));
+
+    let footer = sized_box(
+        flex_row((select_btn, FlexSpacer::Flex(1.0), generate_btn))
+            .main_axis_alignment(MainAxisAlignment::Start)
+            .cross_axis_alignment(CrossAxisAlignment::Center)
+            .padding(Padding::horizontal(Space::Md.length())),
+    )
+    .dims(Dimensions::new(
+        Dim::Stretch,
+        Dim::Fixed(Length::px(pop::FOOTER_HEIGHT)),
+    ));
+
+    let body = flex_col((
+        header,
+        super::hairline(pal),
+        list.flex(1.0),
+        super::hairline(pal),
+        footer,
+    ))
+    .cross_axis_alignment(CrossAxisAlignment::Stretch)
+    .gap(Space::None);
+
+    let style = PopoverStyle {
+        anchor,
+        width: pop::WIDTH,
+        max_height: pop::MAX_HEIGHT,
+        caret_size: pop::CARET_SIZE,
+        caret_gap: pop::CARET_GAP,
+        edge_margin: pop::EDGE_MARGIN,
+        radius: pal.panel_radius,
+        stroke: pal.panel_stroke,
+        shadow_offset: pal.shadow_offset,
+        fill: pal.panel,
+        outline: pal.outline,
+        shadow: pal.main_panel_shadow(),
+    };
+    popover_overlay(style, body, on_dismiss)
 }

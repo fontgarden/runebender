@@ -669,6 +669,90 @@ pub(crate) fn list_row_marked<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     ))
 }
 
+/// A sidebar coverage row: clicking the row selects the filter, while
+/// right-clicking the row or clicking its trailing coverage count opens
+/// the Missing Glyphs popover anchored here.
+#[expect(clippy::too_many_arguments, reason = "sidebar row recipe")]
+pub(crate) fn list_row_coverage<F, G>(
+    pal: &Palette,
+    row_marker: Marker,
+    text: String,
+    trailing: String,
+    active: bool,
+    badge_open: bool,
+    on_click: F,
+    on_badge_click: Option<G>,
+) -> impl WidgetView<Workspace> + use<F, G>
+where
+    F: Fn(&mut Workspace) + Send + Sync + 'static,
+    G: Fn(&mut Workspace, kurbo::Point) + Send + Sync + Clone + 'static,
+{
+    use crate::application::widgets::popover_overlay::{
+        SurfaceColors, anchor_button, secondary_click_anchor,
+    };
+    use xilem::Color;
+    use xilem::core::one_of::Either;
+
+    let style = ControlStyle::new(pal, ControlKind::Row).selected(pal, active || badge_open);
+    let fg = style.ink();
+    let on_right_click = on_badge_click.clone();
+    let trailing_view = match on_badge_click {
+        Some(on_badge) => {
+            let colors = SurfaceColors {
+                fill: Color::TRANSPARENT,
+                hover_fill: Color::TRANSPARENT,
+                outline: Color::TRANSPARENT,
+                hover_outline: Color::TRANSPARENT,
+                radius: 0.0,
+                stroke: 0.0,
+            };
+            Either::A(anchor_button(
+                colors,
+                label(trailing)
+                    .text_size(pal.typography.body_size)
+                    .color(fg),
+                on_badge,
+            ))
+        }
+        None => Either::B(
+            label(trailing)
+                .text_size(pal.typography.body_size)
+                .color(fg),
+        ),
+    };
+    let inner = sized_box(
+        button(
+            style,
+            row(
+                Region::Inline,
+                (
+                    (row_marker != Marker::None)
+                        .then(|| marker(row_marker, if active || badge_open { fg } else { pal.text_muted })),
+                    label(text)
+                        .text_size(pal.typography.body_size)
+                        .color(fg)
+                        .prop(masonry::properties::LineBreaking::Clip)
+                        .dims(Dimensions::new(Dim::Fixed(Length::ZERO), Dim::Auto))
+                        .flex(1.0),
+                    trailing_view,
+                ),
+            ),
+            move |app: &mut Workspace| on_click(app),
+        )
+        .padding(Padding::horizontal(Length::px(
+            crate::application::design::sidebar_row_inset(pal),
+        ))),
+    )
+    .dims(Dimensions::new(
+        Dim::Stretch,
+        Dim::Fixed(Length::px(pal.layout.row_height)),
+    ));
+    match on_right_click {
+        Some(on_right) => Either::A(secondary_click_anchor(inner, on_right)),
+        None => Either::B(inner),
+    }
+}
+
 /// A toggle at control height that takes the width of its label and inverts
 /// when active.
 pub(crate) fn toggle<F: Fn(&mut Workspace) + Send + Sync + 'static>(

@@ -71,6 +71,7 @@ workspace = true
 path = "../src/main.rs"
 crate-type = ["cdylib"]
 [features]
+experimental_graph_view = []
 gpu = ["dep:imaging_vello_hybrid", "dep:vello_hybrid", "dep:wgpu"]
 
 [dependencies]

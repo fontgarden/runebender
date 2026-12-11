@@ -5,7 +5,8 @@
 
 use crate::application::design;
 use crate::application::design::Space;
-use crate::application::design::point_marker::{self, PointKind};
+use crate::application::design::point_marker;
+use crate::application::state::workspace::PreviewContour;
 use crate::application::controller::features::text as text_tool;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::preview_blur;
@@ -118,7 +119,7 @@ fn outline_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let interp = if hoi {
         hoi_canvas.map(|data| data.preview.clone())
     } else {
-        app.interp_preview()
+        app.interp_preview().map(|instance| instance.outline.clone())
     };
     let outline = match &interp {
         Some(o) => o.clone(),
@@ -264,8 +265,6 @@ pub(crate) fn proof_transform(
         .then_translate((x, size.height / 2.0 + bounds.center().y * scale).into())
 }
 
-type PreviewContour = Vec<(f64, f64, runebender::font::LayerPointType, bool)>;
-
 fn preview_contours(layer: runebender::font::LayerView<'_>) -> Vec<PreviewContour> {
     layer
         .contours()
@@ -289,7 +288,7 @@ fn preview_contours(layer: runebender::font::LayerView<'_>) -> Vec<PreviewContou
 /// In the editor, use the live session so the preview follows in-progress edits.
 pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use masonry::imaging::Painter;
-    use masonry::kurbo::{Affine, Circle, Line, Point, Rect, Shape, Size, Stroke};
+    use masonry::kurbo::{Affine, Shape, Size, Stroke};
     let hoi = app
         .interpolation_is_active()
         .then(|| app.interpolation_canvas().ok())
@@ -379,45 +378,8 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
         let stroke = Stroke::new(pal.stroke);
         p.stroke(&(t * (**outline).clone()), &stroke, pal.role("pathStroke"))
             .draw();
-        for contour in contours {
-            let n = contour.len();
-            for (i, (x, y, point_type, _)) in contour.iter().enumerate() {
-                if *point_type != runebender::font::LayerPointType::OffCurve {
-                    continue;
-                }
-                let off = t * Point::new(*x, *y);
-                for j in [(i + n - 1) % n, (i + 1) % n] {
-                    let (on_x, on_y, on_type, _) = contour[j];
-                    if on_type != runebender::font::LayerPointType::OffCurve {
-                        p.stroke(
-                            Line::new(off, t * Point::new(on_x, on_y)),
-                            &stroke,
-                            pal.handle_line,
-                        )
-                        .draw();
-                    }
-                }
-            }
-            for (x, y, point_type, smooth) in contour {
-                let at = t * Point::new(*x, *y);
-                let kind = PointKind::of(
-                    *point_type != runebender::font::LayerPointType::OffCurve,
-                    *smooth,
-                );
-                let ink = point_marker::ink(&pal, kind.hue(&pal), false, background);
-                let radius = kind.radius() * design::INSPECTOR_PREVIEW_POINT_SCALE;
-                if kind.is_square() {
-                    let shape =
-                        Rect::new(at.x - radius, at.y - radius, at.x + radius, at.y + radius);
-                    p.fill(shape, ink.interior).draw();
-                    p.stroke(shape, &stroke, ink.ring).draw();
-                } else {
-                    let shape = Circle::new(at, radius);
-                    p.fill(shape, ink.interior).draw();
-                    p.stroke(shape, &stroke, ink.ring).draw();
-                }
-            }
-        }
+        point_marker::paint_contours(&mut p.as_dyn(), &pal, contours, t, background, design::INSPECTOR_PREVIEW_POINT_SCALE);
+
     }))
     .background_color(background)
     // The inspector stack supplies the remaining height. Fill that allocation

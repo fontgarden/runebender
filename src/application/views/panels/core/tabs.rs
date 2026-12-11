@@ -187,7 +187,16 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         app.rail_cell_size,
         |app, value| app.rail_cell_size = value,
     );
-    navigation::filter_rail(&app.palette, glyph_search(app), view, Some(status))
+
+    let expanded = ["Categories", "Global Scripts", "Filters"]
+        .iter()
+        .any(|key| !app.collapsed.contains(*key));
+    let body = recipes::panel_stack((
+        (!expanded).then(|| glyph_filter_sections(app)),
+        expanded.then(|| navigation::scroll_list(&app.palette, glyph_filter_sections(app), false).flex(1.0)),
+        view.flex(1.0),
+    ));
+    navigation::filter_rail(&app.palette, glyph_search(app), body, Some(status))
 }
 
 /// What a rail panel is called: the accessible name of its tab, and its name in tests and docs.
@@ -265,18 +274,18 @@ pub(crate) fn tab_strip(app: &Workspace, ground: Ground) -> impl WidgetView<Work
     navigation::document_tabs(
         &app.palette,
         ground,
-        [
+        (
             TextTab {
                 name: "Font".into(),
                 selected: matches!(app.mode, Mode::Overview),
                 on_select: click(Workspace::back_to_overview),
             },
-            TextTab {
+            crate::application::controller::features::graph::VIEW_ENABLED.then(|| TextTab {
                 name: "Graph".into(),
                 selected: matches!(app.mode, Mode::Graph),
                 on_select: click(Workspace::enter_graph_mode),
-            },
-        ],
+            }),
+        ),
         tabs,
         click(Workspace::new_tab),
     )
@@ -311,14 +320,56 @@ pub(crate) fn sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     navigation::rail_frame(rail_tabs(app, false), content)
 }
 
-fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+/// Anchored Missing Glyphs popover rendered above the workspace while the sidebar stays visible.
+pub(crate) fn missing_glyphs_overlay(
+    app: &Workspace,
+) -> Option<impl WidgetView<Workspace> + use<>> {
+    let popover = app.filters.missing_review.as_ref()?;
+    let set = Workspace::coverage_filter_for(popover.selection)?;
+    let missing = app.missing_filter_targets(set);
+    if missing.is_empty() {
+        return None;
+    }
+    let selected_count = missing
+        .iter()
+        .filter(|(name, _)| popover.selected.contains(name))
+        .count();
+    let all_selected = selected_count == missing.len();
+    let items: Vec<_> = missing
+        .into_iter()
+        .map(|(name, unicode)| {
+            let preview = runebender::ui::sidebar::glyph_preview_text(&name, unicode);
+            let selected = popover.selected.contains(&name);
+            navigation::MissingGlyphItem {
+                name,
+                preview,
+                selected,
+            }
+        })
+        .collect();
+    Some(navigation::missing_glyphs_popover(
+        &app.palette,
+        popover.anchor,
+        items,
+        selected_count,
+        all_selected,
+        |app, index, click| app.click_missing_popover_row(index, click),
+        |app| app.toggle_select_all_missing(),
+        |app| app.generate_missing_popover(),
+        |app| app.filters.missing_review = None,
+    ))
+}
+
+fn glyph_filter_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use xilem::core::one_of::Either;
     let pal = &app.palette;
 
-    let cats = GlyphCategory::all_categories();
-    // Categories: a chevron on one with subfilters, a bullet on one
-    // without. Clicking a selected expandable row folds it, as the
-    // GPUI sidebar does; the rows under it are bulleted leaves.
+    let cats = if app.collapsed.contains("Categories") {
+        &[]
+    } else {
+        GlyphCategory::all_categories()
+    };
+    // Selecting a category reveals its subfilters. Selecting it again folds them.
     let mut cat_rows: Vec<_> = Vec::new();
     for c in cats.iter().copied().filter(|c| app.category_count(*c) > 0) {
         let subs = runebender::ui::sidebar::category_subfilters(c.display_name());
@@ -340,8 +391,12 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             format!("{}", app.category_count(c)),
             app.filters.sel == Sel::Category(c),
             move |app: &mut Workspace| {
-                if selected && !subs.is_empty() && !app.filters.expanded_categories.remove(key) {
-                    app.filters.expanded_categories.insert(key);
+                if !subs.is_empty() {
+                    if selected && open {
+                        app.filters.expanded_categories.remove(key);
+                    } else {
+                        app.filters.expanded_categories.insert(key);
+                    }
                 }
                 app.filters.sel = Sel::Category(c);
             },
@@ -362,10 +417,13 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 
     // Languages: script groups with their coverage sets under them.
     let mut lang_rows: Vec<_> = Vec::new();
-    for (i, g) in runebender::ui::sidebar::language_groups()
-        .iter()
-        .enumerate()
-    {
+    let languages = runebender::ui::sidebar::language_groups();
+    let visible_languages = if app.collapsed.contains("Global Scripts") {
+        &[]
+    } else {
+        languages
+    };
+    for (i, g) in visible_languages.iter().enumerate() {
         let open = app.filters.expanded_scripts.contains(&i);
         let selected = app.filters.sel == Sel::Language(i)
             || matches!(app.filters.sel, Sel::LanguageFilter(gi, _) if gi == i);
@@ -403,54 +461,79 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                     Some(e) => format!("{present}/{e}"),
                     None => format!("{present}"),
                 };
-                lang_rows.push(Either::B(recipes::list_row_marked(
+                let sel = Sel::LanguageFilter(i, fi);
+                let has_missing = expected.is_some_and(|n| present < n);
+                let badge_open = app
+                    .filters
+                    .missing_review
+                    .as_ref()
+                    .is_some_and(|p| p.selection == sel);
+                let on_badge = has_missing.then_some(move |app: &mut Workspace, anchor| {
+                    app.open_missing_popover(sel, anchor);
+                });
+                lang_rows.push(Either::B(recipes::list_row_coverage(
                     pal,
                     recipes::Marker::Bullet,
                     f.label.clone(),
                     count,
-                    app.filters.sel == Sel::LanguageFilter(i, fi),
-                    move |app: &mut Workspace| app.filters.sel = Sel::LanguageFilter(i, fi),
+                    app.filters.sel == sel,
+                    badge_open,
+                    move |app: &mut Workspace| app.filters.sel = sel,
+                    on_badge,
                 )));
             }
         }
     }
 
-    let filter_rows: Vec<_> = runebender::ui::sidebar::builtin_filters()
+    let filters = if app.collapsed.contains("Filters") {
+        &[]
+    } else {
+        runebender::ui::sidebar::builtin_filters()
+    };
+    let filter_rows: Vec<_> = filters
         .iter()
         .enumerate()
-        .filter_map(|(i, b)| {
-            let gs = b.glyphset.as_ref()?;
-            let expected = gs
-                .expected_count
-                .unwrap_or(gs.glyph_names.len().max(gs.targets.len()));
-            // A row that is short of its target gets a plus that adds
-            // the glyphs it is missing, named and encoded, to every
-            // master. Selecting the row and filling it are different
-            // buttons on purpose: one is navigation, one writes.
-            // No plus in the row: filter rows are
-            // plain, and generating the missing glyphs is a command.
-            let count = format!("{}/{}", app.filter_present(i), expected);
-            let selected = app.filters.sel == Sel::Filter(i);
-            Some(recipes::list_row(
+        .map(|(i, b)| {
+            let present = app.filter_present(i);
+            let expected = b.glyphset.as_ref().and_then(|set| set.expected_count);
+            let count = match expected {
+                Some(expected) => format!("{present}/{expected}"),
+                None => present.to_string(),
+            };
+            let sel = Sel::Filter(i);
+            let has_missing = expected.is_some_and(|n| present < n);
+            let badge_open = app
+                .filters
+                .missing_review
+                .as_ref()
+                .is_some_and(|p| p.selection == sel);
+            let on_badge = has_missing.then_some(move |app: &mut Workspace, anchor| {
+                app.open_missing_popover(sel, anchor);
+            });
+            recipes::list_row_coverage(
                 pal,
+                recipes::Marker::None,
                 b.label.clone(),
                 count,
-                selected,
-                move |app: &mut Workspace| app.filters.sel = Sel::Filter(i),
-            ))
+                app.filters.sel == sel,
+                badge_open,
+                move |app: &mut Workspace| app.filters.sel = sel,
+                on_badge,
+            )
         })
         .collect();
 
-    let total = |name, value| navigation::list_total(pal, name, value).boxed();
-    let mut filters = vec![
-        total("Exporting glyphs", app.font.exporting_count()),
-        total("Incompatible masters", app.font.incompatible_count()),
-    ];
-    filters.extend(filter_rows.into_iter().map(|view| view.boxed()));
-    let content = recipes::panel_stack((
+    recipes::panel_stack((
         sidebar_group(app, "Categories", cat_rows),
-        (!lang_rows.is_empty()).then(|| sidebar_group(app, "Global Scripts", lang_rows)),
-        sidebar_group(app, "Filters", filters),
+        (!languages.is_empty()).then(|| sidebar_group(app, "Global Scripts", lang_rows)),
+        sidebar_group(app, "Filters", filter_rows),
+    ))
+}
+
+fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    let pal = &app.palette;
+    let content = recipes::panel_stack((
+        glyph_filter_sections(app),
         crate::application::views::modes::specimen::sidebar_basic_proof(app).flex(1.0),
     ));
     let query = app.filters.filter.trim();

@@ -149,3 +149,25 @@ pub(crate) mod proof {
     /// Keep ink clear of the field edges, including overhanging accents.
     pub(crate) const INK_INSET: f64 = SECTION_GAP;
 }
+
+/// The anchored Missing Glyphs popover beside a sidebar coverage row.
+pub(crate) mod missing_popover {
+    use crate::application::design::Space;
+
+    /// Fixed width that fits long glyph names beside a character preview without crowding the grid.
+    pub(crate) const WIDTH: f64 = 272.0;
+    /// Maximum height before the list scrolls, keeping ~14 rows visible at once like Glyphs.
+    pub(crate) const MAX_HEIGHT: f64 = 440.0;
+    /// Half-height and depth of the left-pointing anchor caret.
+    pub(crate) const CARET_SIZE: f64 = 7.0;
+    /// Horizontal breathing room between the sidebar edge and the caret tip.
+    pub(crate) const CARET_GAP: f64 = Space::Sm.px();
+    /// Minimum margin from the window edges when clamping vertical placement.
+    pub(crate) const EDGE_MARGIN: f64 = Space::Lg.px();
+    /// Height of the popover header bar.
+    pub(crate) const HEADER_HEIGHT: f64 = 34.0;
+    /// Height of the popover footer bar holding Select All and Generate.
+    pub(crate) const FOOTER_HEIGHT: f64 = 44.0;
+    /// Text size of the right-aligned character preview so Arabic and mark shapes stay legible.
+    pub(crate) const PREVIEW_TEXT_SIZE: f32 = 16.0;
+}

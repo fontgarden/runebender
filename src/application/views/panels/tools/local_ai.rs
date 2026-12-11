@@ -9,7 +9,7 @@
 use std::sync::Arc;
 
 use crate::application::design::recipes::{self, Group, Row, click, rows::SliderOptions};
-use crate::application::controller::features::graph::file_label;
+use crate::application::controller::features::graph::{self, file_label};
 use crate::application::state::workspace::{Mode, Workspace};
 use xilem::WidgetView;
 
@@ -179,7 +179,7 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
         .open
         .as_ref()
         .and_then(|g| file_paths.iter().position(|f| *f == g.path));
-    let nodes = (!files.is_empty()).then(|| {
+    let nodes = (graph::VIEW_ENABLED && !files.is_empty()).then(|| {
         Group::new(
             "",
             vec![Row::Picker {

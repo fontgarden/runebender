@@ -79,6 +79,7 @@ fn widget() -> EditorWidget {
         preview_mode: false,
         ghosts: Arc::new(Vec::new()),
         interp: None,
+        read_only_instance: false,
         underlay: Underlay::default(),
         image_preview: None,
         text: None,

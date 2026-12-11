@@ -144,3 +144,13 @@ pub(crate) enum AppAction {
     SortByName,
     SortByUnicode,
 }
+
+impl AppAction {
+    /// Whether this command belongs to the experimental Graph view.
+    pub(crate) fn requires_graph_view(self) -> bool {
+        matches!(
+            self,
+            Self::GraphTab | Self::GraphNew | Self::GraphOpen | Self::GraphSave | Self::GraphRun
+        )
+    }
+}

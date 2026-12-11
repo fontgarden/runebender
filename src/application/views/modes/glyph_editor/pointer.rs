@@ -45,7 +45,7 @@ impl EditorWidget {
             return;
         }
         // Off a master the view is a read-only instance: swallow edit clicks.
-        if self.interp.is_some()
+        if self.read_only_instance
             && let PointerEvent::Down(PointerButtonEvent {
                 button: Some(PointerButton::Primary | PointerButton::Secondary),
                 ..

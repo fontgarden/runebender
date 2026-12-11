@@ -171,3 +171,54 @@ pub(crate) fn paint<S: ?Sized>(
     paint_ground(painter, shape, ink.interior, halo, widths);
     paint_ring(painter, shape, ink.ring, widths);
 }
+
+/// Draw a read-only layer's control handles and nodes in screen coordinates.
+pub(crate) fn paint_contours(
+    p: &mut Painter<'_>,
+    pal: &Palette,
+    contours: &[crate::application::state::workspace::PreviewContour],
+    t: kurbo::Affine,
+    background: Color,
+    scale: f64,
+) {
+    use masonry::kurbo::{Circle, Line, Point, Rect};
+    let stroke = Stroke::new(pal.stroke);
+    for contour in contours {
+        let n = contour.len();
+        for (i, (x, y, point_type, _)) in contour.iter().enumerate() {
+            if *point_type != runebender::font::LayerPointType::OffCurve {
+                continue;
+            }
+            let off = t * Point::new(*x, *y);
+            for j in [(i + n - 1) % n, (i + 1) % n] {
+                let (on_x, on_y, on_type, _) = contour[j];
+                if on_type != runebender::font::LayerPointType::OffCurve {
+                    p.stroke(
+                        Line::new(off, t * Point::new(on_x, on_y)),
+                        &stroke,
+                        pal.handle_line,
+                    )
+                    .draw();
+                }
+            }
+        }
+        for (x, y, point_type, smooth) in contour {
+            let at = t * Point::new(*x, *y);
+            let kind = PointKind::of(
+                *point_type != runebender::font::LayerPointType::OffCurve,
+                *smooth,
+            );
+            let ink = ink(pal, kind.hue(pal), false, background);
+            let radius = kind.radius() * scale;
+            if kind.is_square() {
+                let shape = Rect::new(at.x - radius, at.y - radius, at.x + radius, at.y + radius);
+                p.fill(shape, ink.interior).draw();
+                p.stroke(shape, &stroke, ink.ring).draw();
+            } else {
+                let shape = Circle::new(at, radius);
+                p.fill(shape, ink.interior).draw();
+                p.stroke(shape, &stroke, ink.ring).draw();
+            }
+        }
+    }
+}

@@ -55,6 +55,11 @@ impl EditorWidget {
             self.interpolation_key(ctx, event);
             return;
         }
+        // Read-only instance: don't handle edit keys, but let Escape bubble to
+        // the shortcut host (so it still leaves the editor).
+        if self.read_only_instance {
+            return;
+        }
         if text::input(self, ctx, event) {
             return;
         }
@@ -65,11 +70,6 @@ impl EditorWidget {
             return;
         }
         if shapes::key(self, ctx, key) {
-            return;
-        }
-        // Read-only instance: don't handle edit keys, but let Escape bubble to
-        // the shortcut host (so it still leaves the editor).
-        if self.interp.is_some() {
             return;
         }
         let cmd = key.modifiers.meta() || key.modifiers.ctrl();

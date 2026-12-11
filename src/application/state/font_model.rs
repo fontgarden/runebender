@@ -244,6 +244,7 @@ fn dropped_document_job_does_not_run_after_the_worker_is_released() {
 pub(crate) struct GlyphEntry {
     pub name: String,
     pub codepoint: Option<char>,
+    pub codepoints: Arc<[u32]>,
     pub advance: f64,
     /// Full outline (contours plus resolved components), shared with the engine's entry.
     pub outline: Arc<BezPath>,
@@ -258,16 +259,14 @@ impl GlyphEntry {
         Self {
             name: entry.name().to_owned(),
             codepoint: entry.codepoint(),
+            codepoints: entry.codepoints().clone(),
             advance: entry.advance(),
             outline: entry.outline().clone(),
             ink: entry.ink(),
             mark: mark_theme.and_then(|theme| {
                 theme::mark_label_for_values(entry.mark_label(), entry.mark_color(), theme)
             }),
-            category: entry
-                .codepoint()
-                .map(GlyphCategory::from_codepoint)
-                .unwrap_or(GlyphCategory::Other),
+            category: GlyphCategory::from_glyph(entry.name(), entry.codepoint()),
         }
     }
 }
@@ -839,15 +838,19 @@ impl FontModel {
 
     /// Add every glyph in `targets` that the font does not have yet, and
     /// report how many were added.
-    pub(crate) fn add_missing(&mut self, targets: &[(String, Option<u32>)]) -> usize {
+    pub(crate) fn add_missing(
+        &mut self,
+        targets: &[(String, Option<u32>)],
+    ) -> Result<usize, String> {
         let advance = (self.units_per_em() * 0.5).round();
-        let Ok((added, DocumentEditOutcome::Changed { .. })) =
-            self.project.add_missing_document_glyphs(targets, advance)
-        else {
-            return 0;
-        };
-        self.rebuild_cache();
-        added
+        let (added, _) = self
+            .project
+            .add_missing_document_glyphs(targets, advance)
+            .map_err(|error| error.to_string())?;
+        if added > 0 {
+            self.rebuild_cache();
+        }
+        Ok(added)
     }
 
     /// Duplicate `source` into the first free `stem.NNN` name in every master.
@@ -917,11 +920,11 @@ impl FontModel {
     /// the interpolated outline (design space) or None if incompatible.
     /// Composite glyphs interpolate both their component offsets and, through
     /// recursion, each component's base outline.
-    pub(crate) fn interpolate_outline(
+    pub(crate) fn interpolate_geometry(
         &self,
         glyph_name: &str,
         location: &HashMap<String, f64>,
-    ) -> Option<BezPath> {
+    ) -> Option<super::workspace::InstanceGeometry> {
         if self.project.variation_model().is_none() || self.axes.is_empty() {
             return None;
         }
@@ -935,9 +938,12 @@ impl FontModel {
                 (ax.name.clone(), ax.user_to_normalized(v))
             })
             .collect();
-        self.project
-            .interpolated_outline_at(glyph_name, &target)
-            .ok()
+        let outline = self.project.interpolated_outline_at(glyph_name, &target).ok()?;
+        let contours = self.project.interpolated_contours_at(glyph_name, &target).ok()?;
+        Some(super::workspace::InstanceGeometry {
+            outline: Arc::new(outline),
+            contours,
+        })
     }
 
     /// How many masters the family has.
@@ -1151,23 +1157,19 @@ impl FontModel {
         changed
     }
 
-    /// How many glyphs are marked for export.
-    ///
-    /// A glyph is skipped when its lib says so, which is how both Glyphs
-    /// and the UFO spec record it. The filter list shows the resulting count.
-    pub(crate) fn exporting_count(&self) -> usize {
+    /// Whether this glyph is marked for export in the active source.
+    pub(crate) fn glyph_is_exported(&self, name: &str) -> bool {
         let source = self
             .project
             .source_id(self.active())
             .expect("the active source has a stable identity");
-        self.glyphs
-            .iter()
-            .filter(|entry| {
-                self.project
-                    .document_source_glyph_metadata(source, &entry.name)
-                    .is_none_or(|metadata| metadata.exported())
-            })
-            .count()
+        self.project
+            .document_source_glyph_metadata(source, name)
+            .is_none_or(|metadata| metadata.exported())
+    }
+
+    pub(crate) fn glyph_is_incompatible(&self, name: &str) -> bool {
+        self.master_count() >= 2 && self.project.glyph_compatibility(name) == Some(false)
     }
 
     /// Count the engine's cached compatibility results without interpolating during view rebuilds.
@@ -1177,12 +1179,9 @@ impl FontModel {
 
     /// Glyphs with failed interpolation, in grid order.
     pub(crate) fn incompatible_names(&self) -> impl Iterator<Item = &str> {
-        let variable = self.master_count() >= 2;
         self.glyphs
             .iter()
-            .filter(move |entry| {
-                variable && self.project.glyph_compatibility(&entry.name) == Some(false)
-            })
+            .filter(|entry| self.glyph_is_incompatible(&entry.name))
             .map(|entry| entry.name.as_str())
     }
 

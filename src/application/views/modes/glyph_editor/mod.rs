@@ -32,6 +32,7 @@ use self::marks::{
     text_sort_metric_ys, vertical_rule_rect,
 };
 use crate::application::controller::features::interpolation::InterpolationCanvas;
+use crate::application::state::workspace::InstanceGeometry;
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -267,7 +268,8 @@ pub(crate) struct EditorWidget {
     preview_mode: bool,
     ghosts: Arc<Vec<Arc<kurbo::BezPath>>>,
     /// Read-only interpolated instance overlay at the current axis location.
-    interp: Option<Arc<kurbo::BezPath>>,
+    interp: Option<Arc<InstanceGeometry>>,
+    read_only_instance: bool,
     /// Background layer and reference glyph, drawn under everything.
     underlay: Underlay,
     /// The tab's text composition, kept while outline tools edit one sort.

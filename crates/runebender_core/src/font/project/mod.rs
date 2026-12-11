@@ -142,7 +142,7 @@ impl<'a> SourceView<'a> {
 #[derive(Clone, Debug)]
 pub struct CanonicalGlyphEntry {
     name: Arc<str>,
-    codepoint: Option<char>,
+    codepoints: Arc<[u32]>,
     advance: f64,
     outline: Arc<BezPath>,
     ink: Rect,
@@ -158,7 +158,12 @@ impl CanonicalGlyphEntry {
 
     /// First Unicode scalar, used for grid sorting and labels.
     pub fn codepoint(&self) -> Option<char> {
-        self.codepoint
+        self.codepoints.first().copied().and_then(char::from_u32)
+    }
+
+    /// All Unicode scalars assigned to this glyph.
+    pub fn codepoints(&self) -> &Arc<[u32]> {
+        &self.codepoints
     }
 
     /// Exact horizontal advance.
@@ -1402,7 +1407,7 @@ impl Project {
             .glyph_names()
             .filter_map(|name| self.build_document_glyph_entry(name, &layer))
             .collect::<Vec<_>>();
-        entries.sort_by(|left, right| match (left.codepoint, right.codepoint) {
+        entries.sort_by(|left, right| match (left.codepoint(), right.codepoint()) {
             (Some(left_codepoint), Some(right_codepoint)) => left_codepoint
                 .cmp(&right_codepoint)
                 .then_with(|| left.name.cmp(&right.name)),
@@ -1448,7 +1453,7 @@ impl Project {
         let mark_color = view.mark_color().ok().flatten();
         Some(CanonicalGlyphEntry {
             name: Arc::from(name),
-            codepoint: view.codepoints().next(),
+            codepoints: view.codepoints().map(u32::from).collect(),
             advance: view.width(),
             outline,
             ink,

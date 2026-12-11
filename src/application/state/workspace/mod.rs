@@ -109,12 +109,19 @@ pub(crate) enum Sel {
     Filter(usize),
 }
 
+pub(crate) type PreviewContour = Vec<(f64, f64, runebender::font::LayerPointType, bool)>;
+
+pub(crate) struct InstanceGeometry {
+    pub(crate) outline: Arc<kurbo::BezPath>,
+    pub(crate) contours: Vec<PreviewContour>,
+}
+
 /// One interpolated preview outline and the inputs that made it.
 pub(crate) struct InterpPreview {
     pub(crate) glyph: String,
     pub(crate) axis_values: Vec<u64>,
     pub(crate) revision: u64,
-    pub(crate) outline: Option<Arc<kurbo::BezPath>>,
+    pub(crate) geometry: Option<Arc<InstanceGeometry>>,
 }
 
 /// Every input of `Workspace::filtered_cells`.
@@ -247,8 +254,23 @@ pub(crate) struct InspectorDrafts {
     pub(crate) features_status: Option<String>,
 }
 
+/// Anchored Missing Glyphs popover state for one sidebar coverage row.
+#[derive(Clone)]
+pub(crate) struct MissingGlyphPopover {
+    /// Sidebar coverage row (`Sel::LanguageFilter` or `Sel::Filter`) that opened the popover.
+    pub(crate) selection: Sel,
+    /// Window-space anchor point at the right-center edge of the clicked coverage badge.
+    pub(crate) anchor: kurbo::Point,
+    /// Glyph names currently selected for generation.
+    pub(crate) selected: std::collections::HashSet<String>,
+    /// Last-clicked row index for Shift-click range selection.
+    pub(crate) anchor_index: Option<usize>,
+}
+
 /// Sidebar search, category selection and cached grid results.
 pub(crate) struct FilterState {
+    /// Open Missing Glyphs popover, if any.
+    pub(crate) missing_review: Option<MissingGlyphPopover>,
     /// The last result of `filtered_cells` with the inputs that made it.
     /// The grid compares its cells by pointer, so the same inputs must give the same `Arc`.
     pub(crate) filtered: std::cell::RefCell<Option<(FilteredKey, Arc<Vec<Cell>>)>>,

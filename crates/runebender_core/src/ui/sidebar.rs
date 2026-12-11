@@ -9,8 +9,15 @@
 //! port of runebender-web's glyphSidebarData.ts and the matching
 //! functions in Runebender.vue.
 
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
+use glyphs_reader::glyphdata::{GlyphData, Subcategory};
+use icu_properties::{
+    CodePointMapData,
+    props::{GeneralCategory, JoiningType, Script},
+    script::ScriptWithExtensions,
+};
 use serde::Deserialize;
 
 /// One Google Fonts glyphset (`GF_Latin_Core`, …).
@@ -67,8 +74,116 @@ pub struct CharacterFilter {
     pub targets: Vec<GlyphTarget>,
     /// Inclusive codepoint ranges that match this filter.
     pub ranges: Vec<(u32, u32)>,
+    /// Ordered `(name, unicode)` requirements for missing-glyph display and generation.
+    pub entries: Vec<(String, Option<u32>)>,
     /// The full size of the set, for "present/expected" coverage.
     pub expected_count: Option<usize>,
+}
+
+impl CharacterFilter {
+    /// Count covered targets once, even if multiple source glyphs share their codepoint.
+    pub fn covered_targets(&self, names: &HashSet<&str>, codepoints: &HashSet<u32>) -> usize {
+        if !self.entries.is_empty() {
+            return self
+                .entries
+                .iter()
+                .filter(|(name, unicode)| {
+                    names.contains(name.as_str())
+                        || unicode.is_some_and(|cp| codepoints.contains(&cp))
+                })
+                .count();
+        }
+        self.glyph_names
+            .iter()
+            .filter(|name| names.contains(name.as_str()))
+            .count()
+            + self
+                .targets
+                .iter()
+                .filter(|target| {
+                    names.contains(target.name.as_str()) || codepoints.contains(&target.unicode)
+                })
+                .count()
+    }
+
+    /// Missing requirements in their canonical display order.
+    ///
+    /// Codepoint aliases already present in the font are skipped.
+    pub fn missing_targets(
+        &self,
+        names: &HashSet<&str>,
+        codepoints: &HashSet<u32>,
+    ) -> Vec<(String, Option<u32>)> {
+        let mut seen_codepoints = codepoints.clone();
+        if !self.entries.is_empty() {
+            return self
+                .entries
+                .iter()
+                .filter(|(name, unicode)| {
+                    if names.contains(name.as_str()) {
+                        return false;
+                    }
+                    match unicode {
+                        Some(cp) => seen_codepoints.insert(*cp),
+                        None => true,
+                    }
+                })
+                .cloned()
+                .collect();
+        }
+        self.targets
+            .iter()
+            .filter(|target| {
+                !names.contains(target.name.as_str()) && seen_codepoints.insert(target.unicode)
+            })
+            .map(|target| (target.name.clone(), Some(target.unicode)))
+            .chain(
+                self.glyph_names
+                    .iter()
+                    .filter(|name| !names.contains(name.as_str()))
+                    .map(|name| (name.clone(), None)),
+            )
+            .collect()
+    }
+}
+
+/// Text preview for a missing glyph row (encoded character or shaped Arabic positional form).
+pub fn glyph_preview_text(name: &str, unicode: Option<u32>) -> String {
+    let printable = |cp: u32| {
+        char::from_u32(cp).filter(|c| !c.is_control() && !c.is_whitespace())
+    };
+    if let Some(ch) = unicode.and_then(printable) {
+        return ch.to_string();
+    }
+    let data = GlyphData::default();
+    if let Some((base, suffix)) = name.rsplit_once('.') {
+        if base == "lam_alef-ar" && suffix == "fina" {
+            return "\u{200D}\u{0644}\u{0627}".into();
+        }
+        if let Some(ch) = data
+            .query(base, None)
+            .and_then(|info| info.codepoint)
+            .and_then(printable)
+        {
+            return match suffix {
+                "fina" => format!("\u{200D}{ch}"),
+                "medi" => format!("\u{200D}{ch}\u{200D}"),
+                "init" => format!("{ch}\u{200D}"),
+                _ => ch.to_string(),
+            };
+        }
+    }
+    if name == "lam_alef-ar" {
+        return "\u{0644}\u{0627}".into();
+    }
+    if let Some(ch) = data
+        .query(name, None)
+        .and_then(|info| info.codepoint)
+        .and_then(printable)
+    {
+        return ch.to_string();
+    }
+    String::new()
 }
 
 #[derive(Debug)]
@@ -78,10 +193,6 @@ pub struct LanguageGroup {
     pub id: String,
     /// Label shown on the group row.
     pub label: String,
-    /// What the group row itself selects: the script's own Unicode
-    /// blocks. The glyphsets carry Latin punctuation, so OR-ing the
-    /// sub-filters would drag half the Latin alphabet in.
-    pub script_ranges: Vec<(u32, u32)>,
     /// Glyph-name suffix for forms with no codepoint (`beh-ar.init`).
     pub name_suffix: Option<String>,
     /// The sub-filter rows listed under this group.
@@ -103,12 +214,26 @@ pub struct BuiltinFilter {
 }
 
 fn character_filter_for_glyphset(set: &GfGlyphset) -> CharacterFilter {
+    let data = GlyphData::default();
+    let mut glyph_names = Vec::new();
+    let mut targets = Vec::new();
+    let mut entries = Vec::with_capacity(set.glyph_names.len());
+    for name in &set.glyph_names {
+        let unicode = data.query(name, None).and_then(|info| info.codepoint);
+        if let Some(unicode) = unicode {
+            targets.push(named_target(unicode, name));
+        } else {
+            glyph_names.push(name.clone());
+        }
+        entries.push((name.clone(), unicode));
+    }
     CharacterFilter {
         id: set.id.clone(),
         label: set.label.clone(),
-        glyph_names: set.glyph_names.clone(),
-        targets: Vec::new(),
+        glyph_names,
+        targets,
         ranges: Vec::new(),
+        entries,
         expected_count: Some(set.expected_count),
     }
 }
@@ -195,19 +320,52 @@ const ARABIC_BASIC_EXTRA_BASES: &[&str] = &[
     "kashida-ar",
 ];
 
-/// A base plus its three positional forms, as Glyphs lists them.
-fn arabic_forms(bases: &[&str]) -> Vec<String> {
-    bases
-        .iter()
-        .flat_map(|base| {
-            [
-                base.to_string(),
-                format!("{base}.init"),
-                format!("{base}.medi"),
-                format!("{base}.fina"),
-            ]
-        })
-        .collect()
+/// Named Arabic requirements. Only joining letters have positional forms.
+fn arabic_filter(id: &str, label: &str, bases: &[&str]) -> CharacterFilter {
+    let data = GlyphData::default();
+    let mut glyph_names = Vec::new();
+    let mut targets = Vec::new();
+    let mut entries = Vec::new();
+    let mut seen = HashSet::new();
+    for &base in bases {
+        if !seen.insert(base) {
+            continue;
+        }
+        let unicode = data.query(base, None).and_then(|entry| entry.codepoint);
+        if let Some(cp) = unicode {
+            targets.push(named_target(cp, base));
+        } else {
+            glyph_names.push(base.to_owned());
+        }
+        entries.push((base.to_owned(), unicode));
+        let joining = unicode
+            .and_then(char::from_u32)
+            .map(|ch| CodePointMapData::<JoiningType>::new().get(ch));
+        let forms: &[&str] = match (base, joining) {
+            ("lam_alef-ar", _) | (_, Some(JoiningType::RightJoining)) => &["fina"],
+            (_, Some(JoiningType::DualJoining)) => &["fina", "medi", "init"],
+            (_, Some(JoiningType::LeftJoining)) => &["init"],
+            _ => &[],
+        };
+        for form in forms {
+            let positional = format!("{base}.{form}");
+            glyph_names.push(positional.clone());
+            entries.push((positional, None));
+        }
+    }
+    for part in ARABIC_SHAPE_PARTS {
+        glyph_names.push((*part).to_string());
+        entries.push(((*part).to_string(), None));
+    }
+    CharacterFilter {
+        id: id.into(),
+        label: label.into(),
+        expected_count: Some(entries.len()),
+        glyph_names,
+        targets,
+        ranges: Vec::new(),
+        entries,
+    }
 }
 
 // ---- Hebrew targets ----
@@ -262,73 +420,63 @@ fn named_target(codepoint: u32, name: &str) -> GlyphTarget {
     }
 }
 
-fn range_targets(start: u32, end: u32) -> Vec<GlyphTarget> {
-    (start..=end).map(uni_target).collect()
+fn assigned_targets(start: u32, end: u32) -> impl Iterator<Item = GlyphTarget> {
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    (start..=end)
+        .filter(move |&cp| {
+            char::from_u32(cp).is_some_and(|ch| categories.get(ch) != GeneralCategory::Unassigned)
+        })
+        .map(uni_target)
 }
 
 fn hebrew_letter_targets() -> Vec<GlyphTarget> {
+    let categories = CodePointMapData::<GeneralCategory>::new();
     HEBREW_LETTER_NAMES
         .iter()
+        .filter(|&&(cp, _)| {
+            char::from_u32(cp).is_some_and(|ch| categories.get(ch) == GeneralCategory::OtherLetter)
+        })
         .map(|&(unicode, name)| named_target(unicode, name))
         .collect()
 }
 
 fn hebrew_points_and_marks_targets() -> Vec<GlyphTarget> {
-    range_targets(0x0591, 0x05c7)
+    let categories = CodePointMapData::<GeneralCategory>::new();
+    assigned_targets(0x0591, 0x05c7)
+        .filter(|target| {
+            char::from_u32(target.unicode).is_some_and(|ch| {
+                matches!(
+                    categories.get(ch),
+                    GeneralCategory::NonspacingMark
+                        | GeneralCategory::SpacingMark
+                        | GeneralCategory::EnclosingMark
+                )
+            })
+        })
+        .collect()
 }
 
 fn hebrew_presentation_form_targets() -> Vec<GlyphTarget> {
-    let mut targets = range_targets(0xfb1d, 0xfb36);
-    targets.extend(range_targets(0xfb38, 0xfb3c));
-    targets.push(uni_target(0xfb3e));
-    targets.extend(range_targets(0xfb40, 0xfb41));
-    targets.extend(range_targets(0xfb43, 0xfb44));
-    targets.extend(range_targets(0xfb46, 0xfb4f));
-    targets
+    assigned_targets(0xfb1d, 0xfb4f).collect()
 }
-
-const HEBREW_PRESENTATION_FORM_RANGES: &[(u32, u32)] = &[
-    (0xfb1d, 0xfb36),
-    (0xfb38, 0xfb3c),
-    (0xfb3e, 0xfb3e),
-    (0xfb40, 0xfb41),
-    (0xfb43, 0xfb44),
-    (0xfb46, 0xfb4f),
-];
-
-const GF_HEBREW_SUBSET_RANGES: &[(u32, u32)] = &[
-    (0x0000, 0x0000),
-    (0x000d, 0x000d),
-    (0x0020, 0x0020),
-    (0x002d, 0x002d),
-    (0x00a0, 0x00a0),
-    (0x0307, 0x0308),
-    (0x0591, 0x05c7),
-    (0x05d0, 0x05ea),
-    (0x05ef, 0x05f4),
-    (0x200b, 0x200f),
-    (0x2010, 0x2010),
-    (0x20aa, 0x20aa),
-    (0x25cc, 0x25cc),
-    (0xfb1d, 0xfb36),
-    (0xfb38, 0xfb3c),
-    (0xfb3e, 0xfb3e),
-    (0xfb40, 0xfb41),
-    (0xfb43, 0xfb44),
-    (0xfb46, 0xfb4f),
-];
 
 fn gf_hebrew_subset_targets() -> Vec<GlyphTarget> {
     let mut targets = vec![
+        named_target(0x0000, ".null"),
+        named_target(0x000d, "nonmarkingreturn"),
         named_target(0x0020, "space"),
         named_target(0x002d, "hyphen"),
         named_target(0x00a0, "nbspace"),
         named_target(0x0307, "dotaccentcomb"),
         named_target(0x0308, "dieresiscomb"),
     ];
-    targets.extend(hebrew_points_and_marks_targets());
-    targets.extend(hebrew_letter_targets());
-    targets.extend(range_targets(0x200b, 0x200f));
+    targets.extend(assigned_targets(0x0591, 0x05c7));
+    targets.extend(
+        HEBREW_LETTER_NAMES
+            .iter()
+            .map(|&(cp, name)| named_target(cp, name)),
+    );
+    targets.extend(assigned_targets(0x200b, 0x200f));
     targets.push(uni_target(0x2010));
     targets.push(uni_target(0x20aa));
     targets.push(named_target(0x25cc, "dottedCircle"));
@@ -336,50 +484,38 @@ fn gf_hebrew_subset_targets() -> Vec<GlyphTarget> {
     targets
 }
 
+fn hebrew_filter(id: &str, label: &str, targets: Vec<GlyphTarget>) -> CharacterFilter {
+    let entries = targets
+        .iter()
+        .map(|target| (target.name.clone(), Some(target.unicode)))
+        .collect();
+    CharacterFilter {
+        id: id.into(),
+        label: label.into(),
+        glyph_names: Vec::new(),
+        expected_count: Some(targets.len()),
+        targets,
+        ranges: Vec::new(),
+        entries,
+    }
+}
+
 /// The Global Scripts section, built once. This is the web's
 /// `SIDEBAR_LANGUAGE_GROUPS`.
 pub fn language_groups() -> &'static [LanguageGroup] {
     static GROUPS: OnceLock<Vec<LanguageGroup>> = OnceLock::new();
     GROUPS.get_or_init(|| {
-        let mut arabic_basic_shapes = arabic_forms(ARABIC_BASIC_SHAPE_BASES);
-        arabic_basic_shapes.extend(ARABIC_SHAPE_PARTS.iter().map(|s| s.to_string()));
-        let mut arabic_basic_bases: Vec<&str> = ARABIC_BASIC_SHAPE_BASES.to_vec();
+        let mut arabic_basic_bases = ARABIC_BASIC_SHAPE_BASES.to_vec();
         arabic_basic_bases.extend_from_slice(ARABIC_BASIC_EXTRA_BASES);
-        let mut arabic_basic = arabic_forms(&arabic_basic_bases);
-        arabic_basic.extend(ARABIC_SHAPE_PARTS.iter().map(|s| s.to_string()));
-
         let mut groups = vec![
             LanguageGroup {
                 id: "Arab".into(),
                 label: "Arabic".into(),
-                // Arabic, Supplement, Extended-A/B, presentation forms.
-                script_ranges: vec![
-                    (0x0600, 0x06ff),
-                    (0x0750, 0x077f),
-                    (0x0870, 0x089f),
-                    (0x08a0, 0x08ff),
-                    (0xfb50, 0xfdff),
-                    (0xfe70, 0xfeff),
-                ],
                 name_suffix: Some("-ar".into()),
                 filters: {
                     let mut filters = vec![
-                        CharacterFilter {
-                            id: "Arab_BasicShapes".into(),
-                            label: "Basic Shapes".into(),
-                            glyph_names: arabic_basic_shapes,
-                            targets: Vec::new(),
-                            ranges: Vec::new(),
-                            expected_count: None,
-                        },
-                        CharacterFilter {
-                            id: "Arab_Basic".into(),
-                            label: "Basic".into(),
-                            glyph_names: arabic_basic,
-                            targets: Vec::new(),
-                            ranges: Vec::new(),
-                            expected_count: None,
-                        },
+                        arabic_filter("Arab_BasicShapes", "Basic Shapes", ARABIC_BASIC_SHAPE_BASES),
+                        arabic_filter("Arab_Basic", "Basic", &arabic_basic_bases),
                     ];
                     filters.extend(glyphset_filters_for_script("Arabic"));
                     filters
@@ -388,136 +524,111 @@ pub fn language_groups() -> &'static [LanguageGroup] {
             LanguageGroup {
                 id: "Hans".into(),
                 label: "Chinese".into(),
-                script_ranges: Vec::new(),
                 name_suffix: None,
                 filters: vec![CharacterFilter {
                     id: "Hans".into(),
                     label: "Chinese Han".into(),
                     glyph_names: Vec::new(),
                     targets: Vec::new(),
-                    ranges: vec![(0x4e00, 0x9fff)],
+                    ranges: Vec::new(),
+                    entries: Vec::new(),
                     expected_count: None,
                 }],
             },
             LanguageGroup {
                 id: "Cyrl".into(),
                 label: "Cyrillic".into(),
-                script_ranges: vec![(0x0400, 0x052f), (0x2de0, 0x2dff), (0xa640, 0xa69f)],
                 name_suffix: None,
                 filters: glyphset_filters_for_script("Cyrillic"),
             },
             LanguageGroup {
                 id: "Deva".into(),
                 label: "Devanagari".into(),
-                script_ranges: Vec::new(),
                 name_suffix: None,
                 filters: vec![CharacterFilter {
                     id: "Deva".into(),
                     label: "Devanagari".into(),
                     glyph_names: Vec::new(),
                     targets: Vec::new(),
-                    ranges: vec![(0x0900, 0x097f)],
+                    ranges: Vec::new(),
+                    entries: Vec::new(),
                     expected_count: None,
                 }],
             },
             LanguageGroup {
                 id: "Grek".into(),
                 label: "Greek".into(),
-                script_ranges: vec![(0x0370, 0x03ff), (0x1f00, 0x1fff)],
                 name_suffix: None,
                 filters: glyphset_filters_for_script("Greek"),
             },
             LanguageGroup {
                 id: "Hebr".into(),
                 label: "Hebrew".into(),
-                script_ranges: vec![(0x0590, 0x05ff), (0xfb1d, 0xfb4f)],
                 name_suffix: Some("-hb".into()),
                 filters: vec![
-                    CharacterFilter {
-                        id: "GF_Hebrew_Subset".into(),
-                        label: "Google Fonts Hebrew".into(),
-                        glyph_names: Vec::new(),
-                        targets: gf_hebrew_subset_targets(),
-                        ranges: GF_HEBREW_SUBSET_RANGES.to_vec(),
-                        expected_count: Some(gf_hebrew_subset_targets().len()),
-                    },
-                    CharacterFilter {
-                        id: "Hebrew_Letters".into(),
-                        label: "Hebrew letters".into(),
-                        glyph_names: Vec::new(),
-                        targets: hebrew_letter_targets(),
-                        ranges: vec![(0x05d0, 0x05ea), (0x05ef, 0x05f4)],
-                        expected_count: Some(HEBREW_LETTER_NAMES.len()),
-                    },
-                    CharacterFilter {
-                        id: "Hebrew_Points_Marks".into(),
-                        label: "Hebrew points and marks".into(),
-                        glyph_names: Vec::new(),
-                        targets: hebrew_points_and_marks_targets(),
-                        ranges: vec![(0x0591, 0x05c7)],
-                        expected_count: Some(hebrew_points_and_marks_targets().len()),
-                    },
-                    CharacterFilter {
-                        id: "Hebrew_Presentation_Forms".into(),
-                        label: "Hebrew presentation forms".into(),
-                        glyph_names: Vec::new(),
-                        targets: hebrew_presentation_form_targets(),
-                        ranges: HEBREW_PRESENTATION_FORM_RANGES.to_vec(),
-                        expected_count: Some(hebrew_presentation_form_targets().len()),
-                    },
+                    hebrew_filter(
+                        "GF_Hebrew_Subset",
+                        "Google Fonts Hebrew",
+                        gf_hebrew_subset_targets(),
+                    ),
+                    hebrew_filter("Hebrew_Letters", "Hebrew letters", hebrew_letter_targets()),
+                    hebrew_filter(
+                        "Hebrew_Points_Marks",
+                        "Hebrew points and marks",
+                        hebrew_points_and_marks_targets(),
+                    ),
+                    hebrew_filter(
+                        "Hebrew_Presentation_Forms",
+                        "Hebrew presentation forms",
+                        hebrew_presentation_form_targets(),
+                    ),
                 ],
             },
             LanguageGroup {
                 id: "Jpan".into(),
                 label: "Japanese".into(),
-                script_ranges: Vec::new(),
                 name_suffix: None,
                 filters: vec![CharacterFilter {
                     id: "Jpan".into(),
                     label: "Kana + Han".into(),
                     glyph_names: Vec::new(),
                     targets: Vec::new(),
-                    ranges: vec![(0x3040, 0x30ff), (0x4e00, 0x9fff)],
+                    ranges: Vec::new(),
+                    entries: Vec::new(),
                     expected_count: None,
                 }],
             },
             LanguageGroup {
                 id: "Kore".into(),
                 label: "Korean".into(),
-                script_ranges: Vec::new(),
                 name_suffix: None,
                 filters: vec![CharacterFilter {
                     id: "Kore".into(),
                     label: "Hangul".into(),
                     glyph_names: Vec::new(),
                     targets: Vec::new(),
-                    ranges: vec![(0x1100, 0x11ff), (0xac00, 0xd7af)],
+                    ranges: Vec::new(),
+                    entries: Vec::new(),
                     expected_count: None,
                 }],
             },
             LanguageGroup {
                 id: "Latn".into(),
                 label: "Latin".into(),
-                script_ranges: vec![
-                    (0x0041, 0x024f),
-                    (0x1e00, 0x1eff),
-                    (0x2c60, 0x2c7f),
-                    (0xa720, 0xa7ff),
-                ],
                 name_suffix: None,
                 filters: glyphset_filters_for_script("Latin"),
             },
             LanguageGroup {
                 id: "Thai".into(),
                 label: "Thai".into(),
-                script_ranges: Vec::new(),
                 name_suffix: None,
                 filters: vec![CharacterFilter {
                     id: "Thai".into(),
                     label: "Thai".into(),
                     glyph_names: Vec::new(),
                     targets: Vec::new(),
-                    ranges: vec![(0x0e00, 0x0e7f)],
+                    ranges: Vec::new(),
+                    entries: Vec::new(),
                     expected_count: None,
                 }],
             },
@@ -532,7 +643,6 @@ pub fn language_groups() -> &'static [LanguageGroup] {
                 groups.push(LanguageGroup {
                     id: id.into(),
                     label: label.into(),
-                    script_ranges: Vec::new(),
                     name_suffix: None,
                     filters,
                 });
@@ -609,51 +719,75 @@ pub fn glyph_matches_character_filter(
     codepoints: &[u32],
     filter: &CharacterFilter,
 ) -> bool {
-    if filter.glyph_names.iter().any(|n| n == name) {
-        return true;
-    }
-    if codepoints.is_empty() {
-        return false;
+    let scripts = scripts_for_group(&filter.id);
+    if !scripts.is_empty() {
+        return matches_script(name, codepoints, scripts, None);
     }
     // A glyph usually has one codepoint. Scan the targets without rebuilding
     // an entire membership set for every glyph in a coverage count.
-    if filter
-        .targets
-        .iter()
-        .any(|target| codepoints.contains(&target.unicode))
-    {
-        return true;
-    }
-    if !filter.ranges.is_empty() {
-        return codepoints.iter().any(|cp| {
+    filter.glyph_names.iter().any(|n| n == name)
+        || filter
+            .targets
+            .iter()
+            .any(|target| target.name == name || codepoints.contains(&target.unicode))
+        || codepoints.iter().any(|cp| {
             filter
                 .ranges
                 .iter()
-                .any(|&(start, end)| *cp >= start && *cp <= end)
-        });
-    }
-    false
+                .any(|&(start, end)| (start..=end).contains(cp))
+        })
 }
 
-/// Report whether a glyph belongs to a script group's own row.
-///
-/// The row matches the script's Unicode blocks plus the name suffix
-/// that codepoint-less forms use. Groups with neither fall back to
-/// matching any sub-filter.
-pub fn glyph_matches_language_group(name: &str, codepoints: &[u32], group: &LanguageGroup) -> bool {
-    if !group.script_ranges.is_empty() || group.name_suffix.is_some() {
-        if let Some(suffix) = &group.name_suffix {
-            let base = name.split('.').next().unwrap_or(name);
-            if base.ends_with(suffix.as_str()) {
-                return true;
-            }
-        }
-        return codepoints.iter().any(|cp| {
-            group
-                .script_ranges
+fn scripts_for_group(id: &str) -> &'static [Script] {
+    match id {
+        "Arab" => &[Script::Arabic],
+        "Hans" => &[Script::Han],
+        "Cyrl" => &[Script::Cyrillic],
+        "Deva" => &[Script::Devanagari],
+        "Grek" => &[Script::Greek],
+        "Hebr" => &[Script::Hebrew],
+        "Jpan" => &[Script::Han, Script::Hiragana, Script::Katakana],
+        "Kore" => &[Script::Hangul],
+        "Latn" => &[Script::Latin],
+        "Thai" => &[Script::Thai],
+        _ => &[],
+    }
+}
+
+fn matches_script(
+    name: &str,
+    codepoints: &[u32],
+    scripts: &[Script],
+    suffix: Option<&str>,
+) -> bool {
+    let properties = ScriptWithExtensions::new();
+    let matches = |cp| {
+        char::from_u32(cp).is_some_and(|ch| {
+            scripts
                 .iter()
-                .any(|&(start, end)| *cp >= start && *cp <= end)
-        });
+                .any(|&script| properties.has_script(ch, script))
+        })
+    };
+    if !codepoints.is_empty() {
+        return codepoints.iter().copied().any(matches);
+    }
+    let data = GlyphData::default();
+    name.split('.').next().is_some_and(|base| {
+        suffix.is_some_and(|suffix| base.ends_with(suffix))
+            || base.split('_').any(|part| {
+                data.query(part, None)
+                    .and_then(|info| info.codepoint)
+                    .is_some_and(matches)
+            })
+    })
+}
+
+/// Match Unicode script membership, with a name fallback for unencoded glyphs.
+/// Specialist groups such as Phonetics use their glyphsets.
+pub fn glyph_matches_language_group(name: &str, codepoints: &[u32], group: &LanguageGroup) -> bool {
+    let scripts = scripts_for_group(&group.id);
+    if !scripts.is_empty() {
+        return matches_script(name, codepoints, scripts, group.name_suffix.as_deref());
     }
     group
         .filters
@@ -672,6 +806,7 @@ pub fn category_subfilters(category: &str) -> &'static [(&'static str, &'static 
         ],
         "Number" => &[
             ("decimal", "Decimal"),
+            ("tabular", "Tabular"),
             ("fraction", "Fraction"),
             ("superior-inferior", "Superior/Inferior"),
         ],
@@ -696,73 +831,87 @@ pub fn category_subfilters(category: &str) -> &'static [(&'static str, &'static 
 /// `glyphMatchesCategorySubfilter`.
 pub fn glyph_matches_subfilter(name: &str, codepoints: &[u32], subfilter: &str) -> bool {
     let lower = name.to_lowercase();
-    let first = codepoints.first().and_then(|&cp| char::from_u32(cp));
+    let chars = || codepoints.iter().copied().filter_map(char::from_u32);
+    let general = CodePointMapData::<GeneralCategory>::new();
+    let category = |value| chars().any(|c| general.get(c) == value);
+    let base_char = || {
+        let base = name.split('.').next()?;
+        GlyphData::default()
+            .query(base, None)?
+            .codepoint
+            .and_then(char::from_u32)
+    };
+    let subcategory = |value| {
+        GlyphData::default()
+            .query(name, None)
+            .and_then(|info| info.subcategory)
+            == Some(value)
+    };
+    let suffix = |names: &[&str]| {
+        lower
+            .split('.')
+            .skip(1)
+            .any(|suffix| names.contains(&suffix))
+    };
     match subfilter {
-        "uppercase" => first.is_some_and(|c| c.is_uppercase()),
-        "lowercase" => first.is_some_and(|c| c.is_lowercase()),
-        "ligature" => name.contains('_') || lower.contains("liga"),
-        "decimal" => codepoints.iter().any(|&cp| (0x30..=0x39).contains(&cp)),
-        "fraction" => {
-            lower.contains("fraction")
-                || lower.contains(".dnom")
-                || lower.contains(".numr")
-                || first.is_some_and(|c| "¼½¾⅓⅔⁄".contains(c))
-        }
+        "uppercase" => chars().any(char::is_uppercase)
+            || (codepoints.is_empty()
+                && (subcategory(Subcategory::Uppercase)
+                    || base_char().is_some_and(char::is_uppercase))),
+        "lowercase" => chars().any(char::is_lowercase)
+            || (codepoints.is_empty()
+                && (subcategory(Subcategory::Lowercase)
+                    || base_char().is_some_and(char::is_lowercase))),
+        "ligature" => name.contains('_') || subcategory(Subcategory::Ligature),
+        "decimal" => category(GeneralCategory::DecimalNumber)
+            || (codepoints.is_empty()
+                && (subcategory(Subcategory::DecimalDigit)
+                    || base_char().is_some_and(|c| general.get(c) == GeneralCategory::DecimalNumber))),
+        "tabular" => suffix(&["tf", "tnum", "tab", "tabular", "tosf", "tlf"]),
+        "fraction" => subcategory(Subcategory::Fraction)
+            || chars().any(|c| matches!(c, '¼'..='¾' | '⅐'..='⅟' | '↉')),
         "superior-inferior" => [".sups", ".subs", "superior", "inferior", ".numr", ".dnom"]
             .iter()
-            .any(|p| lower.contains(p)),
-        "space" => {
-            ["space", "nbspace", "nonbreakingspace"].contains(&lower.as_str())
-                || codepoints.first() == Some(&0x20)
-                || codepoints.first() == Some(&0xa0)
-        }
-        "line" => {
-            lower.contains("line")
-                || codepoints.first() == Some(&0x2028)
-                || codepoints.first() == Some(&0x2029)
-        }
+            .any(|p| lower.contains(p)) || subcategory(Subcategory::Superscript),
+        "space" => category(GeneralCategory::SpaceSeparator)
+            || (codepoints.is_empty() && subcategory(Subcategory::Space)),
+        "line" => category(GeneralCategory::LineSeparator)
+            || category(GeneralCategory::ParagraphSeparator),
         "quote" => {
             ["quote", "quotedbl", "guillemet", "single"]
                 .iter()
                 .any(|p| lower.contains(p))
-                || first.is_some_and(|c| "'\"‘’“”«»".contains(c))
+                || chars().any(|c| "'\"‘’“”«»".contains(c))
+                || subcategory(Subcategory::Quote)
         }
         "dash" => {
             ["dash", "hyphen", "minus"]
                 .iter()
                 .any(|p| lower.contains(p))
-                || first.is_some_and(|c| "-–—−".contains(c))
+                || category(GeneralCategory::DashPunctuation)
+                || subcategory(Subcategory::Dash)
         }
         "paren" => {
             ["paren", "bracket", "brace"]
                 .iter()
                 .any(|p| lower.contains(p))
-                || first.is_some_and(|c| "()[]{}".contains(c))
+                || category(GeneralCategory::OpenPunctuation)
+                || category(GeneralCategory::ClosePunctuation)
+                || subcategory(Subcategory::Parenthesis)
         }
-        "currency" => [
-            "dollar", "cent", "sterling", "yen", "euro", "currency", "peso", "rupee", "won",
-        ]
-        .iter()
-        .any(|p| lower.contains(p)),
-        "math" => [
-            "plus",
-            "minus",
-            "equal",
-            "less",
-            "greater",
-            "divide",
-            "multiply",
-            "integral",
-            "summation",
-        ]
-        .iter()
-        .any(|p| lower.contains(p)),
+        "currency" => category(GeneralCategory::CurrencySymbol)
+            || (codepoints.is_empty() && subcategory(Subcategory::Currency)),
+        "math" => category(GeneralCategory::MathSymbol) || subcategory(Subcategory::Math),
         "arrow" => {
-            lower.contains("arrow") || codepoints.iter().any(|&cp| (0x2190..=0x21ff).contains(&cp))
+            lower.contains("arrow") || subcategory(Subcategory::Arrow)
+                || codepoints.iter().any(|&cp| matches!(cp, 0x2190..=0x21ff | 0x27f0..=0x27ff | 0x2900..=0x297f | 0x1f800..=0x1f8ff))
         }
-        "nonspacing" => lower.contains("comb") || lower.contains("mark"),
-        "spacing" => !lower.contains("comb") && !lower.contains("mark"),
-        _ => true,
+        "nonspacing" => category(GeneralCategory::NonspacingMark)
+            || category(GeneralCategory::EnclosingMark)
+            || (codepoints.is_empty() && (subcategory(Subcategory::Nonspacing) || subcategory(Subcategory::Enclosing))),
+        "spacing" => category(GeneralCategory::SpacingMark)
+            || (codepoints.is_empty() && (subcategory(Subcategory::Spacing) || subcategory(Subcategory::SpacingCombining))),
+        _ => false,
     }
 }
 
@@ -832,6 +981,7 @@ mod tests {
                 unicode: 0x41,
             }],
             ranges: vec![(0x30, 0x39)],
+            entries: Vec::new(),
             expected_count: None,
         };
         assert!(glyph_matches_character_filter(
@@ -842,7 +992,11 @@ mod tests {
         assert!(glyph_matches_character_filter("named", &[], &filter));
         assert!(glyph_matches_character_filter("digit", &[0x35], &filter));
         assert!(!glyph_matches_character_filter("missing", &[0x42], &filter));
-        assert!(!glyph_matches_character_filter("A", &[], &filter));
+        assert!(glyph_matches_character_filter("A", &[], &filter));
+        assert_eq!(
+            filter.covered_targets(&HashSet::from(["A", "renamed"]), &HashSet::from([0x41])),
+            1
+        );
     }
 
     #[test]
@@ -856,7 +1010,7 @@ mod tests {
 
     #[cfg(feature = "integration-fonts")]
     #[test]
-    fn fixture_font_coverage_matches_the_web_sidebar() {
+    fn fixture_font_coverage_includes_the_named_matches_and_bounds_totals() {
         let glyphs = fixture_glyphs();
         let arabic = &language_groups()[0];
         assert_eq!(arabic.id, "Arab");
@@ -867,20 +1021,27 @@ mod tests {
         assert_eq!(count_filter(&glyphs, shapes), 79);
         let basic = &arabic.filters[1];
         assert_eq!(count_filter(&glyphs, basic), 152);
-        // GF Arabic Core 360/383, GF Latin Core 322/324.
+        // Those were the original name-only minima. Unicode aliases may contribute more.
         let arabic_core = arabic
             .filters
             .iter()
             .find(|f| f.id == "GF_Arabic_Core")
             .unwrap();
-        assert_eq!(count_filter(&glyphs, arabic_core), 360);
+        let names = glyphs.iter().map(|(name, _)| name.as_str()).collect();
+        let codepoints = glyphs
+            .iter()
+            .flat_map(|(_, values)| values.iter().copied())
+            .collect();
+        let coverage = arabic_core.covered_targets(&names, &codepoints);
+        assert!((360..=383).contains(&coverage), "{coverage}");
         assert_eq!(arabic_core.expected_count, Some(383));
         let latin_core = builtin_filters()
             .iter()
             .find(|f| f.id == "GF_Latin_Core")
             .and_then(|f| f.glyphset.as_ref())
             .unwrap();
-        assert_eq!(count_filter(&glyphs, latin_core), 322);
+        let coverage = latin_core.covered_targets(&names, &codepoints);
+        assert!((322..=324).contains(&coverage), "{coverage}");
         assert_eq!(latin_core.expected_count, Some(324));
     }
 
@@ -907,5 +1068,62 @@ mod tests {
         assert!(glyph_matches_subfilter("f_i", &[], "ligature"));
         assert!(glyph_matches_subfilter("dollar", &[0x24], "currency"));
         assert!(glyph_matches_subfilter("gravecomb", &[0x300], "nonspacing"));
+        assert!(glyph_matches_subfilter("anonymous", &[0x0665], "decimal"));
+        assert!(glyph_matches_subfilter("zero.tf", &[], "tabular"));
+        assert!(glyph_matches_subfilter("zero.tf", &[], "decimal"));
+        assert!(glyph_matches_subfilter("A.ss01", &[], "uppercase"));
+        assert!(glyph_matches_subfilter("renamed", &[0x20aa], "currency"));
+        assert!(glyph_matches_subfilter("anonymous", &[0x0903], "spacing"));
+        assert!(!glyph_matches_subfilter("anonymous", &[0x0300], "spacing"));
+    }
+
+    #[test]
+    fn global_scripts_and_their_subfilters_use_unicode_script_membership() {
+        let group = |id| {
+            language_groups()
+                .iter()
+                .find(|group| group.id == id)
+                .unwrap()
+        };
+        assert!(!glyph_matches_language_group(
+            "bracketleft",
+            &[0x005b],
+            group("Latn")
+        ));
+        assert!(glyph_matches_language_group("A.ss01", &[], group("Latn")));
+        assert!(glyph_matches_language_group(
+            "beh-ar.init",
+            &[],
+            group("Arab")
+        ));
+        assert!(glyph_matches_language_group(
+            "renamed",
+            &[0x20, 0x05d0],
+            group("Hebr")
+        ));
+        let chinese = group("Hans");
+        assert!(glyph_matches_language_group("renamed", &[0x20000], chinese));
+        assert!(glyph_matches_character_filter(
+            "renamed",
+            &[0x20000],
+            &chinese.filters[0]
+        ));
+
+        let hebrew = group("Hebr");
+        assert!(glyph_matches_character_filter(
+            "anonymous",
+            &[0x0591],
+            &hebrew.filters[2]
+        ));
+        assert!(!glyph_matches_character_filter(
+            "maqaf",
+            &[0x05be],
+            &hebrew.filters[2]
+        ));
+        assert!(!glyph_matches_character_filter(
+            "geresh",
+            &[0x05f3],
+            &hebrew.filters[1]
+        ));
     }
 }

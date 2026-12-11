@@ -557,7 +557,7 @@ impl GridWidget {
                         .iter()
                         .copied()
                         .fold(0.0, f64::max);
-                    let label_span = if self.metrics.compact || lines == 0 {
+                    let label_span = if lines == 0 {
                         1
                     } else {
                         (1..=columns)
@@ -2330,7 +2330,11 @@ mod thumbnail_tests {
             grid.cell_width(span) >= text_label::width("bracketright", 13.0) + 2.0 * LABEL_INSET_X
         );
         grid.metrics.compact = true;
-        assert_eq!(grid.packed()[0][0].1, 1, "the rail elides long labels");
+        grid.size.width = 246.0;
+        assert_eq!(grid.columns(), 3);
+        assert_eq!(grid.packed()[0][0].1, 2, "the rail also fits the full name");
+        let second_column = Point::new(grid.inset_x() + grid.cell_width(1) + GAP + 1.0, INSET + 1.0);
+        assert_eq!(grid.cell_index_at(second_column), Some(0));
         grid.metrics.compact = false;
 
         grid.metrics.cell = 140.0;

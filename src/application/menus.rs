@@ -23,7 +23,8 @@
 //! system. They do not initialize `muda` or its global event channel.
 
 use crate::application::command::AppAction;
-use crate::application::state::workspace::{AppState, Mode, Sel, Sort, Tool, Workspace};
+use crate::application::controller::features::graph;
+use crate::application::state::workspace::{AppState, Mode, Sort, Tool, Workspace};
 use masonry::core::keyboard::{Key, Modifiers, NamedKey};
 
 /// One row of the application's action table.
@@ -196,18 +197,16 @@ impl Entry {
                 Mode::Editor(_) => app.can_editor_history_step(false),
                 Mode::Overview => app.can_overview_history_step(false),
                 Mode::Graph => {
-                    crate::application::controller::features::graph::controls::live_graph_can_step(
-                        app, false,
-                    ) || app.can_overview_history_step(false)
+                    graph::controls::live_graph_can_step(app, false)
+                        || app.can_overview_history_step(false)
                 }
             },
             A::Redo => match app.mode {
                 Mode::Editor(_) => app.can_editor_history_step(true),
                 Mode::Overview => app.can_overview_history_step(true),
                 Mode::Graph => {
-                    crate::application::controller::features::graph::controls::live_graph_can_step(
-                        app, true,
-                    ) || app.can_overview_history_step(true)
+                    graph::controls::live_graph_can_step(app, true)
+                        || app.can_overview_history_step(true)
                 }
             },
             A::MetaballsToCubic | A::MetaballsToHyperbezier => editor,
@@ -256,7 +255,7 @@ impl Entry {
             | A::CubicsToQuads
             | A::ZoomToFit => editor,
             A::FilterOffset | A::FilterExtrude | A::FilterRoughen | A::FilterSlant => editor,
-            A::GenerateMissing => matches!(app.filters.sel, Sel::Filter(_)),
+            A::GenerateMissing => app.selected_coverage_filter().is_some(),
             A::DuplicateGlyph | A::RemoveGlyph | A::BakeMasks | A::ExportGlyphSvg => {
                 app.selected.is_some()
             }
@@ -500,7 +499,11 @@ pub(crate) const ACTIONS: &[Entry] = {
 pub(crate) fn actions() -> &'static [Entry] {
     static ALL: std::sync::OnceLock<Vec<Entry>> = std::sync::OnceLock::new();
     ALL.get_or_init(|| {
-        let mut entries = ACTIONS.to_vec();
+        let mut entries: Vec<_> = ACTIONS
+            .iter()
+            .copied()
+            .filter(|entry| graph::VIEW_ENABLED || !entry.action.requires_graph_view())
+            .collect();
         let catalog = crate::application::services::themes::catalog();
         for id in catalog.ids() {
             let theme = catalog.get(id).expect("catalog id has a theme");
@@ -524,6 +527,7 @@ pub(crate) fn actions() -> &'static [Entry] {
 pub(crate) const MENUS: &[&str] = &[
     "Runebender",
     "File",
+    #[cfg(feature = "experimental_graph_view")]
     "Graph",
     "Edit",
     "Glyph",
@@ -713,8 +717,9 @@ mod tests {
         assert!(entry(AppAction::OpenFont).enabled(&app));
         #[cfg(any(target_os = "linux", windows))]
         assert!(entry(AppAction::OpenFontFolder).enabled(&app));
-        assert!(entry(AppAction::Theme("gray")).enabled(&app));
-        assert!(entry(AppAction::Theme("gray")).checked(&app).unwrap());
+        let active_theme = entry(AppAction::Theme(app.active_palette().id));
+        assert!(active_theme.enabled(&app));
+        assert_eq!(active_theme.checked(&app), Some(true));
         assert!(!entry(AppAction::Save).enabled(&app));
         assert!(!entry(AppAction::Undo).enabled(&app));
         assert!(!entry(AppAction::ZoomToFit).enabled(&app));

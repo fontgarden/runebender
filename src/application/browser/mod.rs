@@ -128,18 +128,20 @@ fn demo_state() -> Result<(AppState, MemoryBookkeeping), String> {
         .map_err(|error| format!("could not open the bundled Virtua Grotesk: {error}"))?;
     opened.project.set_preview_worker(start_preview);
     let mut workspace = Workspace::from_model(FontModel::from_project(opened.project))?;
-    // Open a real, editable graph in memory so Graph is useful on first visit.
-    workspace.new_graph_file();
-    let graph = serde_json::from_str(include_str!("../../../web/runtime/demo.graph.json"))
-        .map_err(|error| format!("could not read the example graph: {error}"))?;
-    workspace.graph_changed(graph);
-    let graph = workspace
-        .graph
-        .open
-        .as_mut()
-        .ok_or("could not open the example graph")?;
-    graph.path = "example.graph.json".into();
-    workspace.mode = Mode::Overview;
+    if crate::application::controller::features::graph::VIEW_ENABLED {
+        // The experimental view opens with an editable example graph in memory.
+        workspace.new_graph_file();
+        let graph = serde_json::from_str(include_str!("../../../web/runtime/demo.graph.json"))
+            .map_err(|error| format!("could not read the example graph: {error}"))?;
+        workspace.graph_changed(graph);
+        let graph = workspace
+            .graph
+            .open
+            .as_mut()
+            .ok_or("could not open the example graph")?;
+        graph.path = "example.graph.json".into();
+        workspace.mode = Mode::Overview;
+    }
     workspace.note = "Browser session — Save As to keep an editable copy".into();
     let app = AppState {
         welcome_palette: workspace.palette.clone(),

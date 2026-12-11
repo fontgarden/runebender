@@ -127,7 +127,7 @@ impl EditorWidget {
             }
         } else if let Some(interp) = &self.interp {
             painter
-                .fill(&**interp, pal.editor_ink())
+                .fill(&*interp.outline, pal.editor_ink())
                 .transform(view_affine)
                 .draw();
         } else {
@@ -927,11 +927,11 @@ impl EditorWidget {
         painter: &mut Painter<'_>,
         pal: &Palette,
         affine: Affine,
-        interp: &kurbo::BezPath,
+        interp: &InstanceGeometry,
     ) {
         // Read-only interpolated instance in warm amber, filled and
         // stroked, standing in for the editable outline.
-        let path = affine * interp.clone();
+        let path = affine * (*interp.outline).clone();
         painter
             .fill(&path, pal.role("warning").with_alpha(0.14))
             .draw();
@@ -942,6 +942,9 @@ impl EditorWidget {
                 pal.role("warning").with_alpha(0.95),
             )
             .draw();
+        point_marker::paint_contours(painter, pal, &interp.contours, affine, pal.canvas,
+            point_marker::widths(self.session.viewport.zoom).scale);
+
     }
 
     /// Paint the continuity rings.

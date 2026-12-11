@@ -20,7 +20,7 @@ const BUDGET: &[(&str, usize)] = &[
     ("core/info.rs", 2),
     ("tools/label.rs", 5),
     ("core/preview.rs", 5),
-    ("core/tabs.rs", 13),
+    ("core/tabs.rs", 11),
 ];
 
 /// Resolve renamed constructors before examining call sites, including calls in view lists.

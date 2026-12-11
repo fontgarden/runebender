@@ -4,6 +4,7 @@
 //! Apply parsed launch settings to an open editor.
 
 use crate::application::controller::features::chat::ChatEntry;
+use crate::application::controller::features::graph;
 use crate::application::controller::features::review::ReviewMode;
 use crate::application::controller::features::review_reading::Sample;
 use crate::application::controller::features::{scripts, voice};
@@ -64,7 +65,7 @@ impl LaunchOptions {
         {
             app.ai_tools.ai.preview_task = Some(task.clone());
         }
-        if let Some(file) = &self.nodes {
+        if graph::VIEW_ENABLED && let Some(file) = &self.nodes {
             app.open_graph_file(file);
         }
         if self.show_layers {
@@ -186,13 +187,11 @@ impl LaunchOptions {
             && workspace.live_graph.is_some()
         {
             if let Some(example) = self.graph_script {
-                crate::application::controller::features::graph::controls::add_live_specimen_script(
-                    workspace, None, example,
-                );
+                graph::controls::add_live_specimen_script(workspace, None, example);
             }
             // A capture shows the graph rendered, as if the designer pressed Run.
             workspace.graph.auto_run = true;
-            crate::application::controller::features::graph::controls::live_autorun_tick(workspace);
+            graph::controls::live_autorun_tick(workspace);
             for _ in 0..1200 {
                 workspace.live_graph_pump();
                 workspace.sync_live_graph_presentation();

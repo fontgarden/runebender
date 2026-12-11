@@ -13,7 +13,7 @@ use crate::application::views::panels::glyph_editor::{editor_pane, overview};
 use crate::application::views::panels::graph::graph_pane;
 use crate::application::views::panels::info::info_panel;
 use crate::application::views::panels::preview::{glyph_preview, preview_strip};
-use crate::application::views::panels::tabs::{editor_nav, sidebar};
+use crate::application::views::panels::tabs::{editor_nav, missing_glyphs_overlay, sidebar};
 use crate::application::widgets::ground::ground;
 use crate::application::widgets::menu_shell;
 use crate::application::widgets::scroll_viewport::portal;
@@ -363,14 +363,23 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         None,
     );
 
-    flex_col((
+    let base = flex_col((
         (!menu_shell::in_window()).then(|| titlebar(app)),
         columns.flex(1.0),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Start)
     .gap(Space::None)
     // The ground is painted in the gutters and title bar, never beneath the panels.
-    .background_color(pal.window_root_background())
+    .background_color(pal.window_root_background());
+
+    xilem::view::zstack((
+        base,
+        missing_glyphs_overlay(app).map(|overlay| {
+            sized_box(overlay)
+                .dims(Dimensions::new(Dim::Stretch, Dim::Stretch))
+                .alignment(UnitPoint::TOP_LEFT)
+        }),
+    ))
 }
 
 fn boxed_app_logic(app: &mut Workspace) -> Box<xilem::AnyWidgetView<Workspace>> {
@@ -2344,6 +2353,33 @@ mod idle_tests {
         assert!(!app.on_active_master());
         assert!(app.interp_preview().is_some(), "the glyph interpolates");
         settles(app);
+    }
+
+    #[test]
+    fn designspace_map_release_restores_point_editing_on_the_landed_master() {
+        use crate::application::command::AppAction;
+
+        let mut app = workspace_for_layout();
+        let glyph = app.font.index_of("zero").unwrap();
+        app.open_glyph(glyph);
+        let active = app.font.active();
+        let next = if active == 0 { 1 } else { 0 };
+        let target = app.font.master_axis_values(next)[0];
+        let middle = (app.axis_values[0] + target) / 2.0;
+        app.set_axis_pair(0, middle, None, true);
+        let preview = app.interp_preview().expect("interpolated glyph geometry");
+        assert!(preview.contours.iter().flatten().any(|point|
+            point.2 == runebender::font::LayerPointType::OffCurve
+        ));
+        app.apply_op(|_| panic!("interpolated points cannot be edited"));
+        app.dispatch(AppAction::SelectAll);
+        assert!(app.session.selection.is_empty());
+
+        app.set_axis_pair(0, target, None, true);
+        assert_eq!(app.font.active(), next);
+        assert!(app.interp_preview().is_none());
+        app.dispatch(AppAction::SelectAll);
+        assert!(!app.session.selection.is_empty());
     }
 
     /// The text line compares its inputs on every rebuild, live layout source included, so an

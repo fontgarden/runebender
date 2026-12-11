@@ -18,6 +18,7 @@ pub(crate) mod input_typography;
 pub(crate) mod keyed_canvas;
 pub(crate) mod menu_shell;
 pub(crate) mod panel_frame;
+pub(crate) mod popover_overlay;
 pub(crate) mod quiet_split;
 mod quiet_split_widget;
 pub(crate) mod rounded_clip;

@@ -19,6 +19,7 @@ use crate::application::views::panels::sections::metric_bufs;
 use crate::application::state::workspace::{Mode, Tab, TextContext, Tool, Workspace};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use crate::application::state::workspace::InstanceGeometry;
 use std::sync::Arc;
 
 use masonry::kurbo::{self as kurbo, BezPath, Point, Rect};
@@ -3392,7 +3393,7 @@ impl Workspace {
     /// The interpolated instance outline at the current axis location, shown as
     /// a read-only overlay. `None` on a master (the editable outline is enough)
     /// or when the glyph is not interpolatable.
-    pub(crate) fn interp_preview(&self) -> Option<Arc<BezPath>> {
+    pub(crate) fn interp_preview(&self) -> Option<Arc<InstanceGeometry>> {
         if self.on_active_master() {
             return None;
         }
@@ -3407,27 +3408,27 @@ impl Workspace {
             && last.axis_values == axis_values
             && last.revision == revision
         {
-            return last.outline.clone();
+            return last.geometry.clone();
         }
-        let outline = self
+        let geometry = self
             .font
-            .interpolate_outline(&self.session.glyph_name, &self.axis_location())
+            .interpolate_geometry(&self.session.glyph_name, &self.axis_location())
             .map(Arc::new);
         *self.interp_preview_cache.borrow_mut() =
             Some(crate::application::state::workspace::InterpPreview {
                 glyph: self.session.glyph_name.clone(),
                 axis_values,
                 revision,
-                outline: outline.clone(),
+                geometry: geometry.clone(),
             });
-        outline
+        geometry
     }
 
     pub(crate) fn set_axis(&mut self, index: usize, value: f64) {
         if let Some(v) = self.axis_values.get_mut(index) {
             *v = value;
         }
-        self.apply_axis_values(false);
+        self.apply_axis_values(false, true);
     }
 
     /// Update one or two axes together from a 2D designspace map drag, rebuilding previews once.
@@ -3448,7 +3449,7 @@ impl Workspace {
         {
             *v = y_value;
         }
-        self.apply_axis_values(commit);
+        self.apply_axis_values(commit, commit);
     }
 
     /// Advance coalesced visible-glyph previews or off-screen backfill chunks on background ticks.
@@ -3503,7 +3504,14 @@ impl Workspace {
         let _ = delay;
     }
 
-    fn apply_axis_values(&mut self, commit: bool) {
+    fn apply_axis_values(&mut self, commit: bool, activate_master: bool) {
+        if activate_master && let Some(index) = self.font.master_index_at_location(&self.axis_values)
+            && index != self.font.active()
+            && !self.inspector.features_edited
+        {
+            self.set_master(index);
+            return;
+        }
         self.font.project.set_preview_location(
             self.font
                 .axes

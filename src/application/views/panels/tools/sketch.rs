@@ -20,7 +20,6 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let retained = app.ai_tools.sketch_trace.as_ref();
     let terminal = retained.is_some_and(|trace| trace.terminal());
     let completed = retained.is_some_and(|trace| trace.phase == "completed");
-    let proof_unavailable = completed && app.font.preview_font().is_err();
 
     let brush = Group::new(
         "Brush",
@@ -125,13 +124,15 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             on_click: click(Workspace::use_brush_candidate),
         });
     }
-    if proof_unavailable {
-        trace_rows.push(Row::meta("Text proof is unavailable because the font preview cannot compile. You can still use the editable draft and Undo it.".into()));
-    } else if completed {
-        trace_rows.push(Row::Secondary {
-            text: "Open Proof Comparison".into(),
-            on_click: click(Workspace::open_sketch_comparison),
-        });
+    if completed && crate::application::controller::features::graph::VIEW_ENABLED {
+        if app.font.preview_font().is_err() {
+            trace_rows.push(Row::meta("Text proof is unavailable because the font preview cannot compile. You can still use the editable draft and Undo it.".into()));
+        } else {
+            trace_rows.push(Row::Secondary {
+                text: "Open Proof Comparison".into(),
+                on_click: click(Workspace::open_sketch_comparison),
+            });
+        }
     }
     section_of(
         app,

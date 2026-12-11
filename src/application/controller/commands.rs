@@ -8,7 +8,7 @@ use crate::application::controller::session;
 use crate::application::controller::session::{Session, SessionSyncOutcome};
 use crate::application::services::dialogs;
 use crate::application::views::modes::glyph_grid::cells_of;
-use crate::application::state::workspace::{DocumentGroupScope, Mode, Sel, Sort, Tool, Workspace};
+use crate::application::state::workspace::{DocumentGroupScope, Mode, Sort, Tool, Workspace};
 use std::sync::Arc;
 
 const SAMPLE_STRINGS: &[&str] = &[
@@ -845,27 +845,48 @@ impl Workspace {
         }
     }
 
-    /// Add every glyph a coverage filter is missing, to every master.
-    ///
-    /// The GF sets carry a name and a codepoint per glyph, so what lands
-    /// is named and encoded, which is what makes the row's count move.
-    pub(crate) fn generate_missing(&mut self, index: usize) {
-        let filters = runebender::ui::sidebar::builtin_filters();
-        let Some(set) = filters.get(index).and_then(|f| f.glyphset.as_ref()) else {
-            return;
-        };
-        let mut wanted: Vec<(String, Option<u32>)> = set
-            .targets
-            .iter()
-            .map(|target| (target.name.clone(), Some(target.unicode)))
-            .collect();
-        for name in &set.glyph_names {
-            if !wanted.iter().any(|(existing, _)| existing == name) {
-                wanted.push((name.clone(), None));
-            }
+    /// Generate the chosen coverage targets across all masters as one undoable edit.
+    pub(crate) fn generate_missing(
+        &mut self,
+        set: &runebender::ui::sidebar::CharacterFilter,
+        selected: Option<&std::collections::HashSet<String>>,
+    ) {
+        let mut wanted = self.missing_filter_targets(set);
+        if let Some(selected) = selected {
+            wanted.retain(|(name, _)| selected.contains(name));
         }
-        let added = self.font.add_missing(&wanted);
+        if wanted.is_empty() {
+            return;
+        }
+        let before = self.cells.clone();
+        let added = match self.font.add_missing(&wanted) {
+            Ok(added) => added,
+            Err(error) => {
+                tracing::warn!(%error, "Could not generate missing glyphs");
+                self.note = error;
+                return;
+            }
+        };
+        self.filters.missing_review = None;
+        let remap = |index: usize| {
+            before
+                .get(index)
+                .and_then(|cell| self.font.index_of(&cell.name))
+        };
         if added > 0 {
+            self.selected = self.selected.and_then(remap);
+            self.multi_selected = Arc::new(
+                self.multi_selected
+                    .iter()
+                    .copied()
+                    .filter_map(remap)
+                    .collect(),
+            );
+            if let Mode::Editor(old_index) = self.mode
+                && let Some(index) = remap(old_index)
+            {
+                self.mode = Mode::Editor(index);
+            }
             self.cells = Arc::new(cells_of(&self.font, &self.palette));
             self.modified = true;
         }
@@ -970,6 +991,9 @@ impl Workspace {
     }
 
     fn dispatch_inner(&mut self, action: crate::application::command::AppAction) {
+        if !super::features::graph::VIEW_ENABLED && action.requires_graph_view() {
+            return;
+        }
         if self.interpolation_is_active() && matches!(self.mode, Mode::Editor(_)) {
             use super::features::interpolation::{InterpolationEvent, command_allowed};
             if !command_allowed(action) {
@@ -1005,6 +1029,11 @@ impl Workspace {
             return;
         }
         use crate::application::command::AppAction as A;
+        if matches!(self.mode, Mode::Editor(_)) && !self.on_active_master()
+            && matches!(action, A::SelectAll | A::InvertSelection)
+        {
+            return;
+        }
         match action {
             A::Quit => unreachable!("Quit is handled at the application shell"),
             A::Save => {
@@ -1167,16 +1196,9 @@ impl Workspace {
                 self.view.spans = false;
                 self.view.bearings = false;
             }
-            A::GenerateMissing => match self.filters.sel {
-                Sel::Filter(i) => {
-                    let missing = self.filter_missing(i);
-                    if missing == 0 {
-                        self.note = "nothing missing in this filter".into();
-                    } else {
-                        self.generate_missing(i);
-                    }
-                }
-                _ => self.note = "select a coverage filter in the sidebar first".into(),
+            A::GenerateMissing => match self.selected_coverage_filter() {
+                Some(set) => self.generate_missing(set, None),
+                None => self.note = "select a coverage filter in the sidebar first".into(),
             },
             A::NewGlyph => self.command_new_glyph(),
             A::DuplicateGlyph => self.command_duplicate_glyph(),
@@ -1212,7 +1234,9 @@ impl Workspace {
             A::Paste => self.paste_contours(),
             A::CopySelectedGlyphs => self.copy_selected_glyphs_as_text(),
             A::SelectAll => {
-                if matches!(self.mode, Mode::Editor(_)) {
+                if self.filters.missing_review.is_some() {
+                    self.toggle_select_all_missing();
+                } else if matches!(self.mode, Mode::Editor(_)) {
                     let mut session = (*self.session).clone();
                     if self.tool == Tool::Metaball {
                         session.select_all_metaballs();
@@ -1224,7 +1248,9 @@ impl Workspace {
                 }
             }
             A::DeselectAll => {
-                if matches!(self.mode, Mode::Editor(_)) {
+                if self.filters.missing_review.is_some() {
+                    self.filters.missing_review = None;
+                } else if matches!(self.mode, Mode::Editor(_)) {
                     let mut session = (*self.session).clone();
                     session.selection.clear();
                     self.session = Arc::new(session);
@@ -1450,7 +1476,7 @@ impl Workspace {
     }
 
     pub(crate) fn apply_op(&mut self, f: impl FnOnce(&mut Session) -> bool) {
-        if !matches!(self.mode, Mode::Editor(_)) {
+        if !matches!(self.mode, Mode::Editor(_)) || !self.on_active_master() {
             return;
         }
         let mut sess = (*self.session).clone();

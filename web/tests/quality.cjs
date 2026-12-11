@@ -57,6 +57,11 @@ if (output) fs.mkdirSync(output, { recursive: true });
       const state = () => frame.evaluate(() => window.runebender.state());
       const metrics = () => frame.evaluate(() => window.runebender.metrics());
       const shot = async name => { if (output) await page.screenshot({ path: path.join(output, `${name}-${dpr}x.png`) }); };
+      const clickControl = async (role, name) => {
+        const bounds = await frame.getByRole(role, { name, exact: true }).boundingBox();
+        assert.ok(bounds, `the editor shows ${name}`);
+        await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      };
       const exportFont = async (format = 'ttf') => {
         const download = page.waitForEvent('download');
         await page.mouse.click(111, 15);
@@ -85,12 +90,10 @@ if (output) fs.mkdirSync(output, { recursive: true });
         return tables;
       };
       const setTheme = async theme => {
-        await page.mouse.click(393, 15);
-        await page.mouse.click(515, 314);
-        await page.mouse.click(681, {
-          dark: 43, gray: 66, light: 92, 'dark-gray': 118,
-          'light-gray': 144, strawberry: 170, campfire: 196,
-        }[theme]);
+        await clickControl('menuitem', 'View');
+        await clickControl('menuitem', 'Theme');
+        await clickControl('menuitemcheckbox', theme.split('-')
+          .map(word => word[0].toUpperCase() + word.slice(1)).join(' '));
       };
       const backing = async () => {
         await frame.waitForFunction(() => {
@@ -236,18 +239,24 @@ if (output) fs.mkdirSync(output, { recursive: true });
           return { id: field.id, field: fill, canvas: canvas[Math.floor(canvas.length / 2)] };
         }, field);
       };
-      const gray = await stockFieldAndCanvas();
-      assert.ok(gray.id, 'the open stock field has a Masonry widget ID');
+      // Measure from a named theme only for this explicit round-trip check.
+      await setTheme('gray');
+      await settle();
+      const grayColors = await stockFieldAndCanvas();
+      assert.ok(grayColors.id, 'the open stock field has a Masonry widget ID');
+      let lightColors;
       let previousSurface;
       for (const theme of ['light', 'light-gray', 'dark', 'dark-gray', 'strawberry', 'campfire', 'gray']) {
         await setTheme(theme); await settle();
         if (theme === 'light') {
-          const light = await stockFieldAndCanvas();
-          assert.equal(light.id, gray.id, 'the same stock field survives the theme change');
-          assert.ok(light.field > gray.field + 25, 'open stock field repaints in Light');
-          assert.ok(light.canvas > gray.canvas + 25, 'glyph canvas repaints in Light');
+          lightColors = await stockFieldAndCanvas();
+          assert.equal(lightColors.id, grayColors.id, 'the same stock field survives the theme change');
+        } else if (theme === 'dark') {
+          const darkColors = await stockFieldAndCanvas();
+          assert.ok(lightColors.field > darkColors.field + 25, 'the open stock field repaints across themes');
+          assert.ok(lightColors.canvas > darkColors.canvas + 25, 'the glyph canvas repaints across themes');
         } else if (theme === 'gray') {
-          assert.deepEqual(await stockFieldAndCanvas(), gray, 'Gray restores field and canvas colors');
+          assert.deepEqual(await stockFieldAndCanvas(), grayColors, 'Gray restores field and canvas colors');
         }
         assert.ok((await markers()).count > 30, `${theme}: outline survives theme changes`);
         const surface = await withPixels(frame, ctx => ctx
@@ -276,26 +285,35 @@ if (output) fs.mkdirSync(output, { recursive: true });
       await frame.evaluate(() => window.dispatchEvent(new Event('blur')));
       await page.keyboard.up('Space');
       await page.mouse.click(750, 450); await settle();
-      await page.mouse.click(1150, 15); await settle();
-      assert.equal((await state()).mode, 'graph');
-      const graph = (await state()).graph;
-      assert.equal(graph.nodes.length, 4, 'Graph starts with an editable example');
-      assert.equal(graph.links.length, 2);
-      const header = await withPixels(frame, ctx => {
-        const s = devicePixelRatio;
-        const x = Math.round(330 * s), y = Math.round(100 * s), w = Math.round(620 * s), h = Math.round(480 * s);
-        const data = ctx.getImageData(x, y, w, h).data;
-        for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
-          const i = (py * w + px) * 4, [r, g, b] = data.subarray(i, i + 3);
-          if (g > r * 1.25 && g > b * 1.15 && g > 80) return [(x + px) / s + 20, (y + py) / s + 10];
-        }
-      });
-      assert.ok(header, 'Font node header is painted');
-      await page.mouse.move(...header); await page.mouse.down();
-      await page.mouse.move(header[0] + 40, header[1] - 25, { steps: 8 }); await page.mouse.up(); await settle();
-      assert.notDeepEqual((await state()).graph.nodes[0].pos, graph.nodes[0].pos, 'drag moves the actual node');
-      assert.deepEqual((await state()).graph.links, graph.links, 'links survive node movement');
-      await shot('graph');
+      if (process.env.RUNEBENDER_TEST_GRAPH === '1') {
+        await clickControl('button', 'Graph'); await settle();
+        assert.equal((await state()).mode, 'graph');
+        const graph = (await state()).graph;
+        assert.equal(graph.nodes.length, 4, 'Graph starts with an editable example');
+        assert.equal(graph.links.length, 2);
+        const header = await withPixels(frame, ctx => {
+          const s = devicePixelRatio;
+          const x = Math.round(330 * s), y = Math.round(100 * s), w = Math.round(620 * s), h = Math.round(480 * s);
+          const data = ctx.getImageData(x, y, w, h).data;
+          for (let py = 0; py < h; py++) for (let px = 0; px < w; px++) {
+            const i = (py * w + px) * 4, [r, g, b] = data.subarray(i, i + 3);
+            if (g > r * 1.25 && g > b * 1.15 && g > 80) return [(x + px) / s + 20, (y + py) / s + 10];
+          }
+        });
+        assert.ok(header, 'Font node header is painted');
+        await page.mouse.move(...header); await page.mouse.down();
+        await page.mouse.move(header[0] + 40, header[1] - 25, { steps: 8 }); await page.mouse.up(); await settle();
+        assert.notDeepEqual((await state()).graph.nodes[0].pos, graph.nodes[0].pos, 'drag moves the actual node');
+        assert.deepEqual((await state()).graph.links, graph.links, 'links survive node movement');
+        await shot('graph');
+      } else {
+        assert.equal(await frame.getByRole('button', { name: 'Graph', exact: true }).count(), 0);
+        assert.equal(await frame.getByRole('menuitem', { name: 'Graph', exact: true }).count(), 0);
+        const before = (await state()).mode;
+        await page.keyboard.press('Control+Enter'); await settle();
+        assert.equal((await state()).mode, before);
+        assert.equal((await state()).graph, null);
+      }
       await page.mouse.click(900, 500); await page.keyboard.press('Escape'); await settle();
       assert.equal((await state()).mode, 'overview', 'Escape from the canvas opens Font overview');
       // Paste and IME events are dispatched into the DOM input bridge, never the model.

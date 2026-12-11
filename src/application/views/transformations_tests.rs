@@ -248,7 +248,7 @@ fn a_command_only_activates_on_release_of_its_own_unmodified_press() {
     }));
     assert_eq!(
         harness.pop_action::<A>().map(|(action, _)| action),
-        Some(A::GraphRun)
+        crate::application::controller::features::graph::VIEW_ENABLED.then_some(A::GraphRun)
     );
     harness.process_text_event(TextEvent::key_up(enter.clone()));
     assert!(harness.pop_action_erased().is_none());

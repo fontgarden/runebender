@@ -503,6 +503,7 @@ impl Workspace {
             #[cfg(unix)]
             proof_jobs: super::super::live_proofs::LiveProofSession::default(),
             filters: crate::application::state::workspace::FilterState {
+                missing_review: None,
                 filtered: std::cell::RefCell::new(None),
                 filter: String::new(),
                 sel: match start_script {

@@ -809,6 +809,33 @@ mod tests {
         }))
     }
 
+    #[cfg(not(feature = "experimental_graph_view"))]
+    #[test]
+    fn standard_builds_keep_graph_out_of_the_editor() {
+        use crate::application::command::AppAction as A;
+        use crate::application::menus;
+        use crate::application::state::workspace::Mode;
+
+        let mut workspace = Workspace::untitled().unwrap();
+        let launch = options(&[
+            ("RUNEBENDER_MODE", "graph"),
+            ("RUNEBENDER_NODES", "missing.graph.json"),
+        ]);
+        let note = workspace.note.clone();
+        launch.apply_to_document(&mut workspace);
+        assert!(matches!(workspace.mode, Mode::Overview));
+        assert_eq!(workspace.note, note);
+        assert!(workspace.graph.open.is_none());
+
+        assert!(!menus::MENUS.contains(&"Graph"));
+        for action in [A::GraphTab, A::GraphNew, A::GraphOpen, A::GraphSave, A::GraphRun] {
+            assert!(menus::entry_for_action(action).is_none());
+            workspace.dispatch(action);
+        }
+        assert!(matches!(workspace.mode, Mode::Overview));
+        assert!(workspace.graph.open.is_none());
+    }
+
     fn documentation() -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs/UI-DESIGN.md");
         std::fs::read_to_string(path).expect("docs/UI-DESIGN.md is readable")

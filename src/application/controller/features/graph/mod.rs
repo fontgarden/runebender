@@ -31,6 +31,9 @@ use runebender::workflows::process::{self, ProcessCancellation, ProcessLimits, P
 use crate::application::controller::features::local_ai::{foreground_is_current, foreground_revisions};
 use crate::application::state::workspace::{Mode, Workspace};
 
+/// Keep the Graph view out of standard builds while it is experimental.
+pub(crate) const VIEW_ENABLED: bool = cfg!(feature = "experimental_graph_view");
+
 /// How one node looks between runs.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RowState {
@@ -256,9 +259,11 @@ impl Workspace {
                 self.graph.tasks_error = Some(error);
             }
         }
-        self.scan_graph_files();
-        if crate::application::env::LaunchOptions::current().nodes_content_fixture {
-            self.open_graph_content_fixture();
+        if VIEW_ENABLED {
+            self.scan_graph_files();
+            if crate::application::env::LaunchOptions::current().nodes_content_fixture {
+                self.open_graph_content_fixture();
+            }
         }
     }
 
@@ -410,12 +415,17 @@ impl Workspace {
         self.graph.live_selected = false;
         self.graph.selected = None;
         self.graph.fit_request = self.graph.fit_request.wrapping_add(1);
-        self.mode = Mode::Graph;
+        if VIEW_ENABLED {
+            self.mode = Mode::Graph;
+        }
     }
 
     /// Opens the canvas. With no graph file chosen, the font's live type
     /// specimen shows.
     pub(crate) fn enter_graph_mode(&mut self) {
+        if !VIEW_ENABLED {
+            return;
+        }
         if matches!(self.mode, Mode::Editor(_)) {
             self.refresh_open_glyph();
         }

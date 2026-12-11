@@ -364,6 +364,7 @@ wildcard_dependencies = "warn"
 
 [features]
 default = ["application"]
+experimental_graph_view = []
 embedded-fontspector = ["runebender_core/embedded-fontspector"]
 woff2 = ["dep:ttf2woff2", "runebender_core/woff2"]
 macos-updater = ["application", "dep:sparkle-updater", "dep:objc2-foundation"]

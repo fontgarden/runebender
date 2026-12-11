@@ -3,10 +3,9 @@
 
 //! Glyph categories for the grid-view filter sidebar.
 //!
-//! Eight buckets (one "All" + seven derived from Unicode general
-//! category groups). The mapping in `from_codepoint` is the same one
-//! the editor uses everywhere, so every interface filters the same way.
+//! Eight buckets, using Unicode general categories with a glyph-name fallback.
 
+use glyphs_reader::glyphdata::{Category, GlyphData};
 use icu_properties::{CodePointMapData, props::GeneralCategory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -27,11 +26,33 @@ pub enum GlyphCategory {
     Mark,
     /// Space, line, and paragraph separators (`Zs`, `Zl`, `Zp`).
     Separator,
-    /// Everything else: controls, formats, unassigned, and glyphs with no codepoint.
+    /// Controls, formats, unassigned characters, and unrecognized glyph names.
     Other,
 }
 
 impl GlyphCategory {
+    /// Classify a glyph using its primary Unicode scalar or its name.
+    pub fn from_glyph(name: &str, codepoint: Option<char>) -> Self {
+        if let Some(codepoint) = codepoint {
+            return Self::from_codepoint(codepoint);
+        }
+        if name == ".notdef" {
+            return Self::Other;
+        }
+        match GlyphData::default()
+            .query(name, None)
+            .map(|info| info.category)
+        {
+            Some(Category::Letter) => Self::Letter,
+            Some(Category::Number) => Self::Number,
+            Some(Category::Punctuation) => Self::Punctuation,
+            Some(Category::Symbol) => Self::Symbol,
+            Some(Category::Mark) => Self::Mark,
+            Some(Category::Space | Category::Separator) => Self::Separator,
+            _ => Self::Other,
+        }
+    }
+
     /// Returns the label shown in the sidebar for this category.
     pub fn display_name(&self) -> &'static str {
         match self {
@@ -62,8 +83,7 @@ impl GlyphCategory {
 
     /// Map a Unicode codepoint to a `GlyphCategory`.
     ///
-    /// Glyphs without a codepoint, such as `.notdef`, never reach
-    /// this function. The caller should assign them `Other`.
+    /// Use [`Self::from_glyph`] for an entry that may lack a codepoint.
     pub fn from_codepoint(c: char) -> Self {
         match CodePointMapData::<GeneralCategory>::new().get(c) {
             GeneralCategory::UppercaseLetter
@@ -125,6 +145,26 @@ mod tests {
     fn digits_map_to_number() {
         assert_eq!(GlyphCategory::from_codepoint('0'), GlyphCategory::Number);
         assert_eq!(GlyphCategory::from_codepoint('9'), GlyphCategory::Number);
+        assert_eq!(
+            GlyphCategory::from_glyph("zero.tf", None),
+            GlyphCategory::Number
+        );
+        assert_eq!(
+            GlyphCategory::from_glyph("A.ss01", None),
+            GlyphCategory::Letter
+        );
+        assert_eq!(
+            GlyphCategory::from_glyph("comma.alt", None),
+            GlyphCategory::Punctuation
+        );
+        assert_eq!(
+            GlyphCategory::from_glyph(".notdef", None),
+            GlyphCategory::Other
+        );
+        assert_eq!(
+            GlyphCategory::from_glyph("zero.tf", Some('A')),
+            GlyphCategory::Letter
+        );
     }
 
     #[test]

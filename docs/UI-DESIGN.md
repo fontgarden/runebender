@@ -252,6 +252,11 @@ The overview and glyph editor use the same Axes and Masters sections at the top 
 In edit mode, the Masters list also controls reference overlays, and Layers manages the open glyph’s layers.
 The first tab uses spare vertical space below the filters for a left-aligned proof that reflows and scales to fit.
 When the font contains basic Hebrew letters, they continue after the Latin sample on the same line when space allows.
+Categories use Unicode where available, with standard glyph names as a fallback for unencoded alternates such as tabular figures.
+Global Scripts uses Unicode script membership and includes recognized unencoded forms.
+The Filters section includes selectable export and compatibility filters, and its coverage counts count each required target once.
+Select a coverage set in Filters or Global Scripts and choose **Review … missing** to see its missing glyph names.
+Select individual rows or **Select all**, then **Generate** to add empty glyphs across the masters in one undoable edit.
 Dragging an axis slider snaps to the nearest master value within 10 axis units, capped at 10% of that axis’s range.
 Light pairs pale gray window chrome with near-white panels and a white drawing surface.
 Light Gray uses the same light chrome with softer gray panels and canvas; its fields are one Base UI stop above the panel.
@@ -390,6 +395,9 @@ The capture uses the same text and font settings as the window.
 The next two sections list every `RUNEBENDER_*` variable that the code reads.
 
 ### Launch variables
+
+Graph view is disabled in standard builds for 1.0.
+The Graph launch and capture settings below apply to development builds made with the `experimental_graph_view` Cargo feature.
 
 The editor reads these variables once at launch, in `LaunchOptions::from_env` in `src/application/launch_options.rs`.
 The same table is in that file, and a test compares the two.

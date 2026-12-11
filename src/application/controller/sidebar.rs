@@ -4,10 +4,14 @@
 //! The sidebar's filters and the grid selection.
 
 use crate::application::state::font_model as model;
-use crate::application::state::workspace::{FilteredKey, Mode, Sel, Sort, Workspace};
+use crate::application::state::workspace::{
+    FilteredKey, MissingGlyphPopover, Mode, Sel, Sort, Workspace,
+};
+use crate::application::widgets::popover_overlay::RowClick;
 use crate::application::views::modes::glyph_grid::{Cell, CellMetrics};
 use runebender::GlyphCategory;
 use runebender::outline::glyph_paths::round_units;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 impl Workspace {
@@ -64,6 +68,9 @@ impl Workspace {
                 if q.is_empty() {
                     return true;
                 }
+                if self.filters.search_regex && re.is_none() {
+                    return false;
+                }
                 let name_hit = by_name
                     && match re {
                         Some(re) => re.is_match(&c.name),
@@ -74,9 +81,10 @@ impl Workspace {
                     return true;
                 }
                 by_unicode
-                    && c.codepoint
-                        .map(|cp| format!("{:04x}", cp as u32).contains(unicode_query))
-                        .unwrap_or(false)
+                    && self.font.glyphs[c.index].codepoints.iter().any(|cp| {
+                        let hex = format!("{cp:04x}");
+                        re.map_or_else(|| hex.contains(unicode_query), |re| re.is_match(&hex))
+                    })
             })
             .cloned()
             .collect();
@@ -92,147 +100,127 @@ impl Workspace {
         out
     }
 
-    /// Codepoints of a glyph entry (the cache keeps only the first).
-    pub(crate) fn entry_codepoints(entry: &model::GlyphEntry) -> Option<u32> {
-        entry.codepoint.map(u32::from)
-    }
-
     /// Does the glyph at `index` pass the active sidebar selection?
     pub(crate) fn cell_matches_sel(&self, index: usize) -> bool {
+        self.matches_selection(&self.font.glyphs[index], self.filters.sel)
+    }
+
+    fn matches_selection(&self, entry: &model::GlyphEntry, selection: Sel) -> bool {
         use runebender::ui::sidebar as sb;
-        let entry = &self.font.glyphs[index];
-        match self.filters.sel {
+        let name = &entry.name;
+        let codepoints = &entry.codepoints;
+        match selection {
             Sel::Category(GlyphCategory::All) => true,
             Sel::Category(cat) => entry.category == cat,
             Sel::Subfilter(cat, sub) => {
-                entry.category == cat
-                    && sb::glyph_matches_subfilter(
-                        &entry.name,
-                        Self::entry_codepoints(entry).as_slice(),
-                        sub,
-                    )
+                entry.category == cat && sb::glyph_matches_subfilter(name, codepoints, sub)
             }
-            Sel::LanguageFilter(gi, fi) => sb::language_groups()
-                .get(gi)
-                .and_then(|g| g.filters.get(fi))
-                .map(|f| {
-                    sb::glyph_matches_character_filter(
-                        &entry.name,
-                        Self::entry_codepoints(entry).as_slice(),
-                        f,
-                    )
-                })
-                .unwrap_or(false),
             Sel::Language(i) => sb::language_groups()
                 .get(i)
-                .map(|g| {
-                    sb::glyph_matches_language_group(
-                        &entry.name,
-                        Self::entry_codepoints(entry).as_slice(),
-                        g,
-                    )
-                })
-                .unwrap_or(false),
-            Sel::Filter(i) => sb::builtin_filters()
-                .get(i)
-                .and_then(|b| b.glyphset.as_ref())
-                .map(|f| {
-                    sb::glyph_matches_character_filter(
-                        &entry.name,
-                        Self::entry_codepoints(entry).as_slice(),
-                        f,
-                    )
-                })
-                .unwrap_or(false),
+                .is_some_and(|group| sb::glyph_matches_language_group(name, codepoints, group)),
+            Sel::LanguageFilter(gi, fi) => sb::language_groups()
+                .get(gi)
+                .and_then(|group| group.filters.get(fi))
+                .is_some_and(|filter| sb::glyph_matches_character_filter(name, codepoints, filter)),
+            Sel::Filter(i) => {
+                sb::builtin_filters()
+                    .get(i)
+                    .is_some_and(|filter| match filter.id.as_str() {
+                        "exporting" => self.font.glyph_is_exported(name),
+                        "incompatible" => self.font.glyph_is_incompatible(name),
+                        _ => filter.glyphset.as_ref().is_some_and(|set| {
+                            sb::glyph_matches_character_filter(name, codepoints, set)
+                        }),
+                    })
+            }
         }
+    }
+
+    fn match_count(&self, selection: Sel) -> usize {
+        self.font
+            .glyphs
+            .iter()
+            .filter(|entry| self.matches_selection(entry, selection))
+            .count()
+    }
+
+    fn coverage_inventory(&self) -> (HashSet<&str>, HashSet<u32>) {
+        let names = self
+            .font
+            .glyphs
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        let codepoints = self
+            .font
+            .glyphs
+            .iter()
+            .flat_map(|entry| entry.codepoints.iter().copied())
+            .collect();
+        (names, codepoints)
     }
 
     /// How many glyphs in the font match language group `i`.
     pub(crate) fn language_count(&self, i: usize) -> usize {
-        use runebender::ui::sidebar as sb;
-        let Some(g) = sb::language_groups().get(i) else {
-            return 0;
-        };
-        self.font.glyph_count(0, (i, 0), || {
-            self.font
-                .glyphs
-                .iter()
-                .filter(|e| {
-                    sb::glyph_matches_language_group(
-                        &e.name,
-                        Self::entry_codepoints(e).as_slice(),
-                        g,
-                    )
-                })
-                .count()
+        self.font
+            .glyph_count(0, (i, 0), || self.match_count(Sel::Language(i)))
+    }
+
+    /// The count of matching glyphs or distinct covered targets, as appropriate to the filter.
+    pub(crate) fn filter_present(&self, i: usize) -> usize {
+        let filter = runebender::ui::sidebar::builtin_filters().get(i);
+        self.font.glyph_count(1, (i, 0), || {
+            if filter.is_some_and(|filter| filter.id == "incompatible") {
+                self.font.incompatible_count()
+            } else if let Some(set) = filter.and_then(|filter| filter.glyphset.as_ref()) {
+                let (names, codepoints) = self.coverage_inventory();
+                set.covered_targets(&names, &codepoints)
+            } else {
+                self.match_count(Sel::Filter(i))
+            }
         })
     }
 
-    /// Present-count for GF-coverage filter `i` (glyphs the font has).
-    pub(crate) fn filter_present(&self, i: usize) -> usize {
-        use runebender::ui::sidebar as sb;
-        let Some(f) = sb::builtin_filters()
-            .get(i)
-            .and_then(|b| b.glyphset.as_ref())
-        else {
-            return 0;
+    pub(crate) fn coverage_filter_for(
+        selection: Sel,
+    ) -> Option<&'static runebender::ui::sidebar::CharacterFilter> {
+        use runebender::ui::sidebar::{builtin_filters, language_groups};
+        let set = match selection {
+            Sel::Filter(i) => builtin_filters().get(i)?.glyphset.as_ref()?,
+            Sel::LanguageFilter(group, row) => language_groups().get(group)?.filters.get(row)?,
+            _ => return None,
         };
-        self.font.glyph_count(1, (i, 0), || {
-            self.font
-                .glyphs
-                .iter()
-                .filter(|e| {
-                    sb::glyph_matches_character_filter(
-                        &e.name,
-                        Self::entry_codepoints(e).as_slice(),
-                        f,
-                    )
-                })
-                .count()
-        })
+        set.expected_count.map(|_| set)
+    }
+
+    pub(crate) fn selected_coverage_filter(
+        &self,
+    ) -> Option<&'static runebender::ui::sidebar::CharacterFilter> {
+        Self::coverage_filter_for(self.filters.sel)
     }
 
     /// How many glyphs a category's subfilter holds.
-    pub(crate) fn subfilter_count(&self, cat: GlyphCategory, sub: &str) -> usize {
-        use runebender::ui::sidebar as sb;
-        self.font
-            .glyphs
-            .iter()
-            .filter(|e| {
-                e.category == cat
-                    && sb::glyph_matches_subfilter(
-                        &e.name,
-                        Self::entry_codepoints(e).as_slice(),
-                        sub,
-                    )
-            })
-            .count()
+    pub(crate) fn subfilter_count(&self, cat: GlyphCategory, sub: &'static str) -> usize {
+        self.match_count(Sel::Subfilter(cat, sub))
     }
 
-    /// How many glyphs a language group's filter holds, and how many
-    /// it expects.
+    /// How many glyphs or required targets a script's filter covers, and its coverage total.
     pub(crate) fn language_filter_count(&self, gi: usize, fi: usize) -> (usize, Option<usize>) {
-        use runebender::ui::sidebar as sb;
-        let Some(f) = sb::language_groups()
+        let Some(filter) = runebender::ui::sidebar::language_groups()
             .get(gi)
-            .and_then(|g| g.filters.get(fi))
+            .and_then(|group| group.filters.get(fi))
         else {
             return (0, None);
         };
         let present = self.font.glyph_count(2, (gi, fi), || {
-            self.font
-                .glyphs
-                .iter()
-                .filter(|e| {
-                    sb::glyph_matches_character_filter(
-                        &e.name,
-                        Self::entry_codepoints(e).as_slice(),
-                        f,
-                    )
-                })
-                .count()
+            if filter.expected_count.is_some() {
+                let (names, codepoints) = self.coverage_inventory();
+                filter.covered_targets(&names, &codepoints)
+            } else {
+                self.match_count(Sel::LanguageFilter(gi, fi))
+            }
         });
-        (present, f.expected_count)
+        (present, filter.expected_count)
     }
 
     /// Compile the search as a regular expression, when that is on.
@@ -255,11 +243,9 @@ impl Workspace {
         if cat == GlyphCategory::All {
             self.font.glyphs.len()
         } else {
-            self.font
-                .glyphs
-                .iter()
-                .filter(|g| g.category == cat)
-                .count()
+            self.font.glyph_count(3, (cat as usize, 0), || {
+                self.match_count(Sel::Category(cat))
+            })
         }
     }
 
@@ -282,16 +268,129 @@ impl Workspace {
         }
     }
 
-    /// How many glyphs a coverage filter is still missing.
-    pub(crate) fn filter_missing(&self, index: usize) -> usize {
-        let filters = runebender::ui::sidebar::builtin_filters();
-        let Some(set) = filters.get(index).and_then(|f| f.glyphset.as_ref()) else {
-            return 0;
+    /// Missing targets for a coverage filter, in canonical display order.
+    pub(crate) fn missing_filter_targets(
+        &self,
+        set: &runebender::ui::sidebar::CharacterFilter,
+    ) -> Vec<(String, Option<u32>)> {
+        let (names, codepoints) = self.coverage_inventory();
+        set.missing_targets(&names, &codepoints)
+    }
+
+    /// Open (or toggle closed) the anchored Missing Glyphs popover for `selection`.
+    pub(crate) fn open_missing_popover(&mut self, selection: Sel, anchor: kurbo::Point) {
+        if self
+            .filters
+            .missing_review
+            .as_ref()
+            .is_some_and(|popover| popover.selection == selection)
+        {
+            self.filters.missing_review = None;
+            return;
+        }
+        let Some(set) = Self::coverage_filter_for(selection) else {
+            self.filters.missing_review = None;
+            return;
         };
-        let expected = set
-            .expected_count
-            .unwrap_or_else(|| set.glyph_names.len().max(set.targets.len()));
-        expected.saturating_sub(self.filter_present(index))
+        let missing = self.missing_filter_targets(set);
+        if missing.is_empty() {
+            self.filters.missing_review = None;
+            return;
+        }
+        let mut selected = HashSet::new();
+        if let Some((first, _)) = missing.first() {
+            selected.insert(first.clone());
+        }
+        self.filters.missing_review = Some(MissingGlyphPopover {
+            selection,
+            anchor,
+            selected,
+            anchor_index: Some(0),
+        });
+    }
+
+    /// Handle a row click inside the Missing Glyphs popover (plain, Cmd-toggle, Shift-range, double-click).
+    pub(crate) fn click_missing_popover_row(&mut self, index: usize, click: RowClick) {
+        let Some(selection) = self.filters.missing_review.as_ref().map(|p| p.selection) else {
+            return;
+        };
+        let Some(set) = Self::coverage_filter_for(selection) else {
+            self.filters.missing_review = None;
+            return;
+        };
+        let missing = self.missing_filter_targets(set);
+        let Some((clicked_name, _)) = missing.get(index) else {
+            return;
+        };
+        let clicked_name = clicked_name.clone();
+        if click.double && !click.cmd && !click.shift {
+            let single = HashSet::from([clicked_name]);
+            self.generate_missing(set, Some(&single));
+            return;
+        }
+        let Some(popover) = self.filters.missing_review.as_mut() else {
+            return;
+        };
+        if click.shift {
+            let start = popover.anchor_index.unwrap_or(index).min(missing.len().saturating_sub(1));
+            let (lo, hi) = if start <= index { (start, index) } else { (index, start) };
+            for (name, _) in &missing[lo..=hi] {
+                popover.selected.insert(name.clone());
+            }
+        } else if click.cmd {
+            if !popover.selected.remove(&clicked_name) {
+                popover.selected.insert(clicked_name);
+            }
+            popover.anchor_index = Some(index);
+        } else {
+            popover.selected.clear();
+            popover.selected.insert(clicked_name);
+            popover.anchor_index = Some(index);
+        }
+    }
+
+    /// Select all missing glyphs in the open popover, or clear if all are already selected.
+    pub(crate) fn toggle_select_all_missing(&mut self) {
+        let Some(selection) = self.filters.missing_review.as_ref().map(|p| p.selection) else {
+            return;
+        };
+        let Some(set) = Self::coverage_filter_for(selection) else {
+            self.filters.missing_review = None;
+            return;
+        };
+        let missing = self.missing_filter_targets(set);
+        let Some(popover) = self.filters.missing_review.as_mut() else {
+            return;
+        };
+        let all_selected = !missing.is_empty()
+            && missing.iter().all(|(name, _)| popover.selected.contains(name));
+        if all_selected {
+            popover.selected.clear();
+            popover.anchor_index = None;
+        } else {
+            popover.selected = missing.into_iter().map(|(name, _)| name).collect();
+            popover.anchor_index = Some(0);
+        }
+    }
+
+    /// Generate the glyphs currently selected in the open Missing Glyphs popover.
+    pub(crate) fn generate_missing_popover(&mut self) {
+        let Some((selection, selected)) = self
+            .filters
+            .missing_review
+            .as_ref()
+            .map(|p| (p.selection, p.selected.clone()))
+        else {
+            return;
+        };
+        if selected.is_empty() {
+            return;
+        }
+        let Some(set) = Self::coverage_filter_for(selection) else {
+            self.filters.missing_review = None;
+            return;
+        };
+        self.generate_missing(set, Some(&selected));
     }
 
     /// A click on a cell in either glyph grid: the overview's and the
@@ -310,7 +409,6 @@ impl Workspace {
     }
 
     pub(crate) fn grid_select(&mut self, index: usize, cmd: bool, shift: bool) {
-        use std::collections::HashSet;
         if cmd {
             let mut m: HashSet<usize> = (*self.multi_selected).clone();
             if let Some(primary) = self.selected {
@@ -402,7 +500,7 @@ mod tests {
 
         // The overview answers the same clicks the same way, without opening.
         app.mode = Mode::Overview;
-        app.multi_selected = Arc::new(std::collections::HashSet::new());
+        app.multi_selected = Arc::new(HashSet::new());
         app.grid_pick(order[0], false, false);
         assert!(matches!(app.mode, Mode::Overview));
         assert_eq!(app.selected, Some(order[0]));
@@ -443,9 +541,200 @@ mod tests {
         app.filters.filter = "^A$".into();
         app.rebuild_search_regex();
         assert_eq!(app.filtered_cells().len(), 1);
+        app.filters.filter = "A[".into();
+        app.rebuild_search_regex();
+        assert!(app.filtered_cells().is_empty());
+        app.filters.filter = "^A$".into();
+        app.rebuild_search_regex();
         app.filters.sel = Sel::Category(GlyphCategory::Other);
         assert!(app.filtered_cells().is_empty());
         app.filters.filter.clear();
+        assert!(app.filtered_cells().is_empty());
+    }
+
+    #[test]
+    fn missing_glyph_review_generates_only_selected_targets_across_masters() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core.designspace");
+        let mut app = Workspace::open(&path).unwrap();
+        let index = app.font.index_of("zero").unwrap();
+        app.open_glyph(index);
+        let arabic = runebender::ui::sidebar::language_groups()
+            .iter()
+            .position(|group| group.id == "Arab")
+            .unwrap();
+        app.filters.sel = Sel::LanguageFilter(arabic, 0);
+        let set = app.selected_coverage_filter().unwrap();
+        let before = app.missing_filter_targets(set);
+        let first_seven: Vec<&str> = before.iter().take(7).map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            first_seven,
+            vec![
+                "hamza-ar",
+                "alef-ar",
+                "alef-ar.fina",
+                "behDotless-ar",
+                "behDotless-ar.fina",
+                "behDotless-ar.medi",
+                "behDotless-ar.init",
+            ]
+        );
+        assert_eq!(
+            runebender::ui::sidebar::glyph_preview_text("alef-ar.fina", None),
+            "\u{200D}\u{0627}"
+        );
+        assert_eq!(
+            runebender::ui::sidebar::glyph_preview_text("behDotless-ar.medi", None),
+            "\u{200D}\u{066E}\u{200D}"
+        );
+        let sel = Sel::LanguageFilter(arabic, 0);
+        // Exercise the popover's open, Shift-range, Cmd-toggle, and Select All workflow.
+        app.open_missing_popover(sel, kurbo::Point::new(238.0, 270.0));
+        assert_eq!(
+            app.filters.missing_review.as_ref().unwrap().selected,
+            HashSet::from(["hamza-ar".to_string()])
+        );
+        // Plain click selects alef-ar (index 1); Shift-click extends to alef-ar.fina (index 2).
+        app.click_missing_popover_row(
+            1,
+            RowClick {
+                cmd: false,
+                shift: false,
+                double: false,
+            },
+        );
+        app.click_missing_popover_row(
+            2,
+            RowClick {
+                cmd: false,
+                shift: true,
+                double: false,
+            },
+        );
+        let selected = HashSet::from(["alef-ar".into(), "alef-ar.fina".into()]);
+        assert_eq!(app.filters.missing_review.as_ref().unwrap().selected, selected);
+        if let Ok(path) = std::env::var("RUNEBENDER_MISSING_GLYPHS_PROOF") {
+            let mut preview_app = Workspace::open(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("tests/fixtures/incompatible/Regular.ufo"),
+            )
+            .expect("fixture opens");
+            preview_app.collapsed.remove("Global Scripts");
+            preview_app.filters.expanded_scripts.insert(arabic);
+            preview_app.open_missing_popover(sel, kurbo::Point::new(236.0, 290.0));
+            let background = preview_app.palette.panel;
+            let _ = crate::application::services::screenshot::render_to(
+                preview_app,
+                background,
+                |app| xilem::view::sized_box(crate::application::views::render::app_logic(app)),
+                (1100, 720),
+                1.0,
+                &path,
+                false,
+            );
+        }
+        assert!(!before.iter().any(|(name, _)| name == "alef-ar.init"));
+        app.generate_missing_popover();
+        assert!(app.filters.missing_review.is_none());
+        assert_eq!(
+            app.font
+                .project
+                .document_glyph_codepoints("alef-ar")
+                .unwrap(),
+            vec![vec!['ا']; 2]
+        );
+        assert_eq!(
+            app.font
+                .project
+                .document_glyph_codepoints("alef-ar.fina")
+                .unwrap(),
+            vec![Vec::<char>::new(); 2]
+        );
+        assert_eq!(app.missing_filter_targets(set).len(), before.len() - 2);
+        assert_eq!(app.language_filter_count(arabic, 0).0, 2);
+        assert!(matches!(app.mode, Mode::Editor(i) if Some(i) == app.font.index_of("zero")));
+        let revision = app.font.project.document_revision();
+        app.generate_missing(set, Some(&selected));
+        assert_eq!(app.font.project.document_revision(), revision);
+        app.undo_active_edit(false);
+        assert_eq!(app.missing_filter_targets(set), before);
+        assert_eq!(app.language_filter_count(arabic, 0).0, 0);
+    }
+
+    #[test]
+    fn sidebar_filters_share_membership_and_use_secondary_unicodes() {
+        use runebender::font::project::{Project, SourceInput};
+        use runebender::ui::sidebar::{builtin_filters, language_groups};
+
+        let mut font = norad::Font::new();
+        for (name, codepoints) in [
+            ("zero.tf", &[][..]),
+            ("rename", &['A', 'א']),
+            ("leftbrace", &['{']),
+        ] {
+            let mut glyph = norad::Glyph::new(name);
+            glyph.codepoints = norad::Codepoints::new(codepoints.iter().copied());
+            font.default_layer_mut().insert_glyph(glyph);
+        }
+        font.lib.insert(
+            "public.skipExportGlyphs".into(),
+            plist::Value::Array(vec!["leftbrace".into()]),
+        );
+        let project = Project::from_source(SourceInput::from_font(font, "Sidebar.ufo".into()))
+            .expect("valid source fixture");
+        let mut app = Workspace::from_model(model::FontModel::from_project(project)).unwrap();
+
+        app.filters.sel = Sel::Category(GlyphCategory::Number);
+        assert_eq!(app.category_count(GlyphCategory::Number), 1);
+        assert_eq!(app.filtered_cells()[0].name.as_ref(), "zero.tf");
+        app.filters.sel = Sel::Subfilter(GlyphCategory::Number, "tabular");
+        assert_eq!(app.subfilter_count(GlyphCategory::Number, "tabular"), 1);
+        assert_eq!(app.filtered_cells()[0].name.as_ref(), "zero.tf");
+
+        let hebrew = language_groups()
+            .iter()
+            .position(|group| group.id == "Hebr")
+            .unwrap();
+        app.filters.sel = Sel::Language(hebrew);
+        assert_eq!(app.language_count(hebrew), 1);
+        app.filters.search_mode = 2;
+        app.filters.filter = "U+05D0".into();
+        assert_eq!(app.filtered_cells()[0].name.as_ref(), "rename");
+        app.filters.filter.clear();
+
+        let filter = |id| {
+            builtin_filters()
+                .iter()
+                .position(|filter| filter.id == id)
+                .unwrap()
+        };
+        let latin = filter("GF_Latin_Core");
+        app.filters.sel = Sel::Filter(latin);
+        assert!(
+            app.filtered_cells()
+                .iter()
+                .any(|cell| cell.name.as_ref() == "rename")
+        );
+        let missing = app.missing_filter_targets(app.selected_coverage_filter().unwrap());
+        assert!(!missing.iter().any(|(name, _)| name == "A"));
+        assert!(
+            missing
+                .iter()
+                .any(|(name, value)| name == "B" && *value == Some(0x42))
+        );
+
+        let exporting = filter("exporting");
+        app.filters.sel = Sel::Filter(exporting);
+        assert_eq!(app.filter_present(exporting), 2);
+        assert_eq!(app.filtered_cells().len(), app.filter_present(exporting));
+        assert!(
+            app.filtered_cells()
+                .iter()
+                .all(|cell| cell.name.as_ref() != "leftbrace")
+        );
+        assert!(app.selected_coverage_filter().is_none());
+        let incompatible = filter("incompatible");
+        app.filters.sel = Sel::Filter(incompatible);
         assert!(app.filtered_cells().is_empty());
     }
 }

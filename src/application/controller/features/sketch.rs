@@ -405,6 +405,9 @@ impl Workspace {
 
     /// Show the published comparison only after a guarded trace has completed.
     pub(crate) fn open_sketch_comparison(&mut self) {
+        if !super::graph::VIEW_ENABLED {
+            return;
+        }
         self.refresh_sketch_trace();
         if self
             .ai_tools

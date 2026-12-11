@@ -216,13 +216,13 @@ node web/tests/quality.cjs
 ```
 
 `folder.cjs` also needs `RUNEBENDER_TEST_FONTS`.
-The checks click at fixed coordinates in the Gray theme at 1280 × 800, so a layout change can move a target.
+Some checks click at fixed coordinates in a 1280 × 800 viewport, so a layout change can move a target.
 When a check fails on a coordinate, measure the new position before you change the assertion.
 
 The default matrix of `quality.cjs` covers
 1×, 2×, and 1.25× displays; 1000–1440px windows; density changes without reload;
 actual outline dragging and undo/redo; painted zoom; splitter cursors; themes;
-keyboard focus; paste; composition events; and the Graph canvas.
+keyboard focus; paste; composition events; and that the Graph view is unavailable in standard builds.
 It also checks that a pending worker export retains its original glyph data while the editor undoes the edit.
 An idle editor should stop requesting frames.
 
@@ -235,6 +235,7 @@ Environment variables:
 - `RUNEBENDER_PLAYWRIGHT`: an existing Playwright module installation.
 - `RUNEBENDER_DPRS`: comma-separated display densities, default `1,2,1.25`.
 - `RUNEBENDER_PROOFS`: save screenshots and frame timing measurements here.
+- `RUNEBENDER_TEST_GRAPH=1`: test the Graph canvas in a browser build made with the `experimental_graph_view` Cargo feature.
 
 Checks that call the editor's file test hooks use the generated `web/target/test-site/` site.
 Regenerate the test site after editing the browser host or its HTML, and serve it only for local tests.
@@ -249,7 +250,7 @@ Linebender’s UI Events web adapter carries mouse, pen, and touch events into M
 A cancelled pointer or a second touch cancels the active drawing gesture on the outline canvas, and a two-finger spread zooms the glyph.
 `node web/tests/pointer-input.cjs` exercises these paths with Chromium touch input.
 A hidden text area bridges paste, composition, and software-keyboard insertions and deletions to the focused widget.
-The bundled Graph example is editable in memory.
+In experimental builds, the bundled Graph example is editable in memory.
 Executing its proof and export workflow requires the desktop application.
 
 Run `node web/tests/portable-source.cjs` to edit and reopen a downloaded two-master family in Firefox, WebKit, and Chromium.

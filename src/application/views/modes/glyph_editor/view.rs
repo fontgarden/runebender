@@ -30,7 +30,7 @@ pub(super) fn dispatch_editor_event(
     }
 }
 
-fn interp_eq(a: &Option<Arc<kurbo::BezPath>>, b: &Option<Arc<kurbo::BezPath>>) -> bool {
+fn interp_eq(a: &Option<Arc<InstanceGeometry>>, b: &Option<Arc<InstanceGeometry>>) -> bool {
     match (a, b) {
         (Some(x), Some(y)) => Arc::ptr_eq(x, y),
         (None, None) => true,
@@ -39,6 +39,7 @@ fn interp_eq(a: &Option<Arc<kurbo::BezPath>>, b: &Option<Arc<kurbo::BezPath>>) -
 }
 
 pub(crate) struct EditorView<F> {
+    read_only_instance: bool,
     hoi: Option<Arc<InterpolationCanvas>>,
     preview_hold: Option<Arc<std::sync::atomic::AtomicBool>>,
     session: Arc<Session>,
@@ -52,7 +53,7 @@ pub(crate) struct EditorView<F> {
     preview_mode: bool,
     view: ViewOptions,
     ghosts: Arc<Vec<Arc<kurbo::BezPath>>>,
-    interp: Option<Arc<kurbo::BezPath>>,
+    interp: Option<Arc<InstanceGeometry>>,
     underlay: Underlay,
     text: Option<crate::application::controller::features::text::TextInputs>,
     ai_ghost: Option<Arc<ShapeGhost>>,
@@ -77,7 +78,7 @@ pub(crate) fn editor<F: Fn(&mut Workspace, EditorEvent) + 'static>(
     preview_mode: bool,
     view: ViewOptions,
     ghosts: Arc<Vec<Arc<kurbo::BezPath>>>,
-    interp: Option<Arc<kurbo::BezPath>>,
+    interp: Option<Arc<InstanceGeometry>>,
     underlay: Underlay,
     text: Option<crate::application::controller::features::text::TextInputs>,
     ai_ghost: Option<Arc<ShapeGhost>>,
@@ -89,6 +90,7 @@ pub(crate) fn editor<F: Fn(&mut Workspace, EditorEvent) + 'static>(
         .unwrap_or_else(|error| error.into_inner())
         .revision();
     EditorView {
+        read_only_instance: interp.is_some(),
         hoi: None,
         preview_hold: None,
         session,
@@ -161,6 +163,11 @@ pub(crate) struct PlacedImage {
 }
 
 impl<F> EditorView<F> {
+    pub(crate) fn read_only_instance(mut self, value: bool) -> Self {
+        self.read_only_instance = value;
+        self
+    }
+
     pub(crate) fn interpolation(mut self, data: Option<Arc<InterpolationCanvas>>) -> Self {
         self.hoi = data;
         self
@@ -208,6 +215,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
             preview_mode: self.preview_mode,
             ghosts: self.ghosts.clone(),
             interp: self.interp.clone(),
+            read_only_instance: self.read_only_instance,
             underlay: self.underlay.clone(),
             image_preview: None,
             text: self
@@ -391,6 +399,11 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                 .all(|(a, b)| Arc::ptr_eq(a, b));
         if !same_ghosts {
             element.widget.ghosts = self.ghosts.clone();
+            dirty = true;
+        }
+        if self.read_only_instance != prev.read_only_instance {
+            element.widget.read_only_instance = self.read_only_instance;
+            element.widget.drag = Drag::None;
             dirty = true;
         }
         if !interp_eq(&self.interp, &prev.interp) {

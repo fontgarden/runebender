@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 
 #[cfg(feature = "integration-fonts")]
-#[path = "../../tests/support/virtua.rs"]
+#[path = "../../../../tests/support/virtua.rs"]
 mod virtua;
 
 pub(crate) fn dir() -> PathBuf {
