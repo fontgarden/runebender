@@ -34,6 +34,7 @@ use crate::application::widgets::text_label::{self, Anchor};
 use runebender::outline::glyph_paths::round_units;
 
 const GAP: f64 = 8.0;
+const INSET: f64 = 8.0;
 /// Match the visible left inset to the space above and below the caption ink.
 const LABEL_INSET_X: f64 = 8.0;
 /// Lift the line boxes slightly so the visible text sits centered in the footer.
@@ -49,13 +50,8 @@ const LABEL_GAP: f64 = 0.0;
 ///
 /// A grid where no glyph has a code point, such as a neural source, has no
 /// Unicode line to keep, so its block is one line shorter.
-fn cell_label_metrics(
-    width: f64,
-    captions: bool,
-    detail: bool,
-    encoded: bool,
-) -> (f64, usize, f64) {
-    let (size, lines) = if !captions || width < 48.0 {
+fn cell_label_metrics(width: f64, detail: bool, encoded: bool) -> (f64, usize, f64) {
+    let (size, lines) = if width < 48.0 {
         (0.0, 0)
     } else if width < 90.0 {
         (13.0, 1)
@@ -268,17 +264,10 @@ pub(crate) struct Cell {
 pub(crate) struct CellMetrics {
     /// Target cell edge length in px.
     pub cell: f64,
-    /// Insets around this grid. The editor rail is intentionally denser
-    /// than the overview, matching GPUI's compact thumbnail index.
-    pub padding: f64,
-    /// Vertical grid inset, independent from the horizontal rail inset.
-    pub padding_y: f64,
-    /// Whether the grid begins at the surrounding panel's corners.
-    pub align_panel_corners: bool,
-    /// Whether each row reserves a caption band below its thumbnail.
-    pub captions_below: bool,
+    /// Fit the closest column and row counts in the narrower editor rail.
+    pub compact: bool,
     /// Distance in font units from the preview center down to the shared baseline.
-    pub baseline_offset: Option<f64>,
+    pub baseline_offset: f64,
     pub upm: f64,
     /// Detail view: a third line under the name with the category and advance.
     ///
@@ -547,22 +536,10 @@ impl GridWidget {
 
     fn compute_layout(&self) -> GridLayout {
         let encoded = self.cells.iter().any(|cell| cell.codepoint.is_some());
-        let fills = self.metrics.captions_below && !self.cells.is_empty() && !encoded;
-        let edge_for = |columns: usize| {
-            let columns = columns.max(1) as f64;
-            ((self.size.width - 2.0 * self.metrics.padding - GAP * (columns - 1.0)) / columns)
-                .max(1.0)
-        };
-        let labels = |edge| {
-            cell_label_metrics(
-                edge,
-                self.metrics.captions_below,
-                self.metrics.detail,
-                encoded,
-            )
-        };
+        let fills = !self.cells.is_empty() && !encoded;
+        let labels = |edge| cell_label_metrics(edge, self.metrics.detail, encoded);
         let pack = |columns: usize| {
-            let edge = edge_for(columns);
+            let edge = self.column_width(columns);
             let span_width = |span: usize| edge * span as f64 + GAP * span.saturating_sub(1) as f64;
             let lines = labels(edge).1;
             // Without a Unicode line, the detail line sits one line up.
@@ -580,7 +557,7 @@ impl GridWidget {
                         .iter()
                         .copied()
                         .fold(0.0, f64::max);
-                    let label_span = if lines == 0 {
+                    let label_span = if self.metrics.compact || lines == 0 {
                         1
                     } else {
                         (1..=columns)
@@ -608,10 +585,10 @@ impl GridWidget {
         let mut rows = None;
         let mut fill = None;
         if fills {
-            let available = (self.size.height - 2.0 * self.metrics.padding_y).max(1.0);
+            let available = (self.size.height - 2.0 * INSET).max(1.0);
             for candidate in 1..=slider_columns {
                 let packed = pack(candidate);
-                let edge = edge_for(candidate);
+                let edge = self.column_width(candidate);
                 let natural = edge + labels(edge).2;
                 let height =
                     packed.len() as f64 * natural + GAP * packed.len().saturating_sub(1) as f64;
@@ -647,14 +624,13 @@ impl GridWidget {
     }
 
     fn slider_columns(&self) -> usize {
-        let ideal =
-            (self.size.width - 2.0 * self.metrics.padding + GAP) / (self.metrics.cell + GAP);
+        let ideal = (self.size.width - 2.0 * INSET + GAP) / (self.metrics.cell + GAP);
         // The compact rail fits the nearest count instead of dropping a column
         // whenever its target size is a few pixels larger than the fitted size.
-        let count = if self.metrics.captions_below {
-            ideal.floor()
-        } else {
+        let count = if self.metrics.compact {
             ideal.round()
+        } else {
+            ideal.floor()
         };
         usize::try_from(round_units(count)).unwrap_or(1).max(1)
     }
@@ -664,18 +640,20 @@ impl GridWidget {
         self.layout_data().encoded
     }
 
-    fn cell_width(&self, span: usize) -> f64 {
+    fn column_width(&self, columns: usize) -> f64 {
         // Distribute the remainder across columns in both overview and rail.
         // Painting and pointer hit testing use this same fitted width.
-        let columns = self.columns() as f64;
-        let edge = ((self.size.width - 2.0 * self.metrics.padding - GAP * (columns - 1.0))
-            / columns)
-            .max(1.0);
-        let edge = if self.metrics.captions_below {
-            edge
-        } else {
+        let columns = columns as f64;
+        let edge = ((self.size.width - 2.0 * INSET - GAP * (columns - 1.0)) / columns).max(1.0);
+        if self.metrics.compact {
             edge.floor()
-        };
+        } else {
+            edge
+        }
+    }
+
+    fn cell_width(&self, span: usize) -> f64 {
+        let edge = self.column_width(self.columns());
         edge * span as f64 + GAP * (span.saturating_sub(1)) as f64
     }
 
@@ -688,27 +666,19 @@ impl GridWidget {
         self.cell_height() + GAP
     }
 
-    /// The overview reserves its two-line name/codepoint caption below
-    /// the thumbnail, as GPUI's grid fit does. The editor rail is a
-    /// thumbnail index, so its short cells do not carry that band.
+    /// Fit complete rows using the same size-dependent caption in both grids.
     fn fitted_row_count(&self) -> usize {
         if let Some((_, rows)) = self.fill_layout() {
             return rows.max(1);
         }
-        let caption = cell_label_metrics(
-            self.cell_width(1),
-            self.metrics.captions_below,
-            self.metrics.detail,
-            self.encoded(),
-        )
-        .2;
+        let caption = cell_label_metrics(self.cell_width(1), self.metrics.detail, self.encoded()).2;
         let target = self.cell_width(1) + caption;
-        let available = (self.size.height - 2.0 * self.metrics.padding_y).max(1.0);
+        let available = (self.size.height - 2.0 * INSET).max(1.0);
         let ideal_rows = (available + GAP) / (target + GAP);
-        let rows = if self.metrics.captions_below {
-            ideal_rows.floor()
-        } else {
+        let rows = if self.metrics.compact {
             ideal_rows.round()
+        } else {
+            ideal_rows.floor()
         }
         .max(1.0);
         usize::try_from(round_units(rows)).unwrap_or(1).max(1)
@@ -716,7 +686,7 @@ impl GridWidget {
 
     fn cell_height(&self) -> f64 {
         let rows = self.fitted_row_count() as f64;
-        let available = (self.size.height - 2.0 * self.metrics.padding_y).max(1.0);
+        let available = (self.size.height - 2.0 * INSET).max(1.0);
         // Keep the fractional remainder: flooring every row leaves enough
         // spare pixels at small slider sizes to expose the next row.
         // A filled grid stretches its rows down the whole space, so no empty band is left
@@ -725,19 +695,15 @@ impl GridWidget {
     }
 
     fn inset_x(&self) -> f64 {
-        if self.metrics.captions_below {
-            return self.metrics.padding;
+        if !self.metrics.compact {
+            return INSET;
         }
         let width = self.columns() as f64 * (self.cell_width(1) + GAP) - GAP;
         ((self.size.width - width) / 2.0).floor().max(0.0)
     }
 
-    fn inset_y(&self) -> f64 {
-        self.metrics.padding_y
-    }
-
     fn content_height(&self, rows: usize) -> f64 {
-        2.0 * self.inset_y() + rows as f64 * self.row_pitch() - GAP
+        2.0 * INSET + rows as f64 * self.row_pitch() - GAP
     }
 
     fn visible_rows(&self) -> usize {
@@ -757,28 +723,18 @@ impl GridWidget {
         advance: f64,
         scale: f64,
     ) -> Affine {
-        if let Some(offset) = self.metrics.baseline_offset {
-            let baseline = rect.center().y + scale * offset;
-            let center = if advance > 0.0 {
-                advance * 0.5
-            } else {
-                outline.bounding_box().center().x
-            };
-            return sort_transform(rect.center().x, center, baseline, scale);
-        }
-        // Mini-map tiles use the visible ink as the navigation icon.
-        let ink = outline.bounding_box().center();
-        sort_transform(
-            rect.center().x,
-            ink.x,
-            rect.center().y + ink.y * scale,
-            scale,
-        )
+        let baseline = rect.center().y + scale * self.metrics.baseline_offset;
+        let center = if advance > 0.0 {
+            advance * 0.5
+        } else {
+            outline.bounding_box().center().x
+        };
+        sort_transform(rect.center().x, center, baseline, scale)
     }
 
     /// Snap each fitted row's edges together so painting and pointer bounds agree.
     fn row_bounds(&self, row: usize) -> (f64, f64) {
-        let top = self.inset_y() + row as f64 * self.row_pitch() - self.scroll;
+        let top = INSET + row as f64 * self.row_pitch() - self.scroll;
         (top.round(), (top + self.cell_height()).round())
     }
 
@@ -911,14 +867,14 @@ impl GridWidget {
 
 impl GridWidget {
     fn cell_index_at(&self, p: Point) -> Option<usize> {
-        let outside_rows = p.y < self.inset_y() || p.y >= self.size.height - self.inset_y();
+        let outside_rows = p.y < INSET || p.y >= self.size.height - INSET;
         if p.x < self.inset_x() || outside_rows {
             return None;
         }
         let pitch = self.row_pitch();
         // Edges snap by at most half a pixel; admit the snapped top edge,
         // then reject the gap using the same bounds as painting.
-        let r = ((p.y + self.scroll - self.inset_y() + 0.5) / pitch).floor();
+        let r = ((p.y + self.scroll - INSET + 0.5) / pitch).floor();
         if r < 0.0 {
             return None;
         }
@@ -1005,20 +961,22 @@ impl Widget for GridWidget {
         let total = rows.len();
         self.set_scroll_row(self.scroll_row(), total);
         let pal = &self.palette;
-        let tile_radius = if self.metrics.align_panel_corners {
-            let inset = self.inset_x().max(self.inset_y());
-            crate::application::design::areas::overview_tile_radius(pal, inset)
-        } else {
-            pal.corner_radius
-        };
+        let tile_radius = crate::application::design::areas::grid_tile_radius(pal, INSET);
         let encoded = self.encoded();
+        let caption = cell_label_metrics(self.cell_width(1), self.metrics.detail, encoded);
+        let (label_size, label_lines, block) = if caption.2 < self.cell_height() {
+            caption
+        } else {
+            (0.0, 0, 0.0)
+        };
+        let line = (label_size * 1.10).ceil();
         painter.fill_rect(self.size.to_rect(), pal.grid_bg());
 
         // Keep cell paint inside the fitted-row area, including the last
         // row's shadow, without clipping the grid's own ground.
         // A widget-level clip also clipped that ground,
         // letting the parent panel show as mismatched strips above and below.
-        let inset = self.inset_y();
+        let inset = INSET;
         painter.push_fill_clip(Rect::new(
             0.0,
             inset,
@@ -1086,22 +1044,13 @@ impl Widget for GridWidget {
                 } else {
                     painter.fill(rect, bg).draw();
                 }
-                let (label_size, label_lines, block) = cell_label_metrics(
-                    self.cell_width(1),
-                    self.metrics.captions_below,
-                    self.metrics.detail,
-                    self.encoded(),
-                );
-                let line = (label_size * 1.10).ceil();
-
                 let width = DesignStroke::Hairline.px();
                 let half = width / 2.0;
 
                 // In Footer mark mode, divide the tile between the neutral top glyph preview
                 // and the bottom metadata band, filling only the footer with the mark color
                 // (preserved even when selected so semantic status is never hidden).
-                // On narrow thumbnail tiles (edit-mode left rail, where `block == 0`), paint a
-                // 4px bottom color strip so both glyph grids stay automatically in sync.
+                // At small sizes in either grid, use a color strip when there is no caption.
                 let mark_style = pal.mark_style;
                 let is_footer_style = mark_style.uses_footer_layout();
                 // Footer-style selection changes the keyline color without changing its width.
@@ -1274,13 +1223,14 @@ impl Widget for GridWidget {
                 } else {
                     0.0
                 };
-                text_label::draw(
+                text_label::draw_elided(
                     painter,
                     Point::new(rect.x0 + LABEL_INSET_X, line_center(name_line)),
                     &cell.name,
                     px32(label_size),
                     name_color,
                     Anchor::Start,
+                    (rect.width() - 2.0 * LABEL_INSET_X).max(0.0),
                 );
                 if unicode_line && let Some(cp) = cell.codepoint {
                     text_label::draw(
@@ -1731,22 +1681,19 @@ mod thumbnail_tests {
                     .map(|index| Cell {
                         index,
                         name: Arc::from(format!("glyph{index}")),
-                        codepoint: None,
+                        codepoint: Some('A'),
                         outline: Arc::new(kurbo::BezPath::new()),
                         advance: 500.0,
                         mark: None,
-                        caption_widths: caption_widths(&format!("glyph{index}"), None, 500.0),
+                        caption_widths: caption_widths(&format!("glyph{index}"), Some('A'), 500.0),
                         aspect: 1.0,
                     })
                     .collect(),
             ),
             metrics: CellMetrics {
-                cell: crate::application::design::RAIL_CELL_SIZE,
-                padding: crate::application::design::RAIL_GRID_INSET,
-                padding_y: crate::application::design::RAIL_GRID_INSET,
-                align_panel_corners: false,
-                captions_below: false,
-                baseline_offset: None,
+                cell: 44.0,
+                compact: true,
+                baseline_offset: 350.0,
                 upm: 1000.0,
                 detail: false,
             },
@@ -1856,11 +1803,17 @@ mod thumbnail_tests {
                 .enumerate()
                 .map(|(index, &aspect)| Cell {
                     aspect,
+                    codepoint: None,
+                    caption_widths: caption_widths(
+                        &grid.cells[index].name,
+                        None,
+                        grid.cells[index].advance,
+                    ),
                     ..grid.cells[index].clone()
                 })
                 .collect(),
         );
-        grid.metrics.captions_below = true;
+        grid.metrics.compact = false;
         grid.metrics.cell = 120.0;
         grid.size = Size::new(900.0, 700.0);
         grid
@@ -1883,7 +1836,7 @@ mod thumbnail_tests {
         for row in grid.packed().iter() {
             assert_eq!(row.iter().map(|cell| cell.1).sum::<usize>(), columns);
         }
-        let used = rows as f64 * grid.row_pitch() - GAP + 2.0 * grid.inset_y();
+        let used = rows as f64 * grid.row_pitch() - GAP + 2.0 * INSET;
         assert!(
             (used - grid.size.height).abs() < 1e-9,
             "the rows fill the height, leaving no empty band"
@@ -1913,7 +1866,7 @@ mod thumbnail_tests {
                 .expect("unique test palette")
                 .corner_radius = radius;
             let x = u32::try_from(round_units(grid.inset_x())).expect("positive inset");
-            let y = u32::try_from(round_units(grid.inset_y())).expect("positive inset");
+            let y = u32::try_from(round_units(INSET)).expect("positive inset");
             let mut harness = TestHarness::create_with_size(
                 crate::application::views::default_property_set(),
                 NewWidget::new(grid),
@@ -1923,11 +1876,8 @@ mod thumbnail_tests {
         };
         let (square, x, y) = render(0.0);
         let (rounded, _, _) = render(8.0);
-        assert_ne!(
-            square.get_pixel(x + 1, y + 1),
-            rounded.get_pixel(x + 1, y + 1)
-        );
-        assert_eq!(rounded.get_pixel(x + 1, y + 1), rounded.get_pixel(1, 1));
+        assert_ne!(square.get_pixel(x, y), rounded.get_pixel(x, y));
+        assert_eq!(rounded.get_pixel(x, y), rounded.get_pixel(1, 1));
         assert_eq!(
             square.get_pixel(x + 20, y + 20),
             rounded.get_pixel(x + 20, y + 20)
@@ -1938,29 +1888,41 @@ mod thumbnail_tests {
     fn compact_rail_fits_five_columns_and_hit_tests_every_visible_cell() {
         let grid = rail();
         assert_eq!(grid.columns(), 5);
-        assert_eq!(grid.cell_width(1), 40.0);
-        assert!((grid.row_pitch() - (526.0 + GAP) / 11.0).abs() < 1e-9);
-        assert_eq!((grid.inset_x(), grid.inset_y()), (7.0, 6.0));
+        assert_eq!(grid.cell_width(1), 39.0);
+        assert_eq!(grid.visible_rows(), 11);
+        assert_eq!((grid.inset_x(), INSET), (9.0, 8.0));
         for row in 0..11 {
+            let (top, bottom) = grid.row_bounds(row);
             for col in 0..5 {
-                let p = Point::new(27.0 + f64::from(col) * 48.0, 29.0 + f64::from(row) * 48.0);
-                assert_eq!(grid.cell_index_at(p), Some((row * 5 + col) as usize));
+                let x = grid.inset_x() + col as f64 * (grid.cell_width(1) + GAP);
+                let p = Point::new(x + grid.cell_width(1) / 2.0, (top + bottom) / 2.0);
+                assert_eq!(grid.cell_index_at(p), Some(row * 5 + col));
             }
         }
-        assert_eq!(grid.cell_index_at(Point::new(51.0, 29.0)), None);
-        assert_eq!(grid.cell_index_at(Point::new(27.0, 53.0)), None);
+        let (_, bottom) = grid.row_bounds(0);
+        assert_eq!(
+            grid.cell_index_at(Point::new(
+                grid.inset_x() + grid.cell_width(1) + GAP / 2.0,
+                29.0
+            )),
+            None
+        );
+        assert_eq!(
+            grid.cell_index_at(Point::new(27.0, bottom + GAP / 2.0)),
+            None
+        );
         assert_eq!(grid.cell_index_at(Point::new(27.0, 535.0)), None);
     }
 
     #[test]
     fn rail_size_and_scrolling_keep_painted_cells_clickable() {
         let mut grid = rail();
-        for target in [24.0, 44.0, 96.0] {
+        for target in [24.0, 44.0, crate::application::design::RAIL_CELL_SIZE, 96.0] {
             grid.metrics.cell = target;
             grid.scroll = grid.max_scroll(grid.packed().len());
             let rows = grid.packed();
             let mut x = grid.inset_x();
-            let y = grid.inset_y() + (rows.len() - 1) as f64 * grid.row_pitch() - grid.scroll;
+            let y = INSET + (rows.len() - 1) as f64 * grid.row_pitch() - grid.scroll;
             for &(ci, span) in rows.last().unwrap() {
                 let width = grid.cell_width(span);
                 assert_eq!(
@@ -1973,13 +1935,41 @@ mod thumbnail_tests {
     }
 
     #[test]
+    fn overview_and_rail_paint_identical_tiles_at_the_same_size() {
+        use masonry::core::NewWidget;
+        use masonry_testing::TestHarness;
+
+        let render = |compact| {
+            let mut grid = rail();
+            grid.metrics.compact = compact;
+            grid.metrics.cell = 54.0;
+            grid.palette = Arc::new(Palette::load("dark-gray"));
+            grid.selected = Some(1);
+            let green = grid.palette.mark("green");
+            for cell in Arc::make_mut(&mut grid.cells) {
+                cell.name = Arc::from("A");
+                cell.caption_widths = caption_widths(&cell.name, cell.codepoint, cell.advance);
+                if cell.index < 3 {
+                    cell.mark = green;
+                    cell.outline = reference_outline('A').unwrap();
+                }
+            }
+            let mut harness = TestHarness::create_with_size(
+                crate::application::views::default_property_set(),
+                NewWidget::new(grid),
+                (256, 356),
+            );
+            harness.render()
+        };
+        assert_eq!(render(false).as_raw(), render(true).as_raw());
+    }
+
+    #[test]
     fn every_slider_size_fits_complete_rows_at_each_scroll_position() {
         let mut grid = rail();
         grid.cells = Arc::new(grid.cells.iter().cloned().cycle().take(2000).collect());
-        for captions in [false, true] {
-            grid.metrics.captions_below = captions;
-            grid.metrics.padding = if captions { 8.0 } else { 6.0 };
-            grid.metrics.padding_y = grid.metrics.padding;
+        for compact in [true, false] {
+            grid.metrics.compact = compact;
             for width in [246.0, 997.0] {
                 for height in [317.0, 671.0, 843.0] {
                     grid.size = Size::new(width, height);
@@ -1992,8 +1982,8 @@ mod thumbnail_tests {
                             let visible = grid.visible_row_range();
                             let (top, _) = grid.row_bounds(visible.start);
                             let (last_top, bottom) = grid.row_bounds(visible.end - 1);
-                            assert_eq!(top, grid.metrics.padding_y);
-                            assert_eq!(bottom, height - grid.metrics.padding_y);
+                            assert_eq!(top, INSET);
+                            assert_eq!(bottom, height - INSET);
                             let x = grid.inset_x() + grid.cell_width(1) / 2.0;
                             let ci = rows[visible.end - 1][0].0;
                             assert_eq!(
@@ -2012,13 +2002,11 @@ mod thumbnail_tests {
 
     #[test]
     fn small_tiles_leave_only_ground_below_the_last_complete_row() {
-        for captions in [false, true] {
+        for compact in [true, false] {
             let mut grid = rail();
             grid.cells = Arc::new(grid.cells.iter().cloned().cycle().take(2000).collect());
-            grid.metrics.captions_below = captions;
+            grid.metrics.compact = compact;
             grid.metrics.cell = 32.0;
-            grid.metrics.padding = if captions { 8.0 } else { 6.0 };
-            grid.metrics.padding_y = grid.metrics.padding;
             grid.size = Size::new(246.0, 843.0);
             grid.set_scroll_row(7, grid.packed().len());
             let bottom = grid.row_bounds(grid.visible_row_range().end - 1).1;
@@ -2039,7 +2027,7 @@ mod thumbnail_tests {
                 );
             }
             if let Ok(dir) = std::env::var("RUNEBENDER_GRID_FIT_PROOFS") {
-                let name = if captions { "overview" } else { "rail" };
+                let name = if compact { "rail" } else { "overview" };
                 image
                     .save(format!("{dir}/grid-fit-{name}.png"))
                     .expect("save grid fit proof");
@@ -2191,14 +2179,12 @@ mod thumbnail_tests {
         use masonry::core::NewWidget;
         use masonry_testing::TestHarness;
 
-        for captions in [false, true] {
+        for compact in [true, false] {
             for selected in [false, true] {
                 let mut grid = rail();
-                grid.metrics.captions_below = captions;
-                if captions {
+                grid.metrics.compact = compact;
+                if !compact {
                     grid.metrics.cell = 100.0;
-                    grid.metrics.padding = 8.0;
-                    grid.metrics.padding_y = 8.0;
                 }
                 let last_row = grid.visible_rows() - 1;
                 if selected {
@@ -2211,9 +2197,9 @@ mod thumbnail_tests {
                     u32::try_from(round_units(value)).expect("sample lies inside the test image")
                 };
                 let x = pixel(grid.inset_x() + grid.cell_width(1) / 2.0);
-                let first_bottom = pixel(grid.inset_y() + grid.cell_height());
+                let first_bottom = pixel(INSET + grid.cell_height());
                 let last_bottom =
-                    pixel(grid.inset_y() + last_row as f64 * grid.row_pitch() + grid.cell_height());
+                    pixel(INSET + last_row as f64 * grid.row_pitch() + grid.cell_height());
                 let offset = pixel(if selected {
                     GRID_CELL_SELECTED_SHADOW_OFFSET
                 } else {
@@ -2231,7 +2217,7 @@ mod thumbnail_tests {
                     assert_eq!(
                         rendered.get_pixel(x, last_bottom + dy),
                         shadow,
-                        "bottom shadow differs: captions={captions}, selected={selected}, dy={dy}"
+                        "bottom shadow differs: compact={compact}, selected={selected}, dy={dy}"
                     );
                 }
             }
@@ -2291,19 +2277,20 @@ mod thumbnail_tests {
     }
 
     #[test]
-    fn mini_map_centers_ink_and_overview_keeps_font_metrics() {
+    fn both_grids_position_previews_using_font_metrics() {
         let mut grid = rail();
         let mut outline = kurbo::BezPath::new();
         outline.move_to((20.0, 600.0));
         outline.line_to((60.0, 700.0));
         let tile = Rect::new(0.0, 0.0, 40.0, 40.0);
-        let transform = grid.preview_transform(tile, &outline, 200.0, 0.05);
-        assert_eq!(transform * outline.bounding_box().center(), tile.center());
-        grid.metrics.baseline_offset = Some(200.0);
-        assert_eq!(
-            grid.preview_transform(tile, &outline, 200.0, 0.05),
-            sort_transform(20.0, 100.0, 30.0, 0.05)
-        );
+        grid.metrics.baseline_offset = 200.0;
+        for compact in [true, false] {
+            grid.metrics.compact = compact;
+            assert_eq!(
+                grid.preview_transform(tile, &outline, 200.0, 0.05),
+                sort_transform(20.0, 100.0, 30.0, 0.05)
+            );
+        }
     }
 
     #[test]
@@ -2318,18 +2305,14 @@ mod thumbnail_tests {
 
     #[test]
     fn caption_thresholds_match_the_gpui_grid() {
-        assert_eq!(cell_label_metrics(47.0, true, false, true), (0.0, 0, 0.0));
-        assert_eq!(cell_label_metrics(48.0, true, false, true), (13.0, 1, 25.0));
-        assert_eq!(cell_label_metrics(89.0, true, false, true), (13.0, 1, 25.0));
-        assert_eq!(cell_label_metrics(90.0, true, false, true), (13.0, 2, 40.0));
-        assert_eq!(cell_label_metrics(90.0, true, true, true), (13.0, 3, 55.0));
-        assert_eq!(cell_label_metrics(200.0, false, true, true), (0.0, 0, 0.0));
+        assert_eq!(cell_label_metrics(47.0, false, true), (0.0, 0, 0.0));
+        assert_eq!(cell_label_metrics(48.0, false, true), (13.0, 1, 25.0));
+        assert_eq!(cell_label_metrics(89.0, false, true), (13.0, 1, 25.0));
+        assert_eq!(cell_label_metrics(90.0, false, true), (13.0, 2, 40.0));
+        assert_eq!(cell_label_metrics(90.0, true, true), (13.0, 3, 55.0));
         // No code point anywhere: no Unicode line to reserve.
-        assert_eq!(
-            cell_label_metrics(90.0, true, false, false),
-            (13.0, 1, 25.0)
-        );
-        assert_eq!(cell_label_metrics(90.0, true, true, false), (13.0, 2, 40.0));
+        assert_eq!(cell_label_metrics(90.0, false, false), (13.0, 1, 25.0));
+        assert_eq!(cell_label_metrics(90.0, true, false), (13.0, 2, 40.0));
     }
 
     #[test]
@@ -2338,7 +2321,7 @@ mod thumbnail_tests {
         let first = &mut Arc::make_mut(&mut grid.cells)[0];
         first.name = Arc::from("bracketright");
         first.caption_widths = caption_widths(&first.name, None, first.advance);
-        grid.metrics.captions_below = true;
+        grid.metrics.compact = false;
         grid.metrics.cell = 64.0;
         grid.size = Size::new(300.0, 400.0);
         let span = grid.packed()[0][0].1;
@@ -2346,6 +2329,9 @@ mod thumbnail_tests {
         assert!(
             grid.cell_width(span) >= text_label::width("bracketright", 13.0) + 2.0 * LABEL_INSET_X
         );
+        grid.metrics.compact = true;
+        assert_eq!(grid.packed()[0][0].1, 1, "the rail elides long labels");
+        grid.metrics.compact = false;
 
         grid.metrics.cell = 140.0;
         grid.size.width = 600.0;
@@ -2367,13 +2353,13 @@ mod thumbnail_tests {
         let first = &mut Arc::make_mut(&mut grid.cells)[0];
         first.name = Arc::from("bracketright");
         first.caption_widths = caption_widths(&first.name, None, first.advance);
-        grid.metrics.captions_below = false;
+        grid.metrics.cell = 38.0;
         assert_eq!(
             grid.packed()[0][0].1,
             1,
             "hidden captions need no extra width"
         );
-        grid.metrics.captions_below = true;
+        grid.metrics.cell = 64.0;
         if let Ok(path) = std::env::var("RUNEBENDER_GRID_LABEL_PROOF") {
             let mut harness = masonry_testing::TestHarness::create_with_size(
                 crate::application::views::default_property_set(),

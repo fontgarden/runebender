@@ -195,8 +195,10 @@ It contains `markStep`, `markStyle`, `markOutline`, `markInk`, `pointStyle`, `po
 Glyph tiles, the metrics card header, the mark picker and points all use the same Rainbow colors, so a mark has one color everywhere.
 Use the `[drawing]` table for these settings in a v1 TOML theme.
 Dark, Dark Gray, Gray, Light Gray, Light, Strawberry, and Campfire explicitly define panel, tile, and control rounding, slider states, header ink, backdrop tint, and panel shadows.
-Overview tiles use the panel radius minus the grid inset and panel stroke as a starting point, with a 4-pixel minimum for themes that allow it so the corners still look rounded.
-The theme’s general radius caps the result and supplies the editor thumbnail rail’s rounding.
+Tiles in both glyph grids use the panel radius minus the grid inset and panel stroke as a starting point, with a 4-pixel minimum for themes that allow it.
+The theme’s general radius caps the result.
+The editor grid shares the overview’s baselines, mark colors, and size-dependent captions while keeping its own zoom control.
+Glyph names that exceed the available caption width end with an ellipsis.
 All built-ins use 10-pixel panel corners and 4-pixel control corners while keeping their own palettes and point styles.
 Optional `code*` roles color the code editor in script nodes: `codeBackground`, `codeText`, `codeKeyword`, `codeFunction`, `codeType`, `codeString`, `codeNumber`, `codeComment`, `codeConstant`, `codeOperator`, `codeLineNumber`, and `codeSelection`.
 Omitted code colors and the four `popcount*` diagnostic colors use the shared defaults in the theme parser.
@@ -246,7 +248,10 @@ Its colored ring points keep their edges visible on a dark canvas.
 Built-in themes use the panel tone inside slider thumbs at rest, a neighboring tone on hover, and a stronger fill while dragging.
 Axis sliders show a center dot when the full design-space location matches a master.
 The Masters map shows the same location with persistent crosshairs and emphasizes a master only while the location matches it.
-The first tab uses spare vertical space below the filters for a left-aligned Latin proof that reflows and scales to fit.
+The overview and glyph editor use the same Axes and Masters sections at the top of the right panel.
+In edit mode, the Masters list also controls reference overlays, and Layers manages the open glyph’s layers.
+The first tab uses spare vertical space below the filters for a left-aligned proof that reflows and scales to fit.
+When the font contains basic Hebrew letters, they continue after the Latin sample on the same line when space allows.
 Dragging an axis slider snaps to the nearest master value within 10 axis units, capped at 10% of that axis’s range.
 Light pairs pale gray window chrome with near-white panels and a white drawing surface.
 Light Gray uses the same light chrome with softer gray panels and canvas; its fields are one Base UI stop above the panel.

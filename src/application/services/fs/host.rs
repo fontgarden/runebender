@@ -361,7 +361,6 @@ impl Workspace {
             collapsed: {
                 let mut set: std::collections::HashSet<_> =
                     options.collapsed.iter().cloned().map(Cow::Owned).collect();
-                // Axes and Masters start expanded together at the top of the Proof tab.
                 set.extend(
                     [
                         "Categories",
@@ -374,6 +373,8 @@ impl Workspace {
                         "Coordinates",
                         "Transformations",
                         "Curves",
+                        "Glyph",
+                        "Editor Glyph",
                         "Font info",
                         "Dimensions",
                         "Advanced",
@@ -381,7 +382,6 @@ impl Workspace {
                         "Groups",
                         "Compare",
                         "Features",
-                        "Layers",
                         "Google Fonts QA",
                         "Related",
                         "Mark",

@@ -8,10 +8,6 @@ use runebender::font::variable::{GlyphLayerAddress, LayerId};
 use crate::application::state::workspace::{Mode, Workspace};
 
 impl Workspace {
-    pub(crate) fn can_manage_glyph_layers(&self) -> bool {
-        matches!(self.mode, Mode::Editor(_))
-    }
-
     /// Open an incompatible glyph directly from the Compare section and overlay its masters.
     pub(crate) fn inspect_incompatible_glyph(&mut self, glyph: &str) {
         if self.font.project.glyph_compatibility(glyph) != Some(false) {
@@ -19,7 +15,7 @@ impl Workspace {
         }
         self.open_glyph_tab(glyph);
         if self.session.glyph_name == glyph && matches!(self.mode, Mode::Editor(_)) {
-            self.collapsed.remove("Editor Axes");
+            self.collapsed.remove("Axes");
             if !self.show_all_masters {
                 self.dispatch(crate::application::command::AppAction::ShowAllMasters);
             }
@@ -375,7 +371,7 @@ mod layer_tests {
         let mut app = Workspace::open(&fixture).unwrap();
         app.open_glyph(app.font.index_of("A").unwrap());
         assert!(!app.collapsed.contains("Editor Layers"));
-        assert!(!app.collapsed.contains("Editor Axes"));
+        assert!(!app.collapsed.contains("Axes"));
         assert!(app.underlay().comparison_anchors.is_empty());
 
         app.reference_layers.insert(1);
@@ -427,9 +423,10 @@ mod layer_tests {
             contour.points.rotate_left(3);
         }
         let mut app = Workspace::from_model(FontModel::from_project(project)).unwrap();
+        app.collapsed.insert("Axes".into());
         app.inspect_incompatible_glyph("A");
         assert!(matches!(app.mode, Mode::Editor(_)));
-        assert!(app.show_all_masters && !app.collapsed.contains("Editor Axes"));
+        assert!(app.show_all_masters && !app.collapsed.contains("Axes"));
         assert!(
             app.font
                 .incompatibility_detail("A")

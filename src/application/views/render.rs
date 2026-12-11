@@ -2138,6 +2138,42 @@ mod rail_width_tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 
+    #[test]
+    fn axes_and_masters_lead_the_right_dock_in_both_glyph_views() {
+        use masonry::widgets::Label;
+
+        let mut app = workspace_for_layout();
+        let glyph = app.font.index_of("A").unwrap();
+        for mode in [Mode::Overview, Mode::Editor(glyph)] {
+            app.mode = mode;
+            let view = sized_box(super::app_logic(&mut app));
+            let (pod, _) = view.build(&mut context(), &mut app);
+            let mut harness = TestHarness::create_with_size(
+                crate::application::views::default_property_set(),
+                pod.new_widget,
+                (1280, 1000),
+            );
+            let mut titles = Vec::new();
+            harness.inspect_widgets(|widget| {
+                if let Some(label) = widget.downcast::<Label>()
+                    && matches!(label.text().as_ref(), "Axes" | "Masters")
+                {
+                    let ctx = widget.ctx();
+                    let bounds = ctx.window_transform().transform_rect_bbox(ctx.border_box());
+                    titles.push((label.text().to_string(), bounds));
+                }
+            });
+            titles.sort_by(|a, b| a.1.y0.total_cmp(&b.1.y0));
+            let [(axes, axes_bounds), (masters, masters_bounds)] = titles.as_slice() else {
+                panic!("expected one Axes section and one Masters section, got {titles:?}");
+            };
+            assert_eq!((axes.as_str(), masters.as_str()), ("Axes", "Masters"));
+            assert!(axes_bounds.x0 > 1280.0 - DOCK_WIDTH);
+            assert!(masters_bounds.x0 > 1280.0 - DOCK_WIDTH);
+            assert!(axes_bounds.y1 < masters_bounds.y0);
+        }
+    }
+
     fn text_inputs(widget: WidgetRef<'_, dyn Widget>, out: &mut Vec<masonry::core::WidgetId>) {
         if widget.short_type_name() == "TextArea" {
             out.push(widget.id());

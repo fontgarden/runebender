@@ -14,7 +14,7 @@ use crate::application::views::panels::glyph_editor_info::{
 };
 use crate::application::views::panels::sections::{
     axes_section, background_section, coordinates_section, curves_section, font_advanced_section,
-    font_info_section, layers_section, mark_row, mark_section, measure_section,
+    font_info_section, layers_section, mark_row, mark_section, masters_section, measure_section,
     path_operations_section, shaping_section, transformations_section,
 };
 use crate::application::state::workspace::{Mode, Tool, Workspace};
@@ -32,6 +32,10 @@ fn pen_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 }
 
 pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    recipes::panel_stack((axes_section(app), masters_section(app), inspector_sections(app)))
+}
+
+fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use xilem::core::one_of::Either;
     if app.interpolation_is_active() && matches!(app.mode, Mode::Editor(_)) {
         return Either::A(super::super::interpolation::panel(app));
@@ -161,11 +165,7 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     )
     .mount();
     Either::B(recipes::panel_stack((
-        editing
-            .then(|| recipes::panel_stack((layers_section(app), axes_section(app, "Editor Axes")))),
-        // GPUI leads edit mode with selection geometry and its tools;
-        // the overview still begins with glyph identity because these
-        // optional edit groups disappear there.
+        // Edit tools precede the glyph's own properties.
         recipes::panel_stack((
             (editing && app.tool == Tool::Pen).then(|| pen_section(app)),
             editing.then(|| anchor_section(app)).flatten(),
@@ -188,6 +188,7 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         editing.then(|| transformations_section(app)),
         editing.then(|| path_operations_section(app)),
         glyph_section,
+        editing.then(|| layers_section(app)),
         editing.then(|| background_section(app)),
         editing.then(|| recipes::panel_stack((mark_section(app), shaping_section(app)))),
         editing.then(|| related_section(app)),
@@ -206,12 +207,7 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         (!editing).then(|| groups_section(app)),
         (!editing).then(|| compare_section(app)),
         (!editing).then(|| features_section(app)),
-        (!editing).then(|| {
-            recipes::panel_stack((
-                layers_section(app),
-                (!nodes && !neural).then(|| super::qa::section(app).mount()),
-            ))
-        }),
+        (!editing && !nodes && !neural).then(|| super::qa::section(app).mount()),
         editing.then(|| measure_section(app)),
     )))
 }

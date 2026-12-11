@@ -3,7 +3,6 @@
 
 //! The sidebar's filters and the grid selection.
 
-use crate::application::design;
 use crate::application::state::font_model as model;
 use crate::application::state::workspace::{FilteredKey, Mode, Sel, Sort, Workspace};
 use crate::application::views::modes::glyph_grid::{Cell, CellMetrics};
@@ -267,11 +266,8 @@ impl Workspace {
     pub(crate) fn cell_metrics(&self, cell: f64) -> CellMetrics {
         CellMetrics {
             cell,
-            padding: 8.0,
-            padding_y: 8.0,
-            align_panel_corners: true,
-            captions_below: true,
-            baseline_offset: Some(self.font.font_info().metrics.resolved().cap_height * 0.5),
+            compact: false,
+            baseline_offset: self.font.font_info().metrics.resolved().cap_height * 0.5,
             upm: self.font.units_per_em(),
             detail: self.detail,
         }
@@ -280,15 +276,9 @@ impl Workspace {
     /// Metrics for the editor's compact glyph rail.
     pub(crate) fn rail_cell_metrics(&self) -> CellMetrics {
         CellMetrics {
-            cell: self.rail_cell_size,
-            padding: design::RAIL_GRID_INSET,
-            padding_y: design::RAIL_GRID_INSET,
-            align_panel_corners: false,
-            // A neural item has no code point to recognize it by, so it keeps its name.
-            captions_below: self.font.project.is_neural(),
-            baseline_offset: None,
-            upm: self.font.units_per_em(),
+            compact: true,
             detail: false,
+            ..self.cell_metrics(self.rail_cell_size)
         }
     }
 

@@ -304,11 +304,14 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
     let document_id = workspace.document_id;
     assert!(matches!(workspace.mode, Mode::Overview));
     for title in [
+        "Categories",
         "Global Scripts",
         "Filters",
         "Coordinates",
         "Transformations",
         "Curves",
+        "Glyph",
+        "Editor Glyph",
         "Mark",
         "Path Operations",
         "Background",
@@ -316,7 +319,7 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
     ] {
         assert!(workspace.collapsed.contains(title));
     }
-    for title in ["Categories", "Sidebar Spacing", "Axes", "Masters", "Glyph"] {
+    for title in ["Sidebar Spacing", "Axes", "Masters"] {
         assert!(!workspace.collapsed.contains(title));
     }
     assert!(workspace.font.glyphs.is_empty());
@@ -332,7 +335,7 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
     assert_eq!(workspace.tabs.len(), 1);
     assert!(!workspace.collapsed.contains("Coordinates"));
     assert!(!workspace.collapsed.contains("Curves"));
-    for key in ["Proof", "Editor Glyph", "Editor Layers", "Editor Axes"] {
+    for key in ["Proof", "Editor Glyph", "Editor Layers"] {
         assert!(workspace.collapsed.contains(key));
     }
 

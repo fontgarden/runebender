@@ -40,7 +40,7 @@ pub(crate) mod footer {
 pub(crate) const LOADING_LOGO_SIZE: f64 = 64.0;
 
 /// Keep a visible curve when the panel inset nearly consumes the corner radius.
-pub(crate) fn overview_tile_radius(pal: &super::theme::Palette, grid_inset: f64) -> f64 {
+pub(crate) fn grid_tile_radius(pal: &super::theme::Palette, grid_inset: f64) -> f64 {
     let inset = pal.panel_stroke + grid_inset;
     let concentric = pal.panel_radius - inset;
     concentric.max(super::Space::Sm.px()).min(pal.corner_radius)

@@ -194,9 +194,8 @@ pub(crate) fn node_section_header(pal: &super::theme::Palette) -> f64 {
     (RAIL_TAB_HEIGHT - section_top_inset(pal) - section_bottom_inset(pal, false) - pal.stroke)
         .max(pal.typography.body_line_height())
 }
-/// Target thumbnail size and compact grid inset; the fitted cells use whole pixels.
-pub(crate) const RAIL_CELL_SIZE: f64 = 44.0;
-pub(crate) const RAIL_GRID_INSET: f64 = 6.0;
+/// Initial tile size for the editor's compact glyph grid.
+pub(crate) const RAIL_CELL_SIZE: f64 = 64.0;
 pub(crate) const RAIL_CELL_MIN: f64 = 24.0;
 pub(crate) const RAIL_CELL_MAX: f64 = 96.0;
 /// Hard offset of an ordinary glyph-grid tile shadow.

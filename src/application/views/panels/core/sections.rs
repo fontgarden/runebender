@@ -20,14 +20,11 @@ use crate::application::state::workspace::{Mode, Workspace};
 use xilem::WidgetView;
 
 /// The glyph's layers and buttons to switch, overlay, copy, and remove them.
-pub(crate) fn layers_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
-    if app.font.master_names().len() < 2 && !app.can_manage_glyph_layers() {
-        return None;
-    }
-    let editor = app.can_manage_glyph_layers();
-    let mut items = Vec::new();
-    if editor {
-        for row in app.glyph_layer_rows() {
+pub(crate) fn layers_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    let items = app
+        .glyph_layer_rows()
+        .into_iter()
+        .map(|row| {
             let eye_layer = row.layer.clone();
             let edit_layer = row.layer;
             let name = if row.editing && app.font.master_count() > 1 {
@@ -43,34 +40,17 @@ pub(crate) fn layers_section(app: &Workspace) -> Option<impl WidgetView<Workspac
             } else {
                 row.name
             };
-            items.push(layer_item(
+            layer_item(
                 name,
                 row.editing,
                 row.visible,
                 move |app| app.toggle_glyph_layer_visible(&eye_layer),
                 move |app| app.edit_glyph_layer(&edit_layer),
-            ));
-        }
-    }
-    let active = app.font.active();
-    for (index, name) in app.font.short_master_names().into_iter().enumerate() {
-        if index == active {
-            continue;
-        }
-        items.push(layer_item(
-            name,
-            false,
-            app.reference_layers.contains(&index),
-            move |app| {
-                if !app.reference_layers.remove(&index) {
-                    app.reference_layers.insert(index);
-                }
-            },
-            move |app| app.set_master(index),
-        ));
-    }
+            )
+        })
+        .collect();
     let mut rows = vec![Row::ActionList(items)];
-    let backup = editor && app.editing_backup_layer();
+    let backup = app.editing_backup_layer();
     if backup {
         rows.push(Row::field(
             TextField::new(
@@ -82,33 +62,26 @@ pub(crate) fn layers_section(app: &Workspace) -> Option<impl WidgetView<Workspac
             .on_enter(|app, value| app.rename_glyph_layer(&value)),
         ));
     }
-    if editor {
-        let mut commands = vec![icon_command(
-            "plus",
-            "Copy Layer",
-            Workspace::duplicate_glyph_layer,
-        )];
-        if backup {
-            commands.push(icon_command(
-                "minus",
-                "Delete Layer",
-                Workspace::remove_glyph_layer,
-            ));
-        }
-        rows.push(Row::CommandGrid(commands));
-        if backup {
-            rows.push(Row::Secondary {
-                text: "Use as Master".into(),
-                on_click: click(Workspace::use_glyph_layer_as_master),
-            });
-        }
+    let mut commands = vec![icon_command(
+        "plus",
+        "Copy Layer",
+        Workspace::duplicate_glyph_layer,
+    )];
+    if backup {
+        commands.push(icon_command(
+            "minus",
+            "Delete Layer",
+            Workspace::remove_glyph_layer,
+        ));
     }
-    let key = if matches!(app.mode, Mode::Editor(_)) {
-        "Editor Layers"
-    } else {
-        "Layers"
-    };
-    Some(section_of(app, key, "Layers", vec![Group::new("", rows)]).mount())
+    rows.push(Row::CommandGrid(commands));
+    if backup {
+        rows.push(Row::Secondary {
+            text: "Use as Master".into(),
+            on_click: click(Workspace::use_glyph_layer_as_master),
+        });
+    }
+    section_of(app, "Editor Layers", "Layers", vec![Group::new("", rows)]).mount()
 }
 
 fn layer_item(
@@ -152,7 +125,9 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
         DesignspaceMapEvent, DesignspaceMapModel, MapAxis, MapMaster,
     };
 
-    app.font.project.document_designspace()?;
+    if app.font.project.document_designspace().is_none() && app.font.master_count() < 2 {
+        return None;
+    }
     let has_axes = !app.font.axes.is_empty();
     let mut rows = Vec::new();
 
@@ -278,12 +253,30 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
             .short_master_names()
             .into_iter()
             .enumerate()
-            .map(|(index, name)| ActionItem {
-                name,
-                detail: String::new(),
-                selected: index == app.font.active(),
-                on_click: click(move |app| app.set_master(index)),
-                action: None,
+            .map(|(index, name)| {
+                let active = index == app.font.active();
+                let select = move |app: &mut Workspace| app.set_master(index);
+                if matches!(app.mode, Mode::Editor(_)) && !active {
+                    layer_item(
+                        name,
+                        false,
+                        app.reference_layers.contains(&index),
+                        move |app| {
+                            if !app.reference_layers.remove(&index) {
+                                app.reference_layers.insert(index);
+                            }
+                        },
+                        select,
+                    )
+                } else {
+                    ActionItem {
+                        name,
+                        detail: String::new(),
+                        selected: active,
+                        on_click: click(select),
+                        action: None,
+                    }
+                }
             })
             .collect();
         rows.push(Row::ActionList(items));
@@ -301,10 +294,7 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
 }
 
 /// Axes: one labeled slider per designspace axis.
-pub(crate) fn axes_section(
-    app: &Workspace,
-    key: &'static str,
-) -> Option<impl WidgetView<Workspace> + use<>> {
+pub(crate) fn axes_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
     if app.font.axes.is_empty() {
         return None;
     }
@@ -364,7 +354,7 @@ pub(crate) fn axes_section(
             }
         })
         .collect::<Vec<_>>();
-    let mismatch = (matches!(app.mode, Mode::Editor(_)) && !app.collapsed.contains(key))
+    let mismatch = (matches!(app.mode, Mode::Editor(_)) && !app.collapsed.contains("Axes"))
         .then(|| app.font.incompatibility_detail(&app.session.glyph_name))
         .flatten();
     let mut groups = vec![Group::new("", rows)];
@@ -387,7 +377,7 @@ pub(crate) fn axes_section(
             ],
         ));
     }
-    Some(recipes::rows::slider_section(app, key, "Axes", groups).mount())
+    Some(recipes::rows::slider_section(app, "Axes", "Axes", groups).mount())
 }
 
 /// Shaping controls share the editor and preview text state.

@@ -51,10 +51,11 @@ fn frame_budget_report() {
             );
         }
         println!("inspector sections:");
-        cost("layers", || sections::layers_section(app));
+        cost("axes", || sections::axes_section(app));
         cost("masters", || sections::masters_section(app));
         cost("mark", || sections::mark_section(app));
         if editing {
+            cost("layers", || sections::layers_section(app));
             cost("coordinates", || sections::coordinates_section(app));
             cost("transformations", || sections::transformations_section(app));
             cost("curves", || sections::curves_section(app));
@@ -62,7 +63,6 @@ fn frame_budget_report() {
             cost("background", || sections::background_section(app));
             cost("shaping", || sections::shaping_section(app));
             cost("related", || glyph_editor_info::related_section(app));
-            cost("axes", || sections::axes_section(app, "Axes"));
             cost("measure", || sections::measure_section(app));
             cost("preview request", || app.font.preview_font());
         } else {

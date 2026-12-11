@@ -11,7 +11,6 @@ use crate::application::views::modes::glyph_grid::{GridEvent, grid};
 use crate::application::views::panels::chat::chat_panel;
 use crate::application::views::panels::local_ai::local_ai_panel;
 use crate::application::views::panels::scripts::scripts_panel;
-use crate::application::views::panels::sections::{axes_section, masters_section};
 use crate::application::widgets::scroll_viewport::portal;
 use runebender::GlyphCategory;
 use std::sync::Arc;
@@ -188,12 +187,7 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         app.rail_cell_size,
         |app, value| app.rail_cell_size = value,
     );
-    let content = recipes::panel_stack((
-        axes_section(app, "Axes"),
-        masters_section(app),
-        view.flex(1.0),
-    ));
-    navigation::filter_rail(&app.palette, glyph_search(app), content, Some(status))
+    navigation::filter_rail(&app.palette, glyph_search(app), view, Some(status))
 }
 
 /// What a rail panel is called: the accessible name of its tab, and its name in tests and docs.
@@ -221,7 +215,7 @@ fn proof_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 }
 
 pub(crate) fn editor_nav(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    // Each pane owns its inset; the grid fills the space below Axes and Masters.
+    // Each pane owns its inset.
     let content = match app.rail {
         Rail::Glyphs => editor_glyph_rail(app).boxed(),
         Rail::Proof => proof_rail(app).boxed(),
@@ -454,8 +448,6 @@ fn category_sidebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     ];
     filters.extend(filter_rows.into_iter().map(|view| view.boxed()));
     let content = recipes::panel_stack((
-        axes_section(app, "Axes"),
-        masters_section(app),
         sidebar_group(app, "Categories", cat_rows),
         (!lang_rows.is_empty()).then(|| sidebar_group(app, "Global Scripts", lang_rows)),
         sidebar_group(app, "Filters", filters),

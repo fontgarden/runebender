@@ -37,6 +37,12 @@ async function exercise(engine) {
     assert.ok((await grid.boundingBox()).width > 0, 'the accessibility bounds occupy the grid');
     const field = name => page.getByRole('textbox', { name, exact: true });
     const glyphName = field('Glyph name');
+    const glyphDisclosure = controls.getByRole('button', { name: 'Glyph', exact: true });
+    await glyphDisclosure.waitFor({ state: 'attached' });
+    assert.equal(await glyphName.count(), 0, 'Glyph starts collapsed');
+    await glyphDisclosure.focus();
+    await page.keyboard.press('Enter');
+    await glyphName.waitFor({ state: 'attached' });
     assert.match(await controls.ariaSnapshot(), /textbox "Glyph name"/);
     const toggle = controls.getByRole('button', { name: 'Toggle inspector', exact: true });
     await toggle.focus();
