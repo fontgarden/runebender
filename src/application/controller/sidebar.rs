@@ -773,4 +773,33 @@ mod tests {
         app.filters.sel = Sel::Filter(incompatible);
         assert!(app.filtered_cells().is_empty());
     }
+
+    #[test]
+    fn japanese_hiragana_generation_uses_em_square_advance_and_undoes() {
+        use runebender::font::project::{Project, SourceInput};
+        use runebender::ui::sidebar::language_groups;
+
+        let mut font = norad::Font::new();
+        font.font_info.units_per_em = Some(1000.0.try_into().unwrap());
+        let project = Project::from_source(SourceInput::from_font(font, "Kana.ufo".into()))
+            .expect("valid source fixture");
+        let mut app = Workspace::from_model(model::FontModel::from_project(project)).unwrap();
+
+        let japanese = language_groups()
+            .iter()
+            .position(|group| group.id == "Jpan")
+            .unwrap();
+        let hira = &language_groups()[japanese].filters[0];
+        assert_eq!(hira.id, "Jpan_Hiragana");
+        let selected = HashSet::from(["a-hira".to_owned(), "i-hira".to_owned()]);
+        app.generate_missing(hira, Some(&selected));
+
+        let a_hira = app.font.glyphs[app.font.index_of("a-hira").unwrap()].advance;
+        assert_eq!(a_hira, 1000.0, "generated Kana glyphs should use full UPM advance");
+        assert_eq!(app.language_filter_count(japanese, 0).0, 2);
+
+        app.undo_active_edit(false);
+        assert!(app.font.index_of("a-hira").is_none());
+        assert_eq!(app.language_filter_count(japanese, 0).0, 0);
+    }
 }

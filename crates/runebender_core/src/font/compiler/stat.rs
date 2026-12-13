@@ -603,4 +603,123 @@ unitsPerEm = 1000;
         let font = skrifa::FontRef::new(&disabled.bytes).unwrap();
         assert_eq!(font.stat().unwrap().axis_value_count(), 0);
     }
+
+    #[test]
+    fn paired_roman_and_italic_sources_emit_matching_stat_and_italic_angle() {
+        let roman = compile_glyphs(&glyphs_variable_fixture(
+            r#",
+{ axesValues = (0); name = Regular; type = variable; }"#,
+        ));
+        let italic_source = r#"{
+.formatVersion = 3;
+axes = (
+{ name = Weight; tag = wght; }
+);
+familyName = StatDemo;
+fontMaster = (
+{
+axesValues = (60);
+id = m_light_it;
+metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; }, { pos = -11; });
+name = "Light Italic";
+customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 300; }); });
+},
+{
+axesValues = (220);
+id = m_black_it;
+metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; }, { pos = -11; });
+name = "Black Italic";
+customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 900; }); });
+}
+);
+glyphs = (
+{
+glyphname = A;
+layers = (
+{ layerId = m_light_it; width = 600; },
+{ layerId = m_black_it; width = 700; }
+);
+unicode = 65;
+}
+);
+instances = (
+{ axesValues = (60); isItalic = 1; name = "Light Italic"; weightClass = 300; customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 300; }); }); },
+{ axesValues = (90); isItalic = 1; name = Italic; weightClass = 400; customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 400; }); }); },
+{ axesValues = (160); isBold = 1; isItalic = 1; name = "Bold Italic"; weightClass = 700; customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 700; }); }); },
+{ axesValues = (220); isItalic = 1; name = "Black Italic"; weightClass = 900; customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 900; }); }); },
+{ axesValues = (0); name = Italic; type = variable; }
+);
+metrics = ({ type = ascender; }, { type = "cap height"; }, { type = "x-height"; }, { type = baseline; }, { type = descender; }, { type = "italic angle"; });
+unitsPerEm = 1000;
+}"#;
+        let italic = compile_glyphs(italic_source);
+
+        let read_stat = |bytes: &[u8]| {
+            let font = skrifa::FontRef::new(bytes).unwrap();
+            let stat = font.stat().unwrap();
+            let name_table = font.name().unwrap();
+            let name_for = |id| {
+                name_table
+                    .name_record()
+                    .iter()
+                    .find(|record| record.name_id() == id)
+                    .unwrap()
+                    .string(name_table.string_data())
+                    .unwrap()
+                    .to_string()
+            };
+            let values = stat.offset_to_axis_values().unwrap().unwrap();
+            let records: Vec<_> = values
+                .axis_values()
+                .iter()
+                .map(|value| match value.unwrap() {
+                    AxisValue::Format1(v) => (
+                        v.axis_index(),
+                        name_for(v.value_name_id()),
+                        v.value().to_f64(),
+                        v.flags().bits(),
+                        None,
+                    ),
+                    AxisValue::Format3(v) => (
+                        v.axis_index(),
+                        name_for(v.value_name_id()),
+                        v.value().to_f64(),
+                        v.flags().bits(),
+                        Some(v.linked_value().to_f64()),
+                    ),
+                    AxisValue::Format2(_) | AxisValue::Format4(_) => {
+                        panic!("unexpected STAT axis value format");
+                    }
+                })
+                .collect();
+            let italic_angle = font.post().unwrap().italic_angle().to_f64();
+            (records, italic_angle)
+        };
+
+        let (roman_records, roman_angle) = read_stat(&roman.bytes);
+        let (italic_records, italic_angle) = read_stat(&italic.bytes);
+
+        assert_eq!(roman_angle, 0.0);
+        assert_eq!(italic_angle, -11.0);
+        assert_eq!(
+            roman_records,
+            vec![
+                (0, "Light".to_owned(), 300.0, 0, None),
+                (0, "Regular".to_owned(), 400.0, 2, Some(700.0)),
+                (0, "Bold".to_owned(), 700.0, 0, None),
+                (0, "Black".to_owned(), 900.0, 0, None),
+                (1, "Roman".to_owned(), 0.0, 2, Some(1.0)),
+            ]
+        );
+        assert_eq!(
+            italic_records,
+            vec![
+                (0, "Light".to_owned(), 300.0, 0, None),
+                (0, "Regular".to_owned(), 400.0, 2, Some(700.0)),
+                (0, "Bold".to_owned(), 700.0, 0, None),
+                (0, "Black".to_owned(), 900.0, 0, None),
+                (1, "Italic".to_owned(), 1.0, 0, None),
+            ]
+        );
+    }
 }

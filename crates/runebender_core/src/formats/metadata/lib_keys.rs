@@ -202,7 +202,7 @@ pub(crate) fn has_glyphs_metadata_projection(lib: &plist::Dictionary) -> bool {
 }
 
 /// Preserve the Glyphs master's explicit request for fontc to flatten nested components.
-pub(crate) const FLATTEN_COMPONENTS_KEY: &str = "com.runebender.glyphs.flattenComponents";
+pub(crate) use crate::font::compiler::FLATTEN_COMPONENTS_KEY;
 
 pub(crate) fn mark_flatten_components(lib: &mut plist::Dictionary) {
     lib.insert(FLATTEN_COMPONENTS_KEY.into(), true.into());

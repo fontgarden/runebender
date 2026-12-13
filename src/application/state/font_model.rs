@@ -846,7 +846,26 @@ impl FontModel {
         &mut self,
         targets: &[(String, Option<u32>)],
     ) -> Result<usize, String> {
-        let advance = (self.units_per_em() * 0.5).round();
+        let upm = self.units_per_em();
+        let fullwidth_cjk = !targets.is_empty()
+            && targets.iter().all(|(_, cp)| {
+                cp.is_some_and(|code| {
+                    matches!(
+                        code,
+                        0x3000..=0x30FF
+                            | 0x31F0..=0x31FF
+                            | 0x3400..=0x4DBF
+                            | 0x4E00..=0x9FFF
+                            | 0xAC00..=0xD7AF
+                            | 0xFF01..=0xFF60
+                    )
+                })
+            });
+        let advance = if fullwidth_cjk {
+            upm.round()
+        } else {
+            (upm * 0.5).round()
+        };
         let (added, _) = self
             .project
             .add_missing_document_glyphs(targets, advance)

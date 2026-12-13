@@ -1892,4 +1892,195 @@ mod size_tests {
             Some("=50")
         );
     }
+
+    #[test]
+    fn interactive_workspace_round_trips_multi_master_glyphs_and_compiles() {
+        use crate::application::state::workspace::FontInfoField as F;
+
+        let dir = std::env::temp_dir().join(format!(
+            "runebender-workspace-glyphs-roundtrip-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let glyphs_path = dir.join("EditorRoundTrip.glyphs");
+        let source = r#"{
+.formatVersion = 3;
+axes = (
+{ name = Weight; tag = wght; }
+);
+familyName = EditorRoundTrip;
+fontMaster = (
+{
+axesValues = (300);
+id = m_light;
+metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; });
+name = Light;
+customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 300; }); });
+},
+{
+axesValues = (700);
+id = m_bold;
+metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; });
+name = Bold;
+customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 700; }); });
+}
+);
+glyphs = (
+{
+glyphname = A;
+layers = (
+{
+anchors = ({ name = top; pos = (300,720); });
+layerId = m_light;
+shapes = ({ closed = 1; nodes = ((50,0,l),(550,0,l),(550,700,l),(50,700,l)); });
+width = 600;
+},
+{
+anchors = ({ name = top; pos = (320,720); });
+layerId = m_bold;
+shapes = ({ closed = 1; nodes = ((50,0,l),(590,0,l),(590,700,l),(50,700,l)); });
+width = 640;
+}
+);
+unicode = 65;
+},
+{
+glyphname = B;
+layers = (
+{
+layerId = m_light;
+shapes = ({ closed = 1; nodes = ((80,0,l),(520,0,l),(520,700,l),(80,700,l)); });
+width = 600;
+},
+{
+layerId = m_bold;
+shapes = ({ closed = 1; nodes = ((80,0,l),(560,0,l),(560,700,l),(80,700,l)); });
+width = 640;
+}
+);
+unicode = 66;
+}
+);
+instances = (
+{ axesValues = (300); name = Regular; weightClass = 400; customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 300; }); }); },
+{ axesValues = (700); isBold = 1; name = Bold; weightClass = 700; customParameters = ({ name = "Axis Location"; value = ({ Axis = Weight; Location = 700; }); }); },
+{ axesValues = (0); name = Regular; type = variable; }
+);
+metrics = ({ type = ascender; }, { type = "cap height"; }, { type = "x-height"; }, { type = baseline; }, { type = descender; });
+unitsPerEm = 1000;
+}"#;
+        std::fs::write(&glyphs_path, source).expect("write glyphs fixture");
+
+        let mut app = Workspace::open(&glyphs_path).expect("open multi-master glyphs");
+        // Working copy must live in the private cache, not beside the source file.
+        let dir_entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(
+            dir_entries,
+            vec![std::ffi::OsString::from("EditorRoundTrip.glyphs")],
+            "opening a .glyphs file must not leave sibling working files beside it"
+        );
+
+        // Edit glyph A contour point + anchor on master 0 (Light) with undo/redo.
+        app.open_glyph(app.font.index_of("A").expect("glyph A"));
+        let mut session = (*app.session).clone();
+        session.select_all();
+        session.begin_point_drag();
+        session.drag_points_to((10.0, 0.0), false);
+        session.end_point_drag();
+        app.sync_session_from(&mut session);
+        app.session = Arc::new(session);
+
+        let mut session = (*app.session).clone();
+        session.selection.clear();
+        let anchor = session.anchor_id_at(0).expect("anchor top");
+        session.selected_anchors = std::collections::HashSet::from([anchor]);
+        session.begin_point_drag();
+        session.drag_points_to((15.0, 20.0), false);
+        session.end_point_drag();
+        app.sync_session_from(&mut session);
+        app.session = Arc::new(session);
+
+        app.undo_open_glyph(false);
+        assert_eq!(app.session.anchor_points()[0].1, kurbo::Point::new(310.0, 720.0));
+        app.undo_open_glyph(true);
+        assert_eq!(app.session.anchor_points()[0].1, kurbo::Point::new(325.0, 740.0));
+
+        // Set B's left sidebearing via inline metrics key `=A+10`.
+        app.open_glyph(app.font.index_of("B").expect("glyph B"));
+        app.set_lsb_from_buf("=A+10".into());
+
+        // Edit Font Info italic angle on Light, then switch to Bold master and edit its italic angle.
+        app.commit_font_info_field(F::ItalicAngle, "-8".into());
+        assert_eq!(app.session.metrics.italic_angle, -8.0);
+        app.set_master(1);
+        app.commit_font_info_field(F::ItalicAngle, "-8".into());
+        app.set_master(0);
+
+        // Save back into the original .glyphs file, drop workspace, and reopen.
+        assert!(app.save(), "saving multi-master glyphs failed: {}", app.note);
+        drop(app);
+
+        let mut dir_entries_after: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        dir_entries_after.sort();
+        assert_eq!(
+            dir_entries_after,
+            vec![
+                "EditorRoundTrip (before Runebender).glyphs".to_owned(),
+                "EditorRoundTrip.glyphs".to_owned(),
+            ],
+            "saving and closing must not leave working-copy UFO/Designspace files beside the .glyphs source"
+        );
+
+        let reopened = Workspace::open(&glyphs_path).expect("reopen saved glyphs");
+        let light_source = reopened.font.project.source_id(0).unwrap();
+        let light_layer = reopened
+            .font
+            .project
+            .document_source(light_source)
+            .unwrap()
+            .default_layer();
+        assert_eq!(reopened.font.font_info().metrics.italic_angle, Some(-8.0));
+        let a_layer = reopened
+            .font
+            .project
+            .document_layer("A", &light_layer)
+            .unwrap();
+        let moved_contour_x = a_layer
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .next()
+            .unwrap()
+            .position()
+            .x;
+        assert_eq!(moved_contour_x, 60.0);
+        let a_anchor = a_layer.anchors().next().unwrap().position();
+        assert_eq!((a_anchor.x, a_anchor.y), (325.0, 740.0));
+        let b_layer = reopened
+            .font
+            .project
+            .document_layer("B", &light_layer)
+            .unwrap();
+        assert_eq!(b_layer.metrics_key(true).unwrap(), Some("=A+10"));
+
+        let compiled = runebender::font::compiler::CompiledFont::export(
+            reopened.font.project.babelfont_snapshot().unwrap(),
+            runebender::font::compiler::ExportCompileOptions::default(),
+        )
+        .expect("saved glyphs compiles cleanly");
+        assert!(
+            !compiled.bytes.is_empty(),
+            "compiled variable font should not be empty"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

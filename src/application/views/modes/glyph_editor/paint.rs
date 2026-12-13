@@ -690,7 +690,7 @@ impl EditorWidget {
                         line.line_to(origin + unit * extent);
                         painter.stroke(&line, &Stroke::new(rule), color).draw();
                         painter
-                            .stroke(&Circle::new(origin, 3.0), &Stroke::new(rule), color)
+                            .stroke(Circle::new(origin, 3.0), &Stroke::new(rule), color)
                             .draw();
                     }
                 }

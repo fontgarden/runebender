@@ -482,7 +482,7 @@ fn gf_hebrew_subset_targets() -> Vec<GlyphTarget> {
     targets
 }
 
-fn hebrew_filter(id: &str, label: &str, targets: Vec<GlyphTarget>) -> CharacterFilter {
+fn named_targets_filter(id: &str, label: &str, targets: Vec<GlyphTarget>) -> CharacterFilter {
     let entries = targets
         .iter()
         .map(|target| (target.name.clone(), Some(target.unicode)))
@@ -496,6 +496,235 @@ fn hebrew_filter(id: &str, label: &str, targets: Vec<GlyphTarget>) -> CharacterF
         ranges: Vec::new(),
         entries,
     }
+}
+
+// ---- Japanese targets (Hiragana, Katakana, and essential punctuation) ----
+
+const HIRAGANA_NAMES: &[(u32, &str)] = &[
+    (0x3041, "asmall-hira"),
+    (0x3042, "a-hira"),
+    (0x3043, "ismall-hira"),
+    (0x3044, "i-hira"),
+    (0x3045, "usmall-hira"),
+    (0x3046, "u-hira"),
+    (0x3047, "esmall-hira"),
+    (0x3048, "e-hira"),
+    (0x3049, "osmall-hira"),
+    (0x304A, "o-hira"),
+    (0x304B, "ka-hira"),
+    (0x304C, "ga-hira"),
+    (0x304D, "ki-hira"),
+    (0x304E, "gi-hira"),
+    (0x304F, "ku-hira"),
+    (0x3050, "gu-hira"),
+    (0x3051, "ke-hira"),
+    (0x3052, "ge-hira"),
+    (0x3053, "ko-hira"),
+    (0x3054, "go-hira"),
+    (0x3055, "sa-hira"),
+    (0x3056, "za-hira"),
+    (0x3057, "si-hira"),
+    (0x3058, "zi-hira"),
+    (0x3059, "su-hira"),
+    (0x305A, "zu-hira"),
+    (0x305B, "se-hira"),
+    (0x305C, "ze-hira"),
+    (0x305D, "so-hira"),
+    (0x305E, "zo-hira"),
+    (0x305F, "ta-hira"),
+    (0x3060, "da-hira"),
+    (0x3061, "ti-hira"),
+    (0x3062, "di-hira"),
+    (0x3063, "tusmall-hira"),
+    (0x3064, "tu-hira"),
+    (0x3065, "du-hira"),
+    (0x3066, "te-hira"),
+    (0x3067, "de-hira"),
+    (0x3068, "to-hira"),
+    (0x3069, "do-hira"),
+    (0x306A, "na-hira"),
+    (0x306B, "ni-hira"),
+    (0x306C, "nu-hira"),
+    (0x306D, "ne-hira"),
+    (0x306E, "no-hira"),
+    (0x306F, "ha-hira"),
+    (0x3070, "ba-hira"),
+    (0x3071, "pa-hira"),
+    (0x3072, "hi-hira"),
+    (0x3073, "bi-hira"),
+    (0x3074, "pi-hira"),
+    (0x3075, "hu-hira"),
+    (0x3076, "bu-hira"),
+    (0x3077, "pu-hira"),
+    (0x3078, "he-hira"),
+    (0x3079, "be-hira"),
+    (0x307A, "pe-hira"),
+    (0x307B, "ho-hira"),
+    (0x307C, "bo-hira"),
+    (0x307D, "po-hira"),
+    (0x307E, "ma-hira"),
+    (0x307F, "mi-hira"),
+    (0x3080, "mu-hira"),
+    (0x3081, "me-hira"),
+    (0x3082, "mo-hira"),
+    (0x3083, "yasmall-hira"),
+    (0x3084, "ya-hira"),
+    (0x3085, "yusmall-hira"),
+    (0x3086, "yu-hira"),
+    (0x3087, "yosmall-hira"),
+    (0x3088, "yo-hira"),
+    (0x3089, "ra-hira"),
+    (0x308A, "ri-hira"),
+    (0x308B, "ru-hira"),
+    (0x308C, "re-hira"),
+    (0x308D, "ro-hira"),
+    (0x308E, "wasmall-hira"),
+    (0x308F, "wa-hira"),
+    (0x3090, "wi-hira"),
+    (0x3091, "we-hira"),
+    (0x3092, "wo-hira"),
+    (0x3093, "n-hira"),
+    (0x3094, "vu-hira"),
+    (0x3095, "kasmall-hira"),
+    (0x3096, "kesmall-hira"),
+    (0x3099, "voicedcomb-kana"),
+    (0x309A, "semivoicedcomb-kana"),
+    (0x309B, "voiced-kana"),
+    (0x309C, "semivoiced-kana"),
+    (0x309D, "iteration-hira"),
+    (0x309E, "voicediteration-hira"),
+    (0x309F, "uni309F"),
+];
+
+const KATAKANA_NAMES: &[(u32, &str)] = &[
+    (0x30A0, "uni30A0"),
+    (0x30A1, "asmall-kata"),
+    (0x30A2, "a-kata"),
+    (0x30A3, "ismall-kata"),
+    (0x30A4, "i-kata"),
+    (0x30A5, "usmall-kata"),
+    (0x30A6, "u-kata"),
+    (0x30A7, "esmall-kata"),
+    (0x30A8, "e-kata"),
+    (0x30A9, "osmall-kata"),
+    (0x30AA, "o-kata"),
+    (0x30AB, "ka-kata"),
+    (0x30AC, "ga-kata"),
+    (0x30AD, "ki-kata"),
+    (0x30AE, "gi-kata"),
+    (0x30AF, "ku-kata"),
+    (0x30B0, "gu-kata"),
+    (0x30B1, "ke-kata"),
+    (0x30B2, "ge-kata"),
+    (0x30B3, "ko-kata"),
+    (0x30B4, "go-kata"),
+    (0x30B5, "sa-kata"),
+    (0x30B6, "za-kata"),
+    (0x30B7, "si-kata"),
+    (0x30B8, "zi-kata"),
+    (0x30B9, "su-kata"),
+    (0x30BA, "zu-kata"),
+    (0x30BB, "se-kata"),
+    (0x30BC, "ze-kata"),
+    (0x30BD, "so-kata"),
+    (0x30BE, "zo-kata"),
+    (0x30BF, "ta-kata"),
+    (0x30C0, "da-kata"),
+    (0x30C1, "ti-kata"),
+    (0x30C2, "di-kata"),
+    (0x30C3, "tusmall-kata"),
+    (0x30C4, "tu-kata"),
+    (0x30C5, "du-kata"),
+    (0x30C6, "te-kata"),
+    (0x30C7, "de-kata"),
+    (0x30C8, "to-kata"),
+    (0x30C9, "do-kata"),
+    (0x30CA, "na-kata"),
+    (0x30CB, "ni-kata"),
+    (0x30CC, "nu-kata"),
+    (0x30CD, "ne-kata"),
+    (0x30CE, "no-kata"),
+    (0x30CF, "ha-kata"),
+    (0x30D0, "ba-kata"),
+    (0x30D1, "pa-kata"),
+    (0x30D2, "hi-kata"),
+    (0x30D3, "bi-kata"),
+    (0x30D4, "pi-kata"),
+    (0x30D5, "hu-kata"),
+    (0x30D6, "bu-kata"),
+    (0x30D7, "pu-kata"),
+    (0x30D8, "he-kata"),
+    (0x30D9, "be-kata"),
+    (0x30DA, "pe-kata"),
+    (0x30DB, "ho-kata"),
+    (0x30DC, "bo-kata"),
+    (0x30DD, "po-kata"),
+    (0x30DE, "ma-kata"),
+    (0x30DF, "mi-kata"),
+    (0x30E0, "mu-kata"),
+    (0x30E1, "me-kata"),
+    (0x30E2, "mo-kata"),
+    (0x30E3, "yasmall-kata"),
+    (0x30E4, "ya-kata"),
+    (0x30E5, "yusmall-kata"),
+    (0x30E6, "yu-kata"),
+    (0x30E7, "yosmall-kata"),
+    (0x30E8, "yo-kata"),
+    (0x30E9, "ra-kata"),
+    (0x30EA, "ri-kata"),
+    (0x30EB, "ru-kata"),
+    (0x30EC, "re-kata"),
+    (0x30ED, "ro-kata"),
+    (0x30EE, "wasmall-kata"),
+    (0x30EF, "wa-kata"),
+    (0x30F0, "wi-kata"),
+    (0x30F1, "we-kata"),
+    (0x30F2, "wo-kata"),
+    (0x30F3, "n-kata"),
+    (0x30F4, "vu-kata"),
+    (0x30F5, "kasmall-kata"),
+    (0x30F6, "kesmall-kata"),
+    (0x30F7, "va-kata"),
+    (0x30F8, "vi-kata"),
+    (0x30F9, "ve-kata"),
+    (0x30FA, "vo-kata"),
+    (0x30FB, "uni30FB"),
+    (0x30FC, "prolonged-kana"),
+    (0x30FD, "iteration-kata"),
+    (0x30FE, "voicediteration-kata"),
+    (0x30FF, "uni30FF"),
+];
+
+const JAPANESE_PUNCTUATION_NAMES: &[(u32, &str)] = &[
+    (0x3000, "uni3000"),
+    (0x3001, "uni3001"),
+    (0x3002, "uni3002"),
+    (0x3003, "uni3003"),
+    (0x3005, "uni3005"),
+    (0x3006, "uni3006"),
+    (0x3007, "zero-han"),
+    (0x3008, "uni3008"),
+    (0x3009, "uni3009"),
+    (0x300A, "uni300A"),
+    (0x300B, "uni300B"),
+    (0x300C, "uni300C"),
+    (0x300D, "uni300D"),
+    (0x300E, "uni300E"),
+    (0x300F, "uni300F"),
+    (0x3010, "uni3010"),
+    (0x3011, "uni3011"),
+    (0x3014, "uni3014"),
+    (0x3015, "uni3015"),
+    (0x301C, "uni301C"),
+    (0x30FB, "uni30FB"),
+    (0x30FC, "prolonged-kana"),
+];
+
+fn named_pair_targets(pairs: &[(u32, &str)]) -> Vec<GlyphTarget> {
+    pairs
+        .iter()
+        .map(|&(cp, name)| named_target(cp, name))
+        .collect()
 }
 
 /// The Global Scripts section, built once. This is the web's
@@ -564,18 +793,22 @@ pub fn language_groups() -> &'static [LanguageGroup] {
                 label: "Hebrew".into(),
                 name_suffix: Some("-hb".into()),
                 filters: vec![
-                    hebrew_filter(
+                    named_targets_filter(
                         "GF_Hebrew_Subset",
                         "Google Fonts Hebrew",
                         gf_hebrew_subset_targets(),
                     ),
-                    hebrew_filter("Hebrew_Letters", "Hebrew letters", hebrew_letter_targets()),
-                    hebrew_filter(
+                    named_targets_filter(
+                        "Hebrew_Letters",
+                        "Hebrew letters",
+                        hebrew_letter_targets(),
+                    ),
+                    named_targets_filter(
                         "Hebrew_Points_Marks",
                         "Hebrew points and marks",
                         hebrew_points_and_marks_targets(),
                     ),
-                    hebrew_filter(
+                    named_targets_filter(
                         "Hebrew_Presentation_Forms",
                         "Hebrew presentation forms",
                         hebrew_presentation_form_targets(),
@@ -586,15 +819,32 @@ pub fn language_groups() -> &'static [LanguageGroup] {
                 id: "Jpan".into(),
                 label: "Japanese".into(),
                 name_suffix: None,
-                filters: vec![CharacterFilter {
-                    id: "Jpan".into(),
-                    label: "Kana + Han".into(),
-                    glyph_names: Vec::new(),
-                    targets: Vec::new(),
-                    ranges: Vec::new(),
-                    entries: Vec::new(),
-                    expected_count: None,
-                }],
+                filters: vec![
+                    named_targets_filter(
+                        "Jpan_Hiragana",
+                        "Hiragana",
+                        named_pair_targets(HIRAGANA_NAMES),
+                    ),
+                    named_targets_filter(
+                        "Jpan_Katakana",
+                        "Katakana",
+                        named_pair_targets(KATAKANA_NAMES),
+                    ),
+                    named_targets_filter(
+                        "Jpan_Punctuation",
+                        "Punctuation",
+                        named_pair_targets(JAPANESE_PUNCTUATION_NAMES),
+                    ),
+                    CharacterFilter {
+                        id: "Jpan".into(),
+                        label: "Kana + Han".into(),
+                        glyph_names: Vec::new(),
+                        targets: Vec::new(),
+                        ranges: Vec::new(),
+                        entries: Vec::new(),
+                        expected_count: None,
+                    },
+                ],
             },
             LanguageGroup {
                 id: "Kore".into(),
@@ -1123,5 +1373,51 @@ mod tests {
             &[0x05f3],
             &hebrew.filters[1]
         ));
+    }
+
+    #[test]
+    fn japanese_kana_and_punctuation_filters_match_glyph_data_and_coverage() {
+        let data = GlyphData::default();
+        let mismatches: Vec<_> = HIRAGANA_NAMES
+            .iter()
+            .chain(KATAKANA_NAMES)
+            .chain(JAPANESE_PUNCTUATION_NAMES)
+            .filter_map(|&(cp, name)| {
+                let queried = data.query(name, None).and_then(|entry| entry.codepoint);
+                (queried != Some(cp)).then_some((cp, name, queried))
+            })
+            .collect();
+        assert!(
+            mismatches.is_empty(),
+            "Japanese target mismatches: {mismatches:X?}"
+        );
+
+        let japanese = language_groups()
+            .iter()
+            .find(|group| group.id == "Jpan")
+            .unwrap();
+        let hira = japanese
+            .filters
+            .iter()
+            .find(|f| f.id == "Jpan_Hiragana")
+            .unwrap();
+        let kata = japanese
+            .filters
+            .iter()
+            .find(|f| f.id == "Jpan_Katakana")
+            .unwrap();
+        assert_eq!(hira.expected_count, Some(HIRAGANA_NAMES.len()));
+        assert_eq!(kata.expected_count, Some(KATAKANA_NAMES.len()));
+        // Both Glyphs nice names and raw Unicode codepoints count as covered.
+        let names = HashSet::from(["a-hira", "uni3044"]);
+        let codepoints = HashSet::from([0x3042, 0x3044]);
+        assert_eq!(hira.covered_targets(&names, &codepoints), 2);
+        assert_eq!(
+            hira.missing_targets(&names, &codepoints).len(),
+            HIRAGANA_NAMES.len() - 2
+        );
+        assert!(glyph_matches_character_filter("a-hira", &[0x3042], hira));
+        assert!(!glyph_matches_character_filter("a-kata", &[0x30A2], hira));
+        assert!(glyph_matches_character_filter("a-kata", &[0x30A2], kata));
     }
 }

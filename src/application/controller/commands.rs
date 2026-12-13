@@ -2250,6 +2250,7 @@ mod tests {
                 map: None,
                 values: None,
                 label_names: Vec::new(),
+                ..Default::default()
             }],
             sources: [("Regular.ufo", 400.0), ("Bold.ufo", 700.0)]
                 .into_iter()
@@ -2265,6 +2266,7 @@ mod tests {
                         uservalue: None,
                         yvalue: None,
                     }],
+                    ..Default::default()
                 })
                 .collect(),
             ..Default::default()

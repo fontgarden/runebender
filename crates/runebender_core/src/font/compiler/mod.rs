@@ -32,6 +32,9 @@ use fontdrasil::coords::{DesignCoord, DesignLocation};
 use super::project::Project;
 use super::variable::{LayerId, SourceId};
 
+/// Preserve the Glyphs master's explicit request for fontc to flatten nested components.
+pub(crate) const FLATTEN_COMPONENTS_KEY: &str = "com.runebender.glyphs.flattenComponents";
+
 type CompileResult = Result<Arc<CompiledFont>, CompileError>;
 
 /// The revision and the designspace structure a compiled font was made from.
@@ -546,9 +549,7 @@ impl CompiledFont {
             .transpose()?;
         let static_rules = font.format_specific.contains_key(source::STATIC_RULES_KEY);
         let mut compiler_options = fontc::Options::default();
-        if font
-            .format_specific
-            .remove(crate::formats::metadata::lib_keys::FLATTEN_COMPONENTS_KEY)
+        if font.format_specific.remove(FLATTEN_COMPONENTS_KEY)
             == Some(serde_json::Value::Bool(true))
         {
             compiler_options
@@ -990,7 +991,7 @@ impl Project {
         let format = self.variable.source_formats.get(&default_id);
         if format.is_some_and(|source| source.flatten_components()) {
             font.format_specific.insert(
-                crate::formats::metadata::lib_keys::FLATTEN_COMPONENTS_KEY.into(),
+                FLATTEN_COMPONENTS_KEY.into(),
                 serde_json::Value::Bool(true),
             );
         }

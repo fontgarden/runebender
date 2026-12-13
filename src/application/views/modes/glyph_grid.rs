@@ -89,16 +89,26 @@ fn column_span(name: &str, advance: f64, upm: f64) -> usize {
 }
 
 fn detail_caption(codepoint: Option<char>, advance: f64) -> String {
+    let mut out = String::new();
+    write_detail_caption(&mut out, codepoint, advance);
+    out
+}
+
+fn write_detail_caption(out: &mut String, codepoint: Option<char>, advance: f64) {
+    use std::fmt::Write as _;
+    out.clear();
     let category = codepoint
         .map(|c| runebender::analysis::category::GlyphCategory::from_codepoint(c).display_name())
         .unwrap_or("Unencoded");
-    format!("{category} \u{00b7} {advance:.0}")
+    let _ = write!(out, "{category} \u{00b7} {advance:.0}");
 }
 
 /// Measure once when cells refresh, rather than shaping every label during scrolling or hit tests.
 fn caption_widths(name: &str, codepoint: Option<char>, advance: f64) -> [f64; 3] {
+    use std::fmt::Write as _;
     // The UI face and caption size are fixed. Cache only scalar widths so a large
-    // inventory can outlive eviction of the much heavier shaped label layouts.
+    // CJK inventory (up to 65,535 glyphs × 3 labels) never thrashes the cache on one refresh.
+    const MAX_CACHED_WIDTHS: usize = 262_144;
     fn measured(text: &str) -> f64 {
         thread_local! {
             static WIDTHS: RefCell<std::collections::HashMap<String, f64>> = RefCell::default();
@@ -110,7 +120,7 @@ fn caption_widths(name: &str, codepoint: Option<char>, advance: f64) -> [f64; 3]
             let width = text_label::width(text, 13.0);
             if text.len() <= 128 {
                 let mut widths = cache.borrow_mut();
-                if widths.len() >= 65_536 {
+                if widths.len() >= MAX_CACHED_WIDTHS {
                     widths.clear();
                 }
                 widths.insert(text.to_owned(), width);
@@ -118,11 +128,21 @@ fn caption_widths(name: &str, codepoint: Option<char>, advance: f64) -> [f64; 3]
             width
         })
     }
-    [
-        measured(name),
-        codepoint.map_or(0.0, |cp| measured(&format!("U+{:04X}", cp as u32))),
-        measured(&detail_caption(codepoint, advance)),
-    ]
+    thread_local! {
+        static SCRATCH: RefCell<String> = RefCell::new(String::with_capacity(48));
+    }
+    let name_width = measured(name);
+    SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        let unicode_width = codepoint.map_or(0.0, |cp| {
+            scratch.clear();
+            let _ = write!(scratch, "U+{:04X}", cp as u32);
+            measured(&scratch)
+        });
+        write_detail_caption(&mut scratch, codepoint, advance);
+        let detail_width = measured(&scratch);
+        [name_width, unicode_width, detail_width]
+    })
 }
 
 /// Pack (cell-index, span) items into rows of `cols` columns; the last cell
