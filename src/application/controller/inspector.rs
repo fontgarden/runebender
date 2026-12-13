@@ -169,6 +169,21 @@ impl Workspace {
             brush_candidate,
             image: self.placed_image(),
             guidelines,
+            alignment_zones: self.font.font_info().metrics.alignment_zone_pairs(),
+            incompatible: self.font.glyph_is_incompatible(&self.session.glyph_name),
+            vertical_metrics: self
+                .session
+                .canonical_address()
+                .and_then(|address| {
+                    self.font
+                        .project
+                        .document_layer(&address.glyph, &address.layer)
+                })
+                .and_then(|layer| {
+                    let h = layer.height();
+                    let o = layer.vertical_origin();
+                    (h > 0.0 || o.is_some()).then_some((h, o))
+                }),
         }
     }
 
@@ -1118,6 +1133,28 @@ impl Workspace {
                 .map(Some)
                 .map_err(|_| format!("{label} must be a non-negative integer"))
         };
+        let parse_opt_f64_list = |label: &str, require_even: bool| -> Result<Option<Vec<f64>>, String> {
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let mut values = Vec::new();
+            for token in trimmed.split(|c: char| c.is_whitespace() || c == ',') {
+                if token.is_empty() {
+                    continue;
+                }
+                let value = token
+                    .parse::<f64>()
+                    .map_err(|_| format!("{label} must be space-separated numbers"))?;
+                if !value.is_finite() {
+                    return Err(format!("{label} values must be finite"));
+                }
+                values.push(value);
+            }
+            if require_even && values.len() % 2 != 0 {
+                return Err(format!("{label} must contain bottom/top pairs"));
+            }
+            Ok((!values.is_empty()).then_some(values))
+        };
 
         let history = self.font_data_history_context();
         let mut parse_error: Option<String> = None;
@@ -1181,6 +1218,18 @@ impl Workspace {
                 }),
                 F::VheaGap => parse_opt_i32("vheaGap").map(|v| {
                     info.open_type_metrics.vhea_line_gap = v;
+                }),
+                F::BlueValues => parse_opt_f64_list("BlueValues", true).map(|v| {
+                    info.metrics.postscript_blue_values = v;
+                }),
+                F::OtherBlues => parse_opt_f64_list("OtherBlues", true).map(|v| {
+                    info.metrics.postscript_other_blues = v;
+                }),
+                F::StemSnapH => parse_opt_f64_list("StemSnapH", false).map(|v| {
+                    info.metrics.postscript_stem_snap_h = v;
+                }),
+                F::StemSnapV => parse_opt_f64_list("StemSnapV", false).map(|v| {
+                    info.metrics.postscript_stem_snap_v = v;
                 }),
             };
             if let Err(err) = result {
@@ -2330,6 +2379,92 @@ unitsPerEm = 1000;
         app.generate_features();
         assert!(app.inspector.features_buf.contains("feature vert {"));
         assert!(app.inspector.features_buf.contains("sub a-hira by a-hira.vert;"));
+
+        std::fs::remove_dir_all(&path).ok();
+    }
+
+    #[test]
+    fn alignment_zones_group_metrics_keys_and_interpolated_nudge_work() {
+        use crate::application::state::workspace::FontInfoField as F;
+
+        let path = disposable_font("phase3-craft");
+        let mut font = norad::Font::new();
+        // Glyph O: simple cubic arch (0,0) -> (0,300), (0,600) -> (0,900) so interpolated nudge scales handles.
+        let mut o = norad::Glyph::new("O");
+        o.width = 700.0;
+        let mut contour = norad::Contour::default();
+        for (x, y, pt) in [
+            (100.0, 0.0, norad::PointType::Curve),
+            (100.0, 300.0, norad::PointType::OffCurve),
+            (250.0, 600.0, norad::PointType::OffCurve),
+            (400.0, 900.0, norad::PointType::Curve),
+            (600.0, 900.0, norad::PointType::Line),
+            (600.0, 0.0, norad::PointType::Line),
+        ] {
+            contour.points.push(norad::ContourPoint::new(x, y, pt, false, None, None));
+        }
+        o.contours.push(contour);
+        font.default_layer_mut().insert_glyph(o);
+
+        let mut c = norad::Glyph::new("C");
+        c.width = 700.0;
+        let mut c_contour = norad::Contour::default();
+        for (x, y) in [(50.0, 0.0), (550.0, 0.0), (550.0, 700.0), (50.0, 700.0)] {
+            c_contour.points.push(norad::ContourPoint::new(
+                x,
+                y,
+                norad::PointType::Line,
+                false,
+                None,
+                None,
+            ));
+        }
+        c.contours.push(c_contour);
+        font.default_layer_mut().insert_glyph(c);
+        font.groups.insert(
+            norad::Name::new("public.kern1.round").unwrap(),
+            vec![norad::Name::new("O").unwrap()],
+        );
+        font.save(&path).expect("save phase3 fixture");
+
+        let mut app = Workspace::open(&path).expect("open phase3 fixture");
+
+        // 1. BlueValues / OtherBlues / StemSnapH / StemSnapV edit and parse validation.
+        app.commit_font_info_field(F::BlueValues, "-15 0 700 715".into());
+        app.commit_font_info_field(F::OtherBlues, "-250 -235".into());
+        app.commit_font_info_field(F::StemSnapH, "80 90".into());
+        app.commit_font_info_field(F::StemSnapV, "92 100".into());
+        assert_eq!(
+            app.font.font_info().metrics.alignment_zone_pairs(),
+            vec![(-15.0, 0.0), (700.0, 715.0), (-250.0, -235.0)]
+        );
+        assert_eq!(app.inspector.font_info.blue_values, "-15 0 700 715");
+        // Odd number of BlueValues is rejected without mutating the stored zones.
+        app.commit_font_info_field(F::BlueValues, "-15 0 700".into());
+        assert_eq!(
+            app.font.font_info().metrics.postscript_blue_values,
+            Some(vec![-15.0, 0.0, 700.0, 715.0])
+        );
+
+        // 2. `@group` metrics key resolution (`=@round+10` resolves against O's LSB = 100 -> 110).
+        app.open_glyph(app.font.index_of("C").unwrap());
+        app.set_lsb_from_buf("=@round+10".into());
+        assert_eq!(app.session.side_bearings().unwrap().lsb, 110);
+
+        // 3. Interpolated nudge scales off-curve handles proportionally when moving P0=(100,0) -> (130,0).
+        app.open_glyph(app.font.index_of("O").unwrap());
+        let mut session = (*app.session).clone();
+        let p0_id = session.point_id_at(0, 0).unwrap();
+        session.selection.insert(p0_id);
+        assert!(session.nudge_interpolated(30.0, 0.0));
+        let paths = session.paths();
+        let moved: Vec<_> = paths[0].points().iter().collect();
+        // Original span x: 100 -> 400 (len 300), H0 at t=0.0 (x=100), H1 at t=0.5 (x=250).
+        // After moving P0 to 130 (new span 270): H0 -> 130, H1 -> 130 + 0.5*270 = 265, P1 -> 400.
+        assert_eq!(moved[0].point.x, 130.0);
+        assert_eq!(moved[1].point.x, 130.0);
+        assert_eq!(moved[2].point.x, 265.0);
+        assert_eq!(moved[3].point.x, 400.0);
 
         std::fs::remove_dir_all(&path).ok();
     }

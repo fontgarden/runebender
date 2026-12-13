@@ -1354,6 +1354,24 @@ impl Session {
         self.nudge_with(dx, dy, false)
     }
 
+    /// Interpolated nudge (Ctrl+Option+Arrow): move selected on-curve points while scaling
+    /// adjacent cubic handles proportionally inside each span whose opposite anchor stays fixed.
+    pub(crate) fn nudge_interpolated(&mut self, dx: f64, dy: f64) -> bool {
+        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
+            return false;
+        }
+        if self.selected_component.is_some() || !self.selected_anchors.is_empty() {
+            return self.nudge_with(dx, dy, false);
+        }
+        let selection = self.selected_point_ids();
+        if selection.is_empty() {
+            return false;
+        }
+        self.stage_canonical_edit("interpolated nudge", |draft| {
+            draft.interpolated_nudge_points(&selection, kurbo::Vec2::new(dx, dy))
+        })
+    }
+
     /// Nudge the selection. With `independent`, on-curve points leave their
     /// handles in place, as an Option nudge does in Glyphs.
     pub(crate) fn nudge_with(&mut self, dx: f64, dy: f64, independent: bool) -> bool {

@@ -298,11 +298,20 @@ pub enum MetricsFormula {
 }
 
 impl MetricsFormula {
-    /// The referenced glyph name, if this is not a constant formula.
+    /// The referenced glyph name, if this is a non-group glyph reference.
     pub fn referenced_glyph(&self) -> Option<&str> {
         match self {
             Self::Constant(_) => None,
-            Self::Reference { glyph, .. } => Some(glyph),
+            Self::Reference { glyph, .. } if !glyph.starts_with('@') => Some(glyph),
+            Self::Reference { .. } => None,
+        }
+    }
+
+    /// The referenced group name (without leading `@`), when this formula targets `@group`.
+    pub fn referenced_group(&self) -> Option<&str> {
+        match self {
+            Self::Reference { glyph, .. } => glyph.strip_prefix('@'),
+            Self::Constant(_) => None,
         }
     }
 
@@ -317,7 +326,7 @@ impl MetricsFormula {
         let Self::Reference { glyph, .. } = self else {
             return Ok(false);
         };
-        if glyph != old || old == new {
+        if glyph.starts_with('@') || glyph != old || old == new {
             return Ok(false);
         }
         super::super::canonical_metadata::validate_name(new)?;
@@ -345,10 +354,15 @@ impl MetricsFormula {
     }
 }
 
-/// Parse a Glyphs-style metrics key such as `=n+10`.
+/// Whether a Glyphs-style metrics key targets only the current master/layer (`==...`).
+pub fn metrics_key_is_layer_local(text: &str) -> bool {
+    text.trim().starts_with("==")
+}
+
+/// Parse a Glyphs-style metrics key such as `=n+10`, `==H`, or `=@round+5`.
 ///
-/// The leading `=` is optional.
-/// `=|o` references the opposite sidebearing.
+/// The leading `=` or `==` is optional.
+/// `=|o` references the opposite sidebearing; `=@group` references a kerning/metrics group.
 /// Arithmetic is recognized only when the suffix is a finite number, so a hyphenated glyph name
 /// such as `beh-ar` remains a reference rather than a malformed subtraction.
 pub fn parse_metrics_key(text: &str) -> Option<MetricsFormula> {
@@ -379,7 +393,8 @@ pub fn parse_metrics_key(text: &str) -> Option<MetricsFormula> {
     let (glyph, op) = arithmetic.map_or((body.trim(), None), |(index, operator, value)| {
         (body[..index].trim(), Some((operator, value)))
     });
-    super::super::canonical_metadata::validate_name(glyph).ok()?;
+    let target_name = glyph.strip_prefix('@').unwrap_or(glyph);
+    super::super::canonical_metadata::validate_name(target_name).ok()?;
     Some(MetricsFormula::Reference {
         glyph: glyph.to_owned(),
         mirror,

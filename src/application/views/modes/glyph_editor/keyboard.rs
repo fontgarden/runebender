@@ -129,11 +129,36 @@ impl EditorWidget {
                 // "back to overview".
                 return;
             }
-            // Option nudges on-curve points without their handles.
-            Key::Named(NamedKey::ArrowLeft) => (self.session.nudge_with(-step, 0.0, alt), true),
-            Key::Named(NamedKey::ArrowRight) => (self.session.nudge_with(step, 0.0, alt), true),
-            Key::Named(NamedKey::ArrowUp) => (self.session.nudge_with(0.0, step, alt), true),
-            Key::Named(NamedKey::ArrowDown) => (self.session.nudge_with(0.0, -step, alt), true),
+            // Ctrl+Option nudges with interpolated cubic handle scaling;
+            // Option alone nudges on-curve points without their handles.
+            Key::Named(NamedKey::ArrowLeft) => {
+                if key.modifiers.ctrl() && alt && !key.modifiers.meta() {
+                    (self.session.nudge_interpolated(-step, 0.0), true)
+                } else {
+                    (self.session.nudge_with(-step, 0.0, alt), true)
+                }
+            }
+            Key::Named(NamedKey::ArrowRight) => {
+                if key.modifiers.ctrl() && alt && !key.modifiers.meta() {
+                    (self.session.nudge_interpolated(step, 0.0), true)
+                } else {
+                    (self.session.nudge_with(step, 0.0, alt), true)
+                }
+            }
+            Key::Named(NamedKey::ArrowUp) => {
+                if key.modifiers.ctrl() && alt && !key.modifiers.meta() {
+                    (self.session.nudge_interpolated(0.0, step), true)
+                } else {
+                    (self.session.nudge_with(0.0, step, alt), true)
+                }
+            }
+            Key::Named(NamedKey::ArrowDown) => {
+                if key.modifiers.ctrl() && alt && !key.modifiers.meta() {
+                    (self.session.nudge_interpolated(0.0, -step), true)
+                } else {
+                    (self.session.nudge_with(0.0, -step, alt), true)
+                }
+            }
             // Tab and Shift-Tab walk the selection along its contour, as in Glyphs.
             Key::Named(NamedKey::Tab) if !cmd => {
                 self.session.select_adjacent_point(!shift);

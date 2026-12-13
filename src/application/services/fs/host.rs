@@ -452,6 +452,7 @@ impl Workspace {
                 roughen_buf: String::new(),
                 roughen_seed: 0,
                 kern_filter_buf: String::new(),
+                kern_exceptions_only: false,
                 kern_first_buf: String::new(),
                 kern_second_buf: String::new(),
                 kern_value_buf: String::new(),

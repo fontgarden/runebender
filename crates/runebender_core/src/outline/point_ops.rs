@@ -276,6 +276,97 @@ pub(crate) fn translated_positions(
         .collect()
 }
 
+/// Interpolated nudge (Glyphs/Margrit style): move selected points by `delta` while scaling
+/// neighboring cubic off-curve handles proportionally within each adjacent span whose opposite
+/// on-curve anchor stays fixed.
+pub(crate) fn interpolated_nudge_positions(
+    points: &[PointState],
+    selected: &HashSet<usize>,
+    delta: (f64, f64),
+    closed: bool,
+    spacing: f64,
+) -> Vec<(usize, kurbo::Point)> {
+    let mut result = points.to_vec();
+    let shift = kurbo::Vec2::new(delta.0, delta.1);
+    for &index in selected {
+        if let Some(point) = result.get_mut(index) {
+            point.position = snap_pt(points[index].position + shift, spacing);
+        }
+    }
+    let scale_axis = |p0: f64, p0_new: f64, p1: f64, h: f64, is_near: bool| -> f64 {
+        let span = p1 - p0;
+        if span.abs() > 1e-6 {
+            let t = (h - p0) / span;
+            p0_new + t * (p1 - p0_new)
+        } else if is_near {
+            h + (p0_new - p0)
+        } else {
+            h
+        }
+    };
+    let len = points.len();
+    for &p0_idx in selected {
+        let Some(p0_state) = points.get(p0_idx) else {
+            continue;
+        };
+        if p0_state.off_curve {
+            continue;
+        }
+        let p0 = p0_state.position;
+        let p0_new = result[p0_idx].position;
+        for direction in [-1_isize, 1] {
+            let Some(h0_idx) = step_index(p0_idx, len, closed, direction) else {
+                continue;
+            };
+            if !points[h0_idx].off_curve || selected.contains(&h0_idx) {
+                continue;
+            }
+            let Some(h1_idx) = step_index(h0_idx, len, closed, direction) else {
+                continue;
+            };
+            if !points[h1_idx].off_curve || selected.contains(&h1_idx) {
+                continue;
+            }
+            let Some(p1_idx) = step_index(h1_idx, len, closed, direction) else {
+                continue;
+            };
+            if points[p1_idx].off_curve {
+                continue;
+            }
+            if selected.contains(&p1_idx) {
+                // Both anchors of this cubic moved together: shift both handles rigidly.
+                result[h0_idx].position = snap_pt(points[h0_idx].position + shift, spacing);
+                result[h1_idx].position = snap_pt(points[h1_idx].position + shift, spacing);
+                continue;
+            }
+            let p1 = points[p1_idx].position;
+            let h0 = points[h0_idx].position;
+            let h1 = points[h1_idx].position;
+            result[h0_idx].position = snap_pt(
+                kurbo::Point::new(
+                    scale_axis(p0.x, p0_new.x, p1.x, h0.x, true),
+                    scale_axis(p0.y, p0_new.y, p1.y, h0.y, true),
+                ),
+                spacing,
+            );
+            result[h1_idx].position = snap_pt(
+                kurbo::Point::new(
+                    scale_axis(p0.x, p0_new.x, p1.x, h1.x, false),
+                    scale_axis(p0.y, p0_new.y, p1.y, h1.y, false),
+                ),
+                spacing,
+            );
+        }
+    }
+    result
+        .iter()
+        .zip(points)
+        .enumerate()
+        .filter(|(_, (after, before))| after.position != before.position)
+        .map(|(index, (after, _))| (index, after.position))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

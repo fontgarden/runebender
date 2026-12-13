@@ -199,6 +199,85 @@ impl LayerEditDraft {
         Ok(true)
     }
 
+    /// Interpolated nudge: move selected points by `delta` while scaling adjacent cubic off-curve
+    /// handles proportionally within spans whose opposite anchor stays fixed.
+    pub fn interpolated_nudge_points(
+        &mut self,
+        selected: &[PointId],
+        delta: kurbo::Vec2,
+    ) -> Result<bool, DocumentEditError> {
+        ensure_finite(&[delta.x, delta.y])?;
+        if selected.is_empty() {
+            return Ok(false);
+        }
+        let present: HashSet<_> = self
+            .layer
+            .paths()
+            .flat_map(|path| &path.nodes)
+            .filter_map(|node| read_id(&node.format_specific))
+            .collect();
+        for id in selected {
+            if !present.contains(&id.0) {
+                return Err(DocumentEditError::MissingPoint(*id));
+            }
+        }
+        let selected: HashSet<_> = selected.iter().copied().collect();
+        let mut replacements = HashMap::new();
+        for path in self.layer.paths() {
+            let ids: Vec<_> = path
+                .nodes
+                .iter()
+                .map(|node| {
+                    PointId(read_id(&node.format_specific).expect("canonical point identity"))
+                })
+                .collect();
+            let selected_indices: HashSet<_> = ids
+                .iter()
+                .enumerate()
+                .filter_map(|(index, id)| selected.contains(id).then_some(index))
+                .collect();
+            if selected_indices.is_empty() {
+                continue;
+            }
+            let states: Vec<_> = path
+                .nodes
+                .iter()
+                .map(|node| crate::outline::point_ops::PointState {
+                    position: kurbo::Point::new(node.x, node.y),
+                    off_curve: node.nodetype == NodeType::OffCurve,
+                    smooth: node.smooth,
+                })
+                .collect();
+            for (index, position) in crate::outline::point_ops::interpolated_nudge_positions(
+                &states,
+                &selected_indices,
+                (delta.x, delta.y),
+                path.closed,
+                self.grid_spacing,
+            ) {
+                ensure_finite(&[position.x, position.y])?;
+                replacements.insert(ids[index].0, position);
+            }
+        }
+        if replacements.is_empty() {
+            return Ok(false);
+        }
+        for node in self
+            .layer
+            .shapes
+            .iter_mut()
+            .filter_map(Shape::as_path_mut)
+            .flat_map(|path| &mut path.nodes)
+        {
+            let id = read_id(&node.format_specific).expect("canonical point identity");
+            if let Some(position) = replacements.get(&id) {
+                node.x = position.x;
+                node.y = position.y;
+            }
+        }
+        Ok(true)
+    }
+
     /// Transform selected points about the center of their bounding box.
     ///
     /// An empty selection transforms every point.

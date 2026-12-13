@@ -238,7 +238,10 @@ impl EditorWidget {
                         field,
                         MetricField::Lsb | MetricField::Width | MetricField::Rsb
                     ) && (character.is_ascii_alphanumeric()
-                        || matches!(character, '=' | '|' | '+' | '-' | '*' | '/' | '.' | '_'));
+                        || matches!(
+                            character,
+                            '=' | '|' | '@' | '+' | '-' | '*' | '/' | '.' | '_'
+                        ));
                     if matches!(field, MetricField::GroupLeft | MetricField::GroupRight)
                         || allow_formula
                         || character.is_ascii_digit()

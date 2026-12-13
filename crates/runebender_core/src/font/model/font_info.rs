@@ -106,9 +106,35 @@ pub struct CanonicalFontMetrics {
     pub underline_position: Option<f64>,
     /// PostScript underline thickness in font units.
     pub underline_thickness: Option<f64>,
+    /// PostScript alignment zones (`postscriptBlueValues`), stored as `[bottom, top]` pairs.
+    pub postscript_blue_values: Option<Vec<f64>>,
+    /// PostScript secondary alignment zones (`postscriptOtherBlues`), stored as `[bottom, top]` pairs.
+    pub postscript_other_blues: Option<Vec<f64>>,
+    /// PostScript horizontal stem widths (`postscriptStemSnapH`).
+    pub postscript_stem_snap_h: Option<Vec<f64>>,
+    /// PostScript vertical stem widths (`postscriptStemSnapV`).
+    pub postscript_stem_snap_v: Option<Vec<f64>>,
 }
 
 impl CanonicalFontMetrics {
+    /// Alignment zones from `postscriptBlueValues` and `postscriptOtherBlues` as `(min_y, max_y)` pairs.
+    pub fn alignment_zone_pairs(&self) -> Vec<(f64, f64)> {
+        let mut zones = Vec::new();
+        for list in [&self.postscript_blue_values, &self.postscript_other_blues]
+            .into_iter()
+            .flatten()
+        {
+            for pair in list.chunks_exact(2) {
+                let lo = pair[0].min(pair[1]);
+                let hi = pair[0].max(pair[1]);
+                if lo.is_finite() && hi.is_finite() && hi > lo {
+                    zones.push((lo, hi));
+                }
+            }
+        }
+        zones
+    }
+
     /// Resolve the current editor defaults without changing the stored optional values.
     pub fn resolved(&self) -> ResolvedFontMetrics {
         let units_per_em = self.units_per_em.unwrap_or(1000.0);
@@ -350,6 +376,10 @@ impl CanonicalFontInfo {
             italic_angle: info.italic_angle,
             underline_position: info.postscript_underline_position,
             underline_thickness: info.postscript_underline_thickness,
+            postscript_blue_values: info.postscript_blue_values.clone(),
+            postscript_other_blues: info.postscript_other_blues.clone(),
+            postscript_stem_snap_h: info.postscript_stem_snap_h.clone(),
+            postscript_stem_snap_v: info.postscript_stem_snap_v.clone(),
         };
         validate_metrics(&metrics)?;
         Ok(Self {
@@ -524,6 +554,18 @@ impl CanonicalFontInfo {
         output.italic_angle = self.metrics.italic_angle;
         output.postscript_underline_position = self.metrics.underline_position;
         output.postscript_underline_thickness = self.metrics.underline_thickness;
+        output
+            .postscript_blue_values
+            .clone_from(&self.metrics.postscript_blue_values);
+        output
+            .postscript_other_blues
+            .clone_from(&self.metrics.postscript_other_blues);
+        output
+            .postscript_stem_snap_h
+            .clone_from(&self.metrics.postscript_stem_snap_h);
+        output
+            .postscript_stem_snap_v
+            .clone_from(&self.metrics.postscript_stem_snap_v);
 
         let metrics = &self.open_type_metrics;
         output.open_type_hhea_ascender = metrics.hhea_ascender;

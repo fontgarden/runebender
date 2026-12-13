@@ -242,6 +242,7 @@ pub(crate) struct InspectorDrafts {
     /// The Kerning section's fields: filter, then the pair being
     /// edited.
     pub(crate) kern_filter_buf: String,
+    pub(crate) kern_exceptions_only: bool,
     pub(crate) kern_first_buf: String,
     pub(crate) kern_second_buf: String,
     pub(crate) kern_value_buf: String,
@@ -277,6 +278,10 @@ pub(crate) enum FontInfoField {
     VheaAsc,
     VheaDesc,
     VheaGap,
+    BlueValues,
+    OtherBlues,
+    StemSnapH,
+    StemSnapV,
 }
 
 /// Uncommitted text buffers for the active master's Font Info and Advanced metrics.
@@ -299,6 +304,10 @@ pub(crate) struct FontInfoDrafts {
     pub(crate) vhea_asc: String,
     pub(crate) vhea_desc: String,
     pub(crate) vhea_gap: String,
+    pub(crate) blue_values: String,
+    pub(crate) other_blues: String,
+    pub(crate) stem_snap_h: String,
+    pub(crate) stem_snap_v: String,
 }
 
 impl FontInfoDrafts {
@@ -317,6 +326,23 @@ impl FontInfoDrafts {
         };
         let fmt_i32 = |v: Option<i32>| v.map(|n| n.to_string()).unwrap_or_default();
         let fmt_u32 = |v: Option<u32>| v.map(|n| n.to_string()).unwrap_or_default();
+        let fmt_vec = |v: &Option<Vec<f64>>| {
+            v.as_ref()
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|&n| {
+                            if (n - n.round()).abs() < 1e-6 {
+                                format!("{}", n.round() as i64)
+                            } else {
+                                format!("{n:.2}")
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default()
+        };
         Self {
             family_name: info.names.family_name.clone().unwrap_or_default(),
             style_name: info.names.style_name.clone().unwrap_or_default(),
@@ -335,6 +361,10 @@ impl FontInfoDrafts {
             vhea_asc: fmt_i32(info.open_type_metrics.vhea_ascender),
             vhea_desc: fmt_i32(info.open_type_metrics.vhea_descender),
             vhea_gap: fmt_i32(info.open_type_metrics.vhea_line_gap),
+            blue_values: fmt_vec(&info.metrics.postscript_blue_values),
+            other_blues: fmt_vec(&info.metrics.postscript_other_blues),
+            stem_snap_h: fmt_vec(&info.metrics.postscript_stem_snap_h),
+            stem_snap_v: fmt_vec(&info.metrics.postscript_stem_snap_v),
         }
     }
 }

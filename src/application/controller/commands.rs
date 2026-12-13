@@ -338,6 +338,38 @@ impl Workspace {
             .ok()
         }
 
+        fn resolve_target_glyph<'a>(
+            project: &'a Project,
+            layer: &LayerId,
+            raw: &'a str,
+            prefer_left: bool,
+        ) -> Option<&'a str> {
+            let Some(group) = raw.strip_prefix('@') else {
+                return Some(raw);
+            };
+            let metadata = project.document_font_metadata(layer.source)?;
+            let primary = if prefer_left {
+                format!("public.kern1.{group}")
+            } else {
+                format!("public.kern2.{group}")
+            };
+            let fallback = if prefer_left {
+                format!("public.kern2.{group}")
+            } else {
+                format!("public.kern1.{group}")
+            };
+            metadata
+                .groups()
+                .get(&primary)
+                .or_else(|| metadata.groups().get(&fallback))
+                .and_then(|members| {
+                    members
+                        .iter()
+                        .find(|member| project.document_layer(member, layer).is_some())
+                })
+                .map(String::as_str)
+        }
+
         fn resolve(
             project: &Project,
             layer: &LayerId,
@@ -348,16 +380,18 @@ impl Workspace {
             match formula {
                 MetricsFormula::Constant(value) => Some(*value),
                 MetricsFormula::Reference { glyph, mirror, op } => {
-                    let ink = path(project, layer, drafts, glyph)?.bounding_box();
+                    let read_left = want_left != *mirror;
+                    let target = resolve_target_glyph(project, layer, glyph, read_left)?;
+                    let ink = path(project, layer, drafts, target)?.bounding_box();
                     let advance = drafts
-                        .get(glyph)
+                        .get(target)
                         .map(|transaction| transaction.draft().view().width())
                         .or_else(|| {
                             project
-                                .document_layer(glyph, layer)
+                                .document_layer(target, layer)
                                 .map(|view| view.width())
                         })?;
-                    let mut value = if want_left != *mirror {
+                    let mut value = if read_left {
                         ink.x0
                     } else {
                         advance - ink.x1
@@ -384,12 +418,13 @@ impl Workspace {
             match formula {
                 MetricsFormula::Constant(value) => Some(*value),
                 MetricsFormula::Reference { glyph, op, .. } => {
+                    let target = resolve_target_glyph(project, layer, glyph, true)?;
                     let advance = drafts
-                        .get(glyph)
+                        .get(target)
                         .map(|transaction| transaction.draft().view().width())
                         .or_else(|| {
                             project
-                                .document_layer(glyph, layer)
+                                .document_layer(target, layer)
                                 .map(|view| view.width())
                         })?;
                     let mut value = advance;

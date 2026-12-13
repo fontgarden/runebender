@@ -47,14 +47,83 @@ pub(crate) fn dimensions_section(app: &Workspace) -> impl WidgetView<Workspace> 
 }
 
 /// Kerning: a filter, an editor row (first, second, value; Enter
-/// sets), and the pairs, capped, each with a delete.
+/// Kerning: filter, Exceptions toggle, pair editor, and capped pair list with exception badges.
 pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     const CAP: usize = 200;
     let filter = app.inspector.kern_filter_buf.trim().to_lowercase();
-    let mut pairs: Vec<(String, String, f64)> = Vec::new();
+    let exceptions_only = app.inspector.kern_exceptions_only;
+    let metadata = app.font.font_metadata();
+    let raw_kerning = metadata.raw_kerning();
+    let groups = metadata.groups();
+    // Map each glyph to its left (`public.kern1.*`) and right (`public.kern2.*`) kerning group.
+    let mut kern1_of: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    let mut kern2_of: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+    for (group_name, members) in groups {
+        if group_name.starts_with("public.kern1.") {
+            for member in members {
+                kern1_of.entry(member.as_str()).or_insert(group_name.as_str());
+            }
+        } else if group_name.starts_with("public.kern2.") {
+            for member in members {
+                kern2_of.entry(member.as_str()).or_insert(group_name.as_str());
+            }
+        }
+    }
+    let is_exception = |first: &str, second: &str| -> bool {
+        let first_is_group = first.starts_with("public.kern1.");
+        let second_is_group = second.starts_with("public.kern2.");
+        if first_is_group && second_is_group {
+            return false;
+        }
+        let g1 = if first_is_group {
+            Some(first)
+        } else {
+            kern1_of.get(first).copied()
+        };
+        let g2 = if second_is_group {
+            Some(second)
+        } else {
+            kern2_of.get(second).copied()
+        };
+        // A glyph-specific pair is an exception when any broader group pair exists for it.
+        if let (Some(g1), Some(g2)) = (g1, g2)
+            && raw_kerning
+                .get(g1)
+                .is_some_and(|seconds| seconds.contains_key(g2))
+        {
+            return true;
+        }
+        if !first_is_group
+            && let Some(g1) = g1
+            && raw_kerning
+                .get(g1)
+                .is_some_and(|seconds| seconds.contains_key(second))
+        {
+            return true;
+        }
+        if !second_is_group
+            && let Some(g2) = g2
+            && raw_kerning
+                .get(first)
+                .is_some_and(|seconds| seconds.contains_key(g2))
+        {
+            return true;
+        }
+        false
+    };
+
+    let mut pairs: Vec<(String, String, f64, bool)> = Vec::new();
     let mut hidden = 0_usize;
-    for (first, seconds) in app.font.font_metadata().raw_kerning() {
+    let mut exception_count = 0_usize;
+    for (first, seconds) in &raw_kerning {
         for (second, value) in seconds.iter() {
+            let exception = is_exception(first, second);
+            if exception {
+                exception_count += 1;
+            }
+            if exceptions_only && !exception {
+                continue;
+            }
             if !filter.is_empty()
                 && !first.as_str().to_lowercase().contains(&filter)
                 && !second.as_str().to_lowercase().contains(&filter)
@@ -65,7 +134,7 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
                 hidden += 1;
                 continue;
             }
-            pairs.push((first.clone(), second.clone(), *value));
+            pairs.push((first.clone(), second.clone(), *value, exception));
         }
     }
     let total = pairs.len() + hidden;
@@ -77,12 +146,17 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
     };
     let pairs = pairs
         .into_iter()
-        .map(|(first, second, value)| {
+        .map(|(first, second, value, exception)| {
             let name = format!("{} · {}", short(&first), short(&second));
+            let detail = if exception {
+                format!("{value:.0} · exc")
+            } else {
+                format!("{value:.0}")
+            };
             let (delete_first, delete_second) = (first.clone(), second.clone());
             ActionItem {
                 name,
-                detail: format!("{value:.0}"),
+                detail,
                 on_click: click(move |app| {
                     app.inspector.kern_first_buf.clone_from(&first);
                     app.inspector.kern_second_buf.clone_from(&second);
@@ -104,6 +178,11 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
             app.inspector.kern_filter_buf.clone(),
             |app, value| app.inspector.kern_filter_buf = value,
         )),
+        Row::Toggle {
+            caption: format!("Exceptions only ({exception_count})"),
+            checked: exceptions_only,
+            on_toggle: Arc::new(|app, checked| app.inspector.kern_exceptions_only = checked),
+        },
         Row::FieldRow {
             caption: "",
             fields: [
@@ -137,7 +216,9 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
         rows.push(Row::ActionList(pairs));
     }
     rows.push(Row::meta(if hidden > 0 {
-        format!("{total} pairs · showing {CAP}")
+        format!("{total} pairs · {exception_count} exceptions · showing {CAP}")
+    } else if exception_count > 0 {
+        format!("{total} pairs · {exception_count} exceptions")
     } else {
         format!("{total} pairs")
     }));

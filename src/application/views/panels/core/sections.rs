@@ -943,6 +943,38 @@ pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspac
                 .on_enter(|app, v| app.commit_font_info_field(F::VheaGap, v)),
             ),
         },
+        Row::field(
+            TextField::new(
+                "Blue Values",
+                "-15 0 500 515 700 715",
+                info.blue_values.clone(),
+                |app, v| app.inspector.font_info.blue_values = v,
+            )
+            .on_enter(|app, v| app.commit_font_info_field(F::BlueValues, v)),
+        ),
+        Row::field(
+            TextField::new(
+                "Other Blues",
+                "-250 -235",
+                info.other_blues.clone(),
+                |app, v| app.inspector.font_info.other_blues = v,
+            )
+            .on_enter(|app, v| app.commit_font_info_field(F::OtherBlues, v)),
+        ),
+        Row::FieldRow {
+            caption: "Stem Snap (H · V)",
+            fields: [
+                TextField::new("H", "—", info.stem_snap_h.clone(), |app, v| {
+                    app.inspector.font_info.stem_snap_h = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::StemSnapH, v)),
+                TextField::new("V", "—", info.stem_snap_v.clone(), |app, v| {
+                    app.inspector.font_info.stem_snap_v = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::StemSnapV, v)),
+            ],
+            third: None,
+        },
     ];
     section_of(app, "Advanced", "Advanced", vec![Group::new("", rows)]).mount()
 }

@@ -625,6 +625,42 @@ impl EditorWidget {
             0.0
         };
         let advance = self.session.frame_advance();
+        // Paint subtle PostScript alignment zone bands behind the metric frame.
+        if !neural && !self.underlay.alignment_zones.is_empty() {
+            let zone_fill = pal
+                .metrics_line()
+                .with_alpha(crate::application::design::Alpha::Underlay.value());
+            for &(lo, hi) in &self.underlay.alignment_zones {
+                if slope != 0.0 {
+                    let mut band = kurbo::BezPath::new();
+                    band.move_to(frame_affine * Point::new(lo * slope, lo));
+                    band.line_to(frame_affine * Point::new(advance + lo * slope, lo));
+                    band.line_to(frame_affine * Point::new(advance + hi * slope, hi));
+                    band.line_to(frame_affine * Point::new(hi * slope, hi));
+                    band.close_path();
+                    painter.fill(&band, zone_fill).draw();
+                } else {
+                    let y_top = (frame_affine * Point::new(0.0, hi)).y;
+                    let y_bot = (frame_affine * Point::new(0.0, lo)).y;
+                    let rect = Rect::new(x0.min(x1), y_top.min(y_bot), x0.max(x1), y_top.max(y_bot));
+                    painter.fill_rect(rect, zone_fill);
+                }
+            }
+        }
+        // Paint authored CJKV vertical origin and vertical advance guides when set.
+        if !neural && let Some((v_adv, v_org)) = self.underlay.vertical_metrics {
+            let v_color = pal.role("metricQuiet");
+            let origin_y = v_org.unwrap_or(m.ascender);
+            let ys = if v_adv > 0.0 {
+                vec![origin_y, origin_y - v_adv]
+            } else {
+                vec![origin_y]
+            };
+            for y in ys {
+                let sy = (frame_affine * Point::new(0.0, y)).y;
+                painter.fill_rect(horizontal_rule_rect(x0, x1, sy, rule), v_color);
+            }
+        }
         for &y in levels.iter().filter(|_| !neural) {
             let x_shift = y * slope;
             let sy = (frame_affine * Point::new(0.0, y)).y;
@@ -887,6 +923,25 @@ impl EditorWidget {
                     },
                 );
                 point_marker::paint_ring(painter, &shape, ink.ring, widths);
+            }
+            // Show contour index numbers at start points for multi-contour or incompatible glyphs
+            // so contour order and start-point mismatches across masters are immediately visible.
+            if self.underlay.incompatible || start_markers.len() > 1 {
+                let label_color = if self.underlay.incompatible {
+                    pal.role("warning")
+                } else {
+                    pal.role("metricQuiet")
+                };
+                for (contour_index, &(_, from, _)) in start_markers.iter().enumerate() {
+                    text_label::draw(
+                        painter,
+                        Point::new(from.x + 8.0, from.y - 8.0),
+                        &contour_index.to_string(),
+                        10.0,
+                        label_color,
+                        Anchor::Middle,
+                    );
+                }
             }
         }
     }

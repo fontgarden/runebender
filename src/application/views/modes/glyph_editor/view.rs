@@ -153,6 +153,12 @@ pub(crate) struct Underlay {
     pub image: Option<PlacedImage>,
     /// Font-wide (global) and glyph-local UFO guidelines.
     pub guidelines: Vec<runebender::font::model::font_info::CanonicalGuideline>,
+    /// PostScript alignment zones (`BlueValues` and `OtherBlues`) as `(min_y, max_y)` pairs.
+    pub alignment_zones: Vec<(f64, f64)>,
+    /// Whether this glyph is structurally incompatible across masters.
+    pub incompatible: bool,
+    /// Authored `(vertical_advance, vertical_origin)` when set for CJKV vertical layout.
+    pub vertical_metrics: Option<(f64, Option<f64>)>,
 }
 
 /// A decoded picture and where it sits on the canvas.
