@@ -112,13 +112,11 @@ pub struct FamilyExport {
     pub qa: Option<QaReport>,
 }
 
-fn unsupported_export_options(
-    config: &crate::formats::gftools_config::BuildConfig,
-) -> Vec<&'static str> {
+fn unsupported_export_options(config: &crate::formats::gftools_config::BuildConfig) -> Vec<&str> {
     let build_static = config.build_static.unwrap_or(true);
     let build_ttf = build_static && config.build_ttf.unwrap_or(true);
     let build_webfont = config.build_webfont.unwrap_or(build_static);
-    [
+    let mut unsupported: Vec<_> = [
         (
             build_static && config.build_otf.unwrap_or(true),
             "static OpenType (OTF/CFF)",
@@ -154,7 +152,17 @@ fn unsupported_export_options(
     ]
     .into_iter()
     .filter_map(|(enabled, label)| enabled.then_some(label))
-    .collect()
+    .collect();
+    // Retain arbitrary options for round trips and external builds. Native builds
+    // must not silently ignore a new recipe operation such as includeSubsets.
+    for key in config.additional.keys() {
+        match key.as_str() {
+            "statFormat4" | "stylespaceFile" | "recipe" | "postCompile" | "recipeProvider"
+            | "instances" => {}
+            other => unsupported.push(other),
+        }
+    }
+    unsupported
 }
 
 /// Read the builder options associated with the selected source without running the builder.
@@ -250,7 +258,7 @@ pub fn export_family_with_report(
     let unsupported = unsupported_export_options(config);
     if !unsupported.is_empty() {
         return Err(Unsupported(format!(
-            "native family export does not support {}",
+            "native family export does not support {}. Use runebender gf-build with the project builder",
             unsupported.join(", ")
         )));
     }
@@ -519,6 +527,28 @@ fn run_fontspector_command(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn native_export_refuses_unimplemented_recipe_steps_before_staging() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("Example.ufo")).unwrap();
+        let path = root.join("config.yaml");
+        let output = root.join("out");
+        for (key, value) in [
+            ("includeSubsets", "[{from: Noto Sans, name: GF_Latin_Core}]"),
+            ("futureOperation", "true"),
+        ] {
+            let yaml = format!("sources: [Example.ufo]\nbuildStatic: false\n{key}: {value}\n");
+            fs::write(&path, &yaml).unwrap();
+            let family = FamilyBuild::read(&path).unwrap();
+            assert_eq!(unsupported_export_options(&family.config), [key]);
+            assert!(matches!(export_family_with_report(&family, &output, false),
+                Err(FamilyExportError::Unsupported(reason)) if reason.contains(key) && reason.contains("gf-build")));
+            assert!(!output.exists());
+            assert_eq!(fs::read_to_string(&path).unwrap(), yaml);
+        }
+    }
 
     #[test]
     fn config_inspection_reports_native_limits_without_writing_or_escaping() {

@@ -11,6 +11,8 @@ Prefer an existing `.glyphspackage` for reviewable changes.
 The desktop editor creates a sibling UFO working copy when opening a Glyphs source.
 The first successful write-back keeps the original as a backup.
 A single-file save can reformat the entire source and upgrades Glyphs 2 to Glyphs 3.
+Before publishing the staged source, Runebender reopens it and checks the master and instance coordinates against the declared axes.
+An unrelated width edit keeps a negative Glyphs winDescent in the source while the working UFO uses its unsigned magnitude.
 Keep the working copy and backup out of a source commit unless the project deliberately adopts them.
 
 When an exported Glyphs master layer or projected intermediate layer cannot be converted, opening, QA and native export stop before publishing a partial family.
@@ -82,6 +84,9 @@ Opening these Designspaces for editing or compiling them as variable families re
 For static TrueType, set `buildOTF: false`, `buildWebfont: false`, and `autohintTTF: false`.
 The output directory must be new, and the command publishes it after every selected font compiles successfully.
 Use the installed builder for CFF, autohinting, custom STAT, and recipe operations.
+Native export refuses unrecognized configuration keys, including `includeSubsets`, before creating the output directory.
+Use `runebender gf-build` with the original configuration for those projects.
+Runebender preserves legacy Designspace source copy flags and per-instance info and kerning markers for external builders.
 
 For variable components, use `runebender compile Family.designspace --out Family.ttf --varc`.
 When component lists differ between sources, the default source supplies the list between authored locations.
