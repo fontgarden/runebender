@@ -50,9 +50,25 @@ jobs:
           cache-on-failure: true
       # The explicit toolchain prevents rust-toolchain.toml selecting minimum Rust.
       - name: Check reusable engine without application features
-        run: cargo +stable check --lib --no-default-features --locked
+        run: cargo +stable check --locked -p runebender_core --lib --no-default-features
+      - name: Install Fontspector for native QA tests
+        shell: pwsh
+        run: |
+          $version = '1.9.3'
+          $sha = 'fed27e37f888bb49a5ecb2fc8a3ac80e36931b265a0031ba5ca549a70afddc5c'
+          $directory = Join-Path $env:RUNNER_TEMP 'fontspector'
+          $archive = "$directory.zip"
+          $url = "https://github.com/fonttools/fontspector/releases/download/fontspector-v$version/fontspector-$version-x86_64-pc-windows-gnu.zip"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          if ((Get-FileHash -Algorithm SHA256 $archive).Hash -ne $sha) {
+            throw 'Fontspector archive checksum mismatch'
+          }
+          Expand-Archive -Path $archive -DestinationPath $directory
+          $exe = Get-ChildItem -Path $directory -Filter fontspector.exe -Recurse -File | Select-Object -First 1
+          if (-not $exe) { throw 'Fontspector executable missing from archive' }
+          $exe.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Test the reusable engine
-        run: cargo +stable test --lib --no-default-features --locked
+        run: cargo +stable test --locked -p runebender_core --lib --no-default-features
       - name: Check production targets
         run: cargo +stable check --workspace --lib --bins --locked
       - name: Check auxiliary targets

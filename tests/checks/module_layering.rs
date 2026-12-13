@@ -90,7 +90,7 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("widgets", "menus", 6),
     ("widgets", "views", 6),
     ("menus", "services", 4),
-    ("menus", "controller", 3),
+    ("menus", "controller", 2),
     ("design::recipes", "state", 3),
     ("widgets", "controller", 3),
     ("design", "services", 2),
@@ -100,7 +100,7 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("widgets", "services", 1),
     ("state", "browser", 1),
     ("state", "views", 1),
-    // 19 pairs, 114 references
+    // 19 pairs, 113 references
 ];
 
 /// The document that states the two orders for readers.
@@ -323,7 +323,12 @@ fn scan_crate(target: Target) -> Scan {
         Target::Executable => "main.rs",
     };
     let mut scan = Scan::default();
-    scan_file(&mut scan, target, &source_root(target).join(root), Vec::new());
+    scan_file(
+        &mut scan,
+        target,
+        &source_root(target).join(root),
+        Vec::new(),
+    );
     scan
 }
 

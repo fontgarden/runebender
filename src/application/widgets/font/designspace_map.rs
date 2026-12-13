@@ -162,7 +162,7 @@ impl DesignspaceMapWidget {
     }
 
     /// Map widget-local screen coordinates to normalized `(nx, ny)` in `[0, 1]`.
-    fn from_screen(&self, plot: Rect, pos: Point) -> (f64, f64) {
+    fn normalized_position(&self, plot: Rect, pos: Point) -> (f64, f64) {
         let nx = if plot.width() > f64::EPSILON {
             ((pos.x - plot.x0) / plot.width()).clamp(0.0, 1.0)
         } else {
@@ -210,7 +210,7 @@ impl DesignspaceMapWidget {
         }
 
         // Otherwise snap gently to any master's X or Y grid line within 5px.
-        let (mut nx, mut ny) = self.from_screen(plot, pos);
+        let (mut nx, mut ny) = self.normalized_position(plot, pos);
         if plot.width() > f64::EPSILON {
             let tol_x = 4.0 / plot.width();
             if let Some(snapped) = self

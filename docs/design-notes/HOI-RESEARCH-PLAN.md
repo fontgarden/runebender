@@ -54,8 +54,8 @@ Initial Runebender tests found that FontTools had emitted unsupported legacy `so
 Those redundant default-master flags were removed from the synthetic Designspace without changing any source drawings or axis locations.
 ### Implemented contract
 
-The [scoped metadata model](../../src/font/model/hoi_trajectories.rs) has one extension key, reader, and writer.
-The canonical Designspace owns its source payload, and [Project HOI operations](../../src/font/hoi.rs) validate new or edited records before installation.
+The [scoped metadata model](../../crates/runebender_core/src/font/model/hoi_trajectories.rs) has one extension key, reader, and writer.
+The canonical Designspace owns its source payload, and [Project HOI operations](../../crates/runebender_core/src/font/hoi.rs) validate new or edited records before installation.
 Installing or removing supported records changes the document revision and Designspace dirty state without modifying endpoint layers.
 Unchanged suspended records can be retained while another record is removed.
 Malformed, unknown-version, and unknown-field payloads remain opaque and cannot be overwritten by the new editing API.
@@ -455,9 +455,9 @@ Treat these observations as source inspection rather than runtime validation.
 | --- | --- |
 | Metadata | A typed HOI model, `src/font/model/hoi.rs`, stored per-point intermediate positions under `com.runebender.hoiIntermediate` (deleted 2026-11-17) |
 | Evaluation | `hoi_quad_at` in `src/formats/metadata/lib_keys.rs` evaluated a quadratic passing through the specified position at the midpoint (deleted 2026-11-17) |
-| Integration | [Project interpolation](../../src/font/project/mod.rs) applied a per-node quadratic override after ordinary interpolation and provides trajectory sampling |
+| Integration | [Project interpolation](../../crates/runebender_core/src/font/project/mod.rs) applied a per-node quadratic override after ordinary interpolation and provides trajectory sampling |
 | Mutation | The canonical draft API in `src/font/babelfont/edit_components.rs` provided `set_hoi_intermediates` (deleted 2026-11-17) |
-| Compilation | [Compiler snapshot](../../src/font/compiler/mod.rs) consumes canonical geometry and registered sources; automatic HOI baking was not established by the inspection |
+| Compilation | [Compiler snapshot](../../crates/runebender_core/src/font/compiler/mod.rs) consumes canonical geometry and registered sources; automatic HOI baking was not established by the inspection |
 
 The existing approach is restricted to the first axis, global endpoint sources, and one quadratic midpoint per marked point.
 It addresses points by contour and point indices, which require careful treatment when topology or ordering changes.
@@ -626,18 +626,18 @@ Independent easing proposed for Runebender must also be checked against the docu
 
 #### Runebender import support does not establish HOI support
 
-The current [foreign-source load path](../../src/font/project/mod.rs) calls Runebender's own Glyphs or Fontra adapter to create a working UFO/designspace representation.
+The current [foreign-source load path](../../crates/runebender_core/src/font/project/mod.rs) calls Runebender's own Glyphs or Fontra adapter to create a working UFO/designspace representation.
 It does not simply ask Babelfont to convert every input format losslessly.
 
-The [Glyphs importer](../../src/formats/glyphs_import.rs) targets Glyphs 2/3 through Rust `glyphslib` 0.2.7.
+The [Glyphs importer](../../crates/runebender_core/src/formats/glyphs_import.rs) targets Glyphs 2/3 through Rust `glyphslib` 0.2.7.
 Its point conversion creates UFO points from coordinates, type, and smoothness, without transferring node attributes or identifiers.
 The dependency's node type has user data but no explicit Glyphs 4 HOI attribute model.
 No Glyphs 4 HOI import mapping was found.
-The [write-back adapter](../../src/formats/glyphs_export.rs) documents loss of node user data and path attributes on rebuilt edited layers.
+The [write-back adapter](../../crates/runebender_core/src/formats/glyphs_export.rs) documents loss of node user data and path attributes on rebuilt edited layers.
 Keeping an unedited foreign-source payload is different from making its HOI usable in the UFO working copy.
 Whether particular Glyphs 4 files parse at all has not been tested here.
 
-The [Fontra adapter](../../src/formats/fontra.rs) reads outlines, full font sources, local axes with interior or endpoint defaults, intermediate pole drawings, and variable-component locations.
+The [Fontra adapter](../../crates/runebender_core/src/formats/fontra.rs) reads outlines, full font sources, local axes with interior or endpoint defaults, intermediate pole drawings, and variable-component locations.
 Cross-axis mappings and glyph sources between the global font masters remain in the native package.
 It bypasses the pinned Babelfont Fontra loader because that loader is incomplete, as documented in the module header.
 These gaps can affect both ordinary variations and a future linked-axis HOI conversion.
@@ -964,14 +964,14 @@ New small modules may be added within the owning area when they keep evaluation,
 
 | Concern | Existing entry points and planned responsibility |
 | --- | --- |
-| Canonical records and axes | [scoped HOI model](../../src/font/model/hoi_trajectories.rs), [designspace model](../../src/font/model/designspace.rs), [variable identities](../../src/font/variable.rs): scoped records, persistent rebinding, source arrangement validation |
-| Evaluation and sampling | [HOI scope and binding](../../src/font/hoi.rs), [Project](../../src/font/project/mod.rs), [interpolation](../../src/font/interpolation.rs), [legacy evaluator](../../src/formats/metadata/lib_keys.rs): one engine evaluation path and bounded bake preparation |
-| Mutations and history | [canonical draft operations](../../src/font/babelfont/edit_components.rs), [point edits](../../src/font/babelfont/edit_points.rs), [history](../../src/font/history.rs): transactions, topology invalidation, undo/redo |
-| Native and browser persistence | [persistence](../../src/font/persistence/mod.rs), [memory packages](../../src/font/persistence/memory.rs), [UFO projection](../../src/font/babelfont/ufo_projection.rs): versioned codec, exact preservation, no writes to protected GLIFs |
-| Foreign adapters | [Glyphs import](../../src/formats/glyphs_import.rs), [Glyphs export](../../src/formats/glyphs_export.rs), [Fontra](../../src/formats/fontra.rs): capability diagnostics and opaque retention, later semantic conversions |
-| Static and variable compilation | [compiler](../../src/font/compiler/mod.rs): immutable evaluated/baked snapshots, cache invalidation, shared preview/export behavior |
-| User intent | [commands](../../src/application/editor/commands.rs), [tools](../../src/application/editor/tools/mod.rs), [actions](../../src/application/actions.rs): mode, gestures, selection, easing, joins, and target fitting |
-| Presentation | [canvas](../../src/application/view/canvas), [panels](../../src/application/view/panels), [design system](../../src/application/design/mod.rs): endpoint ghosts, controls, progress, and export comparison |
+| Canonical records and axes | [scoped HOI model](../../crates/runebender_core/src/font/model/hoi_trajectories.rs), [designspace model](../../crates/runebender_core/src/font/model/designspace.rs), [variable identities](../../crates/runebender_core/src/font/variable.rs): scoped records, persistent rebinding, source arrangement validation |
+| Evaluation and sampling | [HOI scope and binding](../../crates/runebender_core/src/font/hoi.rs), [Project](../../crates/runebender_core/src/font/project/mod.rs), [interpolation](../../crates/runebender_core/src/font/interpolation.rs), [legacy evaluator](../../crates/runebender_core/src/formats/metadata/lib_keys.rs): one engine evaluation path and bounded bake preparation |
+| Mutations and history | [canonical draft operations](../../crates/runebender_core/src/font/babelfont/edit_components.rs), [point edits](../../crates/runebender_core/src/font/babelfont/edit_points.rs), [history](../../crates/runebender_core/src/font/history.rs): transactions, topology invalidation, undo/redo |
+| Native and browser persistence | [persistence](../../crates/runebender_core/src/font/persistence/mod.rs), [memory packages](../../crates/runebender_core/src/font/persistence/memory.rs), [UFO projection](../../crates/runebender_core/src/font/babelfont/ufo_projection.rs): versioned codec, exact preservation, no writes to protected GLIFs |
+| Foreign adapters | [Glyphs import](../../crates/runebender_core/src/formats/glyphs_import.rs), [Glyphs export](../../crates/runebender_core/src/formats/glyphs_export.rs), [Fontra](../../crates/runebender_core/src/formats/fontra.rs): capability diagnostics and opaque retention, later semantic conversions |
+| Static and variable compilation | [compiler](../../crates/runebender_core/src/font/compiler/mod.rs): immutable evaluated/baked snapshots, cache invalidation, shared preview/export behavior |
+| User intent | [commands](../../src/application/controller/commands.rs), [tools](../../src/application/controller/session.rs), [actions](../../src/application/command/mod.rs): mode, gestures, selection, easing, joins, and target fitting |
+| Presentation | [canvas](../../src/application/views/modes/glyph_editor), [panels](../../src/application/views/panels), [design system](../../src/application/design/mod.rs): endpoint ghosts, controls, progress, and export comparison |
 | Host integration | [browser guide](../../web/README.md): shared behavior, package saves, build and interaction checks |
 
 Keep Babelfont/fontdrasil/Norad conversion behind existing adapters and keep UI state out of the engine.

@@ -4,7 +4,7 @@
 //! Live editor socket host, live agent edits, and live proof dispatch.
 
 #[cfg(unix)]
-pub(crate) mod live;
+pub(crate) mod dispatch;
 #[cfg(unix)]
 pub(crate) mod live_edits;
 #[cfg(unix)]

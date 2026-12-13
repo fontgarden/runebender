@@ -9,6 +9,7 @@
 
 use masonry::imaging::{PaintShape, Painter};
 use masonry::kurbo::Stroke;
+use runebender::font::{LayerPointType, PreviewContour};
 use xilem::Color;
 
 use super::theme::Palette;
@@ -176,25 +177,25 @@ pub(crate) fn paint<S: ?Sized>(
 pub(crate) fn paint_contours(
     p: &mut Painter<'_>,
     pal: &Palette,
-    contours: &[crate::application::state::workspace::PreviewContour],
+    contours: &[PreviewContour],
     t: kurbo::Affine,
     background: Color,
     scale: f64,
 ) {
-    use masonry::kurbo::{Circle, Line, Point, Rect};
+    use masonry::kurbo::{Circle, Line, Rect};
     let stroke = Stroke::new(pal.stroke);
     for contour in contours {
         let n = contour.len();
-        for (i, (x, y, point_type, _)) in contour.iter().enumerate() {
-            if *point_type != runebender::font::LayerPointType::OffCurve {
+        for (i, point) in contour.iter().enumerate() {
+            if point.point_type != LayerPointType::OffCurve {
                 continue;
             }
-            let off = t * Point::new(*x, *y);
+            let off = t * point.position;
             for j in [(i + n - 1) % n, (i + 1) % n] {
-                let (on_x, on_y, on_type, _) = contour[j];
-                if on_type != runebender::font::LayerPointType::OffCurve {
+                let neighbor = contour[j];
+                if neighbor.point_type != LayerPointType::OffCurve {
                     p.stroke(
-                        Line::new(off, t * Point::new(on_x, on_y)),
+                        Line::new(off, t * neighbor.position),
                         &stroke,
                         pal.handle_line,
                     )
@@ -202,12 +203,9 @@ pub(crate) fn paint_contours(
                 }
             }
         }
-        for (x, y, point_type, smooth) in contour {
-            let at = t * Point::new(*x, *y);
-            let kind = PointKind::of(
-                *point_type != runebender::font::LayerPointType::OffCurve,
-                *smooth,
-            );
+        for point in contour {
+            let at = t * point.position;
+            let kind = PointKind::of(point.point_type != LayerPointType::OffCurve, point.smooth);
             let ink = ink(pal, kind.hue(pal), false, background);
             let radius = kind.radius() * scale;
             if kind.is_square() {

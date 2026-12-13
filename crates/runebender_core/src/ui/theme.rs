@@ -2086,29 +2086,29 @@ mod mark_contrast {
         }
     }
 
-    /// A filled mark is separated from its neighbours by the keyline,
-    /// not by luminance, so the keyline itself has to read.
+    /// The divider between Gray's glyph preview and marked footer must read on the mark.
     #[test]
-    fn a_filled_theme_keys_its_marks() {
+    fn gray_footer_divider_reads_on_every_mark() {
         let gray = load_theme("gray").expect("gray");
-        assert_eq!(gray.mark_style, MarkStyle::Fill);
-        let outline = gray.mark_outline.expect("gray names a keyline");
+        assert_eq!(gray.mark_style, MarkStyle::Footer);
+        let divider = gray.surface("outline");
         for (name, mark) in &gray.marks {
-            let ratio = contrast(*mark, outline);
-            assert!(ratio >= 3.0, "gray: keyline on {name} is {ratio:.2}");
+            let ratio = contrast(*mark, divider);
+            assert!(ratio >= 3.0, "gray: footer divider on {name} is {ratio:.2}");
         }
     }
 
-    /// Dark keeps the older outlined treatment; lighter themes retain filled marks.
+    /// Dark Gray uses a dot, while the other built-in themes color the caption footer.
     #[test]
-    fn built_in_mark_treatments_match_their_surfaces() {
-        let dark = load_theme("dark").expect("dark");
-        assert_eq!(dark.mark_style, MarkStyle::Border);
-        for &id in BUILTIN_THEME_IDS.iter().filter(|&&id| id != "dark") {
+    fn built_in_mark_treatments_use_footer_layout() {
+        for &id in BUILTIN_THEME_IDS {
             let theme = load_theme(id).expect("theme");
-            assert_eq!(theme.mark_style, MarkStyle::Fill, "{id}");
-            assert!(theme.mark_ink.is_some(), "{id} names the ink on a mark");
-            assert!(theme.mark_outline.is_some(), "{id} names the keyline");
+            let expected = if id == "dark-gray" {
+                MarkStyle::Dot
+            } else {
+                MarkStyle::Footer
+            };
+            assert_eq!(theme.mark_style, expected, "{id}");
         }
     }
 }

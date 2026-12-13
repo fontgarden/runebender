@@ -22,6 +22,7 @@ use super::variable::{
     LayerId, SourceId, SourceMetadataEditDraft, SourceMetadataRestoreError, VariableData,
     VariableGlyph,
 };
+use super::{PreviewContour, PreviewPoint};
 use crate::font::model::glyph_metadata::MarkColor;
 use crate::font::var_model::{Location, VariationModel};
 use crate::formats::binary_import::import_binary_font;
@@ -963,12 +964,12 @@ impl Project {
         })
     }
 
-    /// Interpolated contour points (on-curve, off-curve, and smooth flags) at `location`.
+    /// Contour geometry for a read-only outline preview at `location`.
     pub fn interpolated_contours_at(
         &self,
         glyph_name: &str,
         location: &Location,
-    ) -> Result<Vec<Vec<(f64, f64, super::LayerPointType, bool)>>, InterpolationError> {
+    ) -> Result<Vec<PreviewContour>, InterpolationError> {
         let layer = self
             .try_interpolated_layer_at(glyph_name, location)
             .map_err(|reason| InterpolationError::Outline {
@@ -981,13 +982,10 @@ impl Project {
                 contour
                     .points
                     .iter()
-                    .map(|point| {
-                        (
-                            point.position.x,
-                            point.position.y,
-                            point.point_type,
-                            point.smooth,
-                        )
+                    .map(|point| PreviewPoint {
+                        position: point.position,
+                        point_type: point.point_type,
+                        smooth: point.smooth,
                     })
                     .collect()
             })

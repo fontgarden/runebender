@@ -87,7 +87,7 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
         app.editor_focus.clone(),
         |app: &mut Workspace, ev| match ev {
             modes::glyph_editor::EditorEvent::Interpolation(event) => {
-                app.interpolation_event(event)
+                app.interpolation_event(event);
             }
             modes::glyph_editor::EditorEvent::Selection => {
                 app.refresh_coord_bufs();

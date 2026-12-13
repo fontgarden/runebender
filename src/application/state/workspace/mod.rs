@@ -9,14 +9,15 @@ pub(crate) mod notifications;
 pub(crate) mod watch;
 
 use crate::application::command::choices::{Rail, ViewOptions};
-use crate::application::design::{controls::icon_button::CommandHintOwner, theme::Palette};
-use crate::application::controller::session::Session;
 use crate::application::controller::features::{chat, graph, local_ai, scripts, sketch, voice};
-use crate::application::state::font_model::FontModel;
+use crate::application::controller::session::Session;
+use crate::application::design::{controls::icon_button::CommandHintOwner, theme::Palette};
 use crate::application::services::{dialogs, export, script_jobs};
+use crate::application::state::font_model::FontModel;
 use crate::application::views::modes::glyph_grid::Cell;
 use runebender::GlyphCategory;
 use runebender::analysis::google_fonts::{QaProfile, QaReport, Severity};
+use runebender::font::PreviewContour;
 use std::borrow::Cow;
 use std::sync::Arc;
 
@@ -108,8 +109,6 @@ pub(crate) enum Sel {
     LanguageFilter(usize, usize),
     Filter(usize),
 }
-
-pub(crate) type PreviewContour = Vec<(f64, f64, runebender::font::LayerPointType, bool)>;
 
 pub(crate) struct InstanceGeometry {
     pub(crate) outline: Arc<kurbo::BezPath>,
@@ -362,7 +361,8 @@ pub(crate) struct VisibleCellsHint {
 
 impl VisibleCellsHint {
     pub(crate) fn set(&self, start: usize, end: usize) {
-        self.start.store(start, std::sync::atomic::Ordering::Relaxed);
+        self.start
+            .store(start, std::sync::atomic::Ordering::Relaxed);
         self.end.store(end, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -485,7 +485,8 @@ pub(crate) struct Workspace {
     /// name, so a rename or a master switch does not lose it.
     pub(crate) tabs: Vec<Tab>,
     pub(crate) active_tab: usize,
-    pub(crate) interpolation: crate::application::controller::features::interpolation::InterpolationState,
+    pub(crate) interpolation:
+        crate::application::controller::features::interpolation::InterpolationState,
     pub(crate) tool: Tool,
     /// The persistent tool restored when a temporary Space-held pan ends.
     /// `None` distinguishes a selected Hand tool from the temporary override.
@@ -523,8 +524,9 @@ pub(crate) struct Workspace {
     /// Independent thumbnail size for the editor's navigation rail.
     pub(crate) rail_cell_size: f64,
     /// The placed picture of the open glyph, decoded once for the canvas.
-    pub(crate) image_cache:
-        Arc<std::sync::Mutex<Option<crate::application::controller::features::trace::DecodedImage>>>,
+    pub(crate) image_cache: Arc<
+        std::sync::Mutex<Option<crate::application::controller::features::trace::DecodedImage>>,
+    >,
     /// How the placed picture is shown: brightness, contrast, saturation and opacity.
     pub(crate) image_adjust: crate::application::controller::features::trace::ImageAdjust,
     /// How the placed picture is traced; the threshold comes from its own field.

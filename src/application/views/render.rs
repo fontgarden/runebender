@@ -3,10 +3,11 @@
 
 //! The render tree: how the workspace's state becomes a frame.
 
-use crate::application::menus;
 use crate::application::design;
 use crate::application::design::Space;
 use crate::application::design::{DOCK_WIDTH, PROOF_STRIP_HEIGHT};
+use crate::application::menus;
+use crate::application::state::workspace::{AppState, Mode, Workspace};
 use crate::application::views::chrome::{marks_bar, status, titlebar};
 use crate::application::views::label;
 use crate::application::views::panels::glyph_editor::{editor_pane, overview};
@@ -18,7 +19,6 @@ use crate::application::widgets::ground::ground;
 use crate::application::widgets::menu_shell;
 use crate::application::widgets::scroll_viewport::portal;
 use crate::application::widgets::shortcuts;
-use crate::application::state::workspace::{AppState, Mode, Workspace};
 use masonry::kurbo::Insets;
 use masonry::layout::UnitPoint;
 use masonry::layout::{Dim, Length};
@@ -2040,8 +2040,8 @@ mod rail_width_tests {
     //! on the first widget whose right edge leaves the column.
     use super::panel_resize_tests_support::{context, workspace_for_layout};
     use crate::application::design::DOCK_WIDTH;
-    use crate::application::views::panels::tabs::Rail;
     use crate::application::state::workspace::Mode;
+    use crate::application::views::panels::tabs::Rail;
     use masonry::core::{Widget, WidgetRef};
     use masonry_testing::TestHarness;
     use xilem::core::View;
@@ -2368,9 +2368,13 @@ mod idle_tests {
         let middle = (app.axis_values[0] + target) / 2.0;
         app.set_axis_pair(0, middle, None, true);
         let preview = app.interp_preview().expect("interpolated glyph geometry");
-        assert!(preview.contours.iter().flatten().any(|point|
-            point.2 == runebender::font::LayerPointType::OffCurve
-        ));
+        assert!(
+            preview
+                .contours
+                .iter()
+                .flatten()
+                .any(|point| point.point_type == runebender::font::LayerPointType::OffCurve)
+        );
         app.apply_op(|_| panic!("interpolated points cannot be edited"));
         app.dispatch(AppAction::SelectAll);
         assert!(app.session.selection.is_empty());
@@ -2393,7 +2397,8 @@ mod idle_tests {
     }
 
     fn settles(app: crate::application::state::workspace::Workspace) {
-        let logic = |app: &mut crate::application::state::workspace::Workspace| sized_box(app_logic(app));
+        let logic =
+            |app: &mut crate::application::state::workspace::Workspace| sized_box(app_logic(app));
         let mut headless = Headless::new(app, logic, (1400, 900), 1.0);
         // Settle: the first rebuilds record the canvases and lay the tree out.
         for _ in 0..3 {

@@ -114,8 +114,8 @@ jobs:
           cargo clippy --workspace --tests --examples --benches --features integration-fonts --locked -- -D warnings
       - name: Engine without application features
         run: |
-          cargo check --lib --no-default-features --locked
-          cargo clippy --lib --no-default-features --locked -- -D warnings
+          cargo check --locked -p runebender_core --lib --no-default-features
+          cargo clippy --locked -p runebender_core --lib --no-default-features -- -D warnings
       - name: Check native macOS updater
         if: runner.os == 'macOS'
         run: |
@@ -179,7 +179,7 @@ jobs:
           path: ${{ runner.temp }}/arabic-proof
           if-no-files-found: ignore
       - name: Self-contained engine unit tests without application features
-        run: env -u RUNEBENDER_TEST_FONTS cargo test --lib --no-default-features --locked
+        run: env -u RUNEBENDER_TEST_FONTS cargo test --locked -p runebender_core --lib --no-default-features
       - name: Tests including pinned external font fixtures
         shell: bash
         run: |

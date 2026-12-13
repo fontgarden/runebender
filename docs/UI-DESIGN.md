@@ -487,7 +487,7 @@ Most of them exist for captures, but each one also applies to a window unless it
 ### Variables that other code reads
 
 Other code reads these variables where it uses them: editor views and tools, platform code, the command line, the font engine and the tests.
-A test checks that this section and the previous one name every `RUNEBENDER_*` variable in `src`.
+A test checks that this section and the previous one name every `RUNEBENDER_*` variable in the workspace's Rust source and benchmarks.
 
 | Variable | Effect |
 | --- | --- |
@@ -504,6 +504,7 @@ A test checks that this section and the previous one name every `RUNEBENDER_*` v
 | `RUNEBENDER_SAMPLE_SHAPES=<dir>` | The sample shapes UFO of the Shapes pane. |
 | `RUNEBENDER_THEME=<id>` | Override the editor’s default theme with this ID. |
 | `RUNEBENDER_THEME_PATH=<dir>[:<dir>]` | More folders of theme files. |
+| `RUNEBENDER_WEB_DIR=<dir>` | Browser sidecar: the directory of editor assets containing `index.html`. |
 | `RUNEBENDER_EDITOR_ZOOM=<zoom>` | In a capture, frame the editor canvas at this zoom. |
 | `RUNEBENDER_DEBUG_BACKDROP=1` | On macOS, report the state of the window backdrop on stderr. |
 | `RUNEBENDER_LIVE_SESSION=<socket>` | The live editor session that the `runebender agent` commands and the Chat runner use. |
@@ -539,6 +540,8 @@ A test checks that this section and the previous one name every `RUNEBENDER_*` v
 | `RUNEBENDER_PENCIL_RENDER=<path>` | Tests: write the proof pencil ink to this PNG file. |
 | `RUNEBENDER_GRID_FIT_PROOFS=<dir>` | Tests: write the grid fit images to this folder. |
 | `RUNEBENDER_GRID_LABEL_PROOF=<path>` | Tests: write the grid caption image to this PNG file. |
+| `RUNEBENDER_MISSING_GLYPHS_PROOF=<path>` | Tests: write the missing-glyphs popover to this PNG file. |
+| `RUNEBENDER_SEARCH_PROOF=<path>` | Tests: write the glyph search scene to this image file. |
 | `RUNEBENDER_METABALL_PROOF_DIR=<dir>` | Tests: write the metaball panel images to this folder. |
 | `RUNEBENDER_NODES_PROOFS=<dir>` | Tests: write the graph comparison images to this folder. |
 | `RUNEBENDER_RESIZE_EVIDENCE=<dir>` | Tests: write the splitter images to this folder. |

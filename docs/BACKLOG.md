@@ -34,7 +34,7 @@ The final section records substantial questions that still need a reproducer or 
 - Qualify persistence and interaction through the deployed browser iframe. The local browser tests cover core flows, and the [browser review](archive/ENGINEERING-REVIEW-2026-11-25.md#browser-usability-research--november-25-2026) records the deployment and input cases to exercise.
 - Recheck the [audit’s local tooling and file-handling findings](archive/AUDIT-2026-11-09.md#3-security) against the current code before treating individual reports as open defects.
 
-[Publication]: ../src/font/persistence/mod.rs
-[Fontra write-back]: ../src/formats/fontra.rs
-[Context samples]: ../src/text/contexts.rs
+[Publication]: ../crates/runebender_core/src/font/persistence/mod.rs
+[Fontra write-back]: ../crates/runebender_core/src/formats/fontra.rs
+[Context samples]: ../crates/runebender_core/src/text/contexts.rs
 [The grid]: ../src/application/views/modes/glyph_grid.rs

@@ -47,7 +47,7 @@ These checks run without an external font checkout.
 ```sh
 cargo fmt --all --check
 cargo clippy --workspace --lib --bins --locked -- -D warnings
-cargo test --lib --no-default-features --locked
+cargo test --locked -p runebender_core --lib --no-default-features
 ```
 
 | Change | Additional checks |

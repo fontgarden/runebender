@@ -13,10 +13,11 @@ The package has two crate targets.
 - The toolkit-free font engine lives in the `runebender_core` workspace crate (`crates/runebender_core/src/lib.rs`), and the root `src/lib.rs` re-exports it.
   It holds the font engine and the interface data that is independent of a GUI toolkit.
 - The toolkit-free headless editing session, serializable `EditorCommand` engine, interactive tool state machines, and `CanvasScene` model live in `crates/runebender_editor/src/lib.rs`.
-  Interactive frontends (Xilem, GPUI, React/Wasm) and headless AI agents (MCP, CLI batches) share this layer so human tools and AI automation execute the same commands.
+  This experimental crate demonstrates a standalone session and JSON command batches.
+  The desktop and browser use their own application session, and the CLI and MCP use engine operations.
+  They share the core Project and its transactions with the experimental crate.
 - The executable starts at `src/main.rs`.
-  All of its code is in `src/application`.
-  It holds the Xilem editor and the command-line interface.
+  The Xilem editor lives in `src/application` and the native command-line interface lives in `src/cli`.
 
 The browser host in `web/` builds the same sources through a compatibility package.
 `crates/runebender_core/src/testing` holds test fixtures and compiles only for `cargo test`.
@@ -26,7 +27,7 @@ These rules apply between the layers.
 1. The library does not name the application.
    Cargo enforces this rule, because the library is a separate crate.
 2. The library does not call Xilem, Masonry, winit or a file dialog.
-   The command `cargo clippy --lib --no-default-features --locked -- -D warnings` builds the library without those dependencies.
+   The command `cargo clippy --locked -p runebender_core --lib --no-default-features -- -D warnings` builds the library without those dependencies.
 3. The application can use each library module.
 4. The library modules have an order, and the application modules have an order.
    A module can depend only on the modules before it in its order.
@@ -242,8 +243,8 @@ The other files in the row are the next ones that the change touches.
 | A panel section | `src/application/design/recipes/rows.rs` and `docs/UI-DESIGN.md` | The panel file in `src/application/views/panels`. `src/application/views/panels/core/info.rs` selects the sections of the info panel. |
 | Colors and sizes | The theme files in `assets/themes/default` | `crates/runebender_core/src/ui/theme.rs` for the parser, `src/application/design/theme.rs` for the `Palette`, `src/application/design/tokens.rs` for the scales, `src/application/design/areas.rs` for an exception. |
 | A background job | `with_events` in `src/application/views/background.rs` | `crates/runebender_core/src/font/compiler/proof_jobs.rs` as the model of a job queue, `src/application/services/jobs/script_jobs.rs`, and `crates/runebender_core/src/workflows/process.rs` with `crates/runebender_core/src/helper_process/process_tree.rs` for a supervised process tree. |
-| An agent tool | `tools` in `crates/runebender_core/src/automation/agent.rs` for a disk tool, `tools` and `call` in `crates/runebender_core/src/automation/live.rs` for a live tool | `crates/runebender_core/src/automation/tool_contracts.rs` for effects, `handle_live` in `src/application/services/live/live.rs` for dispatch, `docs/LOCAL-AI.md` for the reference. |
-| The MCP transport | `src/cli/mcp/mod.rs` for the stdio host | `crates/runebender_core/src/automation/live_socket.rs` for the socket mailbox, `src/application/services/live/live.rs` for the editor side, `src/cli/mcp/install.rs` for client registration. |
+| An agent tool | `tools` in `crates/runebender_core/src/automation/agent.rs` for a disk tool, `tools` and `call` in `crates/runebender_core/src/automation/live.rs` for a live tool | `crates/runebender_core/src/automation/tool_contracts.rs` for effects, `handle_live` in `src/application/services/live/dispatch.rs` for dispatch, `docs/LOCAL-AI.md` for the reference. |
+| The MCP transport | `src/cli/mcp/mod.rs` for the stdio host | `crates/runebender_core/src/automation/live_socket.rs` for the socket mailbox, `src/application/services/live/dispatch.rs` for the editor side, `src/cli/mcp/install.rs` for client registration. |
 | A CLI subcommand | The `Command` enum in `src/cli/mod.rs` | The file of the command group in `src/cli`. |
 | The node graph | `crates/runebender_core/src/workflows/graph.rs` for the model | `crates/runebender_core/src/workflows/graph_run.rs` for the disk runner, `crates/runebender_core/src/workflows/graph_session.rs` and `src/application/controller/features/graph` for the live graph, `crates/runebender_core/src/ui/graph.rs` for layout, `src/application/views/modes/node_graph.rs` for the canvas. |
 | Text | `crates/runebender_core/src/text/buffer/mod.rs` for the buffer, `crates/runebender_core/src/text/shape.rs` for shaping | `src/application/controller/features/text.rs` for the Text tool. |

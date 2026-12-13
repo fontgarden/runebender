@@ -5,9 +5,9 @@
 
 pub(super) mod install;
 
+use self::install::{self as mcp_install, McpClient};
 use super::agent::dispatch_call;
 use super::font::proof_content;
-use self::install::{self as mcp_install, McpClient};
 use super::*;
 use runebender::automation::agent;
 use runebender::automation::tool_contracts::{self, ToolSurface};
@@ -883,7 +883,10 @@ fn handle_trace_image_proposal(
             .and_then(|v| v.as_str())
             .unwrap_or("clean");
         let profile = TraceProfile::from_name(profile_name)?;
-        let invert = args.get("invert").and_then(|v| v.as_bool()).unwrap_or(false);
+        let invert = args
+            .get("invert")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         let filter_colored_guides = args
             .get("filter_colored_guides")
             .and_then(|v| v.as_bool())
@@ -1121,7 +1124,10 @@ fn handle_trace_image_proposal(
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
             .unwrap_or_else(|| {
-                format!("Traced draft via img2bez ({mode}, profile={})", profile.name())
+                format!(
+                    "Traced draft via img2bez ({mode}, profile={})",
+                    profile.name()
+                )
             });
 
         let mut staged = false;
@@ -1219,7 +1225,6 @@ fn mcp_instructions(font: &Path) -> String {
 #[cfg(test)]
 mod schema_tests {
     use super::*;
-use runebender::automation::agent;
 
     #[test]
     fn disk_and_live_schemas_use_gemini_compatible_keywords() {

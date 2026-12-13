@@ -48,3 +48,17 @@ pub mod var_model;
 pub mod variable;
 
 pub mod experiments;
+
+/// A contour's points in storage order for a read-only outline preview.
+pub type PreviewContour = Vec<PreviewPoint>;
+
+/// A point's geometry and marker attributes for an outline preview.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewPoint {
+    /// Position in the glyph's design coordinates.
+    pub position: kurbo::Point,
+    /// Point type, including off-curve handles.
+    pub point_type: LayerPointType,
+    /// Whether an on-curve point is marked smooth.
+    pub smooth: bool,
+}

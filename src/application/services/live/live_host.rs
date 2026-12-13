@@ -17,7 +17,7 @@ use crate::application::state::font_model::FontModel;
 use crate::application::state::workspace::Workspace;
 use runebender::font::history::HistoryDirection;
 
-use super::live::RemoteLivePolicy;
+use super::dispatch::RemoteLivePolicy;
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]

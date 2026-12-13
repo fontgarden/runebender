@@ -45,8 +45,7 @@ deep = "oklch(-0.26 0.0 0)"
 [drawing]
 # Rainbow step used for glyph marks: dim, base, bright, or deep.
 markStep = "base"
-# Glyph mark treatment: fill colors the tile; border colors its outline.
-# Dark keeps colored glyphs and thin colored outlines on charcoal tiles.
+# Fill the metadata footer with the mark color.
 markStyle = "footer"
 markInk = "baseUi.00"
 # Outline point treatment: fill uses colored interiors; ring uses colored rings.

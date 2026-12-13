@@ -3,14 +3,13 @@
 
 //! The preview strip and the glyph preview.
 
+use crate::application::controller::features::text as text_tool;
 use crate::application::design;
 use crate::application::design::Space;
 use crate::application::design::point_marker;
-use crate::application::state::workspace::PreviewContour;
-use crate::application::controller::features::text as text_tool;
+use crate::application::state::workspace::Workspace;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::preview_blur;
-use crate::application::state::workspace::Workspace;
 use masonry::layout::Dim;
 use masonry::properties::Dimensions;
 use xilem::WidgetView;
@@ -119,7 +118,8 @@ fn outline_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let interp = if hoi {
         hoi_canvas.map(|data| data.preview.clone())
     } else {
-        app.interp_preview().map(|instance| instance.outline.clone())
+        app.interp_preview()
+            .map(|instance| instance.outline.clone())
     };
     let outline = match &interp {
         Some(o) => o.clone(),
@@ -265,25 +265,6 @@ pub(crate) fn proof_transform(
         .then_translate((x, size.height / 2.0 + bounds.center().y * scale).into())
 }
 
-fn preview_contours(layer: runebender::font::LayerView<'_>) -> Vec<PreviewContour> {
-    layer
-        .contours()
-        .map(|contour| {
-            contour
-                .points()
-                .map(|point| {
-                    (
-                        point.position().x,
-                        point.position().y,
-                        point.point_type(),
-                        point.is_smooth(),
-                    )
-                })
-                .collect()
-        })
-        .collect()
-}
-
 /// A large preview of the selected glyph at the foot of the inspector.
 /// In the editor, use the live session so the preview follows in-progress edits.
 pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
@@ -297,7 +278,10 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
     let data = if app.interpolation_is_active() {
         hoi.map(|data| (data.preview.clone(), Vec::new()))
     } else if !app.on_active_master() {
-        let name = if matches!(app.mode, crate::application::state::workspace::Mode::Editor(_)) {
+        let name = if matches!(
+            app.mode,
+            crate::application::state::workspace::Mode::Editor(_)
+        ) {
             Some(app.session.glyph_name.as_str())
         } else {
             app.selected
@@ -314,22 +298,25 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
                 .unwrap_or_default();
             Some((std::sync::Arc::new(path), contours))
         })
-    } else if matches!(app.mode, crate::application::state::workspace::Mode::Editor(_)) {
+    } else if matches!(
+        app.mode,
+        crate::application::state::workspace::Mode::Editor(_)
+    ) {
         app.session.current_layer().map(|layer| {
             let mut outline = app.session.outline();
             outline.extend(app.session.components.clone());
-            let contours = preview_contours(layer);
+            let contours = layer.preview_contours();
             (std::sync::Arc::new(outline), contours)
         })
     } else {
         app.selected.and_then(|i| {
             let entry = app.font.glyphs.get(i)?;
             let address = app.font.active_layer_address(&entry.name)?;
-            let contours = preview_contours(
-                app.font
-                    .project
-                    .document_layer(&entry.name, &address.layer)?,
-            );
+            let contours = app
+                .font
+                .project
+                .document_layer(&entry.name, &address.layer)?
+                .preview_contours();
             Some((entry.outline.clone(), contours))
         })
     };
@@ -378,8 +365,14 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
         let stroke = Stroke::new(pal.stroke);
         p.stroke(&(t * (**outline).clone()), &stroke, pal.role("pathStroke"))
             .draw();
-        point_marker::paint_contours(&mut p.as_dyn(), &pal, contours, t, background, design::INSPECTOR_PREVIEW_POINT_SCALE);
-
+        point_marker::paint_contours(
+            &mut p.as_dyn(),
+            &pal,
+            contours,
+            t,
+            background,
+            design::INSPECTOR_PREVIEW_POINT_SCALE,
+        );
     }))
     .background_color(background)
     // The inspector stack supplies the remaining height. Fill that allocation

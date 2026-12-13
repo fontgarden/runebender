@@ -795,7 +795,9 @@ fn view_options(spec: Option<&str>) -> ViewOptions {
 mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::application::{controller::features::review::ReviewMode, state::workspace::Workspace};
+    use crate::application::{
+        controller::features::review::ReviewMode, state::workspace::Workspace,
+    };
     use std::collections::BTreeSet;
     use std::path::Path;
 
@@ -828,7 +830,13 @@ mod tests {
         assert!(workspace.graph.open.is_none());
 
         assert!(!menus::MENUS.contains(&"Graph"));
-        for action in [A::GraphTab, A::GraphNew, A::GraphOpen, A::GraphSave, A::GraphRun] {
+        for action in [
+            A::GraphTab,
+            A::GraphNew,
+            A::GraphOpen,
+            A::GraphSave,
+            A::GraphRun,
+        ] {
             assert!(menus::entry_for_action(action).is_none());
             workspace.dispatch(action);
         }
@@ -906,7 +914,13 @@ mod tests {
 
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut names = BTreeSet::new();
-        for directory in ["src", "benches"] {
+        for directory in [
+            "src",
+            "benches",
+            "crates/runebender_core/src",
+            "crates/runebender_editor/src",
+            "crates/nufo/src",
+        ] {
             collect(&root.join(directory), &mut names);
         }
         let documentation = documentation();

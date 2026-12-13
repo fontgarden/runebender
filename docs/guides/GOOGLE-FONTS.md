@@ -4,8 +4,28 @@ Open a family repository, its `sources/` folder, or its gftools `config.yaml` in
 Use File → Open to edit another source, for example the italic designspace in a split family.
 The editor resolves source paths beneath the configuration directory and keeps builder recipes as data while opening and editing.
 
+## Editing a Glyphs project
+
+Start with a clean branch and a baseline build using the family’s own recipe.
+Prefer an existing `.glyphspackage` for reviewable changes.
+The desktop editor creates a sibling UFO working copy when opening a Glyphs source.
+The first successful write-back keeps the original as a backup.
+A single-file save can reformat the entire source and upgrades Glyphs 2 to Glyphs 3.
+Keep the working copy and backup out of a source commit unless the project deliberately adopts them.
+
 When an exported Glyphs master layer or projected intermediate layer cannot be converted, opening, QA and native export stop before publishing a partial family.
 Repair the reported source glyph or component in the original source before retrying.
+
+For coordinate edits, the writer tracks native attributes on paths and nodes.
+If an edit makes those records or hint references ambiguous, write-back stops and reports the working copy’s path.
+Retain that copy until you have recovered the edits.
+Use Save As for an independent UFO copy when adding masters that cannot be merged into the original Glyphs source.
+
+Before submitting an edit, review the source diff, reopen the result in the originating editor and rebuild using the same recipe as the baseline.
+Compare character coverage, axis ranges, named instances, metrics and representative shaping across the designspace.
+Inspect marked text and joining behavior in the scripts the family supports.
+
+## Checking sources and binaries
 
 Expand the **QA** section in the font overview to check the current edits in the background and see findings for the checked revision.
 On desktop, Runebender runs the separately installed `fontspector` CLI (`cargo install fontspector --locked`) offline alongside Runebender's source and binary preflight checks.

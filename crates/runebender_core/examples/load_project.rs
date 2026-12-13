@@ -5,7 +5,7 @@
 //! without depending on the Runebender desktop application or GUI toolkit.
 //!
 //! Run with:
-//! `cargo run -p runebender_core --example minimal_editor -- tests/fixtures/core/Core-Regular.ufo`
+//! `cargo run -p runebender_core --example load_project -- tests/fixtures/core/Core-Regular.ufo`
 
 use std::path::PathBuf;
 

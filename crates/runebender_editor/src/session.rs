@@ -7,9 +7,7 @@ use std::collections::BTreeSet;
 
 use kurbo::Vec2;
 use runebender_core::font::history::HistoryDirection;
-use runebender_core::font::project::{
-    DocumentEditOutcome, DocumentHistoryReplayOutcome, Project,
-};
+use runebender_core::font::project::{DocumentEditOutcome, DocumentHistoryReplayOutcome, Project};
 use runebender_core::font::variable::GlyphLayerAddress;
 use runebender_core::font::{LayerEditDraft, LayerPointType, LayerView, PointId};
 use runebender_core::outline::glyph_paths::ordinary_contour_to_bezpath;
@@ -160,15 +158,12 @@ impl EditSession {
             let contour = contours
                 .get(target.contour)
                 .ok_or_else(|| format!("contour index {} out of range", target.contour))?;
-            let point = contour
-                .points()
-                .nth(target.point)
-                .ok_or_else(|| {
-                    format!(
-                        "point index {} out of range in contour {}",
-                        target.point, target.contour
-                    )
-                })?;
+            let point = contour.points().nth(target.point).ok_or_else(|| {
+                format!(
+                    "point index {} out of range in contour {}",
+                    target.point, target.contour
+                )
+            })?;
             ids.push(point.id());
         }
         Ok(ids)
@@ -204,6 +199,40 @@ impl EditSession {
 
     /// Execute a single [`EditorCommand`] against this session.
     pub fn execute(&mut self, command: EditorCommand) -> Result<CommandOutcome, String> {
+        // PointTarget indices are a wire format. Follow the same surviving points
+        // across commands that can change the contour order or restore older geometry.
+        let remap = !self.selection.is_empty()
+            && matches!(
+                &command,
+                EditorCommand::ReverseContours { .. }
+                    | EditorCommand::SetContourStart { .. }
+                    | EditorCommand::ToggleContourOpen { .. }
+                    | EditorCommand::Undo
+                    | EditorCommand::Redo
+            );
+        if !remap {
+            return self.execute_inner(command);
+        }
+        let selected: std::collections::HashSet<_> =
+            self.resolve_point_ids(&[])?.into_iter().collect();
+        let outcome = self.execute_inner(command)?;
+        if outcome.changed {
+            let mut targets = BTreeSet::new();
+            if let Ok(layer) = self.active_layer_view() {
+                for (contour, path) in layer.contours().enumerate() {
+                    for (point, node) in path.points().enumerate() {
+                        if selected.contains(&node.id()) {
+                            targets.insert(PointTarget { contour, point });
+                        }
+                    }
+                }
+            }
+            self.selection.points = targets;
+        }
+        Ok(outcome)
+    }
+
+    fn execute_inner(&mut self, command: EditorCommand) -> Result<CommandOutcome, String> {
         match command {
             EditorCommand::OpenGlyph { glyph } => {
                 let source_id = self
@@ -229,6 +258,9 @@ impl EditSession {
                 }
             }
             EditorCommand::SelectPoints { points } => {
+                if !points.is_empty() {
+                    self.resolve_point_ids(&points)?;
+                }
                 let next: BTreeSet<PointTarget> = points.into_iter().collect();
                 if self.selection.points == next {
                     return Ok(CommandOutcome::unchanged("Selection unchanged"));
@@ -266,11 +298,10 @@ impl EditSession {
             EditorCommand::DeletePoints { points } => {
                 let ids = self.resolve_point_ids(&points)?;
                 let count = ids.len();
-                let outcome = self.commit_layer_edit(&format!("Deleted {count} point(s)"), |draft| {
-                    draft
-                        .delete_points(&ids)
-                        .map_err(|error| error.to_string())
-                })?;
+                let outcome = self
+                    .commit_layer_edit(&format!("Deleted {count} point(s)"), |draft| {
+                        draft.delete_points(&ids).map_err(|error| error.to_string())
+                    })?;
                 if outcome.changed {
                     self.selection.clear();
                 }
@@ -311,11 +342,10 @@ impl EditSession {
                         .map_err(|error| error.to_string())
                 })
             }
-            EditorCommand::SetAdvanceWidth { width } => {
-                self.commit_layer_edit(&format!("Set advance width to {width}"), |draft| {
+            EditorCommand::SetAdvanceWidth { width } => self
+                .commit_layer_edit(&format!("Set advance width to {width}"), |draft| {
                     draft.set_width(width).map_err(|error| error.to_string())
-                })
-            }
+                }),
             EditorCommand::Undo => {
                 let address = self.active_layer_address()?;
                 let outcome = self
@@ -415,6 +445,54 @@ mod tests {
     }
 
     #[test]
+    fn contour_start_and_history_follow_the_selected_point() {
+        let mut session = EditSession::new(load_core_fixture());
+        session
+            .execute(EditorCommand::OpenGlyph { glyph: "A".into() })
+            .unwrap();
+        let first = PointTarget {
+            contour: 0,
+            point: 0,
+        };
+        session
+            .execute(EditorCommand::SelectPoints {
+                points: vec![first],
+            })
+            .unwrap();
+        let position = |session: &EditSession| {
+            session.scene().contours[0]
+                .points
+                .iter()
+                .find(|p| p.selected)
+                .unwrap()
+                .pos
+        };
+        let before = position(&session);
+        for command in [
+            EditorCommand::SetContourStart {
+                point: PointTarget {
+                    contour: 0,
+                    point: 1,
+                },
+            },
+            EditorCommand::Undo,
+            EditorCommand::Redo,
+        ] {
+            session.execute(command).unwrap();
+            assert_eq!(position(&session), before);
+        }
+        session
+            .execute(EditorCommand::TranslatePoints {
+                points: vec![],
+                dx: 11.,
+                dy: 0.,
+                independent: false,
+            })
+            .unwrap();
+        assert_eq!(position(&session), before + Vec2::new(11., 0.));
+    }
+
+    #[test]
     fn open_glyph_translate_undo_redo_and_scene_work_headlessly() {
         let mut session = EditSession::new(load_core_fixture());
         let outcome = session
@@ -462,9 +540,7 @@ mod tests {
             "scene point should reflect selection"
         );
 
-        let undone = session
-            .execute(EditorCommand::Undo)
-            .expect("undo succeeds");
+        let undone = session.execute(EditorCommand::Undo).expect("undo succeeds");
         assert!(undone.changed, "undo should report changed");
         let undone_pos = session.scene().contours[0].points[0].pos;
         assert!(
@@ -472,9 +548,7 @@ mod tests {
             "undo should restore original point position"
         );
 
-        let redone = session
-            .execute(EditorCommand::Redo)
-            .expect("redo succeeds");
+        let redone = session.execute(EditorCommand::Redo).expect("redo succeeds");
         assert!(redone.changed, "redo should report changed");
         let redone_pos = session.scene().contours[0].points[0].pos;
         assert!(

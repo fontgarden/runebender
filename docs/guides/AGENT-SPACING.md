@@ -30,11 +30,11 @@ Finding a subtle fault without a reference, choosing the right number of font un
   The spacing prompt uses `translate` to move outlines, component offsets and anchors together, and `adjust_width` to change the advance.
   In a disposable copy of the Core Regular fixture, the CLI read A at 64 units on each side with an advance of 640.
   Translating by +8 and increasing the advance by 8 produced 72 left, 64 right and an advance of 648 in the proposal.
-  The foreground stayed at 64/64. [Spacing prompt](../../skills/runebender-spacing-pass/SKILL.md) · [Operations](../../src/font/edit_batch.rs)
+  The foreground stayed at 64/64. [Spacing prompt](../../skills/runebender-spacing-pass/SKILL.md) · [Operations](../../crates/runebender_core/src/font/edit_batch.rs)
 - `experiment_fork` and `experiment_kern` can stage positive or negative pair values, explicit zeroes and deletions.
   The pair can use individual glyphs or existing left and right groups.
   The live API can read group membership but does not offer a group creation or membership edit.
-  Applying experimental kerning checks the revision of the whole root kerning table and groups, so two independently applied branches can conflict even if they worked on different pairs. [Kerning tools](../../src/automation/live.rs) · [Experiment apply](../../src/font/experiments.rs)
+  Applying experimental kerning checks the revision of the whole root kerning table and groups, so two independently applied branches can conflict even if they worked on different pairs. [Kerning tools](../../crates/runebender_core/src/automation/live.rs) · [Experiment apply](../../crates/runebender_core/src/font/experiments.rs)
 - The live `proof` tool can return drawings and numeric metrics for up to 256 named glyphs.
   The live `specimen` provides a Latin text comparison, and compiled proofs can shape specified text, features and variation locations.
   The proposal-layer proof lays glyphs out in a grid.

@@ -5,8 +5,6 @@
 
 pub(crate) mod cap_height;
 pub(crate) mod code_editor;
-#[cfg(not(target_os = "macos"))]
-pub(crate) mod command_picker;
 pub(crate) mod context_menu;
 pub(crate) mod drag_region;
 pub(crate) mod even_row;

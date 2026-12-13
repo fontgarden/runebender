@@ -4,6 +4,7 @@
 //! Read-only views of canonical glyph layers and their shapes.
 
 use super::*;
+use crate::font::{PreviewContour, PreviewPoint};
 
 const VERTICAL_ORIGIN_KEY: &str = "public.verticalOrigin";
 
@@ -169,6 +170,22 @@ impl<'a> LayerView<'a> {
                 .expect("contour preservation identity");
             ContourView { path, preserved }
         })
+    }
+
+    /// Collect the layer's contour geometry for a read-only outline preview.
+    pub fn preview_contours(self) -> Vec<PreviewContour> {
+        self.contours()
+            .map(|contour| {
+                contour
+                    .points()
+                    .map(|point| PreviewPoint {
+                        position: point.position(),
+                        point_type: point.point_type(),
+                        smooth: point.is_smooth(),
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// Canonical components in storage order.

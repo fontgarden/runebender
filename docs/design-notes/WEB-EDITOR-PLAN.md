@@ -19,7 +19,7 @@ Apply that division of responsibilities to Linebender's stack. [Delta announceme
 | Browser host | Frame scheduling and presentation, browser events, native HTML dialogs and text input, accessibility, workers, file access, and recovery. |
 | Linebender | Reusable browser input conversion, Masonry surface presentation, and Wasm-compatible runtime setup. |
 
-The [browser entry point](../../src/application/browser.rs) already builds the shared `root_logic`, and [the host](../../web/app.js) schedules redraws on demand and chooses WebGPU, WebGL2, or Canvas2D.
+The [browser entry point](../../src/application/browser/mod.rs) already builds the shared `root_logic`, and [the host](../../web/app.js) schedules redraws on demand and chooses WebGPU, WebGL2, or Canvas2D.
 The current editor opens UFO/designspace folders, checks for conflicting source changes on save, offers an editable ZIP when directory writes are unavailable, checkpoints edits in IndexedDB, and exports TTF.
 Keep the [browser runbook](../../web/README.md) as the reference for building, saving, recovering, and running CI locally.
 
@@ -134,7 +134,7 @@ Working-font previews share the desktop compiler's debounce and allow one job in
 A drag defers the next snapshot, and intervening edits coalesce into one request for the latest revision.
 A completed job belongs to the project that started it, even if the user opens another project while it runs.
 The Proof view also dispatches its pinned reading specimens to the worker.
-Snapshot preparation and serialization and indexing of the returned font bytes still use the editor thread. [Font compiler](../../src/font/compiler/mod.rs) · [Browser compiler host](../../src/application/browser.rs) · [Worker](../../web/runtime/export-worker.js)
+Snapshot preparation and serialization and indexing of the returned font bytes still use the editor thread. [Font compiler](../../crates/runebender_core/src/font/compiler/mod.rs) · [Browser compiler host](../../src/application/browser/mod.rs) · [Worker](../../web/runtime/export-worker.js)
 
 The export test pauses the worker while the user undoes an edit and checks which outlines reach the downloaded font.
 The interpolation test holds completed worker replies across undo, redo, and opening a different project before releasing them. [Export regression](../../web/tests/quality.cjs) · [Preview regression](../../web/tests/hoi-editing.cjs)
