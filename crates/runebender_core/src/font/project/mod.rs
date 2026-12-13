@@ -625,15 +625,15 @@ impl Project {
                 .map
                 .iter()
                 .flatten()
-                .map(|m| (f64::from(m.input), f64::from(m.output)))
+                .map(|m| (m.input, m.output))
                 .collect();
             map.sort_by(|a, b| a.0.total_cmp(&b.0));
             let user = super::axis::Axis {
                 name: a.name.clone(),
                 tag: a.tag.clone(),
-                min: f64::from(a.minimum.unwrap_or(a.default)),
-                default: f64::from(a.default),
-                max: f64::from(a.maximum.unwrap_or(a.default)),
+                min: a.minimum.unwrap_or(a.default),
+                default: a.default,
+                max: a.maximum.unwrap_or(a.default),
                 map,
             };
             user.validate().map_err(DesignspaceOpenError::InvalidAxis)?;
@@ -679,13 +679,10 @@ impl Project {
                 .map(|axis| {
                     let dimension = dimensions.iter().find(|d| d.name == axis.name);
                     let value = if let Some(user) = dimension.and_then(|d| d.uservalue) {
-                        axis.user.user_to_normalized(f64::from(user))
+                        axis.user.user_to_normalized(user)
                     } else {
                         axis.user.design_to_normalized(
-                            dimension
-                                .and_then(|d| d.xvalue)
-                                .map(f64::from)
-                                .unwrap_or(axis.default),
+                            dimension.and_then(|d| d.xvalue).unwrap_or(axis.default),
                         )
                     };
                     (axis.name.clone(), value)

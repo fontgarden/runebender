@@ -61,7 +61,7 @@ pub(in crate::font) fn normalize_cross_axis_mappings(
                     dimension.name
                 ));
             }
-            let value = axis.coordinates.design_to_normalized(f64::from(xvalue));
+            let value = axis.coordinates.design_to_normalized(xvalue);
             output.insert(tag, NormalizedCoord::new(value));
         }
         Ok(output)
@@ -585,14 +585,14 @@ impl CanonicalDesignspace {
             let coordinates = Axis {
                 name: axis.name.clone(),
                 tag: axis.tag.clone(),
-                min: f64::from(axis.minimum.unwrap_or(axis.default)),
-                default: f64::from(axis.default),
-                max: f64::from(axis.maximum.unwrap_or(axis.default)),
+                min: axis.minimum.unwrap_or(axis.default),
+                default: axis.default,
+                max: axis.maximum.unwrap_or(axis.default),
                 map: axis
                     .map
                     .iter()
                     .flatten()
-                    .map(|mapping| (f64::from(mapping.input), f64::from(mapping.output)))
+                    .map(|mapping| (mapping.input, mapping.output))
                     .collect(),
             };
             coordinates.validate()?;
@@ -838,6 +838,7 @@ impl CanonicalDesignspace {
                         filename: source.filename.clone(),
                         layer: None,
                         location: export_location(&source.location, &axis_names)?,
+                        ..Default::default()
                     });
                 }
                 SourceOrderEntry::Sparse(layer) => {
@@ -854,6 +855,7 @@ impl CanonicalDesignspace {
                         filename: owner.filename.clone(),
                         layer: Some(layer.name.clone()),
                         location: export_location(&source.location, &axis_names)?,
+                        ..Default::default()
                     });
                 }
             }
@@ -872,6 +874,7 @@ impl CanonicalDesignspace {
                     stylemapstylename: instance.style_map_style_name.clone(),
                     location: export_location(&instance.location, &axis_names)?,
                     lib: instance.lib.clone(),
+                    ..Default::default()
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -896,6 +899,7 @@ impl CanonicalDesignspace {
             sources,
             instances,
             lib: self.lib.clone(),
+            ..Default::default()
         })
     }
 
@@ -1369,8 +1373,8 @@ fn import_location(
             ));
         }
         let value = match (dimension.uservalue, dimension.xvalue) {
-            (Some(value), None) if value.is_finite() => CoordinateValue::User(f64::from(value)),
-            (None, Some(value)) if value.is_finite() => CoordinateValue::Design(f64::from(value)),
+            (Some(value), None) if value.is_finite() => CoordinateValue::User(value),
+            (None, Some(value)) if value.is_finite() => CoordinateValue::Design(value),
             _ => return Err(format!("{context}: invalid coordinate {}", dimension.name)),
         };
         coordinates.push((axis, value));
@@ -1411,8 +1415,8 @@ fn import_rule(
                             axis: axis_ids.get(condition.name.as_str()).copied().ok_or_else(
                                 || format!("rule refers to unknown axis {}", condition.name),
                             )?,
-                            minimum: condition.minimum.map(f64::from),
-                            maximum: condition.maximum.map(f64::from),
+                            minimum: condition.minimum,
+                            maximum: condition.maximum,
                         })
                     })
                     .collect::<Result<Vec<_>, String>>()?;
@@ -1438,15 +1442,15 @@ fn export_axis(axis: &CanonicalAxis) -> Result<norad::designspace::Axis, String>
     Ok(norad::designspace::Axis {
         name: axis.coordinates.name.clone(),
         tag: axis.coordinates.tag.clone(),
-        default: checked_f32("axis default", axis.coordinates.default)?,
+        default: f64::from(checked_f32("axis default", axis.coordinates.default)?),
         hidden: axis.hidden,
         minimum: axis
             .minimum_was_explicit
-            .then(|| checked_f32("axis minimum", axis.coordinates.min))
+            .then(|| checked_f32("axis minimum", axis.coordinates.min).map(f64::from))
             .transpose()?,
         maximum: axis
             .maximum_was_explicit
-            .then(|| checked_f32("axis maximum", axis.coordinates.max))
+            .then(|| checked_f32("axis maximum", axis.coordinates.max).map(f64::from))
             .transpose()?,
         values: None,
         map: (axis.map_was_present || !axis.coordinates.map.is_empty())
@@ -1456,8 +1460,8 @@ fn export_axis(axis: &CanonicalAxis) -> Result<norad::designspace::Axis, String>
                     .iter()
                     .map(|(input, output)| {
                         Ok(norad::designspace::AxisMapping {
-                            input: checked_f32("axis map input", *input)?,
-                            output: checked_f32("axis map output", *output)?,
+                            input: f64::from(checked_f32("axis map input", *input)?),
+                            output: f64::from(checked_f32("axis map output", *output)?),
                         })
                     })
                     .collect::<Result<Vec<_>, String>>()
@@ -1471,6 +1475,7 @@ fn export_axis(axis: &CanonicalAxis) -> Result<norad::designspace::Axis, String>
                 string: label.value.clone(),
             })
             .collect(),
+        ..Default::default()
     })
 }
 
@@ -1487,12 +1492,14 @@ fn export_location(
                 .ok_or("location refers to missing axis")?
                 .to_string();
             let (uservalue, xvalue) = match value {
-                CoordinateValue::User(value) => {
-                    (Some(checked_f32("user coordinate", *value)?), None)
-                }
-                CoordinateValue::Design(value) => {
-                    (None, Some(checked_f32("design coordinate", *value)?))
-                }
+                CoordinateValue::User(value) => (
+                    Some(f64::from(checked_f32("user coordinate", *value)?)),
+                    None,
+                ),
+                CoordinateValue::Design(value) => (
+                    None,
+                    Some(f64::from(checked_f32("design coordinate", *value)?)),
+                ),
             };
             Ok(norad::designspace::Dimension {
                 name,
@@ -1526,11 +1533,11 @@ fn export_rule(
                                     .to_string(),
                                 minimum: condition
                                     .minimum
-                                    .map(|value| checked_f32("rule minimum", value))
+                                    .map(|value| checked_f32("rule minimum", value).map(f64::from))
                                     .transpose()?,
                                 maximum: condition
                                     .maximum
-                                    .map(|value| checked_f32("rule maximum", value))
+                                    .map(|value| checked_f32("rule maximum", value).map(f64::from))
                                     .transpose()?,
                             })
                         })

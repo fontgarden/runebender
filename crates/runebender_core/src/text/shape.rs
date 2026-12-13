@@ -304,9 +304,10 @@ impl ShapingFont {
         {
             for (index, name) in names.iter().enumerate() {
                 if let Ok(index) = u16::try_from(index) {
-                    glyph_classes
-                        .entry(name.clone())
-                        .or_insert_with(|| classes.get(skrifa::raw::types::GlyphId16::new(index)));
+                    let class = classes.get(skrifa::raw::types::GlyphId16::new(index));
+                    if let Ok(class) = u16::try_from(class) {
+                        glyph_classes.entry(name.clone()).or_insert(class);
+                    }
                 }
             }
         }
@@ -364,10 +365,7 @@ impl ShapingFont {
             let bearing = vmtx.side_bearing(glyph_id).unwrap_or_default();
             let deltas = gvar
                 .as_ref()
-                .map(|gvar| gvar.phantom_point_deltas(&glyf, &loca, &coords, glyph_id))
-                .transpose()
-                .map_err(|error| error.to_string())?
-                .flatten();
+                .and_then(|gvar| gvar.phantom_point_deltas(&glyf, &loca, &coords, glyph_id));
             // The third phantom point is the vertical origin.
             let delta = deltas.map_or(0, |points| points[2].y.to_i32());
             let origin = i32::from(bbox_top) + i32::from(bearing) + delta;

@@ -324,7 +324,6 @@ mod tests {
                 &[skrifa::raw::types::F2Dot14::from_f32(0.5)],
                 gid,
             )
-            .unwrap()
             .unwrap()[2]
             .y;
         assert_eq!(origin.to_i32(), 50);

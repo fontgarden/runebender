@@ -16,24 +16,24 @@ members = ["crates/nufo", "crates/runebender_core", "crates/runebender_editor"]
 [dependencies]
 runebender_core = { path = "crates/runebender_core" }
 # Font sources and interchange
-babelfont = { version = "=0.2.5", default-features = false, features = ["types", "glyphs", "fontir"] }
+babelfont = { version = "=0.2.6", default-features = false, features = ["types", "glyphs", "fontir", "ttf"] }
 csv = "1.4"
 glyphslib = "=0.4.1"
-glyphs-reader = "=1.0.0"
-norad = "0.18"
+glyphs-reader = "=2.0.0"
+norad = "0.19"
 nufo = { path = "crates/nufo" }
 plist = { version = "1.4", features = ["serde"] }
-quick-xml = { version = "0.41", features = ["serialize"] }
+quick-xml = { version = "0.42", features = ["serialize"] }
 
 # Font compilation and shaping
-fea-rs = "=1.0.0"
-fontbe = "=1.0.0"
-fontc = { version = "=1.0.0", default-features = false }
-fontdrasil = "=1.0.0"
-fontir = "=1.0.0"
+fea-rs = "=2.0.0"
+fontbe = "=2.0.0"
+fontc = { version = "=2.0.1", default-features = false }
+fontdrasil = "=2.0.0"
+fontir = "=2.0.0"
 harfrust = "0.5"
-skrifa = "0.46.2"
-write-fonts = "0.52"
+skrifa = "0.49.0"
+write-fonts = "0.55"
 
 # Outlines and images
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

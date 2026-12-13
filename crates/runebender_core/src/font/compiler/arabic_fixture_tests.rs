@@ -384,7 +384,7 @@ fn ligature_carets(bytes: &[u8]) -> Vec<(u16, Vec<i16>)> {
                     CaretValue::Format2(_) => i16::MIN,
                 })
                 .collect();
-            (glyph.to_u16(), carets)
+            (u16::try_from(glyph.to_u32()).expect("16-bit glyph id"), carets)
         })
         .collect()
 }

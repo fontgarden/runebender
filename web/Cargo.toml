@@ -88,7 +88,7 @@ masonry = { git = "https://github.com/eliheuer/xilem", rev = "0b0b5e754ed7e024b9
 wasm-bindgen = "=0.2.127"
 console_error_panic_hook = "0.1.7"
 runebender = { path = "..", default-features = false, features = ["woff2"] }
-norad = "0.18"
+norad = "0.19"
 regex = "1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
@@ -99,7 +99,7 @@ base64 = "0.22.1"
 # Review proof drawings are keyed by the same digest as the native editor.
 sha2 = "0.10"
 # Shared empty-cell reference outlines use the native editor's existing font reader.
-skrifa = "0.46.2"
+skrifa = "0.49.0"
 toml = "0.8"
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
 # The desktop's neural proof strip and its tracer are pure Rust and compile for the browser.

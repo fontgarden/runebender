@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 kurbo = "0.13"
-norad = "0.18"
+norad = "0.19"
 plist = { version = "1.4", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 

@@ -195,10 +195,8 @@ The Metal renderer still pulls in `block` 0.1.6.
 Runebender pins the [reviewed rust-block change](https://github.com/vaimeai/rust-block/commit/b88ec0fad1ed2a675bef651e8e23d49b649ba0be) that gives its external static an inhabited C-compatible representation.
 Remove the patch when Metal no longer depends on this crate or its upstream publishes a compatible fix.
 
-The native and browser lockfiles still resolve Norad 0.18 and quick-xml 0.38 for Runebender and the pinned fontc UFO adapter.
-[Norad 0.19.0](https://github.com/linebender/norad/releases/tag/v0.19.0) already moved to quick-xml 0.42 and changed parts of its Designspace API.
-Update the direct UFO adapters and the fontc dependency chain before removing the [advisory exceptions](../../../.github/deny.toml) for [RUSTSEC-2026-0194](https://rustsec.org/advisories/RUSTSEC-2026-0194.html) and [RUSTSEC-2026-0195](https://rustsec.org/advisories/RUSTSEC-2026-0195.html).
-Validate UFO and Designspace round trips, including exact layer data and named instance locations, and audit both lockfiles for the affected version.
+The native and browser lockfiles now resolve Norad 0.19, `quick-xml` 0.42, `babelfont` 0.2.6, and `fontc` 2.0.1.
+That removes `quick-xml` 0.38 and the temporary [advisory exceptions](../../../.github/deny.toml) for [RUSTSEC-2026-0194](https://rustsec.org/advisories/RUSTSEC-2026-0194.html) and [RUSTSEC-2026-0195](https://rustsec.org/advisories/RUSTSEC-2026-0195.html).
 
 The app's comment-preserving installer still pins `toml_edit` 0.20.2.
 Recheck its installer tests and the combined dependency graph before aligning that pin with the browser's 0.22.27 generation.

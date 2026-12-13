@@ -380,11 +380,7 @@ fn rule_substitute_switches_past_the_condition() {
             conditions: vec![norad::designspace::Condition {
                 name: axis.name.clone(),
                 minimum: Some(500.0),
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    reason = "designspace axis values are written as f32"
-                )]
-                maximum: Some(axis.max as f32),
+                maximum: Some(axis.max),
             }],
         }],
         substitutions: vec![norad::designspace::Substitution {

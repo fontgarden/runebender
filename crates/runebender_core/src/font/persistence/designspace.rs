@@ -84,12 +84,12 @@ impl CheckedDesignspace {
                         continue;
                     }
                     let directives = match element.name().as_ref() {
-                        b"source" => {
+                        "source" => {
                             let index = source;
                             source += 1;
                             self.directives.sources.get(index)
                         }
-                        b"instance" => {
+                        "instance" => {
                             let index = instance;
                             instance += 1;
                             self.directives.instances.get(index)
@@ -155,8 +155,7 @@ pub(crate) fn parse_checked(xml: &str) -> Result<CheckedDesignspace, String> {
         let event = reader.read_event().map_err(|error| error.to_string())?;
         match &event {
             Event::Start(element) | Event::Empty(element) => {
-                let name = String::from_utf8(element.name().as_ref().to_vec())
-                    .map_err(|error| error.to_string())?;
+                let name = element.name().as_ref().to_owned();
                 // Arbitrary plist metadata has its own parser and must remain opaque here.
                 if !parents.iter().any(|parent| parent == "lib") {
                     let parent = parents.last().map(String::as_str).unwrap_or("");
@@ -225,8 +224,7 @@ pub(crate) fn parse_checked(xml: &str) -> Result<CheckedDesignspace, String> {
                     };
                     for attribute in element.attributes() {
                         let attribute = attribute.map_err(|error| error.to_string())?;
-                        let key = std::str::from_utf8(attribute.key.as_ref())
-                            .map_err(|error| error.to_string())?;
+                        let key = attribute.key.as_ref();
                         if !attributes.contains(&key) {
                             return Err(format!("unsupported Designspace attribute {name}/{key}"));
                         }
@@ -243,10 +241,7 @@ pub(crate) fn parse_checked(xml: &str) -> Result<CheckedDesignspace, String> {
                         .contains(&key)
                         {
                             let value = attribute
-                                .decoded_and_normalized_value(
-                                    quick_xml::XmlVersion::Implicit1_0,
-                                    reader.decoder(),
-                                )
+                                .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                 .map_err(|error| error.to_string())?;
                             let precise =
                                 value.parse::<f64>().map_err(|error| error.to_string())?;
@@ -315,8 +310,8 @@ fn read_directive(
         .as_ref()
         .map(|a| (a.key.as_ref(), a.value.as_ref()))
     {
-        Some((b"copy", value @ (b"0" | b"1"))) if attributes.next().is_none() => {
-            Ok(Some(make_directive(value == b"1")))
+        Some(("copy", value @ ("0" | "1"))) if attributes.next().is_none() => {
+            Ok(Some(make_directive(value == "1")))
         }
         _ => Err(format!("unsupported Designspace directive {parent}/{name}")),
     }
@@ -325,8 +320,8 @@ fn read_directive(
 fn read_empty_directive(reader: &mut quick_xml::Reader<&[u8]>, name: &str) -> Result<(), String> {
     loop {
         match reader.read_event().map_err(|error| error.to_string())? {
-            Event::Text(text) if text.iter().all(u8::is_ascii_whitespace) => {}
-            Event::End(end) if end.name().as_ref() == name.as_bytes() => return Ok(()),
+            Event::Text(text) if text.as_ref().trim().is_empty() => {}
+            Event::End(end) if end.name().as_ref() == name => return Ok(()),
             _ => return Err(format!("Designspace directive {name} must be empty")),
         }
     }

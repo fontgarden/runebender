@@ -1101,16 +1101,16 @@ pub fn to_ufo_files(folder: &Path) -> Result<ConversionResult, String> {
             document.axes.push(norad::designspace::Axis {
                 name: axis.name.clone(),
                 tag: axis.tag.clone(),
-                minimum: Some(narrow(axis.minimum)),
-                default: narrow(axis.default),
-                maximum: Some(narrow(axis.maximum)),
+                minimum: Some(f64::from(narrow(axis.minimum))),
+                default: f64::from(narrow(axis.default)),
+                maximum: Some(f64::from(narrow(axis.maximum))),
                 hidden: axis.hidden,
                 map: (!axis.mapping.is_empty()).then(|| {
                     axis.mapping
                         .iter()
                         .map(|&(input, output)| norad::designspace::AxisMapping {
-                            input: narrow(input),
-                            output: narrow(output),
+                            input: f64::from(narrow(input)),
+                            output: f64::from(narrow(output)),
                         })
                         .collect()
                 }),
@@ -1257,7 +1257,7 @@ pub fn to_ufo_files(folder: &Path) -> Result<ConversionResult, String> {
                     .iter()
                     .map(|axis| norad::designspace::Dimension {
                         name: axis.name.clone(),
-                        xvalue: Some(narrow(source.location[&axis.name])),
+                        xvalue: Some(f64::from(narrow(source.location[&axis.name]))),
                         ..Default::default()
                     })
                     .collect(),

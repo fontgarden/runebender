@@ -4,14 +4,13 @@
 //! Complete the Babelfont IR source with UFO classes, instance names and Designspace substitutions.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::mpsc;
 
 use super::metadata::{FONT_INFO_OVERRIDES_KEY, FontInfoOverrides};
 use babelfont::convertors::fontir::{BabelfontIrSource, CompilationOptions};
 use fontdrasil::{coords::NormalizedLocation, orchestration::Work, types::GlyphName};
 use fontir::{
-    error::{BadSource, Error},
+    error::Error,
     ir::VariableFeature,
     orchestration::{Context, Flags, IrWork, WorkId},
     source::Source,
@@ -89,9 +88,12 @@ pub(super) fn materialize_static_rules(bytes: &[u8]) -> Result<Vec<u8>, String> 
         .feature_table_substitution
         .as_ref()
         .ok_or("compiled static rule has no alternate features")?;
+    let feature_list = gsub
+        .feature_list
+        .as_mut()
+        .ok_or("compiled static rule is missing a GSUB feature list")?;
     for replacement in &table.substitutions {
-        let feature = gsub
-            .feature_list
+        let feature = feature_list
             .feature_records
             .get_mut(usize::from(replacement.feature_index))
             .ok_or("compiled static rule references a missing feature")?;
@@ -326,7 +328,7 @@ impl Work<Context, WorkId, Error> for MetadataWork {
                     if let Some(name) = name {
                         metadata
                             .names
-                            .insert(fontir::ir::NameKey::new(id, name), name.to_owned());
+                            .insert(fontir::ir::NameKey::new(id), name.to_owned());
                     }
                 }
                 metadata.misc.us_weight_class = style.weight;
@@ -340,7 +342,7 @@ impl Work<Context, WorkId, Error> for MetadataWork {
                     SelectionFlags::from_bits_truncate(style.selection);
             }
             if let Some(stat_plan) = &self.stat_plan {
-                super::stat::register_names(stat_plan, &mut metadata);
+                super::stat::apply_to_metadata(stat_plan, &mut metadata)?;
             }
             context.static_metadata.set(metadata);
         }
@@ -349,9 +351,6 @@ impl Work<Context, WorkId, Error> for MetadataWork {
 }
 
 impl Source for CompilerSource {
-    fn new(path: &Path) -> Result<Self, Error> {
-        Err(BadSource::custom(path, "compiler source requires an in-memory snapshot").into())
-    }
     fn create_static_metadata_work(&self) -> Result<Box<IrWork>, Error> {
         let inner = self.inner.create_static_metadata_work()?;
         let build_vertical = self.vertical_metrics.is_authored();

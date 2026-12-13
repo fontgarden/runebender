@@ -6,16 +6,11 @@
 //! Mirrors the `glyphsLib` / `fontc` automatic and manual STAT derivation rules so variable fonts
 //! authored with Glyphs variable export settings carry style-linked axis value records.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 
-use fontir::ir::{NameKey, StaticMetadata};
+use fontir::ir::{AxisValueLabel, StatAxis, StaticMetadata};
 use serde::{Deserialize, Serialize};
-use skrifa::raw::{FontRef, TableProvider as _};
-use write_fonts::{
-    FontBuilder,
-    tables::stat::{AxisRecord, AxisValue, AxisValueTableFlags, Stat},
-    types::{Fixed, NameId, Tag},
-};
+use write_fonts::types::Tag;
 
 use super::super::model::designspace::{CanonicalAxis, CanonicalCompilerStructure};
 
@@ -408,146 +403,44 @@ pub(super) fn derive_from_structure(structure: &CanonicalCompilerStructure) -> O
     })
 }
 
-/// Register any missing STAT axis, value, and fallback names in `StaticMetadata` before `name`
-/// table compilation, following `fontTools` / `fontc` ID allocation order.
-pub(super) fn register_names(plan: &StatPlan, metadata: &mut StaticMetadata) {
+/// Populate `StaticMetadata`'s native `fontir 2.0` STAT axes and elided fallback name so
+/// `fontbe 2.0`'s `StatWork` emits the STAT table (while preserving FEA `table STAT` precedence).
+pub(super) fn apply_to_metadata(
+    plan: &StatPlan,
+    metadata: &mut StaticMetadata,
+) -> Result<(), fontir::error::Error> {
     if plan.axes.is_empty() {
-        return;
+        return Ok(());
     }
-    let mut name_id_gen = metadata
-        .names
-        .keys()
-        .map(|key| key.name_id.to_u16())
-        .max()
-        .unwrap_or(255)
-        .max(255);
-    let mut reusable: HashMap<String, BTreeSet<NameId>> = HashMap::new();
-    for (key, value) in &metadata.names {
-        reusable
-            .entry(value.clone())
-            .or_default()
-            .insert(key.name_id);
-    }
-    let mut new_names = Vec::new();
-    let mut register_if_new = |name: &str, min_id: NameId| {
-        if reusable
-            .get(name)
-            .is_some_and(|ids| ids.last().is_some_and(|id| *id >= min_id))
-        {
-            return;
-        }
-        name_id_gen += 1;
-        let name_id = NameId::new(name_id_gen);
-        reusable
-            .entry(name.to_owned())
-            .or_default()
-            .insert(name_id);
-        new_names.push((NameKey::new(name_id, name), name.to_owned()));
-    };
-    let any_id = NameId::new(0);
-    let font_specific_id = NameId::new(256);
-    if let Some(fallback) = plan.elided_fallback_name.as_deref() {
-        register_if_new(fallback, any_id);
-    }
+    let mut stat_axes = Vec::with_capacity(plan.axes.len());
     for axis in &plan.axes {
-        register_if_new(&axis.name, font_specific_id);
-        for label in &axis.labels {
-            register_if_new(&label.name, any_id);
-        }
+        let tag: Tag = axis.tag.parse().map_err(|_| {
+            fontir::error::BadSource::custom(
+                "STAT",
+                format!("invalid STAT axis tag {}", axis.tag),
+            )
+        })?;
+        let labels = axis
+            .labels
+            .iter()
+            .map(|label| AxisValueLabel {
+                name: label.name.clone(),
+                value: label.value.into(),
+                min_value: label.min_value.map(Into::into),
+                max_value: label.max_value.map(Into::into),
+                linked_value: label.linked_value.map(Into::into),
+                elidable: label.elidable,
+                older_sibling: label.older_sibling,
+            })
+            .collect();
+        stat_axes.push(StatAxis {
+            tag,
+            name: axis.name.clone(),
+            labels,
+        });
     }
-    metadata.names.extend(new_names);
-}
-
-/// Replace an unpopulated compiled `STAT` table with the derived axis value records.
-///
-/// If the compiled font already has axis value records (for example from a FEA `table STAT`
-/// block), the existing table is left intact.
-pub(super) fn apply_table(bytes: Vec<u8>, plan: &StatPlan) -> Result<Vec<u8>, String> {
-    if plan.axes.is_empty() {
-        return Ok(bytes);
-    }
-    let font = FontRef::new(&bytes).map_err(|error| error.to_string())?;
-    if font
-        .stat()
-        .ok()
-        .is_some_and(|stat| stat.axis_value_count() > 0)
-    {
-        return Ok(bytes);
-    }
-    let name_table = font.name().map_err(|error| error.to_string())?;
-    let mut by_string: HashMap<String, BTreeSet<NameId>> = HashMap::new();
-    for record in name_table.name_record() {
-        if let Ok(text) = record.string(name_table.string_data()) {
-            by_string
-                .entry(text.to_string())
-                .or_default()
-                .insert(record.name_id());
-        }
-    }
-    let reusable_names: HashMap<&str, NameId> = by_string
-        .iter()
-        .filter_map(|(name, ids)| {
-            ids.range(NameId::new(256)..)
-                .next()
-                .map(|id| (name.as_str(), *id))
-        })
-        .collect();
-    let any_names: HashMap<&str, NameId> = by_string
-        .iter()
-        .filter_map(|(name, ids)| ids.first().map(|id| (name.as_str(), *id)))
-        .collect();
-
-    let mut design_axes = Vec::with_capacity(plan.axes.len());
-    let mut axis_values = Vec::new();
-    for (idx, axis) in plan.axes.iter().enumerate() {
-        let axis_index = u16::try_from(idx).map_err(|_| "STAT axis count exceeds u16")?;
-        let tag: Tag = axis
-            .tag
-            .parse()
-            .map_err(|_| format!("invalid STAT axis tag {}", axis.tag))?;
-        let axis_name_id = reusable_names
-            .get(axis.name.as_str())
-            .copied()
-            .ok_or_else(|| format!("missing registered STAT axis name {:?}", axis.name))?;
-        design_axes.push(AxisRecord::new(tag, axis_name_id, axis_index));
-        for label in &axis.labels {
-            let Some(name_id) = any_names.get(label.name.as_str()).copied() else {
-                continue;
-            };
-            let mut flags = AxisValueTableFlags::empty();
-            if label.elidable {
-                flags |= AxisValueTableFlags::ELIDABLE_AXIS_VALUE_NAME;
-            }
-            if label.older_sibling {
-                flags |= AxisValueTableFlags::OLDER_SIBLING_FONT_ATTRIBUTE;
-            }
-            let value = Fixed::from_f64(label.value);
-            let record = if let Some(linked) = label.linked_value {
-                AxisValue::format_3(axis_index, flags, name_id, value, Fixed::from_f64(linked))
-            } else if label.min_value.is_some() || label.max_value.is_some() {
-                let min = label.min_value.map_or(Fixed::MIN, Fixed::from_f64);
-                let max = label.max_value.map_or(Fixed::MAX, Fixed::from_f64);
-                AxisValue::format_2(axis_index, flags, name_id, value, min, max)
-            } else {
-                AxisValue::format_1(axis_index, flags, name_id, value)
-            };
-            axis_values.push(record);
-        }
-    }
-
-    let elided_fallback_name_id = plan
-        .elided_fallback_name
-        .as_deref()
-        .and_then(|name| any_names.get(name).copied())
-        .unwrap_or(NameId::SUBFAMILY_NAME);
-
-    let stat = Stat::new(design_axes, axis_values, elided_fallback_name_id);
-    let mut builder = FontBuilder::new();
-    builder
-        .add_table(&stat)
-        .map_err(|error| error.to_string())?;
-    builder.copy_missing_tables(font);
-    Ok(builder.build())
+    metadata.set_stat(stat_axes, plan.elided_fallback_name.clone());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -680,7 +573,9 @@ unitsPerEm = 1000;
                     v.flags().bits(),
                     Some(v.linked_value().to_f64()),
                 )),
-                other => panic!("unexpected STAT format: {other:?}"),
+                AxisValue::Format2(_) | AxisValue::Format4(_) => {
+                    panic!("unexpected STAT axis value format");
+                }
             }
         }
         assert_eq!(

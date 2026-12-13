@@ -169,17 +169,17 @@ pub fn import_project(path: &Path) -> Result<crate::font::project::Project, Stri
                     return Err("axis map entries must be [user, design] pairs".into());
                 }
                 map.push(AxisMapping {
-                    input: coordinate(&pair[0])?,
-                    output: coordinate(&pair[1])?,
+                    input: f64::from(coordinate(&pair[0])?),
+                    output: f64::from(coordinate(&pair[1])?),
                 });
             }
         }
         doc.axes.push(Axis {
             name,
             tag: tag.into(),
-            minimum: Some(coordinate(&axis["min"])?),
-            default: coordinate(&axis["default"])?,
-            maximum: Some(coordinate(&axis["max"])?),
+            minimum: Some(f64::from(coordinate(&axis["min"])?)),
+            default: f64::from(coordinate(&axis["default"])?),
+            maximum: Some(f64::from(coordinate(&axis["max"])?)),
             map: (!map.is_empty()).then_some(map),
             hidden: axis["hidden"].as_bool().unwrap_or(false),
             ..Default::default()
@@ -198,7 +198,7 @@ pub fn import_project(path: &Path) -> Result<crate::font::project::Project, Stri
             .map(|(axis, value)| {
                 Ok(Dimension {
                     name: axis.name.clone(),
-                    xvalue: Some(coordinate(&Value::from(*value))?),
+                    xvalue: Some(f64::from(coordinate(&Value::from(*value))?)),
                     ..Default::default()
                 })
             })

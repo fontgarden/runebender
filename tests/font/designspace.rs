@@ -18,7 +18,7 @@ use runebender::font::project::{Project, SourceInput};
 use runebender::font::var_model::Location;
 use runebender::font::variable::{LayerId, SourceId};
 
-fn dimension(name: &str, user: Option<f32>, design: Option<f32>) -> Dimension {
+fn dimension(name: &str, user: Option<f64>, design: Option<f64>) -> Dimension {
     Dimension {
         name: name.into(),
         uservalue: user,
@@ -64,6 +64,7 @@ fn fixture() -> DesignSpaceDocument {
                     language: "de".into(),
                     string: "Strichstärke".into(),
                 }],
+                ..Default::default()
             },
             Axis {
                 name: "Width".into(),
@@ -75,6 +76,7 @@ fn fixture() -> DesignSpaceDocument {
                 values: None,
                 map: None,
                 label_names: Vec::new(),
+                ..Default::default()
             },
         ],
         axis_mappings: Some(AxisMappings::default()),
@@ -115,6 +117,7 @@ fn fixture() -> DesignSpaceDocument {
                     dimension("Weight", None, Some(100.0)),
                     dimension("Width", Some(100.0), None),
                 ],
+                ..Default::default()
             },
             Source {
                 familyname: Some("Canonical Fixture".into()),
@@ -126,6 +129,7 @@ fn fixture() -> DesignSpaceDocument {
                     dimension("Weight", None, Some(500.0)),
                     dimension("Width", Some(110.0), None),
                 ],
+                ..Default::default()
             },
             Source {
                 familyname: Some("Canonical Fixture".into()),
@@ -137,6 +141,7 @@ fn fixture() -> DesignSpaceDocument {
                     dimension("Weight", None, Some(1000.0)),
                     dimension("Width", Some(125.0), None),
                 ],
+                ..Default::default()
             },
         ],
         instances: vec![Instance {
@@ -152,8 +157,10 @@ fn fixture() -> DesignSpaceDocument {
                 dimension("Width", None, Some(115.0)),
             ],
             lib: instance_lib,
+            ..Default::default()
         }],
         lib,
+        ..Default::default()
     }
 }
 

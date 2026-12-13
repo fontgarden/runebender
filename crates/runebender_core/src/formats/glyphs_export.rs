@@ -122,10 +122,22 @@ pub(super) fn write_back_document(
                 .sources
                 .iter()
                 .filter(|s| s.layer.is_some())
-                .filter_map(|s| s.location.iter().find(|d| d.name == axis.name)?.xvalue);
+                .filter_map(|s| {
+                    s.location
+                        .iter()
+                        .find(|d| d.name == axis.name)?
+                        .xvalue
+                        .map(narrow)
+                });
             let mapping = super::glyphs_import::axis_mapping(&font, i);
             let (min, default, max) = super::glyphs_import::axis_limits(&font, i, sparse, &mapping);
-            if (Some(min), default, Some(max)) != (axis.minimum, axis.default, axis.maximum) {
+            if (Some(min), default, Some(max))
+                != (
+                    axis.minimum.map(narrow),
+                    narrow(axis.default),
+                    axis.maximum.map(narrow),
+                )
+            {
                 return Err(format!(
                     "{} limits require a matching Glyphs master, origin, sparse location or virtual master",
                     axis.name
@@ -534,16 +546,18 @@ fn merge_designspace(
                             instance.name
                         )
                     })?;
-                let value = dimension
-                    .xvalue
-                    .filter(|value| value.is_finite())
-                    .filter(|_| dimension.yvalue.is_none() && dimension.uservalue.is_none())
-                    .ok_or_else(|| {
-                        format!(
-                            "Glyphs instance {} needs a design coordinate on {axis_name}",
-                            instance.name
-                        )
-                    })?;
+                let value = narrow(
+                    dimension
+                        .xvalue
+                        .filter(|value| value.is_finite())
+                        .filter(|_| dimension.yvalue.is_none() && dimension.uservalue.is_none())
+                        .ok_or_else(|| {
+                            format!(
+                                "Glyphs instance {} needs a design coordinate on {axis_name}",
+                                instance.name
+                            )
+                        })?,
+                );
                 if instance.axes_values.get(index).copied().unwrap_or_default() != value {
                     if instance.axes_values.len() <= index {
                         instance.axes_values.resize(index + 1, 0.0);
@@ -630,7 +644,7 @@ fn merge_axes(
             .map
             .iter()
             .flatten()
-            .map(|pair| (pair.input, pair.output))
+            .map(|pair| (narrow(pair.input), narrow(pair.output)))
             .collect();
         if old_map != requested {
             if requested
@@ -749,6 +763,7 @@ fn design_location(
                 })
                 .and_then(|dimension| dimension.xvalue)
                 .filter(|value| value.is_finite())
+                .map(narrow)
                 .ok_or_else(|| format!("missing finite Glyphs design coordinate for {name}"))
         })
         .collect()
@@ -2361,7 +2376,10 @@ fn merge_bracket_structure(
             {
                 return Err(format!("ambiguous bracket bounds for {name}"));
             }
-            bounds[index] = (condition.minimum, condition.maximum);
+            bounds[index] = (
+                condition.minimum.map(narrow),
+                condition.maximum.map(narrow),
+            );
         }
         while bounds.last() == Some(&(None, None)) {
             bounds.pop();

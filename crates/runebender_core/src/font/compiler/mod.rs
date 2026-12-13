@@ -545,13 +545,6 @@ impl CompiledFont {
             .then(|| varc::Plan::take(&mut font))
             .transpose()?;
         let static_rules = font.format_specific.contains_key(source::STATIC_RULES_KEY);
-        let stat_plan: Option<stat::StatPlan> = font
-            .format_specific
-            .get(stat::STAT_PLAN_KEY)
-            .cloned()
-            .map(serde_json::from_value)
-            .transpose()
-            .map_err(|error| error.to_string())?;
         let mut compiler_options = fontc::Options::default();
         if font
             .format_specific
@@ -569,10 +562,6 @@ impl CompiledFont {
             source::materialize_static_rules(&bytes)?
         } else {
             bytes
-        };
-        let bytes = match &stat_plan {
-            Some(plan) => stat::apply_table(bytes, plan)?,
-            None => bytes,
         };
         let bytes = match varc {
             Some((plan, output)) => {
@@ -1042,7 +1031,7 @@ impl Project {
                 if glyph.production_name.is_none()
                     && let Some(data) = &glyph_data
                 {
-                    let codepoints = glyph.codepoints.iter().copied().collect();
+                    let codepoints = glyph.codepoints.to_vec();
                     glyph.production_name = data
                         .query(&glyph.name, Some(&codepoints))
                         .and_then(|info| info.production_name)
