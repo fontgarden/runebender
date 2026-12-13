@@ -26,9 +26,7 @@ use masonry::widgets::{
 };
 
 use crate::application::design::theme::Palette;
-use crate::application::design::{
-    Alpha, INPUT_BASELINE_OFFSET, INPUT_HORIZONTAL_INSET, INPUT_INSET,
-};
+use crate::application::design::{Alpha, INPUT_HORIZONTAL_INSET};
 
 /// The stock widget properties for `pal`.
 pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
@@ -105,26 +103,21 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
         properties.insert_stack::<Button>(stack);
     }
 
+    let (field_outline, width) = pal.field_border(false);
     let field_stroke = BorderWidth {
-        width: Length::px(pal.field_stroke),
+        width: Length::px(width),
     };
-    let field_extra_stroke = pal.stroke_emphasis - pal.field_stroke;
-    let field_focus_reserve = field_extra_stroke.max(0.0);
-    let spare =
-        pal.layout.control_height - pal.typography.body_line_height() - 2.0 * pal.field_stroke;
-    let vertical_inset = (spare * 0.5).min(INPUT_INSET).max(field_focus_reserve);
-    let horizontal_inset = INPUT_HORIZONTAL_INSET.max(field_focus_reserve);
-    let baseline = (vertical_inset - field_focus_reserve).clamp(0.0, INPUT_BASELINE_OFFSET);
-    let input_padding = |extra_stroke| Padding {
-        left: Length::px(horizontal_inset - extra_stroke),
-        right: Length::px(horizontal_inset - extra_stroke),
-        top: Length::px(vertical_inset + baseline - extra_stroke),
-        bottom: Length::px(vertical_inset - baseline - extra_stroke),
-    };
-    properties.insert::<TextInput, _>(input_padding(0.0));
+    let spare = pal.layout.control_height - pal.typography.body_line_height() - 2.0 * width;
+    let vertical_inset = (spare * 0.5).max(0.0);
+    properties.insert::<TextInput, _>(Padding {
+        left: Length::px(INPUT_HORIZONTAL_INSET),
+        right: Length::px(INPUT_HORIZONTAL_INSET),
+        top: Length::px(vertical_inset),
+        bottom: Length::px(vertical_inset),
+    });
     properties.insert::<TextInput, _>(Background::Color(pal.field()));
     properties.insert::<TextInput, _>(BorderColor {
-        color: pal.field_outline,
+        color: field_outline,
     });
     properties.insert::<TextInput, _>(field_stroke);
     properties.insert::<TextInput, _>(control_radius);
@@ -133,9 +126,12 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     properties.insert::<TextInput, _>(text_selection);
     {
         let mut stack = PropertyStack::new();
+        // Focus changes the outline color. The stroke and text geometry are shared.
         stack.push_layer(
             Selector::new().with_focused(true),
-            (focus, focus_stroke, input_padding(field_extra_stroke)),
+            BorderColor {
+                color: pal.field_border(true).0,
+            },
         );
         // A recessed field keeps its dark face when the neutral control fill would brighten it.
         let field = pal.field();
@@ -380,12 +376,13 @@ mod tests {
                 )
             };
             let rest = outline(&harness);
+            assert_eq!(rest, (pal.field_outline, Length::px(pal.field_stroke)));
             let bounds = geometry(&harness);
             harness.focus_on(Some(text_id));
             assert_eq!(
                 outline(&harness),
-                (pal.focus_ring, Length::px(pal.stroke_emphasis)),
-                "{theme} field focus",
+                (pal.focus_ring, rest.1),
+                "{theme} field focus must change only the outline color",
             );
             assert_eq!(geometry(&harness), bounds, "{theme} text moved on focus");
             harness.focus_on(None);

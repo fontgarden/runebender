@@ -121,17 +121,33 @@ impl PreservedFiles {
             let mut contents: BTreeMap<String, PathBuf> = plist::from_file(&contents_path)
                 .map_err(|error| format!("{}: {error}", contents_path.display()))?;
             let mut moves = Vec::new();
-            for glyph in layer.iter() {
-                let key = (layer.name().to_string(), glyph.name().to_string());
-                let Some(desired) = self.glif_paths.get(&key) else {
+            let layer_name = layer.name().to_string();
+            let preserved_path =
+                |name: &String| self.glif_paths.get(&(layer_name.clone(), name.clone()));
+            // A fresh Norad font assigns filenames without the original contents.plist.
+            // Reserve the original destinations before assigning names to new glyphs.
+            let reserved: HashSet<_> = contents
+                .keys()
+                .filter_map(preserved_path)
+                .map(|path| path.to_string_lossy().to_lowercase())
+                .collect();
+            let mut taken = reserved.clone();
+            taken.extend(
+                contents
+                    .values()
+                    .map(|path| path.to_string_lossy().to_lowercase()),
+            );
+            for (name, current) in &contents {
+                let desired = if let Some(desired) = preserved_path(name) {
+                    validate_relative_file(desired)?;
+                    desired.clone()
+                } else if reserved.contains(&current.to_string_lossy().to_lowercase()) {
+                    next_glif_filename(&current.to_string_lossy(), &mut taken).into()
+                } else {
                     continue;
                 };
-                validate_relative_file(desired)?;
-                let current = contents
-                    .get(glyph.name().as_str())
-                    .ok_or_else(|| format!("missing staged path for glyph {:?}", glyph.name()))?;
-                if current != desired {
-                    moves.push((glyph.name().to_string(), current.clone(), desired.clone()));
+                if *current != desired {
+                    moves.push((name.clone(), current.clone(), desired));
                 }
             }
             if moves.is_empty() {
@@ -213,6 +229,27 @@ impl PreservedFiles {
         }
         Ok(())
     }
+}
+
+/// Reserve a generated filename using the same collision rules on disk and in memory.
+fn next_glif_filename(generated: &str, taken: &mut HashSet<String>) -> String {
+    const EXTENSION: &str = ".glif";
+    if taken.insert(generated.to_lowercase()) {
+        return generated.to_owned();
+    }
+    let stem = generated.strip_suffix(EXTENSION).unwrap_or(generated);
+    for counter in 1usize.. {
+        let suffix = format!("{counter:03}{EXTENSION}");
+        let mut end = stem.len().min(255 - suffix.len());
+        while !stem.is_char_boundary(end) {
+            end -= 1;
+        }
+        let candidate = format!("{}{suffix}", &stem[..end]);
+        if taken.insert(candidate.to_lowercase()) {
+            return candidate;
+        }
+    }
+    unreachable!("a finite set cannot exhaust GLIF filenames")
 }
 
 /// One fully decoded UFO source in a filesystem import plan.
@@ -1363,6 +1400,45 @@ mod tests {
         assert!(
             error.contains("oversized.bin") && error.contains("32 MiB"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn full_save_reserves_existing_glif_paths_when_adding_missing_glyphs() {
+        let scratch = Scratch::new("generated-glif-path");
+        let ufo = scratch.0.join("Regular.ufo");
+        write_ufo(&ufo, "Regular", false);
+        let layer = ufo.join("glyphs");
+        let contents = layer.join("contents.plist");
+        let preserved = layer.join("alef-ar.glif");
+        fs::rename(layer.join("A.custom-name.glif"), &preserved).unwrap();
+        plist::to_file_xml(&contents, &BTreeMap::from([("A", "alef-ar.glif")])).unwrap();
+        let original = fs::read(&preserved).unwrap();
+
+        let mut project = Project::load(&ufo).unwrap();
+        let (added, _) = project
+            .add_missing_document_glyphs(&[("alef-ar".into(), Some(0x0627))], 500.0)
+            .unwrap();
+        assert_eq!(added, 1);
+        project.save().unwrap();
+        let saved: BTreeMap<String, String> = plist::from_file(&contents).unwrap();
+        assert_eq!(saved["A"], "alef-ar.glif");
+        assert_eq!(saved["alef-ar"], "alef-ar001.glif");
+        assert_eq!(fs::read(&preserved).unwrap(), original);
+        let font = norad::Font::load(&ufo).unwrap();
+        assert!(
+            font.get_glyph("alef-ar")
+                .unwrap()
+                .codepoints
+                .contains('\u{0627}')
+        );
+
+        // A later full save keeps the generated filename as well.
+        project.mark_sources_unsaved();
+        project.save().unwrap();
+        assert_eq!(
+            plist::from_file::<_, BTreeMap<String, String>>(&contents).unwrap(),
+            saved
         );
     }
 

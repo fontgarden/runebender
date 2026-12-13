@@ -625,13 +625,7 @@ fn encode_ufo(
                         .ok_or_else(|| format!("{directory}: glyph {glyph_name:?} has no file"))?
                         .to_string_lossy()
                         .into_owned();
-                    let mut candidate = generated.clone();
-                    let mut counter = 1;
-                    while !taken.insert(candidate.to_lowercase()) {
-                        let stem = generated.strip_suffix(".glif").unwrap_or(&generated);
-                        candidate = format!("{stem}{counter:03}.glif");
-                        counter += 1;
-                    }
+                    let candidate = super::next_glif_filename(&generated, &mut taken);
                     generated_file(&name, glyph_name, &candidate);
                     candidate
                 }

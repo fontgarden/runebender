@@ -284,8 +284,8 @@ pub(crate) struct FilterState {
     pub(crate) expanded_scripts: std::collections::HashSet<usize>,
     /// Treat the search as a regular expression.
     pub(crate) search_regex: bool,
-    /// The compiled search, when `search_regex` is on and it parses.
-    pub(crate) search_re: Option<regex::Regex>,
+    /// Compiled patterns for glyph names and hexadecimal Unicode values.
+    pub(crate) search_re: Option<(regex::Regex, regex::Regex)>,
     /// Search scope: 0 name and unicode, 1 name only, 2 unicode only.
     pub(crate) search_mode: u8,
     /// Case-sensitive search.

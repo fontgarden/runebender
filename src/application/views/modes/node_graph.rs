@@ -740,10 +740,7 @@ impl Widget for GraphWidget {
         len_req: LenReq,
         _cross_length: Option<Length>,
     ) -> Length {
-        match len_req {
-            LenReq::FitContent(space) => space,
-            _ => Length::px(200.0),
-        }
+        crate::application::design::canvas_measure(len_req)
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {

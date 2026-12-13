@@ -15,9 +15,8 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 impl Workspace {
-    /// The cells that pass the current search + category filter. The two
-    /// toggles beside the search box set the scope (name, unicode, both)
-    /// and whether the match is case-sensitive.
+    /// The cells that pass the sidebar filter and the current search scope,
+    /// syntax, and glyph-name case options.
     pub(crate) fn filtered_cells(&self) -> Arc<Vec<Cell>> {
         // The common unfiltered view can share the existing immutable cells.
         // This also lets the grid skip comparing an unchanged cell list.
@@ -73,7 +72,7 @@ impl Workspace {
                 }
                 let name_hit = by_name
                     && match re {
-                        Some(re) => re.is_match(&c.name),
+                        Some((names, _)) => names.is_match(&c.name),
                         None if self.filters.search_case => c.name.contains(&q),
                         None => c.name.to_lowercase().contains(&q),
                     };
@@ -83,7 +82,10 @@ impl Workspace {
                 by_unicode
                     && self.font.glyphs[c.index].codepoints.iter().any(|cp| {
                         let hex = format!("{cp:04x}");
-                        re.map_or_else(|| hex.contains(unicode_query), |re| re.is_match(&hex))
+                        match re {
+                            Some((_, unicode)) => unicode.is_match(&hex),
+                            None => !unicode_query.is_empty() && hex.contains(unicode_query),
+                        }
                     })
             })
             .cloned()
@@ -228,12 +230,20 @@ impl Workspace {
     /// search matches nothing until it does.
     pub(crate) fn rebuild_search_regex(&mut self) {
         self.filters.search_re = if self.filters.search_regex && !self.filters.filter.is_empty() {
-            let pattern = if self.filters.search_case {
-                self.filters.filter.clone()
-            } else {
-                format!("(?i){}", self.filters.filter)
+            let compile = |ignore_case| {
+                regex::RegexBuilder::new(&self.filters.filter)
+                    .case_insensitive(ignore_case)
+                    .build()
+                    .ok()
             };
-            regex::Regex::new(&pattern).ok()
+            compile(true).and_then(|unicode| {
+                let names = if self.filters.search_case {
+                    compile(false)?
+                } else {
+                    unicode.clone()
+                };
+                Some((names, unicode))
+            })
         } else {
             None
         };
@@ -531,13 +541,27 @@ mod tests {
             app.filters.filter = query.into();
             assert_eq!(app.filtered_cells().len(), 1);
         }
+        for query in ["A", "U+", "0x"] {
+            app.filters.filter = query.into();
+            assert!(app.filtered_cells().is_empty());
+        }
         app.filters.filter = "A".into();
-        assert!(app.filtered_cells().is_empty());
         app.filters.search_mode = 0;
         assert_eq!(app.filtered_cells().len(), 1);
 
-        app.filters.search_mode = 1;
         app.filters.search_regex = true;
+        app.filters.filter = "^004A$".into();
+        // Hexadecimal matching ignores case even when glyph names match case.
+        let index = app.cells[0].index;
+        app.font.glyphs[index].codepoints = Arc::from([0x0041, 0x004A]);
+        app.filters.search_mode = 2;
+        app.rebuild_search_regex();
+        assert_eq!(app.filtered_cells().len(), 1);
+        app.filters.search_mode = 1;
+        assert!(app.filtered_cells().is_empty());
+        app.filters.filter = "^a$".into();
+        app.rebuild_search_regex();
+        assert!(app.filtered_cells().is_empty());
         app.filters.filter = "^A$".into();
         app.rebuild_search_regex();
         assert_eq!(app.filtered_cells().len(), 1);

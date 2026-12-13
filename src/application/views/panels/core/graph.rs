@@ -22,8 +22,7 @@ use crate::application::controller::features::graph::controls::{
 use crate::application::controller::features::graph::file_label;
 use crate::application::views::modes::node_graph::{GraphEvent, graph_canvas};
 use crate::application::views::render::{bottom_keyline, px32};
-use crate::application::views::{label, text_input};
-use crate::application::widgets::input_typography;
+use crate::application::views::label;
 use crate::application::state::workspace::Workspace;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
@@ -714,18 +713,13 @@ pub(crate) fn graph_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 label("Glyph scope")
                     .text_size(pal.typography.caption_size)
                     .color(pal.text_muted),
-                sized_box(input_typography::input_typography(
-                    text_input(
-                        app.graph.live_scope.clone(),
-                        |app: &mut Workspace, scope| {
-                            edit_live_scope(app, scope);
-                        },
-                    )
-                    .text_color(pal.text)
-                    .placeholder_color(pal.placeholder_ink()),
+                recipes::field_bare(
                     pal,
-                ))
-                .dims(Dimensions::new(Dim::Stretch, Dim::Auto))
+                    "",
+                    app.graph.live_scope.clone(),
+                    edit_live_scope,
+                    |_, _| {},
+                )
                 .flex(1.0),
             ),
         )

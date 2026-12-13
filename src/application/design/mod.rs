@@ -25,6 +25,9 @@
 //! 3. [`areas`] holds each place where an area of the window departs from
 //!    the base, with the reason. Code uses the value from there.
 //!
+//! For a reported visual defect, trace the control across views and hand-painted equivalents.
+//! Change the shared state or recipe and exercise another caller of that rule.
+//!
 //! To add a feature, build it from [`recipes`] and
 //! [`controls::control::control`] with a [`ControlStyle`]. Set only size
 //! and padding at the call site. If the base does not fit, add one

@@ -1,70 +1,69 @@
 # Runebender
 
 The root Cargo workspace contains the native editor, CLI, and font engine.
-The separate `web/` workspace reuses the editor through a compatibility package.
+The [browser workspace](web/README.md) reuses the editor through a compatibility package.
 
 ## Finding your way around
 
-The [module map](docs/ARCHITECTURE.md) and [architecture guide](https://runebender.org/docs/architecture.html) are useful starting points for changes that cross modules.
-Module headers often explain why a boundary exists.
-When a move makes the module map or a guide stale, update the affected references with the move.
-Repository-wide guides usually belong in the [documentation index](docs/README.md), and component READMEs fit alongside their code.
-The repository follows the [Linebender formatting scheme](https://linebender.org/wiki/formatting-scheme/), including one prose sentence per source line for readable diffs.
+- Start with the [module map](docs/ARCHITECTURE.md) and the relevant module header.
+  The [architecture guide](https://runebender.org/docs/architecture.html) explains how the pieces fit together.
+- Update references when moving code.
+  Link repository guides from the [documentation index](docs/README.md) and keep component READMEs beside their code.
+- Follow the [Linebender formatting scheme](https://linebender.org/wiki/formatting-scheme/), including one prose sentence per source line.
 
 ## Architecture and dependencies
 
-- `font::project::Project` is the shared entry point for editing layers and sources and saving open documents.
-  Private glyph-layer records preserve exact UFO values, and format adapters isolate Norad, Babelfont, and fontdrasil types.
-- The engine is the natural home for reusable font behavior.
-  The application owns view state, file dialogs, and platform services.
-  Headless file commands are portable, while the live editor uses Unix sockets.
-- The workspace pins its Rust toolchain and uses edition 2024, safe Rust, and Linebender lints.
-  Nearby unit tests and public API docs are useful when changing behavior others rely on.
-- For in-place edits, a return value is useful when callers need to know what changed.
-  A shared reader and writer for a UFO lib key make it easier to keep round trips consistent.
-- Exact Git dependency revisions, committed lockfiles, and CI’s `--locked` builds make dependency changes reproducible.
-  Keep machine-specific patches local.
-  For a temporary advisory exception, note why it applies and when it can be removed.
+- Put reusable font operations in the engine and view state, dialogs, and platform services in the application.
+  Keep file commands portable.
+  The live editor uses Unix sockets.
+- Use `font::project::Project` to edit layers and sources and save documents.
+  Preserve exact UFO values in private glyph-layer records.
+  Keep Norad, Babelfont, and fontdrasil types inside format adapters.
+- Pair readers and writers for UFO lib keys.
+  Report what an in-place edit changed when callers need that information.
+  Update nearby tests and public API docs when behavior changes.
+- Use the pinned Rust toolchain, edition 2024, safe Rust, and Linebender lints.
+  Pin Git dependencies to exact revisions, commit lockfiles, and keep machine-specific patches local.
+  Document the reason and removal condition for each temporary advisory exception.
 
 ## Choosing checks
 
-Start with checks that exercise what changed.
-The [contributor guide](docs/CONTRIBUTING.md#choose-checks-for-the-change), [fixture prerequisites](docs/CONTRIBUTING.md#native-test-prerequisites), and [CI workflow](.github/workflows/ci.yml) describe broader coverage.
-For changes shared with the browser, the [browser build and smoke checks](web/README.md#browser-quality-checks) exercise the browser host.
-An archive or temporary clone is useful when the question is whether a fresh checkout works.
-Report what actually ran, including skipped model tests and platform issues that affect the result.
-The [limitations guide](https://runebender.org/docs/known-limitations.html) tracks known platform gaps.
+Start with [focused checks](docs/CONTRIBUTING.md#choose-checks-for-the-change).
+See [test prerequisites](docs/CONTRIBUTING.md#native-test-prerequisites) and [CI](.github/workflows/ci.yml) for broader coverage.
+Run the [browser checks](web/README.md#browser-quality-checks) for shared changes.
+Use a temporary clone or archive to verify a fresh checkout.
+Report what ran, skipped model tests, and any [platform limits](https://runebender.org/docs/known-limitations.html) that affect the result.
+Keep evidence where the user can open it.
 
 ### Build resources
 
-On a laptop or a host with under 24 GiB of RAM, two Cargo jobs and one heavy build or browser run at a time are good starting points.
-The existing target directories are usually the quickest route to a rebuild.
-Before using `cargo clean`, check whether another build is using that target directory.
-If the user reports heat, stop this task’s heavy workloads and check that their child processes exited.
-Keep evidence in a location the user can open after the task.
+On laptops or hosts with under 24 GiB of RAM, start with `CARGO_BUILD_JOBS=2` and one heavy build or browser run at a time.
+Reuse existing target directories and check for active builds before running `cargo clean`.
+If the user reports heat, stop this task’s heavy workloads and verify that their child processes exited.
 
 ## Interface work
 
-- The [design principles](https://runebender.org/docs/design-principles.html), [design module](src/application/design/mod.rs), and [panel guide](docs/UI-DESIGN.md) describe the shared design system.
-- Shared theme roles, control states, and row recipes are good defaults because changes then carry across panels.
-  Transformations and Coordinates are examples for icon commands and selection bounds.
-  `design/areas.rs` is a place to document a justified area-specific exception.
-  The design and panel tests describe the current budgets for direct styling and layout.
-- Choose visual checks that exercise the change in context.
-  An ordinary capture can use the editor’s default theme with `RUNEBENDER_THEME` unset.
-  For theme work, compare the affected themes and use `cargo run --locked -- theme validate <file>` to check an edited theme.
-  A [headless capture](docs/UI-DESIGN.md#headless-screenshots) is useful for layout and color.
-  Coordinate a foreground launch with the user when the check depends on desktop interaction.
+- Start with the [design principles](https://runebender.org/docs/design-principles.html), [design module](src/application/design/mod.rs), and [panel guide](docs/UI-DESIGN.md).
+- Treat a screenshot of a control as one example of its family.
+  Before editing, trace the rule from the theme through the stock widget, state table or recipe to its callers.
+  Look for the same control in other panels, modes and custom canvas painters.
+  Change the shared owner and remove local styling that would mask the change.
+  Record the reason for any area-specific exception in [areas.rs](src/application/design/areas.rs).
+- Exercise the reported control and another consumer of the same rule.
+  Run the [design and panel checks](docs/UI-DESIGN.md#changing-a-shared-control) for shared controls and exceptions.
+- Check layout and color with a [headless capture](docs/UI-DESIGN.md#headless-screenshots).
+  Unset `RUNEBENDER_THEME` for the default theme.
+  Compare affected themes and validate edited files with `cargo run --locked -- theme validate <file>`.
+  Coordinate foreground launches with the user for desktop interaction checks.
 
 ## MCP and local AI
 
-The [README installer instructions](README.md#mcp) cover MCP setup.
-Generic default design context and font-specific guidance beside the font make it easier to reuse the same tools across projects.
-The [local AI reference](docs/LOCAL-AI.md) is the place to record changes to the tools, prompts, environment variables, or runtime that users depend on.
+Follow the [MCP setup guide](https://runebender.org/docs/mcp.html) to connect a client.
+Keep default design guidance generic and font-specific guidance beside the font.
+Update the [local AI reference](docs/LOCAL-AI.md) when tools, prompts, environment variables, or runtime behavior change.
 
 ## Shared work and Git
 
-Keep changes scoped to the task and coordinate with the user when work spans repositories.
-Stage explicit paths when unrelated work is present.
-A useful commit message explains why the change was made.
-Worktree cleanup and remote history rewrites can affect other people’s work, so coordinate them before acting and preserve existing changes.
+Keep changes scoped to the task and coordinate cross-repository work with the user.
+Preserve unrelated edits, stage explicit paths, and explain the reason for each commit.
+Coordinate worktree cleanup and remote history rewrites before acting.

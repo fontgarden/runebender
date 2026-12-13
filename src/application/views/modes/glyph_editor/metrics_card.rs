@@ -560,13 +560,12 @@ impl EditorWidget {
                         }
                     }
                 };
-                let border = if focused { pal.text } else { pal.field_outline };
+                let (border, width) = pal.field_border(focused);
                 painter
                     .fill(rounded(rect, pal.control_radius), pal.field())
                     .draw();
                 // Like the native inputs, the field's keyline stays inside
                 // its bounds. A centered exterior stroke blurs the edge.
-                let width = DesignStroke::Hairline.px();
                 let half = width / 2.0;
                 let keyline = Rect::new(
                     rect.x0 + half,
@@ -598,7 +597,7 @@ impl EditorWidget {
                     painter
                         .fill(
                             Rect::new(end, rect.y0 + 3.0, end + 1.0, rect.y1 - 3.0),
-                            pal.outline,
+                            pal.text,
                         )
                         .draw();
                 } else {

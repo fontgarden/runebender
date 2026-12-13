@@ -36,6 +36,10 @@ pub(crate) enum ControlKind {
     /// One of a few choices, or an on/off switch: outlined at rest,
     /// inverted when selected.
     Toggle,
+    /// A modifier beside a text field. Selection uses the field's active keyline.
+    FieldToggle,
+    /// A choice on proof paper. Selection raises the paper tone and keeps the text ink.
+    PaperToggle,
     /// A word in a set of tags: a [`ControlKind::Toggle`] shaped as a
     /// pill at swatch height.
     Chip,
@@ -117,29 +121,6 @@ impl ControlStyle {
     #[must_use]
     pub(crate) fn selected(self, pal: &Palette, selected: bool) -> Self {
         Self::resolve(pal, self.kind, self.ground, selected, self.disabled)
-    }
-
-    /// Proof selections keep normal ink and lift the face by one theme button step.
-    #[must_use]
-    pub(crate) fn proof_selected(self, pal: &Palette, selected: bool) -> Self {
-        let mut style = self.selected(pal, selected);
-        if selected && !self.disabled {
-            let step = (lightness(pal.button_hover) - lightness(pal.button)).abs();
-            style.rest = Face {
-                fill: shift(pal.button, step),
-                outline: pal.outline,
-                ink: pal.text,
-            };
-            style.hover = Face {
-                fill: shift(pal.button, step * 2.0),
-                ..style.rest
-            };
-            style.pressed = Face {
-                fill: pal.button,
-                ..style.rest
-            };
-        }
-        style
     }
 
     /// The same control drawn disabled, or not.
@@ -232,12 +213,22 @@ impl ControlStyle {
             outline: none,
             ink,
         };
+        let hover_step = lightness(pal.button_hover) - lightness(pal.button);
         let rest = match (kind, selected) {
             (ControlKind::Primary, _) => inverted,
             (ControlKind::Secondary, _) => outlined,
             (ControlKind::Quiet, _) => bare(pal.text_muted),
             (ControlKind::Toggle | ControlKind::Chip, false) => outlined,
             (ControlKind::Toggle | ControlKind::Chip, true) => inverted,
+            (ControlKind::FieldToggle | ControlKind::PaperToggle, false) => outlined,
+            (ControlKind::FieldToggle, true) => Face {
+                outline: pal.field_border(true).0,
+                ..outlined
+            },
+            (ControlKind::PaperToggle, true) => Face {
+                fill: pal.button_hover,
+                ..outlined
+            },
             (ControlKind::Row, false) => bare(pal.text),
             // A selected row uses the selected glyph tile's face, so one selection color
             // runs through the sidebar and the grid.
@@ -279,7 +270,6 @@ impl ControlStyle {
         } else {
             rest.fill
         };
-        let hover_step = lightness(pal.button_hover) - lightness(pal.button);
         let pressed_step = lightness(pal.button_pressed) - lightness(pal.button);
         let (hover, pressed) = if kind == ControlKind::Tab {
             // The tab shape stays; the icon brightens to the open tab's ink.
@@ -292,6 +282,17 @@ impl ControlStyle {
                 Face {
                     fill: shift(base, pressed_step),
                     ..lit
+                },
+            )
+        } else if kind == ControlKind::PaperToggle && selected {
+            (
+                Face {
+                    fill: pal.button_pressed,
+                    ..rest
+                },
+                Face {
+                    fill: pal.button,
+                    ..rest
                 },
             )
         } else if kind == ControlKind::Disclosure {
@@ -395,7 +396,11 @@ impl ControlStyle {
             focus_ring: pal.focus_ring,
             focus_width: pal.stroke_emphasis.max(pal.stroke),
             radius,
-            stroke: pal.stroke,
+            stroke: if kind == ControlKind::FieldToggle {
+                pal.field_stroke
+            } else {
+                pal.stroke
+            },
         }
     }
 
@@ -465,6 +470,8 @@ impl ControlStyle {
         matches!(
             self.kind,
             ControlKind::Toggle
+                | ControlKind::FieldToggle
+                | ControlKind::PaperToggle
                 | ControlKind::Chip
                 | ControlKind::Row
                 | ControlKind::ReferencePoint
@@ -488,12 +495,14 @@ fn shift(color: Color, step: f32) -> Color {
 mod tests {
     use super::*;
 
-    const KINDS: [ControlKind; 12] = [
+    const KINDS: [ControlKind; 14] = [
         ControlKind::Primary,
         ControlKind::Secondary,
         ControlKind::Quiet,
         ControlKind::Toggle,
         ControlKind::Chip,
+        ControlKind::FieldToggle,
+        ControlKind::PaperToggle,
         ControlKind::Row,
         ControlKind::Disclosure,
         ControlKind::Swatch,
@@ -535,12 +544,19 @@ mod tests {
     }
 
     #[test]
-    fn selectable_rows_outline_hover_and_keep_the_selected_ink() {
+    fn selectable_rows_outline_selection_and_keep_the_selected_ink() {
         let pal = Palette::load("gray");
         for selected in [false, true] {
             let style = ControlStyle::new(&pal, ControlKind::Row).selected(&pal, selected);
             let hover = style.face(true, false);
-            assert_eq!(hover.outline, pal.outline);
+            assert_eq!(
+                hover.outline,
+                if selected {
+                    pal.outline
+                } else {
+                    Color::TRANSPARENT
+                }
+            );
             assert_eq!(hover.ink, style.ink());
             let disabled = style.disabled(&pal, true);
             assert_eq!(disabled.face(true, false), disabled.face(false, false));

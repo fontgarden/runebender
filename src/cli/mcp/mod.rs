@@ -54,12 +54,12 @@ impl McpToolset {
 #[derive(clap::Args)]
 pub(super) struct McpArgs {
     /// The designspace or UFO the client works on.
-    #[arg(long, required_unless_present_any = ["session", "live", "install"], conflicts_with_all = ["session", "live", "install"])]
+    #[arg(long, conflicts_with_all = ["session", "live", "install"])]
     font: Option<PathBuf>,
     /// The live editor socket. Never reads or writes source files.
     #[arg(long)]
     session: Option<PathBuf>,
-    /// Discover and connect to editor sessions through tools, without changing client config.
+    /// Discover and connect to open editor sessions (default).
     #[arg(long, conflicts_with = "session")]
     live: bool,
     /// Existing directory that may receive new files from the live `export_proof` tool.
@@ -104,7 +104,6 @@ pub(super) fn mcp_command(args: &McpArgs, json: bool) -> i32 {
         None => mcp_serve(
             args.font.as_deref(),
             args.session.as_deref(),
-            args.live,
             args.tool.as_deref(),
             args.proof_output_dir.as_deref(),
             args.toolset,
@@ -182,7 +181,6 @@ fn install_server(
 fn mcp_serve(
     font: Option<&Path>,
     session: Option<&Path>,
-    live: bool,
     tool: Option<&Path>,
     proof_output_dir: Option<&Path>,
     toolset: McpToolset,
@@ -192,7 +190,7 @@ fn mcp_serve(
         // The server prints this as text with or without `--json`.
         return emit(false, Err(CliError::usage("font not found")));
     }
-    let live_mode = live || session.is_some();
+    let live_mode = font.is_none();
     #[cfg(unix)]
     let proofs = match proof_output_dir.map(ProofDirectory::open).transpose() {
         Ok(proofs) => proofs,

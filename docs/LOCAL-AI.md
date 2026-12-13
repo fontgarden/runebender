@@ -41,9 +41,9 @@ designer installs it, only the designer grades a glyph green, and no tool saves 
 
 ### 2.1 Chat
 
-Rail tab Chat. Source: `src/application/views/panels/chat.rs`,
-`src/application/controller/tools/chat/mod.rs`, `src/application/controller/tools/chat/endpoint.rs`,
-`src/workflows/llama_server.rs`, `src/workflows/local_chat.rs`.
+Rail tab Chat. Source: `src/application/views/panels/tools/chat.rs`,
+`src/application/controller/features/chat/mod.rs`, `src/application/controller/features/chat/endpoint.rs`,
+`crates/runebender_core/src/workflows/llama_server.rs`, `crates/runebender_core/src/workflows/local_chat.rs`.
 
 - Controls: the field "Ask about the open font", the model picker, and three icon
   buttons: a cross that clears the conversation, a microphone for voice input, and
@@ -70,7 +70,7 @@ Rail tab Chat. Source: `src/application/views/panels/chat.rs`,
   B has, grey where both do. The pictures go to the model as images when the
   model folder holds an `mmproj*.gguf` vision projector; the server passes it with
   `--mmproj`. Each picture is also written to `runebender-proof-images/` in the
-  temporary folder. Source: `src/application/controller/tools/proof_image.rs`.
+  temporary folder. Source: `src/application/controller/features/proof_image.rs`.
   Known limit: the sentence that introduces attached pictures to the model
   describes `proof_image`'s pair and difference; a `review_proof` picture from
   the chat gets that same sentence. Checked findings on what a vision model
@@ -84,8 +84,8 @@ Rail tab Chat. Source: `src/application/views/panels/chat.rs`,
 
 ### 2.2 Voice input
 
-Microphone button in Chat. Source: `src/application/controller/tools/voice.rs`,
-`src/workflows/whisper_server.rs`.
+Microphone button in Chat. Source: `src/application/controller/features/voice.rs`,
+`crates/runebender_core/src/workflows/whisper_server.rs`.
 
 - Records up to 90 s and sends 16 kHz mono WAV to `POST /inference`, with a
   vocabulary prompt and the family name.
@@ -140,7 +140,7 @@ retained externally. Bounds:128 strokes per drawing,2048 points per stroke,
 
 
 Editor footer, the fourth button.
-Sources: `src/application/views/modes/proof.rs`, `src/application/controller/tools/review.rs`, and `src/application/design/recipes/proof.rs`.
+Sources: `src/application/views/modes/proof.rs`, `src/application/controller/features/review.rs`, and `src/application/design/recipes/proof.rs`.
 
 - Replaces the canvas with a native review page for the open glyph; the same footer button returns to editing.
 - The outlined Dark toggle changes the entire center proof area above the editor footer, including its heading, controls, fields, and unused space.
@@ -202,7 +202,7 @@ Sources: `src/application/views/modes/proof.rs`, `src/application/controller/too
 The Proof section of the editor panel shows the open glyph in a proof sample of its script, shaped from the live outline, so it follows each edit before the font is saved.
 It sets the sample on one line, or on two lines when one line would be too small, and its Sample pills choose among the same samples as the proof view.
 `RUNEBENDER_EXPAND=Proof` opens it in a headless capture.
-Source: `src/application/views/panels/live_proof.rs`.
+Source: `src/application/views/panels/core/live_proof.rs`.
 
 To test the review loop, open a glyph, open Proof view to pin Before, return to the canvas and edit it, then reopen Proof view and switch between Compare and Toggle.
 Test a different glyph or source as well: it must not inherit another glyph's baseline.
@@ -210,8 +210,8 @@ Review layout and fitting tests run with `cargo test --bin runebender --locked v
 
 ### 2.4 Local AI rail
 
-Rail tab Local AI. Source: `src/application/views/panels/local_ai.rs`,
-`src/application/views/panels/weight_debt.rs`, `src/application/controller/tools/local_ai.rs`.
+Rail tab Local AI. Source: `src/application/views/panels/tools/local_ai.rs`,
+`src/application/views/panels/tools/weight_debt.rs`, `src/application/controller/features/local_ai.rs`.
 
 | Section | Contents |
 | --- | --- |
@@ -227,8 +227,8 @@ Rail tab Local AI. Source: `src/application/views/panels/local_ai.rs`,
 
 ### 2.5 Local AI Shapes
 
-Toolbar Shapes group, Local AI Shapes. Source: `src/application/controller/tools/ai_shapes.rs`,
-`src/application/views/panels/ai_shapes.rs`.
+Toolbar Shapes group, Local AI Shapes. Source: `src/application/controller/features/ai_shapes.rs`,
+`src/application/views/panels/tools/ai_shapes.rs`.
 
 - Drag a box and choose a word. The model draws a ghost in the box. Enter keeps
   it, Tab draws another and Esc removes it. Resizing the box draws it again.
@@ -245,9 +245,9 @@ Toolbar Shapes group, Local AI Shapes. Source: `src/application/controller/tools
 
 ### 2.6 Brush and Draft with Virtua
 
-Toolbar Brush tile. Source: `src/application/views/panels/sketch.rs`,
-`src/application/controller/tools/sketch.rs`, `src/workflows/local_sketch.rs`,
-`src/application/local_models.rs`. Unix only.
+Toolbar Brush tile. Source: `src/application/views/panels/tools/sketch.rs`,
+`src/application/controller/features/sketch.rs`, `crates/runebender_core/src/workflows/local_sketch.rs`,
+`src/application/state/local_models.rs`. Unix only.
 
 - Trace to draft traces the ink with `img2bez`. It uses no model.
 - Draft with Virtua runs `.venv/bin/python -m glyphlab.sketch2glyph` from the
@@ -258,9 +258,9 @@ Toolbar Brush tile. Source: `src/application/views/panels/sketch.rs`,
 
 ### 2.7 Neural fonts
 
-Source: `crates/nufo`, `src/application/controller/tools/label.rs`,
-`src/application/views/panels/neural.rs`, `src/application/services/train.rs`,
-`src/application/services/model.rs`, `src/application/pieces.rs`.
+Source: `crates/nufo`, `src/application/controller/features/label.rs`,
+`src/application/views/panels/tools/neural.rs`, `src/application/services/jobs/train.rs`,
+`src/application/services/jobs/model.rs`, `src/application/state/pieces.rs`.
 
 - A `.nufo` is a UFO whose glyphs are canvases of samples. Labels are in the glyph
   lib key `com.runebender.neuralItem`.
@@ -277,8 +277,10 @@ Source: `crates/nufo`, `src/application/controller/tools/label.rs`,
 
 ### 2.8 Graph
 
-Source: `src/workflows/graph.rs`, `src/workflows/graph_run.rs`,
-`src/workflows/graph_live.rs`, `src/workflows/graph_session.rs`.
+The Graph tab requires the `experimental_graph_view` Cargo feature.
+
+Source: `crates/runebender_core/src/workflows/graph.rs`, `crates/runebender_core/src/workflows/graph_run.rs`,
+`crates/runebender_core/src/workflows/graph_live.rs`, `crates/runebender_core/src/workflows/graph_session.rs`.
 
 - File graphs are `<name>.graph.json`. Each task in `font-ml tasks --json` is a
   node `font-ml.<task>`. Unchanged runs are cached by input hash.
@@ -296,7 +298,7 @@ Source: `src/workflows/graph.rs`, `src/workflows/graph_run.rs`,
 
 ### 2.9 Design context
 
-Source: `src/automation/context.rs`. A later layer wins.
+Source: `crates/runebender_core/src/automation/context.rs`. A later layer wins.
 
 1. Default: `assets/context/type-design.context.md` and `assets/context/font-engineering.context.md`.
 2. Personal: `*.context.md` in `~/.config/runebender/context/` and `RUNEBENDER_CONTEXT_PATH`.
@@ -311,7 +313,7 @@ The `design_context` tool and the Chat prompt read these files.
 | Command | Purpose |
 | --- | --- |
 | `runebender mcp --install [clients] [--dry-run]` | Registers `runebender mcp --live` by absolute path in Claude Code, Codex, Claude Desktop, Cursor, Gemini CLI and both Antigravity settings locations |
-| `runebender mcp --live` | Live server for open editors |
+| `runebender mcp` | Live server for open editors by default (`--live` is optional) |
 | `runebender mcp --font <path>` | Server for saved files |
 | `runebender qa <font>` | Offline Google Fonts preparation report for a saved font or builder family |
 | `runebender agent serve --font <path> --glyph <name>` | Headless unsaved session (Unix) |
@@ -362,9 +364,9 @@ The live server publishes 55 tools.
 | Graph | `graph_discover`, `graph_snapshot`, `graph_mutate`, `graph_trace`, `graph_trace_status`, `graph_trace_cancel`, `graph_trace_release`, `graph_run`, `graph_status`, `graph_cancel`, `graph_release`, `graph_apply`, `graph_image` |
 <!-- end -->
 
-Registries: `src/automation/live.rs`, `src/automation/agent_edit.rs`,
-`src/automation/agent_proof.rs`, `src/automation/agent_graph.rs`,
-`src/automation/tool_contracts.rs`.
+Registries: `crates/runebender_core/src/automation/live.rs`, `crates/runebender_core/src/automation/agent_edit.rs`,
+`crates/runebender_core/src/automation/agent_proof.rs`, `crates/runebender_core/src/automation/agent_graph.rs`,
+`crates/runebender_core/src/automation/tool_contracts.rs`.
 
 Set `recipe.direction` to `ttb` in `proof_start` for a compiled vertical text proof.
 Columns start at the right and progress left, with newline characters starting new columns.
@@ -442,7 +444,7 @@ The saved-file server publishes 14 tools: `project_info`, `font_info`, `google_f
 `gf_config_inspect` reports the builder sources, axes, family name, requested targets, and unsupported native export options in either host.
 It reads the project configuration without running the builder.
 
-There is no install tool for saved files. Registry: `src/automation/agent.rs`.
+There is no install tool for saved files. Registry: `crates/runebender_core/src/automation/agent.rs`.
 
 The MCP server advertises Gemini-compatible schemas while retaining the runtime tool checks.
 Use `runebender mcp --live --toolset core` for the curated design and QA tools.
@@ -459,8 +461,8 @@ The spacing prompt uses whole-glyph translation and an advance adjustment so com
 The kerning prompt works on an experiment for one source and can use existing kerning groups.
 
 Each prompt is `skills/runebender-<name>/SKILL.md` (the hub is `skills/runebender/SKILL.md`),
-compiled into the binary by `src/automation/prompts.rs`. Each declares
-`surface: runebender-live-v1`. There are no MCP resources.
+compiled into the binary by `crates/runebender_core/src/automation/prompts.rs`. Each declares
+`surface: runebender-live-v1`. Use `resources/list` to discover live document snapshots.
 
 ### 3.5 Safety model
 
@@ -478,14 +480,14 @@ compiled into the binary by `src/automation/prompts.rs`. Each declares
   These files supply design references such as spacing and metrics.
 - Red marks permit outline replacement. Green glyphs are frozen and are the only references.
   Purple marks a machine draft that the designer has not reviewed.
-  `flag_glyph` sets pink only. Source: `src/automation/glyph_grading.rs`.
+  `flag_glyph` sets pink only. Source: `crates/runebender_core/src/automation/glyph_grading.rs`.
 - Receipts are keyed by actor, operation key and payload hash. An exact retry
   returns the first result. Receipts are in memory and end with the document.
 - Every live result carries `saved: false`.
 
 ### 3.6 Python recipes
 
-Source: `src/automation/script_recipe.rs`. Schema version 2. The recipe reads one
+Source: `crates/runebender_core/src/automation/script_recipe.rs`. Schema version 2. The recipe reads one
 JSON object on stdin and writes one on stdout, with `job_id` and `input_hash`
 unchanged. Operations: `set_width`, `set_anchor`, `set_point`, `append_contours`,
 `replace_contours`. Chat, MCP and `live.python` graph nodes use the same contract.

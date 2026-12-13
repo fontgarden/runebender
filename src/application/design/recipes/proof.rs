@@ -100,9 +100,9 @@ pub(crate) fn tab<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     disabled: bool,
     on_click: F,
 ) -> impl WidgetView<Workspace> + use<F> {
-    let style = ControlStyle::new(pal, ControlKind::Toggle)
+    let style = ControlStyle::new(pal, ControlKind::PaperToggle)
         .disabled(pal, disabled)
-        .proof_selected(pal, selected);
+        .selected(pal, selected);
     sized_box(
         button(
             style,
@@ -127,9 +127,9 @@ pub(crate) fn action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     disabled: bool,
     on_click: F,
 ) -> impl WidgetView<Workspace> + use<F> {
-    let style = ControlStyle::new(pal, ControlKind::Toggle)
+    let style = ControlStyle::new(pal, ControlKind::PaperToggle)
         .disabled(pal, disabled)
-        .proof_selected(pal, selected);
+        .selected(pal, selected);
     button(
         style,
         label(text)
@@ -187,35 +187,4 @@ pub(crate) fn text(
         variations,
         color: pal.proof_ink(),
     }
-}
-
-/// A proof-local field: stock control geometry with the page's own paper, ink and caret.
-pub(crate) fn field_enter<F, G>(
-    pal: &Palette,
-    name: &'static str,
-    value: String,
-    on_change: F,
-    on_enter: G,
-) -> impl WidgetView<Workspace> + use<F, G>
-where
-    F: Fn(&mut Workspace, String) + Send + Sync + 'static,
-    G: Fn(&mut Workspace, String) + Send + Sync + 'static,
-{
-    use crate::application::design::typography::text_input;
-    use crate::application::widgets::input_typography::input_typography;
-    super::labeled_control(
-        pal,
-        name,
-        sized_box(input_typography(
-            text_input(value, on_change)
-                .placeholder(name)
-                .on_enter(on_enter)
-                .text_color(pal.text),
-            pal,
-        ))
-        .dims(Dimensions::new(
-            Dim::Stretch,
-            Dim::Fixed(Length::px(pal.layout.control_height)),
-        )),
-    )
 }

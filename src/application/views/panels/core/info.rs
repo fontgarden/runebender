@@ -236,3 +236,49 @@ fn anchor_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>>
     };
     Some(recipes::section_of(app, "Anchor", "Anchor", vec![Group::new("", vec![field])]).mount())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::views::render::panel_resize_tests_support::{
+        context, workspace_for_layout,
+    };
+    use masonry::layout::Length;
+    use masonry::properties::{BorderColor, BorderWidth};
+    use masonry::widgets::TextInput;
+    use masonry_testing::TestHarness;
+    use xilem::core::View;
+
+    #[test]
+    fn glyph_inspector_fields_keep_their_stroke_width_on_focus() {
+        let mut app = workspace_for_layout();
+        app.mode = Mode::Overview;
+        app.selected = app.font.index_of("A");
+        app.collapsed.remove("Glyph");
+        app.set_theme("dark-gray");
+        let view = xilem::view::sized_box(inspector_sections(&app));
+        let (pod, _) = view.build(&mut context(), &mut app);
+        let mut harness = TestHarness::create_with_size(
+            design::stock::widget_properties(&app.palette),
+            pod.new_widget,
+            (246, 720),
+        );
+        let mut inputs = Vec::new();
+        harness.inspect_widgets(|widget| {
+            if let Some(input) = widget.downcast::<TextInput>() {
+                inputs.push((widget.id(), input.area_pod().id()));
+            }
+        });
+        assert_eq!(inputs.len(), 3, "Glyph name, Width and Unicode");
+        let width = Length::px(app.palette.field_stroke);
+        for (input, editor) in inputs {
+            let rest = harness.get_widget_with_id(input);
+            assert_eq!(rest.get_prop::<BorderColor>().color, app.palette.field_outline);
+            assert_eq!(rest.get_prop::<BorderWidth>().width, width);
+            harness.focus_on(Some(editor));
+            let active = harness.get_widget_with_id(input);
+            assert_eq!(active.get_prop::<BorderColor>().color, app.palette.focus_ring);
+            assert_eq!(active.get_prop::<BorderWidth>().width, width);
+        }
+    }
+}

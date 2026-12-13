@@ -24,6 +24,25 @@ The state table then gives it a look at rest, under the pointer, pressed, select
 `tests/checks/design_system.rs` fails the build when a view sets a color, opacity, stroke, radius, or text size by itself.
 The test tracks existing exceptions and expects the budgets to shrink as those exceptions are removed.
 
+## Changing a shared control
+
+Trace a reported state through its callers before editing.
+A theme value supplies the color or dimension, while the stock widget or control state table decides when to use it.
+A local Masonry property can override that decision even when its value comes from the theme.
+
+For example, Search, Glyph Width, and the proof reading fields use the panel field recipes.
+The canvas metrics card paints editable boxes itself and obtains their border from the same `Palette::field_border` rule as the stock text input.
+Check both rendering paths when changing that rule.
+For a pressable control, choose the semantic `ControlKind` so rebuilding its selected, disabled or hovered state preserves its treatment.
+Use `command_hint` for hover and keyboard focus help on tabs and buttons.
+`design/controls/command_hint.rs` centers the measured popup `Space::Sm` below the control, shifts it inward at window edges and flips it above when space runs out below.
+Keep page-specific drawing and documented layout constraints in their respective owners.
+
+Run `cargo test --locked --test design_system --test panel_vocabulary` to check for styling and layout bypasses.
+The first check also inspects class-specific focus selectors inside the design module.
+Verify the affected state at two real call sites, including a painted equivalent when one exists.
+For geometry or color changes, inspect a rendered view with the affected state visible.
+
 ## Panel design defaults
 
 Give a section a clear job and a short, descriptive title.
@@ -132,13 +151,13 @@ Keep a zero width or height visible and disable that dimension until it can be s
 
 ### Changing the theme of a field
 
-An inspector field uses the stock input's fill, outline, corner radius, text and focus states.
+Search, inspector, and other single-line fields share the stock input's fill, outline, corner radius, text, and focus states.
 Start a change to those states in [stock widget properties](../src/application/design/stock.rs).
 The theme supplies the color and stroke roles, and the recipe owns field height, alignment and gaps.
 An unavailable field uses a subdued outline so even an empty field shows its state.
 The reference dots use control ink for both hollow and filled marks, while the lines joining them use the quieter outline color.
-Focused text inputs, checkboxes, and radio buttons use the theme’s focus color and emphasized stroke.
-The stroke consumes reserved padding to keep text and indicators in place.
+A focused text input uses the theme’s focus color at the regular field stroke width, with the same padding in both states.
+Checkboxes and radio buttons use the emphasized stroke and consume reserved padding to keep their indicators in place.
 The native and browser hosts apply the active palette to open controls when the theme changes.
 Check an existing field through a theme switch as well as at startup.
 

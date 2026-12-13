@@ -21,35 +21,49 @@ pub(crate) use crate::application::command::choices::Rail;
 
 /// Shared search controls keep filtering identical in overview and the editor rail.
 fn glyph_search(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    use navigation::TextTab;
+    use navigation::SearchToggle;
     let filters = &app.filters;
     navigation::search_strip(
         &app.palette,
+        &app.command_hint_owner,
         TextField::new("", "Search glyphs", filters.filter.clone(), |app, value| {
             app.filters.filter = value;
             app.rebuild_search_regex();
         }),
         [
-            TextTab {
-                name: match filters.search_mode {
+            SearchToggle {
+                symbol: match filters.search_mode {
                     1 => "N",
                     2 => "U",
                     _ => "A",
-                }
-                .into(),
+                },
+                hint: match filters.search_mode {
+                    1 => "Search glyph names · click for Unicode",
+                    2 => "Search Unicode · click for names and Unicode",
+                    _ => "Search names and Unicode · click for names only",
+                },
                 selected: filters.search_mode != 0,
                 on_select: click(|app| app.filters.search_mode = (app.filters.search_mode + 1) % 3),
             },
-            TextTab {
-                name: ".*".into(),
+            SearchToggle {
+                symbol: ".*",
+                hint: if filters.search_regex
+                    && !filters.filter.is_empty()
+                    && filters.search_re.is_none()
+                {
+                    "Invalid regular expression · click to turn off"
+                } else {
+                    "Use regular expressions"
+                },
                 selected: filters.search_regex,
                 on_select: click(|app| {
                     app.filters.search_regex = !app.filters.search_regex;
                     app.rebuild_search_regex();
                 }),
             },
-            TextTab {
-                name: "Aa".into(),
+            SearchToggle {
+                symbol: "Aa",
+                hint: "Match case in glyph names",
                 selected: filters.search_case,
                 on_select: click(|app| {
                     app.filters.search_case = !app.filters.search_case;
@@ -556,5 +570,86 @@ mod tests {
         assert_eq!(tab_label("\n  \nHamburg", "a"), "Hamburg");
         let long = "a".repeat(30);
         assert_eq!(tab_label(&long, "a"), format!("{}…", "a".repeat(24)));
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use crate::application::design::controls::icon_button::{IconClicked, IconWidget};
+    use crate::application::views::render::panel_resize_tests_support::{
+        context, workspace_for_layout,
+    };
+    use masonry::core::{Widget, WidgetId, WidgetRef};
+    use masonry::kurbo::Point;
+    use masonry_testing::TestHarness;
+    use xilem::core::{DynMessage, Environment, MessageCtx, MessageResult, View};
+    use xilem::view::sized_box;
+
+    fn command_buttons(widget: WidgetRef<'_, dyn Widget>) -> Vec<WidgetId> {
+        if widget.downcast::<IconWidget>().is_some() {
+            return vec![widget.id()];
+        }
+        widget
+            .children()
+            .into_iter()
+            .flat_map(command_buttons)
+            .collect()
+    }
+
+    #[test]
+    fn glyph_search_toggles_are_clickable_and_update_the_search() {
+        let mut app = workspace_for_layout();
+        app.set_theme("dark-gray");
+        let mut ctx = context();
+        let mut view = sized_box(glyph_search(&app));
+        let (pod, mut state) = view.build(&mut ctx, &mut app);
+        let mut harness = TestHarness::create_with_size(
+            crate::application::design::stock::widget_properties(&app.palette),
+            pod.new_widget,
+            (228, 28),
+        );
+        let buttons: Vec<_> = harness
+            .root_widget()
+            .children()
+            .into_iter()
+            .flat_map(command_buttons)
+            .collect();
+        assert_eq!(buttons.len(), 3);
+        let mut click = |id| {
+            harness.mouse_click_on(id, Some(masonry::core::PointerButton::Primary));
+            let (action, source) = harness.pop_action::<IconClicked>().expect("click hits toggle");
+            assert_eq!(source, id);
+            let path = ctx.get_id_path(source).unwrap().clone();
+            let mut message = MessageCtx::new(Environment::new(), path, DynMessage::new(action));
+            harness.edit_root_widget(|root| {
+                assert!(matches!(
+                    view.message(&mut state, &mut message, root, &mut app),
+                    MessageResult::Action(())
+                ));
+            });
+            let next = sized_box(glyph_search(&app));
+            harness.edit_root_widget(|root| {
+                next.rebuild(&view, &mut state, &mut ctx, root, &mut app);
+            });
+            view = next;
+            (
+                app.filters.search_mode,
+                app.filters.search_regex,
+                app.filters.search_case,
+            )
+        };
+        assert_eq!(click(buttons[0]), (1, false, false));
+        assert_eq!(click(buttons[0]), (2, false, false));
+        assert_eq!(click(buttons[0]), (0, false, false));
+        assert_eq!(click(buttons[1]), (0, true, false));
+        assert_eq!(click(buttons[2]), (0, true, true));
+
+        if let Ok(path) = std::env::var("RUNEBENDER_SEARCH_PROOF") {
+            harness.mouse_move(Point::new(20.0, 14.0));
+            harness.mouse_button_press(Some(masonry::core::PointerButton::Primary));
+            harness.mouse_button_release(Some(masonry::core::PointerButton::Primary));
+            harness.render().save(path).expect("save search proof");
+        }
     }
 }

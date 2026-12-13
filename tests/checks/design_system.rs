@@ -26,6 +26,7 @@ use syn::visit::{self, Visit};
 struct Controls {
     bypasses: Vec<(&'static str, String)>,
     roles: Vec<String>,
+    class_focus: bool,
 }
 
 const RULES: &[(&str, &str)] = &[
@@ -61,6 +62,17 @@ fn sets_background(arg: &syn::Expr) -> bool {
         syn::Expr::Tuple(tuple) => tuple.elems.iter().any(sets_background),
         syn::Expr::Call(call) => matches!(call.func.as_ref(), syn::Expr::Path(path)
             if path.path.segments.iter().rev().nth(1).is_some_and(|part| part.ident == "Background")),
+        _ => false,
+    }
+}
+
+/// A class selector may have other state modifiers before focus.
+fn uses_selector_classes(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::MethodCall(call) => uses_selector_classes(&call.receiver),
+        syn::Expr::Call(call) => matches!(call.func.as_ref(), syn::Expr::Path(path)
+            if path.path.segments.iter().rev().take(2).map(|part| &part.ident)
+                .eq(["classes", "Selector"])),
         _ => false,
     }
 }
@@ -106,6 +118,9 @@ impl<'ast> Visit<'ast> for Controls {
 
     fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
         let method = call.method.to_string();
+        if method == "with_focused" && uses_selector_classes(&call.receiver) {
+            self.class_focus = true;
+        }
         let rule = match method.as_str() {
             "background_color" | "border_color" | "border_width" | "corner_radius" => {
                 Some("local face")
@@ -216,11 +231,20 @@ fn masonry_buttons_and_background_properties_are_counted() {
     );
 }
 
+#[test]
+fn widget_focus_styles_are_shared_across_instances() {
+    assert!(controls("fn style() { Selector::classes(&[FIELD]).with_focused(true); }").class_focus);
+    for (file, source) in view_files() {
+        assert!(
+            !controls(&source).class_focus,
+            "{file}: define focus on the shared control so every instance inherits it"
+        );
+    }
+}
+
 /// Bypasses that predate this gate, by file and rule. Shrink, never grow.
 const BUDGET: &[(&str, &str, usize)] = &[
-    ("views/modes/glyph_editor/mod.rs", "literal dimension", 1),
-    ("views/modes/node_graph.rs", "literal dimension", 2),
-    ("views/modes/glyph_grid.rs", "literal dimension", 1),
+    ("views/modes/node_graph.rs", "literal dimension", 1),
     ("views/modes/specimen.rs", "literal dimension", 1),
     ("views/panels/core/graph.rs", "literal dimension", 1),
     // The native command picker constructs its panel and result list directly in Masonry.
@@ -231,11 +255,19 @@ const BUDGET: &[(&str, &str, usize)] = &[
     // The editor canvas draws many overlays (selection, warnings,
     // kerning, metrics), each faded for its own reason. Name them as
     // `areas::editor` overrides rather than raising these numbers.
-    ("views/modes/glyph_editor/ai_shapes.rs", "literal opacity", 1),
+    (
+        "views/modes/glyph_editor/ai_shapes.rs",
+        "literal opacity",
+        1,
+    ),
     ("views/modes/glyph_editor/ai_shapes.rs", "literal stroke", 1),
     ("views/modes/glyph_editor/labels.rs", "literal opacity", 7),
     ("views/modes/glyph_editor/labels.rs", "literal stroke", 1),
-    ("views/modes/glyph_editor/metrics_card.rs", "literal opacity", 1),
+    (
+        "views/modes/glyph_editor/metrics_card.rs",
+        "literal opacity",
+        1,
+    ),
     ("views/modes/glyph_editor/paint.rs", "literal opacity", 16),
     ("views/modes/glyph_editor/paint.rs", "literal stroke", 5),
     ("views/chrome.rs", "local face", 1),

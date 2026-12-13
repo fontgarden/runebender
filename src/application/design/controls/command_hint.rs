@@ -39,7 +39,6 @@ pub(super) struct CommandHint {
     pub(super) shortcut: Option<String>,
     style: ControlStyle,
     caption_size: f32,
-    control_height: f64,
     active: CommandHintOwner,
 }
 
@@ -62,12 +61,11 @@ impl CommandHint {
             shortcut,
             style: ControlStyle::new(pal, ControlKind::Secondary),
             caption_size: pal.typography.caption_size,
-            control_height: pal.layout.control_height,
             active: active.clone(),
         }
     }
 
-    pub(super) fn show(&self, ctx: &mut UpdateCtx<'_>, below_control: bool) -> Rect {
+    pub(super) fn show(&self, ctx: &mut UpdateCtx<'_>) -> Rect {
         let control = ctx.window_transform().transform_rect_bbox(ctx.border_box());
         let owner = ctx.widget_id();
         let mut active = self.active.0.lock().expect("hint owner lock poisoned");
@@ -76,13 +74,6 @@ impl CommandHint {
         {
             return control;
         }
-        let gap = Space::Sm.px();
-        let above = control.y0 - self.control_height - gap;
-        let y = if below_control || above < 0.0 {
-            control.y1 + gap
-        } else {
-            above
-        };
         let face = self.style.face(false, false);
         let label = Label::new(Arc::clone(&self.text))
             .with_style(StyleProperty::FontFamily(UI_FONT_FAMILY.into()))
@@ -119,13 +110,13 @@ impl CommandHint {
         ctx.create_attached_layer(
             LayerType::Tooltip(self.text.to_string()),
             hint,
-            Point::new(0.0, y),
+            Point::ORIGIN,
         );
         control
     }
 }
 
-/// Align Masonry’s measured tooltip with the button's trailing edge inside the window.
+/// Center the measured tooltip below its control within the window.
 /// The button owns dismissal on hover, focus and section changes.
 pub(super) struct HintLayer {
     tooltip: WidgetPod<Tooltip>,
@@ -159,27 +150,31 @@ impl Widget for HintLayer {
         request: LenReq,
         cross: Option<Length>,
     ) -> Length {
-        let natural = ctx.compute_length(
+        if let Some(length) = ctx.context_size().length(axis) {
+            return length;
+        }
+        ctx.compute_length(
             &mut self.tooltip,
             request.into(),
             LayoutSize::maybe(axis.cross(), cross),
             axis,
             cross,
-        );
-        if axis == Axis::Horizontal {
-            Length::px(self.anchor.x1.max(natural.get()))
-        } else {
-            natural
-        }
+        )
     }
 
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, size: Size) {
-        let tooltip = ctx.compute_size(&mut self.tooltip, SizeDef::MAX, size.into());
+        let tooltip = ctx.compute_size(&mut self.tooltip, SizeDef::fit(size), size.into());
         ctx.run_layout(&mut self.tooltip, tooltip);
-        ctx.place_child(
-            &mut self.tooltip,
-            Point::new((size.width - tooltip.width).max(0.0), 0.0),
-        );
+        let gap = Space::Sm.px();
+        let x = (self.anchor.center().x - tooltip.width / 2.0)
+            .clamp(0.0, (size.width - tooltip.width).max(0.0));
+        let below = self.anchor.y1 + gap;
+        let y = if below + tooltip.height <= size.height {
+            below
+        } else {
+            (self.anchor.y0 - gap - tooltip.height).max(0.0)
+        };
+        ctx.place_child(&mut self.tooltip, Point::new(x, y));
     }
     fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Painter<'_>) {}
     fn accessibility_role(&self) -> Role {

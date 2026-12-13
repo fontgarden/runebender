@@ -337,9 +337,9 @@ impl Layout {
         let title = typography.title_line_height();
         self.compact_height = self.compact_height.max(body + border);
         self.row_height = self.row_height.max(body.max(title) + border);
-        // Reserve the thicker border before focus so the field can keep its text in place.
-        let field_border = 2.0 * f64::from(geometry.stroke.max(geometry.stroke_emphasis));
-        self.control_height = self.control_height.max(body + field_border);
+        // Shared control height also accommodates controls with an emphasized outline.
+        let control_border = 2.0 * f64::from(geometry.stroke.max(geometry.stroke_emphasis));
+        self.control_height = self.control_height.max(body + control_border);
         self
     }
 }

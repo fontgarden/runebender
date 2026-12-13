@@ -16,7 +16,7 @@ use syn::visit::{self, Visit};
 /// Raw view calls in each panel module that predates `recipes::rows`.
 const BUDGET: &[(&str, usize)] = &[
     ("tools/chat.rs", 32),
-    ("core/graph.rs", 37),
+    ("core/graph.rs", 34),
     ("core/info.rs", 2),
     ("tools/label.rs", 5),
     ("core/preview.rs", 5),
@@ -166,7 +166,13 @@ impl<'ast> Visit<'ast> for Vocabulary {
 }
 
 fn raw_views(source: &str) -> Vec<String> {
-    let file = syn::parse_file(source).expect("valid panel module");
+    let mut file = syn::parse_file(source).expect("valid panel module");
+    // Test harness layout belongs to the fixture, outside the production panel budget.
+    file.items.retain(|item| {
+        !matches!(item, syn::Item::Mod(module)
+        if module.attrs.iter().any(|attr| attr.path().is_ident("cfg")
+            && attr.parse_args::<syn::Ident>().is_ok_and(|condition| condition == "test")))
+    });
     let mut visitor = Vocabulary::default();
     struct Imports<'a>(&'a mut BTreeMap<String, Vec<String>>);
     impl<'ast> Visit<'ast> for Imports<'_> {

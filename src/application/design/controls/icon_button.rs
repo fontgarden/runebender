@@ -287,7 +287,7 @@ impl Widget for IconWidget {
                     ctx.request_anim_frame();
                 }
                 Update::FocusChanged(true) if !ctx.is_hovered() => {
-                    self.hint_bounds = Some(hint.show(ctx, self.tab));
+                    self.hint_bounds = Some(hint.show(ctx));
                 }
                 Update::HoveredChanged(false)
                 | Update::FocusChanged(false)
@@ -314,7 +314,7 @@ impl Widget for IconWidget {
             if *wait >= 450_000_000 {
                 self.hover_wait_ns = None;
                 if let Some(hint) = &self.hint {
-                    self.hint_bounds = Some(hint.show(ctx, self.tab));
+                    self.hint_bounds = Some(hint.show(ctx));
                 }
             } else {
                 ctx.request_anim_frame();
@@ -605,39 +605,45 @@ mod tests {
     }
 
     #[test]
-    fn rail_tab_hints_open_below_on_hover_and_focus() {
-        for hover in [true, false] {
-            let palette = Palette::load("gray");
-            let owner = CommandHintOwner::default();
-            let tab = NewWidget::new(IconWidget {
-                label: "Proof".into(),
-                tab: true,
-                hint: Some(CommandHint::new(&palette, "Proof", None, &owner)),
-                ..tool(None)
-            });
-            let id = tab.id();
-            // Leave enough space above for the normal command hint placement.
-            let root = Flex::column()
-                .with_fixed_spacer(Length::px(48.0))
-                .with_fixed(tab)
-                .prepare();
-            let mut harness =
-                TestHarness::create_with_size(default_property_set(), root, (160, 144));
-            if hover {
-                harness.mouse_move_to(id);
-                harness.animate_ms(450);
-            } else {
-                harness.focus_on(Some(id));
+    fn command_hints_center_below_tabs_and_buttons_on_hover_and_focus() {
+        for (title, is_tab) in [
+            ("Proof", true),
+            ("Search names and Unicode · click for names only", false),
+        ] {
+            for hover in [true, false] {
+                let palette = Palette::load("gray");
+                let owner = CommandHintOwner::default();
+                let tab = NewWidget::new(IconWidget {
+                    label: title.into(),
+                    tab: is_tab,
+                    hint: Some(CommandHint::new(&palette, title, None, &owner)),
+                    ..tool(None)
+                });
+                let id = tab.id();
+                let root = Flex::column()
+                    .with_fixed_spacer(Length::px(48.0))
+                    .with_fixed(tab)
+                    .prepare();
+                let mut harness =
+                    TestHarness::create_with_size(default_property_set(), root, (720, 144));
+                if hover {
+                    harness.mouse_move_to(id);
+                    harness.animate_ms(450);
+                } else {
+                    harness.focus_on(Some(id));
+                }
+                let hint = harness
+                    .edit_widget_with_id(id, |tab| tab.ctx.get_attached_layer::<HintLayer>())
+                    .expect("the rail tab shows a hint");
+                let bounds = |id| {
+                    let widget = harness.get_widget_with_id(id);
+                    let ctx = widget.ctx();
+                    ctx.window_transform().transform_rect_bbox(ctx.border_box())
+                };
+                let popup = harness.get_widget_with_id(hint).children()[0].id();
+                assert_eq!(bounds(popup).y0, bounds(id).y1 + Space::Sm.px());
+                assert!((bounds(popup).center().x - bounds(id).center().x).abs() <= 0.5);
             }
-            let hint = harness
-                .edit_widget_with_id(id, |tab| tab.ctx.get_attached_layer::<HintLayer>())
-                .expect("the rail tab shows a hint");
-            let bounds = |id| {
-                let widget = harness.get_widget_with_id(id);
-                let ctx = widget.ctx();
-                ctx.window_transform().transform_rect_bbox(ctx.border_box())
-            };
-            assert!(bounds(hint).y0 >= bounds(id).y1 + Space::Sm.px());
         }
     }
 

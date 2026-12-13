@@ -242,7 +242,7 @@ fn sample_controls(
                 column(
                     Region::List,
                     (
-                        page::field_enter(
+                        recipes::field_enter(
                             pal,
                             "Size (px)",
                             app.review.reading.size_buf.clone(),
@@ -309,7 +309,7 @@ fn axis_controls(
                 Region::List,
                 (
                     recipes::prose(pal, format!("{} ({min}–{max})", axis.name)),
-                    page::field_enter(
+                    recipes::field_enter(
                         pal,
                         "",
                         buffer,

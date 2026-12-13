@@ -217,7 +217,7 @@ This runs `cargo build --release --locked --bin runebender --features macos-upda
 It gets the version and output directory from Cargo and the minimum macOS version from the built executable.
 The default package targets the current Mac's architecture.
 The command sets `CARGO_BUILD_JOBS=2` automatically below 24 GiB of memory.
-On laptops, set this explicitly and serialize builds and browser checks as described in [the repository instructions](../AGENTS.md#build-and-test).
+On laptops, set this explicitly and serialize builds and browser checks as described in [Build resources](../AGENTS.md#build-resources).
 
 Each build goes into a fresh timestamped directory under `target/macos/` on an Apple Silicon host with Cargo's default target directory.
 The directory contains the `.dmg`, `SHA256SUMS`, `build-info.json`, and `volume/Runebender.app`.

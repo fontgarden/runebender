@@ -311,6 +311,16 @@ impl Palette {
         }
     }
 
+    /// Editable fields keep their geometry on focus, including fields painted on a canvas.
+    pub(crate) fn field_border(&self, focused: bool) -> (Color, f64) {
+        let color = if focused {
+            self.focus_ring
+        } else {
+            self.field_outline
+        };
+        (color, self.field_stroke)
+    }
+
     /// Masonry's stock widgets dressed in this theme. The window swaps
     /// these in when the theme changes; the `Arc` stays the same for one palette.
     pub(crate) fn widget_properties(&self) -> std::sync::Arc<masonry::core::DefaultProperties> {

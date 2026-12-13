@@ -60,11 +60,19 @@ fn chip(
     .dims(Dimensions::new(width, Dim::Fixed(Length::px(height))))
 }
 
-/// A filter field and three same-sized options, for both overview and editing.
+pub(crate) struct SearchToggle {
+    pub(crate) symbol: &'static str,
+    pub(crate) hint: &'static str,
+    pub(crate) selected: bool,
+    pub(crate) on_select: Click,
+}
+
+/// Shared glyph search for overview and editing.
 pub(crate) fn search_strip(
     pal: &Palette,
+    hints: &crate::application::design::controls::icon_button::CommandHintOwner,
     field: TextField,
-    toggles: [TextTab; 3],
+    toggles: [SearchToggle; 3],
 ) -> impl WidgetView<Workspace> + use<> {
     let field = super::field_bare(
         pal,
@@ -81,15 +89,23 @@ pub(crate) fn search_strip(
         Region::Inline,
         (
             field.flex(1.0),
-            toggles.map(|tab| {
-                chip(
-                    pal,
-                    tab,
-                    ControlStyle::new(pal, ControlKind::Toggle),
-                    Dim::Fixed(Length::px(SEARCH_TOGGLE_WIDTH)),
-                    pal.layout.control_height,
-                    Space::None.into(),
+            toggles.map(|toggle| {
+                let style = ControlStyle::new(pal, ControlKind::FieldToggle).selected(pal, toggle.selected);
+                let button = sized_box(
+                    icon_button(style, "", toggle.hint, move |app| (toggle.on_select)(app))
+                        .command_hint(pal, None, hints),
                 )
+                .dims(Dimensions::new(Dim::Stretch, Dim::Stretch));
+                sized_box(zstack((
+                    button,
+                    label(toggle.symbol)
+                        .text_size(pal.typography.body_size)
+                        .color(style.ink()),
+                )))
+                .dims(Dimensions::new(
+                    Dim::Fixed(Length::px(SEARCH_TOGGLE_WIDTH)),
+                    Dim::Fixed(Length::px(pal.layout.control_height)),
+                ))
             }),
         ),
     )

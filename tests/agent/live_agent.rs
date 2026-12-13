@@ -85,7 +85,7 @@ fn cli_and_mcp_share_one_unsaved_authorized_document() {
     let revision = value["result"]["revision"].clone();
 
     let mut mcp = Command::new(env!("CARGO_BIN_EXE_runebender"))
-        .args(["mcp", "--live"])
+        .arg("mcp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
