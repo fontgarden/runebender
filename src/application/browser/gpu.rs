@@ -93,6 +93,9 @@ impl GpuPresenter {
     /// Rasterize the shared scene directly into the current surface texture.
     pub fn paint(&mut self, editor: &mut BrowserEditor, elapsed_ms: f64) -> Result<(), JsError> {
         let (width, height) = editor.host.dimensions();
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
         let limit = self.device.limits().max_texture_dimension_2d;
         if width.max(height) > limit {
             return Err(JsError::new(
@@ -105,7 +108,14 @@ impl GpuPresenter {
             self.config.height = height;
             self.surface.configure(&self.device, &self.config);
         }
-        let target = self.surface.get_current_texture()?;
+        let target = match self.surface.get_current_texture() {
+            Ok(texture) => texture,
+            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+                self.surface.configure(&self.device, &self.config);
+                self.surface.get_current_texture()?
+            }
+            Err(error) => return Err(error.into()),
+        };
         let scene = editor.host.scene(elapsed_ms);
         scene
             .validate()

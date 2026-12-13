@@ -10,12 +10,38 @@ let backend = 'cpu', presenter, surface, switching = false, repaint = true, surf
 const textInput = document.querySelector('#text-input');
 const semantics = document.querySelector('#semantics');
 const accessibility = wasm.accessibilityBridge(semantics, textInput, canvas, (id, kind, a = 0, b = 0) => {
-  editor?.access_action(id, kind, a, b);
+  if (deferIfReentering(() => { editor?.access_action(id, kind, a, b); schedule(); })) return;
+  runWasm(() => editor?.access_action(id, kind, a, b));
   schedule();
 });
 let composing = false;
 const loading = document.querySelector('#loading');
-let editor, pending = false, stopped = false, scale = 1, lastTick = 0, move;
+let editor, pending = false, stopped = false, started = false, scale = 1, lastTick = 0, move;
+let wasmDepth = 0;
+const deferred = [];
+function runWasm(fn) {
+  wasmDepth++;
+  try {
+    return fn();
+  } finally {
+    wasmDepth--;
+    if (wasmDepth === 0 && deferred.length) {
+      const queued = deferred.splice(0);
+      queueMicrotask(() => {
+        for (const task of queued) {
+          if (!stopped) task();
+        }
+      });
+    }
+  }
+}
+function deferIfReentering(fn) {
+  if (wasmDepth > 0) {
+    deferred.push(fn);
+    return true;
+  }
+  return false;
+}
 let lastDown = { time: 0, x: 0, y: 0, count: 0 };
 const heldKeys = new Map();
 const measurements = { frames: 0, renderMs: [], width: 0, height: 0, scale: 1 };
@@ -25,9 +51,11 @@ const mods = e => (e.shiftKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.altKey ? 4 : 0
 function fail(error) {
   stopped = true;
   loading.hidden = false;
-  document.querySelector('#status').textContent = 'Runebender could not start';
+  document.querySelector('#status').textContent = started
+    ? 'Runebender encountered an error'
+    : 'Runebender could not start';
   document.querySelector('#error').textContent = String(error);
-  console.error(error);
+  console.error(error?.stack || error);
 }
 // Fonts on disk: the File System Access API reads and writes the folder the user picks.
 const folder = { handle: null, name: null, portable: false, busy: false, generation: 0, queuedSave: null,
@@ -52,7 +80,12 @@ const recovery = fontRecovery({
     Object.assign(folder, { name: label.name, handle: null, portable: true, archiveDownload: false });
     return editor.recovery_revision();
   },
-  warn(message) { editor.host_result('recovery', false, message); schedule(); },
+  warn(message) {
+    if (!editor || stopped) return;
+    if (deferIfReentering(() => { if (editor && !stopped) { runWasm(() => editor.host_result('recovery', false, message)); schedule(); } })) return;
+    runWasm(() => editor.host_result('recovery', false, message));
+    schedule();
+  },
 });
 function bundle(files) {
   let offset = 0;
@@ -482,11 +515,13 @@ function keyboardViewport() {
 }
 window.visualViewport?.addEventListener('resize', keyboardViewport);
 function pollPreview() {
-  editor.host_result('poll-preview', true, '');
+  if (!editor || stopped) return;
+  if (deferIfReentering(pollPreview)) return;
+  runWasm(() => editor.host_result('poll-preview', true, ''));
   schedule();
 }
 function feedback() {
-  const state = JSON.parse(editor.feedback());
+  const state = JSON.parse(runWasm(() => editor.feedback()));
   if (state.previewWaiting && !previewTimer) {
     previewTimer = setTimeout(() => { previewTimer = undefined; pollPreview(); }, 250);
   }
@@ -508,7 +543,7 @@ function feedback() {
     imeActive = state.ime;
     keyboardViewport();
   }
-  if (!hadInput && document.activeElement === textInput) editor.text(3, '');
+  if (!hadInput && document.activeElement === textInput) runWasm(() => editor.text(3, ''));
   return state;
 }
 async function selectPresenter(choices) {
@@ -539,7 +574,8 @@ async function selectPresenter(choices) {
       }
       candidate.addEventListener('webglcontextlost', event => {
         event.preventDefault();
-        if (candidate === surface) recoverPresenter('WebGL context lost');
+        // Never free the active presenter synchronously while `presenter.paint` may be on the stack.
+        if (candidate === surface) queueMicrotask(() => recoverPresenter('WebGL context lost'));
       });
       canvas.after(candidate);
       surface = candidate;
@@ -553,7 +589,8 @@ async function selectPresenter(choices) {
   schedule();
 }
 function recoverPresenter(reason) {
-  if (switching || !presenter) return;
+  if (switching || !presenter || stopped) return;
+  if (deferIfReentering(() => recoverPresenter(reason))) return;
   console.warn(backend + ' fallback:', reason);
   selectPresenter(backend === 'webgpu' ? ['webgl2', 'cpu'] : ['cpu']).catch(fail);
 }
@@ -563,6 +600,7 @@ window.addEventListener('runebender-device-lost', event => {
 function draw(now) {
   pending = false;
   if (stopped || switching || !editor) return;
+  if (deferIfReentering(schedule)) return;
   try {
     flushMove();
     const state = feedback();
@@ -571,17 +609,17 @@ function draw(now) {
     // A focused field requests ticks between caret blinks. Masonry requests a redraw
     // only when its appearance or accessibility tree changes.
     const start = performance.now();
-    const animationDirty = state.animate && editor.advance_animation(elapsed);
+    const animationDirty = state.animate && runWasm(() => editor.advance_animation(elapsed));
     if (repaint || state.dirty || animationDirty) {
       if (presenter) {
-        try { presenter.paint(editor, 0); }
+        try { runWasm(() => presenter.paint(editor, 0)); }
         catch (error) {
           if (measurements.frames === 0 && requested === backend) throw error;
-          recoverPresenter(error);
+          queueMicrotask(() => recoverPresenter(error));
           return;
         }
       } else {
-        editor.paint_cpu(context, 0);
+        runWasm(() => editor.paint_cpu(context, 0));
       }
       repaint = false;
       measurements.frames++;
@@ -599,6 +637,7 @@ function schedule() {
   }
 }
 function resize() {
+  if (deferIfReentering(resize)) return;
   const rect = canvas.getBoundingClientRect();
   const nextScale = window.devicePixelRatio || 1;
   const width = Math.max(1, Math.round(rect.width * nextScale));
@@ -609,7 +648,7 @@ function resize() {
   canvas.height = height;
   Object.assign(measurements, { width, height, scale });
   if (surface) { surface.width = width; surface.height = height; }
-  editor?.resize(width, height, scale);
+  if (editor) runWasm(() => editor.resize(width, height, scale));
   schedule();
 }
 function sample(e) {
@@ -622,12 +661,21 @@ let activePointer;
 const touches = new Map();
 let pinching = false;
 function flushMove() {
-  if (move) { editor.pointer(move, 'move', 0, scale); move = undefined; }
+  if (move && editor && wasmDepth === 0) {
+    const next = move;
+    move = undefined;
+    runWasm(() => editor.pointer(next, 'move', 0, scale));
+  }
 }
 function cancelPointer() {
   move = undefined;
-  if (activePointer) editor.pointer(activePointer, 'cancel', 0, scale);
-  activePointer = undefined;
+  if (activePointer) {
+    const ptr = activePointer;
+    activePointer = undefined;
+    if (!deferIfReentering(() => { if (editor && !stopped) { runWasm(() => editor.pointer(ptr, 'cancel', 0, scale)); schedule(); } })) {
+      runWasm(() => editor.pointer(ptr, 'cancel', 0, scale));
+    }
+  }
   lastDown.count = 0;
   schedule();
 }
@@ -657,7 +705,7 @@ canvas.addEventListener('pointerdown', e => {
     && Math.hypot(at.x - lastDown.x, at.y - lastDown.y) < 6 * scale;
   const count = same ? lastDown.count % 3 + 1 : 1;
   lastDown = { type: e.pointerType, time: e.timeStamp, x: at.x, y: at.y, count };
-  editor.pointer(e, 'down', count, scale);
+  runWasm(() => editor.pointer(e, 'down', count, scale));
   schedule();
 });
 canvas.addEventListener('pointermove', e => {
@@ -694,7 +742,7 @@ function endPointer(e) {
   if (activePointer?.pointerId !== e.pointerId) return;
   if (e.type === 'pointerup') {
     flushMove();
-    editor.pointer(e, 'up', lastDown.count, scale);
+    runWasm(() => editor.pointer(e, 'up', lastDown.count, scale));
     activePointer = undefined;
     schedule();
   } else {
@@ -712,7 +760,7 @@ canvas.addEventListener('wheel', e => {
   const unit = e.deltaMode === 1 ? 20 : e.deltaMode === 2 ? canvas.clientHeight : 1;
   // Wheel distances are logical browser pixels; pointer positions are physical.
   const at = sample(e);
-  editor.scroll(at.x, at.y, -e.deltaX * unit * scale, -e.deltaY * unit * scale, mods(e));
+  runWasm(() => editor.scroll(at.x, at.y, -e.deltaX * unit * scale, -e.deltaY * unit * scale, mods(e)));
   schedule();
 }, { passive: false });
 for (const target of [canvas, textInput, semantics]) for (const name of ['keydown', 'keyup']) target.addEventListener(name, e => {
@@ -738,18 +786,19 @@ for (const target of [canvas, textInput, semantics]) for (const name of ['keydow
   if (e.isComposing || composing || e.key === 'Process' || e.key === 'Dead') return;
   e.preventDefault();
   if (name === 'keydown') heldKeys.set(e.code, e.key); else heldKeys.delete(e.code);
-  editor.key(name === 'keydown', e.key, e.code, mods(e), e.repeat);
+  runWasm(() => editor.key(name === 'keydown', e.key, e.code, mods(e), e.repeat));
   schedule();
 });
 function blur() {
-  if (!editor) return;
+  if (!editor || stopped) return;
+  if (deferIfReentering(blur)) return;
   flushMove();
-  for (const [code, key] of heldKeys) editor.key(false, key, code, 0, false);
+  for (const [code, key] of heldKeys) runWasm(() => editor.key(false, key, code, 0, false));
   heldKeys.clear();
   cancelPointer();
   touches.clear();
   pinching = false;
-  editor.focus(false);
+  runWasm(() => editor.focus(false));
   schedule();
 }
 function ownsFocus(el) {
@@ -765,7 +814,10 @@ for (const target of [canvas, semantics, textInput]) {
   });
   target.addEventListener('focusin', e => {
     if (target === semantics && e.target === textInput) return;
-    if (editor) { editor.focus(true); schedule(); }
+    if (!editor) return;
+    if (deferIfReentering(() => { if (editor) { runWasm(() => editor.focus(true)); schedule(); } })) return;
+    runWasm(() => editor.focus(true));
+    schedule();
   });
 }
 textInput.addEventListener('select', () => { if (!composing) accessibility.selection(); });
@@ -883,11 +935,27 @@ try {
   if (!['cpu', 'auto', 'webgpu', 'webgl2'].includes(requested)) throw new Error('Unknown renderer: ' + requested);
   await selectPresenter(requested === 'auto' ? ['webgpu', 'webgl2', 'cpu'] : [requested]);
   editor = new BrowserEditor(canvas.width, canvas.height, scale, useSuper);
+  // Expose the worker bridge right after constructing `BrowserEditor` so background previews
+  // spawned during startup never race against `window.runebender` being undefined.
+  window.runebender = {
+    downloadExport,
+    compilePreview: snapshot => compilePreview('preview', snapshot),
+    previewFinished: pollPreview,
+    checkGoogleFonts: snapshot => compileOutput('qa', snapshot),
+    exportFinished: () => {
+      if (!editor || stopped) return;
+      if (deferIfReentering(() => window.runebender.exportFinished())) return;
+      runWasm(() => editor.host_result('export-finished', true, ''));
+      schedule();
+    },
+    state: () => JSON.parse(runWasm(() => editor.state())),
+    metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }),
+  };
   let recovered = false;
   try {
     recovered = await recovery.offer();
   } catch (error) {
-    editor.host_result('recovery', false, String(error?.message ?? error));
+    runWasm(() => editor.host_result('recovery', false, String(error?.message ?? error)));
     recovered = folder.portable;
   }
   // Reopen a remembered folder only when the user hasn't recovered an independent draft.
@@ -895,13 +963,8 @@ try {
   if (remembered) {
     try {
       if (await remembered.queryPermission({ mode: 'read' }) === 'granted') await openFolder(remembered);
-    } catch (error) { editor.host_result('open', false, String(error?.message ?? error)); }
+    } catch (error) { runWasm(() => editor.host_result('open', false, String(error?.message ?? error))); }
   }
-  window.runebender = { downloadExport, compilePreview: snapshot => compilePreview('preview', snapshot),
-    previewFinished: pollPreview, checkGoogleFonts: snapshot => compileOutput('qa', snapshot),
-    exportFinished: () => { editor.host_result('export-finished', true, ''); schedule(); },
-    state: () => JSON.parse(editor.state()),
-    metrics: () => ({ ...measurements, backend, renderMs: [...measurements.renderMs] }) };
   // Antigravity sidecar bridge: auto-load workspace font and publish live state snapshots.
   if (options.get('sidecar') === '1' && options.get('token')) {
     const sidecarToken = options.get('token');
@@ -939,6 +1002,9 @@ try {
   }
   // Test hook insertion point for prepare.py --test-site.
   draw(performance.now());
-  if (!stopped) loading.hidden = true;
+  if (!stopped) {
+    started = true;
+    loading.hidden = true;
+  }
   canvas.focus({ preventScroll: true });
 } catch (error) { fail(error); }
