@@ -122,7 +122,8 @@ pub fn layer_anchors(layer: LayerView<'_>) -> Vec<(String, Point)> {
 ///
 /// A layer's own anchors win.
 /// A layer without anchors inherits outgoing anchors from its components recursively, using each
-/// exact component transform; incoming anchors never propagate through the composite.
+/// exact component transform.
+/// An unencoded stack of marks also inherits the first mark's incoming anchors.
 /// Missing component bases contribute no anchors, matching the established UFO workflow.
 pub fn effective_document_anchors<'a>(
     layer: LayerView<'a>,
@@ -138,18 +139,27 @@ pub fn effective_document_anchors<'a>(
             return own;
         }
         let mut anchors = Vec::new();
-        for component in layer.components() {
+        let mut mark_stack = layer.codepoints().next().is_none()
+            && layer.contours().next().is_none()
+            && layer.components().nth(1).is_some();
+        for (index, component) in layer.components().enumerate() {
             let Some(base) = resolve(component.reference()) else {
+                mark_stack = false;
                 continue;
             };
-            for (name, point) in recurse(base, resolve, depth + 1) {
-                if name.starts_with('_') {
+            let inherited = recurse(base, resolve, depth + 1);
+            mark_stack &= inherited.iter().any(|(name, _)| name.starts_with('_'));
+            for (name, point) in inherited {
+                if name.starts_with('_') && !(mark_stack && index == 0) {
                     continue;
                 }
                 let point = component.transform() * point;
                 anchors.retain(|(candidate, _)| candidate != &name);
                 anchors.push((name, point));
             }
+        }
+        if !mark_stack {
+            anchors.retain(|(name, _)| !name.starts_with('_'));
         }
         anchors
     }
@@ -469,6 +479,37 @@ mod tests {
                 false,
             )
             .unwrap()
+        );
+    }
+
+    #[test]
+    fn stacked_marks_attach_at_the_first_mark_and_stack_above_the_last() {
+        let mut font = mark_font();
+        let mut stack = Glyph::new("stack");
+        stack.components.push(component("gravecomb", 10.0, 0.0));
+        stack.components.push(component("gravecomb", 10.0, 200.0));
+        font.default_layer_mut().insert_glyph(stack);
+        let project =
+            Project::from_source(SourceInput::from_font(font, PathBuf::from("Stack.ufo"))).unwrap();
+        let layer = project
+            .document_source(SourceId(0))
+            .unwrap()
+            .default_layer();
+        let anchors = |name| {
+            effective_document_anchors(project.document_layer(name, &layer).unwrap(), |base| {
+                project.document_layer(base, &layer)
+            })
+        };
+        assert_eq!(
+            anchors("stack"),
+            [
+                ("_top".into(), Point::new(310.0, 720.0)),
+                ("top".into(), Point::new(310.0, 1120.0))
+            ]
+        );
+        assert_eq!(
+            anchors("Agrave"),
+            [("top".into(), Point::new(300.0, 920.0))]
         );
     }
 

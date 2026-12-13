@@ -142,20 +142,42 @@ pub(crate) fn glyph_category_from_values<'a>(
         }
         None => (),
     }
+    // Spacing accents may carry alignment anchors copied from their combining forms.
+    // A real combining codepoint or an explicit class still takes precedence.
+    let mut spacing_accent = false;
+    for codepoint in codepoints {
+        if GeneralCategoryGroup::Mark
+            .contains(CodePointMapData::<GeneralCategory>::new().get(codepoint))
+        {
+            return Ok(GlyphCategory::Mark);
+        }
+        spacing_accent |= matches!(
+            codepoint,
+            '^' | '`'
+                | '~'
+                | '¨'
+                | '¯'
+                | '´'
+                | '¸'
+                | 'ˆ'
+                | 'ˇ'
+                | 'ˉ'
+                | '˘'
+                | '˙'
+                | '˚'
+                | '˛'
+                | '˜'
+                | '˝'
+        );
+    }
     let mut ligature = false;
     for name in anchor_names {
-        if name.starts_with('_') {
+        if !spacing_accent && name.starts_with('_') {
             return Ok(GlyphCategory::Mark);
         }
         ligature |= name
             .rsplit_once('_')
             .is_some_and(|(_, suffix)| suffix.parse::<usize>().is_ok_and(|index| index > 0));
-    }
-    if codepoints.into_iter().any(|codepoint| {
-        GeneralCategoryGroup::Mark
-            .contains(CodePointMapData::<GeneralCategory>::new().get(codepoint))
-    }) {
-        return Ok(GlyphCategory::Mark);
     }
     Ok(if ligature {
         GlyphCategory::Ligature
@@ -168,6 +190,8 @@ pub(super) const FONT_INFO_OVERRIDES_KEY: &str = "com.runebender.compiler.fontIn
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
 pub(super) struct FontInfoOverrides {
+    pub(super) short_vendor: Option<String>,
+    is_fixed_pitch: Option<bool>,
     lowest_rec_ppem: Option<u16>,
     family_class: Option<i16>,
     panose: Option<fontir::ir::Panose>,
@@ -180,8 +204,18 @@ impl FontInfoOverrides {
     fn new(info: &CanonicalFontInfo) -> Result<Option<Self>, String> {
         use write_fonts::tables::gasp::{GaspRange, GaspRangeBehavior};
 
+        // The OS/2 tag is padded to four bytes. A generated name ID 3 uses
+        // the source vendor string, while an authored identifier stays intact.
+        let short_vendor = info
+            .open_type
+            .vendor_id
+            .as_ref()
+            .filter(|id| info.names.unique_id.is_none() && !id.trim().is_empty() && id.len() < 4)
+            .cloned();
         let info = &info.open_type;
-        if info.lowest_rec_ppem.is_none()
+        if short_vendor.is_none()
+            && info.is_fixed_pitch.is_none()
+            && info.lowest_rec_ppem.is_none()
             && info.family_class.is_none()
             && info.panose.is_none()
             && info.unicode_ranges.is_none()
@@ -210,6 +244,8 @@ impl FontInfoOverrides {
             })
             .collect::<Result<_, _>>()?;
         Ok(Some(Self {
+            short_vendor,
+            is_fixed_pitch: info.is_fixed_pitch,
             lowest_rec_ppem: info
                 .lowest_rec_ppem
                 .map(u16::try_from)
@@ -224,6 +260,9 @@ impl FontInfoOverrides {
     }
 
     pub(super) fn apply_to(&self, misc: &mut fontir::ir::MiscMetadata) {
+        if let Some(fixed) = self.is_fixed_pitch {
+            misc.is_fixed_pitch = Some(fixed);
+        }
         if let Some(lowest_rec_ppem) = self.lowest_rec_ppem {
             misc.lowest_rec_ppm = lowest_rec_ppem;
         }
@@ -735,6 +774,7 @@ mod tests {
         let info = &mut ufo.font_info;
         info.open_type_name_preferred_family_name = Some("Typographic Family".into());
         info.open_type_name_preferred_subfamily_name = Some("Preferred Regular".into());
+        info.postscript_is_fixed_pitch = Some(true);
         info.postscript_underline_position = Some(-83.0);
         info.postscript_underline_thickness = Some(44.0);
         info.open_type_head_lowest_rec_ppem = Some(13);
@@ -788,6 +828,12 @@ mod tests {
         let os2 = font.os2().unwrap();
         assert_ne!(os2.fs_selection().bits() & (1 << 7), 0);
         assert_eq!(&os2.ach_vend_id().to_be_bytes(), b"ULA ");
+        let identifier = font
+            .localized_strings(StringId::UNIQUE_ID)
+            .english_or_first()
+            .unwrap()
+            .to_string();
+        assert!(identifier.contains(";ULA;"), "{identifier}");
         assert_eq!(os2.s_family_class(), 0x0802);
         assert_eq!(os2.panose_10(), &[2, 11, 5, 3, 2, 2, 3, 2, 2, 4]);
         assert_eq!(os2.ul_unicode_range_1(), 1);
@@ -798,6 +844,7 @@ mod tests {
         assert_eq!(os2.ul_code_page_range_2(), Some(1 << 31));
         assert_eq!(font.head().unwrap().lowest_rec_ppem(), 13);
         let post = font.post().unwrap();
+        assert_eq!(post.is_fixed_pitch(), 1);
         assert_eq!(post.underline_position().to_i16(), -83);
         assert_eq!(post.underline_thickness().to_i16(), 44);
         let gasp = font.gasp().unwrap();
@@ -843,6 +890,26 @@ mod tests {
         assert!(metric("metric", f64::from(i32::MAX) + 1.0).is_err());
         assert!(kerning(f64::from(i16::MIN) - 1.0).is_err());
         assert!(kerning(f64::from(i16::MAX) + 1.0).is_err());
+    }
+
+    #[test]
+    fn spacing_accents_with_alignment_anchors_keep_their_advance() {
+        for accent in ['´', '˝', 'ˇ', '`', '¯'] {
+            assert_eq!(
+                glyph_category_from_values("accent", None, [accent], ["_top"]).unwrap(),
+                babelfont::GlyphCategory::Base
+            );
+        }
+        assert_eq!(
+            glyph_category_from_values(
+                "accent",
+                Some(&OpenTypeGlyphCategory::Mark),
+                ['´'],
+                ["_top"]
+            )
+            .unwrap(),
+            babelfont::GlyphCategory::Mark
+        );
     }
 
     #[test]

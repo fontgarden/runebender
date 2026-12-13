@@ -331,7 +331,7 @@ pub struct PreviewCompileOptions;
 /// Production OpenType options shared by native, browser and headless exports.
 #[derive(Clone, Copy, Debug)]
 pub struct ExportCompileOptions {
-    /// Use the source production names in the OpenType post table.
+    /// Use production names in the OpenType post table.
     pub production_names: bool,
     /// Emit a VARC table for supported variable components.
     pub produce_varc_table: bool,
@@ -971,6 +971,9 @@ impl Project {
             }
         }
         let format = self.variable.source_formats.get(&default_id);
+        let glyph_data = format
+            .filter(|source| source.has_glyphs_metadata_projection())
+            .map(|_| glyphs_reader::glyphdata::GlyphData::default());
         for glyph in &mut font.glyphs.0 {
             if let Some(name) = format.and_then(|source| source.production_name(&glyph.name)) {
                 glyph.production_name = Some(name.into());
@@ -1000,13 +1003,31 @@ impl Project {
                 has_source && source_glyph_metadata.is_none_or(|metadata| metadata.exported());
             if let Some(layer) = self.document_layer(&glyph.name, &default_source.default_layer) {
                 glyph.codepoints = layer.codepoints().map(u32::from).collect();
+                // Glyphs supplies default production names from GlyphData when the source
+                // has no override. Keep those inferred names in the compiler snapshot.
+                if glyph.production_name.is_none()
+                    && let Some(data) = &glyph_data
+                {
+                    let codepoints = glyph.codepoints.iter().copied().collect();
+                    glyph.production_name = data
+                        .query(&glyph.name, Some(&codepoints))
+                        .and_then(|info| info.production_name)
+                        .map(Into::into);
+                }
                 let explicit_category =
                     source_glyph_metadata.and_then(|metadata| metadata.category());
+                let inherited = (explicit_category.is_none()
+                    && layer.anchors().next().is_none()
+                    && layer.components().next().is_some())
+                .then(|| self.layer_component_anchors(layer, &default_source.default_layer));
                 glyph.category = glyph_category_from_values(
                     &glyph.name,
                     explicit_category,
                     layer.codepoints(),
-                    layer.anchors().map(|anchor| anchor.name()),
+                    layer
+                        .anchors()
+                        .map(|anchor| anchor.name())
+                        .chain(inherited.iter().flatten().map(|(name, _)| name.as_str())),
                 )?;
             }
         }

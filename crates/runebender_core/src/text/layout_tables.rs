@@ -188,11 +188,12 @@ impl LayoutInputs {
             if glyph_metadata.is_some_and(|metadata| !metadata.exported()) {
                 continue;
             }
+            let anchors = project.layer_component_anchors(layer, &source_layer);
             let category = crate::font::compiler::glyph_category_from_values(
                 name,
                 glyph_metadata.and_then(|metadata| metadata.category()),
                 layer.codepoints(),
-                layer.anchors().map(|anchor| anchor.name()),
+                anchors.iter().map(|(name, _)| name.as_str()),
             )?;
             let category = match category {
                 babelfont::GlyphCategory::Mark => Some(LayoutCategory::Mark),
@@ -215,12 +216,10 @@ impl LayoutInputs {
                 height: layer.height(),
                 // A composite without anchors takes those of its components, as the
                 // compiler snapshot gives them to fontc.
-                anchors: crate::font::composites::effective_document_anchors(layer, |name| {
-                    project.document_layer(name, &source_layer)
-                })
-                .into_iter()
-                .map(|(name, at)| (name, at.x, at.y))
-                .collect(),
+                anchors: anchors
+                    .into_iter()
+                    .map(|(name, at)| (name, at.x, at.y))
+                    .collect(),
                 category,
             });
         }

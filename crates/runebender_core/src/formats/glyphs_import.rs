@@ -578,6 +578,8 @@ fn import_warnings(font: &Glyphs3) -> Vec<String> {
                                 | "hheaLineGap"
                                 | "winAscent"
                                 | "winDescent"
+                                | "panose"
+                                | "isFixedPitch"
                                 | "vendorID"
                                 | "Write DisplayStrings"
                                 | "Disable Last Change"
@@ -679,6 +681,19 @@ fn compact_family(family: &str) -> String {
 fn master_display_name(font: &Glyphs3, master: &Master) -> String {
     if !master.name.trim().is_empty() {
         return master.name.trim().to_string();
+    }
+    // An unnamed master can coincide with a single authored instance.
+    // Prefer its style over exposing a coordinate like "400" in compiled names.
+    if !master.axes_values.is_empty() {
+        let mut matches = named_instances(font)
+            .filter(|(_, instance)| instance.axes_values == master.axes_values)
+            .map(|(_, instance)| instance.name.trim())
+            .filter(|name| !name.is_empty());
+        if let Some(name) = matches.next()
+            && matches.next().is_none()
+        {
+            return name.to_owned();
+        }
     }
     // Fall back to a location-derived label so multi-master fonts
     // without names still get distinct UFO directories.
@@ -817,7 +832,18 @@ fn fontinfo_plist(font: &Glyphs3, master: &Master, family: &str, master_name: &s
             xml_escape(value),
         ));
     }
-    if parameter("Use Typo Metrics").is_some_and(|parameter| use_typo_metrics(&parameter.value)) {
+    if let Some(values) = parameter("panose").and_then(|p| projected_panose(&p.value)) {
+        body.push_str("  <key>openTypeOS2Panose</key><array>");
+        for value in values {
+            body.push_str(&format!("<integer>{value}</integer>"));
+        }
+        body.push_str("</array>\n");
+    }
+    if let Some(param) = parameter("isFixedPitch") {
+        let flag = parameter_flag(&param.value);
+        body.push_str(&format!("  <key>postscriptIsFixedPitch</key><{flag}/>\n"));
+    }
+    if parameter("Use Typo Metrics").is_some_and(|parameter| parameter_flag(&parameter.value)) {
         body.push_str("  <key>openTypeOS2Selection</key><array><integer>7</integer></array>\n");
     }
     if let Some(parameter) = parameter("fsType") {
@@ -842,7 +868,19 @@ pub(super) fn projected_metric(name: &str, value: i64) -> i64 {
     }
 }
 
-pub(super) fn use_typo_metrics(value: &glyphslib::Plist) -> bool {
+pub(super) fn projected_panose(value: &glyphslib::Plist) -> Option<[u32; 10]> {
+    let entries = value.as_array()?;
+    let mut result = [0; 10];
+    if entries.len() != result.len() {
+        return None;
+    }
+    for (slot, entry) in result.iter_mut().zip(entries) {
+        *slot = u32::from(u8::try_from(entry.as_i64()?).ok()?);
+    }
+    Some(result)
+}
+
+pub(super) fn parameter_flag(value: &glyphslib::Plist) -> bool {
     value.as_i64().is_some_and(|value| value != 0)
         || value
             .as_str()
@@ -1850,6 +1888,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unnamed_master_uses_only_an_unambiguous_matching_style() {
+        let source = r#"{.formatVersion = 3; familyName = Test; unitsPerEm = 1000;
+            axes = ({name = Weight; tag = wght;});
+            fontMaster = ({id = M; axesValues = (400);});
+            glyphs = (); instances = ({name = Regular; axesValues = (400);});}"#;
+        let GlyphsFont::Glyphs3(mut font) = GlyphsFont::load_str(source).unwrap() else {
+            panic!("expected Glyphs 3")
+        };
+        assert_eq!(master_display_name(&font, &font.masters[0]), "Regular");
+        let mut alternate = font.instances[0].clone();
+        alternate.name = "Book".into();
+        font.instances.push(alternate);
+        assert_eq!(master_display_name(&font, &font.masters[0]), "400");
+        font.masters[0].name = "Text".into();
+        assert_eq!(master_display_name(&font, &font.masters[0]), "Text");
+    }
+
+    #[test]
     fn legacy_instances_keep_design_coordinates_and_define_user_axes() {
         let source = r#"{
             familyName = Legacy; unitsPerEm = 1000;
@@ -2346,6 +2402,54 @@ glyphs = (
 );
 kerningLTR = { m01 = { "@MMK_L_A" = { "@MMK_R_A" = -20; }; }; };
 }"#;
+
+    #[test]
+    fn glyphs_production_export_uses_glyph_data_and_authored_names() {
+        use crate::analysis::google_fonts::load_source;
+        use crate::font::compiler::{CompiledFont, ExportCompileOptions};
+        use skrifa::MetadataProvider as _;
+
+        let text = MINIMAL_GLYPHS3
+            .replace(
+                "glyphname = Aacute;",
+                "glyphname = Aacute; production = AacuteCustom;",
+            )
+            .replace(
+                "glyphs = (",
+                r#"glyphs = ({
+                    glyphname = uni00A0.guru;
+                    unicode = 160;
+                    layers = (
+                        { layerId = m01; width = 260; },
+                        { layerId = m02; width = 260; }
+                    );
+                },"#,
+            );
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("Test.glyphs");
+        std::fs::write(&path, &text).unwrap();
+        let project = load_source(&path).unwrap();
+
+        for (production_names, expected_names) in [
+            (true, ["uni00A0", "AacuteCustom"]),
+            (false, ["uni00A0.guru", "Aacute"]),
+        ] {
+            let compiled = CompiledFont::export(
+                project.babelfont_snapshot().unwrap(),
+                ExportCompileOptions {
+                    production_names,
+                    ..ExportCompileOptions::default()
+                },
+            )
+            .unwrap();
+            let font = skrifa::FontRef::new(&compiled.bytes).unwrap();
+            for (codepoint, expected_name) in [0x00A0_u32, 0x00C1].into_iter().zip(expected_names) {
+                let id = font.charmap().map(codepoint).unwrap();
+                assert_eq!(compiled.glyph_order[id.to_u32() as usize], expected_name);
+            }
+        }
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    }
 
     #[test]
     fn includes_enabled_layout_code_in_each_working_master() {

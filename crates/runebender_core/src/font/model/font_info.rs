@@ -241,6 +241,8 @@ pub struct CanonicalOpenTypeInfo {
     pub weight_class: Option<u32>,
     /// OS/2 width class.
     pub width_class: Option<OpenTypeWidthClass>,
+    /// Whether the post table identifies a fixed-pitch font.
+    pub is_fixed_pitch: Option<bool>,
     /// Four-byte OS/2 vendor identifier.
     pub vendor_id: Option<String>,
     /// Minimum recommended pixels per em for the head table.
@@ -373,6 +375,7 @@ impl CanonicalFontInfo {
                 fs_selection: info.open_type_os2_selection.clone(),
                 weight_class: info.open_type_os2_weight_class,
                 width_class: info.open_type_os2_width_class.map(width_class_from_ufo),
+                is_fixed_pitch: info.postscript_is_fixed_pitch,
                 vendor_id: info.open_type_os2_vendor_id.clone(),
                 lowest_rec_ppem: info.open_type_head_lowest_rec_ppem,
                 family_class: info
@@ -573,6 +576,7 @@ impl CanonicalFontInfo {
                 .collect()
         });
 
+        output.postscript_is_fixed_pitch = self.open_type.is_fixed_pitch;
         output.open_type_os2_weight_class = self.open_type.weight_class;
         output.open_type_os2_width_class = self.open_type.width_class.map(width_class_to_ufo);
         output

@@ -273,6 +273,14 @@ impl Work<Context, WorkId, Error> for MetadataWork {
             }
             if let Some(font_info) = &self.font_info {
                 font_info.apply_to(&mut metadata.misc);
+                if let Some(vendor) = &font_info.short_vendor {
+                    let padded = format!(";{vendor:<4};");
+                    for (key, value) in &mut metadata.names {
+                        if key.name_id == NameId::UNIQUE_ID {
+                            *value = value.replacen(&padded, &format!(";{vendor};"), 1);
+                        }
+                    }
+                }
             }
             // Babelfont infers style bits but omits the authored OS/2 metrics policy.
             if let Some(selection) = self.selection {

@@ -30,6 +30,9 @@
 //!   sides are right-to-left glyphs of the original file, by the rule of
 //!   [`super::glyphs_import`], or groups with such a glyph, and to `kerningLTR` otherwise.
 //!   A glyph that is new in the working copy is a left-to-right glyph.
+//!   Glyphs 2 packages use a single kerning table for both directions.
+//! - Glyphs 2 packages support width, point, anchor, component translation, kerning and
+//!   feature edits. The staged import must match the entire edit before publication.
 //! - Feature edits can update inline classes, prefixes and features that follow Glyphs record order.
 //!   Existing external records can receive code edits when the package keeps layout code in files.
 //! - Master ascenders, descenders, cap heights, x-heights and italic angles are merged.
@@ -102,11 +105,15 @@ pub(super) fn write_back_document(
     }
     .map_err(|error| format!("{}: {error}", original.display()))?;
     let native = matches!(loaded, GlyphsFont::Glyphs3(_));
+    let legacy_package = match &loaded {
+        GlyphsFont::Glyphs2(font) if original.is_dir() => Some(font.clone()),
+        _ => None,
+    };
     let GlyphsFont::Glyphs3(mut font) = upgrade_source(loaded) else {
         return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
     };
     let mut baseline = font.clone();
-    let mut changes = merge(&mut font, sources, designspace)?;
+    let mut changes = merge_sources(&mut font, sources, designspace, legacy_package.is_none())?;
     if let Some(document) = designspace {
         changes.designspace = merge_designspace(&mut font, document)?;
         for (i, axis) in document.axes.iter().enumerate() {
@@ -140,28 +147,154 @@ pub(super) fn write_back_document(
         save_single_file(original, stage, baseline, font, &changes)?;
         return validate_staged_axes(stage);
     }
-    let expected = (!native && original.is_dir()).then(|| font.clone());
-    GlyphsFont::Glyphs3(font)
-        .save(stage)
-        .map_err(|error| format!("{}: {error}", stage.display()))?;
-    end_with_newlines(stage)?;
-    if original.is_dir() {
-        {
+    if let Some(legacy) = legacy_package {
+        restore_unchanged_package_files(original, stage, None)?;
+        patch_legacy_package(stage, legacy, &font, &changes)?;
+        verify_legacy_package(stage, &font)?;
+    } else {
+        GlyphsFont::Glyphs3(font)
+            .save(stage)
+            .map_err(|error| format!("{}: {error}", stage.display()))?;
+        end_with_newlines(stage)?;
+        if original.is_dir() {
             baseline
                 .glyphs
                 .retain(|glyph| changes.glyphs.contains(&glyph.name));
             preserve_package_records(original, stage, baseline, &changes)?;
-        }
-        restore_unchanged_package_files(original, stage, &changes)?;
-        for (relative, code) in external_updates {
-            let path = stage.join(relative);
-            std::fs::write(&path, code).map_err(|error| format!("{}: {error}", path.display()))?;
+            restore_unchanged_package_files(original, stage, Some(&changes))?;
         }
     }
-    if let Some(expected) = expected {
-        verify_legacy_package(stage, &expected)?;
+    for (relative, code) in external_updates {
+        let path = stage.join(relative);
+        std::fs::write(&path, code).map_err(|error| format!("{}: {error}", path.display()))?;
     }
     validate_staged_axes(stage)
+}
+
+// Project only the fields representable in the old schema, then patch the original
+// dictionaries so unrelated data survives. The full staged comparison rejects any
+// edit this projection cannot express, including unsupported shape topology.
+fn patch_legacy_package(
+    stage: &Path,
+    mut legacy: glyphslib::glyphs2::Glyphs2,
+    edited: &Glyphs3,
+    changes: &Changes,
+) -> Result<(), String> {
+    legacy.glyphs.retain(|g| changes.glyphs.contains(&g.name));
+    fn records<'a>(record: &'a mut Plist, key: &str) -> &'a mut [Plist] {
+        if let Plist::Dictionary(fields) = record
+            && let Some(Plist::Array(items)) = fields.get_mut(key)
+        {
+            return items;
+        }
+        &mut []
+    }
+    let project = |font| -> Result<Plist, String> {
+        let text = GlyphsFont::Glyphs2(font)
+            .to_string()
+            .map_err(|e| e.to_string())?;
+        let mut raw = Plist::parse(&text).map_err(|e| e.to_string())?;
+        // The shared Feature serializer uses the Glyphs 3 spelling.
+        for feature in records(&mut raw, "features") {
+            if let Plist::Dictionary(fields) = feature
+                && let Some(tag) = fields.remove("tag")
+            {
+                fields.insert("name".into(), tag);
+            }
+        }
+        // glyphslib 0.4.1 wraps each legacy node string in a one-element array.
+        // Remove this workaround once its Glyphs 2 writer emits bare strings.
+        for glyph in records(&mut raw, "glyphs") {
+            for layer in records(glyph, "layers") {
+                for path in records(layer, "paths") {
+                    for node in records(path, "nodes") {
+                        if let Plist::Array(items) = node
+                            && let [Plist::String(value)] = items.as_slice()
+                        {
+                            *node = Plist::String(value.clone());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(raw)
+    };
+    let mut before = project(legacy.clone())?;
+    legacy.kerning.clone_from(&edited.kerning);
+    legacy.features.clone_from(&edited.features);
+    legacy.feature_prefixes.clone_from(&edited.feature_prefixes);
+    legacy.classes.clone_from(&edited.classes);
+    for glyph in &mut legacy.glyphs {
+        let updated = edited
+            .glyphs
+            .iter()
+            .find(|g| g.name == glyph.name)
+            .ok_or("cannot delete a Glyphs 2 package glyph")?;
+        for (layer, new) in glyph.layers.iter_mut().zip(&updated.layers) {
+            layer.width = new.width;
+            layer.anchors = new
+                .anchors
+                .iter()
+                .map(|a| glyphslib::glyphs2::Anchor {
+                    name: a.name.clone(),
+                    position: a.pos,
+                })
+                .collect();
+            let mut paths = layer.paths.iter_mut();
+            let mut components = layer.components.iter_mut();
+            for shape in &new.shapes {
+                match shape {
+                    Shape::Path(path) => {
+                        let old = paths.next().ok_or("cannot add a Glyphs 2 path")?;
+                        for (node, point) in old.nodes.iter_mut().zip(&path.nodes) {
+                            node.x = point.x;
+                            node.y = point.y;
+                        }
+                    }
+                    Shape::Component(component) => {
+                        let old = components.next().ok_or("cannot add a Glyphs 2 component")?;
+                        (old.transform.t_x, old.transform.t_y) = component.position;
+                    }
+                    Shape::Image(_) | Shape::ShapeGroup(_) => {
+                        return Err("unsupported Glyphs 2 shape".into());
+                    }
+                }
+            }
+        }
+    }
+    let mut after = project(legacy)?;
+    let old = take_glyphs(&mut before)?;
+    let new = take_glyphs(&mut after)?;
+    let patch = |path: &Path, before: &Plist, after: &Plist| -> Result<(), String> {
+        if same_native_value(before, after) {
+            return Ok(());
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+        let mut raw = Plist::parse(&text).map_err(|e| e.to_string())?;
+        patch_native_record(&mut raw, before, after)?;
+        write_native_record(path, &raw)
+    };
+    patch(&stage.join("fontinfo.plist"), &before, &after)?;
+    for entry in std::fs::read_dir(stage.join("glyphs")).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.extension().is_none_or(|ext| ext != "glyph") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        let name = glyph_name_in(&text).or_else(|| {
+            Plist::parse(&text)
+                .ok()?
+                .get("glyphname")?
+                .as_str()
+                .map(str::to_owned)
+        });
+        if let Some(name) = name
+            && let (Some(prior), Some(next)) = (old.get(&name), new.get(&name))
+        {
+            patch(&path, prior, next)?;
+        }
+    }
+    Ok(())
 }
 
 // A Glyphs 2 reader may silently ignore newer fields alongside legacy paths or kerning.
@@ -1101,6 +1234,19 @@ fn patch_native_record(raw: &mut Plist, before: &Plist, after: &Plist) -> Result
     }
     match (raw, before, after) {
         (Plist::Dictionary(raw), Plist::Dictionary(before), Plist::Dictionary(after)) => {
+            // When a mixed-version field changes, publish only its current spelling.
+            // Leaving a stale alias would resurrect a deleted group or zeroed anchor.
+            for (key, alias) in [
+                ("kernLeft", "leftKerningGroup"),
+                ("kernRight", "rightKerningGroup"),
+                ("pos", "position"),
+            ] {
+                if before.get(key) != after.get(key)
+                    && (key != "pos" || before.contains_key("name"))
+                {
+                    raw.remove(alias);
+                }
+            }
             for key in before.keys().filter(|k| !after.contains_key(*k)) {
                 raw.remove(key);
             }
@@ -1189,13 +1335,13 @@ fn patch_native_record(raw: &mut Plist, before: &Plist, after: &Plist) -> Result
 fn restore_unchanged_package_files(
     original: &Path,
     stage: &Path,
-    changes: &Changes,
+    changes: Option<&Changes>,
 ) -> Result<(), String> {
     fn restore(
         dir: &Path,
         original: &Path,
         stage: &Path,
-        changes: &Changes,
+        changes: Option<&Changes>,
     ) -> std::io::Result<()> {
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
@@ -1216,6 +1362,10 @@ fn restore_unchanged_package_files(
                     path.display()
                 )));
             }
+            let Some(changes) = changes else {
+                std::fs::copy(&path, target)?;
+                continue;
+            };
             let generated = if relative == Path::new("fontinfo.plist") {
                 changes.kerning || changes.features || changes.master_metrics || changes.designspace
             } else if relative == Path::new("order.plist") {
@@ -1236,6 +1386,7 @@ fn restore_unchanged_package_files(
         }
         Ok(())
     }
+    std::fs::create_dir_all(stage).map_err(|e| e.to_string())?;
     restore(original, original, stage, changes)
         .map_err(|error| format!("{}: {error}", original.display()))
 }
@@ -1256,10 +1407,20 @@ fn glyph_name_in(text: &str) -> Option<String> {
     )
 }
 
+#[cfg(test)]
 fn merge(
     font: &mut Glyphs3,
     sources: &[WorkingSource],
     document: Option<&norad::designspace::DesignSpaceDocument>,
+) -> Result<Changes, String> {
+    merge_sources(font, sources, document, true)
+}
+
+fn merge_sources(
+    font: &mut Glyphs3,
+    sources: &[WorkingSource],
+    document: Option<&norad::designspace::DesignSpaceDocument>,
+    separate_rtl: bool,
 ) -> Result<Changes, String> {
     let mut changes = Changes::default();
     let by_file: HashMap<&str, &WorkingSource> = sources
@@ -1571,7 +1732,7 @@ fn merge(
                 } else if was_ltr.contains(&key) {
                     false
                 } else {
-                    rtl_side(&left) && rtl_side(&right)
+                    separate_rtl && rtl_side(&left) && rtl_side(&right)
                 };
                 if right_to_left {
                     rtl_table
@@ -1765,6 +1926,44 @@ fn merge_font_info(
     changed |= merge_parameter(
         font,
         masters,
+        "panose",
+        |info| {
+            info.open_type_os2_panose.map(|p| {
+                [
+                    p.family_type,
+                    p.serif_style,
+                    p.weight,
+                    p.proportion,
+                    p.contrast,
+                    p.stroke_variation,
+                    p.arm_style,
+                    p.letterform,
+                    p.midline,
+                    p.x_height,
+                ]
+            })
+        },
+        |value| value.and_then(super::glyphs_import::projected_panose),
+        |values| {
+            Plist::Array(
+                values
+                    .into_iter()
+                    .map(|v| Plist::Integer(v.into()))
+                    .collect(),
+            )
+        },
+    )?;
+    changed |= merge_parameter(
+        font,
+        masters,
+        "isFixedPitch",
+        |info| info.postscript_is_fixed_pitch,
+        |value| value.map(super::glyphs_import::parameter_flag),
+        |value| i64::from(value).into(),
+    )?;
+    changed |= merge_parameter(
+        font,
+        masters,
         "Use Typo Metrics",
         |info| {
             Some(
@@ -1773,7 +1972,7 @@ fn merge_font_info(
                     .is_some_and(|bits| bits.contains(&7)),
             )
         },
-        |value| Some(value.is_some_and(super::glyphs_import::use_typo_metrics)),
+        |value| Some(value.is_some_and(super::glyphs_import::parameter_flag)),
         |value| i64::from(value).into(),
     )?;
     if masters.iter().any(|(_, source)| {
@@ -2998,7 +3197,7 @@ feature liga { sub A B by AB; } liga;";
 
     #[test]
     fn os2_parameters_keep_inherited_values_and_preserve_unedited_encodings() {
-        let source = SOURCE.replace("unitsPerEm = 1000;", r#"unitsPerEm = 1000; customParameters = ({ name = winDescent; value = -334; }, { name = vendorID; value = TEST; }, {name = fsType; value = 4;}, {name = "Use Typo Metrics"; value = "true";});"#);
+        let source = SOURCE.replace("unitsPerEm = 1000;", r#"unitsPerEm = 1000; customParameters = ({ name = panose; value = (2,6,6,9,3,5,2,8,1,4); }, { name = isFixedPitch; value = 1; }, { name = winDescent; value = -334; }, { name = vendorID; value = TEST; }, {name = fsType; value = 4;}, {name = "Use Typo Metrics"; value = "true";});"#);
         let (mut font, mut sources) = convert_source("glyphs-os2-writeback", &source);
         assert_eq!(
             sources[0].font.font_info.open_type_os2_win_descent,
@@ -3008,16 +3207,27 @@ feature liga { sub A B by AB; } liga;";
         assert!(!merge(&mut font, &sources, None).unwrap().master_metrics);
         assert_eq!(font, original);
         let info = &mut sources[0].font.font_info;
+        assert_eq!(info.postscript_is_fixed_pitch, Some(true));
+        assert_eq!(info.open_type_os2_panose.unwrap().proportion, 9);
+        info.open_type_os2_panose.as_mut().unwrap().proportion = 3;
+        info.postscript_is_fixed_pitch = Some(false);
         info.open_type_os2_vendor_id = Some("EDIT".into());
         info.open_type_os2_type = Some(vec![3, 8]);
         info.open_type_os2_selection = None;
         assert!(merge(&mut font, &sources, None).unwrap().master_metrics);
         assert_eq!(font.custom_parameters, original.custom_parameters);
         let params = &font.masters[0].custom_parameters;
+        assert!(params.iter().any(|p| p.name == "panose"
+            && super::super::glyphs_import::projected_panose(&p.value).unwrap()[3] == 3));
         assert!(
             params
                 .iter()
                 .any(|p| p.name == "vendorID" && p.value.as_str() == Some("EDIT"))
+        );
+        assert!(
+            params
+                .iter()
+                .any(|p| p.name == "isFixedPitch" && p.value.as_i64() == Some(0))
         );
         assert!(params.iter().any(|p| p.name == "fsType"
             && super::super::glyphs_import::embedding_bits(&p.value) == [3, 8]));
@@ -3508,6 +3718,77 @@ unitsPerEm = 1000;
             .width = 525.;
         merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, expected);
+    }
+
+    #[test]
+    fn legacy_package_combines_native_geometry_kerning_and_feature_edits() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("legacy-combined").unwrap();
+        let stage = scratch.path().join("Test.glyphspackage");
+        std::fs::create_dir_all(stage.join("glyphs")).unwrap();
+        std::fs::write(stage.join("fontinfo.plist"), "{familyName = Test; unitsPerEm = 1000; fontMaster = ({id = m01; weightValue = 100;});}").unwrap();
+        std::fs::write(stage.join("order.plist"), "(a)").unwrap();
+        let path = stage.join("glyphs/a.glyph");
+        std::fs::write(
+            &path,
+            r#"{
+glyphname = a;
+layers = ({
+layerId = m01;
+width = 500;
+anchors = ({name = top; position = "{100, 200}"; opaque = keep;});
+components = ({name = b;});
+paths = ({closed = 1; nodes = ("0 0 LINE", "20 10 LINE", "0 20 LINE");});
+});
+}"#,
+        )
+        .unwrap();
+        let source = GlyphsFont::load(&stage).unwrap();
+        let GlyphsFont::Glyphs3(mut edited) = upgrade_source(source.clone()) else {
+            unreachable!()
+        };
+        let GlyphsFont::Glyphs2(legacy) = source else {
+            unreachable!()
+        };
+        let layer = &mut edited.glyphs[0].layers[0];
+        layer.anchors[0].pos = (105., 203.);
+        let Shape::Component(component) = &mut layer.shapes[0] else {
+            unreachable!()
+        };
+        component.position = (2., 0.);
+        let Shape::Path(contour) = &mut layer.shapes[1] else {
+            unreachable!()
+        };
+        contour.nodes[0].x = 3.;
+        edited
+            .kerning
+            .entry("m01".into())
+            .or_default()
+            .entry("a".into())
+            .or_default()
+            .insert("a".into(), -11.);
+        edited.features.push(glyphslib::common::Feature {
+            tag: "RBqa".into(),
+            code: "pos a 7;".into(),
+            ..Default::default()
+        });
+        let changes = Changes {
+            glyphs: HashSet::from(["a".into()]),
+            features: true,
+            kerning: true,
+            ..Default::default()
+        };
+        patch_legacy_package(&stage, legacy, &edited, &changes).unwrap();
+        verify_legacy_package(&stage, &edited).unwrap();
+        let info = std::fs::read_to_string(stage.join("fontinfo.plist")).unwrap();
+        let info = Plist::parse(&info).unwrap();
+        let features = info.get("features").unwrap().as_array().unwrap();
+        assert_eq!(
+            features[0].get("name").and_then(Plist::as_str),
+            Some("RBqa")
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(text.contains("opaque") && text.contains("keep"));
+        assert!(!text.contains("shapes"));
     }
 
     #[test]
