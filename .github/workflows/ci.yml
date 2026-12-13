@@ -13,6 +13,10 @@ on:
         description: Run the pinned Google Fonts compatibility corpus on Linux
         type: boolean
         default: false
+      extended_font_corpus:
+        description: Run all 50 families with combined edits and shaping on Linux
+        type: boolean
+        default: false
   schedule:
     - cron: "23 7 * * 1"
 
@@ -173,7 +177,7 @@ jobs:
           install -m 755 "$(find "$directory" -type f -name fontspector -print -quit)" "$directory/bin/fontspector"
           echo "$directory/bin" >> "$GITHUB_PATH"
       - name: Compare pinned production sources and native exports
-        if: runner.os == 'Linux' && inputs.font_corpus
+        if: runner.os == 'Linux' && (inputs.font_corpus || inputs.extended_font_corpus)
         env:
           RAYON_NUM_THREADS: 2
         run: |
@@ -181,15 +185,21 @@ jobs:
           python3 -m pip install fonttools==4.69.1 openstep-plist==0.5.2 uharfbuzz==0.57.0
           cargo build --locked --bin runebender
           cargo build --locked -p runebender_editor --example corpus_edit
-          python3 scripts/font_corpus.py --fetch --cache "$RUNNER_TEMP/corpus-cache" --out "$RUNNER_TEMP/corpus"
+          extra=()
+          if [[ "${{ inputs.extended_font_corpus }}" == "true" ]]; then
+            extra=(--extended --exercise)
+          fi
+          python3 scripts/font_corpus.py "${extra[@]}" --fetch --cache "$RUNNER_TEMP/corpus-cache" --out "$RUNNER_TEMP/corpus"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: ${{ !cancelled() && runner.os == 'Linux' && inputs.font_corpus }}
+        if: ${{ !cancelled() && runner.os == 'Linux' && (inputs.font_corpus || inputs.extended_font_corpus) }}
         with:
           name: font-corpus-results
           path: |
             ${{ runner.temp }}/corpus/results.jsonl
             ${{ runner.temp }}/corpus/*/*.log
             ${{ runner.temp }}/corpus/*/*.json
+            ${{ runner.temp }}/corpus/*/operations/*.json
+            ${{ runner.temp }}/corpus/*/operations/*.log
       - name: Compare the exported Arabic word with the project proof
         if: runner.os == 'Linux'
         run: >-

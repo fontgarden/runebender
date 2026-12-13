@@ -59,7 +59,7 @@ def run(work, name, *cmd, accepted=(0,)):
 
 def inspect(work, label, binary):
     report = work / f"{label}.json"
-    if not run(work, label + "-qa", "fontspector", "-p", "googlefonts", "--skip-network",
+    if not run(work, label + "-qa", "fontspector", "-J", "1", "-p", "googlefonts", "--skip-network",
                "--json", report, binary, accepted=(0, 1)):
         raise RuntimeError(f"Fontspector failed for {label}")
     results = json.loads(report.read_text())["results"]
@@ -106,7 +106,7 @@ def instances(font):
 
 
 def only_requested_edit(before, after, glyph):
-    """Check every Glyphs 3 record, ignoring formatting and dictionary order."""
+    """Check every same-version Glyphs record, ignoring formatting and dictionary order."""
     if before.suffix == ".designspace":
         return before.read_bytes() == after.read_bytes()
     if before.is_dir():
@@ -121,8 +121,12 @@ def only_requested_edit(before, after, glyph):
         before, after = before / changed[0], after / changed[0]
     a, b = (loads(p.read_text(), use_numbers=True) for p in (before, after))
     if before.suffix == ".glyphs":
-        if a.get(".formatVersion", 2) != 3:
-            return None  # Glyphs 2 upgrades to 3. Compare the independently built binaries.
+        if a.get(".formatVersion", 2) != b.get(".formatVersion", 2):
+            return False
+        if a.get(".formatVersion", 2) == 2:
+            # Legacy Unicode scalars such as 0041 can be quoted on save.
+            # Preserve the leading zeros on both sides, including hex-only digits.
+            a, b = (loads(p.read_text(), use_numbers=False) for p in (before, after))
         original, edited = (next(g for g in doc["glyphs"] if g["glyphname"] == glyph)
                             for doc in (a, b))
     else:
@@ -132,9 +136,9 @@ def only_requested_edit(before, after, glyph):
     changed = 0
     for x, y in zip(original["layers"], edited["layers"], strict=True):
         if x.get("width") != y.get("width"):
-            if y.get("width") != 777:
+            if y.get("width") not in (777, "777", "777.0"):
                 return False
-            x["width"] = 777
+            x["width"] = y["width"]
             changed += 1
     return changed == 1 and a == b
 
@@ -186,8 +190,13 @@ def test(row, args, result):
         result["native"] = inspect(work, "native", candidate)
         native = TTFont(candidate)
         result["native_axes"] = axes(native)
+    validate(row, result, work, source, edited / target, base, after, native)
+
+
+def validate(row, result, work, source, saved, base, after, native):
     if base is None:
-        if row["family"] != "fraunces" or "duplicate field `axis`" not in (work / "reference.log").read_text():
+        expected = {"fraunces": "duplicate field `axis`", "worksans": "Udieresis.titl.BRACKET.137"}
+        if row["family"] not in expected or expected[row["family"]] not in (work / "reference.log").read_text():
             raise RuntimeError("unexpected fontc baseline failure")
         result["status"] = "baseline unavailable"
         return
@@ -206,8 +215,7 @@ def test(row, args, result):
     result["rebuilt_shaping"] = shaping(base, after)
     if any(row["character"] not in c["text"] for c in result["rebuilt_shaping"]["changed"]):
         return
-        return
-    result["source_preserved"] = only_requested_edit(source, edited / target, row["glyph"])
+    result["source_preserved"] = only_requested_edit(source, saved, row["glyph"])
     if result["source_preserved"] is False:
         return
     result["width_changes"] = changed_widths(base, after)
@@ -217,6 +225,50 @@ def test(row, args, result):
     if set(result["rebuilt"]) - set(result["reference"]):
         return
     result["status"] = "passed"
+
+
+def exercise(row, args):
+    """Use a fresh copy so combined edits cannot affect the width control."""
+    work = args.out / row["family"] / "operations"
+    work.mkdir(parents=True)
+    root = work / "working"
+    source = root / prepare(row, args.cache, root, args.fetch)
+    report = work / "operations.json"
+    with report.open("wb") as out, (work / "edit.log").open("wb") as log:
+        process = subprocess.run(
+            [args.bin / "examples/corpus_edit", "--exercise", source, row["glyph"]],
+            cwd=work, stdout=out, stderr=log, timeout=600,
+        )
+    operations = json.loads(report.read_text()) if report.stat().st_size else {}
+    result = {"operations": operations, "exercise_status": "edit failed"}
+    if process.returncode or not operations:
+        return result
+    binary = work / row["filename"]
+    if not run(work, "compile", "fontc", source, "-b", work / "build", "-o", binary):
+        result["exercise_status"] = "rebuild failed"
+        return result
+    # Reopening the source in our own parser cannot prove that the feature compiled.
+    font = TTFont(binary)
+    gpos = font["GPOS"].table if "GPOS" in font else None
+    features = gpos.FeatureList.FeatureRecord if gpos and gpos.FeatureList else []
+    if not any(record.FeatureTag == "RBqa" and record.Feature.LookupCount for record in features):
+        result["exercise_status"] = "feature missing"
+        return result
+    if ord(row["character"]) not in font.getBestCmap():
+        result["exercise_status"] = "character missing"
+        return result
+    face = hb.Font(hb.Face(binary.read_bytes()))
+
+    def advance(enabled):
+        buffer = hb.Buffer()
+        buffer.add_str(row["character"])
+        buffer.guess_segment_properties()
+        hb.shape(face, buffer, {"RBqa": enabled})
+        return sum(p.x_advance for p in buffer.glyph_positions)
+
+    result["advance_delta"] = advance(True) - advance(False)
+    result["exercise_status"] = "passed" if result["advance_delta"] == 7 else "feature inactive"
+    return result
 
 
 def acceptable(row, result):
@@ -236,6 +288,8 @@ def main():
     parser.add_argument("--bin", type=Path, default=Path("target/debug"))
     parser.add_argument("--fetch", action="store_true")
     parser.add_argument("--family", action="append")
+    parser.add_argument("--extended", action="store_true", help="include all 50 pinned families")
+    parser.add_argument("--exercise", action="store_true", help="also run combined edits and shaping")
     args = parser.parse_args()
     args.bin = args.bin.resolve()
     args.out = args.out.resolve()
@@ -250,6 +304,8 @@ def main():
             family = row["family"]
             if args.family and family not in args.family:
                 continue
+            if row.get("extended") and not (args.extended or args.family):
+                continue
             result = {"family": family}
             try:
                 test(row, args, result)
@@ -259,6 +315,14 @@ def main():
                 failed = True
                 if result["status"] == "passed":
                     result["status"] = "native regression"
+            if args.exercise:
+                try:
+                    result.update(exercise(row, args))
+                except Exception as exc:
+                    result.update(exercise_status="error", exercise_error=repr(exc))
+                if result["exercise_status"] != "passed":
+                    failed = True
+                print(family, "exercise", result["exercise_status"], flush=True)
             print(json.dumps(result), file=out, flush=True)
             print(family, result["status"], result.get("error", ""), flush=True)
     return int(failed)
