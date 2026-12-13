@@ -924,6 +924,25 @@ pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspac
             ],
             third: None,
         },
+        Row::FieldRow {
+            caption: "vhea (CJKV)",
+            fields: [
+                TextField::new("Asc", "—", info.vhea_asc.clone(), |app, v| {
+                    app.inspector.font_info.vhea_asc = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::VheaAsc, v)),
+                TextField::new("Desc", "—", info.vhea_desc.clone(), |app, v| {
+                    app.inspector.font_info.vhea_desc = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::VheaDesc, v)),
+            ],
+            third: Some(
+                TextField::new("Gap", "—", info.vhea_gap.clone(), |app, v| {
+                    app.inspector.font_info.vhea_gap = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::VheaGap, v)),
+            ),
+        },
     ];
     section_of(app, "Advanced", "Advanced", vec![Group::new("", rows)]).mount()
 }

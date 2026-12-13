@@ -319,9 +319,170 @@ impl Workspace {
         let (l, r) = metric_bufs(&self.session);
         self.inspector.lsb_buf = l;
         self.inspector.rsb_buf = r;
+        let (v_adv, v_org) = self
+            .session
+            .canonical_address()
+            .and_then(|address| {
+                self.font
+                    .project
+                    .document_layer(&address.glyph, &address.layer)
+            })
+            .map(|layer| {
+                let h = layer.height();
+                let adv = if h > 0.0 {
+                    format!("{}", round_units(h))
+                } else {
+                    String::new()
+                };
+                let org = layer
+                    .vertical_origin()
+                    .map(|value| format!("{}", round_units(value)))
+                    .unwrap_or_default();
+                (adv, org)
+            })
+            .unwrap_or_default();
+        self.inspector.v_advance_buf = v_adv;
+        self.inspector.v_origin_buf = v_org;
         let name = self.session.glyph_name.clone();
         self.inspector.kern1_buf = self.font.kern_group(&name, true);
         self.inspector.kern2_buf = self.font.kern_group(&name, false);
+    }
+
+    /// Set or clear the open glyph's vertical advance (`height` / `vmtx`) with full undo.
+    pub(crate) fn set_v_advance_from_buf(&mut self, value: String) {
+        self.inspector.v_advance_buf = value;
+        let trimmed = self.inspector.v_advance_buf.trim().to_owned();
+        let height = if trimmed.is_empty() {
+            0.0
+        } else if let Ok(parsed) = trimmed.parse::<f64>()
+            && parsed.is_finite()
+            && parsed >= 0.0
+        {
+            parsed
+        } else {
+            self.note = "Vertical advance must be a non-negative number".into();
+            self.refresh_metric_bufs();
+            return;
+        };
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut transaction = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            if !transaction
+                .draft_mut()
+                .set_height(height)
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("vertical advance", vec![transaction])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+            }
+            Ok(None) => self.refresh_metric_bufs(),
+            Err(error) => {
+                self.note = format!("Vertical advance failed: {error}");
+                self.refresh_metric_bufs();
+            }
+        }
+    }
+
+    /// Set or clear the open glyph's `public.verticalOrigin` (`VORG`) with full undo.
+    pub(crate) fn set_v_origin_from_buf(&mut self, value: String) {
+        self.inspector.v_origin_buf = value;
+        let trimmed = self.inspector.v_origin_buf.trim().to_owned();
+        let origin = if trimmed.is_empty() {
+            None
+        } else if let Ok(parsed) = trimmed.parse::<f64>()
+            && parsed.is_finite()
+        {
+            Some(parsed)
+        } else {
+            self.note = "Vertical origin must be a number".into();
+            self.refresh_metric_bufs();
+            return;
+        };
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut transaction = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            if !transaction
+                .draft_mut()
+                .set_vertical_origin(origin)
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("vertical origin", vec![transaction])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+            }
+            Ok(None) => self.refresh_metric_bufs(),
+            Err(error) => {
+                self.note = format!("Vertical origin failed: {error}");
+                self.refresh_metric_bufs();
+            }
+        }
+    }
+
+    /// Update one smart/variable component axis value on the selected component with full undo.
+    pub(crate) fn set_selected_smart_component_value(&mut self, axis: String, value: f64) {
+        let Some(component_id) = self.session.selected_component else {
+            return;
+        };
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut transaction = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            if !transaction
+                .draft_mut()
+                .set_smart_component_value(component_id, &axis, Some(value))
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("smart component axis", vec![transaction])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Smart component axis failed: {error}");
+            }
+        }
     }
 
     /// Put the open glyph in a kerning group on one side. An empty name
@@ -1012,6 +1173,15 @@ impl Workspace {
                 F::WinDesc => parse_opt_u32("winDesc").map(|v| {
                     info.open_type_metrics.win_descent = v;
                 }),
+                F::VheaAsc => parse_opt_i32("vheaAsc").map(|v| {
+                    info.open_type_metrics.vhea_ascender = v;
+                }),
+                F::VheaDesc => parse_opt_i32("vheaDesc").map(|v| {
+                    info.open_type_metrics.vhea_descender = v;
+                }),
+                F::VheaGap => parse_opt_i32("vheaGap").map(|v| {
+                    info.open_type_metrics.vhea_line_gap = v;
+                }),
             };
             if let Err(err) = result {
                 parse_error = Some(err);
@@ -1085,7 +1255,7 @@ impl Workspace {
             self.inspector.features_status = Some("The active source layer is unavailable".into());
             return;
         };
-        let fea = runebender::text::features::with_generated_document(
+        let mut fea = runebender::text::features::with_generated_document(
             &self.inspector.features_buf,
             self.font
                 .project
@@ -1093,12 +1263,28 @@ impl Workspace {
                 .filter_map(|name| self.font.project.document_layer(name, &layer)),
             |name| self.font.project.document_layer(name, &layer),
         );
+        let gsub = runebender::text::features::generate_substitution_features(
+            self.font.project.glyph_names(),
+            &fea,
+        );
+        if !gsub.is_empty() {
+            if !fea.is_empty() && !fea.ends_with('\n') {
+                fea.push('\n');
+            }
+            if !fea.is_empty() {
+                fea.push('\n');
+            }
+            fea.push_str(&gsub);
+            fea.push('\n');
+        }
         if fea == self.inspector.features_buf {
-            self.inspector.features_status = Some("Nothing to generate from anchors".into());
+            self.inspector.features_status =
+                Some("Nothing to generate from anchors or glyph suffixes".into());
             return;
         }
         self.edit_features(fea);
-        self.inspector.features_status = Some("Generated mark and mkmk · review and Apply".into());
+        self.inspector.features_status =
+            Some("Generated features · review and Apply".into());
     }
 
     /// Put the Arabic joining and ligature features of the glyph names, and the `ccmp`
@@ -2082,5 +2268,69 @@ unitsPerEm = 1000;
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn vertical_metrics_vhea_and_vert_feature_generation_round_trip_with_undo() {
+        use crate::application::state::workspace::FontInfoField as F;
+
+        let path = disposable_font("cjkv-vertical");
+        let mut font = norad::Font::new();
+        for name in ["a-hira", "a-hira.vert"] {
+            let mut glyph = norad::Glyph::new(name);
+            glyph.width = 1000.0;
+            font.default_layer_mut().insert_glyph(glyph);
+        }
+        font.save(&path).expect("save cjkv fixture");
+
+        let mut app = Workspace::open(&path).expect("open cjkv fixture");
+        app.open_glyph(app.font.index_of("a-hira").unwrap());
+        app.set_v_advance_from_buf("1000".into());
+        app.set_v_origin_from_buf("880".into());
+        assert_eq!(app.inspector.v_advance_buf, "1000");
+        assert_eq!(app.inspector.v_origin_buf, "880");
+
+        let address = app.session.canonical_address().unwrap().clone();
+        let layer = app
+            .font
+            .project
+            .document_layer(&address.glyph, &address.layer)
+            .unwrap();
+        assert_eq!(layer.height(), 1000.0);
+        assert_eq!(layer.vertical_origin(), Some(880.0));
+
+        // Undo vertical origin and redo it cleanly.
+        app.undo_active_edit(false);
+        assert_eq!(
+            app.font
+                .project
+                .document_layer(&address.glyph, &address.layer)
+                .unwrap()
+                .vertical_origin(),
+            None
+        );
+        app.undo_active_edit(true);
+        assert_eq!(
+            app.font
+                .project
+                .document_layer(&address.glyph, &address.layer)
+                .unwrap()
+                .vertical_origin(),
+            Some(880.0)
+        );
+
+        // Edit vhea Font Info metrics and generate `vert` feature from `a-hira.vert`.
+        app.commit_font_info_field(F::VheaAsc, "500".into());
+        app.commit_font_info_field(F::VheaDesc, "-500".into());
+        app.commit_font_info_field(F::VheaGap, "0".into());
+        assert_eq!(app.font.font_info().open_type_metrics.vhea_ascender, Some(500));
+        assert_eq!(app.font.font_info().open_type_metrics.vhea_descender, Some(-500));
+        assert_eq!(app.font.font_info().open_type_metrics.vhea_line_gap, Some(0));
+
+        app.generate_features();
+        assert!(app.inspector.features_buf.contains("feature vert {"));
+        assert!(app.inspector.features_buf.contains("sub a-hira by a-hira.vert;"));
+
+        std::fs::remove_dir_all(&path).ok();
     }
 }

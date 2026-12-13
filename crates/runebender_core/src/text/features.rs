@@ -397,6 +397,95 @@ pub fn with_generated_project(project: &Project, source: SourceId) -> Option<Str
     ))
 }
 
+/// Generate standard suffix- and ligature-based OpenType GSUB features (`vert`, `vrt2`, `case`,
+/// `tnum`, `pnum`, `smcp`, `liga`) for any feature tag not already defined in `existing_fea`.
+pub fn generate_substitution_features<'a>(
+    glyph_names: impl IntoIterator<Item = &'a str>,
+    existing_fea: &str,
+) -> String {
+    use std::collections::BTreeSet;
+    use std::fmt::Write as _;
+
+    let names: BTreeSet<&str> = glyph_names.into_iter().collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    let defines_feature = |tag: &str| {
+        existing_fea.lines().any(|line| {
+            let trimmed = line.split('#').next().unwrap_or("").trim();
+            let mut parts = trimmed.split_whitespace();
+            parts.next() == Some("feature") && parts.next() == Some(tag)
+        })
+    };
+
+    let mut out = String::new();
+    let suffix_features: &[(&str, &[&str])] = &[
+        ("vert", &[".vert"]),
+        ("vrt2", &[".vrt2"]),
+        ("case", &[".case"]),
+        ("tnum", &[".tf", ".tnum"]),
+        ("pnum", &[".lf", ".pnum"]),
+        ("smcp", &[".sc", ".smcp"]),
+    ];
+    for &(tag, suffixes) in suffix_features {
+        if defines_feature(tag) {
+            continue;
+        }
+        let mut rules: Vec<(&str, &str)> = Vec::new();
+        for &glyph in &names {
+            for &suffix in suffixes {
+                if let Some(base) = glyph.strip_suffix(suffix)
+                    && !base.is_empty()
+                    && names.contains(base)
+                {
+                    rules.push((base, glyph));
+                    break;
+                }
+            }
+        }
+        if !rules.is_empty() {
+            rules.sort_unstable();
+            rules.dedup_by_key(|(base, _)| *base);
+            let _ = writeln!(out, "feature {tag} {{");
+            for (base, target) in rules {
+                let _ = writeln!(out, "    sub {base} by {target};");
+            }
+            let _ = writeln!(out, "}} {tag};\n");
+        }
+    }
+
+    if !defines_feature("liga") {
+        let candidates: &[(&[&str], &str)] = &[
+            (&["f", "f", "i"], "f_f_i"),
+            (&["f", "f", "l"], "f_f_l"),
+            (&["f", "f"], "f_f"),
+            (&["f", "i"], "f_i"),
+            (&["f", "l"], "f_l"),
+            (&["f", "i"], "fi"),
+            (&["f", "l"], "fl"),
+        ];
+        let mut seen_inputs: BTreeSet<&[&str]> = BTreeSet::new();
+        let mut rules: Vec<(&[&str], &str)> = Vec::new();
+        for &(inputs, target) in candidates {
+            if names.contains(target)
+                && inputs.iter().all(|g| names.contains(g))
+                && seen_inputs.insert(inputs)
+            {
+                rules.push((inputs, target));
+            }
+        }
+        if !rules.is_empty() {
+            let _ = writeln!(out, "feature liga {{");
+            for (inputs, target) in rules {
+                let _ = writeln!(out, "    sub {} by {target};", inputs.join(" "));
+            }
+            let _ = writeln!(out, "}} liga;\n");
+        }
+    }
+
+    out.trim_end().to_owned()
+}
+
 /// Writes `features.generated.fea` into the UFO and, when `include`
 /// is set and `features.fea` does not define mark features, adds the
 /// include line to `features.fea` (creating it if absent). Returns the
@@ -558,5 +647,41 @@ mod tests {
         f.default_layer_mut().insert_glyph(glyph("a", 600.0, &[]));
         assert!(generate(&f).is_empty());
         assert_eq!(with_generated(&f), String::new());
+    }
+
+    #[test]
+    fn generates_standard_vertical_case_tabular_smallcaps_and_ligature_features() {
+        let glyphs = [
+            "a-hira",
+            "a-hira.vert",
+            "uni300C",
+            "uni300C.vert",
+            "hyphen",
+            "hyphen.case",
+            "zero",
+            "zero.tf",
+            "a",
+            "a.sc",
+            "f",
+            "i",
+            "l",
+            "f_i",
+            "f_f_i",
+        ];
+        let fea = generate_substitution_features(glyphs, "");
+        assert!(fea.contains(
+            "feature vert {\n    sub a-hira by a-hira.vert;\n    sub uni300C by uni300C.vert;\n} vert;"
+        ));
+        assert!(fea.contains("feature case {\n    sub hyphen by hyphen.case;\n} case;"));
+        assert!(fea.contains("feature tnum {\n    sub zero by zero.tf;\n} tnum;"));
+        assert!(fea.contains("feature smcp {\n    sub a by a.sc;\n} smcp;"));
+        assert!(fea.contains(
+            "feature liga {\n    sub f f i by f_f_i;\n    sub f i by f_i;\n} liga;"
+        ));
+
+        let existing = "feature vert {\n    sub custom by custom.vert;\n} vert;\n";
+        let skipped = generate_substitution_features(glyphs, existing);
+        assert!(!skipped.contains("feature vert"));
+        assert!(skipped.contains("feature liga"));
     }
 }

@@ -425,6 +425,8 @@ impl Workspace {
                 advance_buf: format!("{}", round_units(session.advance())),
                 lsb_buf: metric_bufs(&session).0,
                 rsb_buf: metric_bufs(&session).1,
+                v_advance_buf: String::new(),
+                v_origin_buf: String::new(),
                 kern1_buf: kern1,
                 kern2_buf: kern2,
                 reference_buf,

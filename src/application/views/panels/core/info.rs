@@ -6,7 +6,7 @@
 use crate::application::design;
 use crate::application::design::recipes::{
     self, Group, Row,
-    rows::{TextField, section_of_with_header_height},
+    rows::{SliderOptions, TextField, section_of_with_header_height},
 };
 use crate::application::state::workspace::{Mode, Tool, Workspace};
 use crate::application::views::panels::glyph_editor_info::{
@@ -29,6 +29,54 @@ fn pen_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         on_pick: std::sync::Arc::new(|app, index| app.view.quadratic_pen = index == 1),
     };
     section_of(app, "Pen", "Pen", vec![Group::new("", vec![mode])]).mount()
+}
+
+/// Interactive axis sliders for the selected smart/variable component (`VARC`).
+fn smart_component_group(app: &Workspace) -> Option<Group> {
+    let component_id = app.session.selected_component?;
+    let address = app.session.canonical_address()?;
+    let layer = app
+        .font
+        .project
+        .document_layer(&address.glyph, &address.layer)?;
+    let component = layer
+        .components()
+        .find(|item| item.id() == component_id)?;
+    let base_glyph = component.reference();
+    let axes = app
+        .font
+        .project
+        .document_smart_component_axes(base_glyph, &address.layer)?;
+    if axes.axes().is_empty() {
+        return None;
+    }
+    let rows: Vec<Row> = axes
+        .axes()
+        .iter()
+        .map(|axis| {
+            let axis_name = axis.name().to_owned();
+            let value = app
+                .font
+                .project
+                .document_smart_component_value(address, component_id, &axis_name)
+                .unwrap_or_else(|| axis.default_value());
+            let min = axis.bottom_value().min(axis.top_value());
+            let max = axis.bottom_value().max(axis.top_value());
+            let caption = format!("{axis_name}: {:.0}", value.round());
+            let axis_for_cb = axis_name.clone();
+            Row::Slider {
+                caption,
+                min,
+                max,
+                value: value.clamp(min, max),
+                on_change: std::sync::Arc::new(move |app, next| {
+                    app.set_selected_smart_component_value(axis_for_cb.clone(), next);
+                }),
+                options: SliderOptions::default(),
+            }
+        })
+        .collect();
+    Some(Group::new("Smart Component", rows))
 }
 
 pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
@@ -127,6 +175,26 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         .on_enter(Workspace::set_rsb_from_buf),
                     ),
                 },
+                Row::FieldRow {
+                    caption: "Vertical (V-Adv · V-Org)",
+                    fields: [
+                        TextField::new(
+                            "V-Adv",
+                            "—",
+                            app.inspector.v_advance_buf.clone(),
+                            |app, value| app.inspector.v_advance_buf = value,
+                        )
+                        .on_enter(Workspace::set_v_advance_from_buf),
+                        TextField::new(
+                            "V-Org",
+                            "—",
+                            app.inspector.v_origin_buf.clone(),
+                            |app, value| app.inspector.v_origin_buf = value,
+                        )
+                        .on_enter(Workspace::set_v_origin_from_buf),
+                    ],
+                    third: None,
+                },
             ]);
         }
     } else if app.selected.is_some() {
@@ -164,6 +232,9 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     }
     if !fields.is_empty() {
         groups.push(Group::new("", fields));
+    }
+    if editing && let Some(smart_group) = smart_component_group(app) {
+        groups.push(smart_group);
     }
     if show_multi_mark {
         groups.push(Group::new("Color", vec![mark_row(app)]));

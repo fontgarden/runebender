@@ -35,6 +35,36 @@ impl LayerEditDraft {
         Ok(true)
     }
 
+    /// Set or clear the UFO `public.verticalOrigin` value for CJKV vertical layout.
+    ///
+    /// Returns whether the value changed.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "whole-unit vertical origins fit cleanly in i64"
+    )]
+    pub fn set_vertical_origin(
+        &mut self,
+        origin: Option<f64>,
+    ) -> Result<bool, DocumentEditError> {
+        const KEY: &str = "public.verticalOrigin";
+        match origin {
+            Some(value) => {
+                ensure_finite(&[value])?;
+                let encoded = if (value - value.round()).abs() < 1e-9 {
+                    plist::Value::Integer((value.round() as i64).into())
+                } else {
+                    plist::Value::Real(value)
+                };
+                if self.preserved.lib.get(KEY) == Some(&encoded) {
+                    return Ok(false);
+                }
+                self.preserved.lib.insert(KEY.to_owned(), encoded);
+                Ok(true)
+            }
+            None => Ok(self.preserved.lib.remove(KEY).is_some()),
+        }
+    }
+
     /// Set one point's position by stable identity.
     ///
     /// Returns whether the value changed.

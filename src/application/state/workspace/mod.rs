@@ -202,6 +202,8 @@ pub(crate) struct InspectorDrafts {
     pub(crate) advance_buf: String,
     pub(crate) lsb_buf: String,
     pub(crate) rsb_buf: String,
+    pub(crate) v_advance_buf: String,
+    pub(crate) v_origin_buf: String,
     pub(crate) name_buf: String,
     /// The label panel's text while it is typed, with the glyph and sample it belongs to.
     pub(crate) label_buf: Option<(String, usize, String)>,
@@ -272,6 +274,9 @@ pub(crate) enum FontInfoField {
     HheaDesc,
     WinAsc,
     WinDesc,
+    VheaAsc,
+    VheaDesc,
+    VheaGap,
 }
 
 /// Uncommitted text buffers for the active master's Font Info and Advanced metrics.
@@ -291,6 +296,9 @@ pub(crate) struct FontInfoDrafts {
     pub(crate) hhea_desc: String,
     pub(crate) win_asc: String,
     pub(crate) win_desc: String,
+    pub(crate) vhea_asc: String,
+    pub(crate) vhea_desc: String,
+    pub(crate) vhea_gap: String,
 }
 
 impl FontInfoDrafts {
@@ -324,6 +332,9 @@ impl FontInfoDrafts {
             hhea_desc: fmt_i32(info.open_type_metrics.hhea_descender),
             win_asc: fmt_u32(info.open_type_metrics.win_ascent),
             win_desc: fmt_u32(info.open_type_metrics.win_descent),
+            vhea_asc: fmt_i32(info.open_type_metrics.vhea_ascender),
+            vhea_desc: fmt_i32(info.open_type_metrics.vhea_descender),
+            vhea_gap: fmt_i32(info.open_type_metrics.vhea_line_gap),
         }
     }
 }
