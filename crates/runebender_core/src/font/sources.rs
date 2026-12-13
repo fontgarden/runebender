@@ -198,7 +198,9 @@ impl Project {
                     .iter()
                     .find(|descriptor| descriptor.id() == id)
                     .ok_or_else(|| format!("missing structural descriptor for source {}", id.0))?;
-                let old = previous.remove(&id);
+                let old = previous
+                    .remove(&id)
+                    .or_else(|| self.removed_sources.remove(&id));
                 let path = old.as_ref().map_or_else(
                     || {
                         source_directory.as_ref().map_or_else(
@@ -215,6 +217,7 @@ impl Project {
                 Ok(rebuilt)
             })
             .collect::<Result<_, String>>()?;
+        self.removed_sources.extend(previous);
         self.sources = rebuilt;
         Ok(())
     }
@@ -492,7 +495,7 @@ impl Project {
             .restore_source_structure_if_current(&before.canonical, canonical)
             .map_err(|_| "canonical source structure changed while removing a source")?;
         self.ds_dirty = true;
-        self.sources.remove(index);
+        self.removed_sources.insert(id, self.sources.remove(index));
         self.master_names.remove(index);
         self.master_locations.remove(index);
         self.brace.retain_mut(|source| {

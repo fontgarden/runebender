@@ -661,7 +661,7 @@ pub(crate) struct PendingWorkspaceIo {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) enum WorkspaceIoResult {
     Reload(Option<Box<OpenedFont>>),
-    Conflict(u64),
+    Conflict(u64, runebender::font::project::ReviewedDiskChanges),
     Saved(Box<SavedFont>),
 }
 

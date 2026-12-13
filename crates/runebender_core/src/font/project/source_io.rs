@@ -3,7 +3,12 @@
 
 //! Project file dispatch, saved state and detached persistence snapshots.
 
+use super::super::persistence::{Revisions, disk_revision};
 use super::*;
+
+/// The on-disk versions a user can authorize for one overwrite.
+#[derive(Debug)]
+pub struct ReviewedDiskChanges(Revisions);
 
 /// Read-only canonical data captured for a background layout build.
 #[derive(Debug)]
@@ -70,12 +75,17 @@ impl Project {
         let mut project = match super::super::persistence::ImportPlan::read(path)? {
             super::super::persistence::ImportPlan::Designspace {
                 document,
+                revision,
                 mut sources,
             } => Self::from_designspace(*document, move |filename| {
                 sources
                     .remove(filename)
                     .map(|(path, source)| source.into_source_input(path))
                     .ok_or_else(|| format!("missing validated source {filename}"))
+            })
+            .map(|mut project| {
+                project.designspace_revision = Some(revision);
+                project
             })
             .map_err(|source| SourceError::Designspace {
                 path: path.to_owned(),
@@ -104,6 +114,7 @@ impl Project {
         }
         let super::super::persistence::ImportPlan::Designspace {
             mut document,
+            revision,
             mut sources,
         } = super::super::persistence::ImportPlan::read(path)?
         else {
@@ -124,6 +135,7 @@ impl Project {
             source,
         })?;
         project.compute_compat();
+        project.designspace_revision = Some(revision);
         project.export_source = Some(path.to_path_buf());
         let axes = project
             .document_designspace()
@@ -141,6 +153,7 @@ impl Project {
     pub fn snapshot_for_worker(&self) -> Self {
         Self {
             sources: self.sources.clone(),
+            removed_sources: HashMap::new(),
             variable: self.variable.clone(),
             edit_transaction_history: edit_transactions::EditTransactionHistory::default(),
             active: self.active,
@@ -154,6 +167,7 @@ impl Project {
             instances: self.instances.clone(),
             ds_dirty: self.ds_dirty,
             native_save_revision: self.native_save_revision,
+            designspace_revision: self.designspace_revision,
             brace: self.brace.clone(),
             experiments: crate::font::experiments::Experiments::default(),
             foreign_source: self.foreign_source.clone(),
@@ -184,15 +198,26 @@ impl Project {
         {
             self.foreign_document = saved.foreign_document.clone();
             self.native_save_revision = saved.native_save_revision;
-            for (live, saved) in self.sources.iter_mut().zip(&saved.sources) {
-                if live.source_path == saved.source_path {
-                    live.preserved_files = saved.preserved_files.clone();
+            self.designspace_revision = saved.designspace_revision;
+            for live in self
+                .sources
+                .iter_mut()
+                .chain(self.removed_sources.values_mut())
+            {
+                if let Some(source) = saved
+                    .sources
+                    .iter()
+                    .find(|source| source.source_path == live.source_path)
+                {
+                    live.preserved_files = source.preserved_files.clone();
                 }
             }
         }
         if current {
             if retargeted {
+                self.removed_sources.clear();
                 self.native_save_revision = saved.native_save_revision;
+                self.designspace_revision = saved.designspace_revision;
                 if let Some(designspace) = saved.document_designspace() {
                     self.variable.install_designspace(designspace.clone());
                 }
@@ -212,20 +237,44 @@ impl Project {
     }
 
     /// Save edited sources and Designspace metadata, then publish any pending foreign write-back.
+    ///
+    /// Refuse to replace a file that changed since opening or the last successful save.
     pub fn save(&mut self) -> Result<(), SourceError> {
-        self.save_inner(false).map_err(SourceError::Save)
+        self.save_inner(None).map_err(SourceError::Save)
     }
 
-    /// Rewrite the edited sources after the caller approved replacing on-disk changes.
-    pub fn save_overwriting_disk_changes(&mut self) -> Result<(), SourceError> {
-        self.save_inner(true).map_err(SourceError::Save)
+    /// Capture the native files on disk before asking the user to approve an overwrite.
+    pub fn review_disk_changes(&self) -> Result<ReviewedDiskChanges, SourceError> {
+        let mut revisions = Revisions::new();
+        for source in &self.sources {
+            let path = &source.source_path;
+            revisions.insert(
+                path.clone(),
+                disk_revision(path).map_err(SourceError::Save)?,
+            );
+        }
+        if let Some(path) = &self.export_source
+            && self.document_designspace().is_some()
+        {
+            revisions.insert(
+                path.clone(),
+                disk_revision(path).map_err(SourceError::Save)?,
+            );
+        }
+        Ok(ReviewedDiskChanges(revisions))
     }
 
-    fn save_inner(&mut self, overwrite: bool) -> Result<(), String> {
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let _ = overwrite;
+    /// Overwrite only the versions captured by [`Self::review_disk_changes`] before approval.
+    pub fn save_overwriting_disk_changes(
+        &mut self,
+        reviewed: ReviewedDiskChanges,
+    ) -> Result<(), SourceError> {
+        self.save_inner(Some(reviewed.0)).map_err(SourceError::Save)
+    }
+
+    fn save_inner(&mut self, reviewed: Option<Revisions>) -> Result<(), String> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if !overwrite && self.try_save_glifs()? {
+        if reviewed.is_none() && self.try_save_glifs()? {
             return Ok(());
         }
         let mut exports = Vec::with_capacity(self.sources.len());
@@ -264,7 +313,8 @@ impl Project {
         }
         let changed = !exports.is_empty() || designspace.is_some();
         if changed {
-            let plan = super::super::persistence::ExportPlan::new(exports, designspace)?;
+            let plan = super::super::persistence::ExportPlan::new(exports, designspace)?
+                .guard_replacements(self.designspace_revision, reviewed)?;
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             let plan = match self.export_source.as_deref() {
                 Some(path)
@@ -277,8 +327,11 @@ impl Project {
                 _ => plan,
             };
             let mut saved = plan.execute()?;
+            if let Some(revision) = saved.designspace {
+                self.designspace_revision = Some(revision);
+            }
             for source in &mut self.sources {
-                if let Some(preserved) = saved.remove(&source.source_path) {
+                if let Some(preserved) = saved.sources.remove(&source.source_path) {
                     source.preserved_files = preserved;
                 }
             }

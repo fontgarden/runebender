@@ -61,9 +61,12 @@ impl Project {
             designspace,
         } = plan;
         let mut saved = export.execute()?;
+        self.removed_sources.clear();
+        self.designspace_revision = saved.designspace;
 
         for (source, target) in self.sources.iter_mut().zip(source_targets) {
             source.preserved_files = saved
+                .sources
                 .remove(&target)
                 .expect("each Save As source was staged");
             source.source_path = target;

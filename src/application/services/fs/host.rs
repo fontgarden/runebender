@@ -3,20 +3,20 @@
 
 //! Files: opening a project, reloading it when the sources change, saving, and a new font.
 
-use crate::application::design;
-use crate::application::design::controls::icon_button::CommandHintOwner;
-use crate::application::design::theme::Palette;
-use crate::application::controller::session::Session;
 use crate::application::controller::features::{
     chat, graph, local_ai, scripts, sketch, voice, weight_debt,
 };
-use crate::application::state::font_model::FontModel;
+use crate::application::controller::session::Session;
+use crate::application::design;
+use crate::application::design::controls::icon_button::CommandHintOwner;
+use crate::application::design::theme::Palette;
 use crate::application::env::LaunchOptions;
+use crate::application::state::font_model::FontModel;
+use crate::application::state::workspace::{Mode, Sel, Sort, Tab, TextContext, Tool, Workspace};
 use crate::application::views::modes;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;
 use crate::application::views::panels::tabs::Rail;
-use crate::application::state::workspace::{Mode, Sel, Sort, Tab, TextContext, Tool, Workspace};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::application::{
     state::font_model::{background_documents, submit_document_job},
@@ -319,7 +319,8 @@ impl Workspace {
             session.advance(),
         )));
         #[cfg(not(target_arch = "wasm32"))]
-        let notifications = crate::application::state::workspace::notifications::Notifications::default();
+        let notifications =
+            crate::application::state::workspace::notifications::Notifications::default();
         let mut app = Self {
             #[cfg(not(target_arch = "wasm32"))]
             notifications: notifications.clone(),
@@ -457,7 +458,8 @@ impl Workspace {
             },
             session,
             interpolation:
-                crate::application::controller::features::interpolation::InterpolationState::default(),
+                crate::application::controller::features::interpolation::InterpolationState::default(
+                ),
             tool,
             tool_before_space_pan: None,
             sketch,
@@ -491,8 +493,9 @@ impl Workspace {
             scripts: scripts::ScriptsState::default(),
             #[cfg(unix)]
             live: runebender::automation::live_socket::Server::start_notifying(move || {
-                notifications
-                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Live);
+                notifications.ready(
+                    crate::application::state::workspace::notifications::BackgroundJob::Live,
+                );
             })
             .inspect_err(|error| tracing::warn!(%error, "Live tools unavailable"))
             .ok(),
@@ -556,7 +559,8 @@ impl Workspace {
                 sketch_identity: 0.0,
                 train: crate::application::services::train::TrainState::default(),
                 ai: local_ai::LocalAiState::default(),
-                shapes: crate::application::controller::features::ai_shapes::AiShapesState::default(),
+                shapes: crate::application::controller::features::ai_shapes::AiShapesState::default(
+                ),
                 chat: chat::ChatState::default(),
                 voice: voice::VoiceState::default(),
             },
@@ -603,7 +607,7 @@ impl Workspace {
     fn start_save_job(
         &mut self,
         directory: Option<std::path::PathBuf>,
-        overwrite: Option<u64>,
+        overwrite: Option<(u64, runebender::font::project::ReviewedDiskChanges)>,
     ) -> bool {
         if self.inspector.features_edited {
             self.note = "Apply or Revert feature edits before saving".into();
@@ -623,19 +627,21 @@ impl Workspace {
         let roots = self.source_roots.clone();
         let baseline = self.source_fingerprint;
         let job = submit_document_job(move || {
+            let overwritten = overwrite.is_some();
             let result = if let Some(directory) = &directory {
                 project.save_as(directory)
             } else {
                 let observed = source_fingerprint(&roots);
-                if let Some(allowed) = overwrite {
+                if let Some((allowed, reviewed)) = overwrite {
                     if observed != allowed {
                         return Err("The sources changed again while confirming the save".into());
                     }
+                    project.save_overwriting_disk_changes(reviewed)
                 } else if observed != baseline {
-                    return Ok(WorkspaceIoResult::Conflict(observed));
-                }
-                if overwrite.is_some() {
-                    project.save_overwriting_disk_changes()
+                    return Ok(WorkspaceIoResult::Conflict(
+                        observed,
+                        project.review_disk_changes()?,
+                    ));
                 } else {
                     project.save()
                 }
@@ -650,7 +656,7 @@ impl Workspace {
                 roots,
                 fingerprint,
                 directory,
-                overwritten: overwrite.is_some(),
+                overwritten,
                 error: result.err().map(Into::into),
             })))
         });
@@ -710,7 +716,7 @@ impl Workspace {
                 }
                 None
             }
-            Ok(WorkspaceIoResult::Conflict(observed)) => {
+            Ok(WorkspaceIoResult::Conflict(observed, reviewed)) => {
                 if !current || self.inspector.features_edited || self.session.gesture_in_progress()
                 {
                     self.note =
@@ -719,7 +725,9 @@ impl Workspace {
                 }
                 match super::dialogs::save_conflict() {
                     SaveConflict::SaveAs if self.command_save_as() => None,
-                    SaveConflict::Overwrite if self.start_save_job(None, Some(observed)) => None,
+                    SaveConflict::Overwrite => {
+                        (!self.start_save_job(None, Some((observed, reviewed)))).then_some(false)
+                    }
                     _ => {
                         self.note = "Save cancelled; the sources changed on disk".into();
                         Some(false)
@@ -831,7 +839,14 @@ impl Workspace {
         }
         let observed = source_fingerprint(&self.source_roots);
         let disk_changed = observed != self.source_fingerprint;
-        if disk_changed {
+        let saved = if disk_changed {
+            let reviewed = match self.font.project.review_disk_changes() {
+                Ok(reviewed) => reviewed,
+                Err(error) => {
+                    self.note = format!("Could not review changes on disk: {error}");
+                    return false;
+                }
+            };
             match decide() {
                 SaveConflict::SaveAs => return self.command_save_as(),
                 SaveConflict::Cancel => {
@@ -845,11 +860,9 @@ impl Workspace {
                     }
                 }
             }
-        }
-        let saved = if disk_changed {
             self.font
                 .project
-                .save_overwriting_disk_changes()
+                .save_overwriting_disk_changes(reviewed)
                 .map_err(String::from)
         } else {
             self.font.save()

@@ -75,7 +75,7 @@ pub use interpolation_error::InterpolationError;
 mod proposal_transactions;
 mod save_as;
 mod source_io;
-pub use source_io::LayoutSnapshot;
+pub use source_io::{LayoutSnapshot, ReviewedDiskChanges};
 #[path = "../sources.rs"]
 mod sources;
 pub use import_error::{DesignspaceOpenError, ProjectImportError, SourceError};
@@ -366,6 +366,8 @@ impl DocumentChange {
 pub struct Project {
     /// Glyph-free persistence state in canonical source display order.
     sources: Vec<SourceState>,
+    /// Undo can restore removed masters whose UFOs and payloads still exist on disk.
+    removed_sources: HashMap<SourceId, SourceState>,
     pub(super) variable: VariableData,
     edit_transaction_history: edit_transactions::EditTransactionHistory,
     /// Index into `sources` of the source being edited.
@@ -391,6 +393,8 @@ pub struct Project {
     pub(super) instances: Vec<(Arc<str>, Location)>,
     /// Source or instance edits not yet written to the Designspace file.
     pub(super) ds_dirty: bool,
+    /// Exact Designspace XML last opened or published by this project.
+    designspace_revision: Option<super::persistence::Revision>,
     /// Native source revision that the preserved GLIF byte guards describe.
     pub(super) native_save_revision: Option<u64>,
     /// Sparse "brace" sources: per-glyph intermediate masters living
@@ -549,6 +553,7 @@ impl Project {
             variable,
             edit_transaction_history: edit_transactions::EditTransactionHistory::default(),
             sources: vec![source],
+            removed_sources: HashMap::new(),
             active: 0,
             master_names: vec![name],
             axes: Vec::new(),
@@ -560,6 +565,7 @@ impl Project {
             instances: Vec::new(),
             ds_dirty: false,
             native_save_revision: None,
+            designspace_revision: None,
             brace: Vec::new(),
             experiments: super::experiments::Experiments::default(),
             foreign_source: None,

@@ -22,11 +22,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::{
-    GlifExport, StagedArtifact, designspace_master_filenames, destination_key, fresh_sibling,
-    move_to_vacant_path, parent_directory, paths_overlap, sync_directory, validate_relative_path,
+    GlifExport, Revision, Revisions, StagedArtifact, check_revision, designspace_master_filenames,
+    destination_key, fresh_sibling, move_to_vacant_path, parent_directory, paths_overlap,
+    sync_directory, validate_relative_path,
 };
 
-const JOURNAL_VERSION: u8 = 1;
+const LEGACY_JOURNAL_VERSION: u8 = 1;
+const JOURNAL_VERSION: u8 = 3;
 const GLIF_JOURNAL_VERSION: u8 = 2;
 const MAX_UFO_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_JOURNAL_BYTES: u64 = 1_048_576;
@@ -46,6 +48,8 @@ struct Entry {
     #[serde(with = "journal_path")]
     stage: PathBuf,
     previous: Option<Identity>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_revision: Option<Revision>,
     replacement: Identity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     glif: Option<GlifEntry>,
@@ -65,6 +69,8 @@ struct GlifEntry {
 #[serde(deny_unknown_fields)]
 struct Journal {
     version: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cleanup: bool,
     entries: Vec<Entry>,
 }
 
@@ -149,7 +155,7 @@ impl Recovery {
         };
         if let Some(journal) = recovery.read_journal()? {
             recovery.validate(&journal)?;
-            recovery.resume(&journal, || Ok(()))?;
+            recovery.resume(journal, || Ok(()))?;
         }
         Ok(recovery)
     }
@@ -158,27 +164,32 @@ impl Recovery {
         self.is_designspace && destination == self.document
     }
 
-    pub(super) fn publish(&self, staged: Vec<StagedArtifact>) -> Result<(), String> {
-        self.publish_with(staged, || Ok(()))
+    pub(super) fn publish(
+        &self,
+        staged: Vec<StagedArtifact>,
+        expected: &Revisions,
+    ) -> Result<(), String> {
+        self.publish_with(staged, expected, || Ok(()))
     }
 
     fn publish_with(
         &self,
         mut staged: Vec<StagedArtifact>,
+        expected: &Revisions,
         after_replace: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
-        let journal = self.prepare(&staged)?;
-        self.publish_prepared(&mut staged, &journal, after_replace)
+        let journal = self.prepare(&staged, expected)?;
+        self.publish_prepared(&mut staged, journal, after_replace)
     }
 
     fn publish_prepared(
         &self,
         staged: &mut [StagedArtifact],
-        journal: &Journal,
+        journal: Journal,
         after_replace: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
-        self.validate(journal)?;
-        self.install_journal(journal)?;
+        self.validate(&journal)?;
+        self.install_journal(&journal)?;
         // A journal can already be visible if syncing its directory fails.
         // From this point any failure must preserve every remaining stage for recovery.
         for artifact in staged {
@@ -213,18 +224,32 @@ impl Recovery {
             destination,
             stage,
             previous,
+            previous_revision: None,
             replacement,
             glif,
         })
     }
 
-    fn prepare(&self, staged: &[StagedArtifact]) -> Result<Journal, String> {
+    fn prepare(&self, staged: &[StagedArtifact], expected: &Revisions) -> Result<Journal, String> {
         let entries = staged
             .iter()
-            .map(|artifact| self.prepare_entry(artifact, None))
+            .map(|artifact| {
+                let mut entry = self.prepare_entry(artifact, None)?;
+                entry.previous_revision = *expected
+                    .get(&artifact.destination)
+                    .ok_or("missing save revision")?;
+                if entry.previous.is_some() != entry.previous_revision.is_some() {
+                    return Err(at(
+                        &artifact.destination,
+                        "source changed on disk since it was opened, saved or reviewed",
+                    ));
+                }
+                Ok(entry)
+            })
             .collect::<Result<_, _>>()?;
         Ok(Journal {
             version: JOURNAL_VERSION,
+            cleanup: false,
             entries,
         })
     }
@@ -307,8 +332,9 @@ impl Recovery {
         }
         self.publish_prepared(
             &mut staged,
-            &Journal {
+            Journal {
                 version: GLIF_JOURNAL_VERSION,
+                cleanup: false,
                 entries,
             },
             after_replace,
@@ -350,7 +376,13 @@ impl Recovery {
             .write_all(&bytes)
             .and_then(|()| file.sync_all())
             .map_err(|error| at(&temporary, error))
-            .and_then(|()| move_to_vacant_path(&temporary, &self.journal));
+            .and_then(|()| {
+                if journal.cleanup {
+                    fs::rename(&temporary, &self.journal).map_err(|error| at(&self.journal, error))
+                } else {
+                    move_to_vacant_path(&temporary, &self.journal)
+                }
+            });
         if installed.is_err() {
             let _ = fs::remove_file(&temporary);
         }
@@ -389,11 +421,13 @@ impl Recovery {
     }
 
     fn validate(&self, journal: &Journal) -> Result<(), String> {
-        if !matches!(journal.version, JOURNAL_VERSION | GLIF_JOURNAL_VERSION)
-            || journal
-                .entries
-                .iter()
-                .any(|entry| entry.glif.is_some() != (journal.version == GLIF_JOURNAL_VERSION))
+        if !matches!(
+            journal.version,
+            LEGACY_JOURNAL_VERSION | JOURNAL_VERSION | GLIF_JOURNAL_VERSION
+        ) || journal
+            .entries
+            .iter()
+            .any(|entry| entry.glif.is_some() != (journal.version == GLIF_JOURNAL_VERSION))
             || journal.entries.is_empty()
             || journal.entries.len() > MAX_ENTRIES
         {
@@ -455,7 +489,20 @@ impl Recovery {
                     ));
                 }
             }
-            self.entry_state(entry)?;
+            if journal.version == JOURNAL_VERSION
+                && entry.previous.is_some() != entry.previous_revision.is_some()
+            {
+                return Err(at(
+                    &entry.destination,
+                    "save journal lacks the previous source revision",
+                ));
+            }
+            if !self.entry_state(entry)? && journal.cleanup {
+                return Err(at(
+                    &entry.destination,
+                    "cleanup requires a published destination",
+                ));
+            }
             let stage = self.root.join(&entry.stage);
             if is_designspace && identity(&stage, true)?.is_some() {
                 designspaces.push(stage);
@@ -593,6 +640,13 @@ impl Recovery {
                 "save journal does not match the current files",
             ));
         };
+        // Check every destination before installing the journal, then again before
+        // each exchange, including after an interruption.
+        if let Some(expected) = entry.previous_revision
+            && !published
+        {
+            check_revision(&self.root.join(&entry.destination), Some(expected))?;
+        }
         if let Some(glif) = &entry.glif {
             let (live_digest, staged_digest) = if published {
                 (glif.replacement, glif.previous)
@@ -615,14 +669,37 @@ impl Recovery {
         Ok(published)
     }
 
+    // Verify the displaced trees before deleting any of them.
+    // A crash during recursive removal leaves a partial tree with a different digest.
+    // Record that cleanup has started so recovery can finish it by identity.
+    fn begin_cleanup(&self, journal: &mut Journal) -> Result<(), String> {
+        if journal.version != JOURNAL_VERSION || journal.cleanup {
+            return Ok(());
+        }
+        for entry in &journal.entries {
+            if let Some(previous) = entry.previous_revision {
+                check_revision(&self.root.join(&entry.stage), Some(previous))?;
+            }
+        }
+        journal.cleanup = true;
+        self.install_journal(journal)?;
+        sync_directory(&self.root)
+    }
+
     fn resume(
         &self,
-        journal: &Journal,
+        mut journal: Journal,
         mut after_replace: impl FnMut() -> Result<(), String>,
     ) -> Result<(), String> {
         for entry in &journal.entries {
             let directory = self.open_entry_parent(entry)?;
             if !self.entry_state_at(&directory, entry)? {
+                if journal.cleanup {
+                    return Err(at(
+                        &entry.destination,
+                        "cleanup requires a published destination",
+                    ));
+                }
                 let flags = if entry.previous.is_some() {
                     RenameFlags::EXCHANGE
                 } else {
@@ -642,6 +719,7 @@ impl Recovery {
                 .sync_all()
                 .map_err(|error| at(&entry.destination, error))?;
         }
+        self.begin_cleanup(&mut journal)?;
         for entry in &journal.entries {
             let directory = self.open_entry_parent(entry)?;
             let stage = leaf(&entry.stage)?;
@@ -911,6 +989,132 @@ mod tests {
         }
     }
 
+    fn revisions(staged: &[StagedArtifact]) -> Revisions {
+        staged
+            .iter()
+            .map(|artifact| {
+                let path = &artifact.destination;
+                (path.clone(), super::super::disk_revision(path).unwrap())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stale_second_master_blocks_the_entire_save_and_interrupted_recovery() {
+        let scratch = Scratch::new();
+        let document = scratch.0.join("Family.designspace");
+        write_designspace(&document, "Regular");
+        let regular = entry(&scratch.0.join("Regular.ufo"));
+        let bold = entry(&scratch.0.join("Bold.ufo"));
+        write_ufo(&regular.destination, 400.0);
+        write_ufo(&bold.destination, 600.0);
+        let mut project = Project::load(&document).unwrap();
+        project.mark_sources_unsaved();
+        let before = identity(&regular.destination, false).unwrap();
+        let extra = bold.destination.join("vendor.dat");
+        fs::write(&extra, "external").unwrap();
+        let error = project.save().unwrap_err().to_string();
+        assert!(error.contains("changed on disk"), "{error}");
+        assert_eq!(before, identity(&regular.destination, false).unwrap());
+        assert_eq!(fs::read_to_string(&extra).unwrap(), "external");
+        assert!(project.is_modified());
+        fs::remove_file(&extra).unwrap();
+        project.save().unwrap();
+
+        // Once the first exchange commits, a second writer modifies the next target.
+        write_ufo(&regular.stage, 450.0);
+        write_ufo(&bold.stage, 650.0);
+        let recovery = Recovery::open(&document).unwrap();
+        let staged = vec![regular, bold];
+        let expected = revisions(&staged);
+        let error = recovery
+            .publish_with(staged, &expected, || {
+                fs::write(&extra, "newer").unwrap();
+                Err("interrupted".into())
+            })
+            .unwrap_err();
+        assert_eq!(error, "interrupted");
+        drop(recovery);
+        let error = Project::load(&document).unwrap_err().to_string();
+        assert!(error.contains("changed on disk"), "{error}");
+        assert_eq!(fs::read_to_string(&extra).unwrap(), "newer");
+        fs::remove_file(extra).unwrap();
+        let recovered = Project::load(&document).unwrap();
+        let layer = recovered
+            .document_source(SourceId(1))
+            .unwrap()
+            .default_layer();
+        assert_eq!(
+            recovered.document_layer("A", &layer).unwrap().width(),
+            650.0
+        );
+    }
+
+    #[test]
+    fn recovery_resumes_after_partially_removing_the_displaced_ufo() {
+        let scratch = Scratch::new();
+        let document = scratch.0.join("Regular.ufo");
+        let artifact = entry(&document);
+        let stage = artifact.stage.clone();
+        write_ufo(&document, 400.0);
+        write_ufo(&stage, 450.0);
+        let recovery = Recovery::open(&document).unwrap();
+        let expected = revisions(std::slice::from_ref(&artifact));
+        recovery
+            .publish_with(vec![artifact], &expected, || Err("interrupted".into()))
+            .unwrap_err();
+        let mut journal = recovery.read_journal().unwrap().unwrap();
+        recovery.begin_cleanup(&mut journal).unwrap();
+        fs::remove_file(stage.join("metainfo.plist")).unwrap();
+        drop(recovery);
+
+        Project::load(&document).unwrap();
+        assert!(!stage.exists());
+        assert_eq!(
+            norad::Font::load(&document)
+                .unwrap()
+                .get_glyph("A")
+                .unwrap()
+                .width,
+            450.0
+        );
+    }
+
+    #[test]
+    fn delta_save_does_not_accept_unrelated_disk_edits_for_a_later_full_save() {
+        let scratch = Scratch::new();
+        let ufo = scratch.0.join("Regular.ufo");
+        write_ufo(&ufo, 400.0);
+        let mut project = Project::load(&ufo).unwrap();
+        let layer = project
+            .document_source(SourceId(0))
+            .unwrap()
+            .default_layer();
+        project
+            .edit_document_layer("A", &layer, |draft| {
+                draft.set_width(450.0)?;
+                Ok(())
+            })
+            .unwrap();
+        let extra = ufo.join("vendor.dat");
+        fs::write(&extra, "external").unwrap();
+        project.save().unwrap();
+        assert!(project.set_feature_text("# metadata".into()));
+        let error = project.save().unwrap_err().to_string();
+        assert!(error.contains("changed on disk"), "{error}");
+        assert_eq!(fs::read_to_string(&extra).unwrap(), "external");
+        fs::remove_file(extra).unwrap();
+        project.save().unwrap();
+        assert_eq!(
+            norad::Font::load(&ufo)
+                .unwrap()
+                .get_glyph("A")
+                .unwrap()
+                .width,
+            450.0
+        );
+    }
+
     #[test]
     fn native_recovery_completes_one_revision_after_each_replacement() {
         for interruption in 1..=3 {
@@ -929,7 +1133,9 @@ mod tests {
             let recovery = Recovery::open(&document).unwrap();
             let journal = recovery.journal.clone();
             let mut replacements = 0;
-            let result = recovery.publish_with(vec![regular, bold, designspace], || {
+            let artifacts = vec![regular, bold, designspace];
+            let expected = revisions(&artifacts);
+            let result = recovery.publish_with(artifacts, &expected, || {
                 replacements += 1;
                 if replacements == interruption {
                     return Err("simulated process interruption".into());
@@ -979,8 +1185,9 @@ mod tests {
             };
             let recovery = Recovery::open(&document).unwrap();
             let journal = recovery.journal.clone();
+            let expected = revisions(std::slice::from_ref(&regular));
             let error = recovery
-                .publish_with(vec![regular], || {
+                .publish_with(vec![regular], &expected, || {
                     Err("simulated process interruption".into())
                 })
                 .unwrap_err();
@@ -1109,7 +1316,8 @@ mod tests {
         assert!(error.contains("GLIF changed on disk"), "{error}");
         assert_eq!(norad::Glyph::load(&a).unwrap().width, 900.0);
 
-        project.save_overwriting_disk_changes().unwrap();
+        let reviewed = project.review_disk_changes().unwrap();
+        project.save_overwriting_disk_changes(reviewed).unwrap();
         assert_eq!(norad::Glyph::load(&a).unwrap().width, 550.0);
 
         // A full overwrite establishes a new disk baseline for subsequent edits.
@@ -1137,10 +1345,12 @@ mod tests {
         recovery
             .install_journal(&Journal {
                 version: JOURNAL_VERSION,
+                cleanup: false,
                 entries: vec![Entry {
                     destination: PathBuf::from("link/Regular.ufo"),
                     stage: Path::new("link").join(stage.file_name().unwrap()),
                     previous: identity(&target, false).unwrap(),
+                    previous_revision: super::super::disk_revision(&target).unwrap(),
                     replacement: identity(&stage, false).unwrap().unwrap(),
                     glif: None,
                 }],
@@ -1173,7 +1383,8 @@ mod tests {
         write_ufo(&artifact.destination, 400.0);
         write_ufo(&artifact.stage, 500.0);
         let recovery = Recovery::open(&document).unwrap();
-        let journal = recovery.prepare(std::slice::from_ref(&artifact)).unwrap();
+        let artifacts = std::slice::from_ref(&artifact);
+        let journal = recovery.prepare(artifacts, &revisions(artifacts)).unwrap();
         recovery.install_journal(&journal).unwrap();
         drop(recovery);
 
