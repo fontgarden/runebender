@@ -102,6 +102,33 @@ impl<'a> LayerView<'a> {
         Ok(self.metrics_key(left)?.and_then(parse_metrics_key))
     }
 
+    /// Exact source spelling of a valid width metrics formula.
+    pub fn width_metrics_key(self) -> Result<Option<&'a str>, DocumentEditError> {
+        match self.preserved.width_metrics_key.as_ref() {
+            None => Ok(None),
+            Some(plist::Value::String(source)) if parse_metrics_key(source).is_some() => {
+                Ok(Some(source))
+            }
+            Some(_) => Err(DocumentEditError::InvalidLayerMetadata),
+        }
+    }
+
+    /// Parsed width metrics formula.
+    pub fn width_metrics_formula(self) -> Result<Option<MetricsFormula>, DocumentEditError> {
+        Ok(self.width_metrics_key()?.and_then(parse_metrics_key))
+    }
+
+    /// Glyph-local UFO guidelines preserved on this layer.
+    pub fn guidelines(self) -> Vec<crate::font::model::font_info::CanonicalGuideline> {
+        self.preserved
+            .guidelines
+            .iter()
+            .map(|guideline| {
+                crate::font::model::font_info::CanonicalGuideline::from_norad(guideline, false)
+            })
+            .collect()
+    }
+
     /// Validated editable metaball data; a missing key is an empty version-one value.
     pub fn metaballs(self) -> Result<Metaballs, DocumentEditError> {
         parse_metaballs(self.preserved.metaballs.as_ref())

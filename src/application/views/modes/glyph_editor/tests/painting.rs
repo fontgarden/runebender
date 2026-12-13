@@ -307,6 +307,7 @@ fn coincident_metric_heights_have_one_intersection() {
         descender: -250.0,
         x_height: 500.0,
         cap_height: 500.0,
+        italic_angle: 0.0,
     };
     assert_eq!(
         text_sort_metric_ys(&metrics),

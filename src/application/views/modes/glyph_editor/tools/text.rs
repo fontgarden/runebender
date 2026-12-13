@@ -220,6 +220,55 @@ pub(in super::super) fn command_key(
     false
 }
 
+/// Adjust kerning of the pair at the text caret with Alt+Arrow or Ctrl+Alt+Arrow.
+///
+/// Matches Glyphs ergonomics (`Ctrl+Alt+Arrow` = 10u, `Ctrl+Alt+Shift+Arrow` = 100u,
+/// `Alt+Arrow` = 1u, `Alt+Shift+Arrow` = 10u) and respects RTL sign and group scope.
+pub(in super::super) fn kern_key(
+    editor: &mut EditorWidget,
+    ctx: &mut EventCtx<'_>,
+    key: &KeyboardEvent,
+) -> bool {
+    if editor.tool != Tool::Text
+        || !key.modifiers.alt()
+        || key.modifiers.meta()
+        || editor.field.is_some()
+    {
+        return false;
+    }
+    let dir = match &key.key {
+        Key::Named(NamedKey::ArrowLeft) => -1.0,
+        Key::Named(NamedKey::ArrowRight) => 1.0,
+        _ => return false,
+    };
+    let Some(text) = editor.text.as_ref() else {
+        return false;
+    };
+    let cursor = text.buffer.cursor();
+    let Some((a, b, _, rtl, original)) = text
+        .buffer
+        .drag_pair(cursor)
+        .or_else(|| text.buffer.drag_pair(cursor.saturating_add(1)))
+    else {
+        return false;
+    };
+    let base_step = if key.modifiers.ctrl() { 10.0 } else { 1.0 };
+    let step = if key.modifiers.shift() {
+        base_step * 10.0
+    } else {
+        base_step
+    };
+    let delta = if rtl { -dir * step } else { dir * step };
+    let scope = text.buffer.kern_scope(a, b);
+    let [ga, gb] = text.buffer.pair_groups(a, b);
+    let first = if scope[0] { ga.unwrap_or(a) } else { a }.to_owned();
+    let second = if scope[1] { gb.unwrap_or(b) } else { b }.to_owned();
+    ctx.submit_action::<EditorEvent>(EditorEvent::KernPair(first, second, original + delta));
+    ctx.request_render();
+    ctx.set_handled();
+    true
+}
+
 /// Type into the text line.
 /// Returns true for every key without Command while the text tool holds a composition.
 pub(in super::super) fn typing_key(

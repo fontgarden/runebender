@@ -197,6 +197,20 @@ impl EditorWidget {
             }
             return false;
         }
+        if let Some(field @ (MetricField::Lsb | MetricField::Rsb | MetricField::Width)) = self.field
+            && self.field_buf.trim().starts_with('=')
+        {
+            let slot = match field {
+                MetricField::Lsb => 0,
+                MetricField::Rsb => 1,
+                _ => 2,
+            };
+            ctx.submit_action::<EditorEvent>(EditorEvent::MetricsKey(
+                slot,
+                self.field_buf.trim().to_owned(),
+            ));
+            return false;
+        }
         self.commit_metric()
     }
 
@@ -220,7 +234,13 @@ impl EditorWidget {
         match &key.key {
             Key::Character(typed) => {
                 for character in typed.chars() {
+                    let allow_formula = matches!(
+                        field,
+                        MetricField::Lsb | MetricField::Width | MetricField::Rsb
+                    ) && (character.is_ascii_alphanumeric()
+                        || matches!(character, '=' | '|' | '+' | '-' | '*' | '/' | '.' | '_'));
                     if matches!(field, MetricField::GroupLeft | MetricField::GroupRight)
+                        || allow_formula
                         || character.is_ascii_digit()
                         || character == '-'
                     {

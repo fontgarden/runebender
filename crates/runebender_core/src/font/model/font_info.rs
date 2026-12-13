@@ -9,6 +9,39 @@
 
 use std::fmt;
 
+/// One font-wide or glyph-local UFO guideline, independent of Norad types.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanonicalGuideline {
+    /// Origin x-coordinate in font units (`None` for purely horizontal guidelines).
+    pub x: Option<f64>,
+    /// Origin y-coordinate in font units (`None` for purely vertical guidelines).
+    pub y: Option<f64>,
+    /// Counter-clockwise angle in degrees from horizontal (0 = horizontal, 90 = vertical).
+    pub angle: f64,
+    /// Optional guideline label.
+    pub name: Option<String>,
+    /// `true` for font-wide (master) guidelines; `false` for glyph-local guidelines.
+    pub is_global: bool,
+}
+
+impl CanonicalGuideline {
+    /// Convert a Norad UFO guideline at the format boundary.
+    pub(in crate::font) fn from_norad(guideline: &norad::Guideline, is_global: bool) -> Self {
+        let (x, y, angle) = match guideline.line {
+            norad::Line::Horizontal(y) => (None, Some(y), 0.0),
+            norad::Line::Vertical(x) => (Some(x), None, 90.0),
+            norad::Line::Angle { x, y, degrees } => (Some(x), Some(y), degrees),
+        };
+        Self {
+            x,
+            y,
+            angle,
+            name: guideline.name.as_ref().map(|name| name.as_str().to_owned()),
+            is_global,
+        }
+    }
+}
+
 /// Human-readable and OpenType name strings used by the current compiler.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CanonicalFontNames {

@@ -251,6 +251,81 @@ pub(crate) struct InspectorDrafts {
     pub(crate) features_edited: bool,
     /// What the Features section last did.
     pub(crate) features_status: Option<String>,
+    /// Uncommitted Font Info & Advanced metric field drafts for the active master.
+    pub(crate) font_info: FontInfoDrafts,
+}
+
+/// Editable fields exposed by the Font Info and Advanced inspector sections.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FontInfoField {
+    FamilyName,
+    StyleName,
+    Upm,
+    ItalicAngle,
+    Ascender,
+    Descender,
+    XHeight,
+    CapHeight,
+    TypoAsc,
+    TypoDesc,
+    HheaAsc,
+    HheaDesc,
+    WinAsc,
+    WinDesc,
+}
+
+/// Uncommitted text buffers for the active master's Font Info and Advanced metrics.
+#[derive(Clone, Default)]
+pub(crate) struct FontInfoDrafts {
+    pub(crate) family_name: String,
+    pub(crate) style_name: String,
+    pub(crate) upm: String,
+    pub(crate) italic_angle: String,
+    pub(crate) ascender: String,
+    pub(crate) descender: String,
+    pub(crate) x_height: String,
+    pub(crate) cap_height: String,
+    pub(crate) typo_asc: String,
+    pub(crate) typo_desc: String,
+    pub(crate) hhea_asc: String,
+    pub(crate) hhea_desc: String,
+    pub(crate) win_asc: String,
+    pub(crate) win_desc: String,
+}
+
+impl FontInfoDrafts {
+    pub(crate) fn from_info(
+        info: &runebender::font::model::font_info::CanonicalFontInfo,
+    ) -> Self {
+        let fmt_f64 = |v: Option<f64>| {
+            v.map(|n| {
+                if (n - n.round()).abs() < 1e-6 {
+                    format!("{}", n.round() as i64)
+                } else {
+                    format!("{n:.2}")
+                }
+            })
+            .unwrap_or_default()
+        };
+        let fmt_i32 = |v: Option<i32>| v.map(|n| n.to_string()).unwrap_or_default();
+        let fmt_u32 = |v: Option<u32>| v.map(|n| n.to_string()).unwrap_or_default();
+        Self {
+            family_name: info.names.family_name.clone().unwrap_or_default(),
+            style_name: info.names.style_name.clone().unwrap_or_default(),
+            upm: fmt_f64(info.metrics.units_per_em),
+            italic_angle: fmt_f64(info.metrics.italic_angle),
+            ascender: fmt_f64(info.metrics.ascender),
+            descender: fmt_f64(info.metrics.descender),
+            x_height: fmt_f64(info.metrics.x_height),
+            cap_height: fmt_f64(info.metrics.cap_height),
+            typo_asc: fmt_i32(info.open_type_metrics.typo_ascender),
+            typo_desc: fmt_i32(info.open_type_metrics.typo_descender),
+            hhea_asc: fmt_i32(info.open_type_metrics.hhea_ascender),
+            hhea_desc: fmt_i32(info.open_type_metrics.hhea_descender),
+            win_asc: fmt_u32(info.open_type_metrics.win_ascent),
+            win_desc: fmt_u32(info.open_type_metrics.win_descent),
+        }
+    }
 }
 
 /// Anchored Missing Glyphs popover state for one sidebar coverage row.

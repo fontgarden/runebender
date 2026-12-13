@@ -803,20 +803,71 @@ pub(crate) fn mark_section(app: &Workspace) -> impl WidgetView<Workspace> + use<
     .mount()
 }
 
-/// The names and design metrics shown when no glyph is picked.
+/// Editable names and design metrics for the active master.
 pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let rows = app
-        .font
-        .info_rows()
-        .into_iter()
-        .take(8)
-        .map(|(name, value)| (name.into(), value))
-        .collect();
+    use crate::application::state::workspace::FontInfoField as F;
+    let info = &app.inspector.font_info;
+    let rows = vec![
+        Row::field(
+            TextField::new("Family", "Family name", info.family_name.clone(), |app, v| {
+                app.inspector.font_info.family_name = v;
+            })
+            .on_enter(|app, v| app.commit_font_info_field(F::FamilyName, v)),
+        ),
+        Row::field(
+            TextField::new("Style", "Style name", info.style_name.clone(), |app, v| {
+                app.inspector.font_info.style_name = v;
+            })
+            .on_enter(|app, v| app.commit_font_info_field(F::StyleName, v)),
+        ),
+        Row::FieldRow {
+            caption: "",
+            fields: [
+                TextField::new("UPM", "1000", info.upm.clone(), |app, v| {
+                    app.inspector.font_info.upm = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::Upm, v)),
+                TextField::new("Italic", "0", info.italic_angle.clone(), |app, v| {
+                    app.inspector.font_info.italic_angle = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::ItalicAngle, v)),
+            ],
+            third: None,
+        },
+        Row::FieldRow {
+            caption: "",
+            fields: [
+                TextField::new("Ascender", "800", info.ascender.clone(), |app, v| {
+                    app.inspector.font_info.ascender = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::Ascender, v)),
+                TextField::new("Descender", "-200", info.descender.clone(), |app, v| {
+                    app.inspector.font_info.descender = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::Descender, v)),
+            ],
+            third: None,
+        },
+        Row::FieldRow {
+            caption: "",
+            fields: [
+                TextField::new("x-height", "500", info.x_height.clone(), |app, v| {
+                    app.inspector.font_info.x_height = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::XHeight, v)),
+                TextField::new("Cap", "700", info.cap_height.clone(), |app, v| {
+                    app.inspector.font_info.cap_height = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::CapHeight, v)),
+            ],
+            third: None,
+        },
+    ];
     section_of_with_header_height(
         app,
         "Font info",
         "Font Info",
-        vec![Group::new("", vec![Row::KeyValue(rows)])],
+        vec![Group::new("", rows)],
         if matches!(app.mode, Mode::Graph) && app.collapsed.contains("Font info") {
             design::node_section_header(&app.palette)
         } else {
@@ -826,22 +877,55 @@ pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> +
     .mount()
 }
 
-/// The typo, hhea, and win metrics.
+/// Editable typo, hhea, and win vertical metrics for the active master.
 pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let rows = app
-        .font
-        .info_rows()
-        .into_iter()
-        .skip(8)
-        .map(|(name, value)| (name.into(), value))
-        .collect();
-    section_of(
-        app,
-        "Advanced",
-        "Advanced",
-        vec![Group::new("", vec![Row::KeyValue(rows)])],
-    )
-    .mount()
+    use crate::application::state::workspace::FontInfoField as F;
+    let info = &app.inspector.font_info;
+    let rows = vec![
+        Row::FieldRow {
+            caption: "OS/2 Typo",
+            fields: [
+                TextField::new("Asc", "—", info.typo_asc.clone(), |app, v| {
+                    app.inspector.font_info.typo_asc = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::TypoAsc, v)),
+                TextField::new("Desc", "—", info.typo_desc.clone(), |app, v| {
+                    app.inspector.font_info.typo_desc = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::TypoDesc, v)),
+            ],
+            third: None,
+        },
+        Row::FieldRow {
+            caption: "hhea",
+            fields: [
+                TextField::new("Asc", "—", info.hhea_asc.clone(), |app, v| {
+                    app.inspector.font_info.hhea_asc = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::HheaAsc, v)),
+                TextField::new("Desc", "—", info.hhea_desc.clone(), |app, v| {
+                    app.inspector.font_info.hhea_desc = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::HheaDesc, v)),
+            ],
+            third: None,
+        },
+        Row::FieldRow {
+            caption: "OS/2 Win",
+            fields: [
+                TextField::new("Asc", "—", info.win_asc.clone(), |app, v| {
+                    app.inspector.font_info.win_asc = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::WinAsc, v)),
+                TextField::new("Desc", "—", info.win_desc.clone(), |app, v| {
+                    app.inspector.font_info.win_desc = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::WinDesc, v)),
+            ],
+            third: None,
+        },
+    ];
+    section_of(app, "Advanced", "Advanced", vec![Group::new("", rows)]).mount()
 }
 
 #[cfg(test)]

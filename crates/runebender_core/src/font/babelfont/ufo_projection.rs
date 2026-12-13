@@ -120,6 +120,7 @@ pub(in crate::font) fn layer_from_ufo(
     let mark_color = lib.remove(MARK_COLOR_KEY);
     let left_metrics_key = lib.remove(LEFT_METRICS_KEY);
     let right_metrics_key = lib.remove(RIGHT_METRICS_KEY);
+    let width_metrics_key = lib.remove(WIDTH_METRICS_KEY);
     let metaballs = lib.remove(METABALLS_KEY);
     let composition_recipe = lib.remove(COMPOSITION_RECIPE_KEY);
     let component_order = components
@@ -146,6 +147,7 @@ pub(in crate::font) fn layer_from_ufo(
             mark_color,
             left_metrics_key,
             right_metrics_key,
+            width_metrics_key,
             metaballs,
             composition_recipe,
             smart_component_axes,
@@ -236,6 +238,7 @@ pub(in crate::font) fn copy_contours_only(
     preserved.mark_color = None;
     preserved.left_metrics_key = None;
     preserved.right_metrics_key = None;
+    preserved.width_metrics_key = None;
     preserved.metaballs = None;
     preserved.composition_recipe = None;
     preserved.smart_component_axes = None;
@@ -322,6 +325,7 @@ pub(in crate::font) fn project_layer(layer: &Layer, preserved: &LayerPreservatio
         (MARK_COLOR_KEY, &preserved.mark_color),
         (LEFT_METRICS_KEY, &preserved.left_metrics_key),
         (RIGHT_METRICS_KEY, &preserved.right_metrics_key),
+        (WIDTH_METRICS_KEY, &preserved.width_metrics_key),
         (METABALLS_KEY, &preserved.metaballs),
         (COMPOSITION_RECIPE_KEY, &preserved.composition_recipe),
     ] {

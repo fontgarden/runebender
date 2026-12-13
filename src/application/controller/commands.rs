@@ -366,7 +366,40 @@ impl Workspace {
                         value = match operator {
                             '+' => value + amount,
                             '-' => value - amount,
-                            _ => value * amount,
+                            '/' if *amount != 0.0 => value / amount,
+                            '*' => value * amount,
+                            _ => return None,
+                        };
+                    }
+                    Some(value)
+                }
+            }
+        }
+        fn resolve_width(
+            project: &Project,
+            layer: &LayerId,
+            drafts: &BTreeMap<String, CanonicalLayerTransaction>,
+            formula: &MetricsFormula,
+        ) -> Option<f64> {
+            match formula {
+                MetricsFormula::Constant(value) => Some(*value),
+                MetricsFormula::Reference { glyph, op, .. } => {
+                    let advance = drafts
+                        .get(glyph)
+                        .map(|transaction| transaction.draft().view().width())
+                        .or_else(|| {
+                            project
+                                .document_layer(glyph, layer)
+                                .map(|view| view.width())
+                        })?;
+                    let mut value = advance;
+                    if let Some((operator, amount)) = op {
+                        value = match operator {
+                            '+' => value + amount,
+                            '-' => value - amount,
+                            '/' if *amount != 0.0 => value / amount,
+                            '*' => value * amount,
+                            _ => return None,
                         };
                     }
                     Some(value)
@@ -386,11 +419,13 @@ impl Workspace {
                         let view = project.document_layer(name, &layer)?;
                         let left = view.metrics_formula(true).ok().flatten();
                         let right = view.metrics_formula(false).ok().flatten();
-                        (left.is_some() || right.is_some()).then(|| (name.to_owned(), left, right))
+                        let width = view.width_metrics_formula().ok().flatten();
+                        (left.is_some() || right.is_some() || width.is_some())
+                            .then(|| (name.to_owned(), left, right, width))
                     })
                     .collect::<Vec<_>>();
                 let mut drafts = BTreeMap::new();
-                for (name, _, _) in &keyed {
+                for (name, _, _, _) in &keyed {
                     let address = GlyphLayerAddress {
                         glyph: name.clone(),
                         layer: layer.clone(),
@@ -406,7 +441,7 @@ impl Workspace {
                 // committed root state. All passes and sources publish together below.
                 for _ in 0..5 {
                     let mut moved = false;
-                    for (name, left, right) in &keyed {
+                    for (name, left, right, width_formula) in &keyed {
                         if let Some(formula) = left
                             && let Some(target) = resolve(project, &layer, &drafts, formula, true)
                             && let Some(outline) = path(project, &layer, &drafts, name)
@@ -436,6 +471,21 @@ impl Workspace {
                                     moved = true;
                                     adjusted += 1;
                                 }
+                            }
+                        }
+                        if let Some(formula) = width_formula
+                            && let Some(target) = resolve_width(project, &layer, &drafts, formula)
+                        {
+                            let wanted = target.round();
+                            let transaction = drafts.get_mut(name).expect("keyed layer draft");
+                            if (transaction.draft().view().width() - wanted).abs() >= 1.0
+                                && transaction
+                                    .draft_mut()
+                                    .set_width(wanted)
+                                    .map_err(|error| error.to_string())?
+                            {
+                                moved = true;
+                                adjusted += 1;
                             }
                         }
                         if let Some(formula) = right
@@ -1150,6 +1200,11 @@ impl Workspace {
                         (current + count - 1) % count
                     };
                     self.set_master(next);
+                }
+            }
+            A::SelectMaster(index) => {
+                if index < self.font.master_count() {
+                    self.set_master(index);
                 }
             }
             A::NextSampleString | A::PreviousSampleString => {

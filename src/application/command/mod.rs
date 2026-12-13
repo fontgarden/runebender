@@ -89,6 +89,7 @@ pub(crate) enum AppAction {
     ShowAllMasters,
     NextMaster,
     PreviousMaster,
+    SelectMaster(usize),
     NextSampleString,
     PreviousSampleString,
     /// Show the open glyph in each joining context, in the Proof section and the reading proof.

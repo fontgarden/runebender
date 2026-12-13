@@ -321,6 +321,8 @@ impl Workspace {
         #[cfg(not(target_arch = "wasm32"))]
         let notifications =
             crate::application::state::workspace::notifications::Notifications::default();
+        let font_info_drafts =
+            crate::application::state::workspace::FontInfoDrafts::from_info(font.font_info());
         let mut app = Self {
             #[cfg(not(target_arch = "wasm32"))]
             notifications: notifications.clone(),
@@ -455,6 +457,7 @@ impl Workspace {
                 features_buf,
                 features_edited: false,
                 features_status: None,
+                font_info: font_info_drafts,
             },
             session,
             interpolation:

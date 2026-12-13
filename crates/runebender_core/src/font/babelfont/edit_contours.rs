@@ -143,6 +143,7 @@ impl LayerEditDraft {
             || self.preserved.mark_color != preserved.mark_color
             || self.preserved.left_metrics_key != preserved.left_metrics_key
             || self.preserved.right_metrics_key != preserved.right_metrics_key
+            || self.preserved.width_metrics_key != preserved.width_metrics_key
             || self.preserved.metaballs != preserved.metaballs
             || self.preserved.composition_recipe != preserved.composition_recipe
             || self.preserved.smart_component_axes != preserved.smart_component_axes

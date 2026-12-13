@@ -251,6 +251,14 @@ impl Workspace {
             if !result.change.source_metadata().is_empty() {
                 self.inspector.features_buf = self.font.feature_text().to_owned();
                 self.inspector.features_edited = false;
+                let updated = crate::application::controller::session::Metrics::of_canonical(
+                    self.font.font_info(),
+                );
+                Arc::make_mut(&mut self.session).metrics = updated;
+                for tab in &mut self.tabs {
+                    Arc::make_mut(&mut tab.session).metrics = updated;
+                }
+                self.sync_font_info_bufs();
                 self.refresh_metric_bufs();
             }
             if let Some(HistoryView::Selection(before, after)) = self.history_views.get(&group)

@@ -76,21 +76,26 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         ));
         if !neural {
             fields.extend([
-                Row::field(TextField::new(
-                    "Unicode",
-                    "Unicode",
-                    app.inspector.unicode_buf.clone(),
-                    Workspace::set_unicode_from_buf,
-                )),
+                Row::field(
+                    TextField::new(
+                        "Unicode",
+                        "Unicode",
+                        app.inspector.unicode_buf.clone(),
+                        |app, value| app.inspector.unicode_buf = value,
+                    )
+                    .on_enter(Workspace::set_unicode_from_buf),
+                ),
                 Row::FieldRow {
                     caption: "Kerning Groups (L · R)",
                     fields: [
                         TextField::new("", "", app.inspector.kern1_buf.clone(), |app, value| {
-                            app.set_kern_group(true, value);
-                        }),
+                            app.inspector.kern1_buf = value;
+                        })
+                        .on_enter(|app, value| app.set_kern_group(true, value)),
                         TextField::new("", "", app.inspector.kern2_buf.clone(), |app, value| {
-                            app.set_kern_group(false, value);
-                        }),
+                            app.inspector.kern2_buf = value;
+                        })
+                        .on_enter(|app, value| app.set_kern_group(false, value)),
                     ],
                     third: None,
                 },
@@ -101,21 +106,26 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                             "Width",
                             "Width",
                             app.inspector.advance_buf.clone(),
-                            Workspace::set_advance_from_buf,
-                        ),
+                            |app, value| app.inspector.advance_buf = value,
+                        )
+                        .on_enter(Workspace::set_advance_from_buf),
                         TextField::new(
                             "LSB",
                             "LSB",
                             app.inspector.lsb_buf.clone(),
-                            Workspace::set_lsb_from_buf,
-                        ),
+                            |app, value| app.inspector.lsb_buf = value,
+                        )
+                        .on_enter(Workspace::set_lsb_from_buf),
                     ],
-                    third: Some(TextField::new(
-                        "RSB",
-                        "RSB",
-                        app.inspector.rsb_buf.clone(),
-                        Workspace::set_rsb_from_buf,
-                    )),
+                    third: Some(
+                        TextField::new(
+                            "RSB",
+                            "RSB",
+                            app.inspector.rsb_buf.clone(),
+                            |app, value| app.inspector.rsb_buf = value,
+                        )
+                        .on_enter(Workspace::set_rsb_from_buf),
+                    ),
                 },
             ]);
         }
@@ -137,14 +147,16 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         "Width",
                         "Width",
                         app.inspector.advance_buf.clone(),
-                        Workspace::overview_set_advance,
-                    ),
+                        |app, value| app.inspector.advance_buf = value,
+                    )
+                    .on_enter(Workspace::overview_set_advance),
                     TextField::new(
                         "Unicode",
                         "Unicode",
                         app.inspector.unicode_buf.clone(),
-                        Workspace::overview_set_unicode,
-                    ),
+                        |app, value| app.inspector.unicode_buf = value,
+                    )
+                    .on_enter(Workspace::overview_set_unicode),
                 ],
                 third: None,
             },

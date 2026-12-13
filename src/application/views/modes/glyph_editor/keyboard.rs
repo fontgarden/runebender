@@ -104,6 +104,9 @@ impl EditorWidget {
             }
         }
 
+        if text::kern_key(self, ctx, key) {
+            return;
+        }
         if text::typing_key(self, ctx, key, cmd, shift) {
             return;
         }

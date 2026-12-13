@@ -392,6 +392,25 @@ impl LayerEditDraft {
         Ok(true)
     }
 
+    /// Replace or remove the exact width metrics-key source string.
+    pub fn set_width_metrics_key(
+        &mut self,
+        source: Option<String>,
+    ) -> Result<bool, DocumentEditError> {
+        if source
+            .as_deref()
+            .is_some_and(|source| parse_metrics_key(source).is_none())
+        {
+            return Err(DocumentEditError::InvalidLayerMetadata);
+        }
+        let replacement = source.map(plist::Value::String);
+        if self.preserved.width_metrics_key == replacement {
+            return Ok(false);
+        }
+        self.preserved.width_metrics_key = replacement;
+        Ok(true)
+    }
+
     /// Lock or unlock the layer's picture. Returns whether the state changed.
     pub fn set_image_locked(&mut self, locked: bool) -> bool {
         if self.view().image_locked() == locked {

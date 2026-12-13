@@ -1382,6 +1382,7 @@ impl FontModel {
     /// read here rather than edited: writing them back means a form per
     /// master and a rule about which values are per-master, which the
     /// editor does not have yet.
+    #[cfg(test)]
     pub(crate) fn info_rows(&self) -> Vec<(&'static str, String)> {
         let info = self.font_info();
         let text = |value: &Option<String>| value.clone().unwrap_or_default();

@@ -151,6 +151,8 @@ pub(crate) struct Underlay {
     pub brush_candidate: Option<Arc<kurbo::BezPath>>,
     /// The picture placed behind the glyph, such as a page of calligraphy to trace.
     pub image: Option<PlacedImage>,
+    /// Font-wide (global) and glyph-local UFO guidelines.
+    pub guidelines: Vec<runebender::font::model::font_info::CanonicalGuideline>,
 }
 
 /// A decoded picture and where it sits on the canvas.

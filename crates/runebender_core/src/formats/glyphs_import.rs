@@ -1367,6 +1367,31 @@ fn layer_to_norad_named(
             .write_to_lib(&mut out.lib, &component_order)
             .map_err(|error| error.to_string())?;
     }
+    for (lib_key, value) in [
+        (
+            crate::font::model::glyph_metadata::LEFT_METRICS_KEY,
+            layer.metric_left.as_deref().or(glyph.metric_left.as_deref()),
+        ),
+        (
+            crate::font::model::glyph_metadata::RIGHT_METRICS_KEY,
+            layer
+                .metric_right
+                .as_deref()
+                .or(glyph.metric_right.as_deref()),
+        ),
+        (
+            crate::font::model::glyph_metadata::WIDTH_METRICS_KEY,
+            layer
+                .metric_width
+                .as_deref()
+                .or(glyph.metric_width.as_deref()),
+        ),
+    ] {
+        if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+            out.lib
+                .insert(lib_key.into(), plist::Value::String(value.to_owned()));
+        }
+    }
 
     Ok(out)
 }

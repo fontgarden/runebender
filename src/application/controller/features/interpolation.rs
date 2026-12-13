@@ -477,6 +477,7 @@ pub(crate) fn command_allowed(action: crate::application::command::AppAction) ->
             | A::ShowAllMasters
             | A::NextMaster
             | A::PreviousMaster
+            | A::SelectMaster(_)
             | A::NextSampleString
             | A::PreviousSampleString
             | A::JoiningContexts

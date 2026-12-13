@@ -131,6 +131,21 @@ impl Workspace {
         } else {
             Vec::new()
         };
+        let guidelines = {
+            let mut list = Vec::new();
+            if let Some(source_id) = self.font.project.source_id(self.font.active()) {
+                list.extend(self.font.project.document_font_guidelines(source_id));
+                if let Some(source) = self.font.project.document_source(source_id)
+                    && let Some(layer) = self
+                        .font
+                        .project
+                        .document_layer(&self.session.glyph_name, &source.default_layer())
+                {
+                    list.extend(layer.guidelines());
+                }
+            }
+            list
+        };
         modes::glyph_editor::Underlay {
             background,
             reference,
@@ -153,6 +168,7 @@ impl Workspace {
             proposal,
             brush_candidate,
             image: self.placed_image(),
+            guidelines,
         }
     }
 
@@ -324,11 +340,77 @@ impl Workspace {
         }
     }
 
+    /// Store or clear a Glyphs-style metrics key (`=H`, `=|o`, `=n+10`, or `=` to clear) on the
+    /// active glyph layer and immediately run `Update Metrics` so dependent sidebearings sync live.
+    pub(crate) fn set_metrics_key_from_buf(&mut self, slot: u8, raw: &str) {
+        let trimmed = raw.trim();
+        let formula = if trimmed == "=" {
+            None
+        } else if runebender::font::model::glyph_metadata::parse_metrics_key(trimmed).is_some() {
+            Some(trimmed.to_owned())
+        } else {
+            self.note = format!("Invalid metrics key: {trimmed}");
+            self.refresh_metric_bufs();
+            return;
+        };
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut transaction = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let changed = match slot {
+                0 => transaction
+                    .draft_mut()
+                    .set_metrics_key(true, formula.clone())
+                    .map_err(|error| error.to_string())?,
+                1 => transaction
+                    .draft_mut()
+                    .set_metrics_key(false, formula.clone())
+                    .map_err(|error| error.to_string())?,
+                _ => transaction
+                    .draft_mut()
+                    .set_width_metrics_key(formula.clone())
+                    .map_err(|error| error.to_string())?,
+            };
+            if !changed {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("metrics key", vec![transaction])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.command_update_metrics();
+                self.refresh_metric_bufs();
+            }
+            Ok(None) => {
+                self.command_update_metrics();
+                self.refresh_metric_bufs();
+            }
+            Err(error) => {
+                self.note = format!("Metrics key failed: {error}");
+                self.refresh_metric_bufs();
+            }
+        }
+    }
+
     /// Set the left sidebearing: shift the glyph so its ink left edge sits at
-    /// `v` (advance unchanged, so the right sidebearing moves).
+    /// `v` (advance unchanged, so the right sidebearing moves), or store a `=...` metrics key.
     pub(crate) fn set_lsb_from_buf(&mut self, v: String) {
         self.inspector.lsb_buf = v;
-        if let Ok(t) = self.inspector.lsb_buf.trim().parse::<f64>()
+        let trimmed = self.inspector.lsb_buf.trim().to_owned();
+        if trimmed.starts_with('=') {
+            self.set_metrics_key_from_buf(0, &trimmed);
+            return;
+        }
+        if let Ok(t) = trimmed.parse::<f64>()
             && t.is_finite()
         {
             let mut sess = (*self.session).clone();
@@ -350,10 +432,15 @@ impl Workspace {
     }
 
     /// Set the right sidebearing: change the advance so the gap past the ink
-    /// right edge equals `v` (left sidebearing unchanged).
+    /// right edge equals `v` (left sidebearing unchanged), or store a `=...` metrics key.
     pub(crate) fn set_rsb_from_buf(&mut self, v: String) {
         self.inspector.rsb_buf = v;
-        if let Ok(t) = self.inspector.rsb_buf.trim().parse::<f64>()
+        let trimmed = self.inspector.rsb_buf.trim().to_owned();
+        if trimmed.starts_with('=') {
+            self.set_metrics_key_from_buf(1, &trimmed);
+            return;
+        }
+        if let Ok(t) = trimmed.parse::<f64>()
             && t.is_finite()
         {
             let mut sess = (*self.session).clone();
@@ -570,7 +657,12 @@ impl Workspace {
 
     pub(crate) fn set_advance_from_buf(&mut self, v: String) {
         self.inspector.advance_buf = v;
-        if let Ok(w) = self.inspector.advance_buf.trim().parse::<f64>()
+        let trimmed = self.inspector.advance_buf.trim().to_owned();
+        if trimmed.starts_with('=') {
+            self.set_metrics_key_from_buf(2, &trimmed);
+            return;
+        }
+        if let Ok(w) = trimmed.parse::<f64>()
             && w.is_finite()
             && w.max(0.0) != self.session.advance()
         {
@@ -799,20 +891,167 @@ impl Workspace {
         self.finish_font_data_history(history, "kerning group membership");
     }
 
-    /// A new left-side group from the Groups field, holding the grid
-    /// selection.
+    /// A new kerning group from the Groups field, holding the grid selection.
+    ///
+    /// Prefixing the name with `|` (for example `|o`) creates a right-side (`public.kern2`) group;
+    /// otherwise a left-side (`public.kern1`) group is created.
     pub(crate) fn new_group_from_buf(&mut self) {
-        let group = self
-            .inspector
-            .group_name_buf
-            .trim()
-            .trim_start_matches('@')
-            .to_string();
+        let raw = self.inspector.group_name_buf.trim();
+        let (first_side, stripped) = match raw.strip_prefix('|') {
+            Some(rest) => (false, rest.trim()),
+            None => (true, raw),
+        };
+        let group = stripped.trim_start_matches('@').to_string();
         if group.is_empty() {
             return;
         }
-        self.add_selection_to_group(true, &group);
+        self.add_selection_to_group(first_side, &group);
         self.inspector.group_name_buf.clear();
+    }
+
+    /// Refresh the Font Info & Advanced text buffers from the active master.
+    pub(crate) fn sync_font_info_bufs(&mut self) {
+        self.inspector.font_info =
+            crate::application::state::workspace::FontInfoDrafts::from_info(self.font.font_info());
+    }
+
+    /// Commit one editable Font Info or Advanced metric field on the active master with full undo.
+    pub(crate) fn commit_font_info_field(
+        &mut self,
+        field: crate::application::state::workspace::FontInfoField,
+        raw: String,
+    ) {
+        use crate::application::state::workspace::FontInfoField as F;
+        let Some(source) = self.font.project.source_id(self.font.active()) else {
+            return;
+        };
+        let trimmed = raw.trim();
+        let opt_str = || (!trimmed.is_empty()).then(|| trimmed.to_owned());
+        let parse_opt_f64 = |label: &str| -> Result<Option<f64>, String> {
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let value = trimmed
+                .parse::<f64>()
+                .map_err(|_| format!("{label} must be a number"))?;
+            if !value.is_finite() {
+                return Err(format!("{label} must be finite"));
+            }
+            Ok(Some(value))
+        };
+        let parse_opt_i32 = |label: &str| -> Result<Option<i32>, String> {
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            trimmed
+                .parse::<i32>()
+                .map(Some)
+                .map_err(|_| format!("{label} must be an integer"))
+        };
+        let parse_opt_u32 = |label: &str| -> Result<Option<u32>, String> {
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            trimmed
+                .parse::<u32>()
+                .map(Some)
+                .map_err(|_| format!("{label} must be a non-negative integer"))
+        };
+
+        let history = self.font_data_history_context();
+        let mut parse_error: Option<String> = None;
+        let outcome = self.font.project.edit_document_source_metadata(source, |draft| {
+            let mut info = draft.font_info().clone();
+            let result: Result<(), String> = match field {
+                F::FamilyName => {
+                    info.names.family_name = opt_str();
+                    Ok(())
+                }
+                F::StyleName => {
+                    info.names.style_name = opt_str();
+                    Ok(())
+                }
+                F::Upm => parse_opt_f64("UPM").and_then(|v| {
+                    if v.is_some_and(|n| n <= 0.0) {
+                        Err("UPM must be positive".into())
+                    } else {
+                        info.metrics.units_per_em = v;
+                        Ok(())
+                    }
+                }),
+                F::ItalicAngle => parse_opt_f64("Italic angle").map(|v| {
+                    info.metrics.italic_angle = v;
+                }),
+                F::Ascender => parse_opt_f64("Ascender").map(|v| {
+                    info.metrics.ascender = v;
+                }),
+                F::Descender => parse_opt_f64("Descender").map(|v| {
+                    info.metrics.descender = v;
+                }),
+                F::XHeight => parse_opt_f64("x-height").map(|v| {
+                    info.metrics.x_height = v;
+                }),
+                F::CapHeight => parse_opt_f64("Cap height").map(|v| {
+                    info.metrics.cap_height = v;
+                }),
+                F::TypoAsc => parse_opt_i32("typoAsc").map(|v| {
+                    info.open_type_metrics.typo_ascender = v;
+                }),
+                F::TypoDesc => parse_opt_i32("typoDesc").map(|v| {
+                    info.open_type_metrics.typo_descender = v;
+                }),
+                F::HheaAsc => parse_opt_i32("hheaAsc").map(|v| {
+                    info.open_type_metrics.hhea_ascender = v;
+                }),
+                F::HheaDesc => parse_opt_i32("hheaDesc").map(|v| {
+                    info.open_type_metrics.hhea_descender = v;
+                }),
+                F::WinAsc => parse_opt_u32("winAsc").map(|v| {
+                    info.open_type_metrics.win_ascent = v;
+                }),
+                F::WinDesc => parse_opt_u32("winDesc").map(|v| {
+                    info.open_type_metrics.win_descent = v;
+                }),
+            };
+            if let Err(err) = result {
+                parse_error = Some(err);
+                return Ok(());
+            }
+            draft.set_font_info(info);
+            Ok(())
+        });
+
+        if let Some(err) = parse_error {
+            self.note = err;
+            self.sync_font_info_bufs();
+            return;
+        }
+        let metrics_field = !matches!(field, F::FamilyName | F::StyleName);
+        match outcome {
+            Ok(runebender::font::project::DocumentEditOutcome::Changed { .. }) => {
+                self.modified = true;
+                let updated = crate::application::controller::session::Metrics::of_canonical(
+                    self.font.font_info(),
+                );
+                Arc::make_mut(&mut self.session).metrics = updated;
+                for tab in &mut self.tabs {
+                    Arc::make_mut(&mut tab.session).metrics = updated;
+                }
+                if metrics_field {
+                    self.font.rebuild_cache();
+                    self.cells = Arc::new(cells_of(&self.font, &self.palette));
+                }
+                self.sync_font_info_bufs();
+                self.finish_font_data_history(history, "font info");
+            }
+            Ok(runebender::font::project::DocumentEditOutcome::Unchanged { .. }) => {
+                self.sync_font_info_bufs();
+            }
+            Err(error) => {
+                self.note = format!("Font info update failed: {error}");
+                self.sync_font_info_bufs();
+            }
+        }
     }
 
     /// Update the font-wide feature draft without applying it.
@@ -1606,5 +1845,51 @@ mod size_tests {
             .unwrap();
         assert_eq!((anchor.position().x, anchor.position().y), (360.0, 580.0));
         std::fs::remove_dir_all(path).expect("remove disposable font");
+    }
+
+    #[test]
+    fn right_side_group_prefix_font_info_edit_and_inline_metrics_key_work() {
+        use crate::application::state::workspace::FontInfoField as F;
+
+        let mut app = Workspace::open(std::path::Path::new("tests/fixtures/core/Core-Regular.ufo"))
+            .expect("open core fixture");
+        app.selected = Some(0);
+        app.inspector.group_name_buf = "|round".into();
+        app.new_group_from_buf();
+        let source = app.font.project.source_id(app.font.active()).unwrap();
+        assert!(
+            app.font
+                .project
+                .document_font_metadata(source)
+                .unwrap()
+                .groups()
+                .contains_key("public.kern2.round"),
+            "leading `|` should create a public.kern2 group"
+        );
+
+        app.commit_font_info_field(F::ItalicAngle, "-12".into());
+        assert_eq!(app.session.metrics.italic_angle, -12.0);
+        assert_eq!(app.inspector.font_info.italic_angle, "-12");
+        app.undo_active_edit(false);
+        assert_eq!(app.session.metrics.italic_angle, 0.0);
+
+        let first = app.font.glyphs[0].name.clone();
+        app.open_glyph(0);
+        app.set_lsb_from_buf("=50".into());
+        let layer = app
+            .font
+            .project
+            .document_source(source)
+            .unwrap()
+            .default_layer();
+        assert_eq!(
+            app.font
+                .project
+                .document_layer(&first, &layer)
+                .unwrap()
+                .metrics_key(true)
+                .unwrap(),
+            Some("=50")
+        );
     }
 }

@@ -115,6 +115,20 @@ impl SourceFormatData {
         lib_keys::flatten_components(&self.lib)
     }
 
+    /// Font-wide UFO guidelines preserved on this source's `fontinfo.plist`.
+    pub(in crate::font) fn font_guidelines(
+        &self,
+    ) -> Vec<crate::font::model::font_info::CanonicalGuideline> {
+        self.font_info
+            .guidelines
+            .iter()
+            .flatten()
+            .map(|guideline| {
+                crate::font::model::font_info::CanonicalGuideline::from_norad(guideline, true)
+            })
+            .collect()
+    }
+
     /// Update supported font-lib references without changing opaque source data.
     pub(in crate::font) fn rename_glyph_references(
         &mut self,

@@ -266,6 +266,7 @@ impl Entry {
             A::RemoveImage => editor && app.session.has_image(),
             A::Reinterpolate => app.selected.is_some() && app.font.master_count() > 1,
             A::NextMaster | A::PreviousMaster => app.font.master_count() > 1,
+            A::SelectMaster(index) => index < app.font.master_count(),
             A::ShowAllMasters
             | A::NextSampleString
             | A::PreviousSampleString
@@ -451,11 +452,11 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("Filter", "Add Extremes", None, A::AddExtremes),
         item("Filter", "Remove Overlap", None, A::RemoveOverlap),
         item("View", "Zoom to Fit", Some("CmdOrCtrl+0"), A::ZoomToFit),
-        item("View", "Show All Masters", None, A::ShowAllMasters),
+        item("View", "Show All Masters", Some("CmdOrCtrl+Alt+M"), A::ShowAllMasters),
         item("View", "Sort Glyphs by Name", None, A::SortByName),
         item("View", "Sort Glyphs by Unicode", None, A::SortByUnicode),
-        item("View", "Next Master", None, A::NextMaster),
-        item("View", "Previous Master", None, A::PreviousMaster),
+        item("View", "Next Master", Some("CmdOrCtrl+Alt+]"), A::NextMaster),
+        item("View", "Previous Master", Some("CmdOrCtrl+Alt+["), A::PreviousMaster),
         item("View", "Next Sample String", None, A::NextSampleString),
         item("View", "Previous Sample String", None, A::PreviousSampleString),
         item("View", "Joining Contexts", None, A::JoiningContexts),
@@ -486,6 +487,15 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("", "Measure", Some("M"), A::Tool(Tool::Measure)),
         item("", "Edit Interpolation", Some("I"), A::Tool(Tool::Interpolation)),
         item("", "Label", None, A::Tool(Tool::Label)),
+        item("", "Master 1", Some("CmdOrCtrl+1"), A::SelectMaster(0)),
+        item("", "Master 2", Some("CmdOrCtrl+2"), A::SelectMaster(1)),
+        item("", "Master 3", Some("CmdOrCtrl+3"), A::SelectMaster(2)),
+        item("", "Master 4", Some("CmdOrCtrl+4"), A::SelectMaster(3)),
+        item("", "Master 5", Some("CmdOrCtrl+5"), A::SelectMaster(4)),
+        item("", "Master 6", Some("CmdOrCtrl+6"), A::SelectMaster(5)),
+        item("", "Master 7", Some("CmdOrCtrl+7"), A::SelectMaster(6)),
+        item("", "Master 8", Some("CmdOrCtrl+8"), A::SelectMaster(7)),
+        item("", "Master 9", Some("CmdOrCtrl+9"), A::SelectMaster(8)),
     ]
 };
 

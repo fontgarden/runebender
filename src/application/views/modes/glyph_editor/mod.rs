@@ -94,6 +94,8 @@ fn cursor_visible_at(elapsed_ns: u64) -> bool {
 #[derive(Debug)]
 pub(crate) enum EditorEvent {
     KernGroup(bool, String),
+    /// Store or clear a `=...` metrics key (`0` = LSB, `1` = RSB, `2` = Width).
+    MetricsKey(u8, String),
     PreviewKern(Option<(usize, f64)>),
     KernPair(String, String, f64),
     RemoveKernPair(String, String),

@@ -90,6 +90,7 @@ impl EditorWidget {
         self.paint_layer_ghosts(painter, &pal, affine);
         self.paint_design_grid(painter, &pal, affine, 1.0);
         self.paint_metric_frame(painter, &pal);
+        self.paint_guidelines(painter, &pal);
 
         // Editing affordances only render on a master. Off a master the view
         // shows the read-only interpolated instance instead (web/Glyphs
@@ -500,20 +501,41 @@ impl EditorWidget {
             let (min_y, max_y) = (a.y.min(b.y), a.y.max(b.y));
             let mut level = |spacing: f64, skip_every: i64, size: f64, alpha: f64| {
                 let mut marks = kurbo::BezPath::new();
-                let (ix0, ix1) = (
-                    grid_index((min_x / spacing).floor()),
-                    grid_index((max_x / spacing).ceil()),
-                );
                 let (iy0, iy1) = (
                     grid_index((min_y / spacing).floor()),
                     grid_index((max_y / spacing).ceil()),
                 );
                 if self.view.grid_lines {
-                    for ix in ix0..=ix1 {
+                    let italic_angle = self.session.metrics.italic_angle;
+                    let slope = if italic_angle.abs() >= 1e-6 {
+                        -italic_angle.to_radians().tan()
+                    } else {
+                        0.0
+                    };
+                    let (ext_min_x, ext_max_x) = if slope != 0.0 {
+                        let s0 = min_y * slope;
+                        let s1 = max_y * slope;
+                        (min_x - s0.max(s1), max_x - s0.min(s1))
+                    } else {
+                        (min_x, max_x)
+                    };
+                    let (gx0, gx1) = (
+                        grid_index((ext_min_x / spacing).floor()),
+                        grid_index((ext_max_x / spacing).ceil()),
+                    );
+                    for ix in gx0..=gx1 {
                         if skip_every == 0 || ix % skip_every != 0 {
-                            let x = (affine * Point::new(ix as f64 * spacing, 0.0)).x;
-                            marks.move_to(Point::new(x, 0.0));
-                            marks.line_to(Point::new(x, self.size.height));
+                            let x_base = ix as f64 * spacing;
+                            if slope != 0.0 {
+                                let p0 = affine * Point::new(x_base + min_y * slope, min_y);
+                                let p1 = affine * Point::new(x_base + max_y * slope, max_y);
+                                marks.move_to(p0);
+                                marks.line_to(p1);
+                            } else {
+                                let x = (affine * Point::new(x_base, 0.0)).x;
+                                marks.move_to(Point::new(x, 0.0));
+                                marks.line_to(Point::new(x, self.size.height));
+                            }
                         }
                     }
                     for iy in iy0..=iy1 {
@@ -597,14 +619,83 @@ impl EditorWidget {
             let sy = (frame_affine * Point::new(0.0, 0.0)).y;
             painter.fill_rect(horizontal_rule_rect(0.0, self.size.width, sy, rule), frame);
         }
+        let slope = if m.italic_angle.abs() >= 1e-6 {
+            -m.italic_angle.to_radians().tan()
+        } else {
+            0.0
+        };
+        let advance = self.session.frame_advance();
         for &y in levels.iter().filter(|_| !neural) {
+            let x_shift = y * slope;
             let sy = (frame_affine * Point::new(0.0, y)).y;
-            painter.fill_rect(horizontal_rule_rect(x0, x1, sy, rule), frame);
+            let lx0 = (frame_affine * Point::new(x_shift, y)).x;
+            let lx1 = (frame_affine * Point::new(advance + x_shift, y)).x;
+            painter.fill_rect(horizontal_rule_rect(lx0, lx1, sy, rule), frame);
         }
-        let top = (frame_affine * Point::new(0.0, box_top)).y;
-        let bottom = (frame_affine * Point::new(0.0, m.descender)).y;
-        for x in [x0, x1].into_iter().filter(|_| !neural) {
-            painter.fill_rect(vertical_rule_rect(x, top, bottom, rule), frame);
+        if !neural {
+            if slope != 0.0 {
+                let mut sides = kurbo::BezPath::new();
+                for x_base in [0.0, advance] {
+                    let p0 = frame_affine * Point::new(x_base + m.descender * slope, m.descender);
+                    let p1 = frame_affine * Point::new(x_base + box_top * slope, box_top);
+                    sides.move_to(p0);
+                    sides.line_to(p1);
+                }
+                painter.stroke(&sides, &Stroke::new(rule), frame).draw();
+            } else {
+                let top = (frame_affine * Point::new(0.0, box_top)).y;
+                let bottom = (frame_affine * Point::new(0.0, m.descender)).y;
+                for x in [x0, x1] {
+                    painter.fill_rect(vertical_rule_rect(x, top, bottom, rule), frame);
+                }
+            }
+        }
+    }
+
+    /// Paint font-wide (global) and glyph-local UFO guidelines.
+    fn paint_guidelines(&self, painter: &mut Painter<'_>, pal: &Palette) {
+        if self.underlay.guidelines.is_empty() || self.session.neural {
+            return;
+        }
+        let frame_affine = self.sort_affine();
+        let rule = DesignStroke::Hairline.px();
+        let extent = self.size.width.hypot(self.size.height).max(1.0);
+        let global_color = pal.guideline(true);
+        let local_color = pal.guideline(false);
+        for guide in &self.underlay.guidelines {
+            let color = if guide.is_global {
+                global_color
+            } else {
+                local_color
+            };
+            match (guide.x, guide.y) {
+                (None, Some(y)) => {
+                    let sy = (frame_affine * Point::new(0.0, y)).y;
+                    painter.fill_rect(horizontal_rule_rect(0.0, self.size.width, sy, rule), color);
+                }
+                (Some(x), None) => {
+                    let sx = (frame_affine * Point::new(x, 0.0)).x;
+                    painter.fill_rect(vertical_rule_rect(sx, 0.0, self.size.height, rule), color);
+                }
+                (Some(x), Some(y)) => {
+                    let rad = guide.angle.to_radians();
+                    let origin = frame_affine * Point::new(x, y);
+                    let tip = frame_affine * Point::new(x + rad.cos(), y + rad.sin());
+                    let delta = tip - origin;
+                    let len = delta.hypot();
+                    if len > 1e-6 {
+                        let unit = delta / len;
+                        let mut line = kurbo::BezPath::new();
+                        line.move_to(origin - unit * extent);
+                        line.line_to(origin + unit * extent);
+                        painter.stroke(&line, &Stroke::new(rule), color).draw();
+                        painter
+                            .stroke(&Circle::new(origin, 3.0), &Stroke::new(rule), color)
+                            .draw();
+                    }
+                }
+                (None, None) => {}
+            }
         }
     }
 

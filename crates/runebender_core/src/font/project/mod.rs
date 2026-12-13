@@ -1657,6 +1657,18 @@ impl Project {
         self.variable.font_metadata(source)
     }
 
+    /// Font-wide UFO guidelines defined on one source.
+    pub fn document_font_guidelines(
+        &self,
+        source: SourceId,
+    ) -> Vec<super::model::font_info::CanonicalGuideline> {
+        self.variable
+            .source_formats
+            .get(&source)
+            .map(|format| format.font_guidelines())
+            .unwrap_or_default()
+    }
+
     /// Read one source's canonical names, metrics and OpenType font information.
     pub fn document_font_info(
         &self,

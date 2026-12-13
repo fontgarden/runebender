@@ -695,6 +695,17 @@ impl Palette {
         self.role("metricsLine")
     }
 
+    /// Font-wide (global) or glyph-local UFO guideline color.
+    pub(crate) fn guideline(&self, global: bool) -> Color {
+        let base = if global {
+            self.mark("red")
+        } else {
+            self.mark("blue")
+        };
+        base.unwrap_or_else(|| self.role("selection"))
+            .with_alpha(0.55)
+    }
+
     /// GPUI's opacity for the edit fill, which the curvature comb shares.
     const EDIT_FILL_ALPHA: f32 = 0.70;
 

@@ -59,6 +59,7 @@ pub(in crate::font) fn empty_layer(
             mark_color: None,
             left_metrics_key: None,
             right_metrics_key: None,
+            width_metrics_key: None,
             metaballs: None,
             composition_recipe: None,
             smart_component_axes: None,
@@ -668,7 +669,11 @@ pub(in crate::font) fn references_glyph(
     layer
         .components()
         .any(|component| component.reference == name)
-        || [&preserved.left_metrics_key, &preserved.right_metrics_key]
+        || [
+            &preserved.left_metrics_key,
+            &preserved.right_metrics_key,
+            &preserved.width_metrics_key,
+        ]
             .into_iter()
             .any(|value| {
                 value
@@ -698,6 +703,7 @@ pub(in crate::font) fn rename_references(
     for source in [
         &mut preserved.left_metrics_key,
         &mut preserved.right_metrics_key,
+        &mut preserved.width_metrics_key,
     ] {
         let Some(plist::Value::String(value)) = source else {
             continue;

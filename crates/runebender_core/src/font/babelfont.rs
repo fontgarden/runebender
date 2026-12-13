@@ -39,7 +39,8 @@ use kurbo::ParamCurve;
 
 use super::model::glyph_metadata::{
     COMPOSITION_RECIPE_KEY, ComponentAlignment, LEFT_METRICS_KEY, MARK_COLOR_KEY, MARK_LABEL_KEY,
-    METABALLS_KEY, MarkColor, Metaballs, MetricsFormula, RIGHT_METRICS_KEY, parse_metrics_key,
+    METABALLS_KEY, MarkColor, Metaballs, MetricsFormula, RIGHT_METRICS_KEY, WIDTH_METRICS_KEY,
+    parse_metrics_key,
 };
 use super::model::smart_components::{
     SmartComponentAxes, SmartComponentPole, SmartComponentValues,
@@ -249,6 +250,7 @@ pub(super) struct LayerPreservation {
     mark_color: Option<plist::Value>,
     left_metrics_key: Option<plist::Value>,
     right_metrics_key: Option<plist::Value>,
+    width_metrics_key: Option<plist::Value>,
     metaballs: Option<plist::Value>,
     composition_recipe: Option<plist::Value>,
     smart_component_axes: Option<SmartComponentAxes>,

@@ -47,6 +47,7 @@ pub(crate) struct Metrics {
     pub descender: f64,
     pub x_height: f64,
     pub cap_height: f64,
+    pub italic_angle: f64,
 }
 
 impl Metrics {
@@ -60,10 +61,13 @@ impl Metrics {
             descender: info.descender.unwrap_or(-upm * 0.2),
             x_height: info.x_height.unwrap_or(upm * 0.5),
             cap_height: info.cap_height.unwrap_or(upm * 0.7),
+            italic_angle: info.italic_angle.unwrap_or(0.0),
         }
     }
 
-    fn of_canonical(info: &runebender::font::model::font_info::CanonicalFontInfo) -> Self {
+    pub(crate) fn of_canonical(
+        info: &runebender::font::model::font_info::CanonicalFontInfo,
+    ) -> Self {
         let metrics = info.metrics.resolved();
         Self {
             upm: metrics.units_per_em,
@@ -71,6 +75,7 @@ impl Metrics {
             descender: metrics.descender,
             x_height: metrics.x_height,
             cap_height: metrics.cap_height,
+            italic_angle: info.metrics.italic_angle.unwrap_or(0.0),
         }
     }
 }
@@ -3328,6 +3333,7 @@ impl Workspace {
         let index = self.font.active();
         self.inspector.features_buf = self.font.feature_text().to_owned();
         self.inspector.features_status = None;
+        self.sync_font_info_bufs();
         if self.show_all_masters {
             self.reference_layers = (0..self.font.master_count())
                 .filter(|master| *master != index)

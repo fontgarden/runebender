@@ -19,6 +19,8 @@ pub const MARK_LABEL_KEY: &str = "com.runebender.markLabel";
 pub const LEFT_METRICS_KEY: &str = "com.schriftgestaltung.Glyphs.glyph.leftMetricsKey";
 /// UFO glyph-lib key for the right sidebearing formula.
 pub const RIGHT_METRICS_KEY: &str = "com.schriftgestaltung.Glyphs.glyph.rightMetricsKey";
+/// UFO glyph-lib key for the advance width formula.
+pub const WIDTH_METRICS_KEY: &str = "com.schriftgestaltung.Glyphs.glyph.widthMetricsKey";
 /// UFO glyph-lib key for editable Runebender metaball groups.
 pub const METABALLS_KEY: &str = "com.runebender.metaballs";
 /// UFO glyph-lib key for an explicit canonical composition recipe.
@@ -335,6 +337,7 @@ impl MetricsFormula {
                 Some(('+', value)) => reference + value,
                 Some(('-', value)) => reference - value,
                 Some(('*', value)) => reference * value,
+                Some(('/', value)) if *value != 0.0 => reference / value,
                 Some(_) => return None,
             },
         };
@@ -362,13 +365,13 @@ pub fn parse_metrics_key(text: &str) -> Option<MetricsFormula> {
     };
     let mut arithmetic = None;
     for (index, operator) in body.char_indices().rev() {
-        if index == 0 || !matches!(operator, '+' | '-' | '*') {
+        if index == 0 || !matches!(operator, '+' | '-' | '*' | '/') {
             continue;
         }
         let Ok(value) = body[index + operator.len_utf8()..].trim().parse::<f64>() else {
             continue;
         };
-        if value.is_finite() {
+        if value.is_finite() && (operator != '/' || value != 0.0) {
             arithmetic = Some((index, operator, value));
             break;
         }

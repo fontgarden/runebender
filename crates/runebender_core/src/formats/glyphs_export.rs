@@ -3027,6 +3027,28 @@ fn apply(
     if imported.map_or(0.0, |old| old.height) != glyph.height {
         layer.vert_width = Some(narrow(glyph.height));
     }
+    for (lib_key, target) in [
+        (
+            crate::font::model::glyph_metadata::LEFT_METRICS_KEY,
+            &mut layer.metric_left,
+        ),
+        (
+            crate::font::model::glyph_metadata::RIGHT_METRICS_KEY,
+            &mut layer.metric_right,
+        ),
+        (
+            crate::font::model::glyph_metadata::WIDTH_METRICS_KEY,
+            &mut layer.metric_width,
+        ),
+    ] {
+        let edited_key = glyph.lib.get(lib_key).and_then(plist::Value::as_string);
+        let imported_key = imported
+            .and_then(|old| old.lib.get(lib_key))
+            .and_then(plist::Value::as_string);
+        if edited_key != imported_key {
+            *target = edited_key.map(ToOwned::to_owned);
+        }
+    }
     if imported.is_none_or(|old| !same_anchors(old, glyph)) {
         let mut previous = std::mem::take(&mut layer.anchors);
         layer.anchors = glyph
@@ -4607,5 +4629,63 @@ unitsPerEm = 1000;
             .expect("B background survives reopen");
         assert_eq!(b_reopened.contours().count(), 1);
         assert!(b_reopened.codepoints().next().is_none());
+    }
+
+    #[test]
+    fn glyphs_metrics_keys_import_edit_and_round_trip() {
+        let source = r#"{
+.formatVersion = 3;
+familyName = MetricsKeyDemo;
+fontMaster = ({ id = m0; name = Regular; });
+glyphs = (
+{
+glyphname = H;
+layers = ({ layerId = m0; shapes = ({ closed = 1; nodes = ((50,0,l),(150,0,l),(150,700,l),(50,700,l)); }); width = 600; });
+unicode = 72;
+},
+{
+glyphname = I;
+layers = ({ layerId = m0; metricLeft = "=H"; metricRight = "=|H"; shapes = ({ closed = 1; nodes = ((10,0,l),(110,0,l),(110,700,l),(10,700,l)); }); width = 220; });
+metricWidth = "=H/2";
+unicode = 73;
+}
+);
+unitsPerEm = 1000;
+}"#;
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-glyphs-mkeys").unwrap();
+        let path = scratch.path().join("MetricsKeyDemo.glyphs");
+        std::fs::write(&path, source).unwrap();
+
+        let mut project = crate::font::project::Project::load(&path).unwrap();
+        let source_id = project.source_id(0).unwrap();
+        let layer = project.document_source(source_id).unwrap().default_layer();
+        let view = project.document_layer("I", &layer).unwrap();
+        assert_eq!(view.metrics_key(true).unwrap(), Some("=H"));
+        assert_eq!(view.metrics_key(false).unwrap(), Some("=|H"));
+        assert_eq!(view.width_metrics_key().unwrap(), Some("=H/2"));
+
+        // Edit right metrics key and clear width metrics key, leaving left metrics key untouched.
+        let address = crate::font::variable::GlyphLayerAddress {
+            glyph: "I".into(),
+            layer: layer.clone(),
+        };
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        tx.draft_mut()
+            .set_metrics_key(false, Some("=H+10".into()))
+            .unwrap();
+        tx.draft_mut().set_width_metrics_key(None).unwrap();
+        project
+            .commit_document_layer_group("edit metrics keys", vec![tx])
+            .unwrap();
+        project.save().unwrap();
+
+        let saved = GlyphsFont::load(&path).unwrap();
+        let GlyphsFont::Glyphs3(saved) = saved else {
+            panic!("expected Glyphs 3");
+        };
+        let i_glyph = saved.glyphs.iter().find(|g| g.name == "I").unwrap();
+        assert_eq!(i_glyph.layers[0].metric_left.as_deref(), Some("=H"));
+        assert_eq!(i_glyph.layers[0].metric_right.as_deref(), Some("=H+10"));
+        assert_eq!(i_glyph.layers[0].metric_width, None);
     }
 }
