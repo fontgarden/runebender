@@ -7,8 +7,8 @@
 //! line wraps at the dock and every button is a control the design
 //! system knows.
 
-use crate::application::design::recipes::{Row, click};
 use crate::application::controller::features::weight_debt::{BATCH, ModelScore};
+use crate::application::design::recipes::{Row, click};
 use crate::application::state::workspace::Workspace;
 use runebender::analysis::weight_debt::OffsetFit;
 

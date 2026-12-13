@@ -128,7 +128,9 @@ pub(in crate::cli) fn sidecar_command(args: &SidecarArgs) -> CommandResult {
     });
 
     for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
+        let Ok(stream) = stream else {
+            continue;
+        };
         let state = Arc::clone(&state);
         std::thread::spawn(move || {
             let _ = handle_connection(stream, &state);
@@ -138,8 +140,8 @@ pub(in crate::cli) fn sidecar_command(args: &SidecarArgs) -> CommandResult {
 }
 
 fn session_token() -> String {
-    if let Ok(tok) = std::env::var("ANTIGRAVITY_SIDECAR_TOKEN")
-        .or_else(|_| std::env::var("SIDECAR_TOKEN"))
+    if let Ok(tok) =
+        std::env::var("ANTIGRAVITY_SIDECAR_TOKEN").or_else(|_| std::env::var("SIDECAR_TOKEN"))
         && !tok.trim().is_empty()
     {
         return tok.trim().to_owned();
@@ -232,7 +234,11 @@ fn handle_connection(mut stream: TcpStream, state: &SidecarState) -> std::io::Re
         }
         total_head += n;
         if total_head > MAX_REQUEST_HEAD_BYTES {
-            return write_json(&mut stream, 431, &json!({"ok": false, "error": "headers too large"}));
+            return write_json(
+                &mut stream,
+                431,
+                &json!({"ok": false, "error": "headers too large"}),
+            );
         }
         if let Some((name, val)) = line.split_once(':') {
             let lower = name.trim().to_ascii_lowercase();
@@ -250,15 +256,20 @@ fn handle_connection(mut stream: TcpStream, state: &SidecarState) -> std::io::Re
         let (k, v) = pair.split_once('=')?;
         (k == "token").then_some(v)
     });
-    let bearer_token = auth_header
-        .as_deref()
-        .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")));
+    let bearer_token = auth_header.as_deref().and_then(|h| {
+        h.strip_prefix("Bearer ")
+            .or_else(|| h.strip_prefix("bearer "))
+    });
     let authorized = query_token.is_some_and(|t| constant_time_eq(t, &state.token))
         || bearer_token.is_some_and(|t| constant_time_eq(t, &state.token));
 
     if path.starts_with("/api/") {
         if !authorized {
-            return write_json(&mut stream, 401, &json!({"ok": false, "error": "unauthorized"}));
+            return write_json(
+                &mut stream,
+                401,
+                &json!({"ok": false, "error": "unauthorized"}),
+            );
         }
         return match (method, path) {
             ("GET", "/api/health") => {
@@ -302,7 +313,9 @@ fn handle_connection(mut stream: TcpStream, state: &SidecarState) -> std::io::Re
                         200,
                         &json!({"ok": true, "name": name, "font": font, "files": files}),
                     ),
-                    Err(error) => write_json(&mut stream, 500, &json!({"ok": false, "error": error})),
+                    Err(error) => {
+                        write_json(&mut stream, 500, &json!({"ok": false, "error": error}))
+                    }
                 }
             }
             ("GET", "/api/editor-state") => {
@@ -322,33 +335,54 @@ fn handle_connection(mut stream: TcpStream, state: &SidecarState) -> std::io::Re
                 }
                 let mut body = vec![0_u8; content_length];
                 reader.read_exact(&mut body)?;
-                let parsed: Value = serde_json::from_slice(&body)
-                    .unwrap_or_else(|_| json!({"connected": false}));
+                let parsed: Value =
+                    serde_json::from_slice(&body).unwrap_or_else(|_| json!({"connected": false}));
                 if let Ok(mut guard) = state.editor_state.lock() {
                     *guard = parsed;
                 }
                 write_json(&mut stream, 200, &json!({"ok": true}))
             }
-            _ => write_json(&mut stream, 404, &json!({"ok": false, "error": "not found"})),
+            _ => write_json(
+                &mut stream,
+                404,
+                &json!({"ok": false, "error": "not found"}),
+            ),
         };
     }
 
     if method != "GET" && method != "HEAD" {
-        return write_json(&mut stream, 405, &json!({"ok": false, "error": "method not allowed"}));
+        return write_json(
+            &mut stream,
+            405,
+            &json!({"ok": false, "error": "method not allowed"}),
+        );
     }
 
     let Some(web_dir) = &state.web_dir else {
-        return write_fallback_html(&mut stream, "Runebender web directory not found. Build with `./web/build.sh`.");
+        return write_fallback_html(
+            &mut stream,
+            "Runebender web directory not found. Build with `./web/build.sh`.",
+        );
     };
-    if !web_dir.join("pkg/runebender_browser.js").is_file() && (path == "/" || path == "/index.html") {
+    if !web_dir.join("pkg/runebender_browser.js").is_file()
+        && (path == "/" || path == "/index.html")
+    {
         return write_fallback_html(
             &mut stream,
             "Runebender WASM bundle is not built yet. Run `./web/build.sh` in the Runebender repository and reload this sidecar.",
         );
     }
-    let rel = if path == "/" { "index.html" } else { path.trim_start_matches('/') };
+    let rel = if path == "/" {
+        "index.html"
+    } else {
+        path.trim_start_matches('/')
+    };
     let Some(target) = safe_join(web_dir, rel) else {
-        return write_json(&mut stream, 403, &json!({"ok": false, "error": "invalid path"}));
+        return write_json(
+            &mut stream,
+            403,
+            &json!({"ok": false, "error": "invalid path"}),
+        );
     };
     match std::fs::read(&target) {
         Ok(bytes) => {
@@ -363,7 +397,11 @@ fn handle_connection(mut stream: TcpStream, state: &SidecarState) -> std::io::Re
             }
             Ok(())
         }
-        Err(_) => write_json(&mut stream, 404, &json!({"ok": false, "error": "file not found"})),
+        Err(_) => write_json(
+            &mut stream,
+            404,
+            &json!({"ok": false, "error": "file not found"}),
+        ),
     }
 }
 
@@ -395,7 +433,11 @@ fn collect_workspace_bundle(font: &Path) -> Result<(String, Vec<[String; 2]>), S
             let path = entry.path();
             let file_name = entry.file_name();
             let fname = file_name.to_string_lossy();
-            if fname == ".git" || fname == ".DS_Store" || fname == "target" || fname == "node_modules" {
+            if fname == ".git"
+                || fname == ".DS_Store"
+                || fname == "target"
+                || fname == "node_modules"
+            {
                 continue;
             }
             let meta = std::fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
@@ -442,7 +484,9 @@ fn safe_join(root: &Path, rel: &str) -> Option<PathBuf> {
     }
     let canon_root = root.canonicalize().ok()?;
     let canon_target = out.canonicalize().ok()?;
-    canon_target.starts_with(&canon_root).then_some(canon_target)
+    canon_target
+        .starts_with(&canon_root)
+        .then_some(canon_target)
 }
 
 fn mime_for_path(path: &Path) -> &'static str {

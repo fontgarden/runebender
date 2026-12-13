@@ -776,8 +776,9 @@ impl Workspace {
         std::thread::spawn(move || {
             let signal = || {
                 #[cfg(not(target_arch = "wasm32"))]
-                notifications
-                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Shapes);
+                notifications.ready(
+                    crate::application::state::workspace::notifications::BackgroundJob::Shapes,
+                );
             };
             let mut cmd = std::process::Command::new(font_ml);
             cmd.arg("run")
@@ -992,8 +993,10 @@ mod tests {
             DrawContextChange::Glyph => {
                 // Bypass switch cleanup to exercise the authoritative publication/accept guard.
                 app.session = Arc::new(
-                    crate::application::controller::session::Session::new_from_model(&app.font, "B")
-                        .unwrap(),
+                    crate::application::controller::session::Session::new_from_model(
+                        &app.font, "B",
+                    )
+                    .unwrap(),
                 );
             }
             DrawContextChange::Source => app.set_master(1),

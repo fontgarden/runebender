@@ -4,8 +4,8 @@
 //! Live metaball selection, gestures, and inspector commands.
 
 use crate::application::controller::session::Session;
-use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::state::workspace::{DocumentGroupScope, Mode, Workspace};
+use crate::application::views::modes::glyph_grid::cells_of;
 use runebender::formats::metadata::metaballs::{Metaball, MetaballGroup};
 use runebender::outline::metaballs::OutlineOptions;
 use std::collections::{HashMap, HashSet};

@@ -309,7 +309,8 @@ mod native {
 
     struct SharedQueue {
         state: Mutex<QueueState>,
-        notifications: Mutex<Option<crate::application::state::workspace::notifications::Notifications>>,
+        notifications:
+            Mutex<Option<crate::application::state::workspace::notifications::Notifications>>,
     }
 
     impl SharedQueue {

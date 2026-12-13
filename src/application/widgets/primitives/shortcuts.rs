@@ -30,8 +30,8 @@ use crate::application::state::workspace::AppState;
 
 #[path = "command_picker.rs"]
 mod picker;
-use crate::application::menus;
 use crate::application::design::theme::Palette;
+use crate::application::menus;
 use picker::{Command, Picker};
 use std::sync::Arc;
 

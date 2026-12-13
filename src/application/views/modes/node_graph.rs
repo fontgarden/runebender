@@ -38,14 +38,14 @@ use xilem::Color;
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewId, ViewMarker, ViewPathTracker};
 use xilem::{Pod, ViewCtx};
 
+use crate::application::controller::features::graph::RowState;
 use crate::application::design::theme::Palette;
 use crate::application::design::{ControlSize, ControlStyle, Space, areas};
-use crate::application::controller::features::graph::RowState;
+use crate::application::state::workspace::Workspace;
 use crate::application::widgets::code_editor::CodeEditor;
 use crate::application::widgets::context_menu::{ContextMenu, MenuAction, MenuRow, MenuTarget};
 use crate::application::widgets::icon_paint;
 use crate::application::widgets::text_label::{self, Anchor};
-use crate::application::state::workspace::Workspace;
 
 /// The smallest zoom the canvas allows: a large graph fits at this scale.
 pub(crate) const ZOOM_MIN: f64 = 0.1;

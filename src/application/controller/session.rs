@@ -12,14 +12,14 @@
 use crate::application::controller::component_host::{self, ComponentHost, Part};
 use crate::application::controller::features::label;
 use crate::application::controller::features::metaballs;
-use crate::application::state::font_model::FontModel;
 use crate::application::services::host;
+use crate::application::state::font_model::FontModel;
+use crate::application::state::workspace::InstanceGeometry;
+use crate::application::state::workspace::{Mode, Tab, TextContext, Tool, Workspace};
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;
-use crate::application::state::workspace::{Mode, Tab, TextContext, Tool, Workspace};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use crate::application::state::workspace::InstanceGeometry;
 use std::sync::Arc;
 
 use masonry::kurbo::{self as kurbo, BezPath, Point, Rect};
@@ -3482,7 +3482,11 @@ impl Workspace {
         let location = self.font.project.preview_location().clone();
         let cells = Arc::make_mut(&mut self.cells);
         for cell in &mut cells[start..end] {
-            if let Ok(path) = self.font.project.interpolated_outline_at(&cell.name, &location) {
+            if let Ok(path) = self
+                .font
+                .project
+                .interpolated_outline_at(&cell.name, &location)
+            {
                 cell.outline = Arc::new(path);
             }
         }
@@ -3505,7 +3509,8 @@ impl Workspace {
     }
 
     fn apply_axis_values(&mut self, commit: bool, activate_master: bool) {
-        if activate_master && let Some(index) = self.font.master_index_at_location(&self.axis_values)
+        if activate_master
+            && let Some(index) = self.font.master_index_at_location(&self.axis_values)
             && index != self.font.active()
             && !self.inspector.features_edited
         {
@@ -3600,15 +3605,15 @@ impl Workspace {
         let filtered = self.filtered_cells();
         let (hint_start, hint_end) = self.axis_preview.visible_hint.get();
         let (start, end) = if hint_end > hint_start && hint_start < filtered.len() {
-            let capped_end = hint_end.min(hint_start + VISIBLE_PREVIEW_CAP).min(filtered.len());
+            let capped_end = hint_end
+                .min(hint_start + VISIBLE_PREVIEW_CAP)
+                .min(filtered.len());
             (hint_start, capped_end)
         } else {
             (0, VISIBLE_PREVIEW_CAP.min(filtered.len()))
         };
-        let mut priority_indices: Vec<usize> = filtered[start..end]
-            .iter()
-            .map(|cell| cell.index)
-            .collect();
+        let mut priority_indices: Vec<usize> =
+            filtered[start..end].iter().map(|cell| cell.index).collect();
         if let Some(selected) = self.selected
             && !priority_indices.contains(&selected)
         {
@@ -3624,7 +3629,10 @@ impl Workspace {
         let cells = Arc::make_mut(&mut self.cells);
         for index in priority_indices {
             if let Some(cell) = cells.get_mut(index)
-                && let Ok(path) = self.font.project.interpolated_outline_at(&cell.name, &location)
+                && let Ok(path) = self
+                    .font
+                    .project
+                    .interpolated_outline_at(&cell.name, &location)
             {
                 cell.outline = Arc::new(path);
             }

@@ -11,8 +11,8 @@ use runebender::font::project::{
     DocumentChange, DocumentEditHistoryReplayOutcome, EditHistoryGroupId,
 };
 
-use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::state::workspace::{DocumentGroupScope, HistoryView, Mode, Workspace};
+use crate::application::views::modes::glyph_grid::cells_of;
 
 impl Workspace {
     pub(crate) fn record_document_group(
@@ -71,7 +71,11 @@ impl Workspace {
         self.font.refresh_entry(index);
         if index < self.cells.len() {
             Arc::make_mut(&mut self.cells)[index] =
-                crate::application::views::modes::glyph_grid::cell_of(&self.font, index, &self.palette);
+                crate::application::views::modes::glyph_grid::cell_of(
+                    &self.font,
+                    index,
+                    &self.palette,
+                );
         }
     }
 

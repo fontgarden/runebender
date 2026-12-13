@@ -149,9 +149,7 @@ impl CharacterFilter {
 
 /// Text preview for a missing glyph row (encoded character or shaped Arabic positional form).
 pub fn glyph_preview_text(name: &str, unicode: Option<u32>) -> String {
-    let printable = |cp: u32| {
-        char::from_u32(cp).filter(|c| !c.is_control() && !c.is_whitespace())
-    };
+    let printable = |cp: u32| char::from_u32(cp).filter(|c| !c.is_control() && !c.is_whitespace());
     if let Some(ch) = unicode.and_then(printable) {
         return ch.to_string();
     }

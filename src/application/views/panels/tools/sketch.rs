@@ -176,7 +176,8 @@ fn model_controls(app: &Workspace) -> Group {
             Row::meta(selected_status.into()),
             Row::ButtonRow([
                 RowButton::new("Refresh", |app| {
-                    app.ai_tools.sketch_models = crate::application::state::local_models::discover();
+                    app.ai_tools.sketch_models =
+                        crate::application::state::local_models::discover();
                     app.note = "Local Virtua models refreshed".into();
                 }),
                 RowButton::new("Open Folder", |app| {

@@ -5,12 +5,12 @@
 
 use std::sync::Arc;
 
+use crate::application::controller::features::trace::ImageAdjust;
 use crate::application::design::recipes::{
     Group, Row, click,
     rows::{RowButton, SliderOptions, TextField},
     section_of,
 };
-use crate::application::controller::features::trace::ImageAdjust;
 use crate::application::state::workspace::Workspace;
 use runebender::formats::image_trace::TraceProfile;
 use xilem::WidgetView;

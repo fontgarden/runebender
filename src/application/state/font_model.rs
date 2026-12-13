@@ -942,8 +942,14 @@ impl FontModel {
                 (ax.name.clone(), ax.user_to_normalized(v))
             })
             .collect();
-        let outline = self.project.interpolated_outline_at(glyph_name, &target).ok()?;
-        let contours = self.project.interpolated_contours_at(glyph_name, &target).ok()?;
+        let outline = self
+            .project
+            .interpolated_outline_at(glyph_name, &target)
+            .ok()?;
+        let contours = self
+            .project
+            .interpolated_contours_at(glyph_name, &target)
+            .ok()?;
         Some(super::workspace::InstanceGeometry {
             outline: Arc::new(outline),
             contours,
@@ -1060,10 +1066,12 @@ impl FontModel {
             glyph: glyph.to_owned(),
             layer: layer.clone(),
         };
-        if let Ok(components) = crate::application::controller::session::resolved_document_components(
-            &self.project,
-            &address,
-        ) {
+        if let Ok(components) =
+            crate::application::controller::session::resolved_document_components(
+                &self.project,
+                &address,
+            )
+        {
             for component in &components {
                 path.extend(component.path.iter());
             }

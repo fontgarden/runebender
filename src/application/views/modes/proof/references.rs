@@ -4,13 +4,15 @@
 //! Glyph comparison rows with a common em scale, including project-local reference faces.
 
 use super::{comparison_bounds, comparison_transforms};
+use crate::application::controller::features::review::{
+    ReviewComparison, ReviewDrawing, ReviewMode,
+};
 use crate::application::design::areas::proof as design;
 use crate::application::design::recipes::{self, proof as page};
 use crate::application::design::theme::Palette;
 use crate::application::design::{Region, Space, column, row};
-use crate::application::controller::features::review::{ReviewComparison, ReviewDrawing, ReviewMode};
-use crate::application::widgets::scroll_viewport::portal;
 use crate::application::state::workspace::Workspace;
+use crate::application::widgets::scroll_viewport::portal;
 use masonry::imaging::Painter;
 use masonry::kurbo::Size;
 use masonry::layout::{Dim, Length};

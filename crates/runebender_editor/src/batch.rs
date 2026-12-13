@@ -42,8 +42,8 @@ pub fn editor_command_schema_json() -> String {
 
 /// Parse a JSON array of [`EditorCommand`]s and execute them against `session`.
 pub fn run_json_batch(session: &mut EditSession, json: &str) -> Result<BatchReport, String> {
-    let commands: Vec<EditorCommand> =
-        serde_json::from_str(json).map_err(|error| format!("invalid command batch JSON: {error}"))?;
+    let commands: Vec<EditorCommand> = serde_json::from_str(json)
+        .map_err(|error| format!("invalid command batch JSON: {error}"))?;
     let outcomes = session.execute_batch(commands)?;
     let any_changed = outcomes.iter().any(|outcome| outcome.changed);
     let scene_data = session.scene();

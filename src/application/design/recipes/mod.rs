@@ -726,8 +726,16 @@ where
             row(
                 Region::Inline,
                 (
-                    (row_marker != Marker::None)
-                        .then(|| marker(row_marker, if active || badge_open { fg } else { pal.text_muted })),
+                    (row_marker != Marker::None).then(|| {
+                        marker(
+                            row_marker,
+                            if active || badge_open {
+                                fg
+                            } else {
+                                pal.text_muted
+                            },
+                        )
+                    }),
                     label(text)
                         .text_size(pal.typography.body_size)
                         .color(fg)
@@ -894,7 +902,15 @@ where
     let selected_ring = pal.text;
     let clear_ink = pal.editor_control_ink();
     let line = pal.stroke;
-    let key = (color, selected, clear, outline, selected_ring, clear_ink, line);
+    let key = (
+        color,
+        selected,
+        clear,
+        outline,
+        selected_ring,
+        clear_ink,
+        line,
+    );
     let face = sized_box(
         keyed_canvas(key, move |_, scene, size| {
             use masonry::imaging::Painter;

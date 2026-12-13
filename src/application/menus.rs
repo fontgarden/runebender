@@ -170,7 +170,9 @@ impl Entry {
         use AppAction as A;
         let editor = matches!(app.mode, Mode::Editor(_));
         if editor && app.interpolation_is_active() {
-            if !crate::application::controller::features::interpolation::command_allowed(self.action) {
+            if !crate::application::controller::features::interpolation::command_allowed(
+                self.action,
+            ) {
                 return false;
             }
             if matches!(self.action, A::DeselectAll | A::InvertSelection) {

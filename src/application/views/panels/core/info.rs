@@ -8,6 +8,7 @@ use crate::application::design::recipes::{
     self, Group, Row,
     rows::{TextField, section_of_with_header_height},
 };
+use crate::application::state::workspace::{Mode, Tool, Workspace};
 use crate::application::views::panels::glyph_editor_info::{
     compare_section, dimensions_section, features_section, groups_section, kerning_section,
     related_section,
@@ -17,7 +18,6 @@ use crate::application::views::panels::sections::{
     font_info_section, layers_section, mark_row, mark_section, masters_section, measure_section,
     path_operations_section, shaping_section, transformations_section,
 };
-use crate::application::state::workspace::{Mode, Tool, Workspace};
 use xilem::WidgetView;
 
 fn pen_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
@@ -32,7 +32,11 @@ fn pen_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 }
 
 pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    recipes::panel_stack((axes_section(app), masters_section(app), inspector_sections(app)))
+    recipes::panel_stack((
+        axes_section(app),
+        masters_section(app),
+        inspector_sections(app),
+    ))
 }
 
 fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
@@ -173,10 +177,12 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             (editing && app.session.image_selected && app.image_frame().is_some())
                 .then(|| super::super::image::panel(app)),
             (editing && app.tool == Tool::Label).then(|| {
-                recipes::panel_section(app, "Samples", "Samples", super::super::label::panel(app)).mount()
+                recipes::panel_section(app, "Samples", "Samples", super::super::label::panel(app))
+                    .mount()
             }),
             (editing && app.font.project.is_neural()).then(|| {
-                recipes::panel_section(app, "Neural", "Neural", super::super::neural::panel(app)).mount()
+                recipes::panel_section(app, "Neural", "Neural", super::super::neural::panel(app))
+                    .mount()
             }),
             (editing && app.tool == Tool::AiShape).then(|| super::super::ai_shapes::panel(app)),
             (editing && app.tool == Tool::Metaball).then(|| super::super::metaballs::panel(app)),
@@ -273,11 +279,17 @@ mod tests {
         let width = Length::px(app.palette.field_stroke);
         for (input, editor) in inputs {
             let rest = harness.get_widget_with_id(input);
-            assert_eq!(rest.get_prop::<BorderColor>().color, app.palette.field_outline);
+            assert_eq!(
+                rest.get_prop::<BorderColor>().color,
+                app.palette.field_outline
+            );
             assert_eq!(rest.get_prop::<BorderWidth>().width, width);
             harness.focus_on(Some(editor));
             let active = harness.get_widget_with_id(input);
-            assert_eq!(active.get_prop::<BorderColor>().color, app.palette.focus_ring);
+            assert_eq!(
+                active.get_prop::<BorderColor>().color,
+                app.palette.focus_ring
+            );
             assert_eq!(active.get_prop::<BorderWidth>().width, width);
         }
     }

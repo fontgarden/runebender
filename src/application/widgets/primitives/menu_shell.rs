@@ -28,13 +28,13 @@ use xilem::style::Style as _;
 use xilem::view::{FlexExt as _, flex_col, sized_box};
 use xilem::{Pod, ViewCtx, WidgetView};
 
-use crate::application::menus::{MENUS, actions};
 use crate::application::command::AppAction;
 use crate::application::design::Space;
 use crate::application::design::theme::Palette;
+use crate::application::menus::{MENUS, actions};
+use crate::application::state::workspace::AppState;
 use crate::application::widgets::icon_paint;
 use crate::application::widgets::text_label::{self, Anchor};
-use crate::application::state::workspace::AppState;
 use runebender::outline::glyph_paths::round_units;
 
 #[path = "menu_header.rs"]
@@ -44,8 +44,7 @@ const BAR_HEIGHT: f64 = crate::application::design::TITLEBAR_HEIGHT;
 
 /// Platforms without an OS menu share one application header row.
 pub(crate) fn in_window() -> bool {
-    !cfg!(target_os = "macos")
-        || crate::application::env::LaunchOptions::current().in_window_menu
+    !cfg!(target_os = "macos") || crate::application::env::LaunchOptions::current().in_window_menu
 }
 const TITLE_SIZE: f32 = 13.0;
 const TITLE_PAD: f64 = Space::Md.px();

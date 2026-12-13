@@ -7,8 +7,8 @@ use crate::application::state::font_model as model;
 use crate::application::state::workspace::{
     FilteredKey, MissingGlyphPopover, Mode, Sel, Sort, Workspace,
 };
-use crate::application::widgets::popover_overlay::RowClick;
 use crate::application::views::modes::glyph_grid::{Cell, CellMetrics};
+use crate::application::widgets::popover_overlay::RowClick;
 use runebender::GlyphCategory;
 use runebender::outline::glyph_paths::round_units;
 use std::collections::HashSet;
@@ -342,8 +342,15 @@ impl Workspace {
             return;
         };
         if click.shift {
-            let start = popover.anchor_index.unwrap_or(index).min(missing.len().saturating_sub(1));
-            let (lo, hi) = if start <= index { (start, index) } else { (index, start) };
+            let start = popover
+                .anchor_index
+                .unwrap_or(index)
+                .min(missing.len().saturating_sub(1));
+            let (lo, hi) = if start <= index {
+                (start, index)
+            } else {
+                (index, start)
+            };
             for (name, _) in &missing[lo..=hi] {
                 popover.selected.insert(name.clone());
             }
@@ -373,7 +380,9 @@ impl Workspace {
             return;
         };
         let all_selected = !missing.is_empty()
-            && missing.iter().all(|(name, _)| popover.selected.contains(name));
+            && missing
+                .iter()
+                .all(|(name, _)| popover.selected.contains(name));
         if all_selected {
             popover.selected.clear();
             popover.anchor_index = None;
@@ -636,7 +645,10 @@ mod tests {
             },
         );
         let selected = HashSet::from(["alef-ar".into(), "alef-ar.fina".into()]);
-        assert_eq!(app.filters.missing_review.as_ref().unwrap().selected, selected);
+        assert_eq!(
+            app.filters.missing_review.as_ref().unwrap().selected,
+            selected
+        );
         if let Ok(path) = std::env::var("RUNEBENDER_MISSING_GLYPHS_PROOF") {
             let mut preview_app = Workspace::open(
                 &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

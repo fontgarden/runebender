@@ -8,8 +8,8 @@
 
 use std::sync::Arc;
 
-use crate::application::design::recipes::{self, Group, Row, click, rows::SliderOptions};
 use crate::application::controller::features::graph::{self, file_label};
+use crate::application::design::recipes::{self, Group, Row, click, rows::SliderOptions};
 use crate::application::state::workspace::{Mode, Workspace};
 use xilem::WidgetView;
 

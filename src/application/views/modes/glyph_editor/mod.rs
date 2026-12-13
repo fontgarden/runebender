@@ -54,18 +54,18 @@ use runebender::font::{ComponentId, ContourId, PointId};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx};
 
-use crate::application::design::theme::Palette;
 use crate::application::controller::component_host::PartOwner;
-use crate::application::controller::session::{
-    LabelModifiers, LabelPress, SelectionShape, SelectionTarget, Session, SessionSyncOutcome,
-};
 use crate::application::controller::features::ai_shapes::ShapeGhost;
 use crate::application::controller::features::label::LABEL_GRID;
 use crate::application::controller::features::sketch::SketchLayer;
-use crate::application::widgets::context_menu::{ContextMenu, MenuAction, MenuRow, MenuTarget};
-use crate::application::widgets::text_label::{self, Anchor};
+use crate::application::controller::session::{
+    LabelModifiers, LabelPress, SelectionShape, SelectionTarget, Session, SessionSyncOutcome,
+};
+use crate::application::design::theme::Palette;
 use crate::application::state::workspace::Tool;
 use crate::application::state::workspace::Workspace;
+use crate::application::widgets::context_menu::{ContextMenu, MenuAction, MenuRow, MenuTarget};
+use crate::application::widgets::text_label::{self, Anchor};
 
 use crate::application::design::{
     ANCHOR_DIAMOND_SCALE, METRICS_CARD_BOTTOM, METRICS_CARD_HEADER as PANEL_HEADER,

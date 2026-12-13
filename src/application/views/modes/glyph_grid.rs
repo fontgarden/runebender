@@ -2366,7 +2366,8 @@ mod thumbnail_tests {
         grid.size.width = 246.0;
         assert_eq!(grid.columns(), 3);
         assert_eq!(grid.packed()[0][0].1, 2, "the rail also fits the full name");
-        let second_column = Point::new(grid.inset_x() + grid.cell_width(1) + GAP + 1.0, INSET + 1.0);
+        let second_column =
+            Point::new(grid.inset_x() + grid.cell_width(1) + GAP + 1.0, INSET + 1.0);
         assert_eq!(grid.cell_index_at(second_column), Some(0));
         grid.metrics.compact = false;
 

@@ -1311,14 +1311,15 @@ mod tests {
             mutation: Some(mutation),
             error: None,
         });
-        app.ai_tools.sketch_trace =
-            Some(crate::application::controller::features::sketch::SketchTraceUi {
+        app.ai_tools.sketch_trace = Some(
+            crate::application::controller::features::sketch::SketchTraceUi {
                 handle: 7,
                 backend: crate::application::controller::features::sketch::SketchBackend::Virtua,
                 identity: snapshot.identity,
                 phase: "queued".into(),
                 error: None,
-            });
+            },
+        );
         app.poll_live_trace();
         assert!(
             app.note.contains("Editable draft installed"),
@@ -1388,14 +1389,15 @@ mod tests {
                 mutation: None,
                 error: None,
             });
-            app.ai_tools.sketch_trace =
-                Some(crate::application::controller::features::sketch::SketchTraceUi {
+            app.ai_tools.sketch_trace = Some(
+                crate::application::controller::features::sketch::SketchTraceUi {
                     handle: 1,
                     backend: crate::application::controller::features::sketch::SketchBackend::Trace,
                     identity: graph.identity.clone(),
                     phase: "queued".into(),
                     error: None,
-                });
+                },
+            );
             let epoch = app.live.as_ref().unwrap().document_epoch().to_owned();
             let handle_arguments = json!({
                 "expected_document_epoch":epoch,

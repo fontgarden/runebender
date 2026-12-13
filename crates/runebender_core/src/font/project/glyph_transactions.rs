@@ -401,7 +401,8 @@ mod tests {
 
         let original = project();
         let mut document = norad::designspace::DesignSpaceDocument::load(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/core/Core.designspace"),
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../tests/fixtures/core/Core.designspace"),
         )
         .unwrap();
         document.rules.rules.push(norad::designspace::Rule {

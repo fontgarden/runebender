@@ -38,8 +38,10 @@ struct TemplateGlyph {
 fn template_glyphs() -> &'static [TemplateGlyph] {
     static GLYPHS: OnceLock<Vec<TemplateGlyph>> = OnceLock::new();
     GLYPHS.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../assets/data/new-font-template.json"))
-            .expect("new-font-template.json parses")
+        serde_json::from_str(include_str!(
+            "../../../../assets/data/new-font-template.json"
+        ))
+        .expect("new-font-template.json parses")
     })
 }
 
@@ -119,7 +121,8 @@ mod tests {
         let specification = specification("Untitled", "Regular", 400).unwrap();
         assert_eq!(specification.glyphs.len(), 324);
         let sets: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../assets/data/gf-glyphsets.json")).unwrap();
+            serde_json::from_str(include_str!("../../../../assets/data/gf-glyphsets.json"))
+                .unwrap();
         let core = sets
             .as_array()
             .unwrap()

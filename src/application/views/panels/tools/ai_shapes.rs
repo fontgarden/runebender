@@ -8,8 +8,10 @@
 
 use std::sync::Arc;
 
+use crate::application::controller::features::ai_shapes::{
+    TrainSource, fit_path, sample_shapes_ufo,
+};
 use crate::application::design::recipes::{self, Group, Row, Tile, click};
-use crate::application::controller::features::ai_shapes::{TrainSource, fit_path, sample_shapes_ufo};
 use crate::application::state::workspace::Workspace;
 use xilem::WidgetView;
 

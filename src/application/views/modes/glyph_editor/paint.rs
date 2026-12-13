@@ -942,9 +942,14 @@ impl EditorWidget {
                 pal.role("warning").with_alpha(0.95),
             )
             .draw();
-        point_marker::paint_contours(painter, pal, &interp.contours, affine, pal.canvas,
-            point_marker::widths(self.session.viewport.zoom).scale);
-
+        point_marker::paint_contours(
+            painter,
+            pal,
+            &interp.contours,
+            affine,
+            pal.canvas,
+            point_marker::widths(self.session.viewport.zoom).scale,
+        );
     }
 
     /// Paint the continuity rings.

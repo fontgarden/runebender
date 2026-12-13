@@ -4,10 +4,10 @@
 //! Proof controls and comparison columns stay inside the center pane as it resizes.
 
 use super::proof_view;
-use crate::application::design::stock;
 use crate::application::controller::features::review::ReviewMode;
-use crate::application::views::render::panel_resize_tests_support::context;
+use crate::application::design::stock;
 use crate::application::state::workspace::Workspace;
+use crate::application::views::render::panel_resize_tests_support::context;
 use masonry::core::{Widget, WidgetRef, WindowEvent};
 use masonry::dpi::PhysicalSize;
 use masonry_testing::TestHarness;

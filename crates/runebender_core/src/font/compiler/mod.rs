@@ -616,8 +616,8 @@ pub(crate) fn compiled_glyph_order(font: &skrifa::FontRef<'_>) -> Result<Vec<Str
 #[cfg(test)]
 #[test]
 fn the_layout_revision_ignores_point_moves_and_outline_compatibility() {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/core/Core.designspace");
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/core/Core.designspace");
     let mut project = Project::load(&path).unwrap();
     let mut sources = project.document_sources();
     let regular = sources.next().unwrap().default_layer();

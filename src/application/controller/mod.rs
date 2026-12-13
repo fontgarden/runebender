@@ -10,8 +10,8 @@
 pub(crate) mod agent_history;
 pub(crate) mod commands;
 pub(crate) mod component_host;
+pub(crate) mod features;
 pub(crate) mod inspector;
 pub(crate) mod session;
 pub(crate) mod sidebar;
 pub(crate) mod sources;
-pub(crate) mod features;

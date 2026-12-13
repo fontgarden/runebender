@@ -9,10 +9,6 @@
 //! selected Master, Model or Adapter node offers its choices in a
 //! second row.
 
-use crate::application::design;
-use crate::application::design::recipes;
-use crate::application::design::theme::Palette;
-use crate::application::design::{Region, Space, row as xrow};
 use crate::application::controller::features::graph::controls::{
     add_live_specimen_script, apply_live_comparison, cancel_live_comparison, change_live_graph,
     clear_live_results, edit_live_code, edit_live_scope, move_live_node, open_live_comparison_file,
@@ -20,10 +16,14 @@ use crate::application::controller::features::graph::controls::{
     select_live_specimen,
 };
 use crate::application::controller::features::graph::file_label;
+use crate::application::design;
+use crate::application::design::recipes;
+use crate::application::design::theme::Palette;
+use crate::application::design::{Region, Space, row as xrow};
+use crate::application::state::workspace::Workspace;
+use crate::application::views::label;
 use crate::application::views::modes::node_graph::{GraphEvent, graph_canvas};
 use crate::application::views::render::{bottom_keyline, px32};
-use crate::application::views::label;
-use crate::application::state::workspace::Workspace;
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
 use masonry::properties::LineBreaking;
@@ -66,7 +66,9 @@ struct CanvasProjection {
     graph: Arc<NodeGraph>,
 
     registry: Arc<Registry>,
-    rows: Arc<std::collections::BTreeMap<u32, crate::application::controller::features::graph::RowState>>,
+    rows: Arc<
+        std::collections::BTreeMap<u32, crate::application::controller::features::graph::RowState>,
+    >,
     content: Arc<NodeContentMap>,
     problems: Vec<String>,
     live: bool,
@@ -112,8 +114,7 @@ fn fixture_png() -> ImmutablePng {
 fn legacy_projection(app: &Workspace) -> Option<CanvasProjection> {
     let state = app.graph.open.as_ref()?;
     let mut content = NodeContentMap::default();
-    let fixture =
-        crate::application::env::LaunchOptions::current().nodes_content_fixture;
+    let fixture = crate::application::env::LaunchOptions::current().nodes_content_fixture;
     for node in &state.graph.nodes {
         match node.type_name.as_str() {
             "live.python" => {
@@ -205,7 +206,10 @@ fn font_preview(app: &Workspace, node: u32) -> Option<runebender::ui::graph::Gly
         "0123456789",
     ];
     use masonry::kurbo::{Affine, BezPath};
-    let by_char: std::collections::HashMap<char, &crate::application::state::font_model::GlyphEntry> = app
+    let by_char: std::collections::HashMap<
+        char,
+        &crate::application::state::font_model::GlyphEntry,
+    > = app
         .font
         .glyphs
         .iter()
@@ -463,10 +467,11 @@ fn live_projection(app: &Workspace) -> Option<CanvasProjection> {
         .and_then(|node| node.values.get("source"))
         .and_then(serde_json::Value::as_u64)
         .and_then(|source| usize::try_from(source).ok());
-    let selected_result = crate::application::controller::features::graph::controls::live_result_node(
-        &snapshot.graph,
-        app.graph.selected,
-    );
+    let selected_result =
+        crate::application::controller::features::graph::controls::live_result_node(
+            &snapshot.graph,
+            app.graph.selected,
+        );
     let can_apply =
         fresh && latest.is_some_and(|handle| state.execution.can_apply(handle, selected_result));
     Some(CanvasProjection {

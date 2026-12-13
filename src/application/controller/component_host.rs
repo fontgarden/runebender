@@ -12,8 +12,8 @@
 //! session into that part.
 
 use crate::application::controller::session::{PointView, Session};
-use crate::application::state::font_model::FontModel;
 use crate::application::services::host;
+use crate::application::state::font_model::FontModel;
 use crate::application::state::workspace::{Tab, TextContext, Workspace};
 use std::sync::Arc;
 
@@ -252,9 +252,10 @@ fn place(
             glyph: glyph.clone(),
             layer: layer.clone(),
         };
-        let resolved =
-            crate::application::controller::session::resolved_document_components(project, &address)
-                .ok()?;
+        let resolved = crate::application::controller::session::resolved_document_components(
+            project, &address,
+        )
+        .ok()?;
         let top = depth == 0;
         // The open glyph draws itself; the levels above it are parts.
         if let Some(entered) = entered {

@@ -3,6 +3,7 @@
 
 //! The bars around the canvas: the titlebar, the header tools, the status bar.
 
+use crate::application::controller::features::graph;
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::recipes;
 use crate::application::design::recipes::button;
@@ -11,14 +12,13 @@ use crate::application::design::{
     ControlKind, ControlSize, ControlStyle, Ground, Region, Space, row as xrow,
 };
 use crate::application::design::{MARK_SWATCH_GAP, STATUS_ICON_SIZE, TITLEBAR_HEIGHT};
-use crate::application::controller::features::graph;
+use crate::application::state::workspace::{Mode, Tool, Workspace};
 use crate::application::views::label;
 use crate::application::views::panels::tabs::tab_strip;
 use crate::application::widgets::drag_region::drag_region;
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use crate::application::widgets::text_label::{self, Anchor};
 use crate::application::widgets::tool_group::{ToolGroup, tool_group};
-use crate::application::state::workspace::{Mode, Tool, Workspace};
 use masonry::layout::{Dim, Length};
 use masonry::properties::Dimensions;
 use masonry::properties::Padding;

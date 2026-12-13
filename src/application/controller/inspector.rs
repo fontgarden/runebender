@@ -5,12 +5,12 @@
 
 use crate::application::controller::session::{Session, semantic_mark};
 use crate::application::state::font_model::FontModel;
-use crate::application::views::modes;
-use crate::application::views::modes::glyph_grid::cells_of;
-use crate::application::views::panels::sections::metric_bufs;
 #[cfg(unix)]
 use crate::application::state::workspace::Tool;
 use crate::application::state::workspace::{DocumentGroupScope, Mode, Workspace};
+use crate::application::views::modes;
+use crate::application::views::modes::glyph_grid::cells_of;
+use crate::application::views::panels::sections::metric_bufs;
 use runebender::font::AnchorId;
 use runebender::font::CanonicalSourceMetadataSnapshot;
 use runebender::font::canonical_metadata::{KerningParticipant, KerningSide};

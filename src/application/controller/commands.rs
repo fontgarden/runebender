@@ -3,12 +3,12 @@
 
 //! What the menus and shortcuts call. One method is the whole of one user-facing command.
 
-use crate::application::design::theme::Palette;
 use crate::application::controller::session;
 use crate::application::controller::session::{Session, SessionSyncOutcome};
+use crate::application::design::theme::Palette;
 use crate::application::services::dialogs;
-use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::state::workspace::{DocumentGroupScope, Mode, Sort, Tool, Workspace};
+use crate::application::views::modes::glyph_grid::cells_of;
 use std::sync::Arc;
 
 const SAMPLE_STRINGS: &[&str] = &[
@@ -1029,7 +1029,8 @@ impl Workspace {
             return;
         }
         use crate::application::command::AppAction as A;
-        if matches!(self.mode, Mode::Editor(_)) && !self.on_active_master()
+        if matches!(self.mode, Mode::Editor(_))
+            && !self.on_active_master()
             && matches!(action, A::SelectAll | A::InvertSelection)
         {
             return;
@@ -2221,9 +2222,9 @@ mod tests {
             ))
         })
         .unwrap();
-        Workspace::from_model(crate::application::state::font_model::FontModel::from_project(
-            project,
-        ))
+        Workspace::from_model(
+            crate::application::state::font_model::FontModel::from_project(project),
+        )
         .unwrap()
     }
 
@@ -2562,9 +2563,9 @@ mod tests {
             (crate::application::command::AppAction::Redo, &metrics),
             (crate::application::command::AppAction::Redo, &advance),
         ] {
-            assert!(app.can_editor_history_step(
-                action == crate::application::command::AppAction::Redo
-            ));
+            assert!(
+                app.can_editor_history_step(action == crate::application::command::AppAction::Redo)
+            );
             app.dispatch(action);
             assert_eq!(&app.font.project.document_snapshot(), expected);
             assert_eq!(

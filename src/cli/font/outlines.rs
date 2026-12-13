@@ -184,9 +184,7 @@ pub(in crate::cli) struct CollapseMetaballsArgs {
 }
 
 /// Convert every metaball group in a single source and save the result as a new UFO.
-pub(in crate::cli) fn collapse_metaballs(
-    args: &CollapseMetaballsArgs,
-) -> CommandResult {
+pub(in crate::cli) fn collapse_metaballs(args: &CollapseMetaballsArgs) -> CommandResult {
     use runebender::outline::metaballs::OutlineOptions;
     let out = &args.out;
     if out.exists() {
@@ -311,9 +309,9 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
     let source = SourceId(args.source);
 
     let read_ref_bounds = |name: &str| -> Result<ReferenceVerticalBounds, CliError> {
-        let project = project.as_ref().ok_or_else(|| {
-            CliError::usage("--font is required to read reference glyph bounds")
-        })?;
+        let project = project
+            .as_ref()
+            .ok_or_else(|| CliError::usage("--font is required to read reference glyph bounds"))?;
         let glyph = runebender::analysis::glyph::read_project_glyph(project, source, name, None);
         if glyph["ok"] != true {
             return Err(CliError::usage(format!(
@@ -341,125 +339,126 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
         .unwrap_or(700.0);
 
     let bytes = read_draft_image_bytes(&args.image).map_err(CliError::usage)?;
-    let drafts = match args.mode.as_str() {
-        "single" => {
-            let glyph = args
-                .glyph
-                .as_deref()
-                .ok_or_else(|| CliError::usage("--glyph is required for single mode"))?;
-            vec![
-                trace_single_glyph_draft(
-                    &bytes,
-                    glyph,
-                    &SingleTraceOptions {
-                        profile,
-                        invert: args.invert,
-                        filter_colored_guides,
-                        band_bottom: args.band_bottom,
-                        band_top: args.band_top.unwrap_or(cap_height),
-                        lsb: args.lsb,
-                        rsb: args.rsb,
-                    },
-                )
-                .map_err(CliError::failed)?,
-            ]
-        }
-        "strip" => {
-            let glyph = args
-                .glyph
-                .as_deref()
-                .ok_or_else(|| CliError::usage("--glyph is required for strip mode"))?;
-            let left = args
-                .left_reference
-                .as_deref()
-                .ok_or_else(|| CliError::usage("--left-reference is required for strip mode"))?;
-            let right = args
-                .right_reference
-                .as_deref()
-                .ok_or_else(|| CliError::usage("--right-reference is required for strip mode"))?;
-            let left_reference = read_ref_bounds(left)?;
-            let right_reference = read_ref_bounds(right)?;
-            vec![
-                trace_calibrated_strip_draft(
-                    &bytes,
-                    glyph,
-                    &StripTraceOptions {
-                        profile,
-                        invert: args.invert,
-                        filter_colored_guides,
-                        lsb: args.lsb,
-                        rsb: args.rsb,
-                        left_reference,
-                        right_reference,
-                    },
-                )
-                .map_err(CliError::failed)?,
-            ]
-        }
-        "sheet" => {
-            let rows = args
-                .rows
-                .ok_or_else(|| CliError::usage("--rows is required for sheet mode"))?;
-            let cols = args
-                .cols
-                .ok_or_else(|| CliError::usage("--cols is required for sheet mode"))?;
-            if args.cells.is_empty() {
-                return Err(CliError::usage("--cells row:col:glyph is required for sheet mode"));
+    let drafts =
+        match args.mode.as_str() {
+            "single" => {
+                let glyph = args
+                    .glyph
+                    .as_deref()
+                    .ok_or_else(|| CliError::usage("--glyph is required for single mode"))?;
+                vec![
+                    trace_single_glyph_draft(
+                        &bytes,
+                        glyph,
+                        &SingleTraceOptions {
+                            profile,
+                            invert: args.invert,
+                            filter_colored_guides,
+                            band_bottom: args.band_bottom,
+                            band_top: args.band_top.unwrap_or(cap_height),
+                            lsb: args.lsb,
+                            rsb: args.rsb,
+                        },
+                    )
+                    .map_err(CliError::failed)?,
+                ]
             }
-            let parse_triple = |spec: &str| -> Result<(u32, u32, String), CliError> {
-                let parts: Vec<_> = spec.splitn(3, ':').collect();
-                if parts.len() != 3 || parts[2].is_empty() {
-                    return Err(CliError::usage(format!(
-                        "invalid cell spec '{spec}'; expected row:col:glyph"
-                    )));
+            "strip" => {
+                let glyph = args
+                    .glyph
+                    .as_deref()
+                    .ok_or_else(|| CliError::usage("--glyph is required for strip mode"))?;
+                let left = args.left_reference.as_deref().ok_or_else(|| {
+                    CliError::usage("--left-reference is required for strip mode")
+                })?;
+                let right = args.right_reference.as_deref().ok_or_else(|| {
+                    CliError::usage("--right-reference is required for strip mode")
+                })?;
+                let left_reference = read_ref_bounds(left)?;
+                let right_reference = read_ref_bounds(right)?;
+                vec![
+                    trace_calibrated_strip_draft(
+                        &bytes,
+                        glyph,
+                        &StripTraceOptions {
+                            profile,
+                            invert: args.invert,
+                            filter_colored_guides,
+                            lsb: args.lsb,
+                            rsb: args.rsb,
+                            left_reference,
+                            right_reference,
+                        },
+                    )
+                    .map_err(CliError::failed)?,
+                ]
+            }
+            "sheet" => {
+                let rows = args
+                    .rows
+                    .ok_or_else(|| CliError::usage("--rows is required for sheet mode"))?;
+                let cols = args
+                    .cols
+                    .ok_or_else(|| CliError::usage("--cols is required for sheet mode"))?;
+                if args.cells.is_empty() {
+                    return Err(CliError::usage(
+                        "--cells row:col:glyph is required for sheet mode",
+                    ));
                 }
-                let row = parts[0]
-                    .parse::<u32>()
-                    .map_err(|_| CliError::usage(format!("invalid row in '{spec}'")))?;
-                let col = parts[1]
-                    .parse::<u32>()
-                    .map_err(|_| CliError::usage(format!("invalid col in '{spec}'")))?;
-                Ok((row, col, parts[2].to_owned()))
-            };
-            let mut cells = Vec::with_capacity(args.cells.len());
-            for item in &args.cells {
-                let (row, col, glyph) = parse_triple(item)?;
-                cells.push(SheetCellSpec {
-                    row,
-                    col,
-                    glyph,
-                    lsb: args.lsb,
-                    rsb: args.rsb,
-                });
+                let parse_triple = |spec: &str| -> Result<(u32, u32, String), CliError> {
+                    let parts: Vec<_> = spec.splitn(3, ':').collect();
+                    if parts.len() != 3 || parts[2].is_empty() {
+                        return Err(CliError::usage(format!(
+                            "invalid cell spec '{spec}'; expected row:col:glyph"
+                        )));
+                    }
+                    let row = parts[0]
+                        .parse::<u32>()
+                        .map_err(|_| CliError::usage(format!("invalid row in '{spec}'")))?;
+                    let col = parts[1]
+                        .parse::<u32>()
+                        .map_err(|_| CliError::usage(format!("invalid col in '{spec}'")))?;
+                    Ok((row, col, parts[2].to_owned()))
+                };
+                let mut cells = Vec::with_capacity(args.cells.len());
+                for item in &args.cells {
+                    let (row, col, glyph) = parse_triple(item)?;
+                    cells.push(SheetCellSpec {
+                        row,
+                        col,
+                        glyph,
+                        lsb: args.lsb,
+                        rsb: args.rsb,
+                    });
+                }
+                let reference_cell = if let Some(ref_spec) = &args.reference_cell {
+                    let (row, col, glyph) = parse_triple(ref_spec)?;
+                    Some((row, col, read_ref_bounds(&glyph)?))
+                } else {
+                    None
+                };
+                trace_contact_sheet_drafts(
+                    &bytes,
+                    &cells,
+                    &ContactSheetTraceOptions {
+                        profile,
+                        invert: args.invert,
+                        filter_colored_guides,
+                        rows,
+                        cols,
+                        cap_height,
+                        reference_cell,
+                        ..Default::default()
+                    },
+                )
+                .map_err(CliError::failed)?
             }
-            let reference_cell = if let Some(ref_spec) = &args.reference_cell {
-                let (row, col, glyph) = parse_triple(ref_spec)?;
-                Some((row, col, read_ref_bounds(&glyph)?))
-            } else {
-                None
-            };
-            trace_contact_sheet_drafts(
-                &bytes,
-                &cells,
-                &ContactSheetTraceOptions {
-                    profile,
-                    invert: args.invert,
-                    filter_colored_guides,
-                    rows,
-                    cols,
-                    cap_height,
-                    reference_cell,
-                    ..Default::default()
-                },
-            )
-            .map_err(CliError::failed)?
-        }
-        other => {
-            return Err(CliError::usage(format!(
-                "unknown --mode '{other}'; expected single, strip, or sheet"
-            )));
-        }
-    };
+            other => {
+                return Err(CliError::usage(format!(
+                    "unknown --mode '{other}'; expected single, strip, or sheet"
+                )));
+            }
+        };
 
     let mut text = String::new();
     for draft in &drafts {

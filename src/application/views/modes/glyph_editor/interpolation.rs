@@ -4,8 +4,8 @@
 //! Screen-space trajectory picking and source-safe canvas gestures.
 
 use super::*;
-use crate::application::design::{Alpha, Space};
 use crate::application::controller::features::interpolation::InterpolationEvent;
+use crate::application::design::{Alpha, Space};
 use kurbo::{CubicBez, ParamCurveNearest};
 
 #[derive(Clone, Copy, Debug, PartialEq)]

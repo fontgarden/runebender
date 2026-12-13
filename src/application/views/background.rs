@@ -11,7 +11,9 @@ use xilem::core::{MessageProxy, fork};
 use xilem::view::task_raw;
 
 use crate::application::services::reference_fonts;
-use crate::application::state::workspace::notifications::{BackgroundEvent, BackgroundJob, Notifications};
+use crate::application::state::workspace::notifications::{
+    BackgroundEvent, BackgroundJob, Notifications,
+};
 use crate::application::state::workspace::watch::WatchRequest;
 use crate::application::state::workspace::{AppState, Workspace};
 

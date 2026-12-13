@@ -97,7 +97,10 @@ impl ThemeCatalog {
             if let Some((id, _)) = self.themes.get_key_value(&requested) {
                 return id;
             }
-            tracing::warn!(theme = requested, "Unknown Runebender theme. Using Dark Gray.");
+            tracing::warn!(
+                theme = requested,
+                "Unknown Runebender theme. Using Dark Gray."
+            );
         }
         "dark-gray"
     }

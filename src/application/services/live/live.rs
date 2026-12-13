@@ -141,7 +141,9 @@ impl Workspace {
         self.call_live(call)
     }
 
-    fn current_live_approval(&self) -> Option<&crate::application::state::workspace::PendingLiveApproval> {
+    fn current_live_approval(
+        &self,
+    ) -> Option<&crate::application::state::workspace::PendingLiveApproval> {
         self.pending_live_approval.as_ref().filter(|approval| {
             approval.expires > std::time::Instant::now()
                 && approval.revision == self.font.project.document_revision()
@@ -704,7 +706,11 @@ impl Workspace {
             return json!({"ok":false,"error":format!("glyph not found: {glyph}"), "error_code":"glyph_not_found"});
         };
         let previous = self.session.glyph_name.clone();
-        if previous != glyph || !matches!(self.mode, crate::application::state::workspace::Mode::Editor(_))
+        if previous != glyph
+            || !matches!(
+                self.mode,
+                crate::application::state::workspace::Mode::Editor(_)
+            )
         {
             if self.session.gesture_in_progress() {
                 return json!({"ok":false,"error":"finish the canvas gesture before opening another glyph", "error_code":"busy_gesture"});

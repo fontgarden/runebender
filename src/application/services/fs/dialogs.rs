@@ -114,7 +114,9 @@ pub(crate) fn dirty_decision(action: &str) -> crate::application::state::workspa
         .show();
     match result {
         rfd::MessageDialogResult::Yes => crate::application::state::workspace::DirtyDecision::Save,
-        rfd::MessageDialogResult::No => crate::application::state::workspace::DirtyDecision::Discard,
+        rfd::MessageDialogResult::No => {
+            crate::application::state::workspace::DirtyDecision::Discard
+        }
         rfd::MessageDialogResult::Custom(label) if label == "Save" => {
             crate::application::state::workspace::DirtyDecision::Save
         }

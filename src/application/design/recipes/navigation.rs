@@ -90,7 +90,8 @@ pub(crate) fn search_strip(
         (
             field.flex(1.0),
             toggles.map(|toggle| {
-                let style = ControlStyle::new(pal, ControlKind::FieldToggle).selected(pal, toggle.selected);
+                let style =
+                    ControlStyle::new(pal, ControlKind::FieldToggle).selected(pal, toggle.selected);
                 let button = sized_box(
                     icon_button(style, "", toggle.hint, move |app| (toggle.on_select)(app))
                         .command_hint(pal, None, hints),
@@ -485,8 +486,8 @@ where
     } else {
         "Generate".to_string()
     };
-    let generate_style = ControlStyle::new(pal, ControlKind::Primary)
-        .disabled(pal, selected_count == 0);
+    let generate_style =
+        ControlStyle::new(pal, ControlKind::Primary).disabled(pal, selected_count == 0);
     let generate_btn = sized_box(
         super::button(
             generate_style,

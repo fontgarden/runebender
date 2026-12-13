@@ -145,24 +145,19 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for PopoverOverlayWidget<W> {
             .max_height
             .min((size.height - margin * 2.0).max(0.0));
         let inset = self.style.stroke;
-        let inner_max = Size::new((pop_w - inset * 2.0).max(0.0), (max_h - inset * 2.0).max(0.0));
-        let measured = ctx.compute_size(
-            &mut self.child,
-            SizeDef::fit(inner_max),
-            inner_max.into(),
+        let inner_max = Size::new(
+            (pop_w - inset * 2.0).max(0.0),
+            (max_h - inset * 2.0).max(0.0),
         );
+        let measured = ctx.compute_size(&mut self.child, SizeDef::fit(inner_max), inner_max.into());
         let inner_size = Size::new(inner_max.width, measured.height.min(inner_max.height));
         ctx.run_layout(&mut self.child, inner_size);
 
         let pop_h = inner_size.height + inset * 2.0;
         let preferred_x = self.style.anchor.x + self.style.caret_gap + self.style.caret_size;
-        let x = preferred_x
-            .min(size.width - pop_w - margin)
-            .max(margin);
+        let x = preferred_x.min(size.width - pop_w - margin).max(margin);
         let preferred_y = self.style.anchor.y - pop_h * 0.5;
-        let y = preferred_y
-            .min(size.height - pop_h - margin)
-            .max(margin);
+        let y = preferred_y.min(size.height - pop_h - margin).max(margin);
         self.popover_rect = Rect::from_origin_size(Point::new(x, y), Size::new(pop_w, pop_h));
         self.caret_y = self.style.anchor.y;
 
@@ -179,8 +174,8 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for PopoverOverlayWidget<W> {
         if let Some(shadow) = self.style.shadow
             && self.style.shadow_offset > 0.0
         {
-            let shadow_path = Affine::translate((-self.style.shadow_offset, self.style.shadow_offset))
-                * &path;
+            let shadow_path =
+                Affine::translate((-self.style.shadow_offset, self.style.shadow_offset)) * &path;
             painter.fill(&shadow_path, shadow).draw();
         }
         painter.fill(&path, self.style.fill).draw();
@@ -214,7 +209,12 @@ impl<W: Widget + FromDynWidget + ?Sized> Widget for PopoverOverlayWidget<W> {
         Role::Dialog
     }
 
-    fn accessibility(&mut self, _ctx: &mut AccessCtx<'_>, _props: &PropertiesRef<'_>, node: &mut Node) {
+    fn accessibility(
+        &mut self,
+        _ctx: &mut AccessCtx<'_>,
+        _props: &PropertiesRef<'_>,
+        node: &mut Node,
+    ) {
         node.set_label("Missing Glyphs");
     }
 
@@ -576,12 +576,8 @@ where
                 None => MessageResult::Stale,
             }
         } else {
-            self.child.message(
-                state,
-                ctx,
-                AnchorButtonWidget::child_mut(&mut element),
-                app,
-            )
+            self.child
+                .message(state, ctx, AnchorButtonWidget::child_mut(&mut element), app)
         }
     }
 }
@@ -822,12 +818,8 @@ where
                 None => MessageResult::Stale,
             }
         } else {
-            self.child.message(
-                state,
-                ctx,
-                SelectRowWidget::child_mut(&mut element),
-                app,
-            )
+            self.child
+                .message(state, ctx, SelectRowWidget::child_mut(&mut element), app)
         }
     }
 }
@@ -917,10 +909,7 @@ pub(crate) struct SecondaryAnchor<V, F> {
     on_press: F,
 }
 
-pub(crate) fn secondary_click_anchor<State, V, F>(
-    child: V,
-    on_press: F,
-) -> SecondaryAnchor<V, F>
+pub(crate) fn secondary_click_anchor<State, V, F>(child: V, on_press: F) -> SecondaryAnchor<V, F>
 where
     State: 'static,
     V: WidgetView<State>,

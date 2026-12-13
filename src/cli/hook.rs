@@ -118,7 +118,10 @@ mod tests {
     #[test]
     fn guard_asks_only_for_font_sources_when_live() {
         let ufo_payload = json!({"toolCall": {"args": {"Path": "/fonts/My.ufo/glyphs/A_.glif"}}});
-        assert_eq!(guard_live_ufo_response(&ufo_payload, true)["decision"], "ask");
+        assert_eq!(
+            guard_live_ufo_response(&ufo_payload, true)["decision"],
+            "ask"
+        );
         assert_eq!(
             guard_live_ufo_response(&ufo_payload, false)["decision"],
             "allow"

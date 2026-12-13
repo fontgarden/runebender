@@ -989,11 +989,7 @@ fn is_ink_pixel(luma: u8, invert: bool) -> bool {
 }
 
 /// Tight pixel bounding box `(min_x, min_y, max_x_excl, max_y_excl)` of ink inside a region.
-fn ink_bbox(
-    gray: &image::GrayImage,
-    rect: [u32; 4],
-    invert: bool,
-) -> Option<[u32; 4]> {
+fn ink_bbox(gray: &image::GrayImage, rect: [u32; 4], invert: bool) -> Option<[u32; 4]> {
     let [rx, ry, rw, rh] = rect;
     let mut min_x = u32::MAX;
     let mut min_y = u32::MAX;
@@ -1182,10 +1178,7 @@ pub fn trace_single_glyph_draft(
     options: &SingleTraceOptions,
 ) -> Result<TracedGlyphDraft, String> {
     let band_height = options.band_top - options.band_bottom;
-    if !options.band_bottom.is_finite()
-        || !options.band_top.is_finite()
-        || band_height <= 1.0
-    {
+    if !options.band_bottom.is_finite() || !options.band_top.is_finite() || band_height <= 1.0 {
         return Err("band_top must be greater than band_bottom + 1".into());
     }
     let gray = decode_ink_gray(image_bytes, options.filter_colored_guides, options.invert)?;
@@ -1215,7 +1208,9 @@ pub fn trace_single_glyph_draft(
     let width = if let Some((min_x, max_x)) = contours_x_bounds(&contours) {
         let dx = options.lsb - min_x;
         shift_contours_x(&mut contours, dx);
-        ((max_x - min_x) + options.lsb + options.rsb).round().max(1.0)
+        ((max_x - min_x) + options.lsb + options.rsb)
+            .round()
+            .max(1.0)
     } else {
         (options.lsb + options.rsb).round().max(1.0)
     };
@@ -1280,7 +1275,9 @@ pub fn trace_calibrated_strip_draft(
     let width = if let Some((min_x, max_x)) = contours_x_bounds(&contours) {
         let dx = options.lsb - min_x;
         shift_contours_x(&mut contours, dx);
-        ((max_x - min_x) + options.lsb + options.rsb).round().max(1.0)
+        ((max_x - min_x) + options.lsb + options.rsb)
+            .round()
+            .max(1.0)
     } else {
         (options.lsb + options.rsb).round().max(1.0)
     };
@@ -1313,8 +1310,12 @@ pub fn trace_contact_sheet_drafts(
         return Err("invalid contact sheet metric ratios or cap height".into());
     }
     let gray = decode_ink_gray(image_bytes, options.filter_colored_guides, options.invert)?;
-    let usable_w = gray.width().saturating_sub(options.margin_px.saturating_mul(2));
-    let usable_h = gray.height().saturating_sub(options.margin_px.saturating_mul(2));
+    let usable_w = gray
+        .width()
+        .saturating_sub(options.margin_px.saturating_mul(2));
+    let usable_h = gray
+        .height()
+        .saturating_sub(options.margin_px.saturating_mul(2));
     if usable_w < options.cols || usable_h < options.rows {
         return Err("contact sheet image is too small for the requested grid and margin".into());
     }
@@ -1330,8 +1331,10 @@ pub fn trace_contact_sheet_drafts(
         }
         let x0 = options.margin_px + (f64::from(col) * cell_w).round() as u32;
         let y0 = options.margin_px + (f64::from(row) * cell_h).round() as u32;
-        let x1 = (options.margin_px + (f64::from(col + 1) * cell_w).round() as u32).min(gray.width());
-        let y1 = (options.margin_px + (f64::from(row + 1) * cell_h).round() as u32).min(gray.height());
+        let x1 =
+            (options.margin_px + (f64::from(col + 1) * cell_w).round() as u32).min(gray.width());
+        let y1 =
+            (options.margin_px + (f64::from(row + 1) * cell_h).round() as u32).min(gray.height());
         let ix0 = x0.saturating_add(options.cell_inset_px).min(x1);
         let iy0 = y0.saturating_add(options.cell_inset_px).min(y1);
         let ix1 = x1.saturating_sub(options.cell_inset_px).max(ix0);
@@ -1371,13 +1374,8 @@ pub fn trace_contact_sheet_drafts(
             font_x_at_left: spec.lsb - f64::from(bbox[0].saturating_sub(rect[0])) * fupp,
             font_baseline_y: 0.0,
         };
-        let (mut contours, calibration) = trace_cropped_cell(
-            &gray,
-            rect,
-            calibration,
-            options.profile,
-            options.invert,
-        )?;
+        let (mut contours, calibration) =
+            trace_cropped_cell(&gray, rect, calibration, options.profile, options.invert)?;
         let width = if let Some((min_x, max_x)) = contours_x_bounds(&contours) {
             let dx = spec.lsb - min_x;
             shift_contours_x(&mut contours, dx);
@@ -1417,10 +1415,12 @@ mod draft_tests {
     }
 
     fn y_bounds(contours: &[DrawingContour]) -> (f64, f64) {
-        contours.iter().flat_map(|c| &c.points).fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |(lo, hi), p| (lo.min(p.y), hi.max(p.y)),
-        )
+        contours
+            .iter()
+            .flat_map(|c| &c.points)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p.y), hi.max(p.y))
+            })
     }
 
     #[test]

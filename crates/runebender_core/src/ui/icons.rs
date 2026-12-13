@@ -67,10 +67,7 @@ mod tests {
 
     #[test]
     fn parses_all_icons() {
-        let source = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../assets/icons/icons.ufo"
-        );
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icons/icons.ufo");
         let font = norad::Font::load(source).expect("editable icon UFO loads");
         assert_eq!(font.default_layer().iter().count(), 62);
         let icons = icons();

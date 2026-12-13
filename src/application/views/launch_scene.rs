@@ -65,7 +65,9 @@ impl LaunchOptions {
         {
             app.ai_tools.ai.preview_task = Some(task.clone());
         }
-        if graph::VIEW_ENABLED && let Some(file) = &self.nodes {
+        if graph::VIEW_ENABLED
+            && let Some(file) = &self.nodes
+        {
             app.open_graph_file(file);
         }
         if self.show_layers {
@@ -183,8 +185,10 @@ impl LaunchOptions {
         }
         // In the Graph view, wait for the specimen's first render.
         #[cfg(unix)]
-        if matches!(workspace.mode, crate::application::state::workspace::Mode::Graph)
-            && workspace.live_graph.is_some()
+        if matches!(
+            workspace.mode,
+            crate::application::state::workspace::Mode::Graph
+        ) && workspace.live_graph.is_some()
         {
             if let Some(example) = self.graph_script {
                 graph::controls::add_live_specimen_script(workspace, None, example);

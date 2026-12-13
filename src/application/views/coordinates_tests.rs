@@ -6,8 +6,8 @@
 use super::panel_resize_tests_support::{context, workspace_for_layout};
 use crate::application::command::AppAction;
 use crate::application::design::{COORD_PICKER_EDGE, ControlSize, Space};
-use crate::application::views::{default_property_set, panels::sections::coordinates_section};
 use crate::application::state::workspace::Workspace;
+use crate::application::views::{default_property_set, panels::sections::coordinates_section};
 use masonry::accesskit::{Role, Toggled};
 use masonry::core::keyboard::{Key, KeyState, KeyboardEvent, Modifiers, NamedKey};
 use masonry::core::{PointerButton, TextEvent, Widget, WidgetId};

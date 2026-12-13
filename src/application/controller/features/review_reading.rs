@@ -414,7 +414,8 @@ impl Workspace {
         let notifications = self.notifications.clone();
         move || {
             #[cfg(not(target_arch = "wasm32"))]
-            notifications.ready(crate::application::state::workspace::notifications::BackgroundJob::Proof);
+            notifications
+                .ready(crate::application::state::workspace::notifications::BackgroundJob::Proof);
         }
     }
 

@@ -3,8 +3,8 @@
 
 //! Scoped interpolation controls built from the shared panel vocabulary.
 
-use crate::application::design::recipes::rows::{Group, Row, SliderOptions, click, section_of};
 use crate::application::controller::features::interpolation::InterpolationEvent;
+use crate::application::design::recipes::rows::{Group, Row, SliderOptions, click, section_of};
 use crate::application::state::workspace::{Tool, Workspace};
 use runebender::font::model::hoi_trajectories::HoiEasing;
 use std::sync::Arc;

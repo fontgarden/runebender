@@ -28,8 +28,8 @@ use crate::application::state::workspace::DocumentGroupScope;
 
 use crate::application::controller::session::Session;
 use crate::application::state::font_model::FontModel;
-use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::state::workspace::{Mode, Workspace};
+use crate::application::views::modes::glyph_grid::cells_of;
 
 /// One task as `font-ml tasks --json` describes it, kept to what a
 /// row needs. No task name is written in this crate. Read by hand
@@ -1126,7 +1126,8 @@ impl Workspace {
             );
             *job.finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
             #[cfg(not(target_arch = "wasm32"))]
-            notifications.ready(crate::application::state::workspace::notifications::BackgroundJob::Ai);
+            notifications
+                .ready(crate::application::state::workspace::notifications::BackgroundJob::Ai);
         });
     }
 

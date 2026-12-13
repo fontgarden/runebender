@@ -12,8 +12,8 @@ use crate::application::design::recipes::{
     rows::{TextAreaSize, TextField, Tone},
     section_of,
 };
-use crate::application::widgets::scroll_viewport::portal;
 use crate::application::state::workspace::Workspace;
+use crate::application::widgets::scroll_viewport::portal;
 use xilem::WidgetView;
 
 pub(crate) fn scripts_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

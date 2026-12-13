@@ -207,7 +207,9 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         .any(|key| !app.collapsed.contains(*key));
     let body = recipes::panel_stack((
         (!expanded).then(|| glyph_filter_sections(app)),
-        expanded.then(|| navigation::scroll_list(&app.palette, glyph_filter_sections(app), false).flex(1.0)),
+        expanded.then(|| {
+            navigation::scroll_list(&app.palette, glyph_filter_sections(app), false).flex(1.0)
+        }),
         view.flex(1.0),
     ));
     navigation::filter_rail(&app.palette, glyph_search(app), body, Some(status))
@@ -618,7 +620,9 @@ mod search_tests {
         assert_eq!(buttons.len(), 3);
         let mut click = |id| {
             harness.mouse_click_on(id, Some(masonry::core::PointerButton::Primary));
-            let (action, source) = harness.pop_action::<IconClicked>().expect("click hits toggle");
+            let (action, source) = harness
+                .pop_action::<IconClicked>()
+                .expect("click hits toggle");
             assert_eq!(source, id);
             let path = ctx.get_id_path(source).unwrap().clone();
             let mut message = MessageCtx::new(Environment::new(), path, DynMessage::new(action));

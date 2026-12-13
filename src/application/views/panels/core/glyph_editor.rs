@@ -4,10 +4,10 @@
 //! The overview and the editor pane.
 
 use crate::application::controller::features::text as text_tool;
+use crate::application::state::workspace::Workspace;
 use crate::application::views::modes;
 use crate::application::views::modes::glyph_editor::editor;
 use crate::application::views::modes::glyph_grid::{GridEvent, grid};
-use crate::application::state::workspace::Workspace;
 use std::sync::Arc;
 use xilem::WidgetView;
 
@@ -71,8 +71,7 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
         app.has_text_session.then(|| {
             // Headless evidence can start with one logical range
             // selected; live selection remains widget-owned.
-            let selection =
-                crate::application::env::LaunchOptions::current().text_selection;
+            let selection = crate::application::env::LaunchOptions::current().text_selection;
             text_tool::TextInputs::for_editor(app)
                 .with_context(app.text_context_id())
                 .with_text(&app.initial_text)
@@ -87,7 +86,9 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
         app.shapes_current_ghost(),
         app.editor_focus.clone(),
         |app: &mut Workspace, ev| match ev {
-            modes::glyph_editor::EditorEvent::Interpolation(event) => app.interpolation_event(event),
+            modes::glyph_editor::EditorEvent::Interpolation(event) => {
+                app.interpolation_event(event)
+            }
             modes::glyph_editor::EditorEvent::Selection => {
                 app.refresh_coord_bufs();
             }
@@ -125,13 +126,14 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
                 app.note = "Sketch ink changed; the glyph outline is unchanged".into();
             }
             modes::glyph_editor::EditorEvent::TextProofSelection(selection) => {
-                app.text_proof_selection = Some(crate::application::state::workspace::TextProofCapture {
-                    context: app.text_context_id(),
-                    source: app.font.project.source_id(app.font.active()),
-                    document_revision: app.font.project.document_revision(),
-                    axis_values: app.axis_values.clone(),
-                    selection,
-                });
+                app.text_proof_selection =
+                    Some(crate::application::state::workspace::TextProofCapture {
+                        context: app.text_context_id(),
+                        source: app.font.project.source_id(app.font.active()),
+                        document_revision: app.font.project.document_revision(),
+                        axis_values: app.axis_values.clone(),
+                        selection,
+                    });
             }
             modes::glyph_editor::EditorEvent::EnterComponent(id) => app.enter_component(id),
             modes::glyph_editor::EditorEvent::EnterPart { owner, point } => {

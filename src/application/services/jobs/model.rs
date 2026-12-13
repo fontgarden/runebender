@@ -292,8 +292,9 @@ impl crate::application::state::workspace::Workspace {
             let notifications = self.notifications.clone();
             self.model.job = Some(ModelJob::start(&font, move || {
                 #[cfg(not(target_arch = "wasm32"))]
-                notifications
-                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Model);
+                notifications.ready(
+                    crate::application::state::workspace::notifications::BackgroundJob::Model,
+                );
             }));
             self.model.render = None;
             self.model.error = None;

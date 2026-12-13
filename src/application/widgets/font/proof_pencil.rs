@@ -470,7 +470,8 @@ impl<State: 'static, V: WidgetView<State>> View<State, (), ViewCtx> for ProofPen
 mod tests {
     use super::*;
     use crate::application::{
-        design::stock, views::render::panel_resize_tests_support::context, state::workspace::Workspace,
+        design::stock, state::workspace::Workspace,
+        views::render::panel_resize_tests_support::context,
     };
     use masonry::core::PointerButton;
     use masonry_testing::TestHarness;

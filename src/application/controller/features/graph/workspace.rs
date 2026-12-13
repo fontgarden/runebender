@@ -722,8 +722,9 @@ impl Workspace {
                     .map_err(|error| error.to_string())?;
                 state.next_job = state.next_job.saturating_add(1);
                 state.handles.insert(submitted.graph.receipt.handle);
-                self.notifications
-                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Live);
+                self.notifications.ready(
+                    crate::application::state::workspace::notifications::BackgroundJob::Live,
+                );
                 let response = GraphRunResult {
                     ok: true,
                     run: submitted.graph,

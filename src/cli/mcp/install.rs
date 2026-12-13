@@ -324,14 +324,8 @@ pub(crate) fn sync_antigravity_plugin(
                 .as_bytes()
                 .to_vec(),
         ),
-        (
-            plugin_root.join("mcp_config.json"),
-            mcp_config.into_bytes(),
-        ),
-        (
-            plugin_root.join("hooks.json"),
-            hooks_json.into_bytes(),
-        ),
+        (plugin_root.join("mcp_config.json"), mcp_config.into_bytes()),
+        (plugin_root.join("hooks.json"), hooks_json.into_bytes()),
         (
             plugin_root.join("rules/AGENTS.md"),
             include_str!("../../../plugins/antigravity/rules/AGENTS.md")

@@ -8,12 +8,13 @@
 use std::sync::Arc;
 
 use crate::application::design::recipes::{self, Group, Row, rows::SliderOptions};
-use crate::application::views::modes::specimen;
 use crate::application::state::workspace::Workspace;
+use crate::application::views::modes::specimen;
 use xilem::WidgetView;
 
 /// The collapse key and the title of the section.
-pub(crate) const KEY: &str = crate::application::controller::features::review_reading::PROOF_SECTION_KEY;
+pub(crate) const KEY: &str =
+    crate::application::controller::features::review_reading::PROOF_SECTION_KEY;
 
 pub(crate) fn section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let samples = app.glyph_proof_samples();

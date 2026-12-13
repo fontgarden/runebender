@@ -28,7 +28,9 @@ use runebender::workflows::graph::{FileRevision, NodeGraph, Problem, Registry};
 use runebender::workflows::graph_run::{self, Event, RunReport, Status};
 use runebender::workflows::process::{self, ProcessCancellation, ProcessLimits, ProcessOutcome};
 
-use crate::application::controller::features::local_ai::{foreground_is_current, foreground_revisions};
+use crate::application::controller::features::local_ai::{
+    foreground_is_current, foreground_revisions,
+};
 use crate::application::state::workspace::{Mode, Workspace};
 
 /// Keep the Graph view out of standard builds while it is experimental.
@@ -595,8 +597,9 @@ impl Workspace {
                     events.push(e);
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                notifications
-                    .ready(crate::application::state::workspace::notifications::BackgroundJob::Graph);
+                notifications.ready(
+                    crate::application::state::workspace::notifications::BackgroundJob::Graph,
+                );
             };
             let mut ctx = graph_run::RunContext {
                 font: &font,
@@ -614,7 +617,8 @@ impl Workspace {
             let report = graph_run::run(&graph, &registry, &mut ctx);
             *finished.lock().unwrap_or_else(|e| e.into_inner()) = Some(report);
             #[cfg(not(target_arch = "wasm32"))]
-            notifications.ready(crate::application::state::workspace::notifications::BackgroundJob::Graph);
+            notifications
+                .ready(crate::application::state::workspace::notifications::BackgroundJob::Graph);
         });
         self.graph.job = Some(job);
         self.note = note;

@@ -7,13 +7,15 @@
 //! together. The pinned Before survives a return to editing; proposals are
 //! chosen by identity and Apply is limited to the glyph actually reviewed.
 
+use crate::application::controller::features::review::{
+    ReviewComparison, ReviewDrawing, ReviewMode,
+};
 use crate::application::design::areas::proof as design;
 use crate::application::design::recipes::{self, proof as page};
 use crate::application::design::theme::Palette;
 use crate::application::design::{Region, Space, column, row};
-use crate::application::controller::features::review::{ReviewComparison, ReviewDrawing, ReviewMode};
-use crate::application::views::label;
 use crate::application::state::workspace::Workspace;
+use crate::application::views::label;
 use masonry::imaging::Painter;
 use masonry::kurbo::{Affine, Rect, Shape, Size};
 use masonry::layout::{Dim, Length};

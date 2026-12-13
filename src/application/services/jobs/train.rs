@@ -44,8 +44,9 @@ impl TrainJob {
     fn signal(&self) {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(notifications) = &self.notifications {
-            notifications
-                .ready(crate::application::state::workspace::notifications::BackgroundJob::Training);
+            notifications.ready(
+                crate::application::state::workspace::notifications::BackgroundJob::Training,
+            );
         }
     }
 }
