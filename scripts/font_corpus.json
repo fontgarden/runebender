@@ -19,10 +19,7 @@
     "sha256": "fb81fbc2d7a51b9bd4ea04deb8a40c8840f79a2f7f9ba2e521f9f318ab4daefd",
     "glyph": "A",
     "character": "A",
-    "filename": "Cairo[slnt,wght].ttf",
-    "known_native_shaping": [
-      "السَّلَامُ"
-    ]
+    "filename": "Cairo[slnt,wght].ttf"
   },
   {
     "family": "frankruhllibre",
@@ -55,10 +52,7 @@
     "sha256": "c0a53f9b594c9faca46130b8c9804ffb2519278e3101b9e2b52934b5ec67c808",
     "glyph": "A",
     "character": "A",
-    "filename": "Heebo[wght].ttf",
-    "known_native_failures": [
-      "legacy_accents"
-    ]
+    "filename": "Heebo[wght].ttf"
   },
   {
     "family": "notosansarabic",
@@ -118,9 +112,6 @@
       "googlefonts/STAT/axisregistry",
       "googlefonts/STAT/compulsory_axis_values",
       "nested_components"
-    ],
-    "known_native_shaping": [
-      "السَّلَامُ"
     ]
   },
   {

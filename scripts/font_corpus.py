@@ -81,23 +81,26 @@ SAMPLES = (
 
 def shaping(before, after):
     """Compare layout metrics at explicit locations, independent of production glyph names."""
-    def shape(font, text, location):
+    def shape(font, text, location, features):
         font.set_variations(location)
         buffer = hb.Buffer()
         buffer.add_str(text)
         buffer.guess_segment_properties()
-        hb.shape(font, buffer)
+        hb.shape(font, buffer, features)
         return [(i.cluster, i.codepoint == 0, p.x_advance, p.y_advance, p.x_offset, p.y_offset)
                 for i, p in zip(buffer.glyph_infos, buffer.glyph_positions, strict=True)]
 
     fonts = [hb.Font(hb.Face(Path(t.reader.file.name).read_bytes())) for t in (before, after)]
-    samples = [s for s in SAMPLES if all(ord(c) in before.getBestCmap() for c in s)]
+    # A default digit run misses kerning introduced by tabular alternates.
+    probes = [(text, {}) for text in SAMPLES] + [("74", {"tnum": True, "kern": True})]
+    cmap = before.getBestCmap()
+    samples = [(text, opts) for text, opts in probes if all(ord(c) in cmap for c in text)]
     changes = []
     for index in range(3):
         location = {tag: values[index] for tag, values in axes(before).items()}
-        for sample in samples:
-            if shape(fonts[0], sample, location) != shape(fonts[1], sample, location):
-                changes.append({"text": sample, "location": location})
+        for sample, features in samples:
+            if shape(fonts[0], sample, location, features) != shape(fonts[1], sample, location, features):
+                changes.append({"text": sample, "location": location, "features": features})
     return {"total": len(samples) * 3, "changed": changes}
 
 
@@ -276,9 +279,8 @@ def acceptable(row, result):
         return result["status"] == "baseline unavailable"
     if result["status"] != "passed":
         return False
-    changed = {c["text"] for c in result["native_shaping"]["changed"]}
     return (set(result["new_native_checks"]) <= set(row.get("known_native_failures", []))
-            and changed <= set(row.get("known_native_shaping", [])))
+            and not result["native_shaping"]["changed"])
 
 
 def main():
