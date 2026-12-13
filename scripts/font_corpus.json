@@ -110,8 +110,7 @@
     "filename": "Rubik[wght].ttf",
     "known_native_failures": [
       "googlefonts/STAT/axisregistry",
-      "googlefonts/STAT/compulsory_axis_values",
-      "nested_components"
+      "googlefonts/STAT/compulsory_axis_values"
     ]
   },
   {

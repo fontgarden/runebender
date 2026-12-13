@@ -48,7 +48,7 @@ An unchanged check ID can still hide a change in the number or severity of findi
 | [notosansdevanagari](https://github.com/notofonts/devanagari/tree/e123d230c160ebe949d731cc19017cdb354180d1) | passed | passed | — | 0 |
 | [notosansthai](https://github.com/notofonts/thai/tree/f8f3f024703f9d939d02f4e2fe16f1d5a39ca963) | passed | passed | — | 0 |
 | [oswald](https://github.com/googlefonts/OswaldFont/tree/89795261ac9eeb9aa8cd99f43982c4e4b0e53261) | passed | passed | — | 0 |
-| [rubik](https://github.com/googlefonts/rubik/tree/9167c98fa8699d75ee51769eba20d81beb16bcb5) | passed | passed | googlefonts/STAT/axisregistry, googlefonts/STAT/compulsory_axis_values, nested_components | 0 |
+| [rubik](https://github.com/googlefonts/rubik/tree/9167c98fa8699d75ee51769eba20d81beb16bcb5) | passed | passed | googlefonts/STAT/axisregistry, googlefonts/STAT/compulsory_axis_values | 0 |
 | [figtree](https://github.com/googlefonts/figtree/tree/032dfa7fe219ef3a02890d6d3add84eacc9aebfe) | passed | passed | — | 0 |
 | [literata](https://github.com/googlefonts/literata/tree/0c2761b727a1b3a7cffd313c37f0f5163dfc7a63) | passed | passed | — | 0 |
 | [commissioner](https://github.com/googlefonts/Commissioner/tree/7fbf3f7d183e3b211a1a027ce8de44f41a87e8c1) | passed | passed | — | 0 |
@@ -174,15 +174,23 @@ Additional native failing check IDs outside the reviewed manifest allowances and
 - The pinned Fraunces designspace places a label under axes.
   Standalone fontc reports a duplicate axis field before editing.
   The runner records that specific failure separately.
+  On a disposable copy, moving both labels inside their corresponding axes allowed a width edit and reopen.
+  Standalone fontc then rejected inconsistent components in `gcircumflex`.
+  This diagnostic copy is excluded from the trial.
 - The original Work Sans titling feature references missing bracket alternates.
   Resolve the baseline build using the upstream recipe before attributing this failure to editing.
 - The Rubik and Readex Pro reference STAT tables each contain eight axis values.
   Both native exports have zero.
-  Rubik also adds a nested-component failure.
+  The sources include variable export settings, while the current instance projection carries only single and static instances.
+  Preserve those settings and style links before deriving STAT records.
+  A targeted Rubik rerun verified its default master’s flattenComponents filter reduced maximum component depth from two to one and resolved the nested-component failure.
   Review these against the [axis registry](https://github.com/googlefonts/axisregistry) and complete family recipes.
 - Fontspector reports tabular kerning on the native Bodoni Moda build alone.
   With tabular figures enabled at the default location, HarfBuzz measured the same advance for seven before four in both builds, 1059 with kerning and 1160 without.
-  Keep this finding open until the check discrepancy is explained.
+  The reference encodes the left glyph in implicit class zero of a GPOS class pair.
+  The native export uses an explicit nonzero class.
+  Fontspector 1.9.3 skips the implicit class in this check, which explains the different reports.
+  Both fonts apply the authored kerning, so changing the intended behavior would require a source decision.
 - Run the actual [gftools](https://github.com/googlefonts/gftools) build for production.
   The native exporter rejects unimplemented options such as `includeSubsets`.
   The comparison uses minimal configs and offline QA, so it cannot certify complete releases.

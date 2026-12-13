@@ -199,6 +199,9 @@ pub(crate) fn parse_checked(xml: &str) -> Result<CheckedDesignspace, String> {
                         ("input" | "output", "dimension") => &["name", "xvalue"],
                         ("axis", "map") => &["input", "output"],
                         ("axis", "labelname") => &["xml:lang"],
+                        ("axes", "labelname") => {
+                            return Err("misplaced Designspace labelname under axes: move each labelname inside its intended axis element".into());
+                        }
                         ("sources", "source") => {
                             &["familyname", "stylename", "name", "filename", "layer"]
                         }
@@ -332,6 +335,19 @@ fn read_empty_directive(reader: &mut quick_xml::Reader<&[u8]>, name: &str) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn misplaced_axis_labels_are_diagnosed_without_guessing_their_owner() {
+        let xml = r#"<designspace format="4.1"><axes>
+            <axis tag="SOFT" name="Softness" minimum="0" maximum="100" default="0"/>
+            <labelname xml:lang="en">Softness</labelname>
+        </axes></designspace>"#;
+        assert!(
+            parse_checked(xml)
+                .unwrap_err()
+                .contains("inside its intended axis")
+        );
+    }
 
     #[test]
     fn rejects_unhandled_content_in_legacy_directives() {

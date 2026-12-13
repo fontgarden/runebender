@@ -544,9 +544,19 @@ impl CompiledFont {
             .then(|| varc::Plan::take(&mut font))
             .transpose()?;
         let static_rules = font.format_specific.contains_key(source::STATIC_RULES_KEY);
+        let mut compiler_options = fontc::Options::default();
+        if font
+            .format_specific
+            .remove(crate::formats::metadata::lib_keys::FLATTEN_COMPONENTS_KEY)
+            == Some(serde_json::Value::Bool(true))
+        {
+            compiler_options
+                .flags
+                .insert(fontc::Flags::FLATTEN_COMPONENTS);
+        }
         let mut source = source::CompilerSource::from_snapshot(font, options)?;
         let varc = varc.map(|plan| (plan, source.capture_glyph_order()));
-        let bytes = fontc::generate_font(Box::new(source), fontc::Options::default())?;
+        let bytes = fontc::generate_font(Box::new(source), compiler_options)?;
         let bytes = if static_rules {
             source::materialize_static_rules(&bytes)?
         } else {
@@ -971,6 +981,12 @@ impl Project {
             }
         }
         let format = self.variable.source_formats.get(&default_id);
+        if format.is_some_and(|source| source.flatten_components()) {
+            font.format_specific.insert(
+                crate::formats::metadata::lib_keys::FLATTEN_COMPONENTS_KEY.into(),
+                serde_json::Value::Bool(true),
+            );
+        }
         let glyph_data = format
             .filter(|source| source.has_glyphs_metadata_projection())
             .map(|_| glyphs_reader::glyphdata::GlyphData::default());

@@ -111,6 +111,10 @@ impl SourceFormatData {
         lib_keys::has_glyphs_metadata_projection(&self.lib)
     }
 
+    pub(in crate::font) fn flatten_components(&self) -> bool {
+        lib_keys::flatten_components(&self.lib)
+    }
+
     /// Update supported font-lib references without changing opaque source data.
     pub(in crate::font) fn rename_glyph_references(
         &mut self,

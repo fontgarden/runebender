@@ -201,6 +201,19 @@ pub(crate) fn has_glyphs_metadata_projection(lib: &plist::Dictionary) -> bool {
         .unwrap_or_default()
 }
 
+/// Preserve the Glyphs master's explicit request for fontc to flatten nested components.
+pub(crate) const FLATTEN_COMPONENTS_KEY: &str = "com.runebender.glyphs.flattenComponents";
+
+pub(crate) fn mark_flatten_components(lib: &mut plist::Dictionary) {
+    lib.insert(FLATTEN_COMPONENTS_KEY.into(), true.into());
+}
+
+pub(crate) fn flatten_components(lib: &plist::Dictionary) -> bool {
+    lib.get(FLATTEN_COMPONENTS_KEY)
+        .and_then(plist::Value::as_boolean)
+        .unwrap_or_default()
+}
+
 /// UFO-standard glyph name -> production name mapping.
 ///
 /// ufo2ft and fontc consume it at compile time.

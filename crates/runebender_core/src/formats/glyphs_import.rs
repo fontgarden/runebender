@@ -305,6 +305,23 @@ fn convert(font: GlyphsFont, mode: ImportMode) -> Result<ConversionResult, Strin
         .map_err(|error| error.to_string())?;
         let mut lib = metadata.lib;
         super::metadata::lib_keys::mark_glyphs_metadata_projection(&mut lib);
+        // Match glyphs2fontir's handling of the default master's ufo2ft filters.
+        if master
+            .user_data
+            .get("com.github.googlei18n.ufo2ft.filters")
+            .and_then(|filters| filters.as_array())
+            .is_some_and(|filters| {
+                filters.iter().any(|filter| {
+                    filter
+                        .as_dict()
+                        .and_then(|fields| fields.get("name"))
+                        .and_then(|name| name.as_str())
+                        == Some("flattenComponents")
+                })
+            })
+        {
+            super::metadata::lib_keys::mark_flatten_components(&mut lib);
+        }
         let names: plist::Dictionary = font
             .glyphs
             .iter()
@@ -2402,6 +2419,40 @@ glyphs = (
 );
 kerningLTR = { m01 = { "@MMK_L_A" = { "@MMK_R_A" = -20; }; }; };
 }"#;
+
+    #[test]
+    fn glyphs_default_master_controls_nested_component_flattening() {
+        use crate::analysis::google_fonts::load_source;
+        use crate::font::compiler::{CompiledFont, ExportCompileOptions};
+        use skrifa::raw::TableProvider as _;
+
+        let nested = MINIMAL_GLYPHS3.replace(
+            "glyphs = (",
+            r#"glyphs = ({
+            glyphname = Agrave;
+            unicode = 192;
+            layers = (
+                { layerId = m01; width = 600; shapes = ( { ref = Aacute; } ); },
+                { layerId = m02; width = 620; shapes = ( { ref = Aacute; } ); }
+            );
+        },"#,
+        );
+        for (master, depth) in [("Regular", 1), ("Bold", 2)] {
+            let scratch = tempfile::tempdir().unwrap();
+            let path = scratch.path().join("Nested.glyphs");
+            let marker = format!("name = {master};");
+            let text = nested.replace(&marker, &format!("{marker} userData = {{ com.github.googlei18n.ufo2ft.filters = ({{name = flattenComponents;}}); }};"));
+            std::fs::write(&path, text).unwrap();
+            let project = load_source(&path).unwrap();
+            let compiled = CompiledFont::export(
+                project.babelfont_snapshot().unwrap(),
+                ExportCompileOptions::default(),
+            )
+            .unwrap();
+            let font = skrifa::FontRef::new(&compiled.bytes).unwrap();
+            assert_eq!(font.maxp().unwrap().max_component_depth(), Some(depth));
+        }
+    }
 
     #[test]
     fn glyphs_production_export_uses_glyph_data_and_authored_names() {
