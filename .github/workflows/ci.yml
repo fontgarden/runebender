@@ -8,6 +8,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      font_corpus:
+        description: Run the pinned Google Fonts compatibility corpus on Linux
+        type: boolean
+        default: false
   schedule:
     - cron: "23 7 * * 1"
 
@@ -167,6 +172,24 @@ jobs:
           tar -xzf "$archive" -C "$directory"
           install -m 755 "$(find "$directory" -type f -name fontspector -print -quit)" "$directory/bin/fontspector"
           echo "$directory/bin" >> "$GITHUB_PATH"
+      - name: Compare pinned production sources and native exports
+        if: runner.os == 'Linux' && inputs.font_corpus
+        env:
+          RAYON_NUM_THREADS: 2
+        run: |
+          env -u RUSTFLAGS cargo install --locked fontc --version 2.0.1
+          python3 -m pip install fonttools==4.69.1 openstep-plist==0.5.2 uharfbuzz==0.57.0
+          cargo build --locked --bin runebender
+          cargo build --locked -p runebender_editor --example corpus_edit
+          python3 scripts/font_corpus.py --fetch --cache "$RUNNER_TEMP/corpus-cache" --out "$RUNNER_TEMP/corpus"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ !cancelled() && runner.os == 'Linux' && inputs.font_corpus }}
+        with:
+          name: font-corpus-results
+          path: |
+            ${{ runner.temp }}/corpus/results.jsonl
+            ${{ runner.temp }}/corpus/*/*.log
+            ${{ runner.temp }}/corpus/*/*.json
       - name: Compare the exported Arabic word with the project proof
         if: runner.os == 'Linux'
         run: >-

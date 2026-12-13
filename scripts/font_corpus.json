@@ -1,0 +1,126 @@
+[
+  {
+    "family": "cabin",
+    "repository": "https://github.com/googlefonts/Cabin",
+    "revision": "70efa8c3179359cc50b01ca184fec8a694156140",
+    "path": "sources/CabinRegular_v3001.glyphs",
+    "artifact": "cabin.glyphs",
+    "sha256": "fe977133f7fe3e85ede19bd0016375ae89b457b0dcb65fe32465a125af16c54e",
+    "glyph": "A",
+    "character": "A",
+    "filename": "Cabin[wdth,wght].ttf"
+  },
+  {
+    "family": "cairo",
+    "repository": "https://github.com/googlefonts/Cairo",
+    "revision": "73d16933c6a0f341c27a69e401da83dcb0d53114",
+    "path": "sources/Cairo.glyphs",
+    "artifact": "cairo.glyphs",
+    "sha256": "fb81fbc2d7a51b9bd4ea04deb8a40c8840f79a2f7f9ba2e521f9f318ab4daefd",
+    "glyph": "A",
+    "character": "A",
+    "filename": "Cairo[slnt,wght].ttf",
+    "known_native_shaping": [
+      "السَّلَامُ"
+    ]
+  },
+  {
+    "family": "frankruhllibre",
+    "repository": "https://github.com/googlefonts/frankruhllibre",
+    "revision": "2372d1998e51dc011f86554c0d23f1ccf44afddf",
+    "path": "sources/FrankRuhlLibre.glyphs",
+    "artifact": "frankruhllibre.glyphs",
+    "sha256": "baf4285232864fcf2b7f975d0e2babf3b708e61a72d0c9c8d1eed634172df0dd",
+    "glyph": "A",
+    "character": "A",
+    "filename": "FrankRuhlLibre[wght].ttf"
+  },
+  {
+    "family": "fraunces",
+    "repository": "https://github.com/undercasetype/Fraunces",
+    "revision": "d6d385783609ceb11ac0f220f3abd9f1631c8a36",
+    "path": "sources/Roman/Fraunces.designspace",
+    "artifact": "fraunces.zip",
+    "sha256": "fc770c16fac47119dc09e06b7f66d8d265999b02a155f6776ac8265dd1755c71",
+    "glyph": "A",
+    "character": "A",
+    "filename": "Fraunces[SOFT,WONK,opsz,wght].ttf"
+  },
+  {
+    "family": "heebo",
+    "repository": "https://github.com/googlefonts/heebo",
+    "revision": "76c7d538568d3e6d7f052a12c5675c84430df25f",
+    "path": "sources/Heebo.glyphs",
+    "artifact": "heebo.glyphs",
+    "sha256": "c0a53f9b594c9faca46130b8c9804ffb2519278e3101b9e2b52934b5ec67c808",
+    "glyph": "A",
+    "character": "A",
+    "filename": "Heebo[wght].ttf",
+    "known_native_failures": [
+      "legacy_accents"
+    ]
+  },
+  {
+    "family": "notosansarabic",
+    "repository": "https://github.com/notofonts/arabic",
+    "revision": "6c8320740db19efbb3127c3697b0ee5d0fa62319",
+    "path": "sources/NotoSansArabic.glyphspackage",
+    "artifact": "notosansarabic.zip",
+    "sha256": "a0271fabd96835fdd377677c27acaea489eca25481ca77d79243ef43fa3d65d9",
+    "glyph": "alef-ar",
+    "character": "ا",
+    "filename": "NotoSansArabic[wdth,wght].ttf"
+  },
+  {
+    "family": "notosansdevanagari",
+    "repository": "https://github.com/notofonts/devanagari",
+    "revision": "e123d230c160ebe949d731cc19017cdb354180d1",
+    "path": "sources/NotoSansDevanagari.glyphspackage",
+    "artifact": "notosansdevanagari.zip",
+    "sha256": "4da2f1bb466a79f58203dbf2c2640828f6cab3b72f44124b914410d3bf6ed744",
+    "glyph": "ka-deva",
+    "character": "क",
+    "filename": "NotoSansDevanagari[wdth,wght].ttf"
+  },
+  {
+    "family": "notosansthai",
+    "repository": "https://github.com/notofonts/thai",
+    "revision": "f8f3f024703f9d939d02f4e2fe16f1d5a39ca963",
+    "path": "sources/NotoSansThai.designspace",
+    "artifact": "notosansthai.zip",
+    "sha256": "1af9ecd4a8879a36d5c26d5cee0ebe1967fd2fea1f464d88f4a290a795461ab8",
+    "glyph": "khoKhai-thai",
+    "character": "ข",
+    "filename": "NotoSansThai[wdth,wght].ttf"
+  },
+  {
+    "family": "oswald",
+    "repository": "https://github.com/googlefonts/OswaldFont",
+    "revision": "89795261ac9eeb9aa8cd99f43982c4e4b0e53261",
+    "path": "sources/Oswald.glyphs",
+    "artifact": "oswald.glyphs",
+    "sha256": "654d7d05d4d4e8c007a7b06af41b55b49bec587313c6189b4555d6bf1aa9c191",
+    "glyph": "A",
+    "character": "A",
+    "filename": "Oswald[wght].ttf"
+  },
+  {
+    "family": "rubik",
+    "repository": "https://github.com/googlefonts/rubik",
+    "revision": "9167c98fa8699d75ee51769eba20d81beb16bcb5",
+    "path": "sources/Rubik.glyphs",
+    "artifact": "rubik.glyphs",
+    "sha256": "84a79dfea171c18c765ffe7ae8f60bfbbd0f3de3cfb555c41fc66543bcc1349c",
+    "glyph": "A",
+    "character": "A",
+    "filename": "Rubik[wght].ttf",
+    "known_native_failures": [
+      "googlefonts/STAT/axisregistry",
+      "googlefonts/STAT/compulsory_axis_values",
+      "nested_components"
+    ],
+    "known_native_shaping": [
+      "السَّلَامُ"
+    ]
+  }
+]
