@@ -33,8 +33,10 @@
 //!
 //! # Known gaps
 //!
+//! - Master layer backgrounds are read as the UFO `public.background` layer and written back
+//!   when added, edited, or cleared. Backgrounds on non-master layers are not read.
 //! - Backup layers of a master are read as UFO layers, with distinct names when a glyph
-//!   has several backups of the same name. The background of a layer is not read.
+//!   has several backups of the same name.
 //! - Feature records are projected into shared UFO feature text.
 //! - Open reports unsupported source data and failed glyphs.
 
@@ -217,10 +219,11 @@ fn convert(font: GlyphsFont, mode: ImportMode) -> Result<ConversionResult, Strin
             text: fontinfo_plist(font, master, family, &master_name),
         });
 
-        // Glyphs for this master's main layer.
+        // Glyphs for this master's main layer and master background layer.
         let mut existing = HashSet::new();
         let mut contents = String::new();
         let mut imported = Vec::new();
+        let mut public_background: Vec<(&str, String)> = Vec::new();
         for glyph in &font.glyphs {
             let Some(layer) = glyph
                 .layers
@@ -248,6 +251,23 @@ fn convert(font: GlyphsFont, mode: ImportMode) -> Result<ConversionResult, Strin
                         path: format!("{ufo_dir}/glyphs/{file_name}"),
                         text: xml,
                     });
+                    if let Some(background) = layer
+                        .background
+                        .as_deref()
+                        .filter(|bg| has_background_content(bg))
+                    {
+                        match background_layer_to_norad(font, glyph, background)
+                            .and_then(|out| encode_glif(&out))
+                        {
+                            Ok(bg_xml) => {
+                                public_background.push((glyph.name.as_str(), bg_xml));
+                            }
+                            Err(e) => warnings.push(format!(
+                                "{} ({master_name}, background): {e}",
+                                glyph.name
+                            )),
+                        }
+                    }
                 }
                 Err(e) if glyph.export && matches!(mode, ImportMode::Document) => {
                     return Err(format!(
@@ -427,7 +447,11 @@ fn convert(font: GlyphsFont, mode: ImportMode) -> Result<ConversionResult, Strin
             "  <array>\n    <string>public.default</string>\n    <string>glyphs</string>\n  </array>\n",
         );
         let mut layer_dirs = HashSet::from(["glyphs".to_owned()]);
-        for (layer_name, glyphs) in backups {
+        let extra_layers = (!public_background.is_empty())
+            .then(|| ("public.background".to_owned(), public_background))
+            .into_iter()
+            .chain(backups);
+        for (layer_name, glyphs) in extra_layers {
             let dir = norad::user_name_to_file_name(&layer_name, "glyphs.", "", |candidate| {
                 !layer_dirs.contains(candidate)
             })
@@ -600,6 +624,9 @@ fn import_warnings(font: &Glyphs3) -> Vec<String> {
                                 | "vendorID"
                                 | "Write DisplayStrings"
                                 | "Disable Last Change"
+                                | "Export STAT Table"
+                                | "Elidable STAT Axis Value Name"
+                                | "Style Name as STAT entry"
                         )
                 })
                 .count(),
@@ -609,7 +636,16 @@ fn import_warnings(font: &Glyphs3) -> Vec<String> {
         for layer in &glyph.layers {
             *counts.entry("hints").or_default() += layer.hints.len();
             *counts.entry("guides").or_default() += layer.guides.len();
-            *counts.entry("backgrounds").or_default() += usize::from(layer.background.is_some());
+            let is_master_layer = font.masters.iter().any(|master| {
+                layer.layer_id == master.id
+                    && layer
+                        .associated_master_id
+                        .as_deref()
+                        .is_none_or(|id| id == master.id)
+            });
+            if !is_master_layer && layer.background.is_some() {
+                *counts.entry("backgrounds").or_default() += 1;
+            }
             *counts.entry("outline images and shape groups").or_default() += layer
                 .shapes
                 .iter()
@@ -1122,6 +1158,24 @@ fn layer_to_glif(font: &Glyphs3, glyph: &Glyph, layer: &Layer) -> Result<String,
 fn encode_glif(out: &norad::Glyph) -> Result<String, String> {
     let bytes = out.encode_xml().map_err(|e| format!("encode .glif: {e}"))?;
     String::from_utf8(bytes).map_err(|e| format!("glif not utf-8: {e}"))
+}
+
+/// Whether a Glyphs background layer carries drawable content worth projecting to UFO.
+pub(crate) fn has_background_content(background: &Layer) -> bool {
+    !background.shapes.is_empty()
+        || !background.anchors.is_empty()
+        || background.width != 0.0
+}
+
+/// A Glyphs master background layer as the UFO `public.background` glyph.
+pub(crate) fn background_layer_to_norad(
+    font: &Glyphs3,
+    glyph: &Glyph,
+    background: &Layer,
+) -> Result<norad::Glyph, String> {
+    let mut out = layer_to_norad(font, glyph, background)?;
+    out.codepoints = norad::Codepoints::default();
+    Ok(out)
 }
 
 /// A Glyphs layer as the UFO glyph the import writes for it.
@@ -1848,25 +1902,112 @@ fn designspace_xml(
                 xml_escape(&instance.name)
             ));
             write_location(&mut xml, font, &instance.axes_values);
-            writeln!(xml, "    </location><lib><dict><key>{INSTANCE_SLOT}</key><integer>{slot}</integer></dict></lib></instance>").expect("writing to a String succeeds");
+            write!(
+                xml,
+                "    </location><lib><dict><key>{INSTANCE_SLOT}</key><integer>{slot}</integer>"
+            )
+            .expect("writing to a String succeeds");
+            if instance.is_bold {
+                write!(
+                    xml,
+                    "<key>{}</key><true/>",
+                    crate::font::compiler::stat::INSTANCE_IS_BOLD_KEY
+                )
+                .expect("writing to a String succeeds");
+            }
+            if instance.is_italic {
+                write!(
+                    xml,
+                    "<key>{}</key><true/>",
+                    crate::font::compiler::stat::INSTANCE_IS_ITALIC_KEY
+                )
+                .expect("writing to a String succeeds");
+            }
+            let write_tag_list = |xml: &mut String, param_name: &str, key: &str| {
+                let tags: Vec<&str> = instance
+                    .custom_parameters
+                    .iter()
+                    .filter(|p| !p.disabled && p.name == param_name)
+                    .filter_map(|p| p.value.as_str())
+                    .collect();
+                if !tags.is_empty() {
+                    write!(xml, "<key>{key}</key><array>").expect("writing to a String succeeds");
+                    for tag in tags {
+                        write!(xml, "<string>{}</string>", xml_escape(tag))
+                            .expect("writing to a String succeeds");
+                    }
+                    xml.push_str("</array>");
+                }
+            };
+            write_tag_list(
+                &mut xml,
+                "Elidable STAT Axis Value Name",
+                crate::font::compiler::stat::INSTANCE_ELIDABLE_AXES_KEY,
+            );
+            write_tag_list(
+                &mut xml,
+                "Style Name as STAT entry",
+                crate::font::compiler::stat::INSTANCE_MANUAL_AXES_KEY,
+            );
+            writeln!(xml, "</dict></lib></instance>").expect("writing to a String succeeds");
         }
         xml.push_str("  </instances>\n");
     }
+    let variable_stat_export = variable_exports_stat(font);
     // Slots refer to the opening records even when a deletion is saved and then undone.
     // Only advertise records whose opaque native data survives this representation.
-    if let Ok(snapshot) = serde_json::to_string(&font.instances)
-        && serde_json::from_str::<Vec<glyphslib::glyphs3::Instance>>(&snapshot)
+    let instance_records = serde_json::to_string(&font.instances).ok().filter(|snapshot| {
+        serde_json::from_str::<Vec<glyphslib::glyphs3::Instance>>(snapshot)
             .is_ok_and(|decoded| decoded == font.instances)
-    {
-        writeln!(
-            xml,
-            "  <lib><dict><key>{INSTANCE_RECORDS}</key><string>{}</string></dict></lib>",
-            xml_escape(&snapshot)
-        )
-        .expect("writing to a String succeeds");
+    });
+    if instance_records.is_some() || variable_stat_export {
+        xml.push_str("  <lib><dict>");
+        if let Some(snapshot) = instance_records {
+            write!(
+                xml,
+                "<key>{INSTANCE_RECORDS}</key><string>{}</string>",
+                xml_escape(&snapshot)
+            )
+            .expect("writing to a String succeeds");
+        }
+        if variable_stat_export {
+            write!(
+                xml,
+                "<key>{}</key><true/>",
+                crate::font::compiler::stat::VARIABLE_STAT_EXPORT_KEY
+            )
+            .expect("writing to a String succeeds");
+        }
+        xml.push_str("</dict></lib>\n");
     }
     xml.push_str("</designspace>\n");
     xml
+}
+
+fn variable_exports_stat(font: &Glyphs3) -> bool {
+    let mut has_variable = false;
+    let mut all_disabled = true;
+    for instance in &font.instances {
+        if !instance.exports || instance.export_type != glyphslib::glyphs3::ExportType::Variable {
+            continue;
+        }
+        has_variable = true;
+        let disabled = instance
+            .custom_parameters
+            .iter()
+            .rev()
+            .find(|p| !p.disabled && p.name == "Export STAT Table")
+            .and_then(|p| match &p.value {
+                glyphslib::Plist::Integer(v) => Some(*v == 0),
+                glyphslib::Plist::String(s) => Some(s == "0" || s.eq_ignore_ascii_case("false")),
+                _ => None,
+            })
+            .unwrap_or(false);
+        if !disabled {
+            all_disabled = false;
+        }
+    }
+    has_variable && !all_disabled
 }
 
 fn plist_doc(body: &str) -> String {

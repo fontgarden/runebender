@@ -64,12 +64,20 @@ impl Project {
     ) -> Result<CapturedFeatures, String> {
         // A standalone UFO is its own project root.
         // A Designspace can share feature files among its UFOs.
-        let root = if self.document_designspace().is_some() {
+        // A foreign source (Glyphs or Fontra) keeps its working copy in a cache directory,
+        // so relative includes resolve from the original source's directory.
+        let root = if let Some(foreign) = self.foreign_source() {
+            foreign.path.parent()
+        } else if self.document_designspace().is_some() {
             self.export_source.as_deref().unwrap_or(source).parent()
         } else {
             Some(source)
         };
-        capture(root.unwrap_or(source), source, text)
+        let include_source = self
+            .foreign_source()
+            .map(|foreign| foreign.path.as_path())
+            .unwrap_or(source);
+        capture(root.unwrap_or(include_source), include_source, text)
     }
 }
 

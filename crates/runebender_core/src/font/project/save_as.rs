@@ -84,6 +84,7 @@ impl Project {
         }
         self.foreign_source = None;
         self.foreign_document = ForeignDocument::default();
+        self.working_copy_lease = None;
         self.variable.revision = self.variable.revision.wrapping_add(1);
         self.native_save_revision = Some(self.document_revision());
         Ok(())

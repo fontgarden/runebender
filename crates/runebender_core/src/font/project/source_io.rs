@@ -42,12 +42,13 @@ impl Project {
             ForeignDocument::open(path).map_err(|reason| SourceError::open(path, reason))?
         {
             let warnings = std::mem::take(&mut conversion.warnings);
-            let open = super::super::persistence::publish_converted_import(path, conversion)
+            let published = super::super::persistence::publish_converted_import(path, conversion)
                 .map_err(|reason| SourceError::open(path, reason))?;
-            let mut project = Self::load_inner(&open)?;
-            project.export_source = Some(open);
+            let mut project = Self::load_inner(&published.open_path)?;
+            project.export_source = Some(published.open_path);
             project.foreign_source = Some(source);
             project.foreign_document = foreign;
+            project.working_copy_lease = Some(Arc::new(published.lease));
             project.import_warnings = warnings;
             return Ok(project);
         }
@@ -172,6 +173,7 @@ impl Project {
             experiments: crate::font::experiments::Experiments::default(),
             foreign_source: self.foreign_source.clone(),
             foreign_document: self.foreign_document.clone(),
+            working_copy_lease: self.working_copy_lease.clone(),
             import_warnings: self.import_warnings.clone(),
         }
     }
@@ -225,6 +227,7 @@ impl Project {
                 self.export_source = saved.export_source;
                 self.foreign_source = saved.foreign_source;
                 self.foreign_document = saved.foreign_document;
+                self.working_copy_lease = saved.working_copy_lease;
             }
             for (live, saved) in self.sources.iter_mut().zip(saved.sources) {
                 live.source_path = saved.source_path;
@@ -338,11 +341,22 @@ impl Project {
             self.mark_saved();
             self.native_save_revision = Some(self.document_revision());
         }
-        self.foreign_document.save(
+        if let Err(error) = self.foreign_document.save(
             self.foreign_source.as_ref(),
             self.export_source.as_deref(),
             changed,
-        )
+        ) {
+            if let Some(lease) = &self.working_copy_lease {
+                lease.retain();
+            }
+            return Err(error);
+        }
+        if let Some(lease) = &self.working_copy_lease
+            && !self.foreign_document.needs_write_back()
+        {
+            lease.release();
+        }
+        Ok(())
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]

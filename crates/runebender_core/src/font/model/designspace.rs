@@ -483,6 +483,8 @@ pub struct CanonicalCompilerStructure {
     pub rules: Vec<CanonicalRule>,
     /// Ordered sparse source descriptors.
     pub sparse_sources: Vec<SparseSourceDescriptor>,
+    /// Whether variable export derives Glyphs-style STAT axis value records.
+    pub variable_stat_export: bool,
 }
 
 /// Complete supported Designspace structure with stable document identities.
@@ -1024,6 +1026,11 @@ impl CanonicalDesignspace {
             rule_processing: self.rule_processing,
             rules: self.rules.clone(),
             sparse_sources: self.sparse_sources.clone(),
+            variable_stat_export: self
+                .lib
+                .get(crate::font::compiler::stat::VARIABLE_STAT_EXPORT_KEY)
+                .and_then(plist::Value::as_boolean)
+                .unwrap_or(false),
         }
     }
 

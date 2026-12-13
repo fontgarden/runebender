@@ -107,11 +107,7 @@
     "sha256": "84a79dfea171c18c765ffe7ae8f60bfbbd0f3de3cfb555c41fc66543bcc1349c",
     "glyph": "A",
     "character": "A",
-    "filename": "Rubik[wght].ttf",
-    "known_native_failures": [
-      "googlefonts/STAT/axisregistry",
-      "googlefonts/STAT/compulsory_axis_values"
-    ]
+    "filename": "Rubik[wght].ttf"
   },
   {
     "extended": true,

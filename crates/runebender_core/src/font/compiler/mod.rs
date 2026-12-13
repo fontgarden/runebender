@@ -13,6 +13,7 @@ mod hoi_export;
 mod metadata;
 mod preview_tolerance;
 mod source;
+pub(crate) mod stat;
 mod varc;
 mod vertical;
 pub use hoi_export::{HoiBakeOptions, HoiBakeReport, StaticExportSource};
@@ -544,6 +545,13 @@ impl CompiledFont {
             .then(|| varc::Plan::take(&mut font))
             .transpose()?;
         let static_rules = font.format_specific.contains_key(source::STATIC_RULES_KEY);
+        let stat_plan: Option<stat::StatPlan> = font
+            .format_specific
+            .get(stat::STAT_PLAN_KEY)
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| error.to_string())?;
         let mut compiler_options = fontc::Options::default();
         if font
             .format_specific
@@ -561,6 +569,10 @@ impl CompiledFont {
             source::materialize_static_rules(&bytes)?
         } else {
             bytes
+        };
+        let bytes = match &stat_plan {
+            Some(plan) => stat::apply_table(bytes, plan)?,
+            None => bytes,
         };
         let bytes = match varc {
             Some((plan, output)) => {
@@ -901,6 +913,12 @@ impl Project {
         metadata::apply(&mut font, info)?;
         if variable_rules {
             metadata::rules(structure.as_ref(), &mut font)?;
+            if let Some(plan) = structure.as_ref().and_then(stat::derive_from_structure) {
+                font.format_specific.insert(
+                    stat::STAT_PLAN_KEY.into(),
+                    serde_json::to_value(plan).map_err(|error| error.to_string())?,
+                );
+            }
         }
         font.source = None;
         font.masters.clear();

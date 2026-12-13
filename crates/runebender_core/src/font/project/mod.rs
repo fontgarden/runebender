@@ -408,6 +408,7 @@ pub struct Project {
     /// also writes back to.
     pub(super) foreign_source: Option<ForeignSource>,
     foreign_document: ForeignDocument,
+    working_copy_lease: Option<Arc<super::persistence::WorkingCopyLease>>,
     /// What the conversion from a foreign source could not read.
     pub(super) import_warnings: Vec<String>,
 }
@@ -571,6 +572,7 @@ impl Project {
             experiments: super::experiments::Experiments::default(),
             foreign_source: None,
             foreign_document: ForeignDocument::default(),
+            working_copy_lease: None,
             import_warnings: Vec::new(),
         }
     }
@@ -1529,6 +1531,11 @@ impl Project {
     /// Path identifying this document for persistence and export.
     pub fn export_source(&self) -> Option<&Path> {
         self.export_source.as_deref()
+    }
+
+    /// Original Glyphs or Fontra source behind a converted UFO working copy, if any.
+    pub fn foreign_source(&self) -> Option<&ForeignSource> {
+        self.foreign_source.as_ref()
     }
 
     /// Set the first destination for an in-memory Designspace project.

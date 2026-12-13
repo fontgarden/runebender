@@ -57,9 +57,10 @@ use crate::font::model::smart_components::{SMART_COMPONENT_VALUES_KEY, SmartComp
 
 use super::foreign::{WorkingSource, same_anchors, same_shapes};
 use super::glyphs_import::{
-    BracketAlternate, PROJECTED_LAYER_PREFIX, bracket_alternates, glyph_metadata, is_backup_layer,
-    kern_name, layer_to_norad, master_ufo_name, projected_layer, rtl_kern_name, rtl_kerning_glyphs,
-    ufo_kerning, upgrade_source,
+    BracketAlternate, PROJECTED_LAYER_PREFIX, background_layer_to_norad, bracket_alternates,
+    glyph_metadata, has_background_content, is_backup_layer, kern_name, layer_to_norad,
+    master_ufo_name, projected_layer, rtl_kern_name, rtl_kerning_glyphs, ufo_kerning,
+    upgrade_source,
 };
 
 /// Write `original` with the working copy's edits merged in, at `stage`.
@@ -1595,12 +1596,13 @@ fn merge_sources(
             let position = glyph.layers.iter().position(|layer| {
                 layer.layer_id == *master && layer.associated_master_id.is_none()
             });
-            match position {
+            let master_index = match position {
                 Some(at) => {
                     let imported = before.and_then(|before| {
                         layer_to_norad(&original, before, &glyph.layers[at]).ok()
                     });
                     apply(&mut glyph.layers[at], edited, imported.as_ref())?;
+                    at
                 }
                 None => {
                     let mut layer = blank_layer(
@@ -1611,8 +1613,18 @@ fn merge_sources(
                     );
                     apply(&mut layer, edited, None)?;
                     glyph.layers.push(layer);
+                    glyph.layers.len() - 1
                 }
-            }
+            };
+            sync_background_layer(
+                &original,
+                before,
+                &mut glyph.layers[master_index],
+                master,
+                name.as_str(),
+                working,
+                template.as_ref(),
+            )?;
             let sparse_layers = sparse.get(master.as_str()).map_or(&[][..], Vec::as_slice);
             sync_backup_layers(
                 &original,
@@ -2593,6 +2605,86 @@ fn glyphs_side(side: &str) -> String {
         format!("@MMK_R_{group}")
     } else {
         side.to_owned()
+    }
+}
+
+/// Sync the master layer's `background` with the UFO `public.background` (or `background`) layer.
+///
+/// Unedited backgrounds keep all original Glyphs metadata untouched. Newly added backgrounds are
+/// created cleanly, edited backgrounds are merged in place, and cleared backgrounds are removed.
+fn sync_background_layer(
+    original: &Glyphs3,
+    before: Option<&Glyph>,
+    master_layer: &mut Layer,
+    master: &str,
+    glyph_name: &str,
+    working: &WorkingSource,
+    template: Option<&Layer>,
+) -> Result<(), String> {
+    let edited_bg = working
+        .font
+        .layers
+        .get("public.background")
+        .or_else(|| working.font.layers.get("background"))
+        .and_then(|layer| layer.get_glyph(glyph_name));
+    let imported_bg = before.and_then(|before_glyph| {
+        let before_master = before_glyph
+            .layers
+            .iter()
+            .find(|layer| layer.layer_id == master && layer.associated_master_id.is_none())
+            .or_else(|| {
+                before_glyph
+                    .layers
+                    .iter()
+                    .find(|layer| layer.layer_id == master)
+            })?;
+        let bg = before_master.background.as_deref()?;
+        has_background_content(bg)
+            .then(|| background_layer_to_norad(original, before_glyph, bg).ok())
+            .flatten()
+    });
+    match (edited_bg, imported_bg) {
+        (None, None) => Ok(()),
+        (None, Some(_)) => {
+            master_layer.background = None;
+            Ok(())
+        }
+        (Some(edited), Some(imported)) => {
+            if super::foreign::same_drawing(&imported, edited)
+                && imported.lib.get(SMART_COMPONENT_VALUES_KEY)
+                    == edited.lib.get(SMART_COMPONENT_VALUES_KEY)
+                && imported
+                    .contours
+                    .iter()
+                    .zip(&edited.contours)
+                    .all(|(old, new)| old.identifier().is_none() || old == new)
+            {
+                return Ok(());
+            }
+            let bg = match master_layer.background.as_deref_mut() {
+                Some(existing) => existing,
+                None => {
+                    let Some(template) = template else {
+                        return Ok(());
+                    };
+                    master_layer.background = Some(Box::new(blank_layer(template, "")));
+                    master_layer
+                        .background
+                        .as_deref_mut()
+                        .expect("just inserted background layer")
+                }
+            };
+            apply(bg, edited, Some(&imported))
+        }
+        (Some(edited), None) => {
+            let Some(template) = template else {
+                return Ok(());
+            };
+            let mut bg = blank_layer(template, "");
+            apply(&mut bg, edited, None)?;
+            master_layer.background = Some(Box::new(bg));
+            Ok(())
+        }
     }
 }
 
@@ -4386,5 +4478,134 @@ unitsPerEm = 1000;
                 ("reh-ar".into(), "alef-ar".into(), -10.0),
             ]
         );
+    }
+
+    #[test]
+    fn master_background_layers_open_round_trip_add_edit_and_clear() {
+        let source = r#"{
+.formatVersion = 3;
+familyName = BgDemo;
+fontMaster = (
+{
+id = m0;
+name = Regular;
+}
+);
+glyphs = (
+{
+glyphname = A;
+layers = (
+{
+background = {
+anchors = ({ name = top; pos = (250,700); });
+shapes = ({ closed = 1; nodes = ((10,20,l),(110,20,l),(110,220,l),(10,220,l)); });
+};
+layerId = m0;
+shapes = ({ closed = 1; nodes = ((0,0,l),(100,0,l),(100,200,l),(0,200,l)); });
+width = 600;
+}
+);
+unicode = 65;
+},
+{
+glyphname = B;
+layers = (
+{
+layerId = m0;
+shapes = ({ closed = 1; nodes = ((5,5,l),(85,5,l),(85,185,l),(5,185,l)); });
+width = 580;
+}
+);
+unicode = 66;
+},
+{
+glyphname = C;
+layers = (
+{
+background = {};
+layerId = m0;
+width = 500;
+}
+);
+unicode = 67;
+}
+);
+unitsPerEm = 1000;
+}"#;
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-glyphs-bg").unwrap();
+        let path = scratch.path().join("BgDemo.glyphs");
+        std::fs::write(&path, source).unwrap();
+
+        let mut project = crate::font::project::Project::load(&path).unwrap();
+        assert!(
+            !project
+                .import_warnings()
+                .iter()
+                .any(|warning| warning.contains("backgrounds")),
+            "master backgrounds should not emit skipped-background warnings: {:?}",
+            project.import_warnings()
+        );
+        let source_id = project.source_id(0).unwrap();
+        let fg_layer = project.document_source(source_id).unwrap().default_layer();
+        let (bg_layer, a_bg) = project
+            .document_background_layer("A", source_id)
+            .expect("A background imported into public.background");
+        assert_eq!(bg_layer.name, "public.background");
+        assert!(a_bg.codepoints().next().is_none());
+        assert_eq!(a_bg.contours().count(), 1);
+        assert_eq!(a_bg.anchors().count(), 1);
+        assert!(project.document_background_layer("B", source_id).is_none());
+        assert!(project.document_background_layer("C", source_id).is_none());
+
+        // Add B's background from its foreground and clear A's background.
+        assert!(
+            project
+                .copy_document_layer_to_background(&crate::font::variable::GlyphLayerAddress {
+                    glyph: "B".into(),
+                    layer: fg_layer.clone(),
+                })
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            project
+                .clear_document_background("A", source_id)
+                .unwrap()
+                .is_some()
+        );
+        project.save().unwrap();
+
+        // Verify written .glyphs file directly and via reopen.
+        let saved = GlyphsFont::load(&path).unwrap();
+        let GlyphsFont::Glyphs3(saved) = saved else {
+            panic!("expected Glyphs 3");
+        };
+        let glyph_bg = |name: &str| {
+            saved
+                .glyphs
+                .iter()
+                .find(|glyph| glyph.name == name)
+                .unwrap()
+                .layers[0]
+                .background
+                .as_ref()
+        };
+        assert!(glyph_bg("A").is_none(), "cleared background should be removed");
+        let b_bg = glyph_bg("B").expect("copied background should be written back");
+        assert_eq!(b_bg.shapes.len(), 1);
+        assert_eq!(b_bg.width, 580.0);
+        assert!(
+            glyph_bg("C").is_some(),
+            "untouched empty background on C should survive"
+        );
+
+        let reopened = crate::font::project::Project::load(&path).unwrap();
+        let reopened_source = reopened.source_id(0).unwrap();
+        assert!(reopened.document_background_layer("A", reopened_source).is_none());
+        let (_, b_reopened) = reopened
+            .document_background_layer("B", reopened_source)
+            .expect("B background survives reopen");
+        assert_eq!(b_reopened.contours().count(), 1);
+        assert!(b_reopened.codepoints().next().is_none());
     }
 }

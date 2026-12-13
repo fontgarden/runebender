@@ -25,7 +25,9 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+use sha2::{Digest as _, Sha256};
 
 use super::project::{SourceError, SourceInput};
 use crate::formats::glyphs_import::ConversionResult;
@@ -712,19 +714,213 @@ impl ExportPlan {
     }
 }
 
-/// Stage, validate and publish one converted Glyphs or Fontra file set without replacing
-/// existing output. Conversion warnings do not stop it; the caller reports them.
+/// Owns the lifetime of a converted foreign-format UFO working copy in the managed cache.
+///
+/// Dropping the last clone cleans up the working copy unless [`Self::retain`] was called (for
+/// example after a failed foreign write-back, where the saved UFO working copy must remain on
+/// disk for recovery).
+#[derive(Debug)]
+pub(crate) struct WorkingCopyLease {
+    directory: PathBuf,
+    retained: AtomicBool,
+}
+
+impl WorkingCopyLease {
+    fn new(directory: PathBuf) -> Self {
+        Self {
+            directory,
+            retained: AtomicBool::new(false),
+        }
+    }
+
+    /// Keep the cached working copy on disk after drop so the user can recover unsynced edits.
+    pub(crate) fn retain(&self) {
+        self.retained.store(true, Ordering::Release);
+    }
+
+    /// Allow the cached working copy to be cleaned up on drop after a successful write-back.
+    pub(crate) fn release(&self) {
+        self.retained.store(false, Ordering::Release);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+}
+
+impl Drop for WorkingCopyLease {
+    fn drop(&mut self) {
+        if self.retained.load(Ordering::Acquire) {
+            return;
+        }
+        let _ = fs::remove_dir_all(&self.directory);
+        if let Some(bucket) = self.directory.parent() {
+            let _ = fs::remove_dir(bucket);
+        }
+    }
+}
+
+/// The entry point and cache lease of a published foreign-format UFO working copy.
+#[derive(Debug)]
+pub(crate) struct PublishedImport {
+    pub(crate) open_path: PathBuf,
+    pub(crate) lease: WorkingCopyLease,
+}
+
+fn verify_owned_cache_dir(path: &Path) -> Result<(), String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    if !metadata.is_dir() {
+        return Err(format!(
+            "working copy cache {} must be a real directory, not a symbolic link or file",
+            path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if metadata.uid() != rustix::process::geteuid().as_raw() {
+            return Err(format!(
+                "working copy cache {} must be owned by the current user",
+                path.display()
+            ));
+        }
+        if metadata.mode() & 0o077 != 0 {
+            return Err(format!(
+                "working copy cache {} must be private to the current user",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_private_cache_dir(path: &Path) -> Result<PathBuf, String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+    }
+    match crate::helper_process::create_private_directory(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    }
+    verify_owned_cache_dir(path)?;
+    Ok(path.to_path_buf())
+}
+
+fn user_working_copy_cache_root() -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
+            return Some(PathBuf::from(xdg).join("runebender").join("working-copies"));
+        }
+        let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
+        let base = if cfg!(target_os = "macos") {
+            PathBuf::from(home).join("Library/Caches")
+        } else {
+            PathBuf::from(home).join(".cache")
+        };
+        Some(base.join("runebender").join("working-copies"))
+    }
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+            return Some(
+                PathBuf::from(local)
+                    .join("runebender")
+                    .join("working-copies"),
+            );
+        }
+        let profile = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())?;
+        Some(
+            PathBuf::from(profile)
+                .join("AppData")
+                .join("Local")
+                .join("runebender")
+                .join("working-copies"),
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+fn temp_working_copy_cache_root() -> PathBuf {
+    #[cfg(unix)]
+    {
+        let uid = rustix::process::geteuid().as_raw();
+        std::env::temp_dir().join(format!("runebender-working-copies-{uid}"))
+    }
+    #[cfg(not(unix))]
+    {
+        std::env::temp_dir().join("runebender-working-copies")
+    }
+}
+
+fn working_copy_cache_root() -> Result<PathBuf, String> {
+    if let Some(override_dir) =
+        std::env::var_os("RUNEBENDER_WORKING_COPY_DIR").filter(|value| !value.is_empty())
+    {
+        return ensure_private_cache_dir(&PathBuf::from(override_dir));
+    }
+    if let Some(user_dir) = user_working_copy_cache_root()
+        && let Ok(ready) = ensure_private_cache_dir(&user_dir)
+    {
+        return Ok(ready);
+    }
+    ensure_private_cache_dir(&temp_working_copy_cache_root())
+}
+
+fn working_copy_bucket_name(source: &Path, stem: &str) -> String {
+    let key_path = source
+        .canonicalize()
+        .or_else(|_| std::path::absolute(source))
+        .unwrap_or_else(|_| source.to_path_buf());
+    let digest = Sha256::digest(key_path.as_os_str().as_encoded_bytes());
+    let mut hash_hex = String::with_capacity(16);
+    for byte in &digest[..8] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hash_hex, "{byte:02x}");
+    }
+    let clean_stem: String = stem
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let clean_stem = clean_stem.trim_matches('_');
+    let label = if clean_stem.is_empty() {
+        "font"
+    } else {
+        clean_stem
+    };
+    format!("{label}-{hash_hex}")
+}
+
+/// Stage, validate and publish one converted Glyphs or Fontra file set into a managed cache
+/// directory without creating sibling files beside the original source.
+///
+/// Conversion warnings do not stop publication; the caller reports them.
 pub(crate) fn publish_converted_import(
     source: &Path,
     result: ConversionResult,
-) -> Result<PathBuf, String> {
+) -> Result<PublishedImport, String> {
     let stem = source
         .file_stem()
         .filter(|stem| !stem.is_empty())
         .ok_or_else(|| format!("invalid import source path {}", source.display()))?
         .to_string_lossy();
-    let parent = source.parent().unwrap_or(Path::new("."));
-    let preferred = parent.join(format!("{stem}-ufo"));
+    let cache_root = working_copy_cache_root()?;
+    let bucket = ensure_private_cache_dir(&cache_root.join(working_copy_bucket_name(source, &stem)))?;
+    let preferred = bucket.join("ufo");
     let destination = unused_import_destination(&preferred)?;
     let stage = fresh_sibling(&destination, "import")?;
     let staged = StagedArtifact {
@@ -748,8 +944,11 @@ pub(crate) fn publish_converted_import(
             staged.destination.display()
         )
     })?;
-    let open = staged.destination.join(open_relative);
-    Ok(open)
+    let open_path = staged.destination.join(open_relative);
+    Ok(PublishedImport {
+        open_path,
+        lease: WorkingCopyLease::new(destination),
+    })
 }
 
 /// Choose a sibling destination for an imported source without replacing an existing path.
@@ -2070,28 +2269,46 @@ mod tests {
     }
 
     #[test]
-    fn glyphs_output_uses_a_validated_collision_free_destination() {
-        let scratch = Scratch::new("glyphs-collision");
+    fn glyphs_output_uses_managed_cache_without_polluting_source_directory() {
+        let scratch = Scratch::new("glyphs-cache");
         let source = scratch.0.join("Example.glyphs");
-        let occupied = scratch.0.join("Example-ufo");
-        fs::create_dir(&occupied).unwrap();
-        fs::write(occupied.join("sentinel"), b"keep").unwrap();
+        fs::write(&source, b"placeholder").unwrap();
 
-        let open = publish_converted_import(&source, generated_ufo()).unwrap();
+        let first = publish_converted_import(&source, generated_ufo()).unwrap();
+        let second = publish_converted_import(&source, generated_ufo()).unwrap();
 
+        // Source directory stays completely clean: no sibling Example-ufo folder.
+        let entries: Vec<_> = fs::read_dir(&scratch.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![OsString::from("Example.glyphs")]);
+
+        // Two concurrent opens receive distinct, valid working copies in the cache.
+        assert_ne!(first.open_path, second.open_path);
+        assert!(!first.open_path.starts_with(&scratch.0));
         assert_eq!(
-            open,
-            scratch.0.join("Example-ufo-import-1/Example-Regular.ufo")
-        );
-        assert_eq!(fs::read(occupied.join("sentinel")).unwrap(), b"keep");
-        assert_eq!(
-            norad::Font::load(&open)
+            norad::Font::load(&first.open_path)
                 .unwrap()
                 .font_info
                 .style_name
                 .as_deref(),
             Some("Regular")
         );
+
+        let first_dir = first.lease.directory().to_path_buf();
+        let second_dir = second.lease.directory().to_path_buf();
+        second.lease.retain();
+        drop(first);
+        drop(second);
+
+        // Clean lease removes its cache directory; retained lease preserves it for recovery.
+        assert!(!first_dir.exists());
+        assert!(second_dir.exists());
+        let _ = fs::remove_dir_all(&second_dir);
+        if let Some(bucket) = second_dir.parent() {
+            let _ = fs::remove_dir(bucket);
+        }
     }
 
     #[cfg(unix)]

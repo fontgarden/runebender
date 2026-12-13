@@ -3,7 +3,8 @@
 
 //! Sources edited through a UFO working copy: a Glyphs file or a Fontra folder.
 //!
-//! Opening one converts it to UFOs and a designspace beside it, and the editor works on those.
+//! Opening one converts it to UFOs and a designspace inside a managed cache directory, and the
+//! editor works on those without creating sibling folders beside the source file.
 //! Save writes the working copy first, then merges its edits back into the original file.
 //! The merge replaces only glyph drawings, Unicode values, glyph sets and kerning that differ
 //! from the original, so data Runebender does not read survives untouched.
@@ -18,9 +19,8 @@
 //! and [`super::fontra`].
 //! Gaps shared by both formats:
 //!
-//! - Every open converts again into a new sibling folder (`Name-ufo`, then
-//!   `Name-ufo-import-1`, and so on), because `publish_converted_import` never replaces output.
-//!   Reusing one working copy, or keeping it in a cache folder, would stop the clutter.
+//! - Clean closes remove the cached UFO working copy automatically; failed write-backs retain
+//!   it in the cache directory and report its path for recovery.
 //! - The editor watches the working copy. If the original changes, saving the project keeps
 //!   the edited working copy and reports a conflict before publishing the original.
 //! - Masters or sources added in Runebender cannot be written back; `write_back` refuses

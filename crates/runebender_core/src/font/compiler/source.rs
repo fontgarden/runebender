@@ -124,6 +124,7 @@ pub(super) struct CompilerSource {
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
     font_info: Option<FontInfoOverrides>,
+    stat_plan: Option<super::stat::StatPlan>,
     selection: Option<u16>,
     vertical_metrics: super::vertical::SourceMetrics,
     glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
@@ -152,6 +153,12 @@ impl CompilerSource {
             .format_specific
             .remove(FONT_INFO_OVERRIDES_KEY)
             .map(serde_json::from_value::<FontInfoOverrides>)
+            .transpose()
+            .map_err(|error| error.to_string())?;
+        let stat_plan = font
+            .format_specific
+            .remove(super::stat::STAT_PLAN_KEY)
+            .map(serde_json::from_value::<super::stat::StatPlan>)
             .transpose()
             .map_err(|error| error.to_string())?;
         let instance_style = font
@@ -213,6 +220,7 @@ impl CompilerSource {
             variations,
             instance_style,
             font_info,
+            stat_plan,
             vertical_metrics,
             glyph_order_output: None,
         })
@@ -226,6 +234,7 @@ struct MetadataWork {
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
     font_info: Option<FontInfoOverrides>,
+    stat_plan: Option<super::stat::StatPlan>,
     selection: Option<u16>,
     build_vertical: bool,
     glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
@@ -263,6 +272,7 @@ impl Work<Context, WorkId, Error> for MetadataWork {
         if self.variations.is_some()
             || self.instance_style.is_some()
             || self.font_info.is_some()
+            || self.stat_plan.is_some()
             || self.selection.is_some()
             || self.build_vertical
         {
@@ -329,6 +339,9 @@ impl Work<Context, WorkId, Error> for MetadataWork {
                 metadata.misc.selection_flags |=
                     SelectionFlags::from_bits_truncate(style.selection);
             }
+            if let Some(stat_plan) = &self.stat_plan {
+                super::stat::register_names(stat_plan, &mut metadata);
+            }
             context.static_metadata.set(metadata);
         }
         Ok(())
@@ -346,6 +359,7 @@ impl Source for CompilerSource {
             && self.variations.is_none()
             && self.instance_style.is_none()
             && self.font_info.is_none()
+            && self.stat_plan.is_none()
             && self.selection.is_none()
             && self.glyph_order_output.is_none()
             && !build_vertical
@@ -358,6 +372,7 @@ impl Source for CompilerSource {
             variations: self.variations.clone(),
             instance_style: self.instance_style.clone(),
             font_info: self.font_info.clone(),
+            stat_plan: self.stat_plan.clone(),
             selection: self.selection,
             build_vertical,
             glyph_order_output: self.glyph_order_output.clone(),

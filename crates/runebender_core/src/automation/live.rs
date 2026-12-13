@@ -690,7 +690,11 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
     }
     if name == "design_context" {
         let wanted = object.get("layer").and_then(Value::as_str);
-        let files: Vec<_> = crate::automation::context::load(project.export_source())
+        let context_path = project
+            .foreign_source()
+            .map(|source| source.path.as_path())
+            .or_else(|| project.export_source());
+        let files: Vec<_> = crate::automation::context::load(context_path)
             .into_iter()
             .filter(|file| wanted.is_none_or(|layer| file.layer.name() == layer))
             .collect();
