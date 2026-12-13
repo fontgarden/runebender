@@ -8,6 +8,7 @@
 - [Proof reference fonts](guides/PROOF-REFERENCES.md)
 - [Check an exported font](guides/PROJECT-PROOFS.md)
 - [Prepare a Google Fonts family](guides/GOOGLE-FONTS.md)
+- [Google Fonts compatibility baseline](guides/GOOGLE-FONTS-CORPUS.md)
 - [Google tools for font development](guides/GOOGLE-ECOSYSTEM.md)
 
 ## Agents and local models
