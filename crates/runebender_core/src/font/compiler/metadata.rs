@@ -718,6 +718,7 @@ mod tests {
         info.postscript_underline_position = Some(-83.0);
         info.postscript_underline_thickness = Some(44.0);
         info.open_type_head_lowest_rec_ppem = Some(13);
+        info.open_type_os2_selection = Some(vec![7]);
         info.open_type_os2_family_class = Some(Os2FamilyClass {
             class_id: 8,
             subclass_id: 2,
@@ -764,6 +765,7 @@ mod tests {
         .unwrap();
         let font = skrifa::FontRef::new(&compiled.bytes).unwrap();
         let os2 = font.os2().unwrap();
+        assert_ne!(os2.fs_selection().bits() & (1 << 7), 0);
         assert_eq!(os2.s_family_class(), 0x0802);
         assert_eq!(os2.panose_10(), &[2, 11, 5, 3, 2, 2, 3, 2, 2, 4]);
         assert_eq!(os2.ul_unicode_range_1(), 1);

@@ -124,6 +124,7 @@ pub(super) struct CompilerSource {
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
     font_info: Option<FontInfoOverrides>,
+    selection: Option<u16>,
     vertical_metrics: super::vertical::SourceMetrics,
     glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
 }
@@ -206,6 +207,7 @@ impl CompilerSource {
             .collect();
         let vertical_metrics = super::vertical::SourceMetrics::capture(&font);
         Ok(Self {
+            selection: font.custom_ot_values.os2_fs_selection,
             inner: BabelfontIrSource::new(font, options),
             classes,
             variations,
@@ -224,6 +226,7 @@ struct MetadataWork {
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
     font_info: Option<FontInfoOverrides>,
+    selection: Option<u16>,
     build_vertical: bool,
     glyph_order_output: Option<mpsc::Sender<GlyphOrderOutput>>,
 }
@@ -260,6 +263,7 @@ impl Work<Context, WorkId, Error> for MetadataWork {
         if self.variations.is_some()
             || self.instance_style.is_some()
             || self.font_info.is_some()
+            || self.selection.is_some()
             || self.build_vertical
         {
             let mut metadata = produced.static_metadata.get().as_ref().clone();
@@ -269,6 +273,13 @@ impl Work<Context, WorkId, Error> for MetadataWork {
             }
             if let Some(font_info) = &self.font_info {
                 font_info.apply_to(&mut metadata.misc);
+            }
+            // Babelfont infers style bits but omits the authored OS/2 metrics policy.
+            if let Some(selection) = self.selection {
+                let flag = SelectionFlags::USE_TYPO_METRICS;
+                metadata.misc.selection_flags.remove(flag);
+                metadata.misc.selection_flags |=
+                    SelectionFlags::from_bits_truncate(selection) & flag;
             }
             if let Some((family, style)) = &self.instance_style {
                 let inferred_family = || {
@@ -327,6 +338,7 @@ impl Source for CompilerSource {
             && self.variations.is_none()
             && self.instance_style.is_none()
             && self.font_info.is_none()
+            && self.selection.is_none()
             && self.glyph_order_output.is_none()
             && !build_vertical
         {
@@ -338,6 +350,7 @@ impl Source for CompilerSource {
             variations: self.variations.clone(),
             instance_style: self.instance_style.clone(),
             font_info: self.font_info.clone(),
+            selection: self.selection,
             build_vertical,
             glyph_order_output: self.glyph_order_output.clone(),
         }))

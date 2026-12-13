@@ -17,9 +17,8 @@
 //! Basic alpha support; see also the shared gaps in [`super::foreign`] and what the import
 //! does not read in [`super::glyphs_import`].
 //!
-//! - glyphslib lays out the file differently from Glyphs (arrays on one line, for
-//!   example), so the first save of a single `.glyphs` file changes nearly every line in a
-//!   diff. A package keeps the original bytes of every file Runebender did not change.
+//! - Saving a single `.glyphs` file changes formatting, including key order.
+//!   Glyphs 3 files keep unchanged native values and packages retain unchanged files byte for byte.
 //! - UFO object identifiers bind edited points to native node data and path attributes.
 //!   Ambiguous topology edits stop write-back and leave the UFO working copy available.
 //!   Layers with hints require the original point and shape order.
@@ -45,11 +44,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
-use glyphslib::Font as GlyphsFont;
 use glyphslib::common::{Attributes, NodeType};
 use glyphslib::glyphs3::{
     Anchor, Component, Glyph, Glyphs3, Layer, Node, Path as GlyphsPath, Shape,
 };
+use glyphslib::{Font as GlyphsFont, Plist};
 
 use crate::font::model::smart_components::{SMART_COMPONENT_VALUES_KEY, SmartComponentValues};
 
@@ -57,7 +56,7 @@ use super::foreign::{WorkingSource, same_anchors, same_shapes};
 use super::glyphs_import::{
     BracketAlternate, PROJECTED_LAYER_PREFIX, bracket_alternates, glyph_metadata, is_backup_layer,
     kern_name, layer_to_norad, master_ufo_name, projected_layer, rtl_kern_name, rtl_kerning_glyphs,
-    ufo_kerning,
+    ufo_kerning, upgrade_source,
 };
 
 /// Write `original` with the working copy's edits merged in, at `stage`.
@@ -83,10 +82,9 @@ pub(super) fn write_back_document(
         paths.sort_unstable();
         external_features = !paths.is_empty();
         if external_features {
-            let GlyphsFont::Glyphs3(projected) = GlyphsFont::load_package_entries(&entries)
-                .map_err(|error| error.to_string())?
-                .upgrade()
-            else {
+            let GlyphsFont::Glyphs3(projected) = upgrade_source(
+                GlyphsFont::load_package_entries(&entries).map_err(|error| error.to_string())?,
+            ) else {
                 return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
             };
             let before = super::glyphs_import::feature_text(&projected);
@@ -102,12 +100,12 @@ pub(super) fn write_back_document(
     } else {
         GlyphsFont::load(original)
     }
-    .map_err(|error| format!("{}: {error}", original.display()))?
-    .upgrade();
-    let GlyphsFont::Glyphs3(mut font) = loaded else {
+    .map_err(|error| format!("{}: {error}", original.display()))?;
+    let native = matches!(loaded, GlyphsFont::Glyphs3(_));
+    let GlyphsFont::Glyphs3(mut font) = upgrade_source(loaded) else {
         return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
     };
-    let baseline = original.is_dir().then(|| font.clone());
+    let baseline = (native || original.is_dir()).then(|| font.clone());
     let mut changes = merge(&mut font, sources, designspace)?;
     if let Some(document) = designspace {
         changes.designspace = merge_designspace(&mut font, document)?;
@@ -134,6 +132,12 @@ pub(super) fn write_back_document(
             changes.features = true;
         }
     }
+    if !original.is_dir()
+        && let Some(before) = baseline
+    {
+        save_single_file(original, stage, before, font, &changes)?;
+        return validate_staged_axes(stage);
+    }
     GlyphsFont::Glyphs3(font)
         .save(stage)
         .map_err(|error| format!("{}: {error}", stage.display()))?;
@@ -149,6 +153,42 @@ pub(super) fn write_back_document(
         for (relative, code) in external_updates {
             let path = stage.join(relative);
             std::fs::write(&path, code).map_err(|error| format!("{}: {error}", path.display()))?;
+        }
+    }
+    validate_staged_axes(stage)
+}
+
+/// Inspect the serialized coordinates before the staged source can replace the original.
+/// A reader that ignores trailing values can otherwise reopen a document rejected by fontc.
+fn validate_staged_axes(stage: &Path) -> Result<(), String> {
+    let staged =
+        GlyphsFont::load(stage).map_err(|e| format!("cannot reopen staged Glyphs source: {e}"))?;
+    // Packages keep untouched Glyphs 2 fontinfo records. Validate those using the
+    // same design coordinates as import, without upgrading the files on disk.
+    let staged = if stage.is_dir() {
+        upgrade_source(staged)
+    } else {
+        staged
+    };
+    let GlyphsFont::Glyphs3(font) = staged else {
+        return Err("expected a Glyphs 3 document after saving".into());
+    };
+    let count = font.axes.len();
+    let check = |kind: &str, name: &str, values: &[f32]| {
+        if values.len() != count || values.iter().any(|x| !x.is_finite()) {
+            return Err(format!(
+                "Glyphs {kind} {name} needs {count} finite axis coordinates, found {values:?}"
+            ));
+        }
+        Ok(())
+    };
+    for master in &font.masters {
+        check("master", &master.id, &master.axes_values)?;
+    }
+    for instance in &font.instances {
+        // Variable export recipes can omit a location entirely.
+        if super::glyphs_import::projected_instance(instance) || !instance.axes_values.is_empty() {
+            check("instance", &instance.name, &instance.axes_values)?;
         }
     }
     Ok(())
@@ -304,7 +344,6 @@ fn merge_axes(
     document: &norad::designspace::DesignSpaceDocument,
 ) -> Result<bool, String> {
     use super::glyphs_import::axis_mapping;
-    use glyphslib::Plist;
     let original_count = font.axes.len();
     if original_count > document.axes.len()
         || !font
@@ -460,8 +499,8 @@ fn merge_axes(
     Ok(changed)
 }
 
-fn axis_map_value(map: &[(f32, f32)]) -> glyphslib::Plist {
-    glyphslib::Plist::Dictionary(
+fn axis_map_value(map: &[(f32, f32)]) -> Plist {
+    Plist::Dictionary(
         map.iter()
             .map(|(user, design)| (user.to_string().into(), f64::from(*design).into()))
             .collect(),
@@ -770,6 +809,133 @@ struct Changes {
     designspace: bool,
 }
 
+/// Patch the native Glyphs 3 file with the difference between two typed projections.
+/// Only serialize glyphs that changed, matching them by name rather than by array index.
+/// The native records retain unmodeled keys and higher precision than the typed projection.
+fn save_single_file(
+    original: &Path,
+    stage: &Path,
+    before: Glyphs3,
+    after: Glyphs3,
+    changes: &Changes,
+) -> Result<(), String> {
+    let project = |mut font: Glyphs3| {
+        font.glyphs
+            .retain(|glyph| changes.glyphs.contains(&glyph.name));
+        let text = GlyphsFont::Glyphs3(font)
+            .to_string()
+            .map_err(|e| e.to_string())?;
+        Plist::parse(&text).map_err(|e| e.to_string())
+    };
+    let order = after
+        .glyphs
+        .iter()
+        .map(|g| g.name.clone())
+        .collect::<Vec<_>>();
+    let text = std::fs::read_to_string(original).map_err(|e| e.to_string())?;
+    let mut raw = Plist::parse(&text).map_err(|e| e.to_string())?;
+    let mut old = project(before)?;
+    let mut new = project(after)?;
+    let mut records = take_glyphs(&mut raw)?;
+    let mut prior = take_glyphs(&mut old)?;
+    let mut projected = take_glyphs(&mut new)?;
+    patch_native_record(&mut raw, &old, &new)?;
+    let mut glyphs = Vec::with_capacity(order.len());
+    for name in order {
+        let mut record = records.remove(&name);
+        if let Some(edited) = projected.remove(&name) {
+            match (record.as_mut(), prior.remove(&name)) {
+                (Some(value), Some(before)) => patch_native_record(value, &before, &edited)
+                    .map_err(|e| format!("glyph {name}: {e}"))?,
+                (None, None) => record = Some(edited),
+                _ => {
+                    return Err(format!(
+                        "cannot identify the original record for glyph {name}"
+                    ));
+                }
+            }
+        }
+        glyphs.push(record.ok_or_else(|| format!("missing native record for glyph {name}"))?);
+    }
+    let Plist::Dictionary(root) = &mut raw else {
+        return Err("expected a Glyphs dictionary".into());
+    };
+    root.insert("glyphs".into(), Plist::Array(glyphs));
+    write_native_record(stage, &raw)
+}
+
+fn take_glyphs(value: &mut Plist) -> Result<HashMap<String, Plist>, String> {
+    let Plist::Dictionary(root) = value else {
+        return Err("expected a Glyphs dictionary".into());
+    };
+    let Some(glyphs) = root.remove("glyphs") else {
+        return Ok(HashMap::new());
+    };
+    let Plist::Array(glyphs) = glyphs else {
+        return Err("expected an array of native glyphs".into());
+    };
+    let mut records = HashMap::with_capacity(glyphs.len());
+    for glyph in glyphs {
+        let name = glyph
+            .get("glyphname")
+            .and_then(Plist::as_str)
+            .ok_or("native glyph has no name")?
+            .to_string();
+        if records.insert(name, glyph).is_some() {
+            return Err("multiple native records for the same glyph".into());
+        }
+    }
+    Ok(records)
+}
+
+/// The `OpenStep` serializer rounds all floats to four decimal places.
+/// Keep its escaping rules for strings and data but emit real numbers at full precision.
+fn write_native_record(path: &Path, raw: &Plist) -> Result<(), String> {
+    fn encode(value: &Plist, text: &mut String) {
+        match value {
+            Plist::Float(number) => {
+                text.push_str(&number.to_string());
+                if number.fract() == 0.0 {
+                    text.push_str(".0");
+                }
+            }
+            Plist::Integer(number) => text.push_str(&number.to_string()),
+            Plist::Array(items) => {
+                text.push('(');
+                for (i, item) in items.iter().enumerate() {
+                    if i != 0 {
+                        text.push(',');
+                    }
+                    encode(item, text);
+                }
+                text.push(')');
+            }
+            Plist::Dictionary(entries) => {
+                text.push_str("{\n");
+                for (key, item) in entries {
+                    text.push_str(&Plist::String(key.to_string()).to_string());
+                    text.push_str(" = ");
+                    encode(item, text);
+                    text.push_str(";\n");
+                }
+                text.push('}');
+            }
+            Plist::String(_) | Plist::Data(_) => text.push_str(&value.to_string()),
+        }
+    }
+    let mut encoded = String::new();
+    encode(raw, &mut encoded);
+    encoded.push('\n');
+    let decoded = Plist::parse(&encoded).map_err(|e| e.to_string())?;
+    if !same_native_value(raw, &decoded) {
+        return Err(format!(
+            "{} contains values the Glyphs serializer cannot preserve exactly",
+            path.display()
+        ));
+    }
+    std::fs::write(path, encoded).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// Apply changes to a native package record while retaining fields outside glyphslib's model.
 fn preserve_package_records(
     original: &Path,
@@ -777,7 +943,6 @@ fn preserve_package_records(
     baseline: Glyphs3,
     changes: &Changes,
 ) -> Result<(), String> {
-    use glyphslib::Plist;
     if changes.glyphs.is_empty()
         && !(changes.kerning || changes.features || changes.master_metrics || changes.designspace)
     {
@@ -812,22 +977,12 @@ fn preserve_package_records(
         let new = parse(&target)?;
         patch_native_record(&mut raw, &old, &new)
             .map_err(|e| format!("{}: {e}", relative.display()))?;
-        let encoded = raw.to_string();
-        let decoded = Plist::parse(&encoded).map_err(|e| e.to_string())?;
-        if !same_native_value(&raw, &decoded) {
-            return Err(format!(
-                "{} contains values the Glyphs serializer cannot preserve exactly",
-                relative.display()
-            ));
-        }
-        std::fs::write(&target, format!("{}\n", encoded.trim_end()))
-            .map_err(|e| format!("{}: {e}", target.display()))?;
+        write_native_record(&target, &raw)?;
     }
     Ok(())
 }
 
-fn same_native_value(left: &glyphslib::Plist, right: &glyphslib::Plist) -> bool {
-    use glyphslib::Plist;
+fn same_native_value(left: &Plist, right: &Plist) -> bool {
     match (left, right) {
         (Plist::Float(a), Plist::Float(b)) => a == b,
         (Plist::Array(a), Plist::Array(b)) => {
@@ -844,12 +999,7 @@ fn same_native_value(left: &glyphslib::Plist, right: &glyphslib::Plist) -> bool 
     }
 }
 
-fn patch_native_record(
-    raw: &mut glyphslib::Plist,
-    before: &glyphslib::Plist,
-    after: &glyphslib::Plist,
-) -> Result<(), String> {
-    use glyphslib::Plist;
+fn patch_native_record(raw: &mut Plist, before: &Plist, after: &Plist) -> Result<(), String> {
     if same_native_value(before, after) {
         return Ok(());
     }
@@ -1496,7 +1646,11 @@ fn merge_font_info(
             masters,
             name,
             read,
-            |value| value.and_then(glyphslib::Plist::as_i64),
+            |value| {
+                value
+                    .and_then(Plist::as_i64)
+                    .map(|v| super::glyphs_import::projected_metric(name, v))
+            },
             Into::into,
         )?;
     }
@@ -1505,7 +1659,7 @@ fn merge_font_info(
         masters,
         "vendorID",
         |info| info.open_type_os2_vendor_id.clone(),
-        |value| value.and_then(glyphslib::Plist::as_str).map(str::to_owned),
+        |value| value.and_then(Plist::as_str).map(str::to_owned),
         Into::into,
     )?;
     if masters.iter().any(|(_, source)| {
@@ -1556,7 +1710,7 @@ fn merge_font_info(
                 .map(|bits| bits.iter().copied().map(i64::from).collect::<Vec<_>>())
         },
         |value| value.map(super::glyphs_import::embedding_bits),
-        |bits| glyphslib::Plist::Array(bits.into_iter().map(Into::into).collect()),
+        |bits| Plist::Array(bits.into_iter().map(Into::into).collect()),
     )?;
     Ok(changed)
 }
@@ -1566,8 +1720,8 @@ fn merge_parameter<T: PartialEq>(
     masters: &[(String, &WorkingSource)],
     name: &str,
     read: impl Fn(&norad::FontInfo) -> Option<T>,
-    projected: impl Fn(Option<&glyphslib::Plist>) -> Option<T>,
-    encode: impl Fn(T) -> glyphslib::Plist,
+    projected: impl Fn(Option<&Plist>) -> Option<T>,
+    encode: impl Fn(T) -> Plist,
 ) -> Result<bool, String> {
     let family = font
         .custom_parameters
@@ -1838,7 +1992,7 @@ fn sync_brace_layers(
         if old.as_ref() != Some(&descriptor.location) {
             layer.attr.insert(
                 "coordinates".into(),
-                glyphslib::Plist::Array(
+                Plist::Array(
                     descriptor
                         .location
                         .iter()
@@ -2046,12 +2200,12 @@ fn merge_bracket_structure(
     Ok(changed)
 }
 
-fn bracket_rules(bounds: &[super::glyphs_import::AxisBounds]) -> glyphslib::Plist {
-    glyphslib::Plist::Array(
+fn bracket_rules(bounds: &[super::glyphs_import::AxisBounds]) -> Plist {
+    Plist::Array(
         bounds
             .iter()
             .map(|(min, max)| {
-                glyphslib::Plist::Dictionary(
+                Plist::Dictionary(
                     [("min", min), ("max", max)]
                         .into_iter()
                         .filter_map(|(k, v)| v.map(|v| (k.into(), f64::from(v).into())))
@@ -2709,8 +2863,12 @@ feature liga { sub A B by AB; } liga;";
 
     #[test]
     fn os2_parameters_keep_inherited_values_and_preserve_unedited_encodings() {
-        let source = SOURCE.replace("unitsPerEm = 1000;", r#"unitsPerEm = 1000; customParameters = ({ name = vendorID; value = TEST; }, {name = fsType; value = 4;}, {name = "Use Typo Metrics"; value = "true";});"#);
+        let source = SOURCE.replace("unitsPerEm = 1000;", r#"unitsPerEm = 1000; customParameters = ({ name = winDescent; value = -334; }, { name = vendorID; value = TEST; }, {name = fsType; value = 4;}, {name = "Use Typo Metrics"; value = "true";});"#);
         let (mut font, mut sources) = convert_source("glyphs-os2-writeback", &source);
+        assert_eq!(
+            sources[0].font.font_info.open_type_os2_win_descent,
+            Some(334)
+        );
         let original = font.clone();
         assert!(!merge(&mut font, &sources, None).unwrap().master_metrics);
         assert_eq!(font, original);
@@ -3215,6 +3373,49 @@ unitsPerEm = 1000;
             .width = 525.;
         merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, expected);
+    }
+
+    #[test]
+    fn spacing_write_preserves_native_numbers_and_unmodeled_fields() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("precision").unwrap();
+        let path = scratch.path().join("Source.glyphs");
+        let stage = scratch.path().join("New.glyphs");
+        let text = SOURCE
+            .replace("width = 400;", "width = 659.96078;")
+            .replace("width = 500;", "exactNumber = 1.23456789; width = 500;")
+            .replace(
+                "unitsPerEm = 1000;",
+                "opaque = retained; unitsPerEm = 1000;",
+            );
+        std::fs::write(&path, &text).unwrap();
+        let (_, mut sources) = convert_source("precise-width", &text);
+        sources[0]
+            .font
+            .default_layer_mut()
+            .get_glyph_mut("A")
+            .unwrap()
+            .width = 525.;
+        write_back(&path, &sources, &stage).unwrap();
+        let actual = Plist::parse(&std::fs::read_to_string(&stage).unwrap()).unwrap();
+        let expected = Plist::parse(&text.replace("width = 500;", "width = 525;")).unwrap();
+        assert!(same_native_value(&actual, &expected));
+    }
+
+    #[test]
+    fn staged_axis_validation_rejects_extra_master_and_instance_coordinates() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("axis-count").unwrap();
+        let stage = scratch.path().join("New.glyphs");
+        let text = SOURCE
+            .replace("fontMaster = (", "axes = ({name = Weight; tag = wght;}, {name = Width; tag = wdth;}); fontMaster = (")
+            .replace("id = m01;", "id = m01; axesValues = (95,100);")
+            .replace("glyphs = (", "instances = ({name = Regular; axesValues = (110,100);}); glyphs = (");
+        std::fs::write(&stage, &text).unwrap();
+        validate_staged_axes(&stage).unwrap();
+        for (values, field) in [("95,100", "master m01"), ("110,100", "instance Regular")] {
+            std::fs::write(&stage, text.replace(values, &format!("{values},0"))).unwrap();
+            let error = validate_staged_axes(&stage).unwrap_err();
+            assert!(error.contains(field), "{error}");
+        }
     }
 
     #[test]

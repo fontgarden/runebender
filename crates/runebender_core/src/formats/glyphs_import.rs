@@ -114,8 +114,57 @@ pub(super) fn open_package(
     convert(font, ImportMode::Document)
 }
 
+/// Keep import and write-back on the same projection of Glyphs 2 design coordinates.
+pub(super) fn upgrade_source(font: GlyphsFont) -> GlyphsFont {
+    let GlyphsFont::Glyphs2(legacy) = &font else {
+        return font;
+    };
+    let GlyphsFont::Glyphs3(mut upgraded) = font.upgrade() else {
+        return font;
+    };
+    // glyphslib 0.4.1 emits one surplus coordinate and uses Axis Location (user
+    // space) in place of the instance's interpolation coefficients (design space).
+    // Remove this workaround when its upgrade preserves both sets independently.
+    let count = upgraded.axes.len();
+    let implicit_width = count == 1
+        && upgraded.axes[0].tag == "wdth"
+        && !legacy.custom_parameters.iter().any(|p| p.name == "Axes");
+    for (master, original) in upgraded.masters.iter_mut().zip(&legacy.masters) {
+        master.axes_values.truncate(count);
+        if implicit_width {
+            master.axes_values[0] = original.width_value as f32;
+        }
+        if !original.name.is_empty() {
+            master.name.clone_from(&original.name);
+        } else if master.name.trim().is_empty() {
+            master.name = "Regular".into();
+        }
+    }
+    for (instance, original) in upgraded.instances.iter_mut().zip(&legacy.instances) {
+        instance.axes_values = [
+            original.weight_value,
+            original.width_value,
+            original.custom_value,
+            original.custom_value_1,
+            original.custom_value_2,
+            original.custom_value_3,
+        ]
+        .into_iter()
+        .skip(usize::from(implicit_width))
+        .take(count)
+        .collect();
+        // Both spellings occur in production Glyphs 2 sources.
+        instance.width_class = match original.width_class.as_deref() {
+            Some("SemiCondensed") => Some(4),
+            Some("SemiExpanded") => Some(6),
+            _ => instance.width_class,
+        };
+    }
+    GlyphsFont::Glyphs3(upgraded)
+}
+
 fn convert(font: GlyphsFont, mode: ImportMode) -> Result<ConversionResult, String> {
-    let font = font.upgrade();
+    let font = upgrade_source(font);
     let font: &Glyphs3 = match &font {
         GlyphsFont::Glyphs3(f) => f,
         GlyphsFont::Glyphs2(_) => return Err("internal: upgrade did not yield Glyphs 3".into()),
@@ -755,6 +804,7 @@ fn fontinfo_plist(font: &Glyphs3, master: &Master, family: &str, master_name: &s
         ("winDescent", "openTypeOS2WinDescent"),
     ] {
         if let Some(value) = parameter(source).and_then(|parameter| parameter.value.as_i64()) {
+            let value = projected_metric(source, value);
             body.push_str(&format!(
                 "  <key>{target}</key><integer>{value}</integer>\n"
             ));
@@ -779,6 +829,16 @@ fn fontinfo_plist(font: &Glyphs3, master: &Master, family: &str, master_name: &s
     }
     body.push_str("</dict>");
     plist_doc(&body)
+}
+
+// Some Glyphs sources encode winDescent as a signed coordinate. UFO stores a magnitude.
+// Use the same projection for write-back comparisons to preserve an unchanged native sign.
+pub(super) fn projected_metric(name: &str, value: i64) -> i64 {
+    if name == "winDescent" {
+        value.saturating_abs()
+    } else {
+        value
+    }
 }
 
 pub(super) fn use_typo_metrics(value: &glyphslib::Plist) -> bool {
@@ -1395,8 +1455,40 @@ fn axis_parameter_values<'a>(
             if fields.get("Axis")?.as_str()? != axis {
                 return None;
             }
-            design_coordinate(fields.get("Location")?.as_f64()?)
+            let value = fields.get("Location")?;
+            design_coordinate(value.as_f64().or_else(|| value.as_str()?.parse().ok())?)
         })
+}
+
+// Glyphs stores legacy instance locations as OS/2 classes.
+// Weight is already in user units, but width is an index into the registered percentages.
+fn instance_class(instance: &glyphslib::glyphs3::Instance, tag: &str) -> Option<f32> {
+    let parameter = |name: &str| {
+        instance
+            .custom_parameters
+            .iter()
+            .find(|p| !p.disabled && p.name == name)
+            .and_then(|p| p.value.as_i64().or_else(|| p.value.as_str()?.parse().ok()))
+            .and_then(|value| i32::try_from(value).ok())
+    };
+    match tag {
+        "wght" => {
+            let weight = parameter("weightClass")
+                .or(instance.weight_class)
+                .unwrap_or(400);
+            (1..=1000).contains(&weight).then_some(weight as f32)
+        }
+        "wdth" => {
+            const PERCENT: [f32; 9] = [50., 62.5, 75., 87.5, 100., 112.5, 125., 150., 200.];
+            let class = parameter("widthClass")
+                .or(instance.width_class)
+                .unwrap_or(5);
+            PERCENT
+                .get(usize::try_from(class).ok()?.checked_sub(1)?)
+                .copied()
+        }
+        _ => None,
+    }
 }
 
 pub(super) fn axis_mapping(font: &Glyphs3, index: usize) -> Vec<(f32, f32)> {
@@ -1425,34 +1517,49 @@ pub(super) fn axis_mapping(font: &Glyphs3, index: usize) -> Vec<(f32, f32)> {
             return pairs;
         }
     }
-    let coordinates = font
-        .masters
-        .iter()
-        .map(|master| (&master.axes_values, &master.custom_parameters))
-        .chain(
-            font.instances
-                .iter()
-                .filter(|instance| instance.exports)
-                .map(|instance| (&instance.axes_values, &instance.custom_parameters)),
-        );
-    let mut pairs = coordinates
-        .filter_map(|(design, parameters)| {
-            let design = *design.get(index)?;
-            Some((
-                axis_parameter_values(parameters, "Axis Location", &axis.name)
-                    .next()
-                    .unwrap_or(design),
-                design,
-            ))
-        })
-        .collect::<Vec<_>>();
+    // As in glyphsLib and fontc, use complete master locations when present.
+    // Adding identity points at every master would conflict with nonidentity
+    // mappings derived from instances at those same design coordinates.
+    let master_locations = font.masters.iter().all(|m| {
+        m.custom_parameters
+            .iter()
+            .any(|p| !p.disabled && p.name == "Axis Location")
+    });
+    let mut pairs = Vec::new();
+    if master_locations {
+        for master in &font.masters {
+            if let Some(&design) = master.axes_values.get(index)
+                && let Some(user) =
+                    axis_parameter_values(&master.custom_parameters, "Axis Location", &axis.name)
+                        .next()
+            {
+                pairs.push((user, design));
+            }
+        }
+    }
+    for (_, instance) in named_instances(font) {
+        let Some(&design) = instance.axes_values.get(index) else {
+            continue;
+        };
+        let explicit =
+            axis_parameter_values(&instance.custom_parameters, "Axis Location", &axis.name).next();
+        let user = if master_locations {
+            explicit
+        } else {
+            explicit.or_else(|| instance_class(instance, &axis.tag))
+        };
+        if let Some(user) = user {
+            pairs.push((user, design));
+        }
+    }
     pairs.sort_by(|left, right| {
         left.1
             .total_cmp(&right.1)
             .then_with(|| left.0.total_cmp(&right.0))
     });
     pairs.dedup();
-    if pairs.iter().all(|(user, design)| user == design)
+    if pairs.len() < 2
+        || pairs.iter().all(|(user, design)| user == design)
         || pairs
             .windows(2)
             .any(|pair| pair[0].0 >= pair[1].0 || pair[0].1 >= pair[1].1)
@@ -1510,28 +1617,48 @@ fn named_instances(font: &Glyphs3) -> impl Iterator<Item = (usize, &glyphslib::g
         .filter(|(_, instance)| projected_instance(instance))
 }
 
-pub(super) fn axis_limits(
-    font: &Glyphs3,
-    i: usize,
-    sparse: impl Iterator<Item = f32>,
-    mapping: &[(f32, f32)],
-) -> (f32, f32, f32) {
-    // Default master: "Variable Font Origin" custom parameter when
-    // present, else the first master.
-    let origin_id = font
+fn origin_master(font: &Glyphs3) -> &Master {
+    if let Some(master) = font
         .custom_parameters
         .iter()
         .find(|p| {
             !p.disabled && (p.name == "Variable Font Origin" || p.name == "Variation Font Origin")
         })
         .and_then(|p| p.value.as_str())
-        .unwrap_or(&font.masters[0].id);
-    let default_master = font
-        .masters
+        .and_then(|id| font.masters.iter().find(|m| m.id == id))
+    {
+        return master;
+    }
+    // Match fontc's base style selection, including families with a common
+    // style modifier (for example, "Text Light", "Text" and "Text Bold").
+    fn words(master: &Master) -> impl Iterator<Item = &str> {
+        let name = master.name.trim();
+        if name.is_empty() { "Regular" } else { name }.split_whitespace()
+    }
+    let mut common: Vec<_> = words(&font.masters[0]).collect();
+    for master in &font.masters[1..] {
+        common.retain(|word| words(master).any(|w| w == *word));
+    }
+    font.masters
         .iter()
-        .find(|m| m.id == origin_id)
-        .unwrap_or(&font.masters[0]);
+        .find(|m| words(m).eq(common.iter().copied()))
+        .or_else(|| {
+            font.masters.iter().find(|m| {
+                words(m)
+                    .filter(|w| *w != "Regular")
+                    .eq(common.iter().copied())
+            })
+        })
+        .unwrap_or(&font.masters[0])
+}
 
+pub(super) fn axis_limits(
+    font: &Glyphs3,
+    i: usize,
+    sparse: impl Iterator<Item = f32>,
+    mapping: &[(f32, f32)],
+) -> (f32, f32, f32) {
+    let default_master = origin_master(font);
     let axis = &font.axes[i];
     let values = font
         .masters
@@ -1720,6 +1847,78 @@ fn fmt_f64(v: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_instances_keep_design_coordinates_and_define_user_axes() {
+        let source = r#"{
+            familyName = Legacy; unitsPerEm = 1000;
+            fontMaster = (
+                {id = thin; weight = Light; weightValue = 26;},
+                {id = regular; weightValue = 90;},
+                {id = bold; weight = Bold; weightValue = 190; widthValue = 70;}
+            );
+            instances = (
+                {name = Thin; interpolationWeight = 26; weightClass = Thin;},
+                {name = Regular; interpolationWeight = 90;},
+                {name = SemiCondensed; widthClass = SemiCondensed; interpolationWeight = 90; interpolationWidth = 89;},
+                {name = Black; weightClass = Black; widthClass = "Extra Condensed";
+                 interpolationWeight = 190; interpolationWidth = 70;
+                 customParameters = ({name = "Axis Location"; value = ({Axis = Weight; Location = "900";});});}
+            );
+        }"#;
+        let GlyphsFont::Glyphs3(font) = upgrade_source(GlyphsFont::load_str(source).unwrap())
+        else {
+            panic!("expected an upgraded document");
+        };
+        assert_eq!(font.masters[1].axes_values, [90., 100.]);
+        assert_eq!(font.instances[3].axes_values, [190., 70.]);
+        let weight = axis_mapping(&font, 0);
+        assert_eq!(weight, [(100., 26.), (400., 90.), (900., 190.)]);
+        assert_eq!(
+            axis_limits(&font, 0, std::iter::empty(), &weight),
+            (100., 400., 900.)
+        );
+        assert_eq!(
+            axis_mapping(&font, 1),
+            [(62.5, 70.), (87.5, 89.), (100., 100.)]
+        );
+    }
+
+    #[test]
+    fn explicit_origin_and_map_override_base_style_and_classes() {
+        let source = r#"{
+            .formatVersion = 3; familyName = Text; unitsPerEm = 1000;
+            axes = ({name = Weight; tag = wght;});
+            fontMaster = (
+                {id = thin; name = "Text Thin"; axesValues = (10);},
+                {id = regular; name = "Text Regular"; axesValues = (40);},
+                {id = bold; name = "Text Bold"; axesValues = (70);}
+            );
+            customParameters = (
+                {name = "Variable Font Origin"; value = thin;},
+                {name = "Axis Mappings"; value = {wght = {100 = 10; 400 = 40; 700 = 70;};};}
+            );
+            instances = ({name = Bold; axesValues = (70); weightClass = 800;});
+        }"#;
+        let GlyphsFont::Glyphs3(mut font) = GlyphsFont::load_str(source).unwrap() else {
+            panic!("expected a Glyphs 3 document");
+        };
+        let mapping = axis_mapping(&font, 0);
+        assert_eq!(
+            axis_limits(&font, 0, std::iter::empty(), &mapping),
+            (100., 100., 700.)
+        );
+        font.custom_parameters[0].disabled = true;
+        assert_eq!(
+            axis_limits(&font, 0, std::iter::empty(), &mapping),
+            (100., 400., 700.)
+        );
+        font.custom_parameters.clear();
+        assert!(
+            axis_mapping(&font, 0).is_empty(),
+            "a lone class cannot define a scale"
+        );
+    }
 
     #[test]
     fn exports_authored_metadata_and_skips_disabled_glyphs() {
