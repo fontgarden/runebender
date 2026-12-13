@@ -1918,3 +1918,44 @@ fn features_joining_writes_one_block_and_a_second_run_changes_nothing() {
     assert_eq!(result["changed"], false, "{result}");
     assert_eq!(std::fs::read_to_string(&features).unwrap(), once);
 }
+
+#[test]
+fn incomplete_glyphs_import_blocks_preflight_and_family_publication() {
+    let (scratch, _) = scratch_ufo();
+    let source = scratch.path().join("Family.glyphs");
+    let config = scratch.path().join("config.yaml");
+    let output = scratch.path().join("export");
+    let text = r#"{
+.appVersion = "3260";
+.formatVersion = 3;
+familyName = "Test Sans";
+fontMaster = ({ id = m01; name = Regular; });
+glyphs = (
+{ glyphname = A; layers = ({ layerId = m01; width = 500; }); unicode = 65; },
+{ glyphname = B; layers = ({ layerId = m01; shapes = ({ ref = Missing; }); width = 500; }); unicode = 66; }
+);
+unitsPerEm = 1000;
+}"#;
+    std::fs::write(&source, text).unwrap();
+    std::fs::write(&config, "sources: [Family.glyphs]\nbuildVariable: false\nbuildOTF: false\nbuildWebfont: false\nautohintTTF: false\n").unwrap();
+    let qa = ["qa", source.to_str().unwrap(), "--profile", "preflight"];
+    let export = [
+        "export",
+        "--config",
+        config.to_str().unwrap(),
+        "--out",
+        output.to_str().unwrap(),
+    ];
+    for (code, result) in [run(&qa), run(&export)] {
+        assert_ne!(code, 0, "{result}");
+        let error = result["error"].as_str().unwrap();
+        assert!(
+            error.contains("glyphs.import.layer: B") && error.contains("Missing"),
+            "{error}"
+        );
+    }
+    assert!(!output.exists(), "no partial family published");
+    std::fs::write(&source, text.replace("ref = Missing", "ref = A")).unwrap();
+    let (code, result) = run(&export);
+    assert_eq!(code, 0, "{result}");
+}

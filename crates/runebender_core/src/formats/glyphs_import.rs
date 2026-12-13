@@ -72,7 +72,7 @@ pub struct ConversionResult {
 /// Convert a single-file `.glyphs` source.
 pub fn glyphs_to_ufo_files(glyphs_text: &str) -> Result<ConversionResult, String> {
     let font = GlyphsFont::load_str(glyphs_text).map_err(|e| format!("parse .glyphs: {e}"))?;
-    convert(font)
+    convert(font, ImportMode::Salvage)
 }
 
 /// Convert a `.glyphspackage` from its files, keyed by path relative to
@@ -90,10 +90,31 @@ pub fn glyphs_package_to_ufo_files(
     }
     let font = GlyphsFont::load_package_entries(entries)
         .map_err(|e| format!("parse .glyphspackage: {e}"))?;
-    convert(font)
+    convert(font, ImportMode::Salvage)
 }
 
-fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
+// Low-level conversion supports recovering partial files for inspection.
+// A document used for editing, preflight or export must never silently lose an output layer.
+#[derive(Clone, Copy)]
+enum ImportMode {
+    Salvage,
+    Document,
+}
+
+pub(super) fn open_glyphs(text: &str) -> Result<ConversionResult, String> {
+    let font = GlyphsFont::load_str(text).map_err(|e| format!("parse .glyphs: {e}"))?;
+    convert(font, ImportMode::Document)
+}
+
+pub(super) fn open_package(
+    entries: &std::collections::HashMap<String, String>,
+) -> Result<ConversionResult, String> {
+    let font = GlyphsFont::load_package_entries(entries)
+        .map_err(|e| format!("parse .glyphspackage: {e}"))?;
+    convert(font, ImportMode::Document)
+}
+
+fn convert(font: GlyphsFont, mode: ImportMode) -> Result<ConversionResult, String> {
     let font = font.upgrade();
     let font: &Glyphs3 = match &font {
         GlyphsFont::Glyphs3(f) => f,
@@ -178,6 +199,12 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
                         text: xml,
                     });
                 }
+                Err(e) if glyph.export && matches!(mode, ImportMode::Document) => {
+                    return Err(format!(
+                        "glyphs.import.layer: {} ({master_name}, {}): {e}",
+                        glyph.name, layer.layer_id
+                    ));
+                }
                 Err(e) => warnings.push(format!("{} ({master_name}): {e}", glyph.name)),
             }
         }
@@ -190,7 +217,13 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
             else {
                 continue;
             };
-            let mut alternate = layer_to_norad_named(font, bracket.glyph, layer, &bracket.name)?;
+            let mut alternate = layer_to_norad_named(font, bracket.glyph, layer, &bracket.name)
+                .map_err(|e| {
+                    format!(
+                        "glyphs.import.layer: {} ({master_name}, {}): {e}",
+                        bracket.name, layer.layer_id
+                    )
+                })?;
             alternate.codepoints = norad::Codepoints::default();
             let file_name =
                 norad::user_name_to_file_name(&bracket.name, "", ".glif", |candidate| {
@@ -311,6 +344,13 @@ fn convert(font: GlyphsFont) -> Result<ConversionResult, String> {
                         backups.entry(name).or_default().push((&glyph.name, xml));
                     }
                     Err(e) => {
+                        if backup.is_none() && glyph.export && matches!(mode, ImportMode::Document)
+                        {
+                            return Err(format!(
+                                "glyphs.import.layer: {} ({master_name}, layer {name}): {e}",
+                                glyph.name
+                            ));
+                        }
                         warnings.push(format!("{} ({master_name}, layer {name}): {e}", glyph.name));
                     }
                 }
@@ -919,7 +959,9 @@ pub(crate) fn bracket_alternates(font: &Glyphs3) -> Vec<BracketAlternate<'_>> {
         .map(|glyph| glyph.name.to_ascii_lowercase())
         .collect();
     let mut alternates: Vec<BracketAlternate<'_>> = Vec::new();
-    for glyph in &font.glyphs {
+    // A non-exporting base cannot participate in a compiled substitution.
+    // Keep its native conditional layers untouched instead of synthesizing a rule.
+    for glyph in font.glyphs.iter().filter(|glyph| glyph.export) {
         let first = alternates.len();
         let mut suffix = 1;
         for layer in &glyph.layers {
@@ -1039,7 +1081,14 @@ fn layer_to_norad_named(
                         None,
                     ));
                 }
-                out.contours.push(norad::Contour::new(points, None));
+                let mut contour = norad::Contour::new(points, None);
+                super::glyphs_export::identify_path(
+                    path,
+                    out.contours.len(),
+                    !layer.hints.is_empty(),
+                    &mut contour,
+                )?;
+                out.contours.push(contour);
             }
             Shape::Component(component) => {
                 let ordinal = out.components.len();
@@ -1754,6 +1803,19 @@ mod tests {
         );
         assert_eq!(updated.version.major, 2);
         assert_eq!(updated.version.minor, 17);
+    }
+
+    #[test]
+    fn disabled_glyph_does_not_create_an_unresolvable_bracket_rule() {
+        let text = MINIMAL_GLYPHS3.replace("glyphname = A;", "glyphname = A; export = 0;")
+            .replacen("layers = (", "layers = ({layerId = conditional; associatedMasterId = m01; attr = {axisRules = ({min = 600;});};},", 1);
+        let result = open_glyphs(&text).unwrap();
+        assert!(
+            result
+                .files
+                .iter()
+                .all(|file| !file.text.contains("A.BRACKET."))
+        );
     }
 
     #[test]

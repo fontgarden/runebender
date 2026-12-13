@@ -4,6 +4,9 @@ Open a family repository, its `sources/` folder, or its gftools `config.yaml` in
 Use File → Open to edit another source, for example the italic designspace in a split family.
 The editor resolves source paths beneath the configuration directory and keeps builder recipes as data while opening and editing.
 
+When an exported Glyphs master layer or projected intermediate layer cannot be converted, opening, QA and native export stop before publishing a partial family.
+Repair the reported source glyph or component in the original source before retrying.
+
 Expand the **QA** section in the font overview to check the current edits in the background and see findings for the checked revision.
 On desktop, Runebender runs the separately installed `fontspector` CLI (`cargo install fontspector --locked`) offline alongside Runebender's source and binary preflight checks.
 In the browser, Runebender lazily loads a dedicated WebAssembly Fontspector worker on demand when a Fontspector profile is run.

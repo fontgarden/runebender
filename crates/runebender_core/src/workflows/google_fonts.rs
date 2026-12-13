@@ -62,8 +62,9 @@ pub fn build_family(family: &FamilyBuild) -> Result<String, String> {
             Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         }
         outcome => Err(format!(
-            "gftools builder stopped ({outcome:?}): {}",
-            String::from_utf8_lossy(&output.stderr)
+            "gftools builder stopped ({outcome:?}): {}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout)
         )),
     }
 }

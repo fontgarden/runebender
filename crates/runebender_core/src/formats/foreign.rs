@@ -147,13 +147,13 @@ impl ForeignDocument {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let revision = SourceRevision::from_file_bytes(text.as_bytes());
-            (super::glyphs_import::glyphs_to_ufo_files(&text)?, revision)
+            (super::glyphs_import::open_glyphs(&text)?, revision)
         } else {
             let revision = source_revision(path)?;
             let conversion = match format {
                 ForeignFormat::Glyphs => {
                     let entries = crate::font::project::read_glyphspackage(path)?;
-                    super::glyphs_import::glyphs_package_to_ufo_files(&entries)?
+                    super::glyphs_import::open_package(&entries)?
                 }
                 ForeignFormat::Fontra => {
                     let root = path

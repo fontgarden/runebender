@@ -350,6 +350,13 @@ impl QaInput {
         let mut incompatible: Vec<_> = project
             .glyph_names()
             .filter(|name| project.glyph_compatibility(name) == Some(false))
+            .filter(|name| {
+                project.document_sources().any(|source| {
+                    project
+                        .document_source_glyph_metadata(source.id(), name)
+                        .is_none_or(|metadata| metadata.exported())
+                })
+            })
             .map(str::to_owned)
             .collect();
         incompatible.sort_unstable();

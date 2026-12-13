@@ -20,9 +20,9 @@
 //! - glyphslib lays out the file differently from Glyphs (arrays on one line, for
 //!   example), so the first save of a single `.glyphs` file changes nearly every line in a
 //!   diff. A package keeps the original bytes of every file Runebender did not change.
-//! - Changed contours are rebuilt from the UFO glyph. Changed contours can lose node user data
-//!   and path attributes.
-//!   Hints referring to changed nodes may no longer identify the intended positions.
+//! - UFO object identifiers bind edited points to native node data and path attributes.
+//!   Ambiguous topology edits stop write-back and leave the UFO working copy available.
+//!   Layers with hints require the original point and shape order.
 //! - Changed component transforms are decomposed into position, angle, scale and horizontal slant.
 //!   Unchanged transforms and smart placement values are retained.
 //! - Kerning groups come from the first master. Vertical kerning is not read or written.
@@ -853,6 +853,13 @@ fn patch_native_record(
     if same_native_value(before, after) {
         return Ok(());
     }
+    // The native path merge has already resolved node identities.
+    // Only search arrays for records to preserve when the raw value contains extra data.
+    // Matching a rotated and edited contour by its coordinates would be ambiguous.
+    if same_native_value(raw, before) {
+        raw.clone_from(after);
+        return Ok(());
+    }
     match (raw, before, after) {
         (Plist::Dictionary(raw), Plist::Dictionary(before), Plist::Dictionary(after)) => {
             for key in before.keys().filter(|k| !after.contains_key(*k)) {
@@ -1193,7 +1200,7 @@ fn merge(
                     let imported = before.and_then(|before| {
                         layer_to_norad(&original, before, &glyph.layers[at]).ok()
                     });
-                    apply(&mut glyph.layers[at], edited, imported.as_ref());
+                    apply(&mut glyph.layers[at], edited, imported.as_ref())?;
                 }
                 None => {
                     let mut layer = blank_layer(
@@ -1202,7 +1209,7 @@ fn merge(
                             .ok_or("the Glyphs file has no layer to copy")?,
                         master,
                     );
-                    apply(&mut layer, edited, None);
+                    apply(&mut layer, edited, None)?;
                     glyph.layers.push(layer);
                 }
             }
@@ -1215,7 +1222,7 @@ fn merge(
                 working,
                 template.as_ref(),
                 sparse_layers,
-            );
+            )?;
             if document.is_some() {
                 sync_brace_layers(&original, before, glyph, master, working, sparse_layers)?;
             }
@@ -1239,7 +1246,7 @@ fn merge(
                         continue;
                     };
                     let imported = layer_to_norad(&original, before, layer).ok();
-                    apply(layer, edited, imported.as_ref());
+                    apply(layer, edited, imported.as_ref())?;
                 }
             }
         }
@@ -1251,7 +1258,7 @@ fn merge(
                 let Some(edited) = working.font.get_glyph(bracket.name.as_str()) else {
                     continue;
                 };
-                apply_bracket_layer(&original, glyph, bracket, master, edited);
+                apply_bracket_layer(&original, glyph, bracket, master, edited)?;
             }
         }
         if *glyph != snapshot || before.is_none() {
@@ -1840,7 +1847,7 @@ fn sync_brace_layers(
                 ),
             );
         }
-        apply(layer, edited, imported.as_ref());
+        apply(layer, edited, imported.as_ref())?;
     }
     glyph.layers.retain(|layer| {
         kept.contains(&layer.layer_id)
@@ -2013,7 +2020,7 @@ fn merge_bracket_structure(
             }
             layer.associated_master_id = Some(master.clone());
             layer.attr.insert("axisRules".into(), bracket_rules(bounds));
-            apply(&mut layer, edited, None);
+            apply(&mut layer, edited, None)?;
             glyph.layers.push(layer);
         }
         changed.insert(base.clone());
@@ -2061,7 +2068,7 @@ fn apply_bracket_layer(
     bracket: &BracketAlternate<'_>,
     master: &str,
     edited: &norad::Glyph,
-) {
+) -> Result<(), String> {
     if let Some(before) = bracket.layers.get(master) {
         if let Some(layer) = glyph
             .layers
@@ -2069,9 +2076,9 @@ fn apply_bracket_layer(
             .find(|layer| layer.layer_id == before.layer_id)
         {
             let imported = layer_to_norad(original, bracket.glyph, before).ok();
-            apply(layer, edited, imported.as_ref());
+            apply(layer, edited, imported.as_ref())?;
         }
-        return;
+        return Ok(());
     }
     let Some(fallback) = bracket
         .glyph
@@ -2079,10 +2086,10 @@ fn apply_bracket_layer(
         .iter()
         .find(|layer| layer.layer_id == master)
     else {
-        return;
+        return Ok(());
     };
     let Some(example) = bracket.layers.values().next() else {
-        return;
+        return Ok(());
     };
     let imported = layer_to_norad(original, bracket.glyph, fallback).ok();
     if imported.as_ref().is_some_and(|imported| {
@@ -2093,15 +2100,16 @@ fn apply_bracket_layer(
             && imported.lib.get(SMART_COMPONENT_VALUES_KEY)
                 == edited.lib.get(SMART_COMPONENT_VALUES_KEY)
     }) {
-        return;
+        return Ok(());
     }
     let mut layer = fallback.clone();
     layer.layer_id = backup_layer_id(master, &glyph.name, &bracket.name);
     layer.associated_master_id = Some(master.to_owned());
     layer.attr.clone_from(&example.attr);
     layer.name.clone_from(&example.name);
-    apply(&mut layer, edited, imported.as_ref());
+    apply(&mut layer, edited, imported.as_ref())?;
     glyph.layers.push(layer);
+    Ok(())
 }
 
 /// Each glyph's kerning group on each side, from the UFO's `public.kern1` and `public.kern2`.
@@ -2157,7 +2165,7 @@ fn sync_backup_layers(
     working: &WorkingSource,
     template: Option<&Layer>,
     sparse: &[SparseLayer],
-) {
+) -> Result<(), String> {
     use super::metadata::lib_keys::read_glyphs_backup_layer;
 
     let name = glyph.name.clone();
@@ -2208,7 +2216,7 @@ fn sync_backup_layers(
             Some(at) => {
                 let imported = before
                     .and_then(|before| layer_to_norad(original, before, &glyph.layers[at]).ok());
-                apply(&mut glyph.layers[at], edited, imported.as_ref());
+                apply(&mut glyph.layers[at], edited, imported.as_ref())?;
                 kept.insert(glyph.layers[at].layer_id.clone());
             }
             None => {
@@ -2224,7 +2232,7 @@ fn sync_backup_layers(
                 layer.layer_id = id;
                 layer.associated_master_id = Some(master.to_owned());
                 layer.name = Some(original_name.to_owned());
-                apply(&mut layer, edited, None);
+                apply(&mut layer, edited, None)?;
                 glyph.layers.push(layer);
             }
         }
@@ -2236,6 +2244,7 @@ fn sync_backup_layers(
             || kept.contains(&layer.layer_id)
             || before.is_none_or(|before| layer_to_norad(original, before, layer).is_err())
     });
+    Ok(())
 }
 
 /// A stable identifier for a new backup layer, in the form Glyphs uses for layer ids.
@@ -2287,8 +2296,199 @@ fn blank_layer(template: &Layer, master: &str) -> Layer {
     layer
 }
 
+fn has_node_metadata(node: &Node) -> bool {
+    node.user_data.is_some()
+        || node.hoi.is_some()
+        || node.locked
+        || node.tangent
+        || node.orientation != glyphslib::common::Orientation::default()
+}
+
+/// Give the working copy identities only where the native layer has records to protect.
+/// Glyphs has no persistent point IDs.
+/// After a rotation, a second save projects the rotated native file again.
+/// Numbering nodes within each distinct set of native attributes makes the same IDs resolve
+/// to equivalent records regardless of where that contour now starts.
+/// Hints reference positions, so hinted paths instead require the original order throughout.
+pub(super) fn identify_path(
+    path: &GlyphsPath,
+    index: usize,
+    hinted: bool,
+    contour: &mut norad::Contour,
+) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+
+    if !hinted && path.attr.is_empty() && !path.nodes.iter().any(has_node_metadata) {
+        return Ok(());
+    }
+    let id = |value: &str| norad::Identifier::new(value).map_err(|e| e.to_string());
+    let prefix = format!("rb.path.{index}");
+    contour.replace_identifier(id(&prefix)?);
+    let mut counts = HashMap::new();
+    for (slot, point) in contour.points.iter_mut().enumerate() {
+        let node = &path.nodes[native_slot(path, slot)];
+        let group = if !hinted && path.closed && has_node_metadata(node) {
+            let bytes = serde_json::to_vec(&(
+                &node.user_data,
+                &node.hoi,
+                node.locked,
+                node.tangent,
+                node.orientation,
+            ))
+            .map_err(|e| format!("cannot identify Glyphs node attributes: {e}"))?;
+            format!("{:x}", Sha256::digest(bytes))
+        } else {
+            String::new()
+        };
+        let count = counts.entry(group.clone()).or_insert(0_usize);
+        point.replace_identifier(id(&format!("{prefix}.{count}.{group}"))?);
+        *count += 1;
+    }
+    Ok(())
+}
+
+/// The start node of a closed contour is last in Glyphs and first in the UFO.
+fn native_slot(path: &GlyphsPath, slot: usize) -> usize {
+    if path.closed {
+        slot.checked_sub(1).unwrap_or(path.nodes.len() - 1)
+    } else {
+        slot
+    }
+}
+
+fn reconcile_paths(
+    layer: &Layer,
+    glyph: &norad::Glyph,
+    imported: Option<&norad::Glyph>,
+) -> Result<Vec<Shape>, String> {
+    let hinted = !layer.hints.is_empty();
+    if hinted
+        && imported.is_none_or(|old| {
+            old.contours.len() != glyph.contours.len()
+                || !old
+                    .components
+                    .iter()
+                    .map(|c| &c.base)
+                    .eq(glyph.components.iter().map(|c| &c.base))
+        })
+    {
+        return Err("cannot preserve hints after changing the layer's shapes".into());
+    }
+    let mut paths = Vec::new();
+    for shape in &layer.shapes {
+        let Shape::Path(path) = shape else {
+            continue;
+        };
+        if path.nodes.is_empty() {
+            // The importer omits empty paths. Keep them in the native shape stream.
+            continue;
+        }
+        let index = paths.len();
+        let before = imported.and_then(|g| g.contours.get(index));
+        let edited = glyph.contours.get(index);
+        if hinted || !path.attr.is_empty() || path.nodes.iter().any(has_node_metadata) {
+            let field = if hinted {
+                "hints"
+            } else if path.nodes.iter().any(has_node_metadata) {
+                "node userData or attributes"
+            } else {
+                "path attributes"
+            };
+            let error = || {
+                format!(
+                    "cannot preserve {field} on path {index} after a change to topology or point identities"
+                )
+            };
+            let (before, edited) = before.zip(edited).ok_or_else(error)?;
+            if before.identifier().is_none()
+                || before.identifier() != edited.identifier()
+                || before.points.len() != edited.points.len()
+                || before.is_closed() != edited.is_closed()
+            {
+                return Err(error());
+            }
+            let mut records: HashMap<_, _> = before
+                .points
+                .iter()
+                .enumerate()
+                .filter_map(|(slot, point)| Some((point.identifier()?, slot)))
+                .collect();
+            let mut nodes = Vec::with_capacity(path.nodes.len());
+            for (slot, point) in edited.points.iter().enumerate() {
+                let old = point
+                    .identifier()
+                    .and_then(|id| records.remove(id))
+                    .ok_or_else(error)?;
+                let projected = &before.points[old];
+                if ((hinted || !path.closed) && old != slot)
+                    || (hinted && point.typ != projected.typ)
+                {
+                    return Err(error());
+                }
+                let mut node = path.nodes[native_slot(path, old)].clone();
+                node.x = narrow(point.x);
+                node.y = narrow(point.y);
+                if point.typ != projected.typ || point.smooth != projected.smooth {
+                    node.node_type = node_type(point.typ, point.smooth);
+                }
+                nodes.push(node);
+            }
+            if path.closed {
+                nodes.rotate_left(1);
+            }
+            paths.push(Shape::Path(GlyphsPath {
+                attr: path.attr.clone(),
+                closed: path.closed,
+                nodes,
+            }));
+        } else if let Some(edited) = edited {
+            paths.push(if Some(edited) == before {
+                Shape::Path(path.clone())
+            } else {
+                new_path(edited)
+            });
+        } else {
+            // Continue checking later native paths for records an edit would orphan.
+            paths.push(Shape::Path(path.clone()));
+        }
+    }
+    paths.truncate(glyph.contours.len());
+    paths.extend(glyph.contours.iter().skip(paths.len()).map(new_path));
+    Ok(paths)
+}
+
+fn new_path(contour: &norad::Contour) -> Shape {
+    let closed = contour.is_closed();
+    let mut nodes: Vec<Node> = contour
+        .points
+        .iter()
+        .map(|point| Node {
+            x: narrow(point.x),
+            y: narrow(point.y),
+            node_type: node_type(point.typ, point.smooth),
+            user_data: None,
+            tangent: false,
+            locked: false,
+            orientation: glyphslib::common::Orientation::default(),
+            hoi: None,
+        })
+        .collect();
+    if closed && !nodes.is_empty() {
+        nodes.rotate_left(1);
+    }
+    Shape::Path(GlyphsPath {
+        attr: BTreeMap::default(),
+        closed,
+        nodes,
+    })
+}
+
 /// Apply the fields the UFO can express without rebuilding unrelated Glyphs records.
-fn apply(layer: &mut Layer, glyph: &norad::Glyph, imported: Option<&norad::Glyph>) {
+fn apply(
+    layer: &mut Layer,
+    glyph: &norad::Glyph,
+    imported: Option<&norad::Glyph>,
+) -> Result<(), String> {
     layer.width = narrow(glyph.width);
     if imported.map_or(0.0, |old| old.height) != glyph.height {
         layer.vert_width = Some(narrow(glyph.height));
@@ -2320,53 +2520,17 @@ fn apply(layer: &mut Layer, glyph: &norad::Glyph, imported: Option<&norad::Glyph
     if imported.is_some_and(|old| {
         same_shapes(old, glyph)
             && old.lib.get(SMART_COMPONENT_VALUES_KEY) == glyph.lib.get(SMART_COMPONENT_VALUES_KEY)
-    }) {
-        return;
-    }
-    let previous = std::mem::take(&mut layer.shapes);
-    let original_paths = previous.iter().filter_map(|shape| match shape {
-        Shape::Path(path) => Some(path),
-        _ => None,
-    });
-    let paths = glyph
-        .contours
-        .iter()
-        .zip(original_paths.map(Some).chain(std::iter::repeat(None)))
-        .enumerate()
-        .map(|(index, (contour, original))| {
-            if let Some(original) = original
-                && imported.and_then(|glyph| glyph.contours.get(index)) == Some(contour)
-            {
-                return Shape::Path(original.clone());
-            }
-            let closed = contour
-                .points
-                .first()
-                .is_some_and(|point| point.typ != norad::PointType::Move);
-            let mut nodes: Vec<Node> = contour
-                .points
+            && old
+                .contours
                 .iter()
-                .map(|point| Node {
-                    x: narrow(point.x),
-                    y: narrow(point.y),
-                    node_type: node_type(point.typ, point.smooth),
-                    user_data: None,
-                    tangent: false,
-                    locked: false,
-                    orientation: glyphslib::common::Orientation::default(),
-                    hoi: None,
-                })
-                .collect();
-            // Glyphs keeps a closed contour's first node last.
-            if closed {
-                nodes.rotate_left(1);
-            }
-            Shape::Path(GlyphsPath {
-                attr: BTreeMap::default(),
-                closed,
-                nodes,
-            })
-        });
+                .zip(&glyph.contours)
+                .all(|(before, after)| before.identifier().is_none() || before == after)
+    }) {
+        return Ok(());
+    }
+    let paths = reconcile_paths(layer, glyph, imported)
+        .map_err(|error| format!("glyph {}, layer {}: {error}", glyph.name(), layer.layer_id))?;
+    let previous = std::mem::take(&mut layer.shapes);
     let mut original_components: Vec<_> = previous
         .iter()
         .filter_map(|shape| {
@@ -2439,11 +2603,12 @@ fn apply(layer: &mut Layer, glyph: &norad::Glyph, imported: Option<&norad::Glyph
             record.slant = (narrow(slant), 0.0);
             Shape::Component(record)
         });
-    let mut paths = paths;
+    let mut paths = paths.into_iter();
     let mut components = components;
     let mut shapes = Vec::new();
     for original in &previous {
         match original {
+            Shape::Path(path) if path.nodes.is_empty() => shapes.push(original.clone()),
             Shape::Path(_) => shapes.extend(paths.next()),
             Shape::Component(_) => shapes.extend(components.next()),
             Shape::Image(_) | Shape::ShapeGroup(_) => shapes.push(original.clone()),
@@ -2452,6 +2617,7 @@ fn apply(layer: &mut Layer, glyph: &norad::Glyph, imported: Option<&norad::Glyph
     shapes.extend(paths);
     shapes.extend(components);
     layer.shapes = shapes;
+    Ok(())
 }
 
 /// A coordinate in the single precision the Glyphs format stores.
@@ -2826,6 +2992,184 @@ unitsPerEm = 1000;
         let sources =
             super::super::foreign::read_working_copy(&root.join("TestSans-Regular.ufo")).unwrap();
         (font, sources)
+    }
+
+    fn attributed_triangle() -> String {
+        SOURCE
+            .replace(
+                "closed = 1;",
+                "attr = { reviewPath = retained; }; closed = 1;",
+            )
+            .replace("(100,0,l)", "(100,0,l,{reviewNode = retained;})")
+            .replace("(50,100,l)", "(50,100,l,{tip = retained;})")
+    }
+
+    #[test]
+    fn native_paths_survive_moves_rotation_second_save_and_undo() {
+        use crate::font::history::HistoryDirection;
+        use crate::font::project::Project;
+        use crate::font::variable::GlyphLayerAddress;
+
+        for extension in ["glyphs", "glyphspackage"] {
+            let scratch = crate::helper_process::TemporaryDirectory::new("native-paths").unwrap();
+            let file = scratch.path().join(format!("Triangle.{extension}"));
+            let source = GlyphsFont::load_str(&attributed_triangle()).unwrap();
+            source.save(&file).unwrap();
+            let read = || {
+                let font = GlyphsFont::load(&file).unwrap();
+                let Shape::Path(path) = &font.as_glyphs3().unwrap().glyphs[0].layers[0].shapes[0]
+                else {
+                    panic!("missing native path");
+                };
+                path.clone()
+            };
+            let mut expected = read();
+            assert!(expected.attr.contains_key("reviewPath"));
+            assert!(
+                expected.nodes[0]
+                    .user_data
+                    .as_ref()
+                    .unwrap()
+                    .contains_key("reviewNode")
+            );
+            assert!(
+                expected.nodes[2]
+                    .user_data
+                    .as_ref()
+                    .unwrap()
+                    .contains_key("tip")
+            );
+
+            let mut project = Project::load(&file).unwrap();
+            let source = project.source_id(0).unwrap();
+            let layer = project.document_source(source).unwrap().default_layer();
+            let address = GlyphLayerAddress {
+                glyph: "A".into(),
+                layer,
+            };
+            let points: Vec<_> = project
+                .document_layer("A", &address.layer)
+                .unwrap()
+                .contours()
+                .next()
+                .unwrap()
+                .points()
+                .map(|p| p.id())
+                .collect();
+            project
+                .edit_document_layer("A", &address.layer, |draft| {
+                    draft.set_point_position(points[0], kurbo::Point::new(60.0, 100.0))?;
+                    Ok(())
+                })
+                .unwrap();
+            project.save().unwrap();
+            expected.nodes[2].x = 60.0;
+            assert_eq!(read(), expected);
+
+            let before = project.begin_document_layer_history(&address).unwrap();
+            project
+                .edit_document_layer("A", &address.layer, |draft| {
+                    draft.set_contour_start(points[1])?;
+                    draft.set_point_position(points[0], kurbo::Point::new(70.0, 100.0))?;
+                    Ok(())
+                })
+                .unwrap();
+            project
+                .record_document_layer_history(&address, before)
+                .unwrap();
+            project.save().unwrap();
+            expected.nodes[2].x = 70.0;
+            expected.nodes.rotate_left(1);
+            assert_eq!(read(), expected);
+
+            let before = project.begin_document_layer_history(&address).unwrap();
+            project
+                .edit_document_layer("A", &address.layer, |draft| {
+                    draft.set_point_position(points[1], kurbo::Point::new(110.0, 0.0))?;
+                    Ok(())
+                })
+                .unwrap();
+            project
+                .record_document_layer_history(&address, before)
+                .unwrap();
+            project.save().unwrap();
+            expected.nodes[2].x = 110.0;
+            assert_eq!(read(), expected);
+
+            project
+                .replay_document_layer_history(&address, HistoryDirection::Undo)
+                .unwrap();
+            project
+                .replay_document_layer_history(&address, HistoryDirection::Undo)
+                .unwrap();
+            project.save().unwrap();
+            expected.nodes[2].x = 100.0;
+            expected.nodes.rotate_right(1);
+            expected.nodes[2].x = 60.0;
+            assert_eq!(read(), expected);
+        }
+    }
+
+    #[test]
+    fn unsafe_deletion_saves_the_working_copy_and_leaves_the_original_intact() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("native-deletion").unwrap();
+        let file = scratch.path().join("Triangle.glyphs");
+        let original = attributed_triangle();
+        std::fs::write(&file, &original).unwrap();
+        let mut project = crate::font::project::Project::load(&file).unwrap();
+        let source = project.source_id(0).unwrap();
+        let layer = project.document_source(source).unwrap().default_layer();
+        project
+            .edit_document_layer("A", &layer, |draft| {
+                let id = draft
+                    .view()
+                    .contours()
+                    .next()
+                    .unwrap()
+                    .points()
+                    .nth(1)
+                    .unwrap()
+                    .id();
+                draft.delete_points(&[id])?;
+                Ok(())
+            })
+            .unwrap();
+        let error = project.save().unwrap_err().to_string();
+        for part in [
+            "working copy saved",
+            "glyph A",
+            "layer m01",
+            "node userData",
+            "path 0",
+        ] {
+            assert!(error.contains(part), "{error}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+        let working = norad::Font::load(project.document_source_path(source).unwrap()).unwrap();
+        assert_eq!(working.get_glyph("A").unwrap().contours[0].points.len(), 2);
+    }
+
+    #[test]
+    fn ambiguous_path_split_and_hinted_start_change_refuse_writeback() {
+        let (mut font, mut sources) = convert_source("split", &attributed_triangle());
+        let glyph = sources[0].font.get_glyph_mut("A").unwrap();
+        let split = glyph.contours[0].points.split_off(2);
+        glyph.contours.push(norad::Contour::new(split, None));
+        let error = merge(&mut font, &sources, None).err().unwrap();
+        assert!(
+            error.contains("glyph A, layer m01") && error.contains("node userData"),
+            "{error}"
+        );
+
+        let text = SOURCE.replace("shapes = (", "hints = ({ type = Stem; }); shapes = (");
+        let (mut font, mut sources) = convert_source("hint-order", &text);
+        let glyph = sources[0].font.get_glyph_mut("A").unwrap();
+        glyph.contours[0].points.rotate_left(1);
+        let error = merge(&mut font, &sources, None).err().unwrap();
+        assert!(
+            error.contains("glyph A, layer m01") && error.contains("hints"),
+            "{error}"
+        );
     }
 
     #[test]
