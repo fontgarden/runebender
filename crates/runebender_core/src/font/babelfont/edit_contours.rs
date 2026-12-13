@@ -8,7 +8,8 @@ use crate::font::generated::{GeneratedContour, validate_contours};
 
 impl LayerEditDraft {
     /// Match ordered contour roles and point correspondence to a reference master on a private draft.
-    pub(in crate::font) fn match_contour_structure(
+    /// Reorder and reverse contours to match the structure of `reference` when compatible.
+    pub fn match_contour_structure(
         &mut self,
         reference: LayerView<'_>,
     ) -> Result<bool, String> {

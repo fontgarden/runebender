@@ -312,6 +312,18 @@ impl Workspace {
         }
     }
 
+    /// Reject only the currently reviewed glyph from a multi-glyph proposal and advance the queue.
+    pub(crate) fn reject_review_glyph(&mut self) {
+        let Some(task) = self.active_review_task().map(str::to_owned) else {
+            return;
+        };
+        let glyph = self.session.glyph_name.clone();
+        self.discard_proposal_glyph(&task, &glyph);
+        if self.can_step_review_proposals() {
+            self.next_review_proposal();
+        }
+    }
+
     /// Move within the current source's proposal queue, starting with the open glyph.
     pub(crate) fn next_review_proposal(&mut self) {
         if !self.can_step_review_proposals() {

@@ -104,22 +104,11 @@ fn filter_row(app: &Workspace, findings: &[Finding]) -> Row {
 }
 
 fn glyph_links(app: &Workspace, names: &[String], codepoints: &[u32]) -> Vec<Row> {
-    let mut names: Vec<_> = names
-        .iter()
-        .filter(|name| app.font.index_of(name).is_some())
-        .map(String::as_str)
-        .collect();
-    if names.is_empty() {
-        names = glyph_names_for_codepoints(app, codepoints);
-    }
-    names
+    resolved_finding_glyphs(app, names, codepoints)
         .into_iter()
-        .map(|name| {
-            let name = name.to_owned();
-            Row::Quiet {
-                text: format!("Open {name}"),
-                on_click: click(move |app| app.open_glyph_tab(&name)),
-            }
+        .map(|name| Row::Quiet {
+            text: format!("Open {name}"),
+            on_click: click(move |app| app.open_glyph_tab(&name)),
         })
         .collect()
 }
@@ -182,8 +171,59 @@ fn finding_details(app: &Workspace, finding: &Finding) -> Vec<Row> {
                 .join(", "),
         ));
     }
+    let target_glyphs = resolved_finding_glyphs(app, &finding.glyphs, &finding.codepoints);
     rows.extend(glyph_links(app, &finding.glyphs, &finding.codepoints));
+    let mut manual_suggestions = Vec::new();
+    for op in &finding.suggested_operations {
+        let auto_label = match op.as_str() {
+            "add_extrema" => Some("Add Extrema"),
+            "correct_contour_direction" => Some("Correct Direction"),
+            "remove_overlaps" => Some("Remove Overlaps"),
+            "fix_compatibility" => Some("Fix Compatibility"),
+            _ => None,
+        };
+        if let Some(label) = auto_label
+            && !target_glyphs.is_empty()
+        {
+            let op_name = op.clone();
+            let glyphs = target_glyphs.clone();
+            let count = glyphs.len();
+            rows.push(Row::Secondary {
+                text: format!("Fix: {label} ({count})"),
+                on_click: click(move |app| {
+                    app.apply_qa_remediation(&op_name, glyphs.clone());
+                }),
+            });
+        } else {
+            manual_suggestions.push(op.replace('_', " "));
+        }
+    }
+    if !manual_suggestions.is_empty() {
+        rows.push(Row::meta(format!(
+            "Suggested fix: {}",
+            manual_suggestions.join(", ")
+        )));
+    }
     rows
+}
+
+fn resolved_finding_glyphs(
+    app: &Workspace,
+    names: &[String],
+    codepoints: &[u32],
+) -> Vec<String> {
+    let mut resolved: Vec<String> = names
+        .iter()
+        .filter(|name| app.font.index_of(name).is_some())
+        .cloned()
+        .collect();
+    if resolved.is_empty() {
+        resolved = glyph_names_for_codepoints(app, codepoints)
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+    }
+    resolved
 }
 
 fn finding_row(app: &Workspace, index: usize, finding: &Finding) -> Row {

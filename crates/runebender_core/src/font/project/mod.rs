@@ -470,7 +470,8 @@ pub fn read_glyphspackage(root: &Path) -> Result<HashMap<String, String>, String
 }
 
 impl Project {
-    pub(super) fn default_source_index(&self) -> usize {
+    /// Index of the default master source in the designspace.
+    pub fn default_source_index(&self) -> usize {
         self.document_designspace()
             .and_then(|designspace| {
                 designspace.sources().iter().find_map(|source| {

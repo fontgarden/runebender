@@ -1273,6 +1273,90 @@ impl Workspace {
         }
     }
 
+    /// Apply one guarded QA remediation (`add_extrema`, `correct_contour_direction`,
+    /// `remove_overlaps`, or `fix_compatibility`) across the affected glyphs as one undoable step.
+    pub(crate) fn apply_qa_remediation(&mut self, operation: &str, glyphs: Vec<String>) -> usize {
+        use runebender::font::variable::GlyphLayerAddress;
+
+        let Some(source) = self.font.project.source_id(self.font.active()) else {
+            return 0;
+        };
+        let Some(layer) = self
+            .font
+            .project
+            .document_source(source)
+            .map(|source| source.default_layer())
+        else {
+            return 0;
+        };
+        let default_layer = self
+            .font
+            .project
+            .document_sources()
+            .nth(self.font.project.default_source_index())
+            .map(|source| source.default_layer());
+        let mut transactions = Vec::new();
+        let mut changed_names = Vec::new();
+        for glyph in glyphs {
+            let address = GlyphLayerAddress {
+                glyph: glyph.clone(),
+                layer: layer.clone(),
+            };
+            let Ok(mut transaction) = self.font.project.begin_document_layer_transaction(&address)
+            else {
+                continue;
+            };
+            let changed = match operation {
+                "add_extrema" => transaction.draft_mut().add_extreme_points(&[]).unwrap_or(false),
+                "correct_contour_direction" => transaction
+                    .draft_mut()
+                    .correct_path_directions()
+                    .map(|count| count > 0)
+                    .unwrap_or(false),
+                "remove_overlaps" => transaction.draft_mut().remove_overlap().unwrap_or(false),
+                "fix_compatibility" => default_layer
+                    .as_ref()
+                    .and_then(|ref_layer| self.font.project.document_layer(&glyph, ref_layer))
+                    .and_then(|reference| {
+                        transaction.draft_mut().match_contour_structure(reference).ok()
+                    })
+                    .unwrap_or(false),
+                _ => false,
+            };
+            if changed {
+                transactions.push(transaction);
+                changed_names.push(glyph);
+            }
+        }
+        if transactions.is_empty() {
+            self.note = format!("No changes needed for {}", operation.replace('_', " "));
+            return 0;
+        }
+        let count = transactions.len();
+        let label = format!("QA fix: {}", operation.replace('_', " "));
+        match self
+            .font
+            .project
+            .commit_document_layer_group(label, transactions)
+        {
+            Ok(Some((group, change))) => {
+                self.font.project.compute_compat();
+                self.record_document_group(group, &change, DocumentGroupScope::Document);
+                self.after_font_change(&changed_names);
+                self.note = format!(
+                    "Fixed {count} glyph(s) with {} · re-run QA to verify",
+                    operation.replace('_', " ")
+                );
+                count
+            }
+            Ok(None) => 0,
+            Err(error) => {
+                self.note = format!("QA fix failed: {error}");
+                0
+            }
+        }
+    }
+
     /// Update the font-wide feature draft without applying it.
     pub(crate) fn edit_features(&mut self, value: String) {
         self.inspector.features_buf = value;
@@ -2465,6 +2549,41 @@ unitsPerEm = 1000;
         assert_eq!(moved[1].point.x, 130.0);
         assert_eq!(moved[2].point.x, 265.0);
         assert_eq!(moved[3].point.x, 400.0);
+
+        std::fs::remove_dir_all(&path).ok();
+    }
+
+    #[test]
+    fn qa_remediation_corrects_contour_direction_and_undoes() {
+        let path = disposable_font("qa-remediation");
+        let mut font = norad::Font::new();
+        let mut glyph = norad::Glyph::new("A");
+        glyph.width = 600.0;
+        // Clockwise outer square (PostScript UFO expects counter-clockwise).
+        let mut contour = norad::Contour::default();
+        for (x, y) in [(50.0, 0.0), (50.0, 700.0), (550.0, 700.0), (550.0, 0.0)] {
+            contour.points.push(norad::ContourPoint::new(
+                x,
+                y,
+                norad::PointType::Line,
+                false,
+                None,
+                None,
+            ));
+        }
+        glyph.contours.push(contour);
+        font.default_layer_mut().insert_glyph(glyph);
+        font.save(&path).expect("save qa remediation fixture");
+
+        let mut app = Workspace::open(&path).expect("open qa remediation fixture");
+        let fixed = app.apply_qa_remediation("correct_contour_direction", vec!["A".into()]);
+        assert_eq!(fixed, 1);
+        assert!(app.note.contains("Fixed 1 glyph(s)"));
+        // Re-running is a no-op once contour direction is already correct.
+        assert_eq!(
+            app.apply_qa_remediation("correct_contour_direction", vec!["A".into()]),
+            0
+        );
 
         std::fs::remove_dir_all(&path).ok();
     }

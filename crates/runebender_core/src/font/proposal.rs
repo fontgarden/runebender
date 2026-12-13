@@ -729,6 +729,23 @@ pub fn discard_project(
     Ok(summary.glyphs.len())
 }
 
+/// Remove a single glyph from a canonical proposal without discarding the remaining glyphs.
+pub fn discard_project_glyph(
+    project: &mut Project,
+    source: SourceId,
+    task: &str,
+    glyph: &str,
+) -> Result<bool, ProposalError> {
+    let summary = find_project(project, source, task)?;
+    if !summary.glyphs.iter().any(|name| name == glyph) {
+        return Ok(false);
+    }
+    let layer = proposal_layer(source, task);
+    project
+        .consume_proposal_glyphs(&layer, &[glyph.to_owned()])
+        .map_err(project_error)
+}
+
 /// Adopt one external UFO proposal layer into canonical project state.
 ///
 /// The external layer is decoded once at this named boundary. Missing foreground glyphs and an

@@ -112,11 +112,9 @@ pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
     });
     let actions = comparison.proposal_task.as_ref().map(|task| {
         let task = task.clone();
-        let discard_label = if comparison.proposal_glyph_count > 1 {
-            format!(
-                "Discard proposal ({} glyphs)",
-                comparison.proposal_glyph_count
-            )
+        let multi = comparison.proposal_glyph_count > 1;
+        let discard_label = if multi {
+            format!("Discard all ({})", comparison.proposal_glyph_count)
         } else {
             "Discard proposal".into()
         };
@@ -132,6 +130,17 @@ pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 ))
                 .dims(Dimensions::new(Dim::Fixed(Length::ZERO), Dim::Auto))
                 .flex(1.0),
+                multi.then(|| {
+                    sized_box(page::action(
+                        pal,
+                        "Reject glyph".into(),
+                        false,
+                        false,
+                        Workspace::reject_review_glyph,
+                    ))
+                    .dims(Dimensions::new(Dim::Fixed(Length::ZERO), Dim::Auto))
+                    .flex(1.0)
+                }),
                 sized_box(page::action(pal, discard_label, false, false, move |app| {
                     app.discard_proposal(&task);
                 }))

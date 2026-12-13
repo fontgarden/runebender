@@ -124,9 +124,9 @@ impl CanonicalFontMetrics {
             .into_iter()
             .flatten()
         {
-            for pair in list.chunks_exact(2) {
-                let lo = pair[0].min(pair[1]);
-                let hi = pair[0].max(pair[1]);
+            for &[a, b] in list.as_chunks::<2>().0 {
+                let lo = a.min(b);
+                let hi = a.max(b);
                 if lo.is_finite() && hi.is_finite() && hi > lo {
                     zones.push((lo, hi));
                 }

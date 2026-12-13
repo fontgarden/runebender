@@ -955,6 +955,33 @@ impl Workspace {
         self.refresh_proposals();
     }
 
+    /// Drop one glyph from a multi-glyph waiting proposal without discarding the rest of the task.
+    pub(crate) fn discard_proposal_glyph(&mut self, task: &str, glyph: &str) {
+        let Some(source) = self.font.project.source_id(self.font.active()) else {
+            self.note = "The active source is unavailable".into();
+            return;
+        };
+        match proposal::discard_project_glyph(&mut self.font.project, source, task, glyph) {
+            Ok(true) => {
+                self.modified = true;
+                self.note = format!("Rejected proposed glyph {glyph}");
+            }
+            Ok(false) => {}
+            Err(e) => self.note = format!("{e}"),
+        }
+        self.refresh_proposals();
+        if self.ai_tools.ai.preview_task.as_deref() == Some(task)
+            && !self
+                .ai_tools
+                .ai
+                .proposals
+                .iter()
+                .any(|proposal| proposal.task == task)
+        {
+            self.ai_tools.ai.preview_task = None;
+        }
+    }
+
     /// The font changed under the cache: rebuild the cells, and the
     /// open session when its glyph was one of them.
     pub(crate) fn after_font_change(&mut self, names: &[String]) {
