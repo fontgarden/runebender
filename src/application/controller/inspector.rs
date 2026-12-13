@@ -146,6 +146,27 @@ impl Workspace {
             }
             list
         };
+        let vertical_metrics = self
+            .session
+            .canonical_address()
+            .and_then(|address| {
+                self.font
+                    .project
+                    .document_layer(&address.glyph, &address.layer)
+            })
+            .and_then(|layer| {
+                let h = layer.height();
+                let o = layer.vertical_origin();
+                (h > 0.0 || o.is_some()).then_some((h, o))
+            });
+        let glyph_cp = self
+            .font
+            .glyphs
+            .iter()
+            .find(|g| g.name == self.session.glyph_name)
+            .and_then(|g| g.codepoint);
+        let cjkv_em_box =
+            vertical_metrics.is_some() || is_cjkv_glyph(&self.session.glyph_name, glyph_cp);
         modes::glyph_editor::Underlay {
             background,
             reference,
@@ -167,23 +188,13 @@ impl Workspace {
             mark_cloud,
             proposal,
             brush_candidate,
+            offset_preview: self.live_offset_preview(),
             image: self.placed_image(),
             guidelines,
             alignment_zones: self.font.font_info().metrics.alignment_zone_pairs(),
             incompatible: self.font.glyph_is_incompatible(&self.session.glyph_name),
-            vertical_metrics: self
-                .session
-                .canonical_address()
-                .and_then(|address| {
-                    self.font
-                        .project
-                        .document_layer(&address.glyph, &address.layer)
-                })
-                .and_then(|layer| {
-                    let h = layer.height();
-                    let o = layer.vertical_origin();
-                    (h > 0.0 || o.is_some()).then_some((h, o))
-                }),
+            vertical_metrics,
+            cjkv_em_box,
         }
     }
 
@@ -1493,6 +1504,71 @@ impl Workspace {
         self.finish_font_data_history(history, "feature text");
         self.inspector.features_status = Some(Self::feature_verdict_status("Applied", verdict));
     }
+
+    /// Compute a live preview outline when `Offset ±` or `Stroke` holds a non-zero numeric draft.
+    pub(crate) fn live_offset_preview(&self) -> Option<Arc<kurbo::BezPath>> {
+        let offset = self
+            .inspector
+            .offset_buf
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v != 0.0 && v.abs() <= 200.0);
+        let stroke = self
+            .inspector
+            .stroke_buf
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 400.0);
+        if offset.is_none() && stroke.is_none() {
+            return None;
+        }
+        let layer = self.session.current_layer()?;
+        let contours: Vec<kurbo::BezPath> = layer
+            .contours()
+            .map(runebender::outline::glyph_paths::ordinary_contour_to_bezpath)
+            .filter(|p| !p.is_empty())
+            .collect();
+        if contours.is_empty() {
+            return None;
+        }
+        let mut combined = kurbo::BezPath::new();
+        if let Some(delta) = offset {
+            for p in runebender::outline::effects::offset_paths(&contours, delta)? {
+                combined.extend(p.elements().iter().copied());
+            }
+        } else if let Some(width) = stroke {
+            for c in &contours {
+                for p in runebender::outline::effects::expanded_stroke_paths(c, width) {
+                    combined.extend(p.elements().iter().copied());
+                }
+            }
+        }
+        (!combined.is_empty()).then(|| Arc::new(combined))
+    }
+}
+
+/// Whether a glyph belongs to Japanese Kana, Han, Hangul, or CJK punctuation and should display
+/// the ideographic em-box and ICF optical guides on the edit canvas.
+fn is_cjkv_glyph(name: &str, codepoint: Option<char>) -> bool {
+    if let Some(c) = codepoint {
+        let code = c as u32;
+        if matches!(
+            code,
+            0x3000..=0x30FF
+                | 0x31F0..=0x31FF
+                | 0x3400..=0x4DBF
+                | 0x4E00..=0x9FFF
+                | 0xAC00..=0xD7AF
+                | 0xF900..=0xFAFF
+                | 0xFF00..=0xFFEF
+        ) {
+            return true;
+        }
+    }
+    let base = name.split('.').next().unwrap_or(name);
+    base.ends_with("-hira") || base.ends_with("-kata") || base.ends_with("-kana")
 }
 
 #[cfg(test)]

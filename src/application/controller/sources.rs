@@ -336,6 +336,298 @@ impl Workspace {
             .iter()
             .any(|row| row.editing && !row.master)
     }
+
+    /// Current preview location normalized to Designspace axes (`-1.0..=1.0`).
+    fn normalized_preview_location(&self) -> std::collections::HashMap<String, f64> {
+        let mut loc = std::collections::HashMap::new();
+        for (index, axis) in self.font.axes.iter().enumerate() {
+            let value = self.axis_values.get(index).copied().unwrap_or(axis.default);
+            loc.insert(axis.name.clone(), axis.user_to_normalized(value));
+        }
+        loc
+    }
+
+    /// Add an interpolated master at the current preview location with full undo.
+    pub(crate) fn add_interpolated_master_here(&mut self) {
+        let name = self.inspector.designspace.master_name_buf.trim().to_owned();
+        if name.is_empty() {
+            self.note = "Enter a master name first".into();
+            return;
+        }
+        let filename = format!("{}.ufo", name.replace(' ', ""));
+        let location = self.normalized_preview_location();
+        self.park();
+        match self
+            .font
+            .project
+            .add_interpolated_source(&name, &filename, &location)
+        {
+            Ok(id) => {
+                self.inspector.designspace.master_name_buf.clear();
+                self.modified = true;
+                self.refresh_source_views();
+                if let Some(index) = self.font.project.source_index(id) {
+                    self.set_master(index);
+                }
+                self.note = format!("Added interpolated master {name}");
+            }
+            Err(error) => self.note = format!("Add master failed: {error}"),
+        }
+    }
+
+    /// Reorder the active master up (`-1`) or down (`+1`) in the Designspace with full undo.
+    pub(crate) fn move_active_master(&mut self, delta: isize) {
+        let count = self.font.master_count();
+        let active = self.font.active();
+        let target = active.saturating_add_signed(delta);
+        if target == active || target >= count {
+            return;
+        }
+        let Some(id) = self.font.project.source_id(active) else {
+            return;
+        };
+        self.park();
+        match self.font.project.move_source(id, target) {
+            Ok(true) => {
+                self.modified = true;
+                self.refresh_source_views();
+                self.set_master(target);
+                self.note = format!("Moved master to position {}", target + 1);
+            }
+            Ok(false) => {}
+            Err(error) => self.note = format!("Move master failed: {error}"),
+        }
+    }
+
+    /// Remove the active master from the Designspace (without deleting its UFO directory).
+    pub(crate) fn remove_active_master(&mut self) {
+        if self.font.master_count() <= 1 {
+            self.note = "Cannot remove the only master".into();
+            return;
+        }
+        let active = self.font.active();
+        let Some(id) = self.font.project.source_id(active) else {
+            return;
+        };
+        self.park();
+        match self.font.project.remove_source(id) {
+            Ok(()) => {
+                self.modified = true;
+                self.refresh_source_views();
+                let next = active.min(self.font.master_count().saturating_sub(1));
+                self.set_master(next);
+                self.note = "Removed master from Designspace".into();
+            }
+            Err(error) => self.note = format!("Remove master failed: {error}"),
+        }
+    }
+
+    /// Add a named instance at the current preview location with full undo.
+    pub(crate) fn add_designspace_instance_here(&mut self) {
+        let name = self
+            .inspector
+            .designspace
+            .instance_name_buf
+            .trim()
+            .to_owned();
+        if name.is_empty() {
+            self.note = "Enter an instance style name first".into();
+            return;
+        }
+        let location = self.normalized_preview_location();
+        match self.font.project.add_instance(&name, &location) {
+            Ok(_) => {
+                self.inspector.designspace.instance_name_buf.clear();
+                self.modified = true;
+                self.note = format!("Added named instance {name}");
+            }
+            Err(error) => self.note = format!("Add instance failed: {error}"),
+        }
+    }
+
+    /// Jump the live axis preview to a named instance's location.
+    pub(crate) fn jump_to_designspace_instance(&mut self, index: usize) {
+        let Some((_, location)) = self.font.project.instances().get(index).cloned() else {
+            return;
+        };
+        let values: Vec<f64> = self
+            .font
+            .axes
+            .iter()
+            .map(|axis| {
+                let norm = location.get(&axis.name).copied().unwrap_or(0.0);
+                axis.normalized_to_user(norm)
+            })
+            .collect();
+        self.axis_values = values;
+        self.apply_axis_values(true, true);
+    }
+
+    /// Remove a named instance by stable identity with full undo.
+    pub(crate) fn remove_designspace_instance(
+        &mut self,
+        id: runebender::font::model::designspace::InstanceId,
+    ) {
+        match self.font.project.remove_instance(id) {
+            Ok(true) => {
+                self.modified = true;
+                self.note = "Removed named instance".into();
+            }
+            Ok(false) => {}
+            Err(error) => self.note = format!("Remove instance failed: {error}"),
+        }
+    }
+
+    /// Select which axis is being edited in the `avar` mapping field and sync its text buffer.
+    pub(crate) fn select_designspace_map_axis(&mut self, index: usize) {
+        self.inspector.designspace.axis_map_axis = index;
+        self.inspector.designspace.axis_map_buf = self
+            .font
+            .project
+            .document_designspace()
+            .and_then(|ds| ds.axes().get(index))
+            .map(|axis| format_axis_map(&axis.coordinates.map))
+            .unwrap_or_default();
+    }
+
+    /// Parse and commit the `avar` mapping buffer (`user=design, ...`) for the selected axis.
+    pub(crate) fn commit_designspace_axis_map(&mut self, text: String) {
+        self.inspector.designspace.axis_map_buf = text.clone();
+        let axis_index = self.inspector.designspace.axis_map_axis;
+        let Some(axis_id) = self
+            .font
+            .project
+            .document_designspace()
+            .and_then(|ds| ds.axes().get(axis_index))
+            .map(|axis| axis.id())
+        else {
+            return;
+        };
+        let map = match parse_axis_map(&text) {
+            Ok(map) => map,
+            Err(error) => {
+                self.note = error;
+                return;
+            }
+        };
+        match self.font.project.set_axis_map(axis_id, map) {
+            Ok(true) => {
+                self.modified = true;
+                self.refresh_source_views();
+                self.note = "Updated axis avar mapping".into();
+            }
+            Ok(false) => {}
+            Err(error) => self.note = format!("Axis map failed: {error}"),
+        }
+    }
+
+    /// Add a Designspace `<rule>` (bracket-layer conditional substitution) on the selected axis.
+    pub(crate) fn add_designspace_rule(&mut self) {
+        let axis_index = self.inspector.designspace.axis_map_axis;
+        let Some(axis_id) = self
+            .font
+            .project
+            .document_designspace()
+            .and_then(|ds| ds.axes().get(axis_index))
+            .map(|axis| axis.id())
+        else {
+            return;
+        };
+        let from = self.inspector.designspace.rule_from_buf.trim().to_owned();
+        let to = self.inspector.designspace.rule_to_buf.trim().to_owned();
+        let min_txt = self.inspector.designspace.rule_min_buf.trim().to_owned();
+        let max_txt = self.inspector.designspace.rule_max_buf.trim().to_owned();
+        let minimum = if min_txt.is_empty() {
+            None
+        } else if let Ok(v) = min_txt.parse::<f64>()
+            && v.is_finite()
+        {
+            Some(v)
+        } else {
+            self.note = "Rule min must be a number".into();
+            return;
+        };
+        let maximum = if max_txt.is_empty() {
+            None
+        } else if let Ok(v) = max_txt.parse::<f64>()
+            && v.is_finite()
+        {
+            Some(v)
+        } else {
+            self.note = "Rule max must be a number".into();
+            return;
+        };
+        let name = format!("{from} -> {to}");
+        match self
+            .font
+            .project
+            .add_rule(&name, axis_id, minimum, maximum, &from, &to)
+        {
+            Ok(_) => {
+                self.inspector.designspace.rule_from_buf.clear();
+                self.inspector.designspace.rule_to_buf.clear();
+                self.modified = true;
+                self.apply_axis_values(true, false);
+                self.note = format!("Added bracket rule {name}");
+            }
+            Err(error) => self.note = format!("Add rule failed: {error}"),
+        }
+    }
+
+    /// Remove a Designspace `<rule>` by stable identity with full undo.
+    pub(crate) fn remove_designspace_rule(
+        &mut self,
+        id: runebender::font::model::designspace::RuleId,
+    ) {
+        match self.font.project.remove_rule(id) {
+            Ok(true) => {
+                self.modified = true;
+                self.apply_axis_values(true, false);
+                self.note = "Removed Designspace rule".into();
+            }
+            Ok(false) => {}
+            Err(error) => self.note = format!("Remove rule failed: {error}"),
+        }
+    }
+}
+
+/// Format an axis's `(user, design)` `avar` pairs as `"400=400, 700=650"`.
+pub(crate) fn format_axis_map(map: &[(f64, f64)]) -> String {
+    map.iter()
+        .map(|(u, d)| format!("{u}={d}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Parse `"user=design, ..."` pairs into an `avar` axis map; empty string clears the map.
+pub(crate) fn parse_axis_map(text: &str) -> Result<Vec<(f64, f64)>, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut pairs = Vec::new();
+    for entry in trimmed.split(',') {
+        let part = entry.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let Some((u_str, d_str)) = part.split_once('=') else {
+            return Err(format!("Expected user=design pair, got '{part}'"));
+        };
+        let u = u_str
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("Invalid user coordinate '{u_str}'"))?;
+        let d = d_str
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("Invalid design coordinate '{d_str}'"))?;
+        if !u.is_finite() || !d.is_finite() {
+            return Err("Axis map coordinates must be finite".into());
+        }
+        pairs.push((u, d));
+    }
+    Ok(pairs)
 }
 
 #[cfg(test)]

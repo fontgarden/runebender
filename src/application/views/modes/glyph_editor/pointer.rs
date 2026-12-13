@@ -239,6 +239,8 @@ impl EditorWidget {
                     Drag::Image { .. }
                     | Drag::AdvanceLine
                     | Drag::LeftLine { .. }
+                    | Drag::VerticalOriginLine { .. }
+                    | Drag::VerticalAdvanceLine { .. }
                     | Drag::Component { .. }
                     | Drag::Points { .. }
                     | Drag::Marquee { .. }
@@ -289,6 +291,8 @@ impl EditorWidget {
                     | Drag::Lasso { .. }
                     | Drag::AdvanceLine
                     | Drag::LeftLine { .. }
+                    | Drag::VerticalOriginLine { .. }
+                    | Drag::VerticalAdvanceLine { .. }
                     | Drag::Enter { .. }
                     | Drag::Component { .. } => select::release(self, ctx, cancelled),
                     Drag::Pen { .. } => pen::release(self, ctx, cancelled),

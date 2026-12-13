@@ -149,6 +149,8 @@ pub(crate) struct Underlay {
     pub proposal: Option<Arc<kurbo::BezPath>>,
     /// A completed, unapplied Brush draft rendered without compiling the font.
     pub brush_candidate: Option<Arc<kurbo::BezPath>>,
+    /// Live preview of an uncommitted `Offset ±` or `Stroke` operation on the open glyph.
+    pub offset_preview: Option<Arc<kurbo::BezPath>>,
     /// The picture placed behind the glyph, such as a page of calligraphy to trace.
     pub image: Option<PlacedImage>,
     /// Font-wide (global) and glyph-local UFO guidelines.
@@ -159,6 +161,8 @@ pub(crate) struct Underlay {
     pub incompatible: bool,
     /// Authored `(vertical_advance, vertical_origin)` when set for CJKV vertical layout.
     pub vertical_metrics: Option<(f64, Option<f64>)>,
+    /// Show the CJKV em-box and ICF optical reference guides on the edit canvas.
+    pub cjkv_em_box: bool,
 }
 
 /// A decoded picture and where it sits on the canvas.

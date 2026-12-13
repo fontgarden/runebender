@@ -256,6 +256,21 @@ pub(crate) struct InspectorDrafts {
     pub(crate) features_status: Option<String>,
     /// Uncommitted Font Info & Advanced metric field drafts for the active master.
     pub(crate) font_info: FontInfoDrafts,
+    /// Uncommitted Designspace authoring drafts (masters, instances, avar maps, bracket rules).
+    pub(crate) designspace: DesignspaceDrafts,
+}
+
+/// Uncommitted drafts for the Designspace authoring inspector section.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DesignspaceDrafts {
+    pub(crate) master_name_buf: String,
+    pub(crate) instance_name_buf: String,
+    pub(crate) axis_map_axis: usize,
+    pub(crate) axis_map_buf: String,
+    pub(crate) rule_from_buf: String,
+    pub(crate) rule_to_buf: String,
+    pub(crate) rule_min_buf: String,
+    pub(crate) rule_max_buf: String,
 }
 
 /// Editable fields exposed by the Font Info and Advanced inspector sections.

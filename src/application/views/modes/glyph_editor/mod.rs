@@ -145,6 +145,10 @@ pub(crate) enum EditorEvent {
     ExitComponent,
     /// Open a glyph in a tab of its own, outside this text line.
     OpenGlyphTab(String),
+    /// Dragged the CJKV vertical origin horizontal metric line on the canvas.
+    SetVerticalOrigin(f64),
+    /// Dragged the CJKV vertical advance bottom metric line on the canvas.
+    SetVerticalAdvance(f64),
     /// Cmd+Z: the app undoes on the master's pile.
     Undo,
     /// Cmd+Shift+Z or Cmd+Y.
@@ -238,6 +242,15 @@ enum Drag {
     /// Dragging the left sidebearing line; carries the last cursor x (screen).
     LeftLine {
         last_x: f64,
+    },
+    /// Dragging the CJKV vertical origin horizontal line (`VORG`).
+    VerticalOriginLine {
+        value: f64,
+    },
+    /// Dragging the CJKV vertical advance bottom line (`v_org - v_adv`).
+    VerticalAdvanceLine {
+        origin_y: f64,
+        value: f64,
     },
 }
 

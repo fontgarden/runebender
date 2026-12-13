@@ -16,16 +16,24 @@ pub(in super::super) fn press(editor: &mut EditorWidget, ctx: &mut EventCtx<'_>,
     ctx.request_render();
 }
 
-/// Move the scan line to the pointer.
+/// Move the scan line to the pointer (Measure tool, or Ctrl+Alt quick-measure in Select mode).
 pub(in super::super) fn hover(
     editor: &mut EditorWidget,
     ctx: &mut EventCtx<'_>,
     glyph_design: Point,
     current: &PointerState,
 ) {
-    if editor.tool == Tool::Measure {
+    let quick_measure =
+        editor.tool == Tool::Select && current.modifiers.ctrl() && current.modifiers.alt();
+    if editor.tool == Tool::Measure || quick_measure {
         editor.hover = Some(glyph_design);
-        editor.hover_vertical = current.modifiers.alt();
+        editor.hover_vertical = if quick_measure {
+            current.modifiers.shift()
+        } else {
+            current.modifiers.alt()
+        };
+        ctx.request_render();
+    } else if editor.hover.take().is_some() {
         ctx.request_render();
     }
 }

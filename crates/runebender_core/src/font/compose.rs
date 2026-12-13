@@ -145,6 +145,8 @@ const SPACING_FALLBACK: &[(u32, u32)] = &[
     (0x030C, 0x02C7), // caron
     (0x0327, 0x00B8), // cedilla
     (0x0328, 0x02DB), // ogonek
+    (0x3099, 0x309B), // combining voiced sound mark -> spacing dakuten
+    (0x309A, 0x309C), // combining semi-voiced sound mark -> spacing handakuten
 ];
 
 /// Glyph names by codepoint, over the foreground. The first glyph
@@ -1029,5 +1031,53 @@ mod tests {
             plan_project(&project, SourceId(0), Some(&["Aacute.alt".into()]),).unwrap(),
             plan
         );
+    }
+
+    #[test]
+    fn kana_dakuten_and_handakuten_compose_from_spacing_marks() {
+        let mut font = Font::new();
+        let layer = font.default_layer_mut();
+        layer.insert_glyph(glyph(
+            "ka-hira",
+            1024.0,
+            Some('\u{304B}'),
+            &[("dakuten", 820.0, 740.0)],
+        ));
+        layer.insert_glyph(glyph(
+            "voiced-kana",
+            1024.0,
+            Some('\u{309B}'),
+            &[("_dakuten", 120.0, 680.0)],
+        ));
+        layer.insert_glyph(glyph("ga-hira", 1024.0, Some('\u{304C}'), &[]));
+        layer.insert_glyph(glyph(
+            "ha-kata",
+            1024.0,
+            Some('\u{30CF}'),
+            &[("handakuten", 840.0, 760.0)],
+        ));
+        layer.insert_glyph(glyph(
+            "semivoiced-kana",
+            1024.0,
+            Some('\u{309C}'),
+            &[("_handakuten", 140.0, 700.0)],
+        ));
+        layer.insert_glyph(glyph("pa-kata", 1024.0, Some('\u{30D1}'), &[]));
+
+        let (ga_glyph, ga_derived) = derive(&font, "ga-hira").expect("ga-hira composes");
+        assert_eq!(ga_derived.recipe.source, RecipeSource::Unicode);
+        assert_eq!(ga_derived.recipe.base, "ka-hira");
+        assert_eq!(ga_derived.recipe.marks, ["voiced-kana"]);
+        assert_eq!(ga_glyph.components.len(), 2);
+        assert_eq!(ga_glyph.components[1].transform.x_offset, 700.0);
+        assert_eq!(ga_glyph.components[1].transform.y_offset, 60.0);
+
+        let (pa_glyph, pa_derived) = derive(&font, "pa-kata").expect("pa-kata composes");
+        assert_eq!(pa_derived.recipe.source, RecipeSource::Unicode);
+        assert_eq!(pa_derived.recipe.base, "ha-kata");
+        assert_eq!(pa_derived.recipe.marks, ["semivoiced-kana"]);
+        assert_eq!(pa_glyph.components.len(), 2);
+        assert_eq!(pa_glyph.components[1].transform.x_offset, 700.0);
+        assert_eq!(pa_glyph.components[1].transform.y_offset, 60.0);
     }
 }

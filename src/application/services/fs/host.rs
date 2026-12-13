@@ -379,6 +379,7 @@ impl Workspace {
                         "Glyph",
                         "Editor Glyph",
                         "Font info",
+                        "Designspace",
                         "Dimensions",
                         "Advanced",
                         "Kerning",
@@ -461,6 +462,7 @@ impl Workspace {
                 features_edited: false,
                 features_status: None,
                 font_info: font_info_drafts,
+                designspace: crate::application::state::workspace::DesignspaceDrafts::default(),
             },
             session,
             interpolation:

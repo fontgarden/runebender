@@ -62,6 +62,27 @@ pub(in super::super) fn press(
             editor.drag = Drag::LeftLine { last_x: at.x };
             return;
         }
+        if let Some((v_adv, v_org)) = editor.underlay.vertical_metrics
+            && at.x >= lsb_x.min(adv_x) - 8.0
+            && at.x <= lsb_x.max(adv_x) + 8.0
+        {
+            let origin_y = v_org.unwrap_or(editor.session.metrics.ascender);
+            let org_sy = (affine * Point::new(0.0, origin_y)).y;
+            if (at.y - org_sy).abs() <= 4.0 {
+                editor.drag = Drag::VerticalOriginLine { value: origin_y };
+                return;
+            }
+            if v_adv > 0.0 {
+                let bot_sy = (affine * Point::new(0.0, origin_y - v_adv)).y;
+                if (at.y - bot_sy).abs() <= 4.0 {
+                    editor.drag = Drag::VerticalAdvanceLine {
+                        origin_y,
+                        value: v_adv,
+                    };
+                    return;
+                }
+            }
+        }
     }
     // An anchor selects and drags like a point, and wins over a point
     // under it.
@@ -216,6 +237,14 @@ pub(in super::super) fn drag(
                 ctx.request_render();
             }
         }
+        Drag::VerticalOriginLine { value } => {
+            *value = glyph_design.y.round();
+            ctx.request_render();
+        }
+        Drag::VerticalAdvanceLine { origin_y, value } => {
+            *value = (*origin_y - glyph_design.y).max(0.0).round();
+            ctx.request_render();
+        }
         Drag::Component { last } => {
             let design = glyph_design;
             let delta = design - *last;
@@ -344,6 +373,22 @@ pub(in super::super) fn release(
             editor.drag = Drag::None;
             editor.end_gesture(cancelled);
             editor.emit(ctx, !cancelled);
+        }
+        Drag::VerticalOriginLine { value } => {
+            let value = *value;
+            editor.drag = Drag::None;
+            if !cancelled {
+                ctx.submit_action::<EditorEvent>(EditorEvent::SetVerticalOrigin(value));
+            }
+            ctx.request_render();
+        }
+        Drag::VerticalAdvanceLine { value, .. } => {
+            let value = *value;
+            editor.drag = Drag::None;
+            if !cancelled {
+                ctx.submit_action::<EditorEvent>(EditorEvent::SetVerticalAdvance(value));
+            }
+            ctx.request_render();
         }
         Drag::Enter { .. } => editor.drag = Drag::None,
         Drag::Component { .. } => {

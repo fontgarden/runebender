@@ -3532,7 +3532,7 @@ impl Workspace {
         let _ = delay;
     }
 
-    fn apply_axis_values(&mut self, commit: bool, activate_master: bool) {
+    pub(crate) fn apply_axis_values(&mut self, commit: bool, activate_master: bool) {
         if activate_master
             && let Some(index) = self.font.master_index_at_location(&self.axis_values)
             && index != self.font.active()

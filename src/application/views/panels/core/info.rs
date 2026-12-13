@@ -288,6 +288,7 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         (!editing).then(|| {
             recipes::panel_stack((
                 font_info_section(app),
+                super::sections::designspace_section(app),
                 dimensions_section(app),
                 font_advanced_section(app),
             ))

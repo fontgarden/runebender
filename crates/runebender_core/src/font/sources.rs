@@ -15,7 +15,9 @@ use crate::font::LayerView;
 use crate::font::canonical_metadata::CanonicalFontMetadata;
 use crate::font::history::HistoryDirection;
 use crate::font::model::designspace::{
-    CanonicalLocation, InstanceId, SourceDescriptor, SourceOrderEntry, SparseSourceDescriptor,
+    AxisId, CanonicalCondition, CanonicalConditionSet, CanonicalInstance, CanonicalLocation,
+    CanonicalRule, CanonicalSubstitution, InstanceId, RuleId, SourceDescriptor, SourceOrderEntry,
+    SparseSourceDescriptor,
 };
 use crate::font::model::font_info::CanonicalFontInfo;
 use crate::font::variable::source_builder;
@@ -143,6 +145,7 @@ impl SourceFrame {
             .and_then(|active| source_ids.iter().position(|source| *source == active))
             .unwrap_or(0);
         project.rebuild_source_states(&sources, previous_ids, previous_sources)?;
+        project.refresh_axes_from_doc();
         project.refresh_instances_from_doc();
         project.finish_source_restore();
         Ok(())
@@ -672,6 +675,154 @@ impl Project {
         let before = SourceFrame::capture(self);
         self.install_source_designspace_edit(&designspace, replacement)?;
         self.refresh_instances_from_doc();
+        self.record_canonical_source_change(before);
+        Ok(true)
+    }
+
+    /// Rebuild cached axis projections from the canonical Designspace.
+    pub(super) fn refresh_axes_from_doc(&mut self) {
+        let Some(designspace) = self.document_designspace() else {
+            return;
+        };
+        self.axes = designspace
+            .axes()
+            .iter()
+            .map(|axis| AxisInfo {
+                name: axis.coordinates.name.clone(),
+                tag: axis.coordinates.tag.clone().into(),
+                min: axis.design_minimum(),
+                default: axis.design_default(),
+                max: axis.design_maximum(),
+                user: axis.coordinates.clone(),
+            })
+            .collect();
+    }
+
+    /// Update an axis's user-to-design (`avar`) piecewise-linear mapping with full undo.
+    pub fn set_axis_map(&mut self, id: AxisId, map: Vec<(f64, f64)>) -> Result<bool, String> {
+        let designspace = self
+            .begin_source_designspace_edit()
+            .ok_or("not a Designspace")?;
+        let mut replacement = designspace.clone();
+        let changed = replacement.edit_checked(|draft| {
+            let axis = draft.axis_mut(id).ok_or("unknown axis identity")?;
+            axis.set_map(map);
+            axis.coordinates.validate()
+        })?;
+        if !changed {
+            return Ok(false);
+        }
+        let before = SourceFrame::capture(self);
+        self.install_source_designspace_edit(&designspace, replacement)?;
+        self.refresh_axes_from_doc();
+        if let Some(doc) = self.document_designspace().cloned() {
+            let sources = doc
+                .full_source_order()
+                .filter_map(|sid| doc.sources().iter().find(|s| s.id() == sid))
+                .collect::<Vec<_>>();
+            if let Ok(locs) = sources
+                .iter()
+                .map(|s| s.location.to_normalized(doc.axes()))
+                .collect::<Result<Vec<_>, _>>()
+            {
+                self.master_locations = locs;
+            }
+        }
+        self.refresh_instances_from_doc();
+        self.record_canonical_source_change(before);
+        Ok(true)
+    }
+
+    /// Add one named instance at a normalized location in the canonical Designspace.
+    pub fn add_instance(
+        &mut self,
+        style_name: &str,
+        location: &Location,
+    ) -> Result<InstanceId, String> {
+        let trimmed = style_name.trim();
+        if trimmed.is_empty() {
+            return Err("instance name must not be empty".into());
+        }
+        let designspace = self
+            .begin_source_designspace_edit()
+            .ok_or("not a Designspace")?;
+        let exact = CanonicalLocation::from_normalized(location, designspace.axes())?;
+        let id = designspace.next_instance_id();
+        let mut replacement = designspace.clone();
+        replacement.edit_checked(|draft| {
+            draft.insert_instance(CanonicalInstance::new(id, trimmed.to_owned(), exact))
+        })?;
+        let before = SourceFrame::capture(self);
+        self.install_source_designspace_edit(&designspace, replacement)?;
+        self.refresh_instances_from_doc();
+        self.record_canonical_source_change(before);
+        Ok(id)
+    }
+
+    /// Add a Designspace `<rule>` (bracket-layer conditional substitution) with full undo.
+    pub fn add_rule(
+        &mut self,
+        name: &str,
+        axis_id: AxisId,
+        minimum: Option<f64>,
+        maximum: Option<f64>,
+        from_glyph: &str,
+        to_glyph: &str,
+    ) -> Result<RuleId, String> {
+        let from = from_glyph.trim();
+        let to = to_glyph.trim();
+        if from.is_empty() || to.is_empty() {
+            return Err("rule substitution requires both source and replacement glyph names".into());
+        }
+        if minimum.is_none() && maximum.is_none() {
+            return Err("rule condition requires at least a minimum or maximum bound".into());
+        }
+        let designspace = self
+            .begin_source_designspace_edit()
+            .ok_or("not a Designspace")?;
+        let id = designspace.next_rule_id();
+        let rule_name = (!name.trim().is_empty()).then(|| name.trim().to_owned());
+        let condition_set = CanonicalConditionSet {
+            conditions: vec![CanonicalCondition {
+                axis: axis_id,
+                minimum,
+                maximum,
+            }],
+        };
+        let substitution = CanonicalSubstitution {
+            name: from.to_owned(),
+            replacement: to.to_owned(),
+        };
+        let mut replacement = designspace.clone();
+        replacement.edit_checked(|draft| {
+            draft.insert_rule(CanonicalRule::new(
+                id,
+                rule_name,
+                vec![condition_set],
+                vec![substitution],
+            ))
+        })?;
+        let before = SourceFrame::capture(self);
+        self.install_source_designspace_edit(&designspace, replacement)?;
+        self.record_canonical_source_change(before);
+        Ok(id)
+    }
+
+    /// Remove one Designspace `<rule>` by stable identity with full undo.
+    pub fn remove_rule(&mut self, id: RuleId) -> Result<bool, String> {
+        let designspace = self
+            .begin_source_designspace_edit()
+            .ok_or("not a Designspace")?;
+        if !designspace.rules().iter().any(|rule| rule.id() == id) {
+            return Ok(false);
+        }
+        let mut replacement = designspace.clone();
+        replacement.edit_checked(|draft| {
+            draft.remove_rule(id).ok_or("missing rule")?;
+            Ok(())
+        })?;
+        let before = SourceFrame::capture(self);
+        self.install_source_designspace_edit(&designspace, replacement)?;
         self.record_canonical_source_change(before);
         Ok(true)
     }

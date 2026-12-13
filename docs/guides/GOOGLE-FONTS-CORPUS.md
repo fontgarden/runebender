@@ -48,11 +48,11 @@ An unchanged check ID can still hide a change in the number or severity of findi
 | [notosansdevanagari](https://github.com/notofonts/devanagari/tree/e123d230c160ebe949d731cc19017cdb354180d1) | passed | passed | — | 0 |
 | [notosansthai](https://github.com/notofonts/thai/tree/f8f3f024703f9d939d02f4e2fe16f1d5a39ca963) | passed | passed | — | 0 |
 | [oswald](https://github.com/googlefonts/OswaldFont/tree/89795261ac9eeb9aa8cd99f43982c4e4b0e53261) | passed | passed | — | 0 |
-| [rubik](https://github.com/googlefonts/rubik/tree/9167c98fa8699d75ee51769eba20d81beb16bcb5) | passed | passed | googlefonts/STAT/axisregistry, googlefonts/STAT/compulsory_axis_values | 0 |
+| [rubik](https://github.com/googlefonts/rubik/tree/9167c98fa8699d75ee51769eba20d81beb16bcb5) | passed | passed | — (cleared STAT checks) | 0 |
 | [figtree](https://github.com/googlefonts/figtree/tree/032dfa7fe219ef3a02890d6d3add84eacc9aebfe) | passed | passed | — | 0 |
 | [literata](https://github.com/googlefonts/literata/tree/0c2761b727a1b3a7cffd313c37f0f5163dfc7a63) | passed | passed | — | 0 |
 | [commissioner](https://github.com/googlefonts/Commissioner/tree/7fbf3f7d183e3b211a1a027ce8de44f41a87e8c1) | passed | passed | — | 0 |
-| [readexpro](https://github.com/googlefonts/readexpro/tree/563dfbb36ae45e52ec50829b016ce724ac2fca70) | passed | passed | googlefonts/STAT/compulsory_axis_values | 0 |
+| [readexpro](https://github.com/googlefonts/readexpro/tree/563dfbb36ae45e52ec50829b016ce724ac2fca70) | passed | passed | googlefonts/font_names (cleared STAT/compulsory_axis_values) | 0 |
 | [montserrat](https://github.com/JulietaUla/Montserrat/tree/cc8daf2e7085006b9c112542fc82b58afc13521d) | passed | passed | — | 0 |
 | [quicksand](https://github.com/googlefonts/QuicksandFamily/tree/02ead1c009102a433b9cd155f611df1e5f49bd9c) | passed | passed | — | 0 |
 | [outfit](https://github.com/googlefonts/Outfit-Fonts/tree/902773808eb372f70fb34e8946dd1ffe604efc79) | passed | passed | — | 0 |

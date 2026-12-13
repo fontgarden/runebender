@@ -390,10 +390,12 @@ pub(crate) fn shaping_section(app: &Workspace) -> impl WidgetView<Workspace> + u
         ("Auto", None),
     ];
     const FEATURES: [&str; 5] = ["liga", "rlig", "kern", "mark", "mkmk"];
-    const LOCALES: [(&str, Option<&str>, Option<&str>); 3] = [
+    const CJK_FEATURES: [&str; 5] = ["vert", "vrt2", "palt", "vpal", "halt"];
+    const LOCALES: [(&str, Option<&str>, Option<&str>); 4] = [
         ("Auto", None, None),
         ("Arabic", Some("arab"), Some("ar")),
         ("Urdu", Some("arab"), Some("ur")),
+        ("Japanese", Some("kana"), Some("ja")),
     ];
     let mut groups = vec![Group::new(
         "",
@@ -426,6 +428,24 @@ pub(crate) fn shaping_section(app: &Workspace) -> impl WidgetView<Workspace> + u
                         app.text_feature_overrides.remove(tag);
                     } else {
                         app.text_feature_overrides.insert(tag.into(), false);
+                    }
+                }),
+            },
+            Row::ToggleChips {
+                items: CJK_FEATURES
+                    .map(|tag| {
+                        (
+                            tag.into(),
+                            app.text_feature_overrides.get(tag) == Some(&true),
+                        )
+                    })
+                    .into(),
+                on_toggle: Arc::new(|app, index| {
+                    let tag = CJK_FEATURES[index];
+                    if app.text_feature_overrides.get(tag) == Some(&true) {
+                        app.text_feature_overrides.remove(tag);
+                    } else {
+                        app.text_feature_overrides.insert(tag.into(), true);
                     }
                 }),
             },
@@ -801,6 +821,205 @@ pub(crate) fn mark_section(app: &Workspace) -> impl WidgetView<Workspace> + use<
         vec![Group::new("", vec![mark_row(app)])],
     )
     .mount()
+}
+
+/// Editable Designspace structure: masters, named instances, `avar` axis maps, and bracket rules.
+pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    let ds = app.font.project.document_designspace()?;
+    let mut groups = Vec::new();
+
+    // 1. Masters: add interpolated master at preview location, reorder, remove.
+    let active = app.font.active();
+    let count = app.font.master_count();
+    let master_rows = vec![
+        Row::field(
+            TextField::new(
+                "New Master",
+                "Style name",
+                app.inspector.designspace.master_name_buf.clone(),
+                |app, value| app.inspector.designspace.master_name_buf = value,
+            )
+            .on_enter(|app, value| {
+                app.inspector.designspace.master_name_buf = value;
+                app.add_interpolated_master_here();
+            }),
+        ),
+        Row::Secondary {
+            text: "Add Interpolated Master Here".into(),
+            on_click: click(Workspace::add_interpolated_master_here),
+        },
+        Row::ButtonRow([
+            RowButton::new("Move Up", |app| app.move_active_master(-1)),
+            RowButton::new("Move Down", |app| app.move_active_master(1)),
+        ])
+        .enabled(count > 1),
+        Row::Secondary {
+            text: "Remove Active Master".into(),
+            on_click: click(Workspace::remove_active_master),
+        }
+        .enabled(count > 1 && active < count),
+    ];
+    groups.push(Group::new("Masters", master_rows));
+
+    // 2. Named Instances: jump to location, add at current preview, remove.
+    let mut inst_rows = Vec::new();
+    let inst_items: Vec<ActionItem> = ds
+        .instances()
+        .iter()
+        .enumerate()
+        .map(|(index, instance)| {
+            let id = instance.id();
+            ActionItem {
+                name: instance.display_name().to_owned(),
+                detail: String::new(),
+                selected: false,
+                on_click: click(move |app| app.jump_to_designspace_instance(index)),
+                action: Some(ActionIcon {
+                    icon: "close",
+                    label: "Remove instance".into(),
+                    on_click: click(move |app| app.remove_designspace_instance(id)),
+                }),
+            }
+        })
+        .collect();
+    if !inst_items.is_empty() {
+        inst_rows.push(Row::ActionList(inst_items));
+    }
+    inst_rows.push(Row::field(
+        TextField::new(
+            "New Instance",
+            "Style name",
+            app.inspector.designspace.instance_name_buf.clone(),
+            |app, value| app.inspector.designspace.instance_name_buf = value,
+        )
+        .on_enter(|app, value| {
+            app.inspector.designspace.instance_name_buf = value;
+            app.add_designspace_instance_here();
+        }),
+    ));
+    inst_rows.push(Row::Secondary {
+        text: "Add Instance Here".into(),
+        on_click: click(Workspace::add_designspace_instance_here),
+    });
+    groups.push(Group::new("Instances", inst_rows));
+
+    // 3. Axis avar mapping (`user=design, ...`) and Bracket Rules (`<rules>`).
+    if !ds.axes().is_empty() {
+        let axis_idx = app
+            .inspector
+            .designspace
+            .axis_map_axis
+            .min(ds.axes().len() - 1);
+        let axis_labels: Vec<String> = ds
+            .axes()
+            .iter()
+            .map(|a| a.coordinates.tag.clone())
+            .collect();
+        let current_map = if app.inspector.designspace.axis_map_buf.is_empty() {
+            crate::application::controller::sources::format_axis_map(
+                &ds.axes()[axis_idx].coordinates.map,
+            )
+        } else {
+            app.inspector.designspace.axis_map_buf.clone()
+        };
+        groups.push(Group::new(
+            "Axis Mapping (avar)",
+            vec![
+                Row::Chips {
+                    items: axis_labels,
+                    chosen: Some(axis_idx),
+                    on_pick: Arc::new(|app, index| app.select_designspace_map_axis(index)),
+                },
+                Row::field(
+                    TextField::new("Map", "400=400, 700=650", current_map, |app, value| {
+                        app.inspector.designspace.axis_map_buf = value;
+                    })
+                    .on_enter(Workspace::commit_designspace_axis_map),
+                ),
+            ],
+        ));
+
+        let mut rule_rows = Vec::new();
+        let rule_items: Vec<ActionItem> = ds
+            .rules()
+            .iter()
+            .map(|rule| {
+                let id = rule.id();
+                let label = rule.name.clone().unwrap_or_else(|| {
+                    rule.substitutions
+                        .first()
+                        .map_or_else(|| "Rule".into(), |s| format!("{} → {}", s.name, s.replacement))
+                });
+                let detail = rule
+                    .condition_sets
+                    .first()
+                    .and_then(|set| set.conditions.first())
+                    .map(|c| {
+                        let lo = c.minimum.map_or_else(|| "..".into(), |v| format!("{v}"));
+                        let hi = c.maximum.map_or_else(|| "..".into(), |v| format!("{v}"));
+                        format!("{lo}–{hi}")
+                    })
+                    .unwrap_or_default();
+                ActionItem {
+                    name: label,
+                    detail,
+                    selected: false,
+                    on_click: click(|_| {}),
+                    action: Some(ActionIcon {
+                        icon: "close",
+                        label: "Remove rule".into(),
+                        on_click: click(move |app| app.remove_designspace_rule(id)),
+                    }),
+                }
+            })
+            .collect();
+        if !rule_items.is_empty() {
+            rule_rows.push(Row::ActionList(rule_items));
+        }
+        rule_rows.push(Row::FieldRow {
+            caption: "Bracket Rule (From · To)",
+            fields: [
+                TextField::new(
+                    "From",
+                    "dollar",
+                    app.inspector.designspace.rule_from_buf.clone(),
+                    |app, value| app.inspector.designspace.rule_from_buf = value,
+                ),
+                TextField::new(
+                    "To",
+                    "dollar.bold",
+                    app.inspector.designspace.rule_to_buf.clone(),
+                    |app, value| app.inspector.designspace.rule_to_buf = value,
+                ),
+            ],
+            third: None,
+        });
+        rule_rows.push(Row::FieldRow {
+            caption: "Range (Min · Max)",
+            fields: [
+                TextField::new(
+                    "Min",
+                    "min",
+                    app.inspector.designspace.rule_min_buf.clone(),
+                    |app, value| app.inspector.designspace.rule_min_buf = value,
+                ),
+                TextField::new(
+                    "Max",
+                    "max",
+                    app.inspector.designspace.rule_max_buf.clone(),
+                    |app, value| app.inspector.designspace.rule_max_buf = value,
+                ),
+            ],
+            third: None,
+        });
+        rule_rows.push(Row::Secondary {
+            text: "Add Bracket Rule".into(),
+            on_click: click(Workspace::add_designspace_rule),
+        });
+        groups.push(Group::new("Bracket Rules", rule_rows));
+    }
+
+    Some(section_of(app, "Designspace", "Designspace", groups).mount())
 }
 
 /// Editable names and design metrics for the active master.

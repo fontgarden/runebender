@@ -452,6 +452,23 @@ impl EditorWidget {
                 )
                 .draw();
         }
+        if let Some(preview) = &self.underlay.offset_preview {
+            let path = affine * (**preview).clone();
+            painter
+                .fill(
+                    &path,
+                    pal.role("accent")
+                        .with_alpha(crate::application::design::Alpha::Underlay.value()),
+                )
+                .draw();
+            painter
+                .stroke(
+                    &path,
+                    &Stroke::new(pal.stroke_emphasis).with_dashes(0.0, [5.0, 4.0]),
+                    pal.role("accent"),
+                )
+                .draw();
+        }
     }
 
     /// Paint the outlines of the other layers and masters whose eye is on.
@@ -647,8 +664,48 @@ impl EditorWidget {
                 }
             }
         }
-        // Paint authored CJKV vertical origin and vertical advance guides when set.
-        if !neural && let Some((v_adv, v_org)) = self.underlay.vertical_metrics {
+        // Paint CJKV em-box and ICF (Ideographic Character Face) optical reference guides.
+        if !neural && self.underlay.cjkv_em_box && advance > 0.0 && m.upm > 0.0 {
+            let em_top = m.ascender;
+            let em_bot = em_top - m.upm;
+            let inset_x = advance * 0.06;
+            let inset_y = m.upm * 0.06;
+            let icf_color = pal
+                .role("metricQuiet")
+                .with_alpha(crate::application::design::Alpha::Underlay.value() * 1.8);
+            let p_tl = frame_affine * Point::new(inset_x, em_top - inset_y);
+            let p_br = frame_affine * Point::new(advance - inset_x, em_bot + inset_y);
+            let icf_rect = Rect::new(
+                p_tl.x.min(p_br.x),
+                p_tl.y.min(p_br.y),
+                p_tl.x.max(p_br.x),
+                p_tl.y.max(p_br.y),
+            );
+            painter.stroke(icf_rect, &Stroke::new(rule), icf_color).draw();
+            // Subtle em-box center crosshair axes.
+            let cx = (frame_affine * Point::new(advance * 0.5, 0.0)).x;
+            let cy = (frame_affine * Point::new(0.0, (em_top + em_bot) * 0.5)).y;
+            let em_top_px = (frame_affine * Point::new(0.0, em_top)).y;
+            let em_bot_px = (frame_affine * Point::new(0.0, em_bot)).y;
+            let center_color = pal
+                .role("metricQuiet")
+                .with_alpha(crate::application::design::Alpha::Underlay.value());
+            painter.fill_rect(
+                vertical_rule_rect(cx, em_top_px, em_bot_px, rule),
+                center_color,
+            );
+            painter.fill_rect(horizontal_rule_rect(x0, x1, cy, rule), center_color);
+        }
+        // Paint authored CJKV vertical origin and vertical advance guides (with live drag override).
+        let active_vertical = match self.drag {
+            Drag::VerticalOriginLine { value } => {
+                let v_adv = self.underlay.vertical_metrics.map_or(0.0, |(a, _)| a);
+                Some((v_adv, Some(value)))
+            }
+            Drag::VerticalAdvanceLine { origin_y, value } => Some((value, Some(origin_y))),
+            _ => self.underlay.vertical_metrics,
+        };
+        if !neural && let Some((v_adv, v_org)) = active_vertical {
             let v_color = pal.role("metricQuiet");
             let origin_y = v_org.unwrap_or(m.ascender);
             let ys = if v_adv > 0.0 {
@@ -659,6 +716,16 @@ impl EditorWidget {
             for y in ys {
                 let sy = (frame_affine * Point::new(0.0, y)).y;
                 painter.fill_rect(horizontal_rule_rect(x0, x1, sy, rule), v_color);
+                // Small grab ticks on the frame edges indicate the line is draggable.
+                let tick = 5.0;
+                painter.fill_rect(
+                    Rect::new(x0.min(x1) - tick, sy - 1.5, x0.min(x1), sy + 1.5),
+                    v_color,
+                );
+                painter.fill_rect(
+                    Rect::new(x0.max(x1), sy - 1.5, x0.max(x1) + tick, sy + 1.5),
+                    v_color,
+                );
             }
         }
         for &y in levels.iter().filter(|_| !neural) {
@@ -1229,7 +1296,9 @@ impl EditorWidget {
 
     /// Paint what the active tool and the current drag show over the glyph, in order.
     fn paint_tool_overlays(&mut self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
-        if self.tool == Tool::Measure && self.interp.is_none() {
+        if (self.tool == Tool::Measure || (self.tool == Tool::Select && self.hover.is_some()))
+            && self.interp.is_none()
+        {
             self.paint_ruler(painter, affine);
         }
         self.paint_metaballs(painter, pal, affine);

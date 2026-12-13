@@ -181,6 +181,12 @@ impl CanonicalAxis {
     pub fn design_maximum(&self) -> f64 {
         self.coordinates.user_to_design(self.coordinates.max)
     }
+
+    /// Replace this axis's user-to-design (`avar`) mapping pairs.
+    pub fn set_map(&mut self, map: Vec<(f64, f64)>) {
+        self.map_was_present = !map.is_empty();
+        self.coordinates.map = map;
+    }
 }
 
 /// Which coordinate representation one Designspace dimension used.
@@ -396,6 +402,23 @@ pub struct CanonicalInstance {
 }
 
 impl CanonicalInstance {
+    /// Construct a new named instance with a stable identity.
+    pub fn new(id: InstanceId, style_name: String, location: CanonicalLocation) -> Self {
+        Self {
+            id,
+            family_name: None,
+            style_name: Some(style_name.clone()),
+            name: Some(style_name),
+            filename: None,
+            postscript_name: None,
+            style_map_family_name: None,
+            style_map_style_name: None,
+            location,
+            lib: plist::Dictionary::new(),
+            legacy_directives: Vec::new(),
+        }
+    }
+
     /// Stable identity retained across reorder and edits.
     pub fn id(&self) -> InstanceId {
         self.id
@@ -460,6 +483,21 @@ pub struct CanonicalRule {
 }
 
 impl CanonicalRule {
+    /// Construct a new Designspace substitution rule with a stable identity.
+    pub fn new(
+        id: RuleId,
+        name: Option<String>,
+        condition_sets: Vec<CanonicalConditionSet>,
+        substitutions: Vec<CanonicalSubstitution>,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            condition_sets,
+            substitutions,
+        }
+    }
+
     /// Stable identity retained across reorder and edits.
     pub fn id(&self) -> RuleId {
         self.id
@@ -1071,6 +1109,30 @@ impl CanonicalDesignspace {
         self.instances.iter_mut().find(|instance| instance.id == id)
     }
 
+    /// Allocate the next unused stable instance identity.
+    pub fn next_instance_id(&self) -> InstanceId {
+        let next = self
+            .instances
+            .iter()
+            .map(|instance| instance.id.0 + 1)
+            .max()
+            .unwrap_or(0);
+        InstanceId(next)
+    }
+
+    /// Append a named instance with a unique stable identity.
+    pub fn insert_instance(&mut self, instance: CanonicalInstance) -> Result<(), String> {
+        if self
+            .instances
+            .iter()
+            .any(|current| current.id == instance.id)
+        {
+            return Err("instance identity is already present".into());
+        }
+        self.instances.push(instance);
+        Ok(())
+    }
+
     /// Remove one instance by stable identity.
     pub fn remove_instance(&mut self, id: InstanceId) -> Option<CanonicalInstance> {
         let index = self
@@ -1078,6 +1140,37 @@ impl CanonicalDesignspace {
             .iter()
             .position(|instance| instance.id == id)?;
         Some(self.instances.remove(index))
+    }
+
+    /// Allocate the next unused stable rule identity.
+    pub fn next_rule_id(&self) -> RuleId {
+        let next = self
+            .rules
+            .iter()
+            .map(|rule| rule.id.0 + 1)
+            .max()
+            .unwrap_or(0);
+        RuleId(next)
+    }
+
+    /// Append one substitution rule with a unique stable identity.
+    pub fn insert_rule(&mut self, rule: CanonicalRule) -> Result<(), String> {
+        if self.rules.iter().any(|current| current.id == rule.id) {
+            return Err("rule identity is already present".into());
+        }
+        self.rules.push(rule);
+        Ok(())
+    }
+
+    /// Remove one substitution rule by stable identity.
+    pub fn remove_rule(&mut self, id: RuleId) -> Option<CanonicalRule> {
+        let index = self.rules.iter().position(|rule| rule.id == id)?;
+        Some(self.rules.remove(index))
+    }
+
+    /// Set whether Designspace substitution rules run before or after ordinary features.
+    pub fn set_rule_processing(&mut self, processing: RuleProcessing) {
+        self.rule_processing = processing;
     }
 
     /// Find one rule mutably within a checked edit draft.

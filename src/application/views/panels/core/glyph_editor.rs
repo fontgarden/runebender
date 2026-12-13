@@ -146,6 +146,12 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
                 app.exit_component();
             }
             modes::glyph_editor::EditorEvent::OpenGlyphTab(name) => app.open_glyph_tab(&name),
+            modes::glyph_editor::EditorEvent::SetVerticalOrigin(value) => {
+                app.set_v_origin_from_buf(format!("{}", value.round()));
+            }
+            modes::glyph_editor::EditorEvent::SetVerticalAdvance(value) => {
+                app.set_v_advance_from_buf(format!("{}", value.round()));
+            }
             modes::glyph_editor::EditorEvent::EditGlyph { name, tool } => {
                 if let Some(index) = app.font.index_of(&name) {
                     app.edit_text_sort_glyph(index, tool);
