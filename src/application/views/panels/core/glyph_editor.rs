@@ -17,18 +17,20 @@ pub(crate) fn overview(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         return Either::A(modes::glyph_list::glyph_list(app));
     }
     let metrics = app.cell_metrics(app.cell_size);
-    Either::B(grid(
-        app.filtered_cells(),
-        metrics,
-        app.palette.clone(),
-        app.selected,
-        app.multi_selected.clone(),
-        |app: &mut Workspace, ev| match ev {
-            GridEvent::Selected { index, cmd, shift } => app.grid_pick(index, cmd, shift),
-            GridEvent::Open(i) => app.open_glyph(i),
-        },
+    Either::B(
+        grid(
+            app.filtered_cells(),
+            metrics,
+            app.palette.clone(),
+            app.selected,
+            app.multi_selected.clone(),
+            |app: &mut Workspace, ev| match ev {
+                GridEvent::Selected { index, cmd, shift } => app.grid_pick(index, cmd, shift),
+                GridEvent::Open(i) => app.open_glyph(i),
+            },
+        )
+        .axis_preview(&app.axis_preview, app.font.project.document_revision()),
     )
-    .visible_hint(app.axis_preview.visible_hint.clone()))
 }
 
 pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<> {

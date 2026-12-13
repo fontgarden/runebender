@@ -7,6 +7,7 @@
 //! cells into one scene, not a widget per cell. It owns scroll offset and
 //! selection, and reports open/select events to the app.
 
+use crate::application::state::workspace::{AxisPreviewState, GridPreview};
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -96,12 +97,31 @@ fn detail_caption(codepoint: Option<char>, advance: f64) -> String {
 
 /// Measure once when cells refresh, rather than shaping every label during scrolling or hit tests.
 fn caption_widths(name: &str, codepoint: Option<char>, advance: f64) -> [f64; 3] {
+    // The UI face and caption size are fixed. Cache only scalar widths so a large
+    // inventory can outlive eviction of the much heavier shaped label layouts.
+    fn measured(text: &str) -> f64 {
+        thread_local! {
+            static WIDTHS: RefCell<std::collections::HashMap<String, f64>> = RefCell::default();
+        }
+        WIDTHS.with(|cache| {
+            if let Some(width) = cache.borrow().get(text) {
+                return *width;
+            }
+            let width = text_label::width(text, 13.0);
+            if text.len() <= 128 {
+                let mut widths = cache.borrow_mut();
+                if widths.len() >= 65_536 {
+                    widths.clear();
+                }
+                widths.insert(text.to_owned(), width);
+            }
+            width
+        })
+    }
     [
-        text_label::width(name, 13.0),
-        codepoint.map_or(0.0, |cp| {
-            text_label::width(&format!("U+{:04X}", cp as u32), 13.0)
-        }),
-        text_label::width(&detail_caption(codepoint, advance), 13.0),
+        measured(name),
+        codepoint.map_or(0.0, |cp| measured(&format!("U+{:04X}", cp as u32))),
+        measured(&detail_caption(codepoint, advance)),
     ]
 }
 
@@ -427,6 +447,7 @@ pub(crate) struct GridWidget {
     palette: Arc<Palette>,
     selected: Option<usize>,
     multi: Arc<std::collections::HashSet<usize>>,
+    preview: Option<Arc<GridPreview>>,
     visible_hint: Option<Arc<crate::application::state::workspace::VisibleCellsHint>>,
     scroll: f64,
     /// Unconsumed logical-pixel travel from a high-resolution trackpad.
@@ -1160,13 +1181,18 @@ impl Widget for GridWidget {
                     ink
                 };
                 painter.push_fill_clip(preview_rect.inset(-1.0));
-                if !cell.outline.elements().is_empty() {
+                let instance = self.preview.as_ref().and_then(|preview| {
+                    preview
+                        .font
+                        .outline(&cell.name, &preview.coords)
+                        .ok()
+                        .flatten()
+                });
+                let outline = instance.as_ref().unwrap_or(&cell.outline);
+                if !outline.elements().is_empty() {
                     let preview =
-                        self.preview_transform(preview_rect, &cell.outline, cell.advance, scale);
-                    painter
-                        .fill(&*cell.outline, preview_ink)
-                        .transform(preview)
-                        .draw();
+                        self.preview_transform(preview_rect, outline, cell.advance, scale);
+                    painter.fill(outline, preview_ink).transform(preview).draw();
                 } else if let Some(reference) = empty_cell_reference(cell.codepoint) {
                     let preview =
                         self.preview_transform(preview_rect, &reference, 0.0, scale * upm / 1000.0);
@@ -1497,17 +1523,20 @@ pub(crate) struct GridView<F> {
     palette: Arc<Palette>,
     selected: Option<usize>,
     multi: Arc<std::collections::HashSet<usize>>,
+    preview: Option<Arc<GridPreview>>,
     visible_hint: Option<Arc<crate::application::state::workspace::VisibleCellsHint>>,
     on_event: F,
 }
 
 impl<F> GridView<F> {
     /// Record the painted visible cell range so axis previews can prioritize on-screen glyphs.
-    pub(crate) fn visible_hint(
-        mut self,
-        hint: Arc<crate::application::state::workspace::VisibleCellsHint>,
-    ) -> Self {
-        self.visible_hint = Some(hint);
+    pub(crate) fn axis_preview(mut self, state: &AxisPreviewState, revision: u64) -> Self {
+        self.visible_hint = Some(state.visible_hint.clone());
+        self.preview = state
+            .compiled
+            .as_ref()
+            .filter(|p| p.revision == revision)
+            .cloned();
         self
     }
 }
@@ -1529,6 +1558,7 @@ where
         palette,
         selected,
         multi,
+        preview: None,
         visible_hint: None,
         on_event,
     }
@@ -1549,6 +1579,7 @@ where
             palette: self.palette.clone(),
             selected: self.selected,
             multi: self.multi.clone(),
+            preview: self.preview.clone(),
             visible_hint: self.visible_hint.clone(),
             scroll: 0.0,
             pixel_scroll_remainder: 0.0,
@@ -1595,6 +1626,10 @@ where
             changed = true;
         }
         element.widget.visible_hint = self.visible_hint.clone();
+        if self.preview.as_ref().map(Arc::as_ptr) != prev.preview.as_ref().map(Arc::as_ptr) {
+            element.widget.preview = self.preview.clone();
+            element.ctx.request_render();
+        }
         if changed {
             element.ctx.request_render();
             element.ctx.request_layout();
@@ -1697,6 +1732,7 @@ mod thumbnail_tests {
             palette: Arc::new(Palette::load("gray")),
             selected: None,
             multi: Arc::default(),
+            preview: None,
             visible_hint: None,
             scroll: 0.0,
             pixel_scroll_remainder: 0.0,

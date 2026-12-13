@@ -44,7 +44,8 @@ async function checkOpeningProof(page) {
   assert.equal(await weight.getAttribute('aria-valuenow'), '400', 'Regular opens at Weight 400');
   const track = await weight.boundingBox();
   await page.mouse.click(track.x + track.width / 2, track.y + track.height / 2);
-  await page.getByText('Interpolated preview', { exact: true }).waitFor({ state: 'attached' });
+  await page.getByRole('group', { name: 'Weight', exact: true })
+    .and(page.locator('[aria-description="Between masters"]')).waitFor({ state: 'attached' });
   assert.equal(Math.round(Number(await weight.getAttribute('aria-valuenow'))), 550);
   await weight.focus();
   await page.keyboard.press('End');

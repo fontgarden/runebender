@@ -379,7 +379,9 @@ impl VisibleCellsHint {
 pub(crate) struct AxisPreviewState {
     pub(crate) visible_hint: Arc<VisibleCellsHint>,
     /// When the last cell-outline pass ran on the UI thread.
-    pub(crate) last_refresh: Option<std::time::Instant>,
+    pub(crate) last_refresh: Option<web_time::Instant>,
+    /// Large grids draw compiled outlines only as they enter the viewport.
+    pub(crate) compiled: Option<Arc<GridPreview>>,
     /// True when `axis_values` changed since the last visible-cell outline pass.
     pub(crate) pending_visible: bool,
     /// Next cell index in `Workspace::cells` needing fallback interpolation for the current location.
@@ -390,9 +392,16 @@ pub(crate) struct AxisPreviewState {
     pub(crate) used_compiled: bool,
 }
 
+pub(crate) struct GridPreview {
+    pub(crate) font: Arc<runebender::font::compiler::CompiledFont>,
+    pub(crate) coords: Vec<f64>,
+    pub(crate) revision: u64,
+}
+
 impl AxisPreviewState {
     pub(crate) fn reset(&mut self) {
         self.last_refresh = None;
+        self.compiled = None;
         self.pending_visible = false;
         self.backfill_cursor = 0;
         self.backfill_active = false;

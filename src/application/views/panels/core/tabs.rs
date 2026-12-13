@@ -193,7 +193,7 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             GridEvent::Open(index) => app.open_glyph(index),
         },
     )
-    .visible_hint(app.axis_preview.visible_hint.clone());
+    .axis_preview(&app.axis_preview, app.font.project.document_revision());
     let status = navigation::scale_status(
         &app.palette,
         format!("{count} glyphs"),

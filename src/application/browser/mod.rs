@@ -474,6 +474,15 @@ where
     }
 
     fn advance_animation(&mut self, elapsed_ms: f64) -> bool {
+        // Browser workspaces have no native notification pump.
+        if elapsed_ms > 0.0
+            && let Some(workspace) = self.app.workspace.as_mut()
+            && (workspace.axis_preview.pending_visible || workspace.axis_preview.backfill_active)
+        {
+            workspace.pump_preview_cells();
+            self.rebuild();
+            self.dirty = true;
+        }
         if elapsed_ms > 0.0 && self.root.needs_anim() {
             self.root.handle_window_event(WindowEvent::AnimFrame(
                 std::time::Duration::from_secs_f64(elapsed_ms.clamp(0., 100.) / 1000.),
@@ -526,7 +535,8 @@ where
         let workspace = self.app.workspace.as_ref();
         serde_json::json!({"cursor": self.root.cursor_icon().to_string(),
             "access": self.accessibility.take(self.scale),
-            "dirty": self.dirty, "animate": self.root.needs_anim(),
+            "dirty": self.dirty, "animate": self.root.needs_anim() || workspace.is_some_and(|w|
+                w.axis_preview.pending_visible || w.axis_preview.backfill_active),
             "previewWaiting": workspace.is_some_and(|w| w.font.project.preview_pending()
                 && w.font.project.preview_job().is_none()
                 && !w.font.project.preview_hold().load(std::sync::atomic::Ordering::Relaxed)),
@@ -605,12 +615,13 @@ where
                 if let Some(workspace) = self.app.workspace.as_mut() {
                     workspace.finish_google_fonts_qa();
                 }
-                let Some(w) = &self.app.workspace else {
+                let Some(w) = &mut self.app.workspace else {
                     return;
                 };
                 if w.font.project.preview_pending() {
                     let _ = w.font.project.request_preview();
                 }
+                w.pump_preview_cells();
                 // A pinned reading specimen can finish independently of the working font.
                 self.rebuild();
                 self.dirty = true;

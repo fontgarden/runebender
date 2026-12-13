@@ -3526,8 +3526,9 @@ impl Workspace {
             return;
         }
         const COALESCE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
-        let now = std::time::Instant::now();
+        let now = web_time::Instant::now();
         if !commit
+            && self.axis_preview.compiled.is_none()
             && self
                 .axis_preview
                 .last_refresh
@@ -3542,23 +3543,34 @@ impl Workspace {
     }
 
     fn try_apply_compiled_preview_cells(&mut self) -> bool {
-        let compiled = self.font.preview_font().ok().flatten().and_then(|font| {
-            let coords: Vec<_> = font
-                .axis_tags
-                .iter()
-                .map(|tag| {
-                    self.font
-                        .axes
-                        .iter()
-                        .find(|axis| &axis.tag == tag)
-                        .and_then(|axis| self.font.project.preview_location().get(&axis.name))
-                        .copied()
-                        .unwrap_or(0.0)
-                })
-                .collect();
-            font.outlines(&coords).ok()
-        });
-        let Some(paths) = compiled else {
+        let Some(font) = self.font.preview_font().ok().flatten() else {
+            return false;
+        };
+        let coords: Vec<_> = font
+            .axis_tags
+            .iter()
+            .map(|tag| {
+                self.font
+                    .axes
+                    .iter()
+                    .find(|axis| &axis.tag == tag)
+                    .and_then(|axis| self.font.project.preview_location().get(&axis.name))
+                    .copied()
+                    .unwrap_or(0.0)
+            })
+            .collect();
+        // Avoid replacing the entire grid and invalidating packed rows on every scrub.
+        if self.cells.len() > 512 {
+            self.axis_preview.compiled = Some(Arc::new(
+                crate::application::state::workspace::GridPreview {
+                    font,
+                    coords,
+                    revision: self.font.project.document_revision(),
+                },
+            ));
+            return true;
+        }
+        let Ok(paths) = font.outlines(&coords) else {
             return false;
         };
         let paths: HashMap<_, _> = paths.into_iter().collect();
@@ -3572,8 +3584,9 @@ impl Workspace {
     }
 
     fn refresh_preview_cells(&mut self, schedule_backfill: bool) {
-        self.axis_preview.last_refresh = Some(std::time::Instant::now());
+        self.axis_preview.last_refresh = Some(web_time::Instant::now());
         self.axis_preview.pending_visible = false;
+        self.axis_preview.compiled = None;
         if self.try_apply_compiled_preview_cells() {
             self.axis_preview.used_compiled = true;
             self.axis_preview.backfill_active = false;

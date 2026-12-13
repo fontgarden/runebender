@@ -318,6 +318,8 @@ type GeometryComparison = Option<(usize, usize, usize)>;
 /// kept with the document state it was read from and served until that moves on.
 #[derive(Default)]
 struct Readouts {
+    /// First matching group per side, in canonical group order.
+    groups: Option<(ReadoutKey, GroupIndex)>,
     /// The composites that use one glyph, by its name.
     used_by: Option<(ReadoutKey, String, Vec<String>)>,
     /// Geometry comparisons against the active source, by source index.
@@ -325,6 +327,8 @@ struct Readouts {
     /// Counts of the glyphs that match a sidebar row, by the kind of row and its indexes.
     counts: Option<(ReadoutKey, RowCounts)>,
 }
+
+type GroupIndex = [HashMap<String, Arc<str>>; 2];
 
 /// Glyph counts by the kind of sidebar row and its two indexes.
 type RowCounts = HashMap<(u8, usize, usize), usize>;
@@ -1108,13 +1112,33 @@ impl FontModel {
     ///
     /// `first_side` is the left side in left-to-right text: `public.kern1`.
     pub(crate) fn kern_group(&self, glyph: &str, first_side: bool) -> String {
-        let side = if first_side {
-            KerningSide::First
-        } else {
-            KerningSide::Second
-        };
-        self.font_metadata()
-            .kerning_group(glyph, side)
+        let key = self.readout_key();
+        let mut cache = self
+            .readouts
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if cache.groups.as_ref().is_none_or(|(at, _)| *at != key) {
+            let mut groups = [HashMap::new(), HashMap::new()];
+            for (name, members) in self.font_metadata().groups() {
+                let Some(index) = [KerningSide::First, KerningSide::Second]
+                    .iter()
+                    .position(|side| name.starts_with(side.prefix()))
+                else {
+                    continue;
+                };
+                let group = Arc::<str>::from(name.as_str());
+                for member in members {
+                    groups[index]
+                        .entry(member.clone())
+                        .or_insert_with(|| group.clone());
+                }
+            }
+            cache.groups = Some((key, groups));
+        }
+        cache
+            .groups
+            .as_ref()
+            .and_then(|(_, groups)| groups[usize::from(!first_side)].get(glyph))
             .map(|name| name.to_string())
             .unwrap_or_default()
     }
@@ -1726,6 +1750,7 @@ mod tests {
             .document_font_info(source)
             .expect("canonical font information")
             .clone();
+        assert_eq!(model.kern_group("A", true), "");
         font_info.names.family_name = Some("Unsaved Family".into());
         font_info.metrics.units_per_em = Some(2048.0);
         model

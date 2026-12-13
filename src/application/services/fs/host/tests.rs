@@ -1875,6 +1875,23 @@ fn view_menu_commands_update_reference_masters_and_sample_text() {
     std::fs::remove_dir_all(dir).expect("the designspace fixture is removed");
 }
 
+#[cfg(feature = "integration-fonts")]
+#[test]
+fn compiled_axis_drag_keeps_large_grid_cells_and_updates_the_location() {
+    let path = crate::integration_fonts::dir().join("VirtuaGrotesk.designspace");
+    let mut workspace = Workspace::open(&path).unwrap();
+    let cells = workspace.cells.clone();
+    workspace.set_axis(0, 500.0);
+    let first = workspace.axis_preview.compiled.clone().unwrap();
+    workspace.set_axis(0, 600.0);
+    let second = workspace.axis_preview.compiled.as_ref().unwrap();
+    assert_ne!(first.coords, second.coords);
+    assert!(Arc::ptr_eq(&cells, &workspace.cells));
+    assert!(!workspace.axis_preview.pending_visible);
+    workspace.set_axis(0, 400.0);
+    assert!(workspace.axis_preview.compiled.is_none());
+}
+
 #[test]
 fn axis_drag_coalesces_and_commit_renders_exact_final_location() {
     let (dir, designspace) = two_master_designspace("axis-coalesce");
