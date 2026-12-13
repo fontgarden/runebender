@@ -363,15 +363,18 @@ pub(super) fn apply(font: &mut babelfont::Font, info: &CanonicalFontInfo) -> Res
             OpenTypeWidthClass::ExtraExpanded => 8,
             OpenTypeWidthClass::UltraExpanded => 9,
         });
-    font.custom_ot_values.os2_vendor_id = match &info.open_type.vendor_id {
-        Some(vendor) => Some(babelfont::Tag::new(
+    // Match fontc. Blank IDs mean unset, and shorter IDs are space-padded only in the binary.
+    font.custom_ot_values.os2_vendor_id = info
+        .open_type
+        .vendor_id
+        .as_deref()
+        .filter(|vendor| !vendor.trim().is_empty())
+        .map(|vendor| {
             vendor
-                .as_bytes()
-                .try_into()
-                .map_err(|_| "vendor ID must have four bytes")?,
-        )),
-        None => None,
-    };
+                .parse()
+                .map_err(|error| format!("invalid vendor ID {vendor:?}: {error}"))
+        })
+        .transpose()?;
     Ok(())
 }
 
@@ -705,6 +708,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn blank_vendor_ids_are_unset_and_invalid_ids_are_reported() {
+        let mut info = CanonicalFontInfo::default();
+        let mut font = babelfont::Font::new();
+        for blank in ["", " ", "    ", " \t "] {
+            info.open_type.vendor_id = Some(blank.into());
+            apply(&mut font, &info).unwrap();
+            assert_eq!(font.custom_ot_values.os2_vendor_id, None);
+        }
+        info.open_type.vendor_id = Some("extra".into());
+        assert!(
+            apply(&mut font, &info)
+                .unwrap_err()
+                .contains("invalid vendor ID")
+        );
+    }
+
+    #[test]
     fn exports_authored_ufo_opentype_fields() {
         use norad::fontinfo::{GaspBehavior, GaspRangeRecord, Os2FamilyClass, Os2Panose};
         use skrifa::{MetadataProvider as _, raw::TableProvider as _, string::StringId};
@@ -719,6 +739,7 @@ mod tests {
         info.postscript_underline_thickness = Some(44.0);
         info.open_type_head_lowest_rec_ppem = Some(13);
         info.open_type_os2_selection = Some(vec![7]);
+        info.open_type_os2_vendor_id = Some("ULA".into());
         info.open_type_os2_family_class = Some(Os2FamilyClass {
             class_id: 8,
             subclass_id: 2,
@@ -766,6 +787,7 @@ mod tests {
         let font = skrifa::FontRef::new(&compiled.bytes).unwrap();
         let os2 = font.os2().unwrap();
         assert_ne!(os2.fs_selection().bits() & (1 << 7), 0);
+        assert_eq!(&os2.ach_vend_id().to_be_bytes(), b"ULA ");
         assert_eq!(os2.s_family_class(), 0x0802);
         assert_eq!(os2.panose_10(), &[2, 11, 5, 3, 2, 2, 3, 2, 2, 4]);
         assert_eq!(os2.ul_unicode_range_1(), 1);

@@ -13,6 +13,7 @@ pub mod color_font;
 pub mod fontra;
 pub mod foreign;
 pub mod gftools_config;
+mod glyphs_codec;
 pub mod glyphs_export;
 pub mod glyphs_import;
 pub mod icon_ufo;

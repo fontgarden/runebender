@@ -10,7 +10,7 @@
 //! New glyphs are added and deliberately deleted imported glyphs are removed; glyphs
 //! skipped by the original import remain untouched, tracked separately from the working set.
 //! Unicode values, kerning groups and kerning follow the working copy when they changed.
-//! The rest of the file is kept as glyphslib reads it; a Glyphs 2 file is written as Glyphs 3.
+//! The rest of the file is kept as glyphslib reads it; Glyphs 2 width-only edits preserve the original format.
 //!
 //! # Known gaps
 //!
@@ -98,14 +98,14 @@ pub(super) fn write_back_document(
         }
         GlyphsFont::load_package_entries(&entries)
     } else {
-        GlyphsFont::load(original)
+        super::glyphs_codec::parse(&std::fs::read_to_string(original).map_err(|e| e.to_string())?)
     }
     .map_err(|error| format!("{}: {error}", original.display()))?;
     let native = matches!(loaded, GlyphsFont::Glyphs3(_));
     let GlyphsFont::Glyphs3(mut font) = upgrade_source(loaded) else {
         return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
     };
-    let baseline = (native || original.is_dir()).then(|| font.clone());
+    let mut baseline = font.clone();
     let mut changes = merge(&mut font, sources, designspace)?;
     if let Some(document) = designspace {
         changes.designspace = merge_designspace(&mut font, document)?;
@@ -132,18 +132,21 @@ pub(super) fn write_back_document(
             changes.features = true;
         }
     }
-    if !original.is_dir()
-        && let Some(before) = baseline
+    if !native && !original.is_dir() && write_legacy_widths(original, stage, &mut baseline, &font)?
     {
-        save_single_file(original, stage, before, font, &changes)?;
+        return Ok(());
+    }
+    if native && !original.is_dir() {
+        save_single_file(original, stage, baseline, font, &changes)?;
         return validate_staged_axes(stage);
     }
+    let expected = (!native && original.is_dir()).then(|| font.clone());
     GlyphsFont::Glyphs3(font)
         .save(stage)
         .map_err(|error| format!("{}: {error}", stage.display()))?;
     end_with_newlines(stage)?;
     if original.is_dir() {
-        if let Some(mut baseline) = baseline {
+        {
             baseline
                 .glyphs
                 .retain(|glyph| changes.glyphs.contains(&glyph.name));
@@ -155,14 +158,100 @@ pub(super) fn write_back_document(
             std::fs::write(&path, code).map_err(|error| format!("{}: {error}", path.display()))?;
         }
     }
+    if let Some(expected) = expected {
+        verify_legacy_package(stage, &expected)?;
+    }
     validate_staged_axes(stage)
+}
+
+// A Glyphs 2 reader may silently ignore newer fields alongside legacy paths or kerning.
+// Compare the actual import projection before replacing the original package.
+fn verify_legacy_package(stage: &Path, expected: &Glyphs3) -> Result<(), String> {
+    let mut entries = crate::font::project::read_glyphspackage(stage)?;
+    // As during merge, compare the inline records separately from external code.
+    entries.retain(|path, _| !external_feature_record(path));
+    let staged = GlyphsFont::load_package_entries(&entries).map_err(|e| e.to_string())?;
+    if !matches!(upgrade_source(staged), GlyphsFont::Glyphs3(font) if &font == expected) {
+        return Err(
+            "staged Glyphs 2 package did not preserve all edits; original unchanged".into(),
+        );
+    }
+    Ok(())
+}
+
+/// Preserve legacy class overrides, feature records and naming on spacing edits.
+/// Only use the shared width field if it explains the entire projected change.
+fn write_legacy_widths(
+    original: &Path,
+    stage: &Path,
+    expected: &mut Glyphs3,
+    after: &Glyphs3,
+) -> Result<bool, String> {
+    let mut edits = HashMap::new();
+    for (old, new) in expected.glyphs.iter_mut().zip(&after.glyphs) {
+        for (layer, edited) in old.layers.iter_mut().zip(&new.layers) {
+            if layer.width != edited.width {
+                layer.width = edited.width;
+                edits.insert((old.name.clone(), layer.layer_id.clone()), layer.width);
+            }
+        }
+    }
+    if edits.is_empty() || expected != after {
+        return Ok(false);
+    }
+    let text = std::fs::read_to_string(original).map_err(|e| e.to_string())?;
+    let mut raw = Plist::parse(&text).map_err(|e| e.to_string())?;
+    let Plist::Dictionary(root) = &mut raw else {
+        return Err("missing Glyphs dictionary".into());
+    };
+    let Some(Plist::Array(glyphs)) = root.get_mut("glyphs") else {
+        return Err("missing glyph records".into());
+    };
+    for glyph in glyphs {
+        let Plist::Dictionary(fields) = glyph else {
+            continue;
+        };
+        let Some(name) = fields
+            .get("glyphname")
+            .and_then(Plist::as_str)
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let Some(Plist::Array(layers)) = fields.get_mut("layers") else {
+            continue;
+        };
+        for layer in layers {
+            let Plist::Dictionary(fields) = layer else {
+                continue;
+            };
+            if let Some(id) = fields.get("layerId").and_then(Plist::as_str)
+                && let Some(width) = edits.remove(&(name.clone(), id.to_owned()))
+            {
+                fields.insert("width".into(), Plist::Float(f64::from(width)));
+            }
+        }
+    }
+    if !edits.is_empty() {
+        return Err("cannot identify every edited Glyphs 2 layer".into());
+    }
+    write_native_record(stage, &raw)?;
+    let reopened = GlyphsFont::load(stage).map_err(|e| e.to_string())?;
+    if !matches!(upgrade_source(reopened), GlyphsFont::Glyphs3(font) if &font == after) {
+        return Err("staged Glyphs 2 width edit changed other records".into());
+    }
+    Ok(true)
 }
 
 /// Inspect the serialized coordinates before the staged source can replace the original.
 /// A reader that ignores trailing values can otherwise reopen a document rejected by fontc.
 fn validate_staged_axes(stage: &Path) -> Result<(), String> {
-    let staged =
-        GlyphsFont::load(stage).map_err(|e| format!("cannot reopen staged Glyphs source: {e}"))?;
+    let staged = if stage.is_dir() {
+        GlyphsFont::load(stage)
+    } else {
+        super::glyphs_codec::parse(&std::fs::read_to_string(stage).map_err(|e| e.to_string())?)
+    }
+    .map_err(|e| format!("cannot reopen staged Glyphs source: {e}"))?;
     // Packages keep untouched Glyphs 2 fontinfo records. Validate those using the
     // same design coordinates as import, without upgrading the files on disk.
     let staged = if stage.is_dir() {
@@ -618,6 +707,18 @@ fn merge_feature_records(font: &mut Glyphs3, text: &str) -> Result<(), String> {
     use glyphslib::common::{Feature, FeatureClass, FeaturePrefix};
     use std::sync::Arc;
 
+    // Glyphs records can contain native constructs outside fea-rs's grammar.
+    // When the original projection is unchanged, parse only complete new feature blocks.
+    // Require a line boundary so appending to an unterminated comment cannot change its meaning.
+    let previous = super::glyphs_import::feature_text(font);
+    let suffix = text
+        .trim_start()
+        .strip_prefix(previous.trim())
+        .filter(|rest| !previous.trim().is_empty() && rest.starts_with(['\n', '\r']))
+        .map(str::trim_start)
+        .filter(|rest| rest.split_whitespace().next() == Some("feature"));
+    let text = suffix.unwrap_or(text);
+
     let root = Path::new("features.fea");
     let source: Arc<str> = text.into();
     let (tree, diagnostics) = parse_root(
@@ -647,6 +748,11 @@ fn merge_feature_records(font: &mut Glyphs3, text: &str) -> Result<(), String> {
     let mut prefix_end = text.len();
     let mut last_kind = 0;
     for item in tree.root().iter_children() {
+        if suffix.is_some() && !matches!(item.kind(), Kind::FeatureNode | Kind::Whitespace) {
+            return Err(
+                "only complete feature blocks can be appended to native Glyphs records".into(),
+            );
+        }
         let kind = match item.kind() {
             Kind::GlyphClassDefNode => 0,
             Kind::FeatureNode => 2,
@@ -713,6 +819,21 @@ fn merge_feature_records(font: &mut Glyphs3, text: &str) -> Result<(), String> {
                 record.automatic = false;
             }
             classes.push(record);
+        } else if suffix.is_some() {
+            if node
+                .iter_children()
+                .any(|part| part.kind() == Kind::UseExtensionKw)
+            {
+                return Err(
+                    "Glyphs feature records cannot represent useExtension on a feature block"
+                        .into(),
+                );
+            }
+            features.push(Feature {
+                tag: name.to_owned(),
+                code,
+                ..Default::default()
+            });
         } else {
             let occurrence = features
                 .iter()
@@ -734,6 +855,10 @@ fn merge_feature_records(font: &mut Glyphs3, text: &str) -> Result<(), String> {
             }
             features.push(record);
         }
+    }
+    if suffix.is_some() {
+        font.features.extend(features);
+        return Ok(());
     }
     let prefix_text = text[prefix_start..prefix_end].trim();
     let before_prefixes = font
@@ -888,44 +1013,8 @@ fn take_glyphs(value: &mut Plist) -> Result<HashMap<String, Plist>, String> {
     Ok(records)
 }
 
-/// The `OpenStep` serializer rounds all floats to four decimal places.
-/// Keep its escaping rules for strings and data but emit real numbers at full precision.
 fn write_native_record(path: &Path, raw: &Plist) -> Result<(), String> {
-    fn encode(value: &Plist, text: &mut String) {
-        match value {
-            Plist::Float(number) => {
-                text.push_str(&number.to_string());
-                if number.fract() == 0.0 {
-                    text.push_str(".0");
-                }
-            }
-            Plist::Integer(number) => text.push_str(&number.to_string()),
-            Plist::Array(items) => {
-                text.push('(');
-                for (i, item) in items.iter().enumerate() {
-                    if i != 0 {
-                        text.push(',');
-                    }
-                    encode(item, text);
-                }
-                text.push(')');
-            }
-            Plist::Dictionary(entries) => {
-                text.push_str("{\n");
-                for (key, item) in entries {
-                    text.push_str(&Plist::String(key.to_string()).to_string());
-                    text.push_str(" = ");
-                    encode(item, text);
-                    text.push_str(";\n");
-                }
-                text.push('}');
-            }
-            Plist::String(_) | Plist::Data(_) => text.push_str(&value.to_string()),
-        }
-    }
-    let mut encoded = String::new();
-    encode(raw, &mut encoded);
-    encoded.push('\n');
+    let encoded = super::glyphs_codec::encode_native(raw);
     let decoded = Plist::parse(&encoded).map_err(|e| e.to_string())?;
     if !same_native_value(raw, &decoded) {
         return Err(format!(
@@ -2820,6 +2909,52 @@ feature liga { sub A B by AB; } liga;";
     }
 
     #[test]
+    fn appended_features_preserve_native_program_and_validate_every_new_block() {
+        use glyphslib::common::{Feature, FeaturePrefix};
+
+        let mut font = Glyphs3::default();
+        font.feature_prefixes.push(FeaturePrefix {
+            name: "Native".into(),
+            code: "include(external.fea);".into(),
+            ..Default::default()
+        });
+        font.features.push(Feature {
+            tag: "dist".into(),
+            code: "pos ka-deva 10;".into(),
+            automatic: true,
+            notes: Some("Retain this feature".into()),
+            ..Default::default()
+        });
+        font.features.push(Feature {
+            disabled: true,
+            tag: "dist".into(),
+            ..Default::default()
+        });
+        let original = font.clone();
+        let before = super::super::glyphs_import::feature_text(&font);
+        let first = format!("{before}\nfeature RBqa {{ pos alef-ar 7; }} RBqa;");
+        for invalid in [
+            format!("{first}\nfeature dist {{ pos ka-deva 9; }} kern;"),
+            format!("{first}\nlanguagesystem DFLT dflt;"),
+            format!("{first}\nfeature dist useExtension {{ pos ka-deva 9; }} dist;"),
+            first.replace("external.fea", "changed.fea"),
+        ] {
+            assert!(merge_feature_records(&mut font, &invalid).is_err());
+            assert_eq!(font, original);
+        }
+        let text = format!("{first}\nfeature dist {{ pos ka-deva 9; }} dist;");
+        merge_feature_records(&mut font, &text).unwrap();
+        let added = font.features.split_off(original.features.len());
+        assert_eq!(font, original);
+        assert_eq!(added.len(), 2);
+        assert_eq!(added[0].tag, "RBqa");
+        assert_eq!(added[0].code, "pos alef-ar 7;");
+        assert_eq!(added[1].tag, "dist");
+        assert_eq!(added[1].code, "pos ka-deva 9;");
+        assert!(!added[1].automatic && added[1].notes.is_none());
+    }
+
+    #[test]
     fn saving_a_glyphs_working_copy_publishes_edited_inline_features() {
         let scratch = crate::helper_process::TemporaryDirectory::new("glyphs-features").unwrap();
         let path = scratch.path().join("TestSans.glyphs");
@@ -3373,6 +3508,46 @@ unitsPerEm = 1000;
             .width = 525.;
         merge(&mut font, &sources, None).unwrap();
         assert_eq!(font, expected);
+    }
+
+    #[test]
+    fn legacy_package_rejects_changes_hidden_by_older_fields() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("legacy-stage").unwrap();
+        let stage = scratch.path().join("Test.glyphspackage");
+        std::fs::create_dir_all(stage.join("glyphs")).unwrap();
+        std::fs::write(stage.join("fontinfo.plist"), "{familyName = Test; unitsPerEm = 1000; fontMaster = ({id = m01; weightValue = 100;});}").unwrap();
+        std::fs::write(stage.join("order.plist"), "(a)").unwrap();
+        std::fs::write(stage.join("glyphs/a.glyph"), r#"{glyphname = a; layers = ({layerId = m01; width = 500; anchors = ({name = top; position = "{100, 200}"; pos = (105,203);});});}"#).unwrap();
+        let GlyphsFont::Glyphs3(mut expected) = upgrade_source(GlyphsFont::load(&stage).unwrap())
+        else {
+            panic!("expected upgraded source")
+        };
+        verify_legacy_package(&stage, &expected).unwrap();
+        let anchor = &mut expected.glyphs[0].layers[0].anchors[0];
+        anchor.pos = (105., 203.);
+        assert!(verify_legacy_package(&stage, &expected).is_err());
+    }
+
+    #[test]
+    fn legacy_spacing_preserves_original_instances_and_opaque_fields() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("legacy").unwrap();
+        let path = scratch.path().join("Source.glyphs");
+        let stage = scratch.path().join("New.glyphs");
+        let text = r#"{familyName = Test; unitsPerEm = 1000; opaque = retained;
+fontMaster = ({id = m01; weightValue = 100;});
+instances = ({name = Regular; weightClass = Regular;});
+glyphs = ({glyphname = A; unicode = 0041; layers = ({layerId = m01; width = 500;});});}"#;
+        std::fs::write(&path, text).unwrap();
+        let GlyphsFont::Glyphs3(mut before) = upgrade_source(GlyphsFont::load_str(text).unwrap())
+        else {
+            panic!("expected upgraded source")
+        };
+        let mut edited = before.clone();
+        edited.glyphs[0].layers[0].width = 525.;
+        assert!(write_legacy_widths(&path, &stage, &mut before, &edited).unwrap());
+        let actual = Plist::parse(&std::fs::read_to_string(&stage).unwrap()).unwrap();
+        let expected = Plist::parse(&text.replace("width = 500;", "width = 525.0;")).unwrap();
+        assert!(same_native_value(&actual, &expected));
     }
 
     #[test]

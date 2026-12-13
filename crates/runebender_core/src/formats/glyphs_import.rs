@@ -71,7 +71,8 @@ pub struct ConversionResult {
 
 /// Convert a single-file `.glyphs` source.
 pub fn glyphs_to_ufo_files(glyphs_text: &str) -> Result<ConversionResult, String> {
-    let font = GlyphsFont::load_str(glyphs_text).map_err(|e| format!("parse .glyphs: {e}"))?;
+    let font =
+        super::glyphs_codec::parse(glyphs_text).map_err(|e| format!("parse .glyphs: {e}"))?;
     convert(font, ImportMode::Salvage)
 }
 
@@ -102,7 +103,7 @@ enum ImportMode {
 }
 
 pub(super) fn open_glyphs(text: &str) -> Result<ConversionResult, String> {
-    let font = GlyphsFont::load_str(text).map_err(|e| format!("parse .glyphs: {e}"))?;
+    let font = super::glyphs_codec::parse(text).map_err(|e| format!("parse .glyphs: {e}"))?;
     convert(font, ImportMode::Document)
 }
 
