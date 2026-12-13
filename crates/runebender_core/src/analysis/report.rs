@@ -12,6 +12,7 @@ use crate::analysis::{
     curve::{self, GLevel},
     dimensions,
     measure::{self, MeasureKind},
+    thickness,
 };
 use crate::font::LayerView;
 pub use crate::font::layer_compatibility as compatibility;
@@ -52,6 +53,7 @@ pub fn analyze_project_glyph(
     result["glyph"] = json!(name);
     result["source_id"] = json!(source.0);
     result["layer"] = json!(selected.name);
+    result["thickness"] = json!(layer_thickness_stats(project, source, view));
     result["sources"] = json!(compare_with_other_sources(project, source, name, view));
     Ok(result)
 }
@@ -73,6 +75,7 @@ pub fn analyze_experiment_glyph(
     result["source_id"] = json!(experiment.root.0);
     result["branch"] = json!(branch);
     result["layer"] = json!(selected.name);
+    result["thickness"] = json!(layer_thickness_stats(project, experiment.root, view));
     result["sources"] = json!(compare_with_other_sources(
         project,
         experiment.root,
@@ -80,6 +83,23 @@ pub fn analyze_experiment_glyph(
         view
     ));
     Ok(result)
+}
+
+/// Compute 2D local stroke-thickness summary statistics for a single glyph layer.
+fn layer_thickness_stats(
+    project: &Project,
+    source: SourceId,
+    view: LayerView<'_>,
+) -> Option<thickness::ThicknessStats> {
+    let filled = glyph_paths::ordinary_layer_contours_to_bezpath(view);
+    if filled.is_empty() {
+        return None;
+    }
+    let upm = project
+        .document_font_info(source)
+        .map_or(1000.0, |info| info.metrics.resolved().units_per_em);
+    thickness::sampled_glyph_thickness(&filled, upm, 128, &|| false)
+        .and_then(|field| field.stats())
 }
 
 fn compare_with_other_sources(
@@ -142,6 +162,7 @@ pub fn analyze_project_font(
     let mut marks = std::collections::BTreeMap::<String, usize>::new();
     let mut points = 0_usize;
     let mut off_8_points = 0_usize;
+    let mut off_2_points = 0_usize;
     let mut off_grid = Vec::<(usize, usize, String)>::new();
     let mut width_off_8 = Vec::<String>::new();
     let mut joins = Vec::<(usize, usize, String)>::new();
@@ -176,8 +197,10 @@ pub fn analyze_project_font(
         };
         let glyph_points = count(&["grid", "points"]);
         let off = glyph_points.saturating_sub(count(&["grid", "on_8"]));
+        let off_2 = glyph_points.saturating_sub(count(&["grid", "on_2"]));
         points += glyph_points;
         off_8_points += off;
+        off_2_points += off_2;
         if off > 0 {
             off_grid.push((off, glyph_points, name.to_owned()));
         }
@@ -259,6 +282,7 @@ pub fn analyze_project_font(
         "grid": {
             "points": points,
             "off_8": off_8_points,
+            "off_2": off_2_points,
             "glyphs_off_8": off_grid.len(),
             "worst": off_grid.iter().take(limit).map(|(off, all, name)| {
                 json!({"glyph": name, "off_8": off, "points": all})
@@ -370,13 +394,29 @@ pub fn analyze_layer(layer: LayerView<'_>) -> Value {
     grid.insert("off_integer".into(), json!(off_integer));
 
     let width = layer.width();
+    let bounds = (!filled.is_empty()).then(|| {
+        let b = filled.bounding_box();
+        let round_1 = |v: f64| (v * 10.0).round() / 10.0;
+        [round_1(b.x0), round_1(b.y0), round_1(b.x1), round_1(b.y1)]
+    });
+    let short_line_segments = filled
+        .segments()
+        .filter(|seg| {
+            matches!(seg, kurbo::PathSeg::Line(line) if {
+                let len = line.p0.distance(line.p1);
+                len > 0.0 && len < 6.0
+            })
+        })
+        .count();
     json!({
         "width": width,
         "width_on_8": integer_units(width).is_some_and(|w| w % 8 == 0),
+        "bounds": bounds,
         "stem": stem,
         "bar": bar,
         "spans": spans,
         "contours": layer.contours().count(),
+        "short_line_segments": short_line_segments,
         // Counted here so a model answers "how many off-curve points" from
         // a number instead of counting a point list, which small models get wrong.
         "points": point_counts(layer),
@@ -452,6 +492,13 @@ mod tests {
         assert!(
             points["on_curve"].as_u64().unwrap() >= 12,
             "H has at least 12 corners"
+        );
+        assert!(report["bounds"].is_array(), "H reports ink bounds: {report}");
+        assert_eq!(report["short_line_segments"].as_u64(), Some(0));
+        let thick = &report["thickness"];
+        assert!(
+            thick["median"].as_f64().unwrap_or(0.0) > 0.0,
+            "H reports 2D stroke thickness stats: {report}"
         );
     }
 

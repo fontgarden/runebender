@@ -30,6 +30,21 @@ label = "CJK glyph spacing"
 scripts = ["Han", "Hiragana", "Katakana", "Hangul"]
 text = "{glyph}{glyph}{glyph}\n「{glyph}」、{glyph}。"
 
+[sample.hiragana-words]
+label = "Hiragana"
+scripts = ["Hiragana"]
+text = "あいうえお たちつてと はひふへほ がぎぐげご"
+
+[sample.katakana-words]
+label = "Katakana"
+scripts = ["Katakana"]
+text = "アイウエオ タチツテト ハヒフヘホ パピプペポ"
+
+[sample.latin-japanese]
+label = "Latin and Japanese"
+scripts = ["Latin", "Hiragana", "Katakana"]
+text = "HO no あいう アイウ"
+
 [sample.hebrew-glyph-spacing]
 label = "Hebrew glyph spacing"
 scripts = ["Hebrew"]

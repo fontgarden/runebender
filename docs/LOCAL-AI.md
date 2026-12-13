@@ -99,6 +99,7 @@ Microphone button in Chat. Source: `src/application/controller/features/voice.rs
 ### Model-facing proof lenses
 
 Set `annotate` on live `proof` or `specimen` to request any of `points`, `anchors`, `metrics`, `collisions`, `thickness`, `curvature` and `continuity`.
+`analyze_glyph` also returns ink `bounds`, `short_line_segments` (< 6u trace stubs), and unclamped 2D `thickness` statistics (`min`, `p10`, `median`, `p90`, `max`, `med_ratio`, `thin_pct`, `hot_pct`); the headless `runebender --json thickness` subcommand emits the same `stats` object and accepts an optional `--out` path.
 The labeled points and anchors use the exact identities returned by `read_glyph` in that document.
 Use `contact_sheet: true` for a labeled grid of up to 24 glyphs.
 Use `compare_overlay: "onion_skin"` or `"side_by_side"` with a `reference_glyph`, or specify a proposal layer to compare with its foreground.

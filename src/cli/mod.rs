@@ -97,7 +97,7 @@ enum Command {
     SpacingScan(font::SpacingScanArgs),
     /// Compile a UFO or designspace and check its project-owned shaping proofs.
     CheckProof(proof_check::Args),
-    /// Render SVG path data in font units (y up) with the editor’s Gray thickness palette.
+    /// Measure SVG path data in font units (y up) and optionally write a Gray thickness PNG.
     Thickness {
         /// File containing the shaped outline as SVG path data.
         outline: PathBuf,
@@ -107,9 +107,9 @@ enum Command {
         /// Units per em of the SVG path coordinates.
         #[arg(long, default_value_t = 1024)]
         units_per_em: u32,
-        /// Transparent PNG to write.
+        /// Optional transparent PNG to write; omit for numeric stats only.
         #[arg(long)]
-        out: PathBuf,
+        out: Option<PathBuf>,
     },
     /// Proposals: edits offered by a tool, waiting in the UFO as
     /// `com.runebender.proposal.<task>` layers.
@@ -158,7 +158,12 @@ enum Command {
     },
 }
 
-fn thickness(outline: &Path, reference: f64, units_per_em: u32, out: &Path) -> CommandResult {
+fn thickness(
+    outline: &Path,
+    reference: f64,
+    units_per_em: u32,
+    out: Option<&Path>,
+) -> CommandResult {
     use crate::application::design::theme::Palette;
     if !reference.is_finite() || reference <= 0.0 {
         return Err(CliError::usage("Reference must be positive and finite"));
@@ -171,19 +176,24 @@ fn thickness(outline: &Path, reference: f64, units_per_em: u32, out: &Path) -> C
                 CliError::usage("Empty or oversized thickness field, or invalid units per em")
             })?;
     field.reference = reference;
-    let rgba = Palette::load("gray").thickness_rgba(&field);
-    image::save_buffer_with_format(
-        out,
-        &rgba,
-        u32::try_from(field.width).map_err(CliError::failed)?,
-        u32::try_from(field.height).map_err(CliError::failed)?,
-        image::ColorType::Rgba8,
-        image::ImageFormat::Png,
-    )
-    .map_err(CliError::failed)?;
-    Ok(CommandOutput::json(
-        json!({"origin": [field.origin.x, field.origin.y], "cell": field.cell, "reference": reference}),
-    ))
+    if let Some(out) = out {
+        let rgba = Palette::load("gray").thickness_rgba(&field);
+        image::save_buffer_with_format(
+            out,
+            &rgba,
+            u32::try_from(field.width).map_err(CliError::failed)?,
+            u32::try_from(field.height).map_err(CliError::failed)?,
+            image::ColorType::Rgba8,
+            image::ImageFormat::Png,
+        )
+        .map_err(CliError::failed)?;
+    }
+    Ok(CommandOutput::json(json!({
+        "origin": [field.origin.x, field.origin.y],
+        "cell": field.cell,
+        "reference": reference,
+        "stats": field.stats(),
+    })))
 }
 
 /// Startup either opens the editor or completes a headless command.
@@ -256,7 +266,10 @@ pub(crate) fn run() -> Startup {
             reference,
             units_per_em,
             out,
-        } => emit(json, thickness(outline, *reference, *units_per_em, out)),
+        } => emit(
+            json,
+            thickness(outline, *reference, *units_per_em, out.as_deref()),
+        ),
         Command::Proposal { action } => emit(json, proposal_command(action)),
         Command::Agent { action } => agent_command(action),
         Command::Mcp(args) => mcp_command(args, json),

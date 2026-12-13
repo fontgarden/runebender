@@ -536,6 +536,8 @@ enum Script {
     Figures,
     Arabic,
     Hebrew,
+    Hiragana,
+    Katakana,
     Other,
 }
 
@@ -546,6 +548,8 @@ fn script_of(character: char) -> Script {
         '\u{0600}'..='\u{06FF}' | '\u{0750}'..='\u{077F}' | '\u{FB50}'..='\u{FDFF}' => {
             Script::Arabic
         }
+        '\u{3040}'..='\u{309F}' => Script::Hiragana,
+        '\u{30A0}'..='\u{30FF}' | '\u{31F0}'..='\u{31FF}' => Script::Katakana,
         c if c.is_alphabetic() && (c as u32) < 0x0250 => Script::Latin,
         _ => Script::Other,
     }
@@ -584,6 +588,20 @@ fn spacing_strings(c: char) -> Vec<String> {
             between("ب"),
             format!("ب{c}بب{c}{c}ب"),
         ],
+        Script::Hiragana => vec![
+            between("あ"),
+            between("の"),
+            between("て"),
+            format!("あ{c}あの{c}の"),
+            format!("H{c}H O{c}O"),
+        ],
+        Script::Katakana => vec![
+            between("ア"),
+            between("ロ"),
+            between("オ"),
+            format!("ア{c}アロ{c}ロ"),
+            format!("H{c}H O{c}O"),
+        ],
     }
 }
 
@@ -595,11 +613,13 @@ fn waterfall_string(c: char) -> String {
         Script::Figures => format!("0{c}01{c}1"),
         Script::Hebrew => format!("ה{c}הס{c}ס"),
         Script::Arabic => format!("ب{c}ب {c}"),
+        Script::Hiragana => format!("あ{c}あ の{c}の"),
+        Script::Katakana => format!("ア{c}ア ロ{c}ロ"),
     }
 }
 
 /// A script's basic set, one line per entry, with its caption.
-fn basic_sets() -> [(Script, &'static str, &'static [&'static str]); 3] {
+fn basic_sets() -> [(Script, &'static str, &'static [&'static str]); 5] {
     [
         (
             Script::Latin,
@@ -631,6 +651,28 @@ fn basic_sets() -> [(Script, &'static str, &'static [&'static str]); 3] {
             Script::Hebrew,
             "Basic Hebrew",
             &["אבגדהוזחטיכ", "לםמןנסעפצקר", "שתךףץ", "אבג דהו זחט"],
+        ),
+        (
+            Script::Hiragana,
+            "Hiragana",
+            &[
+                "あいうえお かきくけこ",
+                "さしすせそ たちつてと",
+                "なにぬねの はひふへほ",
+                "まみむめも やゆよ らりるれろ",
+                "わをん がぎぐげご ぱぴぷぺぽ",
+            ],
+        ),
+        (
+            Script::Katakana,
+            "Katakana",
+            &[
+                "アイウエオ カキクケコ",
+                "サシスセソ タチツテト",
+                "ナニヌネノ ハヒフヘホ",
+                "マミムメモ ヤユヨ ラリルレロ",
+                "ワヲン ガギグゲゴ パピプペポ",
+            ],
         ),
     ]
 }
@@ -734,6 +776,8 @@ fn build(app: &Workspace) -> Specimen {
         let controls = match script_of(c) {
             Script::Arabic => "بتمهلويد",
             Script::Hebrew => "הסתנכלרב",
+            Script::Hiragana => "あいのておかく",
+            Script::Katakana => "アイロオエカハ",
             Script::Figures => "0123456789",
             _ => "HOnovaxTVe",
         };

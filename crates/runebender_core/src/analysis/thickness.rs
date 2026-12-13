@@ -44,6 +44,32 @@ use kurbo::{
     Affine, BezPath, Line, ParamCurve as _, ParamCurveDeriv as _, ParamCurveNearest as _, PathSeg,
     Point, Rect, Shape as _,
 };
+use serde::Serialize;
+
+/// Unclamped summary statistics of a [`ThicknessField`] in font units.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ThicknessStats {
+    /// Number of interior ink cells measured.
+    pub samples: usize,
+    /// Reference stroke width in font units used for relative ratios.
+    pub reference: f64,
+    /// Minimum local stroke thickness across all ink cells.
+    pub min: f64,
+    /// 10th-percentile local stroke thickness.
+    pub p10: f64,
+    /// Median local stroke thickness.
+    pub median: f64,
+    /// 90th-percentile local stroke thickness.
+    pub p90: f64,
+    /// Maximum local stroke thickness across all ink cells.
+    pub max: f64,
+    /// `median / reference`, or `0.0` when `reference <= 0.0`.
+    pub med_ratio: f64,
+    /// Percentage of ink cells at or below `0.85 * reference`.
+    pub thin_pct: f64,
+    /// Percentage of ink cells at or above `1.15 * reference`.
+    pub hot_pct: f64,
+}
 
 /// The thickness field of a glyph, sampled on a grid over its bounding box.
 ///
@@ -102,6 +128,56 @@ impl ThicknessField {
         let (i, j) = self.cell_of(point)?;
         let value = self.thickness[j * self.width + i];
         (value > 0.0).then_some(f64::from(value))
+    }
+
+    /// Unclamped percentile and excursion statistics over all interior ink cells,
+    /// measured against `self.reference`.
+    pub fn stats(&self) -> Option<ThicknessStats> {
+        let mut values: Vec<f64> = self
+            .thickness
+            .iter()
+            .copied()
+            .filter(|&value| value > 0.0 && value.is_finite())
+            .map(f64::from)
+            .collect();
+        if values.is_empty() {
+            return None;
+        }
+        values.sort_by(f64::total_cmp);
+        let samples = values.len();
+        let min = values[0];
+        let max = values[samples - 1];
+        let p10 = percentile(&values, 0.10);
+        let median = percentile(&values, 0.50);
+        let p90 = percentile(&values, 0.90);
+        let reference = self.reference;
+        let (med_ratio, thin_pct, hot_pct) = if reference > 1e-9 && reference.is_finite() {
+            let thin_limit = reference * 0.85;
+            let hot_limit = reference * 1.15;
+            let thin = values.iter().filter(|&&v| v <= thin_limit).count();
+            let hot = values.iter().filter(|&&v| v >= hot_limit).count();
+            (
+                median / reference,
+                (thin as f64 / samples as f64) * 100.0,
+                (hot as f64 / samples as f64) * 100.0,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        let round_1 = |v: f64| (v * 10.0).round() / 10.0;
+        let round_3 = |v: f64| (v * 1000.0).round() / 1000.0;
+        Some(ThicknessStats {
+            samples,
+            reference: round_1(reference),
+            min: round_1(min),
+            p10: round_1(p10),
+            median: round_1(median),
+            p90: round_1(p90),
+            max: round_1(max),
+            med_ratio: round_3(med_ratio),
+            thin_pct: round_1(thin_pct),
+            hot_pct: round_1(hot_pct),
+        })
     }
 
     fn cell_of(&self, point: Point) -> Option<(usize, usize)> {
@@ -240,6 +316,21 @@ fn field_at_density(
 )]
 fn narrow(value: f64) -> f32 {
     value as f32
+}
+
+/// Linearly interpolated quantile on a non-empty sorted slice.
+fn percentile(sorted: &[f64], q: f64) -> f64 {
+    debug_assert!(!sorted.is_empty(), "percentile requires at least one sample");
+    let pos = q.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "pos is clamped to [0, sorted.len() - 1]"
+    )]
+    let lo = pos.floor() as usize;
+    let hi = (lo + 1).min(sorted.len() - 1);
+    let frac = pos - lo as f64;
+    sorted[lo] * (1.0 - frac) + sorted[hi] * frac
 }
 
 struct Grid {
@@ -811,5 +902,25 @@ mod tests {
             ..field
         };
         assert_eq!(empty.ramp(7.0), 0.5);
+    }
+
+    #[test]
+    fn stats_report_unclamped_values_beyond_the_color_ramp() {
+        // A 40-unit square measured against a 100-unit reference sits at 0.40x,
+        // well below the 0.80x floor of the PNG color ramp.
+        let mut field = thickness_field(&rect(0.0, 0.0, 40.0, 160.0), 120).expect("ink");
+        field.reference = 100.0;
+        let stats = field.stats().expect("stats");
+        assert!(stats.samples > 100);
+        assert!(
+            (stats.median - 40.0).abs() < 1.5,
+            "expected unclamped ~40.0, got {stats:?}"
+        );
+        assert!(
+            (stats.med_ratio - 0.40).abs() < 0.02,
+            "expected ratio ~0.40, got {stats:?}"
+        );
+        assert_eq!(stats.thin_pct, 100.0);
+        assert_eq!(stats.hot_pct, 0.0);
     }
 }

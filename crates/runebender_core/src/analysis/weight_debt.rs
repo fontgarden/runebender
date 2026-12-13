@@ -32,6 +32,8 @@ pub enum Script {
     Arabic,
     /// Hebrew letters and points.
     Hebrew,
+    /// Japanese Hiragana, Katakana and Kana marks.
+    Japanese,
     /// Combining and spacing marks outside Arabic and Hebrew.
     Marks,
     /// Figures, punctuation and symbols.
@@ -47,6 +49,7 @@ impl Script {
             Self::Latin => "Latin",
             Self::Arabic => "Arabic",
             Self::Hebrew => "Hebrew",
+            Self::Japanese => "Japanese",
             Self::Marks => "Marks",
             Self::Figures => "Figures and symbols",
             Self::Other => "Other",
@@ -67,6 +70,9 @@ impl Script {
             if matches!(code, 0x0590..=0x05FF | 0xFB1D..=0xFB4F) {
                 return Self::Hebrew;
             }
+            if matches!(code, 0x3040..=0x30FF | 0x31F0..=0x31FF) {
+                return Self::Japanese;
+            }
             return match GlyphCategory::from_codepoint(c) {
                 GlyphCategory::Letter => Self::Latin,
                 GlyphCategory::Mark => Self::Marks,
@@ -81,6 +87,8 @@ impl Script {
             Self::Arabic
         } else if base.ends_with("-hb") {
             Self::Hebrew
+        } else if base.ends_with("-hira") || base.ends_with("-kata") || base.ends_with("-kana") {
+            Self::Japanese
         } else if base.ends_with("comb") {
             Self::Marks
         } else {
@@ -451,6 +459,9 @@ mod tests {
     fn scripts_come_from_codepoints_then_names() {
         assert_eq!(Script::of("alef-ar", Some('\u{0627}')), Script::Arabic);
         assert_eq!(Script::of("alef-hb", Some('\u{05D0}')), Script::Hebrew);
+        assert_eq!(Script::of("a-hira", Some('\u{3042}')), Script::Japanese);
+        assert_eq!(Script::of("a-kata", Some('\u{30A2}')), Script::Japanese);
+        assert_eq!(Script::of("prolonged-kana", None), Script::Japanese);
         assert_eq!(Script::of("a", Some('a')), Script::Latin);
         assert_eq!(Script::of("acutecomb", Some('\u{0301}')), Script::Marks);
         assert_eq!(Script::of("five", Some('5')), Script::Figures);
