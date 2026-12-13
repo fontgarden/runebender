@@ -409,7 +409,7 @@ pub(super) fn with_document(
     edit(&mut doc);
     input.insert(
         key.into(),
-        crate::formats::designspace::to_xml(&doc)
+        crate::font::persistence::designspace::to_xml(&doc)
             .unwrap()
             .into_bytes(),
     );

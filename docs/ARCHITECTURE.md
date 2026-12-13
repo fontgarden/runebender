@@ -203,7 +203,7 @@ Each directory under `src` has one row.
 | `crates/runebender_core/src/font/compiler/proof` | Source, glyph, comparison, and annotation options for model-facing proof images. |
 | `crates/runebender_core/src/font/hoi` | Authoring and evaluation of higher-order interpolation. |
 | `crates/runebender_core/src/font/model` | Value types: font info, glyph metadata, designspace data, kerning lookup, entity ids, HOI data and smart components. |
-| `crates/runebender_core/src/font/persistence` | UFO and Designspace import, staged save and native save recovery, the in-memory codec, and source-format preservation. |
+| `crates/runebender_core/src/font/persistence` | UFO and Designspace import (including legacy directives in `crates/runebender_core/src/font/persistence/designspace.rs`), staged save and native save recovery, the in-memory codec, and source-format preservation. |
 | `crates/runebender_core/src/font/project` | The project facade, constructors, glyph and proposal transactions, history, import errors, and the file I/O and Save As modules. |
 | `crates/runebender_core/src/font/proposal` | Detached proposal capture. |
 | `crates/runebender_core/src/font/variable` | Glyph-first storage: constructors, glyph transactions, proposal transactions, background layers and the source builder. |

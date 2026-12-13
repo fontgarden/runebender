@@ -8,6 +8,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::font::persistence::designspace::{
+    CheckedDesignspace, LegacyDirective, LegacyDirectives,
+};
+
 use super::super::axis::Axis;
 use super::super::var_model::{Location, denormalize_value};
 use super::super::variable::{LayerId, SourceId};
@@ -287,6 +291,7 @@ pub struct SourceDescriptor {
     pub location: CanonicalLocation,
     /// Stable default-layer address for glyph queries.
     pub default_layer: LayerId,
+    legacy_directives: Vec<LegacyDirective>,
 }
 
 impl SourceDescriptor {
@@ -308,6 +313,7 @@ impl SourceDescriptor {
             filename,
             location,
             default_layer,
+            legacy_directives: Vec::new(),
         })
     }
 
@@ -338,6 +344,7 @@ pub struct SparseSourceDescriptor {
     pub name: Option<String>,
     /// Exact intermediate location.
     pub location: CanonicalLocation,
+    legacy_directives: Vec<LegacyDirective>,
 }
 
 impl SparseSourceDescriptor {
@@ -349,6 +356,7 @@ impl SparseSourceDescriptor {
             style_name: None,
             name: None,
             location,
+            legacy_directives: Vec::new(),
         }
     }
 }
@@ -384,6 +392,7 @@ pub struct CanonicalInstance {
     pub location: CanonicalLocation,
     /// Opaque instance lib retained at this stable identity.
     pub lib: plist::Dictionary,
+    legacy_directives: Vec<LegacyDirective>,
 }
 
 impl CanonicalInstance {
@@ -634,6 +643,7 @@ impl CanonicalDesignspace {
                 filename: source.filename.clone(),
                 location: import_location(&source.location, &axis_ids, "source")?,
                 default_layer,
+                legacy_directives: Vec::new(),
             });
         }
         if sources.is_empty() {
@@ -664,6 +674,7 @@ impl CanonicalDesignspace {
                     style_name: source.stylename.clone(),
                     name: source.name.clone(),
                     location: import_location(&source.location, &axis_ids, "sparse source")?,
+                    legacy_directives: Vec::new(),
                 });
                 source_order.push(SourceOrderEntry::Sparse(layer));
             } else {
@@ -687,6 +698,7 @@ impl CanonicalDesignspace {
                     style_map_style_name: instance.stylemapstylename.clone(),
                     location: import_location(&instance.location, &axis_ids, "instance")?,
                     lib: instance.lib.clone(),
+                    legacy_directives: Vec::new(),
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -715,6 +727,76 @@ impl CanonicalDesignspace {
         };
         result.validate()?;
         Ok(result)
+    }
+
+    pub(crate) fn set_legacy_directives(&mut self, directives: LegacyDirectives) {
+        debug_assert_eq!(
+            directives.sources.len(),
+            self.source_order.len(),
+            "each source needs a directive slot"
+        );
+        debug_assert_eq!(
+            directives.instances.len(),
+            self.instances.len(),
+            "each instance needs a directive slot"
+        );
+        for (entry, directives) in self.source_order.iter().zip(directives.sources) {
+            let target = match entry {
+                SourceOrderEntry::Full(id) => {
+                    &mut self
+                        .sources
+                        .iter_mut()
+                        .find(|source| source.id == *id)
+                        .expect("validated source order")
+                        .legacy_directives
+                }
+                SourceOrderEntry::Sparse(layer) => {
+                    &mut self
+                        .sparse_sources
+                        .iter_mut()
+                        .find(|source| source.layer == *layer)
+                        .expect("validated sparse source order")
+                        .legacy_directives
+                }
+            };
+            *target = directives;
+        }
+        for (instance, records) in self.instances.iter_mut().zip(directives.instances) {
+            instance.legacy_directives = records;
+        }
+    }
+
+    pub(crate) fn to_checked_designspace(&self) -> Result<CheckedDesignspace, String> {
+        let document = self.to_norad()?;
+        let sources = self
+            .source_order
+            .iter()
+            .map(|entry| match entry {
+                SourceOrderEntry::Full(id) => self
+                    .sources
+                    .iter()
+                    .find(|source| source.id == *id)
+                    .expect("validated source order")
+                    .legacy_directives
+                    .clone(),
+                SourceOrderEntry::Sparse(layer) => self
+                    .sparse_sources
+                    .iter()
+                    .find(|source| source.layer == *layer)
+                    .expect("validated sparse source order")
+                    .legacy_directives
+                    .clone(),
+            })
+            .collect();
+        let instances = self
+            .instances
+            .iter()
+            .map(|instance| instance.legacy_directives.clone())
+            .collect();
+        Ok(CheckedDesignspace {
+            document,
+            directives: LegacyDirectives { sources, instances },
+        })
     }
 
     /// Materialize one temporary Norad value for Designspace serialization.

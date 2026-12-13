@@ -581,13 +581,26 @@ impl Project {
         doc: norad::designspace::DesignSpaceDocument,
         load_source: impl FnMut(&str) -> Result<SourceInput, String>,
     ) -> Result<Self, DesignspaceOpenError> {
-        Self::from_designspace_with_variable(doc, load_source, None)
+        Self::from_designspace_with_variable(doc, load_source, None, None)
+    }
+
+    pub(crate) fn from_checked_designspace(
+        checked: crate::font::persistence::designspace::CheckedDesignspace,
+        load_source: impl FnMut(&str) -> Result<SourceInput, String>,
+    ) -> Result<Self, DesignspaceOpenError> {
+        Self::from_designspace_with_variable(
+            checked.document,
+            load_source,
+            None,
+            Some(checked.directives),
+        )
     }
 
     fn from_designspace_with_variable(
         doc: norad::designspace::DesignSpaceDocument,
         mut load_source: impl FnMut(&str) -> Result<SourceInput, String>,
         canonical_variable: Option<VariableData>,
+        directives: Option<crate::font::persistence::designspace::LegacyDirectives>,
     ) -> Result<Self, DesignspaceOpenError> {
         if doc
             .axis_mappings
@@ -761,12 +774,15 @@ impl Project {
                 )
             })
             .collect::<Vec<_>>();
-        let canonical_designspace =
+        let mut canonical_designspace =
             super::model::designspace::CanonicalDesignspace::from_norad_with_source_identities(
                 &doc,
                 source_identities,
             )
             .map_err(DesignspaceOpenError::InvalidDesignspace)?;
+        if let Some(directives) = directives {
+            canonical_designspace.set_legacy_directives(directives);
+        }
         variable.install_designspace(canonical_designspace);
         let model = if inputs.len() > 1 || !brace.is_empty() {
             Some(

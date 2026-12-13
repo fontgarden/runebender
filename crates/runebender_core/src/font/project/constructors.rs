@@ -95,6 +95,7 @@ impl Project {
                     .ok_or("missing imported source".into())
             },
             Some(variable),
+            None,
         )
         .map_err(String::from)
     }

@@ -77,7 +77,7 @@ impl Project {
                 document,
                 revision,
                 mut sources,
-            } => Self::from_designspace(*document, move |filename| {
+            } => Self::from_checked_designspace(*document, move |filename| {
                 sources
                     .remove(filename)
                     .map(|(path, source)| source.into_source_input(path))
@@ -123,8 +123,8 @@ impl Project {
                 "expected a checked Designspace import plan".to_owned(),
             ));
         };
-        let cross_axis_mappings = document.axis_mappings.take();
-        let mut project = Self::from_designspace(*document, move |filename| {
+        let cross_axis_mappings = document.document.axis_mappings.take();
+        let mut project = Self::from_checked_designspace(*document, move |filename| {
             sources
                 .remove(filename)
                 .map(|(path, source)| source.into_source_input(path))
@@ -303,7 +303,7 @@ impl Project {
                     .ok_or("designspace has no save destination")?,
                 self.document_designspace()
                     .ok_or("designspace document is unavailable")?
-                    .to_norad()?,
+                    .to_checked_designspace()?,
             ))
         } else {
             None

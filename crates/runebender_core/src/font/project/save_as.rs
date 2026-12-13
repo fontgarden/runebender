@@ -13,7 +13,7 @@ struct SaveAsPlan {
     source_targets: Vec<PathBuf>,
     designspace: Option<(
         PathBuf,
-        norad::designspace::DesignSpaceDocument,
+        crate::font::persistence::designspace::CheckedDesignspace,
         super::super::model::designspace::CanonicalDesignspace,
     )>,
 }
@@ -180,7 +180,7 @@ fn plan_designspace(
 ) -> Result<
     Option<(
         PathBuf,
-        norad::designspace::DesignSpaceDocument,
+        crate::font::persistence::designspace::CheckedDesignspace,
         super::super::model::designspace::CanonicalDesignspace,
     )>,
     String,
@@ -203,7 +203,7 @@ fn plan_designspace(
         }
         Ok(())
     })?;
-    let document = canonical.to_norad()?;
+    let document = canonical.to_checked_designspace()?;
     let current = project
         .export_source
         .as_deref()
@@ -894,6 +894,63 @@ glyphs = ({
             reopened.document_feature_text(SourceId(0)),
             Some("include(../shared/main.fea);")
         );
+    }
+
+    #[test]
+    fn save_as_preserves_legacy_designspace_directives_on_their_descriptors() {
+        use crate::font::persistence::designspace::{LegacyDirective, parse_checked};
+
+        let scratch = Scratch::new("legacy-designspace");
+        for (filename, style) in [("Regular.ufo", "Regular"), ("Bold.ufo", "Bold")] {
+            write_font(&scratch.0.join(filename), style, 500.0, "");
+        }
+        let designspace = scratch.0.join("Family.designspace");
+        let xml = r#"<designspace format="4.1">
+  <axes><axis tag="wght" name="Weight" minimum="400" default="400" maximum="700"/></axes>
+  <sources>
+    <source filename="Regular.ufo" stylename="Regular">
+      <lib copy="1"/><groups copy="0"></groups><features copy="1"/><info copy="1"/>
+      <location><dimension name="Weight" xvalue="400"/></location>
+    </source>
+    <source filename="Bold.ufo" stylename="Bold">
+      <location><dimension name="Weight" xvalue="700"/></location>
+    </source>
+  </sources>
+  <instances>
+    <instance name="Medium">
+      <location><dimension name="Weight" xvalue="500"/></location><kerning/><info/>
+    </instance>
+  </instances>
+</designspace>"#;
+        std::fs::write(&designspace, xml).unwrap();
+        let mut project = Project::load(&designspace).unwrap();
+        let copy = scratch.0.join("copy");
+        std::fs::create_dir(&copy).unwrap();
+        project.save_as(&copy).unwrap();
+
+        let path = copy.join("Family.designspace");
+        let saved = parse_checked(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved.directives.sources,
+            vec![
+                vec![
+                    LegacyDirective::CopyLib(true),
+                    LegacyDirective::CopyGroups(false),
+                    LegacyDirective::CopyFeatures(true),
+                    LegacyDirective::CopyInfo(true),
+                ],
+                vec![],
+            ]
+        );
+        assert_eq!(
+            saved.directives.instances,
+            vec![vec![
+                LegacyDirective::InstanceKerning,
+                LegacyDirective::InstanceInfo
+            ]]
+        );
+        assert_eq!(saved, parse_checked(xml).unwrap());
+        assert!(Project::load(&path).is_ok());
     }
 
     #[test]

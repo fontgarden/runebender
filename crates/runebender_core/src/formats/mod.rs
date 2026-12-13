@@ -24,4 +24,4 @@ pub mod svg;
 pub mod ufo;
 
 pub mod designbot;
-pub mod designspace;
+pub use crate::font::persistence::designspace;

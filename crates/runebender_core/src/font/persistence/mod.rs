@@ -7,6 +7,7 @@
 //! Project construction consumes a completely loaded import plan, while saving first writes and
 //! reloads every staged artifact before any live destination is replaced.
 
+pub mod designspace;
 pub mod memory;
 mod original_glif;
 mod revisions;
@@ -279,7 +280,7 @@ pub(crate) enum ImportPlan {
         source: Box<ImportedUfo>,
     },
     Designspace {
-        document: Box<norad::designspace::DesignSpaceDocument>,
+        document: Box<designspace::CheckedDesignspace>,
         revision: Revision,
         sources: BTreeMap<String, (PathBuf, ImportedUfo)>,
     },
@@ -302,7 +303,7 @@ impl ImportPlan {
             use sha2::{Digest as _, Sha256};
 
             let xml = fs::read_to_string(path).map_err(|error| SourceError::io(path, error))?;
-            let document = crate::formats::designspace::parse(&xml)
+            let document = designspace::parse_checked(&xml)
                 .map_err(|error| SourceError::open(path, format!("{}: {error}", path.display())))?;
             let revision = Sha256::digest(xml.as_bytes()).into();
             let directory = path
@@ -312,7 +313,7 @@ impl ImportPlan {
             let root =
                 fs::canonicalize(directory).map_err(|error| SourceError::io(directory, error))?;
             let mut masters = BTreeMap::new();
-            for source in &document.sources {
+            for source in &document.document.sources {
                 let filename = Path::new(&source.filename);
                 validate_relative_path(filename, "Designspace source").map_err(|error| {
                     SourceError::open(path, format!("{}: {error}", path.display()))
@@ -447,7 +448,7 @@ pub(crate) struct SavedFiles {
 #[derive(Debug)]
 pub(crate) struct ExportPlan {
     sources: Vec<SourceExport>,
-    designspace: Option<(PathBuf, norad::designspace::DesignSpaceDocument)>,
+    designspace: Option<(PathBuf, designspace::CheckedDesignspace)>,
     files: Vec<FileExport>,
     replace_existing: bool,
     expected: Revisions,
@@ -458,7 +459,7 @@ pub(crate) struct ExportPlan {
 impl ExportPlan {
     pub(crate) fn new(
         sources: Vec<SourceExport>,
-        designspace: Option<(PathBuf, norad::designspace::DesignSpaceDocument)>,
+        designspace: Option<(PathBuf, designspace::CheckedDesignspace)>,
     ) -> Result<Self, String> {
         // A save of a family whose masters are unchanged writes only its designspace.
         if sources.is_empty() && designspace.is_none() {
@@ -551,7 +552,7 @@ impl ExportPlan {
 
     fn validate_destinations(&self) -> Result<(), String> {
         if let Some((_, document)) = &self.designspace {
-            for source in &document.sources {
+            for source in &document.document.sources {
                 validate_relative_path(Path::new(&source.filename), "Designspace source")?;
             }
         }
@@ -646,11 +647,15 @@ impl ExportPlan {
                 fs::create_dir_all(parent)
                     .map_err(|error| format!("{}: {error}", parent.display()))?;
             }
-            if let Err(error) = document.save(&stage) {
+            let xml = document.to_xml()?;
+            if let Err(error) = fs::write(&stage, &xml) {
                 remove_any(&stage);
                 return Err(format!("{}: {error}", destination.display()));
             }
-            let staged_document = match norad::designspace::DesignSpaceDocument::load(&stage) {
+            let staged_document = match fs::read_to_string(&stage)
+                .map_err(|error| error.to_string())
+                .and_then(|xml| designspace::parse_checked(&xml))
+            {
                 Ok(document) => document,
                 Err(error) => {
                     remove_any(&stage);

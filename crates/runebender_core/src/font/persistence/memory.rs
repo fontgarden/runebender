@@ -22,7 +22,7 @@ use crate::font::variable::{GlyphLayerAddress, LayerId};
 
 /// Parse a designspace document from XML text.
 pub fn designspace_from_str(xml: &str) -> Result<DesignSpaceDocument, String> {
-    crate::formats::designspace::parse(xml)
+    crate::font::persistence::designspace::parse(xml)
 }
 
 #[derive(Deserialize)]
@@ -799,9 +799,9 @@ pub fn open_memory_project(
                 .map(|(_, bytes)| bytes)
                 .ok_or("designspace vanished")?;
             let xml = String::from_utf8_lossy(bytes);
-            let document =
-                designspace_from_str(&xml).map_err(|error| format!("{designspace}: {error}"))?;
-            let mut project = Project::from_designspace(document, |filename| {
+            let document = crate::font::persistence::designspace::parse_checked(&xml)
+                .map_err(|error| format!("{designspace}: {error}"))?;
+            let mut project = Project::from_checked_designspace(document, |filename| {
                 if !safe_relative_path(filename) {
                     return Err(format!("{designspace}: unsafe source path {filename:?}"));
                 }
@@ -1064,7 +1064,7 @@ fn encode_memory_project(
             .ok_or("designspace document is unavailable")?;
         let bytes = match &bookkeeping.original_designspace {
             Some((original, bytes)) if into_new_folder && original == canonical => bytes.clone(),
-            _ => crate::formats::designspace::to_xml(&canonical.to_norad()?)?.into_bytes(),
+            _ => canonical.to_checked_designspace()?.to_xml()?.into_bytes(),
         };
         save.files
             .push((destination.to_string_lossy().into_owned(), bytes));
