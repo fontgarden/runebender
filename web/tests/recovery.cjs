@@ -287,7 +287,7 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     assert.notDeepEqual(undone.edits[boxPath('Regular')], retry.edits[boxPath('Regular')]);
     await original.keyboard.press('Escape');
     await original.waitForFunction(() => window.runebender.state().mode === 'overview');
-    await original.mouse.click(392, 16); // View → Next Master
+    await original.mouse.click(337, 16); // View → Next Master
     await original.mouse.click(429, 146);
     assert.deepEqual((await openBox(original))[0], [690, 280]);
     await original.mouse.click(650, 350);
@@ -352,8 +352,8 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     // Add an unapplied feature draft to the recovered project while the Bold master is active.
     await reopened.keyboard.press('Escape');
     await reopened.waitForFunction(() => window.runebender.state().mode === 'overview');
-    await reopened.mouse.click(1068, 451); // Features disclosure
-    await reopened.mouse.click(1044, 480); // empty features.fea field
+    await reopened.mouse.click(1068, 493); // Features disclosure
+    await reopened.mouse.click(1050, 550); // empty features.fea field
     await reopened.waitForFunction(() => document.activeElement.id === 'text-input');
     const draft = 'languagesystem DFLT dflt;';
     await reopened.keyboard.type(draft);
@@ -361,6 +361,8 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     await reopened.close();
 
     const features = await context.newPage();
+    // Keep Apply visible below the feature editor and both generator rows.
+    await features.setViewportSize({ width: 1280, height: 1024 });
     await features.goto(url);
     await features.getByRole('button', { name: 'Recover', exact: true }).click();
     await features.waitForFunction(() => window.runebender);
@@ -368,8 +370,8 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     await features.keyboard.press('Control+s');
     await features.waitForFunction(() => window.runebender.state().note.includes('Apply or Revert feature edits'));
     const withDraft = await waitForCheckpoint(features, -1, draft);
-    await features.mouse.click(1068, 451);
-    await features.mouse.click(1244, 739); // Apply shared features
+    await features.mouse.click(1068, 493);
+    await features.mouse.click(1140, 921); // Apply shared features
     const appliedCheckpoint = await waitForCheckpoint(features, withDraft.revision, null);
     assert.notDeepEqual(appliedCheckpoint.base, withDraft.base, 'applying features refreshes the complete baseline');
     assert.deepEqual(appliedCheckpoint.edits, {}, 'a full replacement clears overlays from the old baseline');
