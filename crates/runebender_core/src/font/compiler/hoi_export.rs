@@ -108,15 +108,17 @@ impl StaticExportSource {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn compile_family_source(
+    pub(crate) fn compile_family_source_with_stat(
         &self,
         variable: bool,
         family: Option<&str>,
+        stat_override: Option<&super::stat::StatPlan>,
     ) -> Result<CompiledFont, super::CompileError> {
         if self.cross_axis.is_some() {
             return Err("this Designspace can export named static instances, but variable compilation does not yet support its cross-axis mappings".to_owned().into());
         }
-        self.project.compile_family_source(variable, family)
+        self.project
+            .compile_family_source_with_stat(variable, family, stat_override)
     }
 
     /// Capture a named instance using its authored style metadata and mapped geometry.

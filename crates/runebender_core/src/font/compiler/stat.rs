@@ -25,33 +25,44 @@ pub(crate) const INSTANCE_ELIDABLE_AXES_KEY: &str = "com.runebender.stat.elidabl
 /// Instance lib key listing axis tags that opt into manual STAT mode (`Style Name as STAT entry`).
 pub(crate) const INSTANCE_MANUAL_AXES_KEY: &str = "com.runebender.stat.manualAxes";
 /// Compiler-only snapshot key carrying the derived STAT plan to `CompilerSource` and post-compile.
-pub(super) const STAT_PLAN_KEY: &str = "com.runebender.compiler.statPlan";
+pub(crate) const STAT_PLAN_KEY: &str = "com.runebender.compiler.statPlan";
 
 /// One STAT axis value record to materialize after compilation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct StatLabelPlan {
-    pub(super) name: String,
-    pub(super) value: f64,
-    pub(super) min_value: Option<f64>,
-    pub(super) max_value: Option<f64>,
-    pub(super) linked_value: Option<f64>,
-    pub(super) elidable: bool,
-    pub(super) older_sibling: bool,
+pub(crate) struct StatLabelPlan {
+    pub(crate) name: String,
+    pub(crate) value: f64,
+    pub(crate) min_value: Option<f64>,
+    pub(crate) max_value: Option<f64>,
+    pub(crate) linked_value: Option<f64>,
+    pub(crate) elidable: bool,
+    pub(crate) older_sibling: bool,
 }
 
 /// One STAT design axis and its axis value records.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct StatAxisPlan {
-    pub(super) tag: String,
-    pub(super) name: String,
-    pub(super) labels: Vec<StatLabelPlan>,
+pub(crate) struct StatAxisPlan {
+    pub(crate) tag: String,
+    pub(crate) name: String,
+    pub(crate) labels: Vec<StatLabelPlan>,
 }
 
 /// Complete STAT table plan attached to a variable compiler snapshot.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(super) struct StatPlan {
-    pub(super) axes: Vec<StatAxisPlan>,
-    pub(super) elided_fallback_name: Option<String>,
+pub(crate) struct StatPlan {
+    pub(crate) axes: Vec<StatAxisPlan>,
+    pub(crate) elided_fallback_name: Option<String>,
+}
+
+/// Attach a STAT plan to a compiler snapshot so `CompilerSource` feeds it to `fontir`.
+pub(crate) fn attach_to_snapshot(
+    plan: &StatPlan,
+    font: &mut babelfont::Font,
+) -> Result<(), String> {
+    let encoded = serde_json::to_value(plan)
+        .map_err(|error| format!("could not encode STAT plan: {error}"))?;
+    font.format_specific.insert(STAT_PLAN_KEY.into(), encoded);
+    Ok(())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

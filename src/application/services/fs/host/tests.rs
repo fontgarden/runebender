@@ -42,6 +42,46 @@ fn a_reloaded_family_keeps_its_builder_config() {
 }
 
 #[test]
+fn switch_family_source_switches_roman_and_italic_and_guards_unsaved() {
+    let directory = tempfile::tempdir().unwrap();
+    let roman_path = directory.path().join("Family-Regular.ufo");
+    let italic_path = directory.path().join("Family-Italic.ufo");
+    let mut roman = norad::Font::new();
+    roman.font_info.italic_angle = Some(0.0);
+    roman
+        .default_layer_mut()
+        .insert_glyph(norad::Glyph::new("A"));
+    roman.save(&roman_path).unwrap();
+    let mut italic = norad::Font::new();
+    italic.font_info.italic_angle = Some(-11.0);
+    italic
+        .default_layer_mut()
+        .insert_glyph(norad::Glyph::new("A"));
+    italic.save(&italic_path).unwrap();
+    let config = directory.path().join("config.yaml");
+    std::fs::write(
+        &config,
+        "sources: [Family-Regular.ufo, Family-Italic.ufo]\nfamilyName: Family\n",
+    )
+    .unwrap();
+
+    let mut workspace = Workspace::open(&config).unwrap();
+    assert_eq!(workspace.font.family_source_index(), Some(0));
+    assert_eq!(workspace.font.font_info().metrics.italic_angle, Some(0.0));
+
+    // Unsaved edits block switching so work cannot be silently dropped.
+    workspace.modified = true;
+    assert!(!workspace.switch_family_source(1));
+    assert_eq!(workspace.font.family_source_index(), Some(0));
+
+    workspace.modified = false;
+    assert!(workspace.switch_family_source(1));
+    assert_eq!(workspace.font.family_source_index(), Some(1));
+    assert_eq!(workspace.font.font_info().metrics.italic_angle, Some(-11.0));
+    assert_eq!(workspace.font.family_build.as_ref().unwrap().sources.len(), 2);
+}
+
+#[test]
 fn background_save_keeps_edits_made_while_the_snapshot_is_pending() {
     use std::sync::mpsc;
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};

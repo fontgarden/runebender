@@ -1090,6 +1090,16 @@ impl Project {
         variable: bool,
         family_name: Option<&str>,
     ) -> Result<CompiledFont, CompileError> {
+        self.compile_family_source_with_stat(variable, family_name, None)
+    }
+
+    /// Compile production TrueType for one builder-family member, optionally overriding its STAT plan.
+    pub(crate) fn compile_family_source_with_stat(
+        &self,
+        variable: bool,
+        family_name: Option<&str>,
+        stat_override: Option<&stat::StatPlan>,
+    ) -> Result<CompiledFont, CompileError> {
         let mut snapshot = if variable {
             self.babelfont_snapshot()?
         } else {
@@ -1101,6 +1111,9 @@ impl Project {
             snapshot.names.full_name = babelfont::I18NDictionary::default();
             snapshot.names.postscript_name = babelfont::I18NDictionary::default();
             snapshot.names.unique_id = babelfont::I18NDictionary::default();
+        }
+        if let Some(plan) = stat_override {
+            stat::attach_to_snapshot(plan, &mut snapshot)?;
         }
         CompiledFont::export(snapshot, ExportCompileOptions::default())
     }

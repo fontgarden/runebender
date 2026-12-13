@@ -963,8 +963,48 @@ impl Workspace {
             self.note = "sources changed on disk; Save As preserves your edits, or Revert to Saved accepts disk changes".into();
             return;
         }
+        if let Some(build) = self.font.family_build.clone() {
+            let index = self.font.family_source_index().unwrap_or(0);
+            let reopened = runebender::formats::gftools_config::FamilyBuild::read(&build.path)
+                .map(Arc::new)
+                .and_then(|fresh| {
+                    let clamped = index.min(fresh.sources.len().saturating_sub(1));
+                    FontModel::open_family_source(fresh, clamped)
+                })
+                .and_then(Self::from_model);
+            self.install_reload(reopened);
+            return;
+        }
         let source = reload_path(&self.font).to_path_buf();
         self.install_reload(Self::open(&source));
+    }
+
+    /// Switch to another source declared in the active `gftools` family configuration (for example Roman <-> Italic).
+    pub(crate) fn switch_family_source(&mut self, index: usize) -> bool {
+        let Some(build) = self.font.family_build.clone() else {
+            return false;
+        };
+        if self.font.family_source_index() == Some(index) {
+            return false;
+        }
+        if self.modified {
+            self.note = "Save changes before switching family source".into();
+            return false;
+        }
+        let label = build
+            .sources
+            .get(index)
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+            .unwrap_or("source")
+            .to_owned();
+        let opened = FontModel::open_family_source(build, index).and_then(Self::from_model);
+        let ok = opened.is_ok();
+        self.install_reload(opened);
+        if ok {
+            self.note = format!("Switched to {label}");
+        }
+        ok
     }
 
     fn install_reload(&mut self, result: Result<Self, String>) {

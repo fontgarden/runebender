@@ -253,6 +253,27 @@ pub(crate) fn section(
             "{filename} · {} sources",
             build.sources.len()
         )));
+        if build.sources.len() > 1 {
+            let choices = build
+                .sources
+                .iter()
+                .map(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .unwrap_or("source")
+                        .to_owned()
+                })
+                .collect();
+            rows.push(Row::Dropdown {
+                key: "Family Source",
+                caption: "Source".into(),
+                choices,
+                chosen: app.font.family_source_index(),
+                on_pick: Arc::new(|app, index| {
+                    app.switch_family_source(index);
+                }),
+            });
+        }
     }
     rows.extend([
         profile_row(app.jobs.qa.settings),

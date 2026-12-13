@@ -629,17 +629,42 @@ impl FontModel {
     pub(crate) fn open(path: &FsPath) -> Result<Self, String> {
         use runebender::formats::gftools_config::{FamilyBuild, find_config};
         if let Some(config) = find_config(path) {
-            let build = FamilyBuild::read(&config)?;
-            let source = build
-                .sources
-                .first()
-                .ok_or("builder config has no sources")?;
-            let mut opened = Self::from_project(Project::load(source)?);
-            opened.family_build = Some(Arc::new(build));
-            return Ok(opened);
+            let build = Arc::new(FamilyBuild::read(&config)?);
+            return Self::open_family_source(build, 0);
         }
         let project = Project::load(path)?;
         Ok(Self::from_project(project))
+    }
+
+    /// Open one source from a loaded `gftools` family configuration while retaining the family list.
+    pub(crate) fn open_family_source(
+        build: Arc<runebender::formats::gftools_config::FamilyBuild>,
+        index: usize,
+    ) -> Result<Self, String> {
+        let source = build
+            .sources
+            .get(index)
+            .ok_or_else(|| format!("builder config has no source at index {index}"))?;
+        let mut opened = Self::from_project(Project::load(source)?);
+        opened.family_build = Some(build);
+        Ok(opened)
+    }
+
+    /// Index of the active document source inside `family_build.sources`, when opened from a family config.
+    pub(crate) fn family_source_index(&self) -> Option<usize> {
+        let build = self.family_build.as_ref()?;
+        let active = self.document_source();
+        build
+            .sources
+            .iter()
+            .position(|path| path == active)
+            .or_else(|| {
+                let canonical = active.canonicalize().ok()?;
+                build
+                    .sources
+                    .iter()
+                    .position(|path| path.canonicalize().ok().as_ref() == Some(&canonical))
+            })
     }
 
     pub(crate) fn from_project(project: Project) -> Self {

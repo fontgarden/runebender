@@ -3,7 +3,7 @@
 
 //! Native family export and bounded integrations with gftools and Fontspector.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -131,8 +131,7 @@ fn unsupported_export_options(config: &crate::formats::gftools_config::BuildConf
             "gftools source fixes",
         ),
         (
-            config.stat.is_some()
-                || config.additional.contains_key("statFormat4")
+            config.additional.contains_key("statFormat4")
                 || config.additional.contains_key("stylespaceFile"),
             "custom STAT definitions",
         ),
@@ -237,6 +236,98 @@ pub fn inspect_config(input: &Path, args: &serde_json::Value) -> Result<serde_js
         },
         "unsupported":unsupported_export_options(config),
     }))
+}
+
+enum ConfiguredStat {
+    Shared(crate::font::compiler::stat::StatPlan),
+    PerFile(BTreeMap<String, crate::font::compiler::stat::StatPlan>),
+}
+
+fn parse_stat_axes(
+    value: &serde_yaml_ng::Value,
+) -> Result<crate::font::compiler::stat::StatPlan, String> {
+    use crate::font::compiler::stat::{StatAxisPlan, StatLabelPlan, StatPlan};
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct YamlAxisValue {
+        name: String,
+        #[serde(default)]
+        value: Option<f64>,
+        #[serde(default)]
+        nominal_value: Option<f64>,
+        #[serde(default)]
+        range_min_value: Option<f64>,
+        #[serde(default)]
+        range_max_value: Option<f64>,
+        #[serde(default)]
+        linked_value: Option<f64>,
+        #[serde(default)]
+        flags: u16,
+    }
+
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    struct YamlAxis {
+        name: String,
+        tag: String,
+        #[serde(default)]
+        values: Vec<YamlAxisValue>,
+    }
+
+    let raw_axes: Vec<YamlAxis> = serde_yaml_ng::from_value(value.clone())
+        .map_err(|error| format!("invalid gftools STAT axis list: {error}"))?;
+    let mut axes = Vec::with_capacity(raw_axes.len());
+    for axis in raw_axes {
+        if axis.tag.len() != 4 || !axis.tag.is_ascii() {
+            return Err(format!("invalid STAT axis tag {:?}", axis.tag));
+        }
+        let mut labels = Vec::with_capacity(axis.values.len());
+        for entry in axis.values {
+            let coord = entry
+                .nominal_value
+                .or(entry.value)
+                .ok_or_else(|| format!("STAT value {:?} is missing `value`", entry.name))?;
+            if !coord.is_finite() {
+                return Err(format!("STAT value {:?} must be finite", entry.name));
+            }
+            labels.push(StatLabelPlan {
+                name: entry.name,
+                value: coord,
+                min_value: entry.range_min_value,
+                max_value: entry.range_max_value,
+                linked_value: entry.linked_value,
+                elidable: (entry.flags & 2) != 0,
+                older_sibling: (entry.flags & 1) != 0,
+            });
+        }
+        axes.push(StatAxisPlan {
+            tag: axis.tag,
+            name: axis.name,
+            labels,
+        });
+    }
+    Ok(StatPlan {
+        axes,
+        elided_fallback_name: Some("Regular".to_owned()),
+    })
+}
+
+fn parse_configured_stat(value: &serde_yaml_ng::Value) -> Result<ConfiguredStat, String> {
+    match value {
+        serde_yaml_ng::Value::Sequence(_) => Ok(ConfiguredStat::Shared(parse_stat_axes(value)?)),
+        serde_yaml_ng::Value::Mapping(map) => {
+            let mut per_file = BTreeMap::new();
+            for (key, axes) in map {
+                let Some(filename) = key.as_str() else {
+                    return Err("gftools STAT mapping keys must be filenames".into());
+                };
+                per_file.insert(filename.to_owned(), parse_stat_axes(axes)?);
+            }
+            Ok(ConfiguredStat::PerFile(per_file))
+        }
+        _ => Err("gftools STAT must be a list of axes or a filename mapping".into()),
+    }
 }
 
 /// Optionally check staged SFNT binaries before publishing the complete export directory.
@@ -345,6 +436,13 @@ pub fn export_family_with_report(
         files.push(path);
         Ok::<(), FamilyExportError>(())
     };
+    let configured_stat = config
+        .stat
+        .as_ref()
+        .map(parse_configured_stat)
+        .transpose()
+        .map_err(Invalid)?;
+    let mut matched_stat_files = HashSet::new();
     for source in &family.sources {
         use crate::font::compiler::{CompiledFont, ExportCompileOptions, StaticExportSource};
 
@@ -361,9 +459,38 @@ pub fn export_family_with_report(
         let variable = project.is_variable();
         let fail = |error| Failed(format!("{}: {error}", source.display()));
         if (variable && build_variable) || (!variable && build_ttf) {
-            let compiled = project
-                .compile_family_source(variable, config.family_name.as_deref())
+            let shared_stat = match (variable, &configured_stat) {
+                (true, Some(ConfiguredStat::Shared(plan))) => Some(plan),
+                _ => None,
+            };
+            let mut compiled = project
+                .compile_family_source_with_stat(
+                    variable,
+                    config.family_name.as_deref(),
+                    shared_stat,
+                )
                 .map_err(fail)?;
+            if variable && let Some(ConfiguredStat::PerFile(map)) = &configured_stat {
+                let font = skrifa::FontRef::new(&compiled.bytes)
+                    .map_err(|error| Failed(error.to_string()))?;
+                let stem = crate::analysis::fontspector::family_filename_stem(
+                    &font,
+                    true,
+                    &config.axis_order,
+                )
+                .map_err(Failed)?;
+                let filename = format!("{stem}.ttf");
+                if let Some(plan) = map.get(&filename) {
+                    matched_stat_files.insert(filename);
+                    compiled = project
+                        .compile_family_source_with_stat(
+                            true,
+                            config.family_name.as_deref(),
+                            Some(plan),
+                        )
+                        .map_err(fail)?;
+                }
+            }
             publish(&compiled, variable)?;
         }
         if variable && build_ttf {
@@ -387,6 +514,19 @@ pub fn export_family_with_report(
                     .map_err(fail)?;
                 publish(&compiled, false)?;
             }
+        }
+    }
+    if let Some(ConfiguredStat::PerFile(map)) = &configured_stat {
+        let unmatched: Vec<_> = map
+            .keys()
+            .filter(|name| !matched_stat_files.contains(*name))
+            .cloned()
+            .collect();
+        if !unmatched.is_empty() {
+            return Err(Invalid(format!(
+                "gftools STAT entry did not match any exported variable font: {}",
+                unmatched.join(", ")
+            )));
         }
     }
     if files.is_empty() {
@@ -584,5 +724,123 @@ mod tests {
                 "symlinked directory pointing outside the project must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn native_export_compiles_paired_roman_and_italic_with_gftools_stat_map() {
+        use skrifa::raw::{TableProvider as _, tables::stat::AxisValue};
+
+        let temp = tempfile::tempdir().unwrap();
+        let sources = temp.path().join("sources");
+        fs::create_dir_all(&sources).unwrap();
+        let glyphs_doc = |italic_angle: i32, is_italic: bool| {
+            let italic_flag = if is_italic { "isItalic = 1; " } else { "" };
+            let regular_name = if is_italic { "Italic" } else { "Regular" };
+            let bold_name = if is_italic { "Bold Italic" } else { "Bold" };
+            format!(
+                r#"{{
+.formatVersion = 3;
+axes = ({{ name = Weight; tag = wght; }});
+familyName = StatPair;
+fontMaster = (
+{{ axesValues = (400); id = m0; metricValues = ({{ pos = 750; }}, {{ pos = 700; }}, {{ pos = 500; }}, {{ pos = 0; }}, {{ pos = -250; }}, {{ pos = {italic_angle}; }}); name = "{regular_name}"; }},
+{{ axesValues = (700); id = m1; metricValues = ({{ pos = 750; }}, {{ pos = 700; }}, {{ pos = 500; }}, {{ pos = 0; }}, {{ pos = -250; }}, {{ pos = {italic_angle}; }}); name = "{bold_name}"; }}
+);
+glyphs = (
+{{ glyphname = A; layers = ({{ layerId = m0; width = 600; }}, {{ layerId = m1; width = 660; }}); unicode = 65; }}
+);
+instances = (
+{{ axesValues = (400); {italic_flag}name = "{regular_name}"; weightClass = 400; }},
+{{ axesValues = (700); isBold = 1; {italic_flag}name = "{bold_name}"; weightClass = 700; }}
+);
+metrics = ({{ type = ascender; }}, {{ type = "cap height"; }}, {{ type = "x-height"; }}, {{ type = baseline; }}, {{ type = descender; }}, {{ type = "italic angle"; }});
+unitsPerEm = 1000;
+}}"#
+            )
+        };
+        fs::write(sources.join("StatPair.glyphs"), glyphs_doc(0, false)).unwrap();
+        fs::write(
+            sources.join("StatPair-Italic.glyphs"),
+            glyphs_doc(-10, true),
+        )
+        .unwrap();
+        let config_path = sources.join("config.yaml");
+        fs::write(
+            &config_path,
+            r#"sources:
+  - StatPair.glyphs
+  - StatPair-Italic.glyphs
+familyName: StatPair
+buildStatic: false
+stat:
+  StatPair[wght].ttf:
+    - name: Weight
+      tag: wght
+      values:
+        - name: Regular
+          value: 400
+          flags: 2
+          linkedValue: 700
+        - name: Bold
+          value: 700
+    - name: Italic
+      tag: ital
+      values:
+        - name: Roman
+          value: 0
+          flags: 2
+          linkedValue: 1
+  StatPair-Italic[wght].ttf:
+    - name: Weight
+      tag: wght
+      values:
+        - name: Regular
+          value: 400
+          flags: 2
+          linkedValue: 700
+        - name: Bold
+          value: 700
+    - name: Italic
+      tag: ital
+      values:
+        - name: Italic
+          value: 1
+"#,
+        )
+        .unwrap();
+
+        let family = FamilyBuild::read(&config_path).unwrap();
+        assert!(unsupported_export_options(&family.config).is_empty());
+        let out = temp.path().join("out");
+        let exported = export_family_with_report(&family, &out, false).unwrap();
+        assert_eq!(exported.files.len(), 2);
+
+        let read_ital = |path: &Path| {
+            let bytes = fs::read(path).unwrap();
+            let font = skrifa::FontRef::new(&bytes).unwrap();
+            let stat = font.stat().unwrap();
+            let values = stat.offset_to_axis_values().unwrap().unwrap();
+            let ital: Vec<_> = values
+                .axis_values()
+                .iter()
+                .filter_map(|v| match v.unwrap() {
+                    AxisValue::Format1(v) if v.axis_index() == 1 => {
+                        Some((v.value().to_f64(), v.flags().bits(), None))
+                    }
+                    AxisValue::Format3(v) if v.axis_index() == 1 => Some((
+                        v.value().to_f64(),
+                        v.flags().bits(),
+                        Some(v.linked_value().to_f64()),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            (ital, font.post().unwrap().italic_angle().to_f64())
+        };
+
+        let roman_path = out.join("variable").join("StatPair[wght].ttf");
+        let italic_path = out.join("variable").join("StatPair-Italic[wght].ttf");
+        assert_eq!(read_ital(&roman_path), (vec![(0.0, 2, Some(1.0))], 0.0));
+        assert_eq!(read_ital(&italic_path), (vec![(1.0, 0, None)], -10.0));
     }
 }
