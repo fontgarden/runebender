@@ -305,10 +305,8 @@ jobs:
         run: |
           python3 web/prepare.py --test-site
           python3 -m http.server 4326 --bind 127.0.0.1 --directory web > /dev/null 2>&1 &
-          for attempt in $(seq 1 30); do
-            curl --silent --fail --output /dev/null http://127.0.0.1:4326/ && break
-            sleep 1
-          done
+          curl --silent --show-error --fail --retry 29 --retry-delay 1 --retry-connrefused \
+            --output /dev/null http://127.0.0.1:4326/
           node web/tests/quality.cjs
           node web/tests/accessibility.cjs
           node web/tests/pointer-input.cjs
