@@ -1088,28 +1088,18 @@ impl EditorWidget {
     fn paint_anchors(&self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
         let widths = point_marker::widths(self.session.viewport.zoom);
         let marker_scale = widths.scale;
-        // Anchors use the same point construction, with solid pink inside
-        // the shared dark keyline. Selection retains the node palette.
-        let anchor_color = pal.mark("pink").unwrap_or_else(|| pal.role("danger"));
         let Some(layer) = self.session.current_layer() else {
             return;
         };
         for anchor in layer.anchors() {
             let p = affine * anchor.position();
             let selected = self.session.selected_anchors.contains(&anchor.id());
-            let ink = point_marker::Ink {
-                ring: point_marker::outline(pal),
-                interior: if selected {
-                    pal.role("pointSelected")
-                } else {
-                    anchor_color
-                },
-            };
+            let ink = point_marker::anchor_ink(pal, selected);
             let r = (POINT_CURVE_RADIUS + if selected { POINT_SELECTED_GROW } else { 0.0 })
                 * marker_scale
                 * ANCHOR_DIAMOND_SCALE;
             let diamond = anchor_diamond(p, r);
-            let halo = pal.point_halo.then(|| pal.role("halo"));
+            let halo = point_marker::halo(pal);
             point_marker::paint_ground(painter, &diamond, ink.interior, halo, widths);
             self.paint_marker_grid(painter, affine, p, r, marks::GridWindow::Diamond, ink.ring);
             point_marker::paint_ring(painter, &diamond, ink.ring, widths);

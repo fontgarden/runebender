@@ -242,6 +242,20 @@ where
     })
 }
 
+/// A list above a flexible pane. Short lists hug their content and long lists scroll.
+pub(crate) fn fitted_scroll_list<V>(
+    body: V,
+    height_fraction: f64,
+) -> impl WidgetView<Workspace> + use<V>
+where
+    V: WidgetView<Workspace>,
+{
+    portal(body)
+        .constrain_horizontal(true)
+        .fit_height(height_fraction)
+        .height(Dim::FitContent)
+}
+
 /// A control-height status and scale adjustment at the foot of a grid.
 pub(crate) fn scale_status(
     pal: &Palette,

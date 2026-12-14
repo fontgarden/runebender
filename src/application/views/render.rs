@@ -58,7 +58,13 @@ where
     ground(
         xilem::view::zstack((
             sized_box(crate::application::widgets::rounded_clip::rounded_clip(
-                clip_split(sized_box(content).background_color(face)),
+                // This portal clips the panel chrome. Its child must stay inside
+                // the panel even when a flex column measures taller than its budget.
+                clip_split(
+                    sized_box(content)
+                        .height(Dim::Stretch)
+                        .background_color(face),
+                ),
                 (radius - outline).max(0.0),
             ))
             .padding(Length::px(outline))
@@ -2145,6 +2151,68 @@ mod rail_width_tests {
         );
         failures.extend(overflow("sidebar", &harness, width));
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn editor_glyph_grid_follows_filters_and_can_collapse() {
+        fn height_of(widget: WidgetRef<'_, dyn Widget>, name: &str) -> Option<kurbo::Rect> {
+            if widget.short_type_name() == name {
+                return Some(
+                    widget
+                        .ctx()
+                        .window_transform()
+                        .transform_rect_bbox(widget.ctx().border_box()),
+                );
+            }
+            widget
+                .children()
+                .into_iter()
+                .find_map(|child| height_of(child, name))
+        }
+
+        let mut app = workspace_for_layout();
+        app.collapsed.remove("Filters");
+        let measure = |app: &mut crate::application::state::workspace::Workspace, height| {
+            let mut ctx = context();
+            let pal = &app.palette;
+            let view = super::floating_panel(
+                super::left_column(app),
+                pal,
+                pal.side_panel_face(),
+                pal.app_background(),
+            );
+            let (pod, _) = view.build(&mut ctx, app);
+            let harness = TestHarness::create_with_size(
+                crate::application::views::default_property_set(),
+                pod.new_widget,
+                (dock_pixels(DOCK_WIDTH), height),
+            );
+            let root = harness.root_widget();
+            (
+                height_of(root.as_dyn(), "ScrollViewport").unwrap(),
+                height_of(root.as_dyn(), "GridWidget"),
+            )
+        };
+
+        let (filters, grid) = measure(&mut app, 1000);
+        let (short_filters, short_grid) = measure(&mut app, 440);
+        assert!(
+            short_filters.height() < filters.height(),
+            "filters scroll in a short rail"
+        );
+        let short_grid = short_grid.unwrap();
+        assert!(short_grid.height() > 0.0, "the grid retains space");
+        assert!(
+            short_grid.y1 < 440.0,
+            "the grid leaves room for the footer: {short_grid:?}"
+        );
+        assert!(
+            grid.unwrap().height() > filters.height(),
+            "filters use only their content height"
+        );
+
+        app.collapsed.insert("Glyph Grid".into());
+        assert_eq!(measure(&mut app, 440).1, None);
     }
 
     #[test]

@@ -100,6 +100,15 @@ pub(crate) fn ink(pal: &Palette, hue: Color, selected: bool, ground: Color) -> I
     }
 }
 
+/// Anchors keep a pink ring in both states. Selection fills the diamond as well.
+pub(crate) fn anchor_ink(pal: &Palette, selected: bool) -> Ink {
+    let ring = pal.mark("pink").unwrap_or_else(|| pal.role("danger"));
+    Ink {
+        ring,
+        interior: if selected { ring } else { pal.canvas },
+    }
+}
+
 /// The stroke widths of the markers at one zoom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Widths {

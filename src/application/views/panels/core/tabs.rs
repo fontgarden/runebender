@@ -202,17 +202,32 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         |app, value| app.rail_cell_size = value,
     );
 
-    let expanded = ["Categories", "Global Scripts", "Filters"]
-        .iter()
-        .any(|key| !app.collapsed.contains(*key));
-    let body = recipes::panel_stack((
-        (!expanded).then(|| glyph_filter_sections(app)),
-        expanded.then(|| {
-            navigation::scroll_list(&app.palette, glyph_filter_sections(app), false).flex(1.0)
-        }),
-        view.flex(1.0),
-    ));
-    navigation::filter_rail(&app.palette, glyph_search(app), body, Some(status))
+    const GLYPH_GRID: &str = "Glyph Grid";
+    let open = !app.collapsed.contains(GLYPH_GRID);
+    let filters = glyph_filter_sections(app);
+    let heading = recipes::pane_heading(app, GLYPH_GRID, GLYPH_GRID);
+    let body = if open {
+        xilem::core::one_of::Either::A(recipes::panel_stack((
+            navigation::fitted_scroll_list(
+                filters,
+                crate::application::design::areas::EDIT_RAIL_FILTER_HEIGHT_FRACTION,
+            ),
+            heading,
+            view.flex(1.0),
+        )))
+    } else {
+        xilem::core::one_of::Either::B(navigation::scroll_list(
+            &app.palette,
+            recipes::panel_stack((filters, heading)),
+            false,
+        ))
+    };
+    navigation::filter_rail(
+        &app.palette,
+        glyph_search(app),
+        body,
+        open.then_some(status),
+    )
 }
 
 /// What a rail panel is called: the accessible name of its tab, and its name in tests and docs.

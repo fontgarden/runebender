@@ -30,6 +30,7 @@ where
         constrain_horizontal: false,
         constrain_vertical: false,
         must_fill: false,
+        height_fraction: None,
         trailing_rule_clearance: None,
         phantom: PhantomData,
     }
@@ -42,6 +43,7 @@ pub(crate) struct Portal<V, State, Action> {
     constrain_horizontal: bool,
     constrain_vertical: bool,
     must_fill: bool,
+    height_fraction: Option<f64>,
     trailing_rule_clearance: Option<f64>,
     phantom: PhantomData<fn(State) -> Action>,
 }
@@ -64,6 +66,13 @@ impl<V, State, Action> Portal<V, State, Action> {
     /// Shorter, collapsed content retains its closing rule.
     pub(crate) fn trailing_rule_clearance(mut self, clearance: f64) -> Self {
         self.trailing_rule_clearance = Some(clearance);
+        self
+    }
+
+    /// When given a height to fit, take only as much as the content needs,
+    /// up to this fraction of the available height.
+    pub(crate) fn fit_height(mut self, fraction: f64) -> Self {
+        self.height_fraction = Some(fraction);
         self
     }
 
@@ -94,6 +103,7 @@ where
                 .constrain_vertical(self.constrain_vertical)
                 .content_must_fill(self.must_fill),
         );
+        viewport.height_fraction = self.height_fraction;
         viewport.trailing_rule_clearance = self.trailing_rule_clearance;
         let widget_pod = ctx.create_pod(viewport);
         (widget_pod, child_state)
@@ -107,6 +117,10 @@ where
         mut element: Mut<'_, Self::Element>,
         app_state: &mut State,
     ) {
+        if self.height_fraction != prev.height_fraction {
+            element.widget.height_fraction = self.height_fraction;
+            element.ctx.request_layout();
+        }
         if self.trailing_rule_clearance != prev.trailing_rule_clearance {
             element.widget.trailing_rule_clearance = self.trailing_rule_clearance;
             element.ctx.request_layout();
@@ -159,10 +173,11 @@ use masonry::core::{
 };
 use masonry::imaging::Painter;
 use masonry::kurbo::{Affine, Axis, Point, Rect, Size};
-use masonry::layout::{LenReq, Length};
+use masonry::layout::{LayoutSize, LenDef, LenReq, Length};
 
 pub(crate) struct ScrollViewport<W: Widget + masonry::core::FromDynWidget + ?Sized> {
     inner: WidgetPod<widgets::Portal<W>>,
+    height_fraction: Option<f64>,
     trailing_rule_clearance: Option<f64>,
 }
 
@@ -170,6 +185,7 @@ impl<W: Widget + masonry::core::FromDynWidget + ?Sized> ScrollViewport<W> {
     pub(crate) fn new(portal: widgets::Portal<W>) -> Self {
         Self {
             inner: WidgetPod::new(portal),
+            height_fraction: None,
             trailing_rule_clearance: None,
         }
     }
@@ -193,9 +209,21 @@ impl<W: Widget + masonry::core::FromDynWidget + ?Sized> Widget for ScrollViewpor
         ctx: &mut MeasureCtx<'_>,
         _: &PropertiesRef<'_>,
         axis: Axis,
-        _: LenReq,
+        request: LenReq,
         cross: Option<Length>,
     ) -> Length {
+        if let (Axis::Vertical, LenReq::FitContent(available), Some(fraction)) =
+            (axis, request, self.height_fraction)
+        {
+            let natural = ctx.compute_length(
+                &mut self.inner,
+                LenDef::MaxContent,
+                LayoutSize::maybe(axis.cross(), cross),
+                axis,
+                cross,
+            );
+            return natural.min(Length::px(available.get() * fraction));
+        }
         ctx.redirect_measurement(&mut self.inner, axis, cross)
     }
 
@@ -207,7 +235,7 @@ impl<W: Widget + masonry::core::FromDynWidget + ?Sized> Widget for ScrollViewpor
             let content_height = ctx
                 .compute_length(
                     &mut self.inner,
-                    masonry::layout::LenDef::MaxContent,
+                    LenDef::MaxContent,
                     size.into(),
                     Axis::Vertical,
                     Some(Length::px(size.width)),

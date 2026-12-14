@@ -212,17 +212,7 @@ where
     column(
         Region::Section,
         (
-            section_toggle_height(
-                &app.palette,
-                title,
-                open,
-                height,
-                move |app: &mut Workspace| {
-                    if !app.collapsed.remove(key) {
-                        app.collapsed.insert(key.into());
-                    }
-                },
-            ),
+            section_disclosure(app, key, title, height),
             open.then_some(body),
         ),
     )
@@ -257,6 +247,39 @@ where
     ))
 }
 
+fn section_disclosure(
+    app: &Workspace,
+    key: &'static str,
+    title: &str,
+    height: f64,
+) -> impl WidgetView<Workspace> + use<> {
+    section_toggle_height(
+        &app.palette,
+        title,
+        !app.collapsed.contains(key),
+        height,
+        move |app: &mut Workspace| {
+            if !app.collapsed.remove(key) {
+                app.collapsed.insert(key.into());
+            }
+        },
+    )
+}
+
+/// Disclosure heading for a pane that owns its own full-width viewport.
+pub(crate) fn pane_heading(
+    app: &Workspace,
+    key: &'static str,
+    title: &str,
+) -> impl WidgetView<Workspace> + use<> {
+    let pal = &app.palette;
+    panel_group_with_padding(
+        pal,
+        section_disclosure(app, key, title, pal.layout.row_height),
+        section_padding(pal, pal.layout.panel_inset, false),
+    )
+}
+
 /// A folding section of list rows, for the left panel's categories, scripts and filters.
 ///
 /// The row faces reach the [row inset](crate::application::design::sidebar_row_inset)
@@ -275,18 +298,8 @@ where
     use crate::application::design::sidebar_row_inset;
     let pal = &app.palette;
     let open = !app.collapsed.contains(key);
-    let header = sized_box(section_toggle_height(
-        pal,
-        title,
-        open,
-        pal.layout.row_height,
-        move |app: &mut Workspace| {
-            if !app.collapsed.remove(key) {
-                app.collapsed.insert(key.into());
-            }
-        },
-    ))
-    .padding(Padding::horizontal(Length::px(sidebar_row_inset(pal))));
+    let header = sized_box(section_disclosure(app, key, title, pal.layout.row_height))
+        .padding(Padding::horizontal(Length::px(sidebar_row_inset(pal))));
     column(
         Region::List,
         (

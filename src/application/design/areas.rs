@@ -13,6 +13,9 @@
 //! An agent adding a new area starts with no overrides. Add one only
 //! when the base visibly fails the area, and write down why.
 
+/// Keep at least half of the edit rail body available for the glyph grid when filters overflow.
+pub(crate) const EDIT_RAIL_FILTER_HEIGHT_FRACTION: f64 = 0.5;
+
 /// The bar under the center column.
 pub(crate) mod footer {
     use crate::application::design::{ControlSize, FOOTER_HEIGHT, Space};
