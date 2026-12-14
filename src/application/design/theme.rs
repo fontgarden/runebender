@@ -172,7 +172,7 @@ pub(crate) struct Palette {
     pub field_outline: Color,
     roles: HashMap<String, Color>,
     marks: HashMap<String, Color>,
-    thickness_stops: [Color; 3],
+    pub width_colors: runebender::ui::theme::WidthColors,
     comb_stops: [Color; 3],
     mark_accents: HashMap<String, Color>,
     mark_order: Vec<String>,
@@ -277,11 +277,7 @@ impl Palette {
             slider_thumb: color(t.surface("sliderThumb")),
             slider_thumb_active: color(t.surface("sliderThumbActive")),
             canvas: color(t.surface("canvas")),
-            thickness_stops: [
-                stop("thicknessThin", "yellow"),
-                stop("thicknessReference", "orange"),
-                stop("thicknessThick", "red"),
-            ],
+            width_colors: t.width_colors(),
             comb_stops: [
                 stop("combLow", "purple"),
                 stop("combMid", "blue"),
@@ -748,7 +744,20 @@ impl Palette {
 
     /// Thin, reference and thick strokes share a scale in the canvas and proofs.
     pub(crate) fn thickness_fill(&self, t: f64) -> Color {
-        Self::ramp(self.thickness_stops, t)
+        color(self.width_colors.at(t))
+    }
+
+    /// Ground and line colors for the unpaired sample in the width key.
+    pub(crate) fn width_hatch(&self) -> [Color; 2] {
+        [self.width_colors.unpaired, self.width_colors.hatch].map(color)
+    }
+
+    /// Foreground for cross-sections and their tags on the canvas.
+    pub(crate) fn width_guide(&self) -> Color {
+        self.roles
+            .get("thicknessGuide")
+            .copied()
+            .unwrap_or(self.text)
     }
 
     fn ramp([low, mid, high]: [Color; 3], t: f64) -> Color {
@@ -758,26 +767,6 @@ impl Palette {
         } else {
             mid.lerp_rect(high, u - 1.0)
         }
-    }
-
-    /// Color the measured ink for both the canvas and headless proofs.
-    pub(crate) fn thickness_rgba(
-        &self,
-        field: &runebender::analysis::thickness::ThicknessField,
-    ) -> Vec<u8> {
-        let mut rgba = vec![0_u8; field.width * field.height * 4];
-        for (k, pixel) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let coverage = field.coverage[k];
-            if coverage <= 0.0 {
-                continue;
-            }
-            let color = self
-                .thickness_fill(field.ramp(f64::from(field.thickness[k])))
-                .multiply_alpha(coverage)
-                .to_rgba8();
-            pixel.copy_from_slice(&[color.r, color.g, color.b, color.a]);
-        }
-        rgba
     }
 
     /// Use the same ground that separates markers from the artwork.
@@ -893,9 +882,16 @@ mod tests {
         for &id in runebender::ui::theme::BUILTIN_THEME_IDS {
             let pal = Palette::load(id);
             let dark = pal.canvas.discard_alpha().relative_luminance() < 0.18;
+            let [ground, line] = pal.width_hatch();
+            assert_ne!(ground, line, "{id}: unpaired ink needs a visible pattern");
             let mut previous = None;
             for i in 0..=16 {
                 let t = f64::from(i) / 16.0;
+                assert_ne!(
+                    ground,
+                    pal.thickness_fill(t),
+                    "{id}: unpaired ground is a measured shade"
+                );
                 let [heat, _, warm, _] = pal.thickness_fill(t).convert::<Oklch>().components;
                 let [comb, _, cool, alpha] = pal.comb_fill(t).convert::<Oklch>().components;
                 assert!((0.0..110.0).contains(&warm), "{id}: heat hue {warm}");
@@ -998,6 +994,8 @@ mod tests {
             for role in [
                 "proofInk",
                 "thicknessReference",
+                "thicknessUnpaired",
+                "thicknessHatch",
                 "combMid",
                 "headerActiveInk",
                 "controlSelectedOutline",
@@ -1009,6 +1007,8 @@ mod tests {
             let palette = Palette::from_theme(id, &theme);
             assert_eq!(palette.proof_ink(), palette.editor_ink());
             assert_eq!(Some(palette.thickness_fill(0.5)), palette.mark("orange"));
+            let [ground, line] = palette.width_hatch();
+            assert_ne!(ground, line);
             assert_eq!(Some(palette.comb_fill(0.5)), palette.mark("blue"));
             assert_eq!(palette.header_active_ink(), palette.header_ink);
             assert_eq!(palette.selected_outline(palette.outline), palette.outline);

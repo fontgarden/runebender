@@ -872,7 +872,9 @@ impl EditorWidget {
         };
         painter.fill(&outline, fill).draw();
         if self.view.thickness && self.interp.is_none() {
-            self.paint_heat(painter, &self.session.outline(), affine, true);
+            let mut ink = self.session.outline();
+            ink.extend(self.session.components.elements().iter().copied());
+            self.paint_heat(painter, &ink, affine, true);
         }
         self.paint_curvature_comb(painter, pal, affine);
         painter

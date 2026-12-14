@@ -51,6 +51,13 @@ pub struct ToolResult {
     pub result: Value,
 }
 
+pub(super) fn width_properties() -> Value {
+    json!({
+        "ink":{"type":"boolean","description":"Use ink_thickness (inscribed disc diameter) instead of stroke_width."},
+        "at":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"},"description":"Probe [x,y] in font units. A null width means unpaired ink or outside the glyph."}
+    })
+}
+
 fn params(props: Value, required: &[&str]) -> Value {
     json!({
         "type": "object",
@@ -116,7 +123,7 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "analyze_glyph".into(),
             description: "Measures one glyph without changing it: narrowest stem and \
-                          bar, ink spans, node continuity with kinks and G1 curve joins \
+                          bar, ink spans, stroke_width sections with endpoints, width and stroke_direction, unpaired_cells at ambiguous joins, node continuity with kinks and G1 curve joins \
                           listed, points on the 8, 4 and 2 unit grids, the mark label, \
                           and point-structure compatibility with the same glyph in every \
                           other master with a reason. Use it for any question about \
@@ -229,6 +236,12 @@ pub fn tools() -> Vec<Tool> {
         ) {
             tool.parameters["properties"]["master"] = json!({"type": "integer", "minimum": 0,
                 "description": "Master index from project_info. Required for multi-master projects."});
+        }
+        if tool.name == "analyze_glyph" {
+            tool.parameters["properties"]
+                .as_object_mut()
+                .unwrap()
+                .extend(width_properties().as_object().unwrap().clone());
         }
         if tool.name == "proof" {
             tool.parameters["properties"]

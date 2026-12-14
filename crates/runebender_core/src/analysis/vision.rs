@@ -6,7 +6,11 @@
 use kurbo::{Affine, BezPath, Circle, Line, Point, Rect, Shape as _, Stroke, stroke};
 use serde_json::{Value, json};
 
-use super::{category::GlyphCategory, collisions, curve, thickness};
+use super::{
+    category::GlyphCategory,
+    collisions, curve,
+    thickness::{Measurement, WidthMap, WidthScale},
+};
 use crate::font::LayerView;
 use crate::font::compiler::proof::vision::{Annotation, Comparison, VisionOptions};
 use crate::font::experiments::Experiment;
@@ -15,6 +19,7 @@ use crate::font::project::Project;
 use crate::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 use crate::text::buffer::{TextDirection, strong_direction};
 use crate::text::layout_tables::{LayoutInputs, build_shaping_font};
+use crate::ui::theme::{WidthColors, load_theme_checked};
 
 const MAX_GLYPHS: usize = 24;
 const CELL: usize = 400;
@@ -29,6 +34,7 @@ struct Drawing<'a> {
 }
 
 struct Page {
+    widths: Option<(WidthScale, Measurement, WidthColors)>,
     paths: Vec<Value>,
     labels: Vec<Value>,
     occupied: Vec<Rect>,
@@ -102,8 +108,10 @@ impl Page {
         options: &VisionOptions,
     ) -> Result<(), String> {
         let has = |lens| options.annotate.contains(&lens);
-        if has(Annotation::Thickness) {
-            self.heatmap(&drawing.path, affine);
+        if let Some((scale, mode, colors)) = self.widths
+            && let Some(map) = scale.measure(&drawing.path, mode)
+        {
+            self.heatmap(&map, affine, colors);
         }
         if has(Annotation::Metrics) {
             for y in [metrics.ascender, 0.0, metrics.descender] {
@@ -182,37 +190,45 @@ impl Page {
         Ok(())
     }
 
-    fn heatmap(&mut self, outline: &BezPath, affine: Affine) {
-        let Some(field) = thickness::thickness_field(outline, 64) else {
-            return;
-        };
+    // Compress horizontal runs and group by shade to keep vector proofs bounded.
+    // Quantize only the display ramp, after measuring at full resolution.
+    fn heatmap(&mut self, map: &WidthMap, affine: Affine, colors: WidthColors) {
+        let field = &map.field;
         let transform = affine * field.pixel_to_design();
-        let mut bands: [BezPath; 5] = Default::default();
-        for (i, value) in field
-            .thickness
-            .iter()
-            .enumerate()
-            .filter(|(_, v)| **v > 0.0)
-        {
-            let ramp = field.ramp(f64::from(*value));
-            let bin = [0.2, 0.4, 0.6, 0.8].partition_point(|v| *v <= ramp);
-            let x = (i % field.width) as f64;
-            let y = (i / field.width) as f64;
-            bands[bin].extend(
-                (transform * Rect::new(x, y, x + 1.0, y + 1.0).to_path(0.1))
-                    .elements()
-                    .iter()
-                    .copied(),
-            );
+        let mut bands = std::collections::BTreeMap::<_, BezPath>::new();
+        let shade = |i: usize| {
+            if field.coverage[i] <= 0.0 {
+                return None;
+            }
+            let c = map.color_with(i, colors, |t| (t * 64.).round() / 64.);
+            Some([c.r, c.g, c.b])
+        };
+        for y in 0..field.height {
+            let row = y * field.width;
+            let mut x = 0;
+            while x < field.width {
+                let start = x;
+                let color = shade(row + x);
+                x += 1;
+                while x < field.width && shade(row + x) == color {
+                    x += 1;
+                }
+                if let Some(color) = color {
+                    let rect = Rect::new(start as f64, y as f64, x as f64, (y + 1) as f64);
+                    // Adjacent vector fills must meet on output pixel boundaries.
+                    // Fractional boundaries let the underlay show through both antialiased edges.
+                    let pixels = transform.transform_rect_bbox(rect).round();
+                    if !pixels.is_zero_area() {
+                        bands
+                            .entry(color)
+                            .or_default()
+                            .extend(pixels.path_elements(0.1));
+                    }
+                }
+            }
         }
-        for (band, color) in bands.into_iter().zip([
-            [63, 108, 199],
-            [109, 175, 204],
-            [190, 190, 157],
-            [231, 153, 91],
-            [197, 77, 49],
-        ]) {
-            self.path(band, color);
+        for (color, path) in bands {
+            self.path(path, color);
         }
     }
 }
@@ -306,7 +322,26 @@ pub fn scene<'a>(
     let cols = groups.min(if paired { 3 } else { 5 });
     let width = cols * CELL * (1 + usize::from(paired));
     let height = groups.div_ceil(cols) * CELL;
+    let show_width = options.annotate.contains(&Annotation::StrokeWidth)
+        || options.annotate.contains(&Annotation::Thickness);
+    let ink = options.annotate.contains(&Annotation::InkThickness);
+    if show_width && ink {
+        return Err("choose either stroke_width or ink_thickness for a proof".into());
+    }
     let mut page = Page {
+        widths: if show_width || ink {
+            Some((
+                WidthScale::for_source(project, source),
+                if ink {
+                    Measurement::InkThickness
+                } else {
+                    Measurement::StrokeWidth
+                },
+                load_theme_checked("gray")?.width_colors(),
+            ))
+        } else {
+            None
+        },
         paths: vec![],
         labels: vec![],
         occupied: vec![],
@@ -497,6 +532,41 @@ fn read_drawing<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proof_lenses_share_the_default_width_and_reject_mixed_quantities() {
+        let project = Project::load(&crate::testing::fonts::regular_ufo()).unwrap();
+        let source = project.source_id(0).unwrap();
+        let make = |annotate| {
+            scene(
+                &project,
+                source,
+                None,
+                None,
+                Subject::Glyphs(&["H".into()]),
+                &VisionOptions {
+                    annotate,
+                    ..Default::default()
+                },
+            )
+        };
+        let width = make(vec![Annotation::StrokeWidth]).unwrap();
+        assert_eq!(width, make(vec![Annotation::Thickness]).unwrap());
+        let ink = make(vec![Annotation::InkThickness]).unwrap();
+        let colors = load_theme_checked("gray").unwrap().width_colors();
+        for c in [colors.unpaired, colors.hatch] {
+            let has_color = |scene: &Value| {
+                scene["paths"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["color"] == json!([c.r, c.g, c.b]))
+            };
+            assert!(has_color(&width));
+            assert!(!has_color(&ink));
+        }
+        assert!(make(vec![Annotation::InkThickness, Annotation::Thickness]).is_err());
+    }
 
     #[test]
     fn point_ids_onion_skin_and_contact_sheet_render_repeatable_pngs() {

@@ -141,7 +141,7 @@ pub(in crate::cli) struct ProofArgs {
     /// Optional UFO layer to proof.
     #[arg(long)]
     pub(in crate::cli) layer: Option<String>,
-    /// Comma-separated points, anchors, metrics, collisions, thickness, curvature or continuity.
+    /// Comma-separated points, anchors, metrics, collisions, `stroke_width` (thickness), `ink_thickness`, curvature or continuity.
     #[arg(long, value_delimiter=',',value_parser=parse_lens::<Annotation>)]
     pub(in crate::cli) annotate: Vec<Annotation>,
     /// `onion_skin` or `side_by_side` against a reference glyph or proposal foreground.

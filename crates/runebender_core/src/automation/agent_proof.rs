@@ -199,7 +199,7 @@ pub fn success_schema(name: &str) -> Option<Value> {
 /// Add the optional source proof lenses to a disk, live or compiled proof schema.
 pub fn vision_properties() -> Value {
     json!({
-        "annotate":{"type":"array","maxItems":7,"items":{"type":"string","enum":["points","anchors","metrics","collisions","thickness","curvature","continuity"]}},
+        "annotate":{"type":"array","maxItems":9,"items":{"type":"string","enum":["points","anchors","metrics","collisions","stroke_width","ink_thickness","thickness","curvature","continuity"]}},
         "compare_overlay":{"type":"string","enum":["onion_skin","side_by_side"]},
         "reference_glyph":{"type":"string","minLength":1,"maxLength":255},
         "contact_sheet":{"type":"boolean","description":"Labeled grid of up to 24 glyphs."}

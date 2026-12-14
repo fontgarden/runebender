@@ -390,6 +390,8 @@ pub(crate) enum Alpha {
     /// A disabled menu command: fainter than an enabled one, but still
     /// read, since a menu is also the list of what the app can do.
     DisabledCommand,
+    /// A measurement guide under the numeric readout and editable markers.
+    Centerline,
     /// A faint fill under a drawing, such as the proof's ink cloud.
     Underlay,
     /// Inactive header text and icons, in themes without `headerMutedInk`.
@@ -413,6 +415,7 @@ impl Alpha {
             Self::Shadow => 0.5,
             Self::ScrollThumb => 0.5,
             Self::DisabledCommand => 0.65,
+            Self::Centerline => 0.55,
             Self::Underlay => 0.22,
             Self::HeaderInk => 0.7,
             Self::HeaderKeyline => 0.5,

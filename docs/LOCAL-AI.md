@@ -98,8 +98,32 @@ Microphone button in Chat. Source: `src/application/controller/features/voice.rs
 
 ### Model-facing proof lenses
 
-Set `annotate` on live `proof` or `specimen` to request any of `points`, `anchors`, `metrics`, `collisions`, `thickness`, `curvature` and `continuity`.
-`analyze_glyph` also returns ink `bounds`, `short_line_segments` (< 6u trace stubs), and unclamped 2D `thickness` statistics (`min`, `p10`, `median`, `p90`, `max`, `med_ratio`, `thin_pct`, `hot_pct`); the headless `runebender --json thickness` subcommand emits the same `stats` object and accepts an optional `--out` path.
+Set `annotate` on a live `proof` or `specimen` to request `points`, `anchors`, `metrics`, `collisions`, `stroke_width`, `ink_thickness`, `curvature` or `continuity`.
+Choose one width overlay per proof.
+The older `thickness` name selects `stroke_width`.
+
+The editor’s **Curves → Thickness** overlay, `analyze_glyph` and the CLI default to **Stroke Width**.
+The engine pairs opposing edges at 512 samples per em and reports widths in font units.
+Each master uses one reference, the mean of the available stem and bar measurements from H, O, n and o.
+Without those measurements it uses 9% of the em.
+Colors saturate at ±20% of the reference.
+Diagonal hatching marks ink without a reliable edge pair, often at joins and terminals.
+These areas have no stroke width and do not contribute to the statistics.
+
+Use `analyze_glyph` with `{"glyph":"H","at":[96,200]}` to probe a point in glyph coordinates, y up.
+The same request on the command line is `runebender --json thickness Font.ufo --glyph H --at 96,200`.
+For a family, select the same master with the live source ID, saved tool’s `master` index or CLI `--source` index.
+Add `--out H.png` to export a map.
+
+- `stroke_width.sections` gives representative endpoints, widths and stroke directions.
+  A horizontal cross-section measures a vertical stroke.
+- `stroke_width.probe` reports `measured`, `unpaired` or `outside` when `at` is supplied.
+  The latter two return a null width.
+- `stroke_width.stats` contains unclamped measurements over paired cells.
+  The agent’s `thickness` field aliases the stats for the selected mode.
+- For local ink diameter at a join, choose **Ink Thickness**, pass `"ink":true` or use `--ink`.
+  The agent returns `ink_thickness` with the largest inscribed disc diameter covering each sampled location.
+
 The labeled points and anchors use the exact identities returned by `read_glyph` in that document.
 Use `contact_sheet: true` for a labeled grid of up to 24 glyphs.
 Use `compare_overlay: "onion_skin"` or `"side_by_side"` with a `reference_glyph`, or specify a proposal layer to compare with its foreground.

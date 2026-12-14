@@ -104,7 +104,7 @@ impl EditorWidget {
     }
 
     /// A measurement label on a backdrop, so it reads over ink and outline alike.
-    fn measure_tag(
+    pub(super) fn measure_tag(
         &self,
         painter: &mut Painter<'_>,
         at: Point,
@@ -113,6 +113,15 @@ impl EditorWidget {
         anchor: Anchor,
     ) {
         let size = self.palette.typography.caption_size;
+        let backdrop = self.measure_tag_bounds(at, text, anchor);
+        painter
+            .fill(backdrop, self.palette.point_halo_fill())
+            .draw();
+        text_label::draw(painter, at, text, size, color, anchor);
+    }
+
+    pub(super) fn measure_tag_bounds(&self, at: Point, text: &str, anchor: Anchor) -> Rect {
+        let size = self.palette.typography.caption_size;
         let width = text_label::width(text, size);
         let x0 = match anchor {
             Anchor::Start => at.x,
@@ -120,10 +129,6 @@ impl EditorWidget {
             Anchor::End => at.x - width,
         };
         let half = f64::from(size) * 0.75;
-        let backdrop = Rect::new(x0 - 3.0, at.y - half, x0 + width + 3.0, at.y + half);
-        painter
-            .fill(backdrop, self.palette.point_halo_fill())
-            .draw();
-        text_label::draw(painter, at, text, size, color, anchor);
+        Rect::new(x0 - 3.0, at.y - half, x0 + width + 3.0, at.y + half)
     }
 }

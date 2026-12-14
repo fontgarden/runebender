@@ -5,7 +5,8 @@
 //! Native windows measure one snapshot at a time and wake only when its brush is ready.
 
 use super::*;
-use runebender::analysis::thickness::{ThicknessField, sampled_glyph_thickness};
+use runebender::analysis::thickness::{Measurement, WidthMap, WidthScale};
+use runebender::ui::theme::WidthColors;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -23,7 +24,20 @@ enum Quality {
     Refined,
 }
 
-type HeatBrush = (ImageData, Affine);
+#[derive(Clone, Debug)]
+struct HeatBrush {
+    image: ImageData,
+    // Only the active glyph supports probing. Keep adjacent sorts lightweight.
+    probe: Option<Arc<WidthMap>>,
+    placement: Affine,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Settings {
+    scale: WidthScale,
+    mode: Measurement,
+    colors: WidthColors,
+}
 
 #[derive(Default)]
 struct Entry {
@@ -43,24 +57,29 @@ pub(super) struct Completed {
 struct Work {
     result: Completed,
     outline: kurbo::BezPath,
-    upm: f64,
-    reference: Option<f64>,
-    ramp: [[u8; 4]; 256],
+    settings: Settings,
 }
 
 impl Work {
     fn measure(mut self) -> Completed {
-        let density = match self.result.quality {
-            Quality::Preview => 128,
-            Quality::Refined => 512,
-        };
-        if let Some(mut field) = sampled_glyph_thickness(&self.outline, self.upm, density, &|| {
-            self.result.cancel.load(Ordering::Relaxed)
-        }) {
-            if let Some(reference) = self.reference {
-                field.reference = reference;
-            }
-            self.result.brush = Some(color_brush(&field, &self.ramp));
+        let Settings {
+            scale,
+            mode,
+            colors,
+        } = self.settings;
+        if let Some(map) = scale.sample(
+            &self.outline,
+            mode,
+            self.result.quality == Quality::Preview,
+            &|| self.result.cancel.load(Ordering::Relaxed),
+        ) {
+            let probe = matches!(self.result.slot, Slot::Editable(..))
+                && self.result.quality == Quality::Refined;
+            self.result.brush = Some(HeatBrush {
+                image: color_brush(&map, colors),
+                placement: map.field.pixel_to_design(),
+                probe: probe.then(|| Arc::new(map)),
+            });
         }
         self.result
     }
@@ -69,20 +88,16 @@ impl Work {
 /// Extend the nearest ink color through counters and past the edge.
 /// The renderer takes coverage from the outline; a bilinear footprint crossing
 /// the boundary must still sample ink color on both sides.
-fn color_brush(field: &ThicknessField, ramp: &[[u8; 4]; 256]) -> HeatBrush {
+fn color_brush(map: &WidthMap, colors: WidthColors) -> ImageData {
+    let field = &map.field;
     let width = field.width;
     let mut distance = vec![u32::MAX; field.thickness.len()];
-    let mut pixels = vec![ramp[128]; distance.len()];
-    for (i, &value) in field.thickness.iter().enumerate() {
-        if value > 0.0 {
+    let mut pixels = vec![[0; 4]; distance.len()];
+    for (i, &coverage) in field.coverage.iter().enumerate() {
+        if coverage > 0.0 {
             distance[i] = 0;
-            #[expect(
-                clippy::cast_possible_truncation,
-                clippy::cast_sign_loss,
-                reason = "the normalized ramp is clamped to the lookup table"
-            )]
-            let shade = (field.ramp(f64::from(value)) * 255.0).round() as usize;
-            pixels[i] = ramp[shade];
+            let c = map.color_at(i, colors);
+            pixels[i] = [c.r, c.g, c.b, c.a];
         }
     }
     // Two Manhattan-distance sweeps propagate colors in linear time.
@@ -109,18 +124,19 @@ fn color_brush(field: &ThicknessField, ramp: &[[u8; 4]; 256]) -> HeatBrush {
             extend(i, i + width);
         }
     }
-    let image = ImageData {
+    ImageData {
         data: Blob::new(Arc::new(pixels.into_flattened())),
         format: ImageFormat::Rgba8,
         alpha_type: ImageAlphaType::Alpha,
         width: u32::try_from(width).expect("measurement dimensions fit u32"),
         height: u32::try_from(field.height).expect("measurement dimensions fit u32"),
-    };
-    (image, field.pixel_to_design())
+    }
 }
 
 #[derive(Default)]
 pub(super) struct HeatCache {
+    pub(super) pointer: Option<Point>,
+    settings: Option<Settings>,
     entries: HashMap<Slot, Entry>,
     pending: Option<(Slot, u64, Quality, Arc<AtomicBool>)>,
     proxy: Option<MessageProxy<Completed>>,
@@ -162,20 +178,29 @@ impl HeatCache {
         slot: Slot,
         key: u64,
         outline: &kurbo::BezPath,
-        pal: &Palette,
-        upm: f64,
-        reference: Option<f64>,
+        settings: Settings,
         dragging: bool,
     ) -> Option<HeatBrush> {
+        if self.settings != Some(settings) {
+            self.settings = Some(settings);
+            self.entries.clear();
+            if let Some((_, _, _, token)) = self.pending.take() {
+                token.store(true, Ordering::Relaxed);
+            }
+        }
         let entry = self.entries.entry(slot.clone()).or_default();
         entry.visible = true;
         let current = entry.result.as_ref().filter(|(k, _, _)| *k == key);
-        let previous = entry
+        let mut previous = entry
             .result
             .as_ref()
             .and_then(|(_, _, brush)| brush.clone());
         if current.is_some_and(|(_, quality, _)| *quality == Quality::Refined || dragging) {
             return previous;
+        }
+        // A stale brush is useful while dragging, but its measurements are not.
+        if let Some(brush) = &mut previous {
+            brush.probe = None;
         }
         if let Some((work_slot, work_key, quality, cancel)) = &self.pending {
             // Let short previews finish so there is fresh color even during continuous input.
@@ -191,8 +216,7 @@ impl HeatCache {
         if dragging && matches!(slot, Slot::Sort(_)) {
             return previous;
         }
-        let preview = matches!(slot, Slot::Editable(..))
-            && (dragging || (self.proxy.is_some() && current.is_none()));
+        let preview = matches!(slot, Slot::Editable(..)) && dragging;
         let quality = if preview {
             Quality::Preview
         } else {
@@ -209,12 +233,7 @@ impl HeatCache {
                 brush: None,
             },
             outline: outline.clone(),
-            upm,
-            reference,
-            ramp: std::array::from_fn(|i| {
-                let color = pal.thickness_fill(i as f64 / 255.0).to_rgba8();
-                [color.r, color.g, color.b, color.a]
-            }),
+            settings,
         };
         if let Some(proxy) = &self.proxy {
             let worker = self.worker.get_or_insert_with(|| {
@@ -260,7 +279,16 @@ impl EditorWidget {
         editable: bool,
     ) {
         let upm = self.session.metrics.upm;
-        let key = thickness_key(outline, &self.palette, upm);
+        let mut scale = WidthScale::for_em(upm);
+        if let Some(reference) = self.view.thickness_reference {
+            scale.reference = reference;
+        }
+        let settings = Settings {
+            scale,
+            mode: self.view.width_mode,
+            colors: self.palette.width_colors,
+        };
+        let key = thickness_key(outline);
         let slot = if editable {
             Slot::Editable(self.session.glyph_name.clone(), self.sketch_source)
         } else {
@@ -270,15 +298,13 @@ impl EditorWidget {
             self.drag,
             Drag::Points { .. } | Drag::Pen { dragging: true, .. } | Drag::Metaballs { .. }
         );
-        if let Some((image, placement)) = self.heat.borrow_mut().brush(
-            slot,
-            key,
-            outline,
-            &self.palette,
-            upm,
-            self.view.thickness_reference,
-            dragging,
-        ) {
+        let mut cache = self.heat.borrow_mut();
+        if let Some(HeatBrush {
+            image,
+            placement,
+            probe,
+        }) = cache.brush(slot, key, outline, settings, dragging)
+        {
             let brush = masonry::peniko::ImageBrush::new(image);
             painter
                 .fill(outline, &brush)
@@ -296,14 +322,121 @@ impl EditorWidget {
                 );
                 painter.pop_clip();
             }
+            if let Some(map) = probe {
+                self.paint_width_guides(painter, affine, &map, cache.pointer);
+            }
+        }
+    }
+
+    fn paint_width_guides(
+        &self,
+        painter: &mut Painter<'_>,
+        affine: Affine,
+        map: &WidthMap,
+        pointer: Option<Point>,
+    ) {
+        let pal = &self.palette;
+        let guide = pal.width_guide();
+        if map.mode == Measurement::StrokeWidth {
+            painter
+                .stroke(
+                    affine * map.centerlines(),
+                    &Stroke::new(pal.stroke),
+                    guide.with_alpha(crate::application::design::Alpha::Centerline.value()),
+                )
+                .draw();
+        }
+        if self.tool != Tool::Select || !matches!(self.drag, Drag::None) {
+            return;
+        }
+        let draw = |painter: &mut Painter<'_>, s: runebender::analysis::thickness::Section| {
+            let line = Line::new(affine * s.a, affine * s.b);
+            painter
+                .stroke(line, &Stroke::new(pal.stroke_emphasis), guide)
+                .draw();
+            for p in [line.p0, line.p1] {
+                painter
+                    .fill(Circle::new(p, pal.stroke_emphasis), guide)
+                    .draw();
+            }
+        };
+        let mut markers: Vec<_> = self
+            .screen_points()
+            .into_iter()
+            .map(|(_, p, ..)| p)
+            .collect();
+        if let Some(layer) = self.session.current_layer() {
+            markers.extend(layer.anchors().map(|a| affine * a.position()));
+        }
+        let clear = |at: Point, label: &str| {
+            let bounds = self.measure_tag_bounds(at, label, Anchor::Middle);
+            self.size.to_rect().contains_rect(bounds)
+                && !markers
+                    .iter()
+                    .any(|&p| bounds.inset(HIT_RADIUS_PX).contains(p))
+        };
+        if let Some((at, p)) = pointer
+            .map(|at| (at, affine.inverse() * at))
+            .filter(|(_, p)| map.covers(*p))
+        {
+            let label = map
+                .field
+                .at(p)
+                .map_or_else(|| "Unpaired".to_owned(), |w| format!("{w:.1}"));
+            if let Some(section) = map.section_at(p) {
+                draw(painter, section);
+            }
+            let offset = pal.layout.control_height;
+            let pos = [
+                (0., -offset),
+                (0., offset),
+                (2. * offset, 0.),
+                (-2. * offset, 0.),
+            ]
+            .into_iter()
+            .map(|delta| at + delta)
+            .find(|&pt| clear(pt, &label))
+            .unwrap_or_else(|| {
+                let half = self.measure_tag_bounds(at, &label, Anchor::Middle).width() / 2.;
+                Point::new(
+                    at.x.clamp(half, (self.size.width - half).max(half)),
+                    if at.y < offset {
+                        at.y + offset
+                    } else {
+                        at.y - offset
+                    },
+                )
+            });
+            self.measure_tag(painter, pos, &label, guide, Anchor::Middle);
+        } else if !self.view.hide_width_values && map.mode == Measurement::StrokeWidth {
+            let mut shown = Vec::<(Point, f64)>::new();
+            for section in map.samples() {
+                let center = affine * section.center();
+                let width = section.width().round();
+                let label = format!("{width:.0}");
+                let spacing = pal.layout.control_height;
+                if !clear(center, &label)
+                    || (affine * section.a).distance(affine * section.b) < spacing * 0.7
+                    || shown
+                        .iter()
+                        .any(|(at, other)| at.distance(center) < spacing * 2. || *other == width)
+                {
+                    continue;
+                }
+                draw(painter, section);
+                self.measure_tag(painter, center, &label, guide, Anchor::Middle);
+                shown.push((center, width));
+                if shown.len() == 3 {
+                    break;
+                }
+            }
         }
     }
 }
-/// Cache key for the thickness image: the outline's geometry and the ramp's colors.
-fn thickness_key(outline: &kurbo::BezPath, pal: &Palette, upm: f64) -> u64 {
+/// Settings invalidate the entire cache, so only geometry differs between slots.
+fn thickness_key(outline: &kurbo::BezPath) -> u64 {
     use std::hash::{Hash as _, Hasher as _};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    upm.to_bits().hash(&mut hasher);
     for element in outline.elements() {
         std::mem::discriminant(element).hash(&mut hasher);
         let points: &[Point] = match element {
@@ -315,11 +448,6 @@ fn thickness_key(outline: &kurbo::BezPath, pal: &Palette, upm: f64) -> u64 {
         for p in points {
             p.x.to_bits().hash(&mut hasher);
             p.y.to_bits().hash(&mut hasher);
-        }
-    }
-    for t in [0.0, 0.5, 1.0] {
-        for component in pal.thickness_fill(t).components {
-            component.to_bits().hash(&mut hasher);
         }
     }
     hasher.finish()
@@ -359,11 +487,13 @@ mod tests {
             cache.begin_frame();
             cache.brush(
                 slot.clone(),
-                thickness_key(&path, &pal, 1024.0),
+                thickness_key(&path),
                 &path,
-                &pal,
-                1024.0,
-                None,
+                Settings {
+                    scale: WidthScale::for_em(1024.),
+                    mode: Measurement::default(),
+                    colors: pal.width_colors,
+                },
                 drag,
             )
         };
@@ -377,7 +507,7 @@ mod tests {
         cache.accept(first);
         assert!(paint(&mut cache, 100, true).is_some());
         let latest = receive();
-        assert_eq!(latest.key, thickness_key(&stem(100.0), &pal, 1024.0));
+        assert_eq!(latest.key, thickness_key(&stem(100.0)));
         cache.accept(latest);
         assert!(paint(&mut cache, 100, false).is_some());
         // New geometry supersedes refinement as soon as the next drag starts.
@@ -390,7 +520,16 @@ mod tests {
         paint(&mut cache, 108, false);
         let refined = receive();
         assert_eq!(refined.quality, Quality::Refined);
-        let (image, _) = refined.brush.as_ref().unwrap();
+        let HeatBrush { image, probe, .. } = refined.brush.as_ref().unwrap();
+        let map = probe.as_ref().unwrap();
+        assert_eq!(map.field.at(Point::new(40., 200.)), Some(108.));
+        assert_eq!(
+            map.report(),
+            WidthScale::for_em(1024.)
+                .measure(&stem(108.), Measurement::StrokeWidth)
+                .unwrap()
+                .report()
+        );
         let (pixels, _) = image.data.data().as_chunks::<4>();
         assert!(pixels.iter().all(|pixel| pixel[3] == 255));
         cache.accept(refined);

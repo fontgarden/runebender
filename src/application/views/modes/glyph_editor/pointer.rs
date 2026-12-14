@@ -212,6 +212,13 @@ impl EditorWidget {
                 current, pointer, ..
             }) => {
                 let at = ctx.local_position(current.position);
+                if self.tool == Tool::Select
+                    && self.view.thickness
+                    && pointer.pointer_type != PointerType::Touch
+                {
+                    self.heat.get_mut().pointer = Some(at);
+                    ctx.request_paint_only();
+                }
                 if self.tool == Tool::Text
                     && matches!(self.drag, Drag::None)
                     && pointer.pointer_type != PointerType::Touch

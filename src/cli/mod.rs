@@ -97,20 +97,9 @@ enum Command {
     SpacingScan(font::SpacingScanArgs),
     /// Compile a UFO or designspace and check its project-owned shaping proofs.
     CheckProof(proof_check::Args),
-    /// Measure SVG path data in font units (y up) and optionally write a Gray thickness PNG.
-    Thickness {
-        /// File containing the shaped outline as SVG path data.
-        outline: PathBuf,
-        /// Stroke width at the center of the color scale, in font units.
-        #[arg(long)]
-        reference: f64,
-        /// Units per em of the SVG path coordinates.
-        #[arg(long, default_value_t = 1024)]
-        units_per_em: u32,
-        /// Optional transparent PNG to write; omit for numeric stats only.
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
+    /// Measure opposing stroke edges in a font glyph or SVG path.
+    #[command(visible_alias = "stroke-width")]
+    Thickness(ThicknessArgs),
     /// Proposals: edits offered by a tool, waiting in the UFO as
     /// `com.runebender.proposal.<task>` layers.
     Proposal {
@@ -158,42 +147,96 @@ enum Command {
     },
 }
 
-fn thickness(
-    outline: &Path,
-    reference: f64,
+#[derive(clap::Args)]
+struct ThicknessArgs {
+    /// Font source with --glyph, otherwise a file of SVG path data in font units (y up).
+    outline: PathBuf,
+    /// Glyph name in the font source.
+    #[arg(long)]
+    glyph: Option<String>,
+    /// Zero-based master index (defaults to the font's default master).
+    #[arg(long, requires = "glyph")]
+    source: Option<usize>,
+    /// Use local inscribed-disc diameter instead of stroke width.
+    #[arg(long)]
+    ink: bool,
+    /// Probe a location in font units (x,y).
+    #[arg(long, value_name="X,Y", allow_hyphen_values=true, value_parser=parse_probe)]
+    at: Option<[f64; 2]>,
+    /// Override the master reference in font units.
+    #[arg(long)]
+    reference: Option<f64>,
+    /// Units per em for raw SVG path data.
+    #[arg(long, default_value_t = 1024, conflicts_with = "glyph")]
     units_per_em: u32,
-    out: Option<&Path>,
-) -> CommandResult {
-    use crate::application::design::theme::Palette;
-    if !reference.is_finite() || reference <= 0.0 {
-        return Err(CliError::usage("Reference must be positive and finite"));
+    /// Write a transparent PNG in addition to the measurements.
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+fn parse_probe(s: &str) -> Result<[f64; 2], String> {
+    let parse = |v: &str| v.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+    s.split_once(',')
+        .and_then(|(x, y)| Some([parse(x)?, parse(y)?]))
+        .ok_or_else(|| "expected two finite coordinates x,y".into())
+}
+
+fn thickness(args: &ThicknessArgs) -> CommandResult {
+    use runebender::analysis::thickness::{WidthQuery, WidthScale};
+    let (path, mut scale) = if let Some(name) = &args.glyph {
+        let project = Project::load(&args.outline).map_err(CliError::failed)?;
+        let source = project
+            .source_id(
+                args.source
+                    .unwrap_or_else(|| project.default_source_index()),
+            )
+            .ok_or_else(|| CliError::usage("Unknown source index"))?;
+        let layer = project
+            .document_source(source)
+            .ok_or_else(|| CliError::usage("Unknown source"))?
+            .default_layer();
+        let path = project
+            .document_layer_path(&GlyphLayerAddress {
+                glyph: name.clone(),
+                layer,
+            })
+            .map_err(CliError::failed)?;
+        (path, WidthScale::for_source(&project, source))
+    } else {
+        let data = std::fs::read_to_string(&args.outline).map_err(CliError::failed)?;
+        (
+            kurbo::BezPath::from_svg(&data).map_err(CliError::usage)?,
+            WidthScale::for_em(f64::from(args.units_per_em)),
+        )
+    };
+    if let Some(reference) = args.reference {
+        if !reference.is_finite() || reference <= 0.0 {
+            return Err(CliError::usage("Reference must be positive and finite"));
+        }
+        scale.reference = reference;
     }
-    let data = std::fs::read_to_string(outline).map_err(CliError::failed)?;
-    let path = kurbo::BezPath::from_svg(&data).map_err(CliError::usage)?;
-    let mut field =
-        runebender::analysis::thickness::glyph_thickness_field(&path, f64::from(units_per_em))
-            .ok_or_else(|| {
-                CliError::usage("Empty or oversized thickness field, or invalid units per em")
-            })?;
-    field.reference = reference;
-    if let Some(out) = out {
-        let rgba = Palette::load("gray").thickness_rgba(&field);
+    let query = WidthQuery {
+        ink: args.ink,
+        at: args.at,
+    };
+    let map = query
+        .measure(scale, &path)
+        .ok_or_else(|| CliError::usage("Empty or oversized outline, or invalid units per em"))?;
+    if let Some(out) = &args.out {
+        let colors = runebender::ui::theme::load_theme_checked("gray")
+            .map_err(CliError::failed)?
+            .width_colors();
         image::save_buffer_with_format(
             out,
-            &rgba,
-            u32::try_from(field.width).map_err(CliError::failed)?,
-            u32::try_from(field.height).map_err(CliError::failed)?,
+            &map.rgba(colors),
+            u32::try_from(map.field.width).map_err(CliError::failed)?,
+            u32::try_from(map.field.height).map_err(CliError::failed)?,
             image::ColorType::Rgba8,
             image::ImageFormat::Png,
         )
         .map_err(CliError::failed)?;
     }
-    Ok(CommandOutput::json(json!({
-        "origin": [field.origin.x, field.origin.y],
-        "cell": field.cell,
-        "reference": reference,
-        "stats": field.stats(),
-    })))
+    Ok(CommandOutput::json(map.report_at(query.at)))
 }
 
 /// Startup either opens the editor or completes a headless command.
@@ -261,15 +304,7 @@ pub(crate) fn run() -> Startup {
         Command::SpacingScan(args) => emit(json, font::spacing_scan(args)),
         Command::Proof(args) => emit(json, proof(args)),
         Command::CheckProof(args) => emit(json, proof_check::check(args)),
-        Command::Thickness {
-            outline,
-            reference,
-            units_per_em,
-            out,
-        } => emit(
-            json,
-            thickness(outline, *reference, *units_per_em, out.as_deref()),
-        ),
+        Command::Thickness(args) => emit(json, thickness(args)),
         Command::Proposal { action } => emit(json, proposal_command(action)),
         Command::Agent { action } => agent_command(action),
         Command::Mcp(args) => mcp_command(args, json),
@@ -298,6 +333,51 @@ fn sessions() -> CommandResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glyph_measurements_match_saved_and_live_agents() {
+        let path = "tests/fixtures/core/Core.designspace";
+        let mut project = Project::load(Path::new(path)).unwrap();
+        let source = project.source_id(0).unwrap();
+        for (ink, key) in [(false, "stroke_width"), (true, "ink_thickness")] {
+            let mut flags = vec![
+                "runebender",
+                "thickness",
+                path,
+                "--glyph",
+                "H",
+                "--source",
+                "0",
+                "--at",
+                "96,200",
+            ];
+            if ink {
+                flags.push("--ink");
+            }
+            let Some(Command::Thickness(args)) = parse_args(flags).unwrap().command else {
+                panic!()
+            };
+            let report = thickness(&args).unwrap().value;
+            assert_eq!(report["mode"], key);
+            assert_eq!(report["probe"]["status"], "measured");
+            if !ink {
+                assert_eq!(report["probe"]["width"], 64.);
+            }
+            let live = runebender::automation::live::call(
+                &mut project,
+                "analyze_glyph",
+                &json!({"glyph":"H","source":source.0,"ink":ink,"at":[96,200]}),
+            );
+            let saved = agent::agent_call_value(
+                "analyze_glyph",
+                Path::new(path),
+                &json!({"glyph":"H","master":0,"ink":ink,"at":[96,200]}),
+                None,
+            );
+            assert_eq!(report, live[key], "{live}");
+            assert_eq!(report, saved[key], "{saved}");
+        }
+    }
 
     #[test]
     fn the_cli_parses() {

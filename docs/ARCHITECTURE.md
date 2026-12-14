@@ -57,7 +57,7 @@ Library order: `helper_process`, `ui`, `outline`, `font`, `text`, `formats`, `an
 | 3 | `crates/runebender_core/src/font` | Document, interpolation, history, persistence and compilation. | `outline` and platform-neutral helper infrastructure. The font engine has no UI dependency. |
 | 4 | `crates/runebender_core/src/text` | Shaping with the feature code of the font, mark features from anchors, Arabic joining, and the text buffer of the Text tool. | `ui`, `outline`, `font` |
 | 5 | `crates/runebender_core/src/formats` | UFO lib keys and complete file formats: UFO, Designspace, Glyphs, Fontra, Babelfont, OpenType binaries, SVG and traced images. | `ui`, `outline`, `font`, `text` |
-| 6 | `crates/runebender_core/src/analysis` | Read-only measurement: curvature, dimensions, thickness, Unicode categories, weight debt, collisions in a shaped line and reports. | `ui`, `outline`, `font`, `text`, `formats` |
+| 6 | `crates/runebender_core/src/analysis` | Read-only measurement: curvature, dimensions, [stroke width and ink thickness](../crates/runebender_core/src/analysis/thickness.rs), Unicode categories, weight debt, collisions in a shaped line and reports. | `ui`, `outline`, `font`, `text`, `formats` |
 | 7 | `crates/runebender_core/src/workflows` | Saved and live node graphs, the bounded process supervisor, and the local model servers. | All modules before it. |
 | 8 | `crates/runebender_core/src/automation` | The agent tool contracts: disk tools, live tools, typed edit, graph and proof requests, prompts, design context, and the Unix socket mailbox. | All modules before it. |
 
@@ -161,7 +161,8 @@ Each directory under `src` has one row.
 
 | Directory | Contents |
 |---|---|
-| `crates/runebender_core/src/analysis` | One file for each type of measurement. No file here changes a font. |
+| `crates/runebender_core/src/analysis` | Read-only font measurements and reports. |
+| `crates/runebender_core/src/analysis/thickness` | Opposing edge pairs, master calibration, probes and width maps shared by the editor, CLI and agents. |
 | `src/application` | The executable. `src/application/mod.rs` lists the modules. |
 | `src/application/command` | Shared tool, panel and preview choices used by commands and launch settings. |
 | `src/cli` | One file or folder for each group of subcommands: `agent`, `font`, `graph`, `hook`, `mcp`, `proof_check`, `sidecar`, and `theme`. |

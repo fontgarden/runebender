@@ -724,13 +724,45 @@ pub(crate) fn curves_section(app: &Workspace) -> impl WidgetView<Workspace> + us
         toggle_row("Thickness", view.thickness, |app, checked| {
             app.view.thickness = checked;
         }),
+    ];
+    if view.thickness {
+        use runebender::analysis::thickness::{Measurement, ThicknessField};
+        rows.push(Row::Choice {
+            options: vec!["Stroke Width".into(), "Ink Thickness".into()],
+            chosen: usize::from(view.width_mode == Measurement::InkThickness),
+            on_pick: Arc::new(|app, index| {
+                app.view.width_mode = if index == 0 {
+                    Measurement::StrokeWidth
+                } else {
+                    Measurement::InkThickness
+                };
+            }),
+        });
+        let reference = super::glyph_editor::width_reference(app);
+        let window = ThicknessField::RAMP_WINDOW;
+        rows.push(Row::ColorScale {
+            stops: [0., 0.5, 1.].map(|t| app.palette.thickness_fill(t)),
+            labels: [1. - window, 1., 1. + window]
+                .map(|factor| format!("{:.0}", reference * factor)),
+            hatch: (view.width_mode == Measurement::StrokeWidth)
+                .then(|| ("Unpaired".into(), app.palette.width_hatch())),
+        });
+        if view.width_mode == Measurement::StrokeWidth {
+            rows.push(toggle_row(
+                "Values",
+                !view.hide_width_values,
+                |app, checked| app.view.hide_width_values = !checked,
+            ));
+        }
+    }
+    rows.extend([
         toggle_row("Continuity", view.continuity, |app, checked| {
             app.view.continuity = checked;
         }),
         toggle_row("Maintain G2", view.maintain_g2, |app, checked| {
             app.view.maintain_g2 = checked;
         }),
-    ];
+    ]);
     if view.comb {
         rows.push(toggle_row(
             "Flip Comb Side",

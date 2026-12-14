@@ -73,6 +73,10 @@ pub(crate) struct ViewOptions {
     pub comb_flipped: bool,
     /// Stroke thickness rungs across the ink, colored on a warm ramp.
     pub thickness: bool,
+    /// Stroke width by default, with local ink diameter available for joins.
+    pub width_mode: runebender::analysis::thickness::Measurement,
+    /// Keep the color field and hover probe without the persistent numeric labels.
+    pub hide_width_values: bool,
     /// A dot per on-curve node, colored by continuity level.
     pub continuity: bool,
     /// Draw single-control curves with the Pen until the designer selects Cubic.

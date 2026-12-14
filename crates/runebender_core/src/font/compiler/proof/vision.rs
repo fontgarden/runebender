@@ -18,8 +18,12 @@ pub enum Annotation {
     Metrics,
     /// Contacts or narrow gaps between ink islands.
     Collisions,
-    /// Local thickness relative to the glyph median.
+    /// Backward-compatible name for stroke width.
     Thickness,
+    /// Width between opposing edges on the source scale.
+    StrokeWidth,
+    /// Diameter of the largest inscribed disc covering each point.
+    InkThickness,
     /// Signed curvature comb.
     Curvature,
     /// Join continuity classification.

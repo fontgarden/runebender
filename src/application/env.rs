@@ -129,12 +129,12 @@ pub(crate) const VARIABLES: &[Variable] = &[
     variable(
         "RUNEBENDER_VIEW",
         "<option,...>",
-        "Turn on canvas view options: `comb`, `thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`.",
+        "Turn on canvas view options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`.",
     ),
     variable(
         "RUNEBENDER_THICKNESS_REFERENCE",
         "<units>",
-        "Center the thickness heatmap on this stroke width in font units across all glyphs.",
+        "Override the master reference width in font units for both heatmaps.",
     ),
     variable(
         "RUNEBENDER_COMPONENT",
@@ -777,7 +777,15 @@ fn view_options(spec: Option<&str>) -> ViewOptions {
     {
         match name {
             "comb" => view.comb = true,
-            "thickness" => view.thickness = true,
+            "stroke_width" | "thickness" | "ink_thickness" => {
+                use runebender::analysis::thickness::Measurement;
+                view.thickness = true;
+                view.width_mode = if name == "ink_thickness" {
+                    Measurement::InkThickness
+                } else {
+                    Measurement::StrokeWidth
+                };
+            }
             "continuity" => view.continuity = true,
             "colorize" => view.colorize = true,
             "handles" => view.handles = true,

@@ -228,7 +228,7 @@ pub fn tools() -> Vec<agent::Tool> {
     });
     result.push(agent::Tool {
         name: "analyze_glyph".into(),
-        description: "Measure one live glyph without changing it: narrowest stem and bar, ink spans, node continuity with kinks and G1 curve joins listed, how many contour points sit on the 8, 4 and 2 unit grids, the mark label, and point-structure compatibility with the same glyph in every other source with a reason. Use layer to measure a proposal layer. Call it before judging weight, smoothness or interpolation; read_glyph gives the raw points.".into(),
+        description: "Measure one live glyph without changing it: narrowest stem and bar, ink spans, stroke_width sections with endpoints, width and stroke_direction, unpaired_cells at ambiguous joins, node continuity with kinks and G1 curve joins listed, how many contour points sit on the 8, 4 and 2 unit grids, the mark label, and point-structure compatibility with the same glyph in every other source with a reason. Use layer to measure a proposal layer. Call it before judging weight, smoothness or interpolation; read_glyph gives the raw points.".into(),
         parameters: json!({"type":"object", "properties":{
             "glyph":{"type":"string","minLength":1},
             "layer":{"type":"string"}
@@ -320,6 +320,12 @@ pub fn tools() -> Vec<agent::Tool> {
         );
 
     for tool in &mut result {
+        if tool.name == "analyze_glyph" {
+            tool.parameters["properties"]
+                .as_object_mut()
+                .unwrap()
+                .extend(agent::width_properties().as_object().unwrap().clone());
+        }
         tool.parameters["properties"]["expected_document_epoch"] = json!({
             "type":"string",
             "description":"Optional endpoint lifetime guard from a previous response; mismatch rejects before dispatch."
@@ -1088,17 +1094,20 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                 .get("glyph")
                 .and_then(Value::as_str)
                 .ok_or("glyph is required")?;
+            let query = serde_json::from_value(args.clone())
+                .map_err(|e| format!("invalid width query: {e}"))?;
             match branch {
-                Some(branch) => crate::analysis::report::analyze_experiment_glyph(
+                Some(branch) => crate::analysis::report::analyze_experiment_glyph_with_width(
                     project,
                     project.experiment(branch).ok_or("unknown experiment")?,
                     branch,
                     glyph,
                     layer,
+                    query,
                 )?,
-                None => {
-                    crate::analysis::report::analyze_project_glyph(project, source, glyph, layer)?
-                }
+                None => crate::analysis::report::analyze_project_glyph_with_width(
+                    project, source, glyph, layer, query,
+                )?,
             }
         }
         "flag_glyph" => {

@@ -551,7 +551,78 @@ pub struct Theme {
     pub point_halo: bool,
 }
 
+/// Shared display colors for paired stroke widths and local ink thickness.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WidthColors {
+    /// Low, reference and high widths.
+    pub stops: [ColorRgba; 3],
+    /// Ground for ink without a reliable opposing edge.
+    pub unpaired: ColorRgba,
+    /// Line color for the unpaired ground.
+    pub hatch: ColorRgba,
+}
+
+impl WidthColors {
+    /// Sample the theme ramp at a normalized measurement.
+    pub fn at(self, t: f64) -> ColorRgba {
+        let [low, mid, high] = self.stops;
+        let (a, b, f) = if t < 0.5 {
+            (low, mid, t * 2.)
+        } else {
+            (mid, high, t * 2. - 1.)
+        };
+        Self::mix(a, b, f)
+    }
+
+    /// A soft-edged diagonal every twelve full-resolution cells.
+    /// Both tones are independent of the measurement ramp.
+    pub(crate) fn unpaired_at(self, phase: usize) -> ColorRgba {
+        match phase % 12 {
+            1 => self.hatch,
+            0 | 2 => Self::mix(self.unpaired, self.hatch, 0.5),
+            _ => self.unpaired,
+        }
+    }
+
+    fn mix(a: ColorRgba, b: ColorRgba, f: f64) -> ColorRgba {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "interpolation between byte channels"
+        )]
+        let mix = |x: u8, y: u8| {
+            (f64::from(x) + (f64::from(y) - f64::from(x)) * f.clamp(0., 1.)).round() as u8
+        };
+        ColorRgba::rgba(mix(a.r, b.r), mix(a.g, b.g), mix(a.b, b.b), mix(a.a, b.a))
+    }
+}
+
 impl Theme {
+    /// Resolve the same width palette for editor, CLI and proof output.
+    pub fn width_colors(&self) -> WidthColors {
+        let stop = |role: &str, mark| {
+            self.roles
+                .get(role)
+                .copied()
+                .or_else(|| self.mark(mark))
+                .unwrap_or_else(|| self.text("primary"))
+        };
+        let unpaired = stop("thicknessUnpaired", "pink");
+        WidthColors {
+            stops: [
+                stop("thicknessThin", "yellow"),
+                stop("thicknessReference", "orange"),
+                stop("thicknessThick", "red"),
+            ],
+            unpaired,
+            hatch: self
+                .roles
+                .get("thicknessHatch")
+                .copied()
+                .unwrap_or_else(|| WidthColors::mix(unpaired, self.surface("outline"), 0.5)),
+        }
+    }
+
     /// The Base UI stop one step darker than `color`, when `color` is a
     /// stop and not the darkest one.
     pub fn step_darker(&self, color: ColorRgba) -> Option<ColorRgba> {
@@ -715,6 +786,9 @@ const OPTIONAL_ROLES: &[&str] = &[
     "thicknessThin",
     "thicknessReference",
     "thicknessThick",
+    "thicknessGuide",
+    "thicknessUnpaired",
+    "thicknessHatch",
     "combLow",
     "combMid",
     "combHigh",

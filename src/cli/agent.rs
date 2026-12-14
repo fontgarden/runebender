@@ -375,7 +375,17 @@ fn read_glyph(source: &Path, name: &str, layer: Option<&str>) -> serde_json::Val
 /// The glyph report against the whole font, so compatibility with the other
 /// masters is included: the project is loaded from `font`, which may be a
 /// designspace, and the selected `source` is found among its sources.
-fn analyze_glyph(font: &Path, source: &Path, name: &str, layer: Option<&str>) -> serde_json::Value {
+fn analyze_glyph(
+    font: &Path,
+    source: &Path,
+    name: &str,
+    args: &serde_json::Value,
+) -> serde_json::Value {
+    let layer = args.get("layer").and_then(|v| v.as_str());
+    let query = match serde_json::from_value(args.clone()) {
+        Ok(query) => query,
+        Err(e) => return json!({"ok":false,"error":format!("invalid width query: {e}")}),
+    };
     let project = match Project::load(font).or_else(|_| Project::load(source)) {
         Ok(project) => project,
         Err(error) => return json!({ "ok": false, "error": error.to_string() }),
@@ -403,7 +413,9 @@ fn analyze_glyph(font: &Path, source: &Path, name: &str, layer: Option<&str>) ->
     let name = project
         .resolve_glyph_name(name)
         .unwrap_or_else(|| name.to_owned());
-    match runebender::analysis::report::analyze_project_glyph(&project, source_id, &name, layer) {
+    match runebender::analysis::report::analyze_project_glyph_with_width(
+        &project, source_id, &name, layer, query,
+    ) {
         Ok(value) => value,
         Err(error) => json!({ "ok": false, "error": error }),
     }
@@ -591,7 +603,7 @@ pub(super) fn dispatch_call(
 
 /// Runs one tool call and returns what it gave back, as JSON with an
 /// `ok` field. Every tool is a command of this binary, run through it.
-fn agent_call_value(
+pub(super) fn agent_call_value(
     name: &str,
     font: &Path,
     args: &serde_json::Value,
@@ -695,7 +707,7 @@ fn agent_call_source(
             None => json!({ "ok": false, "error": "glyph is required" }),
         },
         "analyze_glyph" => match text("glyph") {
-            Some(g) => analyze_glyph(font, source, &g, args.get("layer").and_then(|v| v.as_str())),
+            Some(g) => analyze_glyph(font, source, &g, args),
             None => json!({ "ok": false, "error": "glyph is required" }),
         },
         "proof" => {

@@ -298,6 +298,12 @@ pub(crate) enum Row {
         items: Vec<(String, bool)>,
         on_toggle: Pick,
     },
+    /// A continuous scale with an optional separate key for unmeasured samples.
+    ColorScale {
+        stops: [xilem::Color; 3],
+        labels: [String; 3],
+        hatch: Option<(String, [xilem::Color; 2])>,
+    },
     /// Two or three exclusive options as one segmented control.
     Choice {
         options: Vec<String>,
@@ -646,6 +652,11 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
         )
         .boxed(),
         Row::ToggleChips { items, on_toggle } => chips(pal, items, on_toggle).boxed(),
+        Row::ColorScale {
+            stops,
+            labels,
+            hatch,
+        } => color_scale(pal, stops, labels, hatch).boxed(),
         Row::Choice {
             options,
             chosen,
@@ -999,7 +1010,78 @@ pub(crate) fn chip<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     ))
 }
 
-/// A segmented control: equal cells, the chosen one inverted.
+/// The gap keeps the hatch from reading as another stop on the scale.
+fn color_scale(
+    pal: &Palette,
+    stops: [xilem::Color; 3],
+    labels: [String; 3],
+    hatch: Option<(String, [xilem::Color; 2])>,
+) -> impl WidgetView<Workspace> + use<> {
+    use crate::application::widgets::text_label::{self, Anchor};
+    use masonry::imaging::Painter;
+    use masonry::kurbo::{Point, Rect};
+    use masonry::peniko::{Extend, Gradient};
+    let font = pal.typography.body_size;
+    let ink = pal.text;
+    let [low, mid, high] = stops;
+    let description = format!(
+        "Scale from {} through {} to {}.",
+        labels[0], labels[1], labels[2]
+    );
+    let description = match &hatch {
+        Some((caption, _)) => format!("{description} Diagonal lines indicate {caption}."),
+        None => description,
+    };
+    let canvas = keyed_canvas(
+        (stops, labels.clone(), hatch.clone(), ink, font),
+        move |_, scene, size| {
+            let mut painter: Painter<'_> = Painter::new(scene);
+            let height = Space::Sm.px();
+            let y = (size.height + height) / 2.;
+            let mut end = size.width;
+            if let Some((caption, [ground, line])) = &hatch {
+                let x = end - text_label::width(caption, font).ceil();
+                let stripes = Gradient::new_linear((x, 0.), (x + height, height))
+                    .with_extend(Extend::Repeat)
+                    .with_stops([(0., *ground), (0.25, *line), (0.5, *ground), (1., *ground)]);
+                painter.fill(Rect::new(x, 0., end, height), &stripes).draw();
+                text_label::draw(
+                    &mut painter,
+                    Point::new(end, y),
+                    caption,
+                    font,
+                    ink,
+                    Anchor::End,
+                );
+                end = x - Space::Lg.px();
+            }
+            let gradient = Gradient::new_linear((0., 0.), (end, 0.)).with_stops([
+                (0., low),
+                (0.5, mid),
+                (1., high),
+            ]);
+            painter
+                .fill(Rect::new(0., 0., end, height), &gradient)
+                .draw();
+            for ((x, anchor), label) in [
+                (0., Anchor::Start),
+                (end / 2., Anchor::Middle),
+                (end, Anchor::End),
+            ]
+            .into_iter()
+            .zip(&labels)
+            {
+                text_label::draw(&mut painter, Point::new(x, y), label, font, ink, anchor);
+            }
+        },
+    );
+    sized_box(canvas.alt_text(description)).dims(Dimensions::new(
+        Dim::Stretch,
+        Dim::Fixed(Length::px(pal.layout.control_height)),
+    ))
+}
+
+/// A segmented control with equal cells and an inverted choice.
 fn choice(
     pal: &Palette,
     options: Vec<String>,

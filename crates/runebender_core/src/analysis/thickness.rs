@@ -1,8 +1,10 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Local stroke thickness over the whole ink of a glyph: the field behind
-//! the thickness overlay.
+//! Stroke width between opposing edges and local ink thickness.
+//!
+//! [`WidthScale`] is the shared entry point for the editor, proofs, CLI and agents.
+//! The alternative ink measurement below also covers junctions.
 //!
 //! Thickness is defined as in Hildebrand and Rüegsegger (1997): at a point
 //! `p` inside the shape it is the diameter of the largest disc that contains
@@ -31,8 +33,7 @@
 //!    Ink the pruned branches used to cover, the corners of square terminals,
 //!    takes the value of the nearest covered ink.
 //!
-//! Colors are normalized per glyph around the area-weighted median of the
-//! field, so one color means one thickness everywhere in the glyph.
+//! The low-level disc field reports its median. A source scale overrides it for comparisons.
 //!
 //! The outline is read as drawn: an edge inside an overlap of two contours
 //! counts as boundary, so overlapping contours should be merged first.
@@ -46,6 +47,9 @@ use kurbo::{
 };
 use serde::Serialize;
 
+mod stroke;
+pub use stroke::{Measurement, Section, WidthMap, WidthQuery, WidthScale};
+
 /// Unclamped summary statistics of a [`ThicknessField`] in font units.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ThicknessStats {
@@ -53,7 +57,7 @@ pub struct ThicknessStats {
     pub samples: usize,
     /// Reference stroke width in font units used for relative ratios.
     pub reference: f64,
-    /// Minimum local stroke thickness across all ink cells.
+    /// Minimum local stroke thickness across measured cells.
     pub min: f64,
     /// 10th-percentile local stroke thickness.
     pub p10: f64,
@@ -61,13 +65,13 @@ pub struct ThicknessStats {
     pub median: f64,
     /// 90th-percentile local stroke thickness.
     pub p90: f64,
-    /// Maximum local stroke thickness across all ink cells.
+    /// Maximum local stroke thickness across measured cells.
     pub max: f64,
     /// `median / reference`, or `0.0` when `reference <= 0.0`.
     pub med_ratio: f64,
-    /// Percentage of ink cells at or below `0.85 * reference`.
+    /// Percentage of measured cells at or below `0.85 * reference`.
     pub thin_pct: f64,
-    /// Percentage of ink cells at or above `1.15 * reference`.
+    /// Percentage of measured cells at or above `1.15 * reference`.
     pub hot_pct: f64,
 }
 
@@ -85,12 +89,12 @@ pub struct ThicknessField {
     pub width: usize,
     /// Rows.
     pub height: usize,
-    /// Local thickness per cell in design units, row-major; 0 outside the ink.
+    /// Widths in design units, row-major. Zero means outside or unpaired (see coverage).
     pub thickness: Vec<f32>,
     /// Coverage per cell in 0..=1: 1 well inside the ink, fading over the
     /// last cell to the edge, 0 outside.
     pub coverage: Vec<f32>,
-    /// Area-weighted median thickness, or 0 when there is no ink.
+    /// Midpoint of the color scale, in font units.
     pub reference: f64,
 }
 
@@ -123,14 +127,14 @@ impl ThicknessField {
         ])
     }
 
-    /// Thickness at a design-space point, or `None` outside the ink.
+    /// Measurement at a design-space point, or `None` outside ink or at an unpaired join.
     pub fn at(&self, point: Point) -> Option<f64> {
         let (i, j) = self.cell_of(point)?;
         let value = self.thickness[j * self.width + i];
         (value > 0.0).then_some(f64::from(value))
     }
 
-    /// Unclamped percentile and excursion statistics over all interior ink cells,
+    /// Unclamped percentile and excursion statistics over measured interior cells,
     /// measured against `self.reference`.
     pub fn stats(&self) -> Option<ThicknessStats> {
         let mut values: Vec<f64> = self
@@ -208,7 +212,7 @@ pub fn thickness_field(outline: &BezPath, cells: usize) -> Option<ThicknessField
     field_at_density(outline, bounds, bounds.size().max_side() / cells, &|| false)
 }
 
-/// Sample in glyph-local coordinates at 512 cells per em in both the editor and proofs.
+/// Sample local ink diameters at 512 cells per em. Use [`WidthScale`] for source comparisons.
 pub fn glyph_thickness_field(outline: &BezPath, units_per_em: f64) -> Option<ThicknessField> {
     sampled_glyph_thickness(outline, units_per_em, 512, &|| false)
 }
@@ -243,31 +247,13 @@ fn field_at_density(
     cell: f64,
     cancelled: &impl Fn() -> bool,
 ) -> Option<ThicknessField> {
-    // Cell centers sit off integer coordinates, so a scanline never passes
-    // exactly through a node, where a crossing count is ambiguous.
-    let pad = cell * 1.5 + cell * 0.207;
-    let origin = Point::new(bounds.x0 - pad, bounds.y1 + pad);
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "positive and bounded by the clamped cell count plus padding"
-    )]
-    let width = ((bounds.width() + 2.0 * pad) / cell).ceil() as usize;
-    #[expect(
-        clippy::cast_possible_truncation,
-        reason = "positive and bounded by the clamped cell count plus padding"
-    )]
-    let height = ((bounds.height() + 2.0 * pad) / cell).ceil() as usize;
-    // Bound allocations for malformed or very large input without silently changing density.
-    if width.checked_mul(height)? > 8 * 1024 * 1024 || width == 0 || height == 0 {
-        return None;
-    }
-    let grid = Grid {
+    let grid = grid_for_bounds(bounds, cell)?;
+    let Grid {
         origin,
-        cell,
         width,
         height,
-    };
-
+        ..
+    } = grid;
     let inside = rasterize(outline, &grid);
     if !inside.iter().any(|&v| v) {
         return None;
@@ -281,14 +267,7 @@ fn field_at_density(
     let mut thickness = cover(&ridge, &inside, &grid);
     fill_uncovered(&mut thickness, &inside, &grid);
 
-    let mut coverage = vec![0.0_f32; width * height];
-    for (k, value) in coverage.iter_mut().enumerate() {
-        if inside[k] {
-            // Distance to the nearest outside center, in cells: 1 on the
-            // edge row, so the edge fades over one cell.
-            *value = narrow((squared[k].sqrt() - 0.5).clamp(0.0, 1.0));
-        }
-    }
+    let coverage = coverage(&inside, &squared);
 
     let mut values: Vec<f32> = thickness.iter().copied().filter(|&t| t > 0.0).collect();
     values.sort_by(f32::total_cmp);
@@ -320,7 +299,10 @@ fn narrow(value: f64) -> f32 {
 
 /// Linearly interpolated quantile on a non-empty sorted slice.
 fn percentile(sorted: &[f64], q: f64) -> f64 {
-    debug_assert!(!sorted.is_empty(), "percentile requires at least one sample");
+    debug_assert!(
+        !sorted.is_empty(),
+        "percentile requires at least one sample"
+    );
     let pos = q.clamp(0.0, 1.0) * (sorted.len() - 1) as f64;
     #[expect(
         clippy::cast_possible_truncation,
@@ -331,6 +313,46 @@ fn percentile(sorted: &[f64], q: f64) -> f64 {
     let hi = (lo + 1).min(sorted.len() - 1);
     let frac = pos - lo as f64;
     sorted[lo] * (1.0 - frac) + sorted[hi] * frac
+}
+
+fn grid_for_bounds(bounds: Rect, cell: f64) -> Option<Grid> {
+    // Cell centers sit off integer coordinates, so a scanline never passes
+    // exactly through a node, where a crossing count is ambiguous.
+    let pad = cell * 1.5 + cell * 0.207;
+    let origin = Point::new(bounds.x0 - pad, bounds.y1 + pad);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "positive and bounded by the clamped cell count plus padding"
+    )]
+    let width = ((bounds.width() + 2.0 * pad) / cell).ceil() as usize;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "positive and bounded by the clamped cell count plus padding"
+    )]
+    let height = ((bounds.height() + 2.0 * pad) / cell).ceil() as usize;
+    // Bound allocations for malformed or very large input without silently changing density.
+    if width.checked_mul(height)? > 8 * 1024 * 1024 || width == 0 || height == 0 {
+        return None;
+    }
+    Some(Grid {
+        origin,
+        cell,
+        width,
+        height,
+    })
+}
+
+fn coverage(inside: &[bool], squared: &[f64]) -> Vec<f32> {
+    let mut coverage = vec![0.0_f32; inside.len()];
+    for (k, value) in coverage.iter_mut().enumerate() {
+        if inside[k] {
+            // Distance to the nearest outside center, in cells: 1 on the
+            // edge row, so the edge fades over one cell.
+            *value = narrow((squared[k].sqrt() - 0.5).clamp(0.0, 1.0));
+        }
+    }
+
+    coverage
 }
 
 struct Grid {

@@ -512,7 +512,9 @@ impl Widget for EditorWidget {
             ctx.request_paint_only();
         }
         if matches!(event, Update::HoveredChanged(false))
-            && (self.proof_hover.is_some() || self.kern_hover.is_some())
+            && (self.heat.get_mut().pointer.take().is_some()
+                || self.proof_hover.is_some()
+                || self.kern_hover.is_some())
         {
             self.proof_hover = None;
             self.kern_hover = None;

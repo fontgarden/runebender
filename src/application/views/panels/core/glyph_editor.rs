@@ -33,7 +33,25 @@ pub(crate) fn overview(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     )
 }
 
+pub(super) fn width_reference(app: &Workspace) -> f64 {
+    use runebender::analysis::thickness::WidthScale;
+    app.view.thickness_reference.unwrap_or_else(|| {
+        let project = &app.font.project;
+        project
+            .source_id(app.font.active())
+            .map_or_else(
+                || WidthScale::for_em(app.session.metrics.upm),
+                |source| WidthScale::for_source(project, source),
+            )
+            .reference
+    })
+}
+
 pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    let mut view = app.view;
+    if view.thickness {
+        view.thickness_reference = Some(width_reference(app));
+    }
     let mut ghosts = app
         .font
         .reference_outlines(&app.session.glyph_name, &app.reference_layers);
@@ -64,7 +82,7 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
         app.sketch.clone(),
         app.font.active(),
         app.tool_before_space_pan.is_some(),
-        app.view,
+        view,
         ghosts,
         interp,
         app.underlay(),

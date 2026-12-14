@@ -17,7 +17,7 @@ use crate::analysis::{
 use crate::font::LayerView;
 pub use crate::font::layer_compatibility as compatibility;
 use crate::font::project::Project;
-use crate::font::variable::{LayerId, SourceId};
+use crate::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 use crate::outline::glyph_paths;
 
 /// The grids reported for every contour point, coarsest first.
@@ -33,6 +33,23 @@ pub fn analyze_project_glyph(
     source: SourceId,
     name: &str,
     layer: Option<&str>,
+) -> Result<Value, String> {
+    analyze_project_glyph_with_width(
+        project,
+        source,
+        name,
+        layer,
+        thickness::WidthQuery::default(),
+    )
+}
+
+/// As [`analyze_project_glyph`], with a requested width measurement and optional probe.
+pub fn analyze_project_glyph_with_width(
+    project: &Project,
+    source: SourceId,
+    name: &str,
+    layer: Option<&str>,
+    query: thickness::WidthQuery,
 ) -> Result<Value, String> {
     let selected = project
         .document_source(source)
@@ -53,7 +70,11 @@ pub fn analyze_project_glyph(
     result["glyph"] = json!(name);
     result["source_id"] = json!(source.0);
     result["layer"] = json!(selected.name);
-    result["thickness"] = json!(layer_thickness_stats(project, source, view));
+    let path = project.document_layer_path(&GlyphLayerAddress {
+        glyph: name.to_owned(),
+        layer: selected,
+    });
+    add_width_report(&mut result, project, source, path.as_ref().ok(), query);
     result["sources"] = json!(compare_with_other_sources(project, source, name, view));
     Ok(result)
 }
@@ -66,6 +87,25 @@ pub fn analyze_experiment_glyph(
     name: &str,
     layer: Option<&str>,
 ) -> Result<Value, String> {
+    analyze_experiment_glyph_with_width(
+        project,
+        experiment,
+        branch,
+        name,
+        layer,
+        thickness::WidthQuery::default(),
+    )
+}
+
+/// As [`analyze_experiment_glyph`], with a requested width measurement and optional probe.
+pub fn analyze_experiment_glyph_with_width(
+    project: &Project,
+    experiment: &crate::font::experiments::Experiment,
+    branch: &str,
+    name: &str,
+    layer: Option<&str>,
+    query: thickness::WidthQuery,
+) -> Result<Value, String> {
     let (selected, view) = experiment
         .selected_layer(name, layer)
         .ok_or_else(|| format!("no glyph named {name} in experiment {branch}"))?;
@@ -75,7 +115,14 @@ pub fn analyze_experiment_glyph(
     result["source_id"] = json!(experiment.root.0);
     result["branch"] = json!(branch);
     result["layer"] = json!(selected.name);
-    result["thickness"] = json!(layer_thickness_stats(project, experiment.root, view));
+    let path = experiment.layer_path(name, &selected);
+    add_width_report(
+        &mut result,
+        project,
+        experiment.root,
+        path.as_ref().ok(),
+        query,
+    );
     result["sources"] = json!(compare_with_other_sources(
         project,
         experiment.root,
@@ -85,21 +132,24 @@ pub fn analyze_experiment_glyph(
     Ok(result)
 }
 
-/// Compute 2D local stroke-thickness summary statistics for a single glyph layer.
-fn layer_thickness_stats(
+fn add_width_report(
+    result: &mut Value,
     project: &Project,
     source: SourceId,
-    view: LayerView<'_>,
-) -> Option<thickness::ThicknessStats> {
-    let filled = glyph_paths::ordinary_layer_contours_to_bezpath(view);
-    if filled.is_empty() {
-        return None;
-    }
-    let upm = project
-        .document_font_info(source)
-        .map_or(1000.0, |info| info.metrics.resolved().units_per_em);
-    thickness::sampled_glyph_thickness(&filled, upm, 128, &|| false)
-        .and_then(|field| field.stats())
+    path: Option<&kurbo::BezPath>,
+    query: thickness::WidthQuery,
+) {
+    let report = path
+        .and_then(|path| query.measure(thickness::WidthScale::for_source(project, source), path))
+        .map(|map| map.report_at(query.at))
+        .unwrap_or(Value::Null);
+    // Keep the summary at the original location for existing agent clients.
+    result["thickness"] = report["stats"].clone();
+    result[if query.ink {
+        "ink_thickness"
+    } else {
+        "stroke_width"
+    }] = report;
 }
 
 fn compare_with_other_sources(
@@ -493,9 +543,28 @@ mod tests {
             points["on_curve"].as_u64().unwrap() >= 12,
             "H has at least 12 corners"
         );
-        assert!(report["bounds"].is_array(), "H reports ink bounds: {report}");
+        assert!(
+            report["bounds"].is_array(),
+            "H reports ink bounds: {report}"
+        );
         assert_eq!(report["short_line_segments"].as_u64(), Some(0));
         let thick = &report["thickness"];
+        let widths = &report["stroke_width"];
+        assert_eq!(widths["mode"], "stroke_width");
+        assert_eq!(&widths["stats"], thick);
+        assert_eq!(
+            widths["reference"],
+            thickness::WidthScale::for_source(&project, ids[0]).reference
+        );
+        for direction in ["horizontal", "vertical"] {
+            assert!(
+                widths["sections"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s["stroke_direction"] == direction)
+            );
+        }
         assert!(
             thick["median"].as_f64().unwrap_or(0.0) > 0.0,
             "H reports 2D stroke thickness stats: {report}"

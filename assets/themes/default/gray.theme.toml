@@ -158,10 +158,13 @@ headerMutedInk = "baseUi.08"
 # Colors named by editor purpose; shared across hosts, so some are host-specific.
 # Values can reference Base UI or Rainbow, or use a literal color such as #17B870.
 [roles]
-# Thickness is relative to the glyph median. Use deeper tones for peaks on light canvas.
+# Stroke widths use a common reference across the master. Use deeper tones for peaks on light canvas.
 thicknessThin = "rainbow.yellow.base"
 thicknessReference = "rainbow.orange.base"
 thicknessThick = "rainbow.red.base"
+# Hatched ink has no reliable pair of opposing edges.
+thicknessUnpaired = "oklch(0.675 0.084 17)"
+thicknessHatch = "oklch(0.525 0.093 6)"
 combLow = "oklch(0.50 0.09 226)"
 combMid = "oklch(0.42 0.12 255)"
 combHigh = "oklch(0.34 0.14 273)"

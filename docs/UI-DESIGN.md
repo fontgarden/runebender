@@ -78,6 +78,7 @@ The panel check flags view code that converts labels to uppercase.
 | `ToggleChips` | Pills with independent pressed states | Filters that can be combined |
 | `Dropdown` | A caption and the chosen name in one row; the list opens under it and closes on a pick | One of many, where the list is too long to keep on screen |
 | `Choice` | Segmented control | Two or three exclusive options |
+| `ColorScale` | Gradient with low, midpoint and high labels and an optional hatched key | A continuous measurement such as stroke width with a separate key for unpaired ink |
 | `Primary` | Full-width filled button with a Medium label | The one thing the section is for |
 | `Secondary` | Outlined button, full width | The other way to do it |
 | `Quiet` | Muted text button | Rare or reversible: Stop, Cancel, Undo |
@@ -442,8 +443,8 @@ Most of them exist for captures, but each one also applies to a window unless it
 | `RUNEBENDER_EXPORT=1` | Open the native Export Font inspector. |
 | `RUNEBENDER_RAIL=<ai\|chat\|scripts\|shapes>` | Open this tool pane. |
 | `RUNEBENDER_TOOL=<interpolation\|hand\|metaball\|measure\|label\|text\|sketch\|shapes>` | Start with this tool instead of the selection tool. |
-| `RUNEBENDER_VIEW=<option,...>` | Turn on canvas view options: `comb`, `thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`. |
-| `RUNEBENDER_THICKNESS_REFERENCE=<units>` | Center the thickness heatmap on this stroke width in font units across all glyphs. |
+| `RUNEBENDER_VIEW=<option,...>` | Turn on canvas view options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`. |
+| `RUNEBENDER_THICKNESS_REFERENCE=<units>` | Override the master reference width in font units for both heatmaps. |
 | `RUNEBENDER_COMPONENT=<n>` | Open the open glyph's component at index `n` in place, inside its composite. |
 | `RUNEBENDER_AXIS=wght=500,wdth=80` | Set the design-space location. |
 | `RUNEBENDER_MASTER=<name>` | Make this master active, by its style name. |
@@ -504,6 +505,7 @@ A test checks that this section and the previous one name every `RUNEBENDER_*` v
 | `RUNEBENDER_SAMPLE_SHAPES=<dir>` | The sample shapes UFO of the Shapes pane. |
 | `RUNEBENDER_THEME=<id>` | Override the editor’s default theme with this ID. |
 | `RUNEBENDER_THEME_PATH=<dir>[:<dir>]` | More folders of theme files. |
+| `RUNEBENDER_WORKING_COPY_DIR=<dir>` | Override the private cache directory for imported working copies. |
 | `RUNEBENDER_WEB_DIR=<dir>` | Browser sidecar: the directory of editor assets containing `index.html`. |
 | `RUNEBENDER_EDITOR_ZOOM=<zoom>` | In a capture, frame the editor canvas at this zoom. |
 | `RUNEBENDER_DEBUG_BACKDROP=1` | On macOS, report the state of the window backdrop on stderr. |
