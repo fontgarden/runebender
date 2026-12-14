@@ -78,7 +78,7 @@ The panel check flags view code that converts labels to uppercase.
 | `ToggleChips` | Pills with independent pressed states | Filters that can be combined |
 | `Dropdown` | A caption and the chosen name in one row; the list opens under it and closes on a pick | One of many, where the list is too long to keep on screen |
 | `Choice` | Segmented control | Two or three exclusive options |
-| `ColorScale` | Gradient with low, midpoint and high labels and an optional hatched key | A continuous measurement such as stroke width with a separate key for unpaired ink |
+| `ColorScale` | Gradient with low, midpoint and high labels and an optional capped line | A continuous measurement such as stroke width with a separate key for measured spans |
 | `Primary` | Full-width filled button with a Medium label | The one thing the section is for |
 | `Secondary` | Outlined button, full width | The other way to do it |
 | `Quiet` | Muted text button | Rare or reversible: Stop, Cancel, Undo |

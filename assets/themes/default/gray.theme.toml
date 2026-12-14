@@ -165,6 +165,7 @@ thicknessThick = "rainbow.red.base"
 # Hatched ink has no reliable pair of opposing edges.
 thicknessUnpaired = "oklch(0.675 0.084 17)"
 thicknessHatch = "oklch(0.525 0.093 6)"
+thicknessGuide = "oklch(0.34 0.075 158)"
 combLow = "oklch(0.50 0.09 226)"
 combMid = "oklch(0.42 0.12 255)"
 combHigh = "oklch(0.34 0.14 273)"

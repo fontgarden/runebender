@@ -415,7 +415,7 @@ impl Alpha {
             Self::Shadow => 0.5,
             Self::ScrollThumb => 0.5,
             Self::DisabledCommand => 0.65,
-            Self::Centerline => 0.55,
+            Self::Centerline => 0.78,
             Self::Underlay => 0.22,
             Self::HeaderInk => 0.7,
             Self::HeaderKeyline => 0.5,

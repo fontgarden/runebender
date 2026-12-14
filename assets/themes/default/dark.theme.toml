@@ -109,7 +109,7 @@ thicknessThick = "oklch(0.825 0.137 69)"
 # Hatched ink has no reliable pair of opposing edges.
 thicknessUnpaired = "oklch(0.57 0.105 10)"
 thicknessHatch = "oklch(0.715 0.095 24)"
-thicknessGuide = "oklch(0.95 0.04 72)"
+thicknessGuide = "oklch(0.90 0.155 154)"
 combLow = "oklch(0.51 0.13 277)"
 combMid = "oklch(0.65 0.12 260)"
 combHigh = "oklch(0.79 0.10 226)"

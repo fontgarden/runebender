@@ -241,6 +241,89 @@ impl WidthMap {
         }
     }
 
+    /// Row-major RGBA for an outline-clipped brush with centerlines and end caps.
+    /// Blend the ramp across unpaired ink only when the guides show where measurements end.
+    /// Use [`Self::rgba`] for an image without guides.
+    pub fn guided_pixels(&self, colors: WidthColors) -> Vec<[u8; 4]> {
+        let mut pixels = vec![[0; 4]; self.field.coverage.len()];
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            if self.field.coverage[i] > 0. {
+                let c = self.color_at(i, colors);
+                *pixel = [c.r, c.g, c.b, c.a];
+            }
+        }
+        if self.mode == Measurement::StrokeWidth {
+            self.blend_joins(colors, &mut pixels);
+        }
+        pixels
+    }
+
+    /// Diffuse display colors into joins, never into counters or disconnected marks.
+    /// The probe, reports and static evidence keep the original measurement mask.
+    fn blend_joins(&self, colors: WidthColors, pixels: &mut [[u8; 4]]) {
+        let f = &self.field;
+        let w = f.width;
+        // The measurement grid has at least one cell of paper around the ink.
+        let neighbors = |i: usize| [i - 1, i + 1, i - w, i + w];
+        let mut tones = vec![-1.0_f32; pixels.len()];
+        let mut queue = Vec::new();
+        // Seed only the measured boundary. A whole island without a pair keeps
+        // the theme's unpaired pattern, including when it sits inside a counter.
+        for (i, &width) in f.thickness.iter().enumerate() {
+            if width > 0.
+                && neighbors(i)
+                    .iter()
+                    .any(|&n| f.coverage[n] > 0. && f.thickness[n] == 0.)
+            {
+                tones[i] = narrow(f.ramp(f64::from(width)));
+                queue.push(i);
+            }
+        }
+        let boundary = queue.len();
+        let mut cursor = 0;
+        while cursor < queue.len() {
+            let i = queue[cursor];
+            cursor += 1;
+            for n in neighbors(i) {
+                if tones[n] < 0. && f.coverage[n] > 0. && f.thickness[n] == 0. {
+                    tones[n] = tones[i];
+                    queue.push(n);
+                }
+            }
+        }
+
+        // Relax the nearest-color fill toward the harmonic blend with fixed
+        // measured edges. Bound work for large glyphs and stop on flat fills.
+        let joins = &queue[boundary..];
+        if joins.is_empty() {
+            return;
+        }
+        for _ in 0..64.min(2_000_000 / joins.len()) {
+            let mut change = 0.0_f32;
+            for &i in joins {
+                let mut sum = 0.;
+                let mut count = 0.;
+                for n in neighbors(i) {
+                    if tones[n] >= 0. {
+                        sum += tones[n];
+                        count += 1.;
+                    }
+                }
+                // Successive over-relaxation spreads color through wide junctions.
+                let delta = sum / count - tones[i];
+                tones[i] = (tones[i] + 1.8 * delta).clamp(0., 1.);
+                change = change.max(delta.abs());
+            }
+            if change < 0.001 {
+                break;
+            }
+        }
+        for &i in joins {
+            let c = colors.at(f64::from(tones[i]));
+            pixels[i] = [c.r, c.g, c.b, c.a];
+        }
+    }
+
     /// Unpremultiplied image with transparent paper for PNG export.
     pub fn rgba(&self, colors: WidthColors) -> Vec<u8> {
         let mut pixels = vec![0; self.field.coverage.len() * 4];
@@ -288,6 +371,27 @@ impl WidthMap {
             path.move_to(run[0].center());
             for section in &run[1..] {
                 path.line_to(section.center());
+            }
+        }
+        path
+    }
+
+    /// End caps for the centerlines bordering an unpaired join or terminal.
+    /// A contour seam on a continuous bowl doesn't end the measurement.
+    pub fn end_caps(&self) -> BezPath {
+        let mut path = BezPath::new();
+        for run in &self.runs {
+            let last = run.len() - 1;
+            for (end, next) in [(run[0], run[1]), (run[last], run[last - 1])] {
+                let across = end.b - end.a;
+                let normal = Vec2::new(-across.y, across.x).normalize();
+                let outward = normal.dot(end.center() - next.center()).signum();
+                // Step just beyond paint_section's strip, along the centerline.
+                let p = end.center() + normal * (outward * self.field.cell * 2.5);
+                if self.covers(p) && self.field.at(p).is_none() {
+                    path.move_to(end.a);
+                    path.line_to(end.b);
+                }
             }
         }
         path
@@ -595,6 +699,54 @@ mod tests {
     }
 
     #[test]
+    fn guided_color_connects_a_bar_to_a_stem_without_inventing_widths() {
+        let map = width("M0 0V768H100V456H480V768H580V0H480V368H100V0Z");
+        let colors = crate::ui::theme::load_theme("dark-gray")
+            .unwrap()
+            .width_colors();
+        let pixels = map.guided_pixels(colors);
+        let pixel = |p| {
+            let (x, y) = map.field.cell_of(p).unwrap();
+            pixels[y * map.field.width + x]
+        };
+        let join = Point::new(75., 412.);
+        let stem = pixel(Point::new(50., 240.));
+        let bar = pixel(Point::new(320., 412.));
+        let blend = pixel(join);
+        assert!(stem[1] > blend[1] && blend[1] > bar[1]);
+        assert_eq!(map.field.at(join), None);
+        assert_eq!(pixel(Point::new(320., 200.))[3], 0);
+        // Both shoulders of the stem and the end of the bar stop at the join.
+        for end in [(50., 368.), (50., 456.), (100., 412.)] {
+            assert!(
+                map.end_caps()
+                    .segments()
+                    .any(|s| s.eval(0.5).distance(end.into()) <= map.field.cell)
+            );
+        }
+        for (i, &w) in map.field.thickness.iter().enumerate() {
+            if w > 0. {
+                let c = map.color_at(i, colors);
+                assert_eq!(pixels[i], [c.r, c.g, c.b, c.a]);
+            }
+        }
+    }
+
+    #[test]
+    fn disconnected_unpaired_ink_cannot_borrow_color_from_a_stem() {
+        let map = width("M0 0V600H100V0Z M220 100C220 166 120 166 120 100C120 34 220 34 220 100Z");
+        let colors = crate::ui::theme::load_theme("light")
+            .unwrap()
+            .width_colors();
+        let p = Point::new(170., 100.);
+        assert!(map.covers(p) && map.field.at(p).is_none());
+        let (x, y) = map.field.cell_of(p).unwrap();
+        let i = y * map.field.width + x;
+        let c = map.color_at(i, colors);
+        assert_eq!(map.guided_pixels(colors)[i], [c.r, c.g, c.b, c.a]);
+    }
+
+    #[test]
     fn hatch_marks_only_unpaired_ink_in_the_export() {
         let map = width("M310 80V330H60V430H310V680H410V430H660V330H410V80Z");
         let colors = crate::ui::theme::load_theme("gray").unwrap().width_colors();
@@ -638,6 +790,7 @@ mod tests {
         assert!((map.field.at(Point::new(550., 300.)).unwrap() - 100.).abs() < 0.1);
         assert!((map.field.at(Point::new(300., 560.)).unwrap() - 80.).abs() < 0.1);
         assert_eq!(map.field.at(Point::new(300., 300.)), None);
+        assert!(map.end_caps().is_empty(), "continuous bowl has no end caps");
         let diagonal = width("M0 0L400 400L450 350L50 -50Z");
         assert!(
             (diagonal.field.at(Point::new(225., 175.)).unwrap() - 50. * 2_f64.sqrt()).abs() < 0.1

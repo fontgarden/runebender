@@ -107,8 +107,11 @@ The engine pairs opposing edges at 512 samples per em and reports widths in font
 Each master uses one reference, the mean of the available stem and bar measurements from H, O, n and o.
 Without those measurements it uses 9% of the em.
 Colors saturate at ±20% of the reference.
-Diagonal hatching marks ink without a reliable edge pair, often at joins and terminals.
-These areas have no stroke width and do not contribute to the statistics.
+In the editor, green crossbars mark the ends of measured spans.
+Color blends across unpaired joins and terminals for continuity.
+Isolated shapes without any edge pairs stay hatched.
+PNG maps and agent proofs hatch all unpaired areas because they omit the guides.
+Unpaired areas have no stroke width and do not contribute to the statistics.
 
 Use `analyze_glyph` with `{"glyph":"H","at":[96,200]}` to probe a point in glyph coordinates, y up.
 The same request on the command line is `runebender --json thickness Font.ufo --glyph H --at 96,200`.

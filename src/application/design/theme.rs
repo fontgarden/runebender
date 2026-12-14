@@ -747,11 +747,6 @@ impl Palette {
         color(self.width_colors.at(t))
     }
 
-    /// Ground and line colors for the unpaired sample in the width key.
-    pub(crate) fn width_hatch(&self) -> [Color; 2] {
-        [self.width_colors.unpaired, self.width_colors.hatch].map(color)
-    }
-
     /// Foreground for cross-sections and their tags on the canvas.
     pub(crate) fn width_guide(&self) -> Color {
         self.roles
@@ -882,7 +877,9 @@ mod tests {
         for &id in runebender::ui::theme::BUILTIN_THEME_IDS {
             let pal = Palette::load(id);
             let dark = pal.canvas.discard_alpha().relative_luminance() < 0.18;
-            let [ground, line] = pal.width_hatch();
+            let [ground, line] = [pal.width_colors.unpaired, pal.width_colors.hatch].map(color);
+            let [_, _, hue, _] = pal.width_guide().convert::<Oklch>().components;
+            assert!((130.0..165.0).contains(&hue), "{id}: guide hue {hue}");
             assert_ne!(ground, line, "{id}: unpaired ink needs a visible pattern");
             let mut previous = None;
             for i in 0..=16 {
@@ -996,6 +993,7 @@ mod tests {
                 "thicknessReference",
                 "thicknessUnpaired",
                 "thicknessHatch",
+                "thicknessGuide",
                 "combMid",
                 "headerActiveInk",
                 "controlSelectedOutline",
@@ -1007,8 +1005,8 @@ mod tests {
             let palette = Palette::from_theme(id, &theme);
             assert_eq!(palette.proof_ink(), palette.editor_ink());
             assert_eq!(Some(palette.thickness_fill(0.5)), palette.mark("orange"));
-            let [ground, line] = palette.width_hatch();
-            assert_ne!(ground, line);
+            assert_ne!(palette.width_colors.unpaired, palette.width_colors.hatch);
+            assert_eq!(palette.width_guide(), palette.text);
             assert_eq!(Some(palette.comb_fill(0.5)), palette.mark("blue"));
             assert_eq!(palette.header_active_ink(), palette.header_ink);
             assert_eq!(palette.selected_outline(palette.outline), palette.outline);

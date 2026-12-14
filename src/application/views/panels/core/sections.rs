@@ -744,8 +744,8 @@ pub(crate) fn curves_section(app: &Workspace) -> impl WidgetView<Workspace> + us
             stops: [0., 0.5, 1.].map(|t| app.palette.thickness_fill(t)),
             labels: [1. - window, 1., 1. + window]
                 .map(|factor| format!("{:.0}", reference * factor)),
-            hatch: (view.width_mode == Measurement::StrokeWidth)
-                .then(|| ("Unpaired".into(), app.palette.width_hatch())),
+            span: (view.width_mode == Measurement::StrokeWidth)
+                .then(|| ("Measured".into(), app.palette.width_guide())),
         });
         if view.width_mode == Measurement::StrokeWidth {
             rows.push(toggle_row(

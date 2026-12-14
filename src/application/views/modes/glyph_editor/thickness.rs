@@ -91,15 +91,12 @@ impl Work {
 fn color_brush(map: &WidthMap, colors: WidthColors) -> ImageData {
     let field = &map.field;
     let width = field.width;
-    let mut distance = vec![u32::MAX; field.thickness.len()];
-    let mut pixels = vec![[0; 4]; distance.len()];
-    for (i, &coverage) in field.coverage.iter().enumerate() {
-        if coverage > 0.0 {
-            distance[i] = 0;
-            let c = map.color_at(i, colors);
-            pixels[i] = [c.r, c.g, c.b, c.a];
-        }
-    }
+    let mut pixels = map.guided_pixels(colors);
+    let mut distance: Vec<_> = field
+        .coverage
+        .iter()
+        .map(|&coverage| if coverage > 0. { 0 } else { u32::MAX })
+        .collect();
     // Two Manhattan-distance sweeps propagate colors in linear time.
     let mut extend = |to: usize, from: usize| {
         let step = distance[from].saturating_add(1);
@@ -338,9 +335,11 @@ impl EditorWidget {
         let pal = &self.palette;
         let guide = pal.width_guide();
         if map.mode == Measurement::StrokeWidth {
+            let mut guides = map.centerlines();
+            guides.extend(map.end_caps());
             painter
                 .stroke(
-                    affine * map.centerlines(),
+                    affine * guides,
                     &Stroke::new(pal.stroke),
                     guide.with_alpha(crate::application::design::Alpha::Centerline.value()),
                 )

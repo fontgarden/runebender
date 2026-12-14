@@ -298,11 +298,11 @@ pub(crate) enum Row {
         items: Vec<(String, bool)>,
         on_toggle: Pick,
     },
-    /// A continuous scale with an optional separate key for unmeasured samples.
+    /// A continuous scale with an optional separate key for measured spans.
     ColorScale {
         stops: [xilem::Color; 3],
         labels: [String; 3],
-        hatch: Option<(String, [xilem::Color; 2])>,
+        span: Option<(String, xilem::Color)>,
     },
     /// Two or three exclusive options as one segmented control.
     Choice {
@@ -655,8 +655,8 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
         Row::ColorScale {
             stops,
             labels,
-            hatch,
-        } => color_scale(pal, stops, labels, hatch).boxed(),
+            span,
+        } => color_scale(pal, stops, labels, span).boxed(),
         Row::Choice {
             options,
             chosen,
@@ -1010,17 +1010,17 @@ pub(crate) fn chip<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     ))
 }
 
-/// The gap keeps the hatch from reading as another stop on the scale.
+/// The gap keeps the span from reading as another stop on the scale.
 fn color_scale(
     pal: &Palette,
     stops: [xilem::Color; 3],
     labels: [String; 3],
-    hatch: Option<(String, [xilem::Color; 2])>,
+    span: Option<(String, xilem::Color)>,
 ) -> impl WidgetView<Workspace> + use<> {
     use crate::application::widgets::text_label::{self, Anchor};
     use masonry::imaging::Painter;
     use masonry::kurbo::{Point, Rect};
-    use masonry::peniko::{Extend, Gradient};
+    use masonry::peniko::Gradient;
     let font = pal.typography.body_size;
     let ink = pal.text;
     let [low, mid, high] = stops;
@@ -1028,23 +1028,30 @@ fn color_scale(
         "Scale from {} through {} to {}.",
         labels[0], labels[1], labels[2]
     );
-    let description = match &hatch {
-        Some((caption, _)) => format!("{description} Diagonal lines indicate {caption}."),
+    let description = match &span {
+        Some(_) => format!(
+            "{description} Capped lines mark measured spans. Colors beyond the caps are interpolated. Hatching indicates unpaired ink."
+        ),
         None => description,
     };
+    let stroke = pal.stroke;
     let canvas = keyed_canvas(
-        (stops, labels.clone(), hatch.clone(), ink, font),
+        (stops, labels.clone(), span.clone(), ink, font, stroke),
         move |_, scene, size| {
             let mut painter: Painter<'_> = Painter::new(scene);
             let height = Space::Sm.px();
             let y = (size.height + height) / 2.;
             let mut end = size.width;
-            if let Some((caption, [ground, line])) = &hatch {
+            if let Some((caption, line)) = &span {
                 let x = end - text_label::width(caption, font).ceil();
-                let stripes = Gradient::new_linear((x, 0.), (x + height, height))
-                    .with_extend(Extend::Repeat)
-                    .with_stops([(0., *ground), (0.25, *line), (0.5, *ground), (1., *ground)]);
-                painter.fill(Rect::new(x, 0., end, height), &stripes).draw();
+                let mid = height / 2.;
+                for rect in [
+                    Rect::new(x, mid, end, mid + stroke),
+                    Rect::new(x, 0., x + stroke, height + stroke),
+                    Rect::new(end - stroke, 0., end, height + stroke),
+                ] {
+                    painter.fill(rect, *line).draw();
+                }
                 text_label::draw(
                     &mut painter,
                     Point::new(end, y),
