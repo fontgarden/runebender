@@ -1054,7 +1054,7 @@ fn color_scale(
         move |_, scene, size| {
             let mut painter: Painter<'_> = Painter::new(scene);
             let height = Space::Sm.px();
-            let y = (size.height + height) / 2.;
+            let y = size.height - f64::from(font) / 2.;
             let mut end = size.width;
             if let Some((caption, line)) = &span {
                 let x = end - text_label::width(caption, font).ceil();
@@ -1082,7 +1082,10 @@ fn color_scale(
                 (1., high),
             ]);
             painter
-                .fill(Rect::new(0., 0., end, height), &gradient)
+                .fill(
+                    Rect::new(0., 0., end, height).to_rounded_rect(height / 2.),
+                    &gradient,
+                )
                 .draw();
             for ((x, anchor), label) in [
                 (0., Anchor::Start),
@@ -1096,10 +1099,16 @@ fn color_scale(
             }
         },
     );
-    sized_box(canvas.alt_text(description)).dims(Dimensions::new(
-        Dim::Stretch,
-        Dim::Fixed(Length::px(pal.layout.control_height)),
-    ))
+    super::field_box(
+        pal,
+        sized_box(
+            sized_box(canvas.alt_text(description)).dims(Dimensions::new(
+                Dim::Stretch,
+                Dim::Fixed(Length::px(f64::from(font) + 2.0 * Space::Sm.px())),
+            )),
+        )
+        .padding(Space::Sm),
+    )
 }
 
 /// Equal-width cells for exclusive choices and independent switches.

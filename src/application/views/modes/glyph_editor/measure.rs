@@ -115,7 +115,10 @@ impl EditorWidget {
         let size = self.palette.typography.caption_size;
         let backdrop = self.measure_tag_bounds(at, text, anchor);
         painter
-            .fill(backdrop, self.palette.point_halo_fill())
+            .fill(
+                backdrop.to_rounded_rect(self.palette.control_radius),
+                self.palette.point_halo_fill(),
+            )
             .draw();
         text_label::draw(painter, at, text, size, color, anchor);
     }
@@ -129,6 +132,7 @@ impl EditorWidget {
             Anchor::End => at.x - width,
         };
         let half = f64::from(size) * 0.75;
-        Rect::new(x0 - 3.0, at.y - half, x0 + width + 3.0, at.y + half)
+        let pad = crate::application::design::Space::Sm.px();
+        Rect::new(x0 - pad, at.y - half, x0 + width + pad, at.y + half)
     }
 }

@@ -485,29 +485,22 @@ impl EditorWidget {
             );
             header_text(painter, width - PAD, hint, size, Anchor::End);
         } else {
-            header_text(
+            // Reserve the Unicode label before fitting long glyph names and kerning pairs.
+            let size = pal.typography.body_size;
+            let mut available = width - 2.0 * PAD;
+            if let Some(codepoint) = self.session.codepoint() {
+                let code = format!("U+{:04X}", codepoint as u32);
+                available -= text_label::width(&code, size) + PAD;
+                header_text(painter, width - PAD, &code, size, Anchor::End);
+            }
+            text_label::draw_elided(
                 painter,
-                PAD,
+                Point::new(left + PAD, top + PANEL_HEADER / 2.0),
                 &title,
-                pal.typography.body_size,
+                size,
+                header_ink,
                 Anchor::Start,
-            );
-        }
-        // The codepoint, right aligned on the same line, as the GPUI
-        // build has it. This one is free because the session carries the
-        // glyph; the kerning groups it also shows are not, because they
-        // live in the font model, and reaching them means threading two
-        // strings through the widget, the view, `build`, `rebuild` and
-        // the constructor.
-        if feedback.is_none()
-            && let Some(codepoint) = self.session.codepoint()
-        {
-            header_text(
-                painter,
-                width - PAD,
-                &format!("{:04X}", codepoint as u32),
-                pal.typography.body_size,
-                Anchor::End,
+                available.max(0.0),
             );
         }
         // Three boxes you can type in. Each one is drawn here and hit tested

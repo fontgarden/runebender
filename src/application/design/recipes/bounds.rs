@@ -106,6 +106,9 @@ fn reference_picker(
         ],
     ];
     let target = edge / 3.0;
+    // Inset the lattice without shrinking the nine equal pointer targets.
+    let inset = Space::Xs.px();
+    let centers = [target / 2.0 + inset, target / 2.0, target / 2.0 - inset];
     let mark = ControlSize::Dot.px().min(target);
     let rows = std::array::from_fn::<_, 3, _>(|y| {
         let targets = std::array::from_fn::<_, 3, _>(|x| {
@@ -120,14 +123,13 @@ fn reference_picker(
             icon_button(style, icon, name, move |app| on_reference(app, quadrant))
                 .tile_size(target)
                 .mark_frame(Rect::from_center_size(
-                    (target / 2.0, target / 2.0),
+                    (centers[x], centers[y]),
                     (mark, mark),
                 ))
         });
         row(Region::List, targets).gap(Space::None)
     });
     let targets = column(Region::List, rows).gap(Space::None);
-    // Run the tracks through the centers of the nine equal hit targets.
     let track = pal.slider_track();
     let grid = sized_box(
         crate::application::widgets::keyed_canvas::keyed_canvas(track, move |_, scene, size| {
@@ -135,7 +137,7 @@ fn reference_picker(
             use masonry::kurbo::{Line, Stroke};
             let mut painter = Painter::new(scene);
             let step = size.width / 3.0;
-            let start = step / 2.0;
+            let start = step / 2.0 + inset;
             let end = size.width - start;
             let stroke = Stroke::new(crate::application::design::SLIDER_TRACK_THICKNESS);
             for pos in [start, size.width / 2.0, end] {
