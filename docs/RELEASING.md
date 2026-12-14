@@ -36,7 +36,8 @@ Earlier unsigned development DMGs need a manual replacement to acquire the updat
 ## Next alpha: 0.1.0-alpha.2
 
 The next planned release is `0.1.0-alpha.2`, with bundle build number `2` if no intervening build is published.
-The version and build configuration have not been bumped yet; do that with the next candidate's release-preparation commit.
+The candidate uses build 2.
+Confirm publication separately on GitHub and in the deployed appcast.
 Do not rebuild or replace the published alpha.1 assets, or move its tag.
 
 - [ ] Test the installed alpha.1 on disposable UFO and Designspace copies: edit, undo/redo, save, close and reopen; verify retained source data.

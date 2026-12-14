@@ -3,7 +3,7 @@
 
 [macos]
 # Increase for every published build, including each alpha. Never reuse a build number.
-build_number = 1
+build_number = 2
 targets = ["aarch64-apple-darwin"]
 
 [sparkle]

@@ -1,6 +1,6 @@
 [package]
 name = "runebender_core"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2024"
 rust-version = "1.100.1"
 license = "Apache-2.0 OR MIT"

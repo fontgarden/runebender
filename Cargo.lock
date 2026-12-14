@@ -6056,7 +6056,7 @@ dependencies = [
 
 [[package]]
 name = "runebender"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "accesskit_consumer 0.38.0",
  "babelfont",
@@ -6129,7 +6129,7 @@ dependencies = [
 
 [[package]]
 name = "runebender_core"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "babelfont",
  "base64 0.22.1",
@@ -6183,7 +6183,7 @@ dependencies = [
 
 [[package]]
 name = "runebender_editor"
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 dependencies = [
  "kurbo 0.13.1",
  "runebender_core",

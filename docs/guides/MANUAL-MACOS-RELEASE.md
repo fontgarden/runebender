@@ -161,6 +161,19 @@ The public guide should describe those locations generically rather than contain
 
 ## 2. Prepare a release commit
 
+Before every release, check both Apple services from the signing Mac.
+
+```sh
+security find-identity -v -p codesigning
+xcrun notarytool history --keychain-profile runebender-notary
+```
+
+A valid signing certificate can coexist with a blocked notarization account.
+If Apple returns HTTP 403 about a missing or expired agreement, the Account Holder should review the pending terms at [Apple Developer](https://developer.apple.com/account/).
+After acceptance, repeat the history check before submitting a build.
+Replacing the signing key will not resolve an agreement error.
+
+
 Work in the canonical `fontgarden/runebender` repository.
 Use a clean release-preparation branch or checkout; preserve any ongoing editor work elsewhere.
 The following version is an example, not a claim that it is still the next unused version:
@@ -177,8 +190,10 @@ An unpublished GitHub draft can reserve a release name too.
 
 Prepare these files together:
 
-1. Set `[package].version` in `Cargo.toml` to the chosen version.
-2. Run `cargo check --bin runebender` to refresh the root package entry in `Cargo.lock`, then review the diff for unexpected dependency changes.
+1. Update the package version together in `Cargo.toml`, `crates/runebender_core/Cargo.toml`, and `crates/runebender_editor/Cargo.toml`.
+2. Refresh the matching local package versions in `Cargo.lock`, `fuzz/Cargo.lock`, `web/Cargo.lock`, and `web/qa-worker/Cargo.lock`.
+   For a version-only bump, edit just the version lines under the matching Runebender package names and review the diff.
+   A root Cargo check alone misses the separate workspaces.
 3. Increase `[macos].build_number` in `release.toml`.
 4. Move completed user-visible changes from `docs/CHANGELOG.md` → Unreleased into a dated version section and create a fresh Unreleased section.
 5. Write `docs/releases/VERSION.md` with changes, supported hardware/OS, installation instructions, known limitations, and actual test results.
@@ -191,8 +206,8 @@ Review and commit only the intended files:
 
 ```sh
 git diff --check
-git diff -- Cargo.toml Cargo.lock release.toml docs/CHANGELOG.md "docs/releases/$VERSION.md"
-git add Cargo.toml Cargo.lock release.toml docs/CHANGELOG.md "docs/releases/$VERSION.md"
+git diff -- Cargo.toml crates/runebender_core/Cargo.toml crates/runebender_editor/Cargo.toml Cargo.lock fuzz/Cargo.lock web/Cargo.lock web/qa-worker/Cargo.lock release.toml docs/CHANGELOG.md "docs/releases/$VERSION.md"
+git add Cargo.toml crates/runebender_core/Cargo.toml crates/runebender_editor/Cargo.toml Cargo.lock fuzz/Cargo.lock web/Cargo.lock web/qa-worker/Cargo.lock release.toml docs/CHANGELOG.md "docs/releases/$VERSION.md"
 git commit -m "Prepare Runebender $VERSION"
 ```
 
@@ -297,7 +312,8 @@ At minimum, the hands-on installation flow is:
 3. Drag Runebender into Applications and replace the previous copy when prompted.
 4. Eject the DMG and launch the copy in Applications, not the mounted disk image.
 5. Verify the version, empty initial glyph grid, File → Open, editing, undo/redo, saving and reopening disposable UFO/Designspace sources.
-6. Check the menu updater, offline behavior, and the full two-version update flow described in the checklist.
+6. Check the menu updater and offline behavior.
+   Complete the two-version test after generating the archive signature in step 6 and before drafting.
 
 Also test browser-download quarantine and offline first launch on a clean account or another Mac.
 Do not remove quarantine attributes to obtain a passing result.
@@ -377,6 +393,10 @@ It rechecks CI, verifies the uploaded DMG's bytes, publishes the draft, verifies
 
 It does not commit, push, or deploy the website.
 Do not click Publish in the GitHub browser first; this command expects a draft.
+
+Review the testing details in `src/pages/download.astro` against this build.
+The manifest does not update hand-written testing claims.
+Include that page in the website commit if it changes.
 
 Review and deploy the website:
 

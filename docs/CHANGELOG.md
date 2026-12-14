@@ -5,7 +5,9 @@ See [the release runbook](RELEASING.md#changelog-practice) for how these entries
 
 ## Unreleased
 
-The next planned version is `0.1.0-alpha.2`; outstanding tests and planned work belong in [the next-alpha checklist](RELEASING.md#next-alpha-010-alpha2), not in the list of shipped changes.
+## 0.1.0-alpha.2 — 2026-12-14
+
+[Release notes](releases/0.1.0-alpha.2.md)
 
 ### Added
 
