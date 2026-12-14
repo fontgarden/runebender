@@ -27,6 +27,13 @@ TARGETS = {
 }
 
 
+def image_name(version, label, mode):
+    """Keep the public asset short and distinguish non-release images."""
+    if mode == "notarized":
+        return f"Runebender-{version}"
+    return f"Runebender-{version}-macos-{label}-{mode}"
+
+
 def install_icon(source, resources, output):
     """Copy an ICNS, or convert a square PNG using Apple's icon tools."""
     destination = resources / "Runebender.icns"
@@ -122,7 +129,7 @@ def package(args):
     mode = "notarized" if args.identity else "local"
     if args.without_updates and args.identity:
         mode += "-managed"
-    name = f"Runebender-{version}-macos-{label}-{mode}"
+    name = image_name(version, label, mode)
     target_dir = Path(metadata["target_directory"])
     started = datetime.now(timezone.utc)
     stamp = started.strftime("%Y%m%dT%H%M%S%fZ")

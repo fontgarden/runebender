@@ -6,6 +6,11 @@ Runebender `0.1.0-alpha.1` was published on October 28, 2026 as an Apple Silicon
 The canonical repository is [fontgarden/runebender](https://github.com/fontgarden/runebender).
 It was transferred from `eliheuer/runebender-xilem`; keep the old path unused so its redirects continue to work.
 
+## Public DMG names
+
+Starting with alpha.2, publish `Runebender-<version>.dmg` without platform, architecture or signing suffixes.
+The longer alpha.1 name below is historical and must stay available for existing links.
+
 ## Shipped alpha.1
 
 - [Public release and notes](https://github.com/fontgarden/runebender/releases/tag/v0.1.0-alpha.1), built from `f4ad9e3a39be1f45f96615a7b729a8efb3d09248` in a clean checkout.

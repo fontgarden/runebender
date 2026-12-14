@@ -170,7 +170,8 @@ xcrun notarytool history --keychain-profile runebender-notary
 
 A valid signing certificate can coexist with a blocked notarization account.
 If Apple returns HTTP 403 about a missing or expired agreement, the Account Holder should review the pending terms at [Apple Developer](https://developer.apple.com/account/).
-After acceptance, repeat the history check before submitting a build.
+Apple may still return 403 briefly after acceptance.
+Wait a few minutes and repeat the history check before submitting a build.
 Replacing the signing key will not resolve an agreement error.
 
 
@@ -289,11 +290,14 @@ cat "$OUT/dmg-notarization.json"
 ```
 
 Both notarization results must say `Accepted`; the receipt must name the expected commit, version, build number, target, and `signing: notarized` with `source_dirty: false`.
-The DMG filename is recorded in `build-info.json`.
+Use `Runebender-<version>.dmg` for the public download, for example `Runebender-0.1.0-alpha.2.dmg`.
+Keep the platform, architecture and notarization status in release metadata.
+Check the same filename in `build-info.json`, `SHA256SUMS`, the Sparkle enclosure, GitHub assets and website links.
+Never rename a published file or reuse a local test image for distribution.
 For subsequent commands:
 
 ```sh
-DMG="$OUT/Runebender-$VERSION-macos-apple-silicon-notarized.dmg"
+DMG="$OUT/Runebender-$VERSION.dmg"
 xcrun stapler validate "$DMG"
 codesign --verify --deep --strict "$OUT/volume/Runebender.app"
 ```

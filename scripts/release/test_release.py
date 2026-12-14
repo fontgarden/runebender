@@ -12,10 +12,17 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import package_macos
 import release
 
 
 class ReleaseGateTests(unittest.TestCase):
+    def test_public_dmg_name(self):
+        name = package_macos.image_name
+        self.assertEqual(name("0.1.0-alpha.2", "apple-silicon", "notarized") + ".dmg",
+                         "Runebender-0.1.0-alpha.2.dmg")
+        self.assertNotEqual(name("1.0.0", "apple-silicon", "local"), "Runebender-1.0.0")
+
     def setUp(self):
         self.scratch = tempfile.TemporaryDirectory()
         self.addCleanup(self.scratch.cleanup)
