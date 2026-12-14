@@ -1,8 +1,10 @@
 # Runebender
 
+## An Open-Source Font Editor Designed for Customization and AI Workflows
+
 Runebender is a free, open-source, cross-platform font editor written in [Rust](https://www.rust-lang.org/) using crates from the [Linebender](https://linebender.org/), [Font.Garden](https://font.garden/), and [Google Fonts](https://fonts.google.com/) ecosystems.
 In the tradition of [RoboFont](https://robofont.com/), Runebender is designed for people who want to build their own tools, workflows, and even full custom font editors on top of a customizable editor base.
-Runebender edits UFO and Designspace sources by default and [supports several other formats](https://runebender.org/docs/opening.html), including Glyphs and Fontra.
+Runebender edits UFO and Designspace sources by default and supports several other formats, including Glyphs and Fontra.
 A new UFO-like, editor-agnostic format is in development for 2027.
 There is also experimental support for [post-OpenType formats](https://elih.net/blog/neuraltype/) like NUFO and UFOs containing [Hyperbezier contours](https://www.cmyr.net/blog/hyperbezier.html).
 
@@ -12,7 +14,7 @@ In Antigravity, you can open Runebender in the sidecar pane.
 Runebender’s [local AI tools](https://runebender.org/docs/local-ai-setup.html) let you use models running on your own computer.
 
 Runebender shares the same Rust editor code across desktop and web, an approach inspired by how the [Delta](https://zed.dev/blog/gpui-own-repository) team got [GPUI](https://gpui.rs/docs/platforms/web/) [running in the browser](https://www.youtube.com/watch?v=4fj9CynHK64).
-The [browser editor](web/README.md) compiles the Xilem interface to WebAssembly (Wasm) and uses WebGPU for rendering when available.
+The browser editor compiles the Xilem interface to WebAssembly (Wasm) and uses WebGPU for rendering when available.
 You can also build a custom web editor around [Runebender’s Rust crates](docs/ARCHITECTURE.md#layers).
 For example, you could build menus, toolbars, and panels in React or Vue, run the drawing tools and editing commands in Wasm, and render the glyph canvas with WebGPU.
 
