@@ -120,11 +120,14 @@ pub(super) struct InstanceStyle {
 
 type GlyphOrderOutput = fontir::orchestration::ContextItem<WorkId, fontir::ir::GlyphOrder>;
 
+pub(super) const CONFIGURED_FAMILY_KEY: &str = "com.runebender.compiler.configuredFamily";
+
 pub(super) struct CompilerSource {
     inner: BabelfontIrSource,
     classes: Vec<(GlyphName, Option<GlyphClassDef>)>,
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
+    configured_family: Option<(String, String)>,
     font_info: Option<FontInfoOverrides>,
     stat_plan: Option<super::stat::StatPlan>,
     selection: Option<u16>,
@@ -144,6 +147,14 @@ impl CompilerSource {
         mut font: babelfont::Font,
         options: CompilationOptions,
     ) -> Result<Self, String> {
+        let configured_family =
+            font.format_specific
+                .remove(CONFIGURED_FAMILY_KEY)
+                .and_then(|value| {
+                    let family = value.as_str()?;
+                    let style = font.default_master()?.name.get_default()?;
+                    Some((family.to_owned(), style.clone()))
+                });
         let variations: Option<VariableFeature> = font
             .format_specific
             .remove(VARIATIONS_KEY)
@@ -221,6 +232,7 @@ impl CompilerSource {
             classes,
             variations,
             instance_style,
+            configured_family,
             font_info,
             stat_plan,
             vertical_metrics,
@@ -235,6 +247,7 @@ struct MetadataWork {
     classes: Vec<(GlyphName, Option<GlyphClassDef>)>,
     variations: Option<VariableFeature>,
     instance_style: Option<(String, InstanceStyle)>,
+    configured_family: Option<(String, String)>,
     font_info: Option<FontInfoOverrides>,
     stat_plan: Option<super::stat::StatPlan>,
     selection: Option<u16>,
@@ -273,6 +286,7 @@ impl Work<Context, WorkId, Error> for MetadataWork {
         }
         if self.variations.is_some()
             || self.instance_style.is_some()
+            || self.configured_family.is_some()
             || self.font_info.is_some()
             || self.stat_plan.is_some()
             || self.selection.is_some()
@@ -300,6 +314,18 @@ impl Work<Context, WorkId, Error> for MetadataWork {
                 metadata.misc.selection_flags.remove(flag);
                 metadata.misc.selection_flags |=
                     SelectionFlags::from_bits_truncate(selection) & flag;
+            }
+            // Babelfont joins the full master name to the family. Use fontir's
+            // style linking for name ID 1, preserving the typographic names.
+            if let Some((family, style)) = &self.configured_family {
+                let linked = fontir::ir::NameBuilder::style_map_family_name(
+                    family,
+                    style,
+                    metadata.misc.selection_flags,
+                );
+                metadata
+                    .names
+                    .insert(fontir::ir::NameKey::new(NameId::FAMILY_NAME), linked);
             }
             if let Some((family, style)) = &self.instance_style {
                 let inferred_family = || {
@@ -357,6 +383,7 @@ impl Source for CompilerSource {
         if self.classes.is_empty()
             && self.variations.is_none()
             && self.instance_style.is_none()
+            && self.configured_family.is_none()
             && self.font_info.is_none()
             && self.stat_plan.is_none()
             && self.selection.is_none()
@@ -370,6 +397,7 @@ impl Source for CompilerSource {
             classes: self.classes.clone(),
             variations: self.variations.clone(),
             instance_style: self.instance_style.clone(),
+            configured_family: self.configured_family.clone(),
             font_info: self.font_info.clone(),
             stat_plan: self.stat_plan.clone(),
             selection: self.selection,

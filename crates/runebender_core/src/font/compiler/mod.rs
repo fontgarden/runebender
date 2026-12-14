@@ -1104,6 +1104,10 @@ impl Project {
             self.static_babelfont_snapshot(&super::var_model::Location::new())?
         };
         if let Some(name) = family_name {
+            snapshot.format_specific.insert(
+                source::CONFIGURED_FAMILY_KEY.into(),
+                serde_json::Value::String(name.to_owned()),
+            );
             snapshot.names.family_name = name.into();
             snapshot.names.typographic_family = name.into();
             snapshot.names.full_name = babelfont::I18NDictionary::default();
