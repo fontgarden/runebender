@@ -71,7 +71,11 @@ jobs:
 
   quick:
     if: github.event_name == 'push' || github.event_name == 'pull_request'
-    name: Native lint and engine tests
+    name: Native ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [lint, engine]
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: -D warnings
@@ -90,9 +94,40 @@ jobs:
           toolchain: ${{ env.RUST_MIN_VER }}
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: ${{ matrix.check }}
       - name: Check native editor and engine
+        if: matrix.check == 'lint'
         run: cargo clippy --workspace --lib --bins --locked -- -D warnings
+      - name: Install pinned proof renderer
+        if: matrix.check == 'engine'
+        run: &renderer >-
+          cargo install --locked --git https://github.com/eliheuer/designbot
+          --rev d723b6b891c9a9c7e5d79790738134bc2d0ce765
+          --bin designbot designbot-cli
+      - name: Install Fontspector for native QA tests
+        if: matrix.check == 'engine'
+        shell: bash
+        run: &fontspector |
+          version=1.9.3
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          case "$host" in
+            aarch64-apple-darwin) sha=591189a77cf60ed364100deb7ec8bccab3701378ca975cd749b4ae6aa3dcf5c4 ;;
+            x86_64-apple-darwin) sha=dcd83b9efab2d32707701590dd53331480c0e262e9c78013e233781a729fe1b4 ;;
+            x86_64-unknown-linux-gnu) sha=4e2c04c91ed9961786e038dca51ce793ab730596255807eeb13e8fa55ac3ca52 ;;
+            *) echo "Unsupported Fontspector host: $host" >&2; exit 1 ;;
+          esac
+          directory="$RUNNER_TEMP/fontspector"
+          mkdir -p "$directory/bin"
+          archive="$directory/fontspector.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 -o "$archive" \
+            "https://github.com/fonttools/fontspector/releases/download/fontspector-v$version/fontspector-$version-$host.tar.gz"
+          printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c
+          tar -xzf "$archive" -C "$directory"
+          install -m 755 "$(find "$directory" -type f -name fontspector -print -quit)" "$directory/bin/fontspector"
+          echo "$directory/bin" >> "$GITHUB_PATH"
       - name: Engine unit tests
+        if: matrix.check == 'engine'
         run: cargo --config 'profile.test.package."*".opt-level=0' test --locked -p runebender_core --lib --no-default-features
 
   build:
@@ -183,30 +218,10 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo check --manifest-path fuzz/Cargo.toml --locked
       - name: Install pinned proof renderer
-        run: >-
-          cargo install --locked --git https://github.com/eliheuer/designbot
-          --rev d723b6b891c9a9c7e5d79790738134bc2d0ce765
-          --bin designbot designbot-cli
+        run: *renderer
       - name: Install Fontspector for native QA tests
         shell: bash
-        run: |
-          version=1.9.3
-          host="$(rustc -vV | sed -n 's/^host: //p')"
-          case "$host" in
-            aarch64-apple-darwin) sha=591189a77cf60ed364100deb7ec8bccab3701378ca975cd749b4ae6aa3dcf5c4 ;;
-            x86_64-apple-darwin) sha=dcd83b9efab2d32707701590dd53331480c0e262e9c78013e233781a729fe1b4 ;;
-            x86_64-unknown-linux-gnu) sha=4e2c04c91ed9961786e038dca51ce793ab730596255807eeb13e8fa55ac3ca52 ;;
-            *) echo "Unsupported Fontspector host: $host" >&2; exit 1 ;;
-          esac
-          directory="$RUNNER_TEMP/fontspector"
-          mkdir -p "$directory/bin"
-          archive="$directory/fontspector.tar.gz"
-          curl --fail --silent --show-error --location --retry 3 -o "$archive" \
-            "https://github.com/fonttools/fontspector/releases/download/fontspector-v$version/fontspector-$version-$host.tar.gz"
-          printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 -c
-          tar -xzf "$archive" -C "$directory"
-          install -m 755 "$(find "$directory" -type f -name fontspector -print -quit)" "$directory/bin/fontspector"
-          echo "$directory/bin" >> "$GITHUB_PATH"
+        run: *fontspector
       - name: Compare pinned production sources and native exports
         if: runner.os == 'Linux' && (inputs.font_corpus || inputs.extended_font_corpus)
         env:
