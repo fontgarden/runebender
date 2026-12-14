@@ -2,7 +2,7 @@
 
 For the complete human-operated procedure, including Keychain setup, private-key backups, GitHub drafts, and website deployment, follow [the manual macOS release guide](guides/MANUAL-MACOS-RELEASE.md).
 
-Runebender `0.1.0-alpha.1` was published on October 28, 2026 as an Apple Silicon macOS prerelease.
+Runebender `0.1.0-alpha.2` was published on December 14, 2026 as an Apple Silicon macOS prerelease.
 The canonical repository is [fontgarden/runebender](https://github.com/fontgarden/runebender).
 It was transferred from `eliheuer/runebender-xilem`; keep the old path unused so its redirects continue to work.
 
@@ -38,17 +38,22 @@ The notarization credential profile is `runebender-notary`; Sparkle's signing ke
 Keep both signing private keys securely backed up outside Git; this record does not confirm that backup has been completed.
 Earlier unsigned development DMGs need a manual replacement to acquire the updater.
 
-## Next alpha: 0.1.0-alpha.2
+## Shipped alpha.2
 
-The next planned release is `0.1.0-alpha.2`, with bundle build number `2` if no intervening build is published.
-The candidate uses build 2.
-Confirm publication separately on GitHub and in the deployed appcast.
-Do not rebuild or replace the published alpha.1 assets, or move its tag.
+[GitHub prerelease](https://github.com/fontgarden/runebender/releases/tag/v0.1.0-alpha.2) from `79341da28d37d40feccd5f8c7c90cc8bb36ea733`, build 2, website commit `fd6fa93`.
+The SHA-256 of `Runebender-0.1.0-alpha.2.dmg` is `305812b746334f65013873f95d393aa7da89b5bbf17afe2a71402d367b56bd81`.
+All six [release checks](https://github.com/fontgarden/runebender/actions/runs/49386733508) passed.
+The separate Windows diagnostic failed during its native smoke step.
+On Apple Silicon with macOS 26.6.2, the maintainer verified manual installation, launch and saving and reopening on the final DMG.
+Earlier candidate checks covered editing, undo and redo, Designspace switching, offline editing and the update menu.
+The final build corrected legacy family names in static and variable exports and passed both fixture exports.
+The previous app’s public key verified the final archive signature.
+The interactive Sparkle upgrade was deferred for this alpha.
 
-- [ ] Test the installed alpha.1 on disposable UFO and Designspace copies: edit, undo/redo, save, close and reopen; verify retained source data.
-- [ ] Check the installed menu update action, startup checking and offline behavior.
+## Follow-up checks
+
 - [ ] Test a real signed alpha.1-to-alpha.2 update, including clean restart, unsaved-work save/discard/cancel, cancellation, and rejected signatures.
-  Use an isolated test feed and test installation before promoting the public feed; keep the public alpha.1 archive immutable.
+  Use an isolated test feed and test installation and keep published archives immutable.
 - [ ] Complete browser-download quarantine and offline first-launch checks on a separate Mac or clean user account.
 - [ ] Test the oldest claimed macOS version or narrow the documented support claim.
 - [ ] Validate the tagged Cargo install outside the checkout and perform Linux desktop smoke testing before claiming supported installation there.
@@ -63,7 +68,7 @@ They are not prerequisites for a scoped Apple Silicon bug-fix alpha.
 
 Keep `docs/CHANGELOG.md` current in the same commit as each user-visible change.
 Use Added, Changed, Fixed, and Removed headings when they have entries; describe the user's observable result rather than a raw commit list.
-Unreleased contains completed changes since alpha.1, not planned work or repeated alpha.1 features.
+Unreleased contains completed changes since the latest published version.
 Keep outstanding tests and plans in this runbook.
 At release preparation, turn Unreleased into the dated version section and start a fresh Unreleased section.
 Curate `docs/releases/<version>.md` from that section, including installation requirements and actual validation limits.
@@ -131,7 +136,7 @@ Entering passwords and completing credential setup belongs in Apple or Terminal,
 The Cargo package version is the release's user-facing SemVer and tag source.
 `release.toml` contains the increasing numeric macOS build number and the pinned Sparkle version, official archive SHA-256, minimum OS requirement, feed URL, public key, and Keychain account name.
 The package script separates numeric Apple bundle version fields from the full alpha version and records both in its receipt.
-For alpha.2, change the Cargo version to `0.1.0-alpha.2`, update `Cargo.lock`, increase `build_number` to `2`, and add that version's curated notes before freezing its source commit.
+For the next release, update the Cargo versions and lockfiles, increase `build_number` above the last published build, and add that version's curated notes before freezing its source commit.
 Never reuse a published build number or rotate the public verification key casually; use Sparkle's documented key-rotation process.
 
 The optional `macos-updater` feature uses the reviewed `sparkle-updater = 0.1.0` safe main-thread API.
