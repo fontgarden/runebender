@@ -108,6 +108,13 @@ appInk = "baseUi.01"
 headerMutedInk = "baseUi.02"
 
 [roles]
+# Thickness is relative to the glyph median. Use deeper tones for peaks on light canvas.
+thicknessThin = "rainbow.yellow.base"
+thicknessReference = "rainbow.orange.base"
+thicknessThick = "rainbow.red.base"
+combLow = "oklch(0.67 0.09 226)"
+combMid = "oklch(0.55 0.13 255)"
+combHigh = "oklch(0.43 0.15 273)"
 # Save-state labels use darker hues on the pale title bar, independently of glyph marks.
 savedInk = "rainbow.green.deep"
 unsavedInk = "rainbow.red.dim"

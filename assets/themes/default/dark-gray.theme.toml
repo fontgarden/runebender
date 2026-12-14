@@ -121,6 +121,13 @@ headerMutedInk = "baseUi.06"
 footerInk = "baseUi.06"
 
 [roles]
+# Thickness is relative to the glyph median. Reserve the lightest tones for peaks.
+thicknessThin = "oklch(0.39 0.115 7)"
+thicknessReference = "oklch(0.58 0.155 19)"
+thicknessThick = "oklch(0.77 0.135 56)"
+combLow = "oklch(0.51 0.13 277)"
+combMid = "oklch(0.65 0.12 260)"
+combHigh = "oklch(0.79 0.10 226)"
 # The selected glyph tile uses a lighter neutral outline.
 gridSelected = "baseUi.08"
 gridSelectedGlyphInk = "oklch(0.780 0 0)"

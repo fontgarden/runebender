@@ -172,6 +172,8 @@ pub(crate) struct Palette {
     pub field_outline: Color,
     roles: HashMap<String, Color>,
     marks: HashMap<String, Color>,
+    thickness_stops: [Color; 3],
+    comb_stops: [Color; 3],
     mark_accents: HashMap<String, Color>,
     mark_order: Vec<String>,
     /// Whether glyph marks color the tile face rather than its outline and ink.
@@ -206,6 +208,15 @@ impl Palette {
     fn from_theme(id: &'static str, t: &CoreTheme) -> Self {
         let panel = color(t.surface("panel"));
         let text = color(t.text("primary"));
+        // Themes written before the Curves roles use their glyph marks.
+        let stop = |role: &str, mark| {
+            t.roles
+                .get(role)
+                .copied()
+                .or_else(|| t.mark(mark))
+                .map(color)
+                .unwrap_or(text)
+        };
         Self {
             id,
             layout: t.layout,
@@ -266,6 +277,16 @@ impl Palette {
             slider_thumb: color(t.surface("sliderThumb")),
             slider_thumb_active: color(t.surface("sliderThumbActive")),
             canvas: color(t.surface("canvas")),
+            thickness_stops: [
+                stop("thicknessThin", "yellow"),
+                stop("thicknessReference", "orange"),
+                stop("thicknessThick", "red"),
+            ],
+            comb_stops: [
+                stop("combLow", "purple"),
+                stop("combMid", "blue"),
+                stop("combHigh", "green"),
+            ],
             glyph_preview: color(t.surface("glyphPreview")),
             proof_strip: color(t.surface("proofStrip")),
             field: color(t.surface("field")),
@@ -720,19 +741,23 @@ impl Palette {
         self.canvas.with_alpha(0.85)
     }
 
-    /// A curvature comb tooth at normalized curvature `t`, see-through like the edit fill
-    /// so the outline, grid and metrics read through it.
+    /// Opaque teeth keep their hue when flipped over the warm thickness field.
     pub(crate) fn comb_fill(&self, t: f64) -> Color {
-        let color = self.comb_gradient(t);
-        color.with_alpha(color.components[3] * Self::EDIT_FILL_ALPHA)
+        Self::ramp(self.comb_stops, t)
     }
 
-    /// A thickness rung, on the warm half of the mark ramp: yellow where the
-    /// stroke is thin, orange at the glyph's median thickness, red where it is
-    /// thick. Opaque, unlike the comb teeth: the rungs sit on the dark ink
-    /// fill, where a see-through warm color only reads as brown.
+    /// Thin, reference and thick strokes share a scale in the canvas and proofs.
     pub(crate) fn thickness_fill(&self, t: f64) -> Color {
-        self.thickness_gradient(t)
+        Self::ramp(self.thickness_stops, t)
+    }
+
+    fn ramp([low, mid, high]: [Color; 3], t: f64) -> Color {
+        let u = super::px32(t.clamp(0.0, 1.0)) * 2.0;
+        if u < 1.0 {
+            low.lerp_rect(mid, u)
+        } else {
+            mid.lerp_rect(high, u - 1.0)
+        }
     }
 
     /// Color the measured ink for both the canvas and headless proofs.
@@ -755,10 +780,9 @@ impl Palette {
         rgba
     }
 
-    /// The keyline between curvature comb teeth, as see-through as the teeth.
+    /// Use the same ground that separates markers from the artwork.
     pub(crate) fn comb_keyline(&self) -> Color {
-        let color = self.point_outline.unwrap_or(self.text);
-        color.with_alpha(color.components[3] * Self::EDIT_FILL_ALPHA)
+        self.canvas
     }
 
     /// The translucent fill beneath an editable glyph outline.
@@ -837,40 +861,6 @@ impl Palette {
         }
     }
 
-    /// The warm end of the mark ramp for normalized stroke thickness.
-    pub(crate) fn thickness_gradient(&self, t: f64) -> Color {
-        self.mark_ramp(&["yellow", "orange", "red"], t)
-    }
-
-    /// GPUI's shared mark-color ramp for normalized curvature magnitude.
-    pub(crate) fn comb_gradient(&self, t: f64) -> Color {
-        self.mark_ramp(&["green", "blue", "purple", "pink", "orange"], t)
-    }
-
-    /// A color at `t` in 0..=1 along a piecewise-linear ramp through named
-    /// marks, so every analysis overlay draws from the same palette.
-    fn mark_ramp(&self, stops: &[&str], t: f64) -> Color {
-        debug_assert!(stops.len() >= 2, "a mark ramp needs two stops");
-        let spans = (stops.len() - 1) as f64;
-        let u = t.clamp(0.0, 1.0) * spans;
-        // Walk the spans instead of casting: `u` is at most `spans`, so the
-        // last span catches `t == 1`.
-        let mut i = 0;
-        while i + 1 < stops.len() - 1 && u >= (i + 1) as f64 {
-            i += 1;
-        }
-        let f = u - i as f64;
-        let a = self.mark(stops[i]).unwrap_or(self.text).components;
-        let b = self.mark(stops[i + 1]).unwrap_or(self.text).components;
-        let f = crate::application::design::px32(f);
-        Color::new([
-            a[0] + (b[0] - a[0]) * f,
-            a[1] + (b[1] - a[1]) * f,
-            a[2] + (b[2] - a[2]) * f,
-            1.0,
-        ])
-    }
-
     pub(crate) fn mark(&self, label: &str) -> Option<Color> {
         self.marks.get(label).copied()
     }
@@ -896,6 +886,32 @@ pub(crate) struct CodeColors {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use masonry::peniko::color::Oklch;
+
+    #[test]
+    fn curve_overlays_keep_separate_hues_and_ordered_lightness() {
+        for &id in runebender::ui::theme::BUILTIN_THEME_IDS {
+            let pal = Palette::load(id);
+            let dark = pal.canvas.discard_alpha().relative_luminance() < 0.18;
+            let mut previous = None;
+            for i in 0..=16 {
+                let t = f64::from(i) / 16.0;
+                let [heat, _, warm, _] = pal.thickness_fill(t).convert::<Oklch>().components;
+                let [comb, _, cool, alpha] = pal.comb_fill(t).convert::<Oklch>().components;
+                assert!((0.0..110.0).contains(&warm), "{id}: heat hue {warm}");
+                assert!((165.0..315.0).contains(&cool), "{id}: comb hue {cool}");
+                assert_eq!(alpha, 1.0);
+                if let Some((last_heat, last_comb)) = previous {
+                    if dark {
+                        assert!(heat > last_heat && comb > last_comb, "{id} at {t}");
+                    } else {
+                        assert!(heat < last_heat && comb < last_comb, "{id} at {t}");
+                    }
+                }
+                previous = Some((heat, comb));
+            }
+        }
+    }
 
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
@@ -981,6 +997,8 @@ mod tests {
             let mut theme = runebender::ui::theme::load_theme(id).expect("theme");
             for role in [
                 "proofInk",
+                "thicknessReference",
+                "combMid",
                 "headerActiveInk",
                 "controlSelectedOutline",
                 "savedInk",
@@ -990,6 +1008,8 @@ mod tests {
             }
             let palette = Palette::from_theme(id, &theme);
             assert_eq!(palette.proof_ink(), palette.editor_ink());
+            assert_eq!(Some(palette.thickness_fill(0.5)), palette.mark("orange"));
+            assert_eq!(Some(palette.comb_fill(0.5)), palette.mark("blue"));
             assert_eq!(palette.header_active_ink(), palette.header_ink);
             assert_eq!(palette.selected_outline(palette.outline), palette.outline);
             assert_eq!(

@@ -102,6 +102,13 @@ appInk = "baseUi.09"
 headerMutedInk = "baseUi.08"
 
 [roles]
+# Thickness is relative to the glyph median. Reserve the lightest tones for peaks.
+thicknessThin = "oklch(0.39 0.115 7)"
+thicknessReference = "oklch(0.58 0.155 19)"
+thicknessThick = "oklch(0.77 0.135 56)"
+combLow = "oklch(0.51 0.13 277)"
+combMid = "oklch(0.65 0.12 260)"
+combHigh = "oklch(0.79 0.10 226)"
 gridSelected = "baseUi.09"
 cellSelectedFill = "baseUi.02"
 cellSelectedInk = "baseUi.09"

@@ -199,7 +199,7 @@ pub(crate) fn node_section_header(pal: &super::theme::Palette) -> f64 {
         .max(pal.typography.body_line_height())
 }
 /// Initial tile size for the editor's compact glyph grid.
-pub(crate) const RAIL_CELL_SIZE: f64 = 64.0;
+pub(crate) const RAIL_CELL_SIZE: f64 = RAIL_CELL_MAX;
 pub(crate) const RAIL_CELL_MIN: f64 = 24.0;
 pub(crate) const RAIL_CELL_MAX: f64 = 96.0;
 /// Hard offset of an ordinary glyph-grid tile shadow.

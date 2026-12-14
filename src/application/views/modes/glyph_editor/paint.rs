@@ -31,13 +31,7 @@ impl EditorWidget {
                 )
                 .draw();
             for line in &part.handles {
-                painter
-                    .stroke(
-                        sort_affine * *line,
-                        &Stroke::new(pal.stroke),
-                        pal.handle_line,
-                    )
-                    .draw();
+                point_marker::paint_handle(painter, pal, sort_affine * *line, false);
             }
             for point in &part.points {
                 let kind = PointKind::of(point.on_curve, point.smooth);
@@ -104,7 +98,6 @@ impl EditorWidget {
         } else if let Some(interp) = &self.interp {
             self.paint_instance(painter, &pal, affine, interp);
         }
-        self.paint_continuity(painter, &pal, affine);
         self.paint_colorize(painter, &pal, affine);
         self.paint_measurements(painter, &pal, affine);
         self.paint_tool_overlays(painter, &pal, affine);
@@ -253,20 +246,12 @@ impl EditorWidget {
                 && self.interp.is_none()
                 && text.preedit.is_empty()
         });
-        let mut caption = None;
         for sort in &placed {
             if !sort.active || self.tool == Tool::Text {
                 let affine = view_affine * Affine::translate(sort.origin.to_vec2());
                 let hovered = hover == Some((sort.index, sort.cluster_glyph));
                 let fill = if hovered { pal.role("selection") } else { ink };
                 painter.fill(&*sort.outline, fill).transform(affine).draw();
-                if hovered {
-                    let bounds = affine.transform_rect_bbox(sort.outline.bounding_box());
-                    caption = text
-                        .buffer
-                        .glyph_name_at(sort.index, sort.cluster_glyph)
-                        .map(|name| (bounds, name));
-                }
                 if fixed_scale && !hovered {
                     self.paint_heat(painter, &sort.outline, affine, false);
                 }
@@ -291,43 +276,23 @@ impl EditorWidget {
                 paint_metric_crosses(painter, [x0, x1], [top, bottom], ys, mark, pal.outline);
             }
         }
-        if let Some((bounds, name)) = caption {
-            use crate::application::design::Space;
-            let pad = Space::Xs.px();
-            let size = pal.typography.body_size;
-            let label_size = Size::new(text_label::width(name, size), f64::from(size));
-            let rect = proof_caption_rect(self.size, bounds, label_size, pad);
-            painter.fill(rect, pal.canvas).draw();
-            painter.stroke(rect, &rule, pal.outline).draw();
-            text_label::draw_elided(
-                painter,
-                rect.center(),
-                name,
-                size,
-                pal.text,
-                Anchor::Middle,
-                rect.width() - 2.0 * pad,
-            );
-        }
         if self.tool == Tool::Text && self.cursor_visible && !matches!(self.drag, Drag::Kern { .. })
         {
             // The caret follows GPUI and Web: a full sort-height rule with
             // inward triangular caps scaled from its on-screen height. It
             // uses the same single outline stroke as the sort corners.
             let caret = text.caret();
+            let cursor = pal.role("textCursor");
             if vertical {
                 let half_width = text.line_height * 0.5;
                 let left = view_affine * Point::new(caret.x - half_width, caret.y);
                 let right = view_affine * Point::new(caret.x + half_width, caret.y);
-                painter
-                    .stroke(Line::new(left, right), &rule, pal.outline)
-                    .draw();
+                painter.stroke(Line::new(left, right), &rule, cursor).draw();
                 self.paint_metrics(painter);
                 return false;
             }
             let top = view_affine * Point::new(caret.x, caret.y + sort_top);
             let bottom = view_affine * Point::new(caret.x, caret.y + sort_bottom);
-            let cursor = pal.outline;
             painter
                 .stroke(
                     Line::new(top, bottom),
@@ -869,6 +834,9 @@ impl EditorWidget {
             let Some(maxk) = self.comb_peak else {
                 return;
             };
+            // Paint all the faces first. Each shared rib belongs to a single
+            // stroke, and the glyph outline supplies the base of the comb.
+            let mut ribs = kurbo::BezPath::new();
             for strip in strips {
                 for pair in strip.windows(2) {
                     let mut quad = kurbo::BezPath::new();
@@ -877,13 +845,17 @@ impl EditorWidget {
                     quad.line_to(affine * pair[1].outer);
                     quad.line_to(affine * pair[0].outer);
                     quad.close_path();
-                    let k = ((pair[0].kappa.abs() + pair[1].kappa.abs()) * 0.5 / maxk).min(1.0);
-                    painter
-                        .stroke(&quad, &Stroke::new(pal.stroke_emphasis), pal.comb_keyline())
-                        .draw();
+                    let k = (pair[0].kappa.abs() + pair[1].kappa.abs()) * 0.5 / maxk;
                     painter.fill(&quad, pal.comb_fill(k)).draw();
                 }
+                for sample in strip {
+                    ribs.move_to(affine * sample.on);
+                    ribs.line_to(affine * sample.outer);
+                }
             }
+            painter
+                .stroke(&ribs, &Stroke::new(pal.stroke), pal.comb_keyline())
+                .draw();
         }
     }
 
@@ -932,19 +904,21 @@ impl EditorWidget {
     fn paint_points(&self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
         // Labeling reads the ink as a whole; points and handles would only hide it.
         let point_chrome = self.tool != Tool::Label;
-        let handle = Stroke::new(pal.stroke);
         if point_chrome && self.view.components {
             self.paint_part_points(painter, self.sort_affine());
         }
         if point_chrome {
             for line in self.session.handle_lines() {
-                painter
-                    .stroke(affine * line, &handle, pal.handle_line)
-                    .draw();
+                point_marker::paint_handle(
+                    painter,
+                    pal,
+                    affine * line,
+                    self.view.thickness || self.view.comb,
+                );
             }
         }
-
         let widths = point_marker::widths(self.session.viewport.zoom);
+        self.paint_continuity(painter, pal, affine, widths);
         let marker_scale = widths.scale;
         if point_chrome {
             let start_markers = self.start_markers();
@@ -989,7 +963,7 @@ impl EditorWidget {
                         hue
                     },
                 );
-                point_marker::paint_ring(painter, &shape, ink.ring, widths);
+                point_marker::paint_ring(painter, &shape, ink.ring, ink.separator, widths);
             }
             // Show contour index numbers at start points for multi-contour or incompatible glyphs
             // so contour order and start-point mismatches across masters are immediately visible.
@@ -999,10 +973,11 @@ impl EditorWidget {
                 } else {
                     pal.role("metricQuiet")
                 };
+                let offset = widths.contour_label_offset(self.view.continuity);
                 for (contour_index, &(_, from, _)) in start_markers.iter().enumerate() {
                     text_label::draw(
                         painter,
-                        Point::new(from.x + 8.0, from.y - 8.0),
+                        Point::new(from.x + offset, from.y - offset),
                         &contour_index.to_string(),
                         10.0,
                         label_color,
@@ -1039,7 +1014,7 @@ impl EditorWidget {
                 kind.is_square(),
             );
             painter.fill(&shape, ink.interior.with_alpha(0.5)).draw();
-            point_marker::paint_ring(painter, &shape, ink.ring.with_alpha(0.6), widths);
+            point_marker::paint_ring(painter, &shape, ink.ring.with_alpha(0.6), None, widths);
         }
     }
 
@@ -1102,7 +1077,7 @@ impl EditorWidget {
             let halo = point_marker::halo(pal);
             point_marker::paint_ground(painter, &diamond, ink.interior, halo, widths);
             self.paint_marker_grid(painter, affine, p, r, marks::GridWindow::Diamond, ink.ring);
-            point_marker::paint_ring(painter, &diamond, ink.ring, widths);
+            point_marker::paint_ring(painter, &diamond, ink.ring, ink.separator, widths);
             if selected {
                 let size = pal.typography.body_size;
                 let gap = r + 4.0;
@@ -1156,20 +1131,19 @@ impl EditorWidget {
     }
 
     /// Paint the continuity rings.
-    fn paint_continuity(&self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
-        // Continuity rings match GPUI and preserve the underlying point shape.
-        if self.view.continuity && self.interp.is_none() {
-            use runebender::analysis::curve::GLevel;
-            const CONTINUITY_RADIUS: f64 = 4.5 * 1.9;
-            let color = pal.mark("green").unwrap_or(pal.text);
-            let outline = pal.point_outline.unwrap_or(pal.text);
-            for node in self.session.continuity() {
-                if matches!(node.level, GLevel::Corner) {
-                    continue;
-                }
-                let ring = Circle::new(affine * node.at, CONTINUITY_RADIUS);
-                painter.stroke(ring, &Stroke::new(3.0), outline).draw();
-                painter.stroke(ring, &Stroke::new(1.5), color).draw();
+    fn paint_continuity(
+        &self,
+        painter: &mut Painter<'_>,
+        pal: &Palette,
+        affine: Affine,
+        widths: point_marker::Widths,
+    ) {
+        if !self.view.continuity {
+            return;
+        }
+        for node in self.session.continuity() {
+            if !matches!(node.level, runebender::analysis::curve::GLevel::Corner) {
+                point_marker::paint_continuity_ring(painter, pal, affine * node.at, widths);
             }
         }
     }
@@ -1322,6 +1296,7 @@ impl EditorWidget {
                         point_marker::Ink {
                             ring: pal.editor_control_ink(),
                             interior: pal.canvas,
+                            separator: None,
                         }
                     };
                     let marker_ring = ink.ring;
@@ -1488,18 +1463,4 @@ fn anchor_diamond(p: Point, r: f64) -> kurbo::BezPath {
         kurbo::PathEl::LineTo(Point::new(p.x - r, p.y)),
         kurbo::PathEl::ClosePath,
     ])
-}
-
-/// Keep the proof glyph's caption in the canvas even when zoom crops the glyph itself.
-pub(super) fn proof_caption_rect(canvas: Size, ink: Rect, label: Size, pad: f64) -> Rect {
-    let width = (label.width + 2.0 * pad).min(canvas.width);
-    let height = (label.height + 2.0 * pad).min(canvas.height);
-    let x = (ink.center().x - width / 2.0).clamp(0.0, canvas.width - width);
-    let preferred_y = if ink.y0 >= height + pad {
-        ink.y0 - height - pad
-    } else {
-        ink.y1 + pad
-    };
-    let y = preferred_y.clamp(0.0, canvas.height - height);
-    Rect::new(x, y, x + width, y + height)
 }

@@ -712,6 +712,12 @@ const ROLE_FALLBACKS: &[(&str, &str)] = &[
     ("gridSelectedFill", "cellSelectedFill"),
 ];
 const OPTIONAL_ROLES: &[&str] = &[
+    "thicknessThin",
+    "thicknessReference",
+    "thicknessThick",
+    "combLow",
+    "combMid",
+    "combHigh",
     "proofDarkBackground",
     "proofInk",
     "proofPencil",

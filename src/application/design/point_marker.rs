@@ -62,13 +62,15 @@ impl PointKind {
     }
 }
 
-/// The two colors of one marker.
+/// The colors of one marker.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Ink {
     /// The constant-width ring.
     pub(crate) ring: Color,
     /// The fill inside the ring.
     pub(crate) interior: Color,
+    /// Optional dark border flanking the ring to separate it from the interior and canvas.
+    pub(crate) separator: Option<Color>,
 }
 
 /// The keyline color that a filled marker and a selected marker use for the ring.
@@ -78,24 +80,28 @@ pub(crate) fn outline(pal: &Palette) -> Color {
 
 /// The ink of a marker whose hue is `hue`, on `ground`.
 ///
-/// A selected marker has the selection interior in the keyline ring.
+/// A selected marker pairs the selection interior with the orange `selection` ring and a dark
+/// separator border flanking the ring.
 /// A theme with filled points fills the hue inside the keyline; any other theme draws a hue ring
 /// around the ground.
 pub(crate) fn ink(pal: &Palette, hue: Color, selected: bool, ground: Color) -> Ink {
     if selected {
         Ink {
-            ring: outline(pal),
+            ring: pal.role("selection"),
             interior: pal.role("pointSelected"),
+            separator: Some(pal.point_halo_fill()),
         }
     } else if pal.points_filled {
         Ink {
             ring: outline(pal),
             interior: hue,
+            separator: None,
         }
     } else {
         Ink {
             ring: hue,
             interior: ground,
+            separator: None,
         }
     }
 }
@@ -106,6 +112,7 @@ pub(crate) fn anchor_ink(pal: &Palette, selected: bool) -> Ink {
     Ink {
         ring,
         interior: if selected { ring } else { pal.canvas },
+        separator: None,
     }
 }
 
@@ -118,6 +125,22 @@ pub(crate) struct Widths {
     pub(crate) ring: f64,
     /// The halo width.
     pub(crate) halo: f64,
+}
+
+impl Widths {
+    /// A selected node and its separator still fit inside this ring.
+    fn continuity_radius(self) -> f64 {
+        (POINT_CURVE_RADIUS + super::POINT_SELECTED_GROW) * self.scale + self.halo
+    }
+
+    /// Keep the contour index clear of the outer ring as the user zooms in.
+    pub(crate) fn contour_label_offset(self, continuity: bool) -> f64 {
+        if continuity {
+            self.continuity_radius() + super::Space::Sm.px()
+        } else {
+            super::Space::Md.px()
+        }
+    }
 }
 
 /// The marker widths at `zoom`.
@@ -154,18 +177,60 @@ pub(crate) fn paint_ground<S: ?Sized>(
     painter.fill(shape, interior).draw();
 }
 
-/// Paint the ring.
+/// Paint the ring and, when present, the dark separator flanking it.
 pub(crate) fn paint_ring<S: ?Sized>(
     painter: &mut Painter<'_>,
     shape: &S,
     ring: Color,
+    separator: Option<Color>,
     widths: Widths,
 ) where
     for<'b> &'b S: PaintShape<'b>,
 {
+    if let Some(separator) = separator {
+        let sep_width = widths.ring + 2.0 * super::Stroke::Hairline.px() * widths.scale;
+        painter
+            .stroke(shape, &Stroke::new(sep_width), separator)
+            .draw();
+    }
     painter
         .stroke(shape, &Stroke::new(widths.ring), ring)
         .draw();
+}
+
+/// Separate handles from colored analysis fills with the marker ground.
+pub(crate) fn paint_handle(
+    painter: &mut Painter<'_>,
+    pal: &Palette,
+    line: kurbo::Line,
+    over_color: bool,
+) {
+    if over_color {
+        painter
+            .stroke(line, &Stroke::new(pal.stroke_emphasis), pal.canvas)
+            .draw();
+    }
+    painter
+        .stroke(line, &Stroke::new(pal.stroke), pal.handle_line)
+        .draw();
+}
+
+/// Use the theme's node keyline against a clean canvas-colored interior.
+pub(crate) fn paint_continuity_ring(
+    painter: &mut Painter<'_>,
+    pal: &Palette,
+    center: kurbo::Point,
+    widths: Widths,
+) {
+    let ring = kurbo::Circle::new(center, widths.continuity_radius());
+    let ink = Ink {
+        ring: pal
+            .point_outline
+            .unwrap_or_else(|| PointKind::Corner.hue(pal)),
+        interior: pal.canvas,
+        separator: Some(pal.canvas),
+    };
+    paint(painter, &ring, ink, None, widths);
 }
 
 /// Paint a whole marker: the halo, when there is one, the interior and the ring.
@@ -179,7 +244,7 @@ pub(crate) fn paint<S: ?Sized>(
     for<'b> &'b S: PaintShape<'b>,
 {
     paint_ground(painter, shape, ink.interior, halo, widths);
-    paint_ring(painter, shape, ink.ring, widths);
+    paint_ring(painter, shape, ink.ring, ink.separator, widths);
 }
 
 /// Draw a read-only layer's control handles and nodes in screen coordinates.
@@ -203,12 +268,7 @@ pub(crate) fn paint_contours(
             for j in [(i + n - 1) % n, (i + 1) % n] {
                 let neighbor = contour[j];
                 if neighbor.point_type != LayerPointType::OffCurve {
-                    p.stroke(
-                        Line::new(off, t * neighbor.position),
-                        &stroke,
-                        pal.handle_line,
-                    )
-                    .draw();
+                    paint_handle(p, pal, Line::new(off, t * neighbor.position), false);
                 }
             }
         }

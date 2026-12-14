@@ -27,7 +27,7 @@ use xilem::{Color, Pod, ViewCtx};
 
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    GRID_CELL_SELECTED_SHADOW_OFFSET, GRID_CELL_SHADOW_OFFSET, Stroke as DesignStroke,
+    GRID_CELL_SELECTED_SHADOW_OFFSET, GRID_CELL_SHADOW_OFFSET, Space, Stroke as DesignStroke,
 };
 use crate::application::state::font_model::FontModel;
 use crate::application::views::render::px32;
@@ -1088,7 +1088,7 @@ impl Widget for GridWidget {
                 // In Footer mark mode, divide the tile between the neutral top glyph preview
                 // and the bottom metadata band, filling only the footer with the mark color
                 // (preserved even when selected so semantic status is never hidden).
-                // At small sizes in either grid, use a color strip when there is no caption.
+                // At small sizes in either grid, show a corner status dot when there is no caption.
                 let mark_style = pal.mark_style;
                 let is_footer_style = mark_style.uses_footer_layout();
                 // Footer-style selection changes the keyline color without changing its width.
@@ -1162,15 +1162,12 @@ impl Widget for GridWidget {
                         )
                         .draw();
                 } else if is_footer_style && let Some(mark) = cell.mark {
-                    let strip_h = 4.0_f64.min(rect.height() * 0.25);
-                    if radius > 0.0 {
-                        painter.push_fill_clip(rect.to_rounded_rect(radius));
-                    } else {
-                        painter.push_fill_clip(rect);
-                    }
-                    let strip_rect = Rect::new(rect.x0, rect.y1 - strip_h, rect.x1, rect.y1);
-                    painter.fill(strip_rect, pal.mark_accent(mark)).draw();
-                    painter.pop_clip();
+                    let dot_r = (rect.height() * 0.08).clamp(2.0, 3.0);
+                    let inset = Space::Sm.px() + dot_r;
+                    let center = Point::new(rect.x1 - inset, rect.y0 + inset);
+                    painter
+                        .fill(kurbo::Circle::new(center, dot_r), pal.mark_accent(mark))
+                        .draw();
                 }
 
                 let stroke_rect = rect.inset(-half);
@@ -1970,7 +1967,7 @@ mod thumbnail_tests {
     #[test]
     fn rail_size_and_scrolling_keep_painted_cells_clickable() {
         let mut grid = rail();
-        for target in [24.0, 44.0, crate::application::design::RAIL_CELL_SIZE, 96.0] {
+        for target in [24.0, 44.0, 64.0, crate::application::design::RAIL_CELL_SIZE] {
             grid.metrics.cell = target;
             grid.scroll = grid.max_scroll(grid.packed().len());
             let rows = grid.packed();
@@ -2440,6 +2437,54 @@ mod thumbnail_tests {
         assert_eq!(
             pack_spans(&[(0, 1), (1, 2), (2, 2), (3, 1)], 4),
             vec![vec![(0, 1), (1, 3)], vec![(2, 2), (3, 2)]]
+        );
+    }
+
+    #[test]
+    fn small_marked_cells_paint_corner_dot_instead_of_bottom_bar() {
+        use masonry::core::NewWidget;
+        use masonry_testing::TestHarness;
+
+        let mut grid = rail();
+        grid.size = Size::new(256.0, 256.0);
+        grid.metrics.cell = 32.0;
+        grid.palette = Arc::new(Palette::load("dark-gray"));
+        let green = grid.palette.mark("green").expect("green mark");
+        let accent = grid.palette.mark_accent(green).to_rgba8();
+        let bg = grid.palette.grid_cell_background.to_rgba8();
+        let first = &mut Arc::make_mut(&mut grid.cells)[0];
+        first.mark = Some(green);
+        first.outline = Arc::new(kurbo::BezPath::new());
+        let inset_x = grid.inset_x();
+        let cell_w = grid.cell_width(1);
+        let cell_h = grid.cell_height();
+
+        let mut harness = TestHarness::create_with_size(
+            crate::application::views::default_property_set(),
+            NewWidget::new(grid),
+            (256, 256),
+        );
+        let image = harness.render();
+
+        let rect = Rect::new(inset_x, INSET, inset_x + cell_w, INSET + cell_h);
+        let dot_r = (rect.height() * 0.08).clamp(2.0, 3.0);
+        let inset = Space::Sm.px() + dot_r;
+        let dot_x = (rect.x1 - inset).round() as u32;
+        let dot_y = (rect.y0 + inset).round() as u32;
+        let dot_px = image.get_pixel(dot_x, dot_y).0;
+        assert_eq!(
+            dot_px,
+            [accent.r, accent.g, accent.b, accent.a],
+            "small marked cell should paint its accent dot in the top-right corner"
+        );
+
+        let bottom_x = ((rect.x0 + rect.x1) * 0.5).round() as u32;
+        let bottom_y = (rect.y1 - 2.0).round() as u32;
+        let bottom_px = image.get_pixel(bottom_x, bottom_y).0;
+        assert_eq!(
+            bottom_px,
+            [bg.r, bg.g, bg.b, bg.a],
+            "small marked cell should not paint a horizontal bar along the bottom"
         );
     }
 }

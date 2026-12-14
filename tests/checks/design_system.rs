@@ -269,7 +269,7 @@ const BUDGET: &[(&str, &str, usize)] = &[
         1,
     ),
     ("views/modes/glyph_editor/paint.rs", "literal opacity", 16),
-    ("views/modes/glyph_editor/paint.rs", "literal stroke", 5),
+    ("views/modes/glyph_editor/paint.rs", "literal stroke", 3),
     ("views/chrome.rs", "local face", 1),
     ("views/panels/core/graph.rs", "local face", 3),
     ("views/panels/core/preview.rs", "local face", 3),

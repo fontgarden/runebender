@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::application::controller::features::interpolation::InterpolationEvent;
-use crate::application::design::{Alpha, Space};
+use crate::application::design::{Alpha, Space, point_marker};
 use kurbo::{CubicBez, ParamCurveNearest};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -130,13 +130,7 @@ impl EditorWidget {
             }
             if selected {
                 for (start, control) in [(points[0], points[1]), (points[3], points[2])] {
-                    painter
-                        .stroke(
-                            Line::new(start, control),
-                            &Stroke::new(pal.stroke),
-                            pal.handle_line,
-                        )
-                        .draw();
+                    point_marker::paint_handle(painter, pal, Line::new(start, control), false);
                     let marker = Rect::from_center_size(
                         control,
                         Size::new(POINT_CORNER_RADIUS * 2.0, POINT_CORNER_RADIUS * 2.0),
