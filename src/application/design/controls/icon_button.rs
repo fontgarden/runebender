@@ -118,22 +118,36 @@ impl Widget for IconWidget {
         let size = rect.size();
         let face = self.style.face(self.hovered, self.pressed);
         let line = self.style.stroke();
-        let shape = rect.to_rounded_rect(self.style.radius());
-        painter.fill(shape, face.fill).draw();
-        if face.outline.components[3] > 0.0 {
-            painter
-                .stroke(
-                    rect.inset(-line / 2.0).to_rounded_rect(self.style.radius()),
-                    &Stroke::new(line),
-                    face.outline,
-                )
-                .draw();
+        if self.mark_frame.is_some() {
+            super::map_point(
+                painter,
+                rect.center(),
+                face.fill,
+                if face.outline.components[3] > 0.0 {
+                    face.outline
+                } else {
+                    face.ink
+                },
+                self.style.is_selected(),
+                true,
+            );
+        } else {
+            let shape = rect.to_rounded_rect(self.style.radius());
+            painter.fill(shape, face.fill).draw();
+            if face.outline.components[3] > 0.0 {
+                painter
+                    .stroke(
+                        rect.inset(-line / 2.0).to_rounded_rect(self.style.radius()),
+                        &Stroke::new(line),
+                        face.outline,
+                    )
+                    .draw();
+            }
         }
         if ctx.is_focus_target() {
             let (ring, width) = if self.mark_frame.is_some() {
-                // The outer reference dots sit off-center in their pointer targets.
                 // Reserve a narrow halo around the visible mark, including its stroke.
-                let halo = Space::Xs.px();
+                let halo = Space::Sm.px();
                 let width = line.clamp(1.0, halo);
                 (
                     rect.inset(halo - width / 2.0)
@@ -151,6 +165,9 @@ impl Widget for IconWidget {
             painter
                 .stroke(ring, &Stroke::new(width), self.style.focus_ring())
                 .draw();
+        }
+        if self.mark_frame.is_some() {
+            return;
         }
         let Some(icon) = icons().get(self.icon) else {
             return;
@@ -564,19 +581,15 @@ mod tests {
 
     #[test]
     fn reference_focus_is_centered_on_the_mark_and_clear_of_the_target_edges() {
-        use crate::application::design::{COORD_PICKER_INSET, COORD_PICKER_TARGET, ControlSize};
+        use crate::application::design::{COORD_PICKER_TARGET, ControlSize};
 
         let pixels = 20_u32;
         let size = f64::from(pixels);
         assert_eq!(size, COORD_PICKER_TARGET);
         let mark = ControlSize::Dot.px();
-        let near = COORD_PICKER_INSET + mark / 2.0;
+        let center = (size / 2.0, size / 2.0);
         let palette = Palette::load("gray");
-        for center in [
-            (near, near),
-            (size / 2.0, size / 2.0),
-            (size - near, size - near),
-        ] {
+        {
             let widget = NewWidget::new(IconWidget {
                 icon: "coordinate-dot-selected",
                 icon_size: Some(mark),

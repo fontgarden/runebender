@@ -718,13 +718,51 @@ pub(crate) fn coordinates_section(app: &Workspace) -> impl WidgetView<Workspace>
 pub(crate) fn curves_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let view = app.view;
     let mut rows = vec![
-        toggle_row("Curvature Comb", view.comb, |app, checked| {
-            app.view.comb = checked;
-        }),
-        toggle_row("Thickness", view.thickness, |app, checked| {
-            app.view.thickness = checked;
-        }),
+        Row::ToggleButtons(vec![
+            (
+                "Comb".into(),
+                view.comb,
+                Arc::new(|app| app.view.comb = !app.view.comb),
+            ),
+            (
+                "Thickness".into(),
+                view.thickness,
+                Arc::new(|app| app.view.thickness = !app.view.thickness),
+            ),
+        ]),
+        Row::ToggleButtons(vec![
+            (
+                "Continuity".into(),
+                view.continuity,
+                Arc::new(|app| app.view.continuity = !app.view.continuity),
+            ),
+            (
+                "Maintain G2".into(),
+                view.maintain_g2,
+                Arc::new(|app| app.view.maintain_g2 = !app.view.maintain_g2),
+            ),
+        ]),
     ];
+    let mut extras: Vec<(String, bool, recipes::rows::Click)> = Vec::new();
+    if view.comb {
+        extras.push((
+            "Flip Comb".into(),
+            view.comb_flipped,
+            Arc::new(|app| app.view.comb_flipped = !app.view.comb_flipped),
+        ));
+    }
+    if view.thickness
+        && view.width_mode == runebender::analysis::thickness::Measurement::StrokeWidth
+    {
+        extras.push((
+            "Values".into(),
+            !view.hide_width_values,
+            Arc::new(|app| app.view.hide_width_values = !app.view.hide_width_values),
+        ));
+    }
+    if !extras.is_empty() {
+        rows.push(Row::ToggleButtons(extras));
+    }
     if view.thickness {
         use runebender::analysis::thickness::{Measurement, ThicknessField};
         rows.push(Row::Choice {
@@ -747,28 +785,6 @@ pub(crate) fn curves_section(app: &Workspace) -> impl WidgetView<Workspace> + us
             span: (view.width_mode == Measurement::StrokeWidth)
                 .then(|| ("Measured".into(), app.palette.width_guide())),
         });
-        if view.width_mode == Measurement::StrokeWidth {
-            rows.push(toggle_row(
-                "Values",
-                !view.hide_width_values,
-                |app, checked| app.view.hide_width_values = !checked,
-            ));
-        }
-    }
-    rows.extend([
-        toggle_row("Continuity", view.continuity, |app, checked| {
-            app.view.continuity = checked;
-        }),
-        toggle_row("Maintain G2", view.maintain_g2, |app, checked| {
-            app.view.maintain_g2 = checked;
-        }),
-    ]);
-    if view.comb {
-        rows.push(toggle_row(
-            "Flip Comb Side",
-            view.comb_flipped,
-            |app, checked| app.view.comb_flipped = checked,
-        ));
     }
     section_of(app, "Curves", "Curves", vec![Group::new("", rows)]).mount()
 }

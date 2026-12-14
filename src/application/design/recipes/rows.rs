@@ -304,6 +304,8 @@ pub(crate) enum Row {
         labels: [String; 3],
         span: Option<(String, xilem::Color)>,
     },
+    /// Independent switches using the same equal-width buttons as a choice.
+    ToggleButtons(Vec<(String, bool, Click)>),
     /// Two or three exclusive options as one segmented control.
     Choice {
         options: Vec<String>,
@@ -661,7 +663,19 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
             options,
             chosen,
             on_pick,
-        } => choice(pal, options, chosen, on_pick).boxed(),
+        } => toggle_buttons(
+            pal,
+            options.into_iter().enumerate().map(|(i, label)| {
+                let pick = on_pick.clone();
+                (
+                    label,
+                    i == chosen,
+                    Arc::new(move |app: &mut Workspace| pick(app, i)) as Click,
+                )
+            }),
+        )
+        .boxed(),
+        Row::ToggleButtons(items) => toggle_buttons(pal, items).boxed(),
         Row::Primary { text, on_click } => primary(pal, text, on_click).boxed(),
         Row::Secondary { text, on_click } => secondary(pal, text, on_click).boxed(),
         Row::Quiet { text, on_click } => quiet(pal, text, on_click).boxed(),
@@ -1088,19 +1102,15 @@ fn color_scale(
     ))
 }
 
-/// A segmented control with equal cells and an inverted choice.
-fn choice(
+/// Equal-width cells for exclusive choices and independent switches.
+fn toggle_buttons(
     pal: &Palette,
-    options: Vec<String>,
-    chosen: usize,
-    on_pick: Pick,
-) -> impl WidgetView<Workspace> + use<> {
+    options: impl IntoIterator<Item = (String, bool, Click)>,
+) -> impl WidgetView<Workspace> {
     let cells: Vec<_> = options
         .into_iter()
-        .enumerate()
-        .map(|(i, text)| {
-            let on_pick = on_pick.clone();
-            super::toggle(pal, text, i == chosen, move |app| on_pick(app, i)).flex(1.0)
+        .map(|(text, active, click)| {
+            super::toggle(pal, text, active, move |app| click(app)).flex(1.0)
         })
         .collect();
     row(Region::Inline, cells).gap(Length::px(pal.layout.panel_inset))

@@ -245,7 +245,7 @@ impl ControlStyle {
                 ink: pal.text,
             },
             (ControlKind::ReferencePoint, _) => Face {
-                fill: ground_fill,
+                fill: pal.field(),
                 outline: none,
                 ink: bare_strong,
             },

@@ -11,12 +11,12 @@ use xilem::WidgetView;
 use xilem::style::Style;
 use xilem::view::{FlexExt as _, sized_box, zstack};
 
-use super::{Workspace, column, icon_paint, input_typography, panel_value, row, text_input};
+use super::{Workspace, column, input_typography, panel_value, row, text_input};
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
 use crate::application::design::{
-    COORD_LABEL_WIDTH, COORD_PICKER_INSET, ControlKind, ControlSize, ControlStyle, DOCK_WIDTH,
-    INPUT_HORIZONTAL_INSET, Region, Space,
+    COORD_LABEL_WIDTH, ControlKind, ControlSize, ControlStyle, DOCK_WIDTH, INPUT_HORIZONTAL_INSET,
+    Region, Space,
 };
 use crate::application::widgets::text_label;
 use xilem::core::one_of::Either;
@@ -107,8 +107,6 @@ fn reference_picker(
     ];
     let target = edge / 3.0;
     let mark = ControlSize::Dot.px().min(target);
-    let near = COORD_PICKER_INSET + mark / 2.0;
-    let centers = [near, target / 2.0, target - near];
     let rows = std::array::from_fn::<_, 3, _>(|y| {
         let targets = std::array::from_fn::<_, 3, _>(|x| {
             let (quadrant, name) = choices[y][x];
@@ -122,15 +120,42 @@ fn reference_picker(
             icon_button(style, icon, name, move |app| on_reference(app, quadrant))
                 .tile_size(target)
                 .mark_frame(Rect::from_center_size(
-                    (centers[x], centers[y]),
+                    (target / 2.0, target / 2.0),
                     (mark, mark),
                 ))
         });
         row(Region::List, targets).gap(Space::None)
     });
     let targets = column(Region::List, rows).gap(Space::None);
-    let grid = icon_paint::view("coordinate-grid", "", pal.outline, edge);
-    sized_box(zstack((grid, targets))).dims(Dimensions::fixed(Length::px(edge), Length::px(edge)))
+    // Run the tracks through the centers of the nine equal hit targets.
+    let track = pal.slider_track();
+    let grid = sized_box(
+        crate::application::widgets::keyed_canvas::keyed_canvas(track, move |_, scene, size| {
+            use masonry::imaging::Painter;
+            use masonry::kurbo::{Line, Stroke};
+            let mut painter = Painter::new(scene);
+            let step = size.width / 3.0;
+            let start = step / 2.0;
+            let end = size.width - start;
+            let stroke = Stroke::new(crate::application::design::SLIDER_TRACK_THICKNESS);
+            for pos in [start, size.width / 2.0, end] {
+                painter
+                    .stroke(Line::new((pos, start), (pos, end)), &stroke, track)
+                    .draw();
+                painter
+                    .stroke(Line::new((start, pos), (end, pos)), &stroke, track)
+                    .draw();
+            }
+        })
+        .alt_text(""),
+    )
+    .dims(Dimensions::fixed(Length::px(edge), Length::px(edge)));
+    sized_box(zstack((grid, targets)))
+        .background_color(pal.field())
+        .border_color(pal.field_outline)
+        .border_width(Length::px(pal.field_stroke))
+        .corner_radius(Length::px(pal.control_radius))
+        .dims(Dimensions::fixed(Length::px(edge), Length::px(edge)))
 }
 
 fn field(

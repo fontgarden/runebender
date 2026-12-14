@@ -530,20 +530,23 @@ impl Widget for DesignspaceMapWidget {
                 }
                 let p = self.to_screen(plot, master.nx, master.ny);
                 let hovered = !self.dragging && self.hovered == Some(i);
-                let (radius, ring) = if current {
-                    (6.5, current_ink)
-                } else if master.on_slice {
-                    (4.5, if hovered { hover_ink } else { track })
+                let ring = if current {
+                    current_ink
+                } else if !master.on_slice {
+                    off_slice
+                } else if hovered {
+                    hover_ink
                 } else {
-                    (3.5, off_slice)
+                    track
                 };
-                painter.fill(Circle::new(p, radius), bg).draw();
-                painter
-                    .stroke(Circle::new(p, radius), &line_stroke, ring)
-                    .draw();
-                if current {
-                    painter.fill(Circle::new(p, 2.8), ring).draw();
-                }
+                crate::application::design::controls::map_point(
+                    painter,
+                    p,
+                    bg,
+                    ring,
+                    current,
+                    master.on_slice,
+                );
             }
         }
 

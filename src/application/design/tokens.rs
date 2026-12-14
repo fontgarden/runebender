@@ -263,7 +263,6 @@ pub(crate) const KERN_LIST_MAX_HEIGHT: f64 = 220.0;
 /// Coordinates inspector geometry measured in the Gray reference.
 #[cfg(test)]
 pub(crate) const COORD_PICKER_EDGE: f64 = ControlSize::Control.px() * 2.0 + Space::Sm.px();
-pub(crate) const COORD_PICKER_INSET: f64 = 3.0;
 #[cfg(test)]
 pub(crate) const COORD_PICKER_TARGET: f64 = COORD_PICKER_EDGE / 3.0;
 pub(crate) const COORD_LABEL_WIDTH: f64 = 14.0;
