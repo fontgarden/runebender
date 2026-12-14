@@ -50,13 +50,19 @@ jobs:
         run: rustfmt --check --edition 2024 web/compat/src/lib.rs
       - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
-          tool: actionlint@1.7.12,taplo@0.10.0,typos-cli@1.52.1
+          tool: taplo@0.10.0,typos-cli@1.52.1
       - name: TOML formatting
         run: taplo fmt --config .github/taplo.toml --check
       - name: Spelling in source and documentation
         run: typos --config .github/typos.toml
       - name: GitHub Actions workflow syntax
-        run: actionlint
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz" | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint"
       - name: Release publication gates
         run: |
           python3 -m unittest discover -s scripts/release
