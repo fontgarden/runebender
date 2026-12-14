@@ -243,13 +243,16 @@ jobs:
           else
             cargo --config 'profile.test.package."*".opt-level=0' test --workspace --features integration-fonts --locked
           fi
-      - name: build
+      # The DMG packager builds the optimized Mac binary with Sparkle.
+      # Keep independent optimized workspace builds on the weekly run.
+      - name: Optimized workspace build
+        if: github.event_name == 'schedule'
         run: cargo build --workspace --release --locked
 
       - name: Compare the exported Arabic word with the project proof
         if: runner.os == 'Linux'
         run: >-
-          target/release/runebender check-proof tests/fixtures/arabic/Arabic-Regular.ufo
+          target/debug/runebender check-proof tests/fixtures/arabic/Arabic-Regular.ufo
           tests/fixtures/arabic/proofs.json --images "${{ runner.temp }}/arabic-proof"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() && runner.os == 'Linux' }}

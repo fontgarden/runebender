@@ -61,7 +61,9 @@ cargo test --locked -p runebender_core --lib --no-default-features
 
 Pushes to main and pull requests run hygiene, release-tool tests, dependency audits, native Clippy and engine unit tests.
 Run `gh workflow run ci.yml --ref <branch>` for the full Linux, macOS and browser suite before release or when changing platform or browser behavior.
-The full suite also runs weekly, alongside the separate Windows diagnostic.
+The Arabic proof uses the editor binary Cargo builds for CLI integration tests.
+Weekly CI adds optimized workspace builds on both platforms and a separate Windows diagnostic.
+For a public DMG, the local packaging script builds the optimized Mac executable with Sparkle enabled.
 See [CI](../.github/workflows/ci.yml) for the full set of checks and [build resources](../AGENTS.md#build-resources) for laptop settings.
 
 ## Native test prerequisites
