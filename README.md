@@ -22,6 +22,10 @@ For example, you could build menus, toolbars, and panels in React or Vue, run th
 
 ![Editing Arabic calligraphy in Runebender with the glyph browser and rendered preview visible](https://runebender.org/images/runebender-xilem-nufo-glyphs.png)
 
+![Runebender showing ink thickness and curvature combs on the numeral 3 in Virtua Grotesk](https://runebender.org/images/runebender-xilem-ink-thickness.png)
+
+![Runebender’s glyph grid in dark mode with a Latin and Hebrew text sample and an outline preview of the numeral 3](https://runebender.org/images/runebender-xilem-dark-grid.png)
+
 ## Build
 
 ```sh
