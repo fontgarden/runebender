@@ -2102,6 +2102,10 @@ mod rail_width_tests {
     #[test]
     fn every_rail_panel_stays_inside_the_dock() {
         let mut app = workspace_for_layout();
+        // Exercise wrapping even on machines where font-ml is installed.
+        app.graph.tasks_error = Some(
+            "Could not load available tasks. Check that font-ml is installed and on PATH.".into(),
+        );
         let width = DOCK_WIDTH;
         let mut failures = Vec::new();
         for rail in [

@@ -1325,8 +1325,15 @@ mod tests {
 
         harness.process_text_event(key(Key::Named(NamedKey::F10)));
         harness.process_text_event(key(Key::Named(NamedKey::ArrowRight)));
-        harness.process_text_event(key(Key::Named(NamedKey::ArrowDown)));
-        harness.process_text_event(key(Key::Named(NamedKey::ArrowDown)));
+        // Linux and Windows also offer Open Font Folder before Save.
+        let save_row = actions()
+            .iter()
+            .filter(|entry| entry.menu == "File")
+            .position(|entry| entry.action == AppAction::Save)
+            .expect("File menu contains Save");
+        for _ in 0..save_row {
+            harness.process_text_event(key(Key::Named(NamedKey::ArrowDown)));
+        }
         harness.process_text_event(key(Key::Named(NamedKey::Enter)));
 
         let action = harness.pop_action::<AppAction>();

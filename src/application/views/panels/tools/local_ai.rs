@@ -229,4 +229,5 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
             .map(recipes::PanelSection::mount)
             .collect::<Vec<_>>(),
     ))
+    .constrain_horizontal(true)
 }
