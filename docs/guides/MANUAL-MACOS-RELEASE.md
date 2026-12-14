@@ -235,10 +235,13 @@ Stop if the checkout is dirty or HEAD differs from your chosen SHA.
 Use a new release directory if one already exists; do not overwrite a previous candidate.
 These shell variables persist only in the current Terminal session; set them again when opening another terminal.
 
-Inspect CI for this exact commit:
+Start full CI as soon as the release commit lands on main so it runs during packaging.
+Routine push checks alone cannot authorize publication.
+Verify the run targets the exact release SHA and wait for all six required jobs before drafting.
 
 ```sh
-gh run list --repo fontgarden/runebender --workflow ci.yml --commit "$RELEASE_SHA"
+gh workflow run ci.yml --repo fontgarden/runebender --ref main
+gh run list --repo fontgarden/runebender --workflow ci.yml --event workflow_dispatch --commit "$RELEASE_SHA"
 ```
 
 Open the matching run with `gh run view RUN_ID --repo fontgarden/runebender --web` and wait for success.

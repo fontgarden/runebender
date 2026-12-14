@@ -85,7 +85,7 @@ class ReleaseGateTests(unittest.TestCase):
         names = ["current stable / Linux compatibility", "formatting and repository hygiene",
                  "browser editor", "minimum Rust / macos-latest", "minimum Rust / ubuntu-latest",
                  "security advisories"]
-        run = {"id": 42, "head_sha": "chosen", "event": "push",
+        run = {"id": 42, "head_sha": "chosen", "event": "workflow_dispatch",
                "status": "completed", "conclusion": "success"}
         runs = [{"workflow_runs": [dict(run, id=43, event="schedule")]},
                 {"workflow_runs": [run]}]
@@ -101,6 +101,16 @@ class ReleaseGateTests(unittest.TestCase):
                         json.dumps(runs), json.dumps([{"jobs": jobs}])]):
                     with self.assertRaisesRegex(ValueError, "browser editor"):
                         release.required_checks("chosen")
+
+    def test_fast_push_cannot_publish(self):
+        run = {"id": 42, "head_sha": "chosen", "event": "push",
+               "status": "completed", "conclusion": "success"}
+        jobs = [{"name": name, "conclusion": "success"} for name in
+                ("Native lint and engine tests", "security advisories", "formatting and repository hygiene")]
+        with patch.object(release, "run", side_effect=[
+                json.dumps([{"workflow_runs": [run]}]), json.dumps([{"jobs": jobs}])]):
+            with self.assertRaisesRegex(ValueError, "missing passing CI"):
+                release.required_checks("chosen")
 
     def test_an_old_success_cannot_hide_a_failed_or_pending_run(self):
         earlier = {"id": 1, "head_sha": "chosen", "event": "push",

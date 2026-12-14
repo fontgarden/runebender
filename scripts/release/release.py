@@ -133,7 +133,7 @@ def required_checks(commit):
 
     actions = f"repos/{REPOSITORY}/actions"
     runs = records(f"{actions}/workflows/ci.yml/runs?head_sha={commit}&per_page=100", "workflow_runs")
-    # Weekly scans run only advisories. Take all six jobs from one full CI run.
+    # Require all six jobs from one reviewed run. A fast push alone cannot qualify.
     candidate = max(
         (item for item in runs if item["head_sha"] == commit and item["event"] in
          {"push", "pull_request", "workflow_dispatch"}),

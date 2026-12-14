@@ -59,6 +59,9 @@ cargo test --locked -p runebender_core --lib --no-default-features
 | Performance | [Engine benchmarks](development/BENCHMARKS.md) |
 | Model integrations | [Local AI setup](https://runebender.org/docs/local-ai-setup.html) and [agent evaluations](development/AI-EVALS.md) |
 
+Pushes to main and pull requests run hygiene, release-tool tests, dependency audits, native Clippy and engine unit tests.
+Run `gh workflow run ci.yml --ref <branch>` for the full Linux, macOS and browser suite before release or when changing platform or browser behavior.
+The full suite also runs weekly, alongside the separate Windows diagnostic.
 See [CI](../.github/workflows/ci.yml) for the full set of checks and [build resources](../AGENTS.md#build-resources) for laptop settings.
 
 ## Native test prerequisites

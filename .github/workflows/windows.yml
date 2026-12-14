@@ -3,9 +3,8 @@
 name: Windows basics
 
 on:
-  push:
-    branches: [main]
-  pull_request:
+  schedule:
+    - cron: "43 7 * * 1"
   workflow_dispatch:
     inputs:
       collect_crash_dump:
