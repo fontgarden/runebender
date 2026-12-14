@@ -674,14 +674,14 @@ pub(in crate::font) fn references_glyph(
             &preserved.right_metrics_key,
             &preserved.width_metrics_key,
         ]
-            .into_iter()
-            .any(|value| {
-                value
-                    .as_ref()
-                    .and_then(plist::Value::as_string)
-                    .and_then(parse_metrics_key)
-                    .is_some_and(|formula| formula.referenced_glyph() == Some(name))
-            })
+        .into_iter()
+        .any(|value| {
+            value
+                .as_ref()
+                .and_then(plist::Value::as_string)
+                .and_then(parse_metrics_key)
+                .is_some_and(|formula| formula.referenced_glyph() == Some(name))
+        })
 }
 
 /// Rename component and metrics-formula references inside one canonical layer.

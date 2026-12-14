@@ -367,8 +367,9 @@ mod tests {
 
     #[test]
     fn a_loose_font_reads_only_its_folder_and_parent() {
-        let dirs = font_dirs(Path::new("/a/b/c/d/Font.ufo"));
-        assert_eq!(dirs, [PathBuf::from("/a/b/c"), PathBuf::from("/a/b/c/d")]);
+        let parent = std::path::absolute(std::env::temp_dir().join("a/b/c")).unwrap();
+        let folder = parent.join("d");
+        assert_eq!(font_dirs(&folder.join("Font.ufo")), [parent, folder]);
     }
 
     #[test]

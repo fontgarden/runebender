@@ -78,7 +78,10 @@ fn switch_family_source_switches_roman_and_italic_and_guards_unsaved() {
     assert!(workspace.switch_family_source(1));
     assert_eq!(workspace.font.family_source_index(), Some(1));
     assert_eq!(workspace.font.font_info().metrics.italic_angle, Some(-11.0));
-    assert_eq!(workspace.font.family_build.as_ref().unwrap().sources.len(), 2);
+    assert_eq!(
+        workspace.font.family_build.as_ref().unwrap().sources.len(),
+        2
+    );
 }
 
 #[test]

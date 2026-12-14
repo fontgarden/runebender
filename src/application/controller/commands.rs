@@ -391,11 +391,7 @@ impl Workspace {
                                 .document_layer(target, layer)
                                 .map(|view| view.width())
                         })?;
-                    let mut value = if read_left {
-                        ink.x0
-                    } else {
-                        advance - ink.x1
-                    };
+                    let mut value = if read_left { ink.x0 } else { advance - ink.x1 };
                     if let Some((operator, amount)) = op {
                         value = match operator {
                             '+' => value + amount,

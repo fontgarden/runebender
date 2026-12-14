@@ -772,7 +772,9 @@ impl Project {
         let from = from_glyph.trim();
         let to = to_glyph.trim();
         if from.is_empty() || to.is_empty() {
-            return Err("rule substitution requires both source and replacement glyph names".into());
+            return Err(
+                "rule substitution requires both source and replacement glyph names".into(),
+            );
         }
         if minimum.is_none() && maximum.is_none() {
             return Err("rule condition requires at least a minimum or maximum bound".into());

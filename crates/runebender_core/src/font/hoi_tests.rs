@@ -32,7 +32,7 @@ pub(super) fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
                     path.strip_prefix(root)
                         .unwrap()
                         .to_string_lossy()
-                        .into_owned(),
+                        .replace(std::path::MAIN_SEPARATOR, "/"),
                     std::fs::read(path).unwrap(),
                 );
             }

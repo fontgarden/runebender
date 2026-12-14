@@ -769,7 +769,8 @@ pub(crate) struct PublishedImport {
 }
 
 fn verify_owned_cache_dir(path: &Path) -> Result<(), String> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let metadata =
+        fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
     if !metadata.is_dir() {
         return Err(format!(
             "working copy cache {} must be a real directory, not a symbolic link or file",
@@ -919,7 +920,8 @@ pub(crate) fn publish_converted_import(
         .ok_or_else(|| format!("invalid import source path {}", source.display()))?
         .to_string_lossy();
     let cache_root = working_copy_cache_root()?;
-    let bucket = ensure_private_cache_dir(&cache_root.join(working_copy_bucket_name(source, &stem)))?;
+    let bucket =
+        ensure_private_cache_dir(&cache_root.join(working_copy_bucket_name(source, &stem)))?;
     let preferred = bucket.join("ufo");
     let destination = unused_import_destination(&preferred)?;
     let stage = fresh_sibling(&destination, "import")?;
@@ -1218,7 +1220,11 @@ fn parent_directory(path: &Path) -> &Path {
 }
 
 fn sync_file(path: &Path) -> Result<(), String> {
-    fs::File::open(path)
+    // Windows requires write access to flush staged files. Unix also syncs directories here.
+    fs::OpenOptions::new()
+        .read(true)
+        .write(cfg!(windows))
+        .open(path)
         .and_then(|file| file.sync_all())
         .map_err(|error| format!("could not sync {}: {error}", path.display()))
 }

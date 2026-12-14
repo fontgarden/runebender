@@ -150,9 +150,10 @@ fn make_label(name: impl Into<String>, value: OrderedCoord, elidable: bool) -> S
 fn at_default(instance: &StatInstance, axes: &[CanonicalAxis], skip: Option<usize>) -> bool {
     axes.iter().enumerate().all(|(axis_idx, axis)| {
         skip == Some(axis_idx)
-            || instance.user_locations.get(axis_idx).is_none_or(|loc| {
-                *loc == OrderedCoord::from_f64(axis.coordinates.default)
-            })
+            || instance
+                .user_locations
+                .get(axis_idx)
+                .is_none_or(|loc| *loc == OrderedCoord::from_f64(axis.coordinates.default))
     })
 }
 
@@ -275,8 +276,8 @@ fn automatic_labels(
                             .unwrap_or(instances_at_loc[0])
                     };
                     let name = label_name(representative, default, regular);
-                    let elidable = name == default
-                        || representative.elidable.iter().any(|entry| entry == tag);
+                    let elidable =
+                        name == default || representative.elidable.iter().any(|entry| entry == tag);
                     make_label(name, loc, elidable)
                 })
                 .collect();
@@ -383,7 +384,11 @@ pub(super) fn derive_from_structure(structure: &CanonicalCompilerStructure) -> O
     let has_ital = axes.iter().any(|axis| axis.coordinates.tag == "ital");
     let has_slnt = axes.iter().any(|axis| axis.coordinates.tag == "slnt");
     let regular = (!has_ital && !has_slnt)
-        .then(|| instances.iter().find(|instance| instance.is_regular_italic()))
+        .then(|| {
+            instances
+                .iter()
+                .find(|instance| instance.is_regular_italic())
+        })
         .flatten();
     let manual = instances.iter().any(|instance| !instance.manual.is_empty());
 
@@ -426,10 +431,7 @@ pub(super) fn apply_to_metadata(
     let mut stat_axes = Vec::with_capacity(plan.axes.len());
     for axis in &plan.axes {
         let tag: Tag = axis.tag.parse().map_err(|_| {
-            fontir::error::BadSource::custom(
-                "STAT",
-                format!("invalid STAT axis tag {}", axis.tag),
-            )
+            fontir::error::BadSource::custom("STAT", format!("invalid STAT axis tag {}", axis.tag))
         })?;
         let labels = axis
             .labels

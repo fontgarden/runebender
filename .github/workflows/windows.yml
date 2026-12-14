@@ -51,6 +51,11 @@ jobs:
       # The explicit toolchain prevents rust-toolchain.toml selecting minimum Rust.
       - name: Check reusable engine without application features
         run: cargo +stable check --locked -p runebender_core --lib --no-default-features
+      - name: Install pinned proof renderer
+        run: >-
+          cargo +stable install --locked --git https://github.com/eliheuer/designbot
+          --rev d723b6b891c9a9c7e5d79790738134bc2d0ce765
+          --bin designbot designbot-cli
       - name: Install Fontspector for native QA tests
         shell: pwsh
         run: |

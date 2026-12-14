@@ -1477,8 +1477,7 @@ fn first_pass(inputs: &LayoutBuildView<'_>, key: u64) -> Result<FirstPass, Strin
         Opts::new().compile_gpos(false),
     )
     .map_err(|diagnostics| feature_error(&diagnostics, inputs.features))?;
-    let output =
-        FeaFirstPassOutput::new(0, ast, compilation).map_err(|error| error.to_string())?;
+    let output = FeaFirstPassOutput::new(0, ast, compilation).map_err(|error| error.to_string())?;
     Ok(FirstPass {
         key,
         glyph_map,

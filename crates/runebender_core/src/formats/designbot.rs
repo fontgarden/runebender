@@ -236,7 +236,8 @@ pub(crate) fn resolve_tool(
     name: &str,
     label: &str,
 ) -> Result<std::path::PathBuf, String> {
-    let requested = std::env::var_os(variable).unwrap_or_else(|| name.into());
+    let requested = std::env::var_os(variable)
+        .unwrap_or_else(|| format!("{name}{}", std::env::consts::EXE_SUFFIX).into());
     let requested_path = std::path::PathBuf::from(&requested);
     let candidate = if requested_path.is_absolute() || requested_path.components().count() > 1 {
         requested_path

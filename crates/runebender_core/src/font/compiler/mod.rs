@@ -990,10 +990,8 @@ impl Project {
         }
         let format = self.variable.source_formats.get(&default_id);
         if format.is_some_and(|source| source.flatten_components()) {
-            font.format_specific.insert(
-                FLATTEN_COMPONENTS_KEY.into(),
-                serde_json::Value::Bool(true),
-            );
+            font.format_specific
+                .insert(FLATTEN_COMPONENTS_KEY.into(), serde_json::Value::Bool(true));
         }
         let glyph_data = format
             .filter(|source| source.has_glyphs_metadata_projection())

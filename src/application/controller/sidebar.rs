@@ -795,7 +795,10 @@ mod tests {
         app.generate_missing(hira, Some(&selected));
 
         let a_hira = app.font.glyphs[app.font.index_of("a-hira").unwrap()].advance;
-        assert_eq!(a_hira, 1000.0, "generated Kana glyphs should use full UPM advance");
+        assert_eq!(
+            a_hira, 1000.0,
+            "generated Kana glyphs should use full UPM advance"
+        );
         assert_eq!(app.language_filter_count(japanese, 0).0, 2);
 
         app.undo_active_edit(false);

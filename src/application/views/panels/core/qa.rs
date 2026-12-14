@@ -207,11 +207,7 @@ fn finding_details(app: &Workspace, finding: &Finding) -> Vec<Row> {
     rows
 }
 
-fn resolved_finding_glyphs(
-    app: &Workspace,
-    names: &[String],
-    codepoints: &[u32],
-) -> Vec<String> {
+fn resolved_finding_glyphs(app: &Workspace, names: &[String], codepoints: &[u32]) -> Vec<String> {
     let mut resolved: Vec<String> = names
         .iter()
         .filter(|name| app.font.index_of(name).is_some())

@@ -42,10 +42,7 @@ impl LayerEditDraft {
         clippy::cast_possible_truncation,
         reason = "whole-unit vertical origins fit cleanly in i64"
     )]
-    pub fn set_vertical_origin(
-        &mut self,
-        origin: Option<f64>,
-    ) -> Result<bool, DocumentEditError> {
+    pub fn set_vertical_origin(&mut self, origin: Option<f64>) -> Result<bool, DocumentEditError> {
         const KEY: &str = "public.verticalOrigin";
         match origin {
             Some(value) => {

@@ -9,10 +9,7 @@ use crate::font::generated::{GeneratedContour, validate_contours};
 impl LayerEditDraft {
     /// Match ordered contour roles and point correspondence to a reference master on a private draft.
     /// Reorder and reverse contours to match the structure of `reference` when compatible.
-    pub fn match_contour_structure(
-        &mut self,
-        reference: LayerView<'_>,
-    ) -> Result<bool, String> {
+    pub fn match_contour_structure(&mut self, reference: LayerView<'_>) -> Result<bool, String> {
         let mut changed = false;
         let contours: Vec<_> = reference.contours().collect();
         if contours.len() != self.layer.paths().count() {

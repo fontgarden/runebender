@@ -326,9 +326,7 @@ pub(crate) struct FontInfoDrafts {
 }
 
 impl FontInfoDrafts {
-    pub(crate) fn from_info(
-        info: &runebender::font::model::font_info::CanonicalFontInfo,
-    ) -> Self {
+    pub(crate) fn from_info(info: &runebender::font::model::font_info::CanonicalFontInfo) -> Self {
         let fmt_f64 = |v: Option<f64>| {
             v.map(|n| {
                 if (n - n.round()).abs() < 1e-6 {

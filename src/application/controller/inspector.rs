@@ -1144,112 +1144,116 @@ impl Workspace {
                 .map(Some)
                 .map_err(|_| format!("{label} must be a non-negative integer"))
         };
-        let parse_opt_f64_list = |label: &str, require_even: bool| -> Result<Option<Vec<f64>>, String> {
-            if trimmed.is_empty() {
-                return Ok(None);
-            }
-            let mut values = Vec::new();
-            for token in trimmed.split(|c: char| c.is_whitespace() || c == ',') {
-                if token.is_empty() {
-                    continue;
+        let parse_opt_f64_list =
+            |label: &str, require_even: bool| -> Result<Option<Vec<f64>>, String> {
+                if trimmed.is_empty() {
+                    return Ok(None);
                 }
-                let value = token
-                    .parse::<f64>()
-                    .map_err(|_| format!("{label} must be space-separated numbers"))?;
-                if !value.is_finite() {
-                    return Err(format!("{label} values must be finite"));
+                let mut values = Vec::new();
+                for token in trimmed.split(|c: char| c.is_whitespace() || c == ',') {
+                    if token.is_empty() {
+                        continue;
+                    }
+                    let value = token
+                        .parse::<f64>()
+                        .map_err(|_| format!("{label} must be space-separated numbers"))?;
+                    if !value.is_finite() {
+                        return Err(format!("{label} values must be finite"));
+                    }
+                    values.push(value);
                 }
-                values.push(value);
-            }
-            if require_even && values.len() % 2 != 0 {
-                return Err(format!("{label} must contain bottom/top pairs"));
-            }
-            Ok((!values.is_empty()).then_some(values))
-        };
+                if require_even && values.len() % 2 != 0 {
+                    return Err(format!("{label} must contain bottom/top pairs"));
+                }
+                Ok((!values.is_empty()).then_some(values))
+            };
 
         let history = self.font_data_history_context();
         let mut parse_error: Option<String> = None;
-        let outcome = self.font.project.edit_document_source_metadata(source, |draft| {
-            let mut info = draft.font_info().clone();
-            let result: Result<(), String> = match field {
-                F::FamilyName => {
-                    info.names.family_name = opt_str();
-                    Ok(())
-                }
-                F::StyleName => {
-                    info.names.style_name = opt_str();
-                    Ok(())
-                }
-                F::Upm => parse_opt_f64("UPM").and_then(|v| {
-                    if v.is_some_and(|n| n <= 0.0) {
-                        Err("UPM must be positive".into())
-                    } else {
-                        info.metrics.units_per_em = v;
+        let outcome = self
+            .font
+            .project
+            .edit_document_source_metadata(source, |draft| {
+                let mut info = draft.font_info().clone();
+                let result: Result<(), String> = match field {
+                    F::FamilyName => {
+                        info.names.family_name = opt_str();
                         Ok(())
                     }
-                }),
-                F::ItalicAngle => parse_opt_f64("Italic angle").map(|v| {
-                    info.metrics.italic_angle = v;
-                }),
-                F::Ascender => parse_opt_f64("Ascender").map(|v| {
-                    info.metrics.ascender = v;
-                }),
-                F::Descender => parse_opt_f64("Descender").map(|v| {
-                    info.metrics.descender = v;
-                }),
-                F::XHeight => parse_opt_f64("x-height").map(|v| {
-                    info.metrics.x_height = v;
-                }),
-                F::CapHeight => parse_opt_f64("Cap height").map(|v| {
-                    info.metrics.cap_height = v;
-                }),
-                F::TypoAsc => parse_opt_i32("typoAsc").map(|v| {
-                    info.open_type_metrics.typo_ascender = v;
-                }),
-                F::TypoDesc => parse_opt_i32("typoDesc").map(|v| {
-                    info.open_type_metrics.typo_descender = v;
-                }),
-                F::HheaAsc => parse_opt_i32("hheaAsc").map(|v| {
-                    info.open_type_metrics.hhea_ascender = v;
-                }),
-                F::HheaDesc => parse_opt_i32("hheaDesc").map(|v| {
-                    info.open_type_metrics.hhea_descender = v;
-                }),
-                F::WinAsc => parse_opt_u32("winAsc").map(|v| {
-                    info.open_type_metrics.win_ascent = v;
-                }),
-                F::WinDesc => parse_opt_u32("winDesc").map(|v| {
-                    info.open_type_metrics.win_descent = v;
-                }),
-                F::VheaAsc => parse_opt_i32("vheaAsc").map(|v| {
-                    info.open_type_metrics.vhea_ascender = v;
-                }),
-                F::VheaDesc => parse_opt_i32("vheaDesc").map(|v| {
-                    info.open_type_metrics.vhea_descender = v;
-                }),
-                F::VheaGap => parse_opt_i32("vheaGap").map(|v| {
-                    info.open_type_metrics.vhea_line_gap = v;
-                }),
-                F::BlueValues => parse_opt_f64_list("BlueValues", true).map(|v| {
-                    info.metrics.postscript_blue_values = v;
-                }),
-                F::OtherBlues => parse_opt_f64_list("OtherBlues", true).map(|v| {
-                    info.metrics.postscript_other_blues = v;
-                }),
-                F::StemSnapH => parse_opt_f64_list("StemSnapH", false).map(|v| {
-                    info.metrics.postscript_stem_snap_h = v;
-                }),
-                F::StemSnapV => parse_opt_f64_list("StemSnapV", false).map(|v| {
-                    info.metrics.postscript_stem_snap_v = v;
-                }),
-            };
-            if let Err(err) = result {
-                parse_error = Some(err);
-                return Ok(());
-            }
-            draft.set_font_info(info);
-            Ok(())
-        });
+                    F::StyleName => {
+                        info.names.style_name = opt_str();
+                        Ok(())
+                    }
+                    F::Upm => parse_opt_f64("UPM").and_then(|v| {
+                        if v.is_some_and(|n| n <= 0.0) {
+                            Err("UPM must be positive".into())
+                        } else {
+                            info.metrics.units_per_em = v;
+                            Ok(())
+                        }
+                    }),
+                    F::ItalicAngle => parse_opt_f64("Italic angle").map(|v| {
+                        info.metrics.italic_angle = v;
+                    }),
+                    F::Ascender => parse_opt_f64("Ascender").map(|v| {
+                        info.metrics.ascender = v;
+                    }),
+                    F::Descender => parse_opt_f64("Descender").map(|v| {
+                        info.metrics.descender = v;
+                    }),
+                    F::XHeight => parse_opt_f64("x-height").map(|v| {
+                        info.metrics.x_height = v;
+                    }),
+                    F::CapHeight => parse_opt_f64("Cap height").map(|v| {
+                        info.metrics.cap_height = v;
+                    }),
+                    F::TypoAsc => parse_opt_i32("typoAsc").map(|v| {
+                        info.open_type_metrics.typo_ascender = v;
+                    }),
+                    F::TypoDesc => parse_opt_i32("typoDesc").map(|v| {
+                        info.open_type_metrics.typo_descender = v;
+                    }),
+                    F::HheaAsc => parse_opt_i32("hheaAsc").map(|v| {
+                        info.open_type_metrics.hhea_ascender = v;
+                    }),
+                    F::HheaDesc => parse_opt_i32("hheaDesc").map(|v| {
+                        info.open_type_metrics.hhea_descender = v;
+                    }),
+                    F::WinAsc => parse_opt_u32("winAsc").map(|v| {
+                        info.open_type_metrics.win_ascent = v;
+                    }),
+                    F::WinDesc => parse_opt_u32("winDesc").map(|v| {
+                        info.open_type_metrics.win_descent = v;
+                    }),
+                    F::VheaAsc => parse_opt_i32("vheaAsc").map(|v| {
+                        info.open_type_metrics.vhea_ascender = v;
+                    }),
+                    F::VheaDesc => parse_opt_i32("vheaDesc").map(|v| {
+                        info.open_type_metrics.vhea_descender = v;
+                    }),
+                    F::VheaGap => parse_opt_i32("vheaGap").map(|v| {
+                        info.open_type_metrics.vhea_line_gap = v;
+                    }),
+                    F::BlueValues => parse_opt_f64_list("BlueValues", true).map(|v| {
+                        info.metrics.postscript_blue_values = v;
+                    }),
+                    F::OtherBlues => parse_opt_f64_list("OtherBlues", true).map(|v| {
+                        info.metrics.postscript_other_blues = v;
+                    }),
+                    F::StemSnapH => parse_opt_f64_list("StemSnapH", false).map(|v| {
+                        info.metrics.postscript_stem_snap_h = v;
+                    }),
+                    F::StemSnapV => parse_opt_f64_list("StemSnapV", false).map(|v| {
+                        info.metrics.postscript_stem_snap_v = v;
+                    }),
+                };
+                if let Err(err) = result {
+                    parse_error = Some(err);
+                    return Ok(());
+                }
+                draft.set_font_info(info);
+                Ok(())
+            });
 
         if let Some(err) = parse_error {
             self.note = err;
@@ -1318,7 +1322,10 @@ impl Workspace {
                 continue;
             };
             let changed = match operation {
-                "add_extrema" => transaction.draft_mut().add_extreme_points(&[]).unwrap_or(false),
+                "add_extrema" => transaction
+                    .draft_mut()
+                    .add_extreme_points(&[])
+                    .unwrap_or(false),
                 "correct_contour_direction" => transaction
                     .draft_mut()
                     .correct_path_directions()
@@ -1329,7 +1336,10 @@ impl Workspace {
                     .as_ref()
                     .and_then(|ref_layer| self.font.project.document_layer(&glyph, ref_layer))
                     .and_then(|reference| {
-                        transaction.draft_mut().match_contour_structure(reference).ok()
+                        transaction
+                            .draft_mut()
+                            .match_contour_structure(reference)
+                            .ok()
                     })
                     .unwrap_or(false),
                 _ => false,
@@ -1427,8 +1437,7 @@ impl Workspace {
             return;
         }
         self.edit_features(fea);
-        self.inspector.features_status =
-            Some("Generated features · review and Apply".into());
+        self.inspector.features_status = Some("Generated features · review and Apply".into());
     }
 
     /// Put the Arabic joining and ligature features of the glyph names, and the `ccmp`
@@ -2400,9 +2409,15 @@ unitsPerEm = 1000;
         app.session = Arc::new(session);
 
         app.undo_open_glyph(false);
-        assert_eq!(app.session.anchor_points()[0].1, kurbo::Point::new(310.0, 720.0));
+        assert_eq!(
+            app.session.anchor_points()[0].1,
+            kurbo::Point::new(310.0, 720.0)
+        );
         app.undo_open_glyph(true);
-        assert_eq!(app.session.anchor_points()[0].1, kurbo::Point::new(325.0, 740.0));
+        assert_eq!(
+            app.session.anchor_points()[0].1,
+            kurbo::Point::new(325.0, 740.0)
+        );
 
         // Set B's left sidebearing via inline metrics key `=A+10`.
         app.open_glyph(app.font.index_of("B").expect("glyph B"));
@@ -2416,7 +2431,11 @@ unitsPerEm = 1000;
         app.set_master(0);
 
         // Save back into the original .glyphs file, drop workspace, and reopen.
-        assert!(app.save(), "saving multi-master glyphs failed: {}", app.note);
+        assert!(
+            app.save(),
+            "saving multi-master glyphs failed: {}",
+            app.note
+        );
         drop(app);
 
         let mut dir_entries_after: Vec<_> = std::fs::read_dir(&dir)
@@ -2532,13 +2551,26 @@ unitsPerEm = 1000;
         app.commit_font_info_field(F::VheaAsc, "500".into());
         app.commit_font_info_field(F::VheaDesc, "-500".into());
         app.commit_font_info_field(F::VheaGap, "0".into());
-        assert_eq!(app.font.font_info().open_type_metrics.vhea_ascender, Some(500));
-        assert_eq!(app.font.font_info().open_type_metrics.vhea_descender, Some(-500));
-        assert_eq!(app.font.font_info().open_type_metrics.vhea_line_gap, Some(0));
+        assert_eq!(
+            app.font.font_info().open_type_metrics.vhea_ascender,
+            Some(500)
+        );
+        assert_eq!(
+            app.font.font_info().open_type_metrics.vhea_descender,
+            Some(-500)
+        );
+        assert_eq!(
+            app.font.font_info().open_type_metrics.vhea_line_gap,
+            Some(0)
+        );
 
         app.generate_features();
         assert!(app.inspector.features_buf.contains("feature vert {"));
-        assert!(app.inspector.features_buf.contains("sub a-hira by a-hira.vert;"));
+        assert!(
+            app.inspector
+                .features_buf
+                .contains("sub a-hira by a-hira.vert;")
+        );
 
         std::fs::remove_dir_all(&path).ok();
     }
@@ -2561,7 +2593,9 @@ unitsPerEm = 1000;
             (600.0, 900.0, norad::PointType::Line),
             (600.0, 0.0, norad::PointType::Line),
         ] {
-            contour.points.push(norad::ContourPoint::new(x, y, pt, false, None, None));
+            contour
+                .points
+                .push(norad::ContourPoint::new(x, y, pt, false, None, None));
         }
         o.contours.push(contour);
         font.default_layer_mut().insert_glyph(o);

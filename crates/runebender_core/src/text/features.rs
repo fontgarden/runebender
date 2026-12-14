@@ -675,9 +675,9 @@ mod tests {
         assert!(fea.contains("feature case {\n    sub hyphen by hyphen.case;\n} case;"));
         assert!(fea.contains("feature tnum {\n    sub zero by zero.tf;\n} tnum;"));
         assert!(fea.contains("feature smcp {\n    sub a by a.sc;\n} smcp;"));
-        assert!(fea.contains(
-            "feature liga {\n    sub f f i by f_f_i;\n    sub f i by f_i;\n} liga;"
-        ));
+        assert!(
+            fea.contains("feature liga {\n    sub f f i by f_f_i;\n    sub f i by f_i;\n} liga;")
+        );
 
         let existing = "feature vert {\n    sub custom by custom.vert;\n} vert;\n";
         let skipped = generate_substitution_features(glyphs, existing);

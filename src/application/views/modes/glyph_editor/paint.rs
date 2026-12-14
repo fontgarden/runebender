@@ -624,7 +624,8 @@ impl EditorWidget {
                 } else {
                     let y_top = (frame_affine * Point::new(0.0, hi)).y;
                     let y_bot = (frame_affine * Point::new(0.0, lo)).y;
-                    let rect = Rect::new(x0.min(x1), y_top.min(y_bot), x0.max(x1), y_top.max(y_bot));
+                    let rect =
+                        Rect::new(x0.min(x1), y_top.min(y_bot), x0.max(x1), y_top.max(y_bot));
                     painter.fill_rect(rect, zone_fill);
                 }
             }
@@ -646,7 +647,9 @@ impl EditorWidget {
                 p_tl.x.max(p_br.x),
                 p_tl.y.max(p_br.y),
             );
-            painter.stroke(icf_rect, &Stroke::new(rule), icf_color).draw();
+            painter
+                .stroke(icf_rect, &Stroke::new(rule), icf_color)
+                .draw();
             // Subtle em-box center crosshair axes.
             let cx = (frame_affine * Point::new(advance * 0.5, 0.0)).x;
             let cy = (frame_affine * Point::new(0.0, (em_top + em_bot) * 0.5)).y;

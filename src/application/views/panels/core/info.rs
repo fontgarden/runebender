@@ -39,9 +39,7 @@ fn smart_component_group(app: &Workspace) -> Option<Group> {
         .font
         .project
         .document_layer(&address.glyph, &address.layer)?;
-    let component = layer
-        .components()
-        .find(|item| item.id() == component_id)?;
+    let component = layer.components().find(|item| item.id() == component_id)?;
     let base_glyph = component.reference();
     let axes = app
         .font

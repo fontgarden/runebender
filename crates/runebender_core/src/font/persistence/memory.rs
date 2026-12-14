@@ -1218,7 +1218,7 @@ mod tests {
                     .strip_prefix(root)
                     .unwrap()
                     .to_string_lossy()
-                    .into_owned();
+                    .replace(std::path::MAIN_SEPARATOR, "/");
                 out.push((relative, std::fs::read(&path).unwrap()));
             }
         }

@@ -61,11 +61,15 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
     for (group_name, members) in groups {
         if group_name.starts_with("public.kern1.") {
             for member in members {
-                kern1_of.entry(member.as_str()).or_insert(group_name.as_str());
+                kern1_of
+                    .entry(member.as_str())
+                    .or_insert(group_name.as_str());
             }
         } else if group_name.starts_with("public.kern2.") {
             for member in members {
-                kern2_of.entry(member.as_str()).or_insert(group_name.as_str());
+                kern2_of
+                    .entry(member.as_str())
+                    .or_insert(group_name.as_str());
             }
         }
     }

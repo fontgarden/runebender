@@ -2376,10 +2376,7 @@ fn merge_bracket_structure(
             {
                 return Err(format!("ambiguous bracket bounds for {name}"));
             }
-            bounds[index] = (
-                condition.minimum.map(narrow),
-                condition.maximum.map(narrow),
-            );
+            bounds[index] = (condition.minimum.map(narrow), condition.maximum.map(narrow));
         }
         while bounds.last() == Some(&(None, None)) {
             bounds.pop();
@@ -4630,7 +4627,10 @@ unitsPerEm = 1000;
                 .background
                 .as_ref()
         };
-        assert!(glyph_bg("A").is_none(), "cleared background should be removed");
+        assert!(
+            glyph_bg("A").is_none(),
+            "cleared background should be removed"
+        );
         let b_bg = glyph_bg("B").expect("copied background should be written back");
         assert_eq!(b_bg.shapes.len(), 1);
         assert_eq!(b_bg.width, 580.0);
@@ -4641,7 +4641,11 @@ unitsPerEm = 1000;
 
         let reopened = crate::font::project::Project::load(&path).unwrap();
         let reopened_source = reopened.source_id(0).unwrap();
-        assert!(reopened.document_background_layer("A", reopened_source).is_none());
+        assert!(
+            reopened
+                .document_background_layer("A", reopened_source)
+                .is_none()
+        );
         let (_, b_reopened) = reopened
             .document_background_layer("B", reopened_source)
             .expect("B background survives reopen");

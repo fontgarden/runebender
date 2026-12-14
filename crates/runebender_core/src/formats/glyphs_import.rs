@@ -262,10 +262,8 @@ fn convert(font: GlyphsFont, mode: ImportMode) -> Result<ConversionResult, Strin
                             Ok(bg_xml) => {
                                 public_background.push((glyph.name.as_str(), bg_xml));
                             }
-                            Err(e) => warnings.push(format!(
-                                "{} ({master_name}, background): {e}",
-                                glyph.name
-                            )),
+                            Err(e) => warnings
+                                .push(format!("{} ({master_name}, background): {e}", glyph.name)),
                         }
                     }
                 }
@@ -1162,9 +1160,7 @@ fn encode_glif(out: &norad::Glyph) -> Result<String, String> {
 
 /// Whether a Glyphs background layer carries drawable content worth projecting to UFO.
 pub(crate) fn has_background_content(background: &Layer) -> bool {
-    !background.shapes.is_empty()
-        || !background.anchors.is_empty()
-        || background.width != 0.0
+    !background.shapes.is_empty() || !background.anchors.is_empty() || background.width != 0.0
 }
 
 /// A Glyphs master background layer as the UFO `public.background` glyph.
@@ -1370,7 +1366,10 @@ fn layer_to_norad_named(
     for (lib_key, value) in [
         (
             crate::font::model::glyph_metadata::LEFT_METRICS_KEY,
-            layer.metric_left.as_deref().or(glyph.metric_left.as_deref()),
+            layer
+                .metric_left
+                .as_deref()
+                .or(glyph.metric_left.as_deref()),
         ),
         (
             crate::font::model::glyph_metadata::RIGHT_METRICS_KEY,
@@ -1981,10 +1980,12 @@ fn designspace_xml(
     let variable_stat_export = variable_exports_stat(font);
     // Slots refer to the opening records even when a deletion is saved and then undone.
     // Only advertise records whose opaque native data survives this representation.
-    let instance_records = serde_json::to_string(&font.instances).ok().filter(|snapshot| {
-        serde_json::from_str::<Vec<glyphslib::glyphs3::Instance>>(snapshot)
-            .is_ok_and(|decoded| decoded == font.instances)
-    });
+    let instance_records = serde_json::to_string(&font.instances)
+        .ok()
+        .filter(|snapshot| {
+            serde_json::from_str::<Vec<glyphslib::glyphs3::Instance>>(snapshot)
+                .is_ok_and(|decoded| decoded == font.instances)
+        });
     if instance_records.is_some() || variable_stat_export {
         xml.push_str("  <lib><dict>");
         if let Some(snapshot) = instance_records {

@@ -978,9 +978,10 @@ pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Wor
             .map(|rule| {
                 let id = rule.id();
                 let label = rule.name.clone().unwrap_or_else(|| {
-                    rule.substitutions
-                        .first()
-                        .map_or_else(|| "Rule".into(), |s| format!("{} → {}", s.name, s.replacement))
+                    rule.substitutions.first().map_or_else(
+                        || "Rule".into(),
+                        |s| format!("{} → {}", s.name, s.replacement),
+                    )
                 });
                 let detail = rule
                     .condition_sets
@@ -1060,9 +1061,14 @@ pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> +
     let info = &app.inspector.font_info;
     let rows = vec![
         Row::field(
-            TextField::new("Family", "Family name", info.family_name.clone(), |app, v| {
-                app.inspector.font_info.family_name = v;
-            })
+            TextField::new(
+                "Family",
+                "Family name",
+                info.family_name.clone(),
+                |app, v| {
+                    app.inspector.font_info.family_name = v;
+                },
+            )
             .on_enter(|app, v| app.commit_font_info_field(F::FamilyName, v)),
         ),
         Row::field(

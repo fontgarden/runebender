@@ -1,0 +1,3 @@
+# Preserve LF in embedded prompt front matter and theme templates across checkouts.
+skills/*/SKILL.md text eol=lf
+assets/themes/default/*.theme.toml text eol=lf

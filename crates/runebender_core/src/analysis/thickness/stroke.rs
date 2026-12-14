@@ -753,7 +753,7 @@ mod tests {
         let rgba = map.rgba(colors);
         let mut ground = false;
         let mut line = false;
-        for (i, pixel) in rgba.chunks_exact(4).enumerate() {
+        for (i, pixel) in rgba.as_chunks::<4>().0.iter().enumerate() {
             let width = map.field.thickness[i];
             if map.field.coverage[i] == 0. {
                 assert_eq!(pixel[3], 0);
