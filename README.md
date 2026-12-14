@@ -18,7 +18,7 @@ For example, you could build menus, toolbars, and panels in React or Vue, run th
 
 [Visit Runebender.org](https://runebender.org/) · [Try Runebender in the browser](https://runebender.org/wasm-editor/) · [Download for macOS](https://runebender.org/download.html) · [Read the manual](https://runebender.org/docs/)
 
-![Glyph outline editing in Runebender](https://runebender.org/images/runebender-xilem-outline.png)
+![Editing Arabic calligraphy in Runebender with the glyph browser and rendered preview visible](https://runebender.org/images/runebender-xilem-nufo-glyphs.png)
 
 ## Build
 
