@@ -803,9 +803,8 @@ fn view_options(spec: Option<&str>) -> ViewOptions {
 mod tests {
     use super::*;
     #[cfg(unix)]
-    use crate::application::{
-        controller::features::review::ReviewMode, state::workspace::Workspace,
-    };
+    use crate::application::controller::features::review::ReviewMode;
+    use crate::application::state::workspace::Workspace;
     use std::collections::BTreeSet;
     use std::path::Path;
 

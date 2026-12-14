@@ -84,14 +84,14 @@ mod native {
     /// Start after the event loop begins and handle deferred restart prompts.
     pub(crate) fn poll(app: &mut AppState) {
         start();
-        if std::mem::take(&mut app.update_restart_ready) {
-            if !app.workspace.as_ref().is_some_and(|workspace| {
+        if std::mem::take(&mut app.update_restart_ready)
+            && !app.workspace.as_ref().is_some_and(|workspace| {
                 workspace.modified
                     || workspace.inspector.features_edited
                     || workspace.session.gesture_in_progress()
-            }) {
-                continue_restart();
-            }
+            })
+        {
+            continue_restart();
         }
         if PROMPT.replace(false) {
             request_restart(app);

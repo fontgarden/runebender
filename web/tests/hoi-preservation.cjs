@@ -3,6 +3,7 @@
 
 // Exercise the actual browser package boundary with the small HOI Shapes fixture.
 // Folder writes use Chromium's temporary origin-private file system.
+const clickControl = require('./canvas-control.cjs');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -24,7 +25,7 @@ function readFiles(directory, files = []) {
 (async () => {
   const browser = await chromium.launch({ headless: true, executablePath: process.env.RUNEBENDER_CHROME });
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const page = await browser.newPage({ viewport: { width: 1280, height: 1100 } });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     // Replace only the picker. The host writes, prunes and reopens real directory handles.
@@ -113,12 +114,12 @@ function readFiles(directory, files = []) {
     assert.equal((await page.evaluate(() => window.runebender.state())).glyph_count, state.glyph_count,
       'the saved family reopens from its own directory');
 
-    await page.mouse.click(1068, 451); // Features disclosure
-    await page.mouse.click(1044, 480); // shared features.fea field
+    await clickControl(page, 'button', 'Features');
+    await clickControl(page, 'textbox', 'OpenType Feature Code');
     await page.waitForFunction(() => document.activeElement.id === 'text-input');
     await page.keyboard.press('Control+a');
     await page.keyboard.press('Backspace');
-    await page.mouse.click(1244, 739); // Apply shared features
+    await clickControl(page, 'button', 'Apply');
     await page.waitForFunction(() => window.runebender.state().modified);
     await fileCommand('Control+s', 'Saved HOIShapes.designspace');
     const optionalTables = await page.evaluate(async master => {
@@ -240,12 +241,7 @@ function readFiles(directory, files = []) {
     assert.deepEqual(await openBox(), deniedEdit, 'the original received the retried edit');
 
     // File → Download Editable Sources is also available while the writable UFO is clean.
-    const menuItem = name => page.locator('#semantics').getByRole('menuitem', { name, exact: true });
-    const clickMenuItem = async name => {
-      const bounds = await menuItem(name).boundingBox();
-      assert.ok(bounds, `the menu shows ${name}`);
-      await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
-    };
+    const clickMenuItem = name => clickControl(page, 'menuitem', name);
     await clickMenuItem('File');
     const [explicitCopy] = await Promise.all([
       page.waitForEvent('download'),

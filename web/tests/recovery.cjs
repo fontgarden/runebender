@@ -1,6 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
+const clickControl = require('./canvas-control.cjs');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -123,7 +124,7 @@ async function verifyLegacyRestore(browser) {
     }, bytes);
     await page.goto(testUrl);
     await page.getByRole('button', { name: 'Recover', exact: true }).click();
-    await page.waitForFunction(() => window.runebender);
+    await page.waitForFunction(() => window.runebender?.state().source === 'HOIShapes.designspace');
     assert.equal(await page.evaluate(() => window.runebender.state().modified), true);
     assert.deepEqual((await openBox(page))[0], [690, 280], 'legacy checkpoints retain the selected drawing master');
     const migrated = await waitForCheckpoint(page, -1);
@@ -336,7 +337,7 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     assert.equal(await dialog.getByRole('radio', { name: /HOIShapes/ }).isChecked(), true,
       'the recovered session is the selected checkpoint');
     await dialog.getByRole('button', { name: 'Recover', exact: true }).click();
-    await reopened.waitForFunction(() => window.runebender);
+    await reopened.waitForFunction(() => window.runebender?.state().source === 'HOIShapes.designspace');
     const recovered = await reopened.evaluate(() => window.runebender.state());
     assert.equal(recovered.source, 'HOIShapes.designspace');
     assert.equal(recovered.modified, true, 'recovery keeps unsaved edits marked dirty');
@@ -352,8 +353,8 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     // Add an unapplied feature draft to the recovered project while the Bold master is active.
     await reopened.keyboard.press('Escape');
     await reopened.waitForFunction(() => window.runebender.state().mode === 'overview');
-    await reopened.mouse.click(1068, 493); // Features disclosure
-    await reopened.mouse.click(1050, 550); // empty features.fea field
+    await clickControl(reopened, 'button', 'Features');
+    await clickControl(reopened, 'textbox', 'OpenType Feature Code');
     await reopened.waitForFunction(() => document.activeElement.id === 'text-input');
     const draft = 'languagesystem DFLT dflt;';
     await reopened.keyboard.type(draft);
@@ -365,13 +366,13 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     await features.setViewportSize({ width: 1280, height: 1024 });
     await features.goto(url);
     await features.getByRole('button', { name: 'Recover', exact: true }).click();
-    await features.waitForFunction(() => window.runebender);
+    await features.waitForFunction(() => window.runebender?.state().source === 'HOIShapes.designspace');
     await features.locator('#app').focus();
     await features.keyboard.press('Control+s');
     await features.waitForFunction(() => window.runebender.state().note.includes('Apply or Revert feature edits'));
     const withDraft = await waitForCheckpoint(features, -1, draft);
-    await features.mouse.click(1068, 493);
-    await features.mouse.click(1140, 921); // Apply shared features
+    await clickControl(features, 'button', 'Features');
+    await clickControl(features, 'button', 'Apply');
     const appliedCheckpoint = await waitForCheckpoint(features, withDraft.revision, null);
     assert.notDeepEqual(appliedCheckpoint.base, withDraft.base, 'applying features refreshes the complete baseline');
     assert.deepEqual(appliedCheckpoint.edits, {}, 'a full replacement clears overlays from the old baseline');
@@ -379,7 +380,7 @@ async function waitForCheckpoint(page, revision, featureDraft) {
     const afterApply = await context.newPage();
     await afterApply.goto(url);
     await afterApply.getByRole('button', { name: 'Recover', exact: true }).click();
-    await afterApply.waitForFunction(() => window.runebender);
+    await afterApply.waitForFunction(() => window.runebender?.state().source === 'HOIShapes.designspace');
     await afterApply.locator('#app').focus();
     const [applied] = await Promise.all([afterApply.waitForEvent('download'), afterApply.keyboard.press('Control+s')]);
     const featureFiles = JSON.parse(execFileSync('python3', ['-c',
