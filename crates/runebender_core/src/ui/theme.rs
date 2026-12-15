@@ -715,6 +715,7 @@ const SURFACE_FALLBACKS: &[(&str, &str)] = &[
     ("panelShadow", "outline"),
     ("backdropTint", "app"),
     ("glyphPreview", "canvas"),
+    ("editCanvas", "canvas"),
     ("gridCellBackground", "panel"),
     ("gridFooterBackground", "gridBackground"),
     ("panelTint", "panel"),

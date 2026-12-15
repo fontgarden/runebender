@@ -52,7 +52,12 @@ impl EditorWidget {
     pub(super) fn paint_canvas(&mut self, painter: &mut Painter<'_>) {
         self.heat.get_mut().begin_frame();
         let pal = self.palette.clone();
-        painter.fill_rect(self.size.to_rect(), pal.canvas);
+        let ground = if self.preview_mode {
+            pal.canvas
+        } else {
+            pal.edit_canvas
+        };
+        painter.fill_rect(self.size.to_rect(), ground);
 
         // Holding Space is both the temporary Hand tool and the standard font
         // editor preview: show the filled design without nodes, handles, grid,

@@ -250,6 +250,8 @@ Optional `roles.gridSelectedGlyphInk` sets the selected glyph preview color inde
 The tile face, neutral caption band, and selected tile face can be set with `surfaces.gridCellBackground`, `surfaces.gridFooterBackground`, and `roles.gridSelectedFill`.
 When omitted, they inherit `surfaces.panel`, `surfaces.gridBackground`, and `roles.cellSelectedFill`, respectively.
 The floating metrics card follows the same mark treatment.
+The drawing surface uses `surfaces.editCanvas`, falling back to `surfaces.canvas` for existing themes.
+Keep `surfaces.canvas` for Space previews, marker halos and comb dividers so their contrast is independent of the drawing surface.
 The inspector outline preview uses `surfaces.glyphPreview`, falling back to `surfaces.canvas` in existing custom themes.
 Gray assigns `baseUi.07` to both surfaces.
 The preview boundary owns a full-strength section keyline inside the scroll viewport.

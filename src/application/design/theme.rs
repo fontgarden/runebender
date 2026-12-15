@@ -142,6 +142,8 @@ pub(crate) struct Palette {
     /// Slider knob fill while focused or dragged.
     pub slider_thumb_active: Color,
     pub canvas: Color,
+    /// Drawing surface independent of the canvas ink used for halos and comb dividers.
+    pub edit_canvas: Color,
     /// Independent surface for the glyph outline preview in the inspector.
     pub glyph_preview: Color,
     /// The proof strip under the edit canvas, one step apart from the canvas.
@@ -277,6 +279,7 @@ impl Palette {
             slider_thumb: color(t.surface("sliderThumb")),
             slider_thumb_active: color(t.surface("sliderThumbActive")),
             canvas: color(t.surface("canvas")),
+            edit_canvas: color(t.surface("editCanvas")),
             width_colors: t.width_colors(),
             comb_stops: [
                 stop("combLow", "blue"),
@@ -981,6 +984,21 @@ mod tests {
                 "{id}: proof focus"
             );
         }
+    }
+
+    #[test]
+    fn editing_ground_separates_dark_keylines_and_preserves_legacy_themes() {
+        let pal = Palette::load("dark-gray");
+        let ground = pal.edit_canvas.discard_alpha().relative_luminance();
+        for ink in [
+            pal.comb_keyline(),
+            pal.role("designGridCoarse"),
+            pal.metrics_line(),
+        ] {
+            assert!(ground > ink.discard_alpha().relative_luminance());
+        }
+        let legacy = Palette::load("dark");
+        assert_eq!(legacy.edit_canvas, legacy.canvas);
     }
 
     #[test]

@@ -97,7 +97,7 @@ fn smoothstep(t: f64) -> f64 {
 
 /// The design grid's coarse and fine opacity at this zoom.
 pub(super) fn grid_alphas(zoom: f64, lines: bool) -> (f64, f64) {
-    let start = if lines { 0.8 } else { 0.6 };
+    let start = if lines { 0.8 } else { 0.5 };
     (
         smoothstep((zoom - start) / start),
         smoothstep((zoom - 8.0) / 8.0),

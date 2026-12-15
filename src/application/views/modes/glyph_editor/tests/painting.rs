@@ -213,7 +213,8 @@ fn grid_dots_keep_their_colored_clearance_inside_point_markers() {
 #[test]
 fn design_grid_coarse_dots_fade_in_before_one_to_one() {
     assert_eq!(grid_alphas(0.8, true), (0.0, 0.0));
-    assert_eq!(grid_alphas(0.6, false), (0.0, 0.0));
+    assert_eq!(grid_alphas(0.5, false), (0.0, 0.0));
+    assert!(grid_alphas(0.75, false).0 >= 0.5);
     assert!(grid_alphas(1.0, false).0 > 0.7);
     assert_eq!(grid_alphas(1.2, false), (1.0, 0.0));
     assert_eq!(grid_alphas(8.0, false), (1.0, 0.0));
