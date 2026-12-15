@@ -16,6 +16,8 @@
 //! outside MCP client reads the same definitions, so the two
 //! ways of driving the editor cannot drift apart.
 
+pub(super) const ANALYZE_GLYPH_DESCRIPTION: &str = "Measure one glyph or proposal layer without changing it. Returns the revision, narrowest stem and bar, ink spans, stroke_width sections with contact positions and sample kind, unpaired_cells at ambiguous joins, signed curvature peak and events, unresolved segments, node continuity, grid fit, mark label and compatibility with other masters. Check read_glyph for points and signed joins. Inspect a filled proof before proposing changes.";
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -122,14 +124,7 @@ pub fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "analyze_glyph".into(),
-            description: "Measures one glyph without changing it: narrowest stem and \
-                          bar, ink spans, stroke_width sections with endpoints, width and stroke_direction, unpaired_cells at ambiguous joins, node continuity with kinks and G1 curve joins \
-                          listed, points on the 8, 4 and 2 unit grids, the mark label, \
-                          and point-structure compatibility with the same glyph in every \
-                          other master with a reason. Use it for any question about \
-                          weight, stems, smoothness, grid fit or interpolation; quote \
-                          its numbers rather than deriving them from read_glyph points."
-                .into(),
+            description: ANALYZE_GLYPH_DESCRIPTION.into(),
             parameters: params(
                 json!({
                     "glyph": { "type": "string", "description": "The glyph name." },

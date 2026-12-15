@@ -9,6 +9,7 @@
 
 use masonry::imaging::{PaintShape, Painter};
 use masonry::kurbo::Stroke;
+use runebender::analysis::curve::GLevel;
 use runebender::font::{LayerPointType, PreviewContour};
 use xilem::Color;
 
@@ -221,12 +222,20 @@ pub(crate) fn paint_continuity_ring(
     pal: &Palette,
     center: kurbo::Point,
     widths: Widths,
+    level: GLevel,
 ) {
-    let ring = kurbo::Circle::new(center, widths.continuity_radius());
-    let ink = Ink {
-        ring: pal
+    let hue = match level {
+        GLevel::Corner => return,
+        GLevel::Kink => pal.role("continuityKink"),
+        GLevel::G1 => pal.role("continuityG1"),
+        GLevel::G1Line => pal.role("continuityLine"),
+        GLevel::G2 | GLevel::G3 => pal
             .point_outline
             .unwrap_or_else(|| PointKind::Corner.hue(pal)),
+    };
+    let ring = kurbo::Circle::new(center, widths.continuity_radius());
+    let ink = Ink {
+        ring: hue,
         interior: pal.canvas,
         separator: Some(pal.canvas),
     };

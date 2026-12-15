@@ -274,8 +274,8 @@ pub(crate) struct EditorWidget {
     /// so a zoom or hover repaint does not rebuild and re-upload a 512 px image.
     sketch_image: Option<(u64, u32, ImageData)>,
     heat: std::cell::RefCell<thickness::HeatCache>,
-    /// Reference curvature for this layer while the comb is visible.
-    comb_peak: Option<f64>,
+    /// Geometry and reference for this layer while the comb is visible.
+    comb: CombCache,
     /// The design grid's dots for the coarse and fine levels, kept between frames.
     /// Each holds the dots for one zoom and canvas size; panning only moves them.
     grid_dots: std::cell::RefCell<[Option<(GridDotsKey, kurbo::BezPath)>; 2]>,
@@ -619,3 +619,11 @@ impl Widget for EditorWidget {
 
 #[cfg(test)]
 mod tests;
+
+/// Reuse curve analysis across pans, zooms, and pointer movement.
+#[derive(Default)]
+struct CombCache {
+    curves: Vec<Vec<runebender::analysis::curve::Cubic>>,
+    profile: runebender::analysis::curve::CurvatureProfile,
+    reference: Option<f64>,
+}

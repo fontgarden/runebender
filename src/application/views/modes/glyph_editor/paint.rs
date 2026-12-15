@@ -253,7 +253,7 @@ impl EditorWidget {
                 let fill = if hovered { pal.role("selection") } else { ink };
                 painter.fill(&*sort.outline, fill).transform(affine).draw();
                 if fixed_scale && !hovered {
-                    self.paint_heat(painter, &sort.outline, affine, false);
+                    let _ = self.paint_heat(painter, &sort.outline, affine, false);
                 }
             }
         }
@@ -470,11 +470,11 @@ impl EditorWidget {
         affine: Affine,
         strength: f64,
     ) {
-        // 8-unit intersection once the zoom passes 0.8x, and a finer
+        // 8-unit intersection once the zoom passes 0.6x, and a finer
         // 2-unit dot past 8x. Dot sizes share the point-marker scale,
         // keeping the colored space inside markers proportional at every zoom.
         let zoom = self.session.viewport.zoom;
-        let (mid, close) = grid_alphas(zoom);
+        let (mid, close) = grid_alphas(zoom, self.view.grid_lines);
         if mid > 0.0 {
             let inv = affine.inverse();
             let a = inv * Point::new(0.0, 0.0);
@@ -813,28 +813,35 @@ impl EditorWidget {
     }
 
     pub(super) fn comb_samples(&mut self) -> Vec<Vec<CombSample>> {
-        use runebender::analysis::curve::{cubics_from_layer, curvature_comb, max_curvature};
+        use runebender::analysis::curve::{CurvatureProfile, cubics_from_layer};
 
         let Some(layer) = self.session.current_layer() else {
             return Vec::new();
         };
-        let cubics = cubics_from_layer(layer);
-        let peak = self.comb_peak.unwrap_or_else(|| max_curvature(&cubics));
-        if peak <= 1e-12 {
-            // Allow a straight-only layer to acquire its first curve.
-            return Vec::new();
+        let curves = cubics_from_layer(layer);
+        if self.comb.curves != curves {
+            self.comb.profile = CurvatureProfile::new(&curves);
+            self.comb.curves = curves;
         }
-        self.comb_peak = Some(peak);
-        // 35% of the former 74-unit peak. Flip the normal without changing tooth length.
-        let gain = if self.view.comb_flipped { -0.35 } else { 0.35 };
-        curvature_comb(&cubics, gain, 74.0 / peak, false, 16)
+        let profile = &self.comb.profile;
+        // Keep the scale steady through a drag, even if its peak moves.
+        let reference = self.comb.reference.unwrap_or_else(|| profile.reference());
+        if reference > 0. {
+            self.comb.reference = Some(reference);
+        }
+        profile.comb(
+            self.session.viewport.zoom,
+            reference,
+            false,
+            self.view.comb_flipped,
+        )
     }
 
     /// Draw above the ink and heat field so both sides remain visible.
     fn paint_curvature_comb(&mut self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
         if self.view.comb {
             let strips = self.comb_samples();
-            let Some(maxk) = self.comb_peak else {
+            let Some(maxk) = self.comb.reference else {
                 return;
             };
             // Paint all the faces first. Each shared rib belongs to a single
@@ -849,7 +856,19 @@ impl EditorWidget {
                     quad.line_to(affine * pair[0].outer);
                     quad.close_path();
                     let k = (pair[0].kappa.abs() + pair[1].kappa.abs()) * 0.5 / maxk;
-                    painter.fill(&quad, pal.comb_fill(k)).draw();
+                    // Reserve pink for peaks and spread the lower half across blue.
+                    painter.fill(&quad, pal.comb_fill(k * k)).draw();
+                    // An inset line distinguishes positive curvature even if both
+                    // sides of a join have exactly the same height and hue.
+                    if pair[0].kappa + pair[1].kappa > 0. {
+                        let inset = |s: CombSample| {
+                            let outer = affine * s.outer;
+                            let v = affine * s.on - outer;
+                            outer + v * (3. * pal.stroke / v.hypot().max(6. * pal.stroke))
+                        };
+                        ribs.move_to(inset(pair[0]));
+                        ribs.line_to(inset(pair[1]));
+                    }
                 }
                 for sample in strip {
                     ribs.move_to(affine * sample.on);
@@ -874,15 +893,27 @@ impl EditorWidget {
             pal.outline_fill()
         };
         painter.fill(&outline, fill).draw();
-        if self.view.thickness && self.interp.is_none() {
+        let probe = if self.view.thickness && self.interp.is_none() {
             let mut ink = self.session.outline();
             ink.extend(self.session.components.elements().iter().copied());
-            self.paint_heat(painter, &ink, affine, true);
-        }
+            self.paint_heat(painter, &ink, affine, true)
+        } else {
+            None
+        };
         self.paint_curvature_comb(painter, pal, affine);
+        // The canvas-colored ribs need a contrasting base when the heat fill is off.
+        let edge = if self.view.comb && self.view.thickness {
+            pal.comb_keyline()
+        } else {
+            pal.role("pathStroke")
+        };
         painter
-            .stroke(&outline, &Stroke::new(pal.stroke), pal.role("pathStroke"))
+            .stroke(&outline, &Stroke::new(pal.stroke), edge)
             .draw();
+        // Keep both ends of a measurement above the comb and below editable points.
+        if let Some(map) = probe {
+            self.paint_width_guides(painter, affine, &map);
+        }
         if self.tool == Tool::Select
             && self.session.selection.len() >= 2
             && let Some(layer) = self.session.current_layer()
@@ -1032,7 +1063,8 @@ impl EditorWidget {
         window: marks::GridWindow,
         grid_color: xilem::Color,
     ) {
-        let (coarse_alpha, fine_alpha) = grid_alphas(self.session.viewport.zoom);
+        let (coarse_alpha, fine_alpha) =
+            grid_alphas(self.session.viewport.zoom, self.view.grid_lines);
         let (coarse_dot, fine_dot) = point_grid_dot_sizes(self.session.viewport.zoom);
         for (spacing, alpha, dot_size, line_width) in [
             (8.0, coarse_alpha, coarse_dot, POINT_GRID_COARSE_LINE_WIDTH),
@@ -1147,9 +1179,7 @@ impl EditorWidget {
             return;
         }
         for node in self.session.continuity() {
-            if !matches!(node.level, runebender::analysis::curve::GLevel::Corner) {
-                point_marker::paint_continuity_ring(painter, pal, affine * node.at, widths);
-            }
+            point_marker::paint_continuity_ring(painter, pal, affine * node.at, widths, node.level);
         }
     }
 

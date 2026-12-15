@@ -662,7 +662,7 @@ mod layer_tests {
             .join("tests/fixtures/core/Core.designspace");
         let mut app = Workspace::open(&fixture).unwrap();
         app.open_glyph(app.font.index_of("A").unwrap());
-        assert!(!app.collapsed.contains("Editor Layers"));
+        assert!(app.collapsed.contains("Editor Layers"));
         assert!(!app.collapsed.contains("Axes"));
         assert!(app.underlay().comparison_anchors.is_empty());
 

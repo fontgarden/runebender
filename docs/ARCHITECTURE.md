@@ -162,6 +162,7 @@ Each directory under `src` has one row.
 | Directory | Contents |
 |---|---|
 | `crates/runebender_core/src/analysis` | Read-only font measurements and reports. |
+| `crates/runebender_core/src/analysis/curve` | Signed curvature, extrema and arc length for the editor, proofs and agent reports. |
 | `crates/runebender_core/src/analysis/thickness` | Opposing edge pairs, master calibration, probes and width maps shared by the editor, CLI and agents. |
 | `src/application` | The executable. `src/application/mod.rs` lists the modules. |
 | `src/application/command` | Shared tool, panel and preview choices used by commands and launch settings. |

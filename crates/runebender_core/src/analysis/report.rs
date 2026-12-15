@@ -237,7 +237,7 @@ pub fn analyze_project_font(
             empty += 1;
             continue;
         }
-        let report = analyze_layer(layer);
+        let report = layer_summary(layer, &curve::cubics_from_layer(layer));
         let count = |path: &[&str]| -> usize {
             let mut value = &report;
             for key in path {
@@ -383,6 +383,38 @@ fn point_counts(layer: LayerView<'_>) -> Value {
 
 /// The numbers of one layer on its own.
 pub fn analyze_layer(layer: LayerView<'_>) -> Value {
+    let cubics = curve::cubics_from_layer(layer);
+    let mut result = layer_summary(layer, &cubics);
+    let profile = curve::CurvatureProfile::new(&cubics);
+    let encode = |f: &curve::Feature| {
+        json!({
+            "kind": f.kind, "contour": f.contour, "segment": f.segment,
+            "t": f.t, "at": [f.at.x, f.at.y], "kappa": f.kappa,
+        })
+    };
+    let unresolved = profile
+        .features
+        .iter()
+        .filter(|f| f.kappa.is_none())
+        .count();
+    // A whole-font audit needs only the summary. Bound the per-glyph detail
+    // and put singularities and changes of bend before local extrema.
+    let events = ["unresolved", "inflection", "extremum"]
+        .into_iter()
+        .flat_map(|kind| profile.features.iter().filter(move |f| f.kind == kind));
+    let count = events.clone().count();
+    result["revision"] = json!(crate::font::edit_batch::canonical_glyph_revision(layer).ok());
+    result["max_curvature"] = json!(profile.peak().and_then(|f| f.kappa).unwrap_or(0.));
+    result["curvature"] = json!({
+        "units": "1/font_unit", "reference": profile.reference(),
+        "peak": profile.peak().map(encode), "unresolved_segments": unresolved,
+        "events": events.take(32).map(encode).collect::<Vec<_>>(),
+        "omitted_events": count.saturating_sub(32),
+    });
+    result
+}
+
+fn layer_summary(layer: LayerView<'_>, cubics: &[Vec<curve::Cubic>]) -> Value {
     let (stem, bar) = dimensions::stem_and_bar_from_layer(layer);
     let filled = glyph_paths::ordinary_layer_contours_to_bezpath(layer);
     let mut spans: Vec<Value> = measure::ordinary_layer_measurements(layer)
@@ -402,8 +434,7 @@ pub fn analyze_layer(layer: LayerView<'_>) -> Value {
     spans.sort_by_key(|span| span["length"].as_i64().unwrap_or_default());
     spans.truncate(64);
 
-    let cubics = curve::cubics_from_layer(layer);
-    let nodes = curve::node_continuity(&cubics);
+    let nodes = curve::node_continuity(cubics);
     let count = |level: GLevel| nodes.iter().filter(|n| n.level == level).count();
     let issues: Vec<Value> = nodes
         .iter()
@@ -482,7 +513,6 @@ pub fn analyze_layer(layer: LayerView<'_>) -> Value {
             "g3": count(GLevel::G3),
             "issues": issues,
         },
-        "max_curvature": curve::max_curvature(&cubics),
         "grid": grid,
         "mark": layer.mark_label().ok().flatten(),
         "mark_color": layer.mark_color().ok().flatten().map(|c| [c.red, c.green, c.blue, c.alpha]),

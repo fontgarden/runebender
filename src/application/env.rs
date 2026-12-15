@@ -129,7 +129,7 @@ pub(crate) const VARIABLES: &[Variable] = &[
     variable(
         "RUNEBENDER_VIEW",
         "<option,...>",
-        "Turn on canvas view options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`.",
+        "Override the default comb, stroke width and continuity overlays with a list of canvas options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`.",
     ),
     variable(
         "RUNEBENDER_THICKNESS_REFERENCE",
@@ -769,7 +769,13 @@ impl LaunchOptions {
 
 /// The canvas view options that a comma-separated list of names turns on.
 fn view_options(spec: Option<&str>) -> ViewOptions {
-    let mut view = ViewOptions::default();
+    // An explicit list replaces the startup overlays for reproducible captures.
+    let mut view = ViewOptions {
+        comb: spec.is_none(),
+        thickness: spec.is_none(),
+        continuity: spec.is_none(),
+        ..ViewOptions::default()
+    };
     for name in spec
         .into_iter()
         .flat_map(|spec| spec.split(','))
@@ -1094,7 +1100,8 @@ mod tests {
         assert_eq!(options.tool, Tool::Select);
         assert!(options.show_background);
         assert_eq!(options.preview_blur, 0.0);
-        assert!(options.view == ViewOptions::default());
+        assert!(options.view.comb && options.view.thickness && options.view.continuity);
+        assert!(!options.view.maintain_g2);
         assert_eq!(options.chat_sample, None);
         assert_eq!(options.script_draft, None);
     }

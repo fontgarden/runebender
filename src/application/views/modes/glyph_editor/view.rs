@@ -218,7 +218,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
             sketch: self.sketch.clone(),
             sketch_source: self.sketch_source,
             sketch_image: None,
-            comb_peak: None,
+            comb: CombCache::default(),
             heat: std::cell::RefCell::new(thickness::HeatCache::for_view(
                 ctx,
                 self.view.synchronous_analysis,
@@ -307,7 +307,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
         }
         if !Arc::ptr_eq(&self.session, &prev.session) {
             if self.session.canonical_address() != prev.session.canonical_address() {
-                element.widget.comb_peak = None;
+                element.widget.comb = CombCache::default();
                 element.widget.field = None;
                 element.widget.ai_box = None;
                 element.widget.ai_hover = None;
@@ -396,7 +396,7 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
         }
         if self.view != prev.view {
             if !self.view.comb {
-                element.widget.comb_peak = None;
+                element.widget.comb = CombCache::default();
             }
             element.widget.view = self.view;
             dirty = true;

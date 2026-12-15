@@ -443,7 +443,7 @@ Most of them exist for captures, but each one also applies to a window unless it
 | `RUNEBENDER_EXPORT=1` | Open the native Export Font inspector. |
 | `RUNEBENDER_RAIL=<ai\|chat\|scripts\|shapes>` | Open this tool pane. |
 | `RUNEBENDER_TOOL=<interpolation\|hand\|metaball\|measure\|label\|text\|sketch\|shapes>` | Start with this tool instead of the selection tool. |
-| `RUNEBENDER_VIEW=<option,...>` | Turn on canvas view options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`. |
+| `RUNEBENDER_VIEW=<option,...>` | Override the default comb, stroke width and continuity overlays with a list of canvas options: `comb`, `stroke_width` (or `thickness`), `ink_thickness`, `continuity`, `colorize`, `handles`, `segments`, `bearings`, `popcount`, `components`. |
 | `RUNEBENDER_THICKNESS_REFERENCE=<units>` | Override the master reference width in font units for both heatmaps. |
 | `RUNEBENDER_COMPONENT=<n>` | Open the open glyph's component at index `n` in place, inside its composite. |
 | `RUNEBENDER_AXIS=wght=500,wdth=80` | Set the design-space location. |

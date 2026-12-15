@@ -128,10 +128,9 @@ thicknessThick = "oklch(0.825 0.137 69)"
 # Hatched ink has no reliable pair of opposing edges.
 thicknessUnpaired = "oklch(0.57 0.105 10)"
 thicknessHatch = "oklch(0.715 0.095 24)"
-thicknessGuide = "oklch(0.90 0.155 154)"
-combLow = "oklch(0.51 0.13 277)"
-combMid = "oklch(0.65 0.12 260)"
-combHigh = "oklch(0.79 0.10 226)"
+combLow = "oklch(0.51 0.14 253)"
+combMid = "oklch(0.65 0.14 300)"
+combHigh = "oklch(0.79 0.14 349)"
 # The selected glyph tile uses a lighter neutral outline.
 gridSelected = "baseUi.08"
 gridSelectedGlyphInk = "oklch(0.780 0 0)"

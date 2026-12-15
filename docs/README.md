@@ -17,6 +17,7 @@
 - [MCP setup](https://runebender.org/docs/mcp.html)
 - [Google Antigravity walkthrough](guides/ANTIGRAVITY.md)
 - [Editing with Gemini](guides/GEMINI.md)
+- [Curve quality and stroke width](guides/AGENT-CURVES.md)
 - [Spacing and kerning review](guides/AGENT-SPACING.md)
 - [Local AI setup](https://runebender.org/docs/local-ai-setup.html)
 - [Model packages](guides/LOCAL-MODELS.md)

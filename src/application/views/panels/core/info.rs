@@ -78,9 +78,12 @@ fn smart_component_group(app: &Workspace) -> Option<Group> {
 }
 
 pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    let editing = matches!(app.mode, Mode::Editor(_));
     recipes::panel_stack((
-        axes_section(app),
+        editing.then(|| coordinates_section(app)),
+        (!editing).then(|| axes_section(app)).flatten(),
         masters_section(app),
+        editing.then(|| axes_section(app)).flatten(),
         inspector_sections(app),
     ))
 }
@@ -92,59 +95,133 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     }
     let pal = &app.palette;
     let editing = matches!(app.mode, Mode::Editor(_));
+    // Review and launch commands can request a contextual section explicitly.
+    let requested = |key: &str| editing && !app.collapsed.contains(key);
     let nodes = matches!(app.mode, Mode::Graph);
     let neural = app.font.project.is_neural();
     let show_multi_mark = !editing && !app.multi_selected.is_empty();
-    let mut facts = Vec::new();
-    if editing {
-        facts.push(("Points".into(), app.session.point_count().to_string()));
-        facts.push(("Selected".into(), app.selected_points().to_string()));
-    } else if show_multi_mark {
-        facts.push(("Selected".into(), app.multi_selected.len().to_string()));
-    }
-    let mut groups = Vec::new();
-    let mut fields = Vec::new();
-    if !facts.is_empty() {
-        fields.push(Row::KeyValue(facts));
-    }
-    if editing {
-        fields.push(Row::field(
-            TextField::new(
-                "Name",
-                "Name",
-                app.inspector.name_buf.clone(),
-                |app, value| app.inspector.name_buf = value,
-            )
-            .on_enter(|app, value| {
-                app.inspector.name_buf = value;
-                app.commit_rename();
-            }),
-        ));
-        if !neural {
+    let glyph_section = (!editing || requested("Editor Glyph")).then(|| {
+        let mut facts = Vec::new();
+        if editing {
+            facts.push(("Points".into(), app.session.point_count().to_string()));
+            facts.push(("Selected".into(), app.selected_points().to_string()));
+        } else if show_multi_mark {
+            facts.push(("Selected".into(), app.multi_selected.len().to_string()));
+        }
+        let mut groups = Vec::new();
+        let mut fields = Vec::new();
+        if !facts.is_empty() {
+            fields.push(Row::KeyValue(facts));
+        }
+        if editing {
+            fields.push(Row::field(
+                TextField::new(
+                    "Name",
+                    "Name",
+                    app.inspector.name_buf.clone(),
+                    |app, value| app.inspector.name_buf = value,
+                )
+                .on_enter(|app, value| {
+                    app.inspector.name_buf = value;
+                    app.commit_rename();
+                }),
+            ));
+            if !neural {
+                fields.extend([
+                    Row::field(
+                        TextField::new(
+                            "Unicode",
+                            "Unicode",
+                            app.inspector.unicode_buf.clone(),
+                            |app, value| app.inspector.unicode_buf = value,
+                        )
+                        .on_enter(Workspace::set_unicode_from_buf),
+                    ),
+                    Row::FieldRow {
+                        caption: "Kerning Groups (L · R)",
+                        fields: [
+                            TextField::new(
+                                "",
+                                "",
+                                app.inspector.kern1_buf.clone(),
+                                |app, value| {
+                                    app.inspector.kern1_buf = value;
+                                },
+                            )
+                            .on_enter(|app, value| app.set_kern_group(true, value)),
+                            TextField::new(
+                                "",
+                                "",
+                                app.inspector.kern2_buf.clone(),
+                                |app, value| {
+                                    app.inspector.kern2_buf = value;
+                                },
+                            )
+                            .on_enter(|app, value| app.set_kern_group(false, value)),
+                        ],
+                        third: None,
+                    },
+                    Row::FieldRow {
+                        caption: "",
+                        fields: [
+                            TextField::new(
+                                "Width",
+                                "Width",
+                                app.inspector.advance_buf.clone(),
+                                |app, value| app.inspector.advance_buf = value,
+                            )
+                            .on_enter(Workspace::set_advance_from_buf),
+                            TextField::new(
+                                "LSB",
+                                "LSB",
+                                app.inspector.lsb_buf.clone(),
+                                |app, value| app.inspector.lsb_buf = value,
+                            )
+                            .on_enter(Workspace::set_lsb_from_buf),
+                        ],
+                        third: Some(
+                            TextField::new(
+                                "RSB",
+                                "RSB",
+                                app.inspector.rsb_buf.clone(),
+                                |app, value| app.inspector.rsb_buf = value,
+                            )
+                            .on_enter(Workspace::set_rsb_from_buf),
+                        ),
+                    },
+                    Row::FieldRow {
+                        caption: "Vertical (V-Adv · V-Org)",
+                        fields: [
+                            TextField::new(
+                                "V-Adv",
+                                "—",
+                                app.inspector.v_advance_buf.clone(),
+                                |app, value| app.inspector.v_advance_buf = value,
+                            )
+                            .on_enter(Workspace::set_v_advance_from_buf),
+                            TextField::new(
+                                "V-Org",
+                                "—",
+                                app.inspector.v_origin_buf.clone(),
+                                |app, value| app.inspector.v_origin_buf = value,
+                            )
+                            .on_enter(Workspace::set_v_origin_from_buf),
+                        ],
+                        third: None,
+                    },
+                ]);
+            }
+        } else if app.selected.is_some() {
             fields.extend([
                 Row::field(
                     TextField::new(
-                        "Unicode",
-                        "Unicode",
-                        app.inspector.unicode_buf.clone(),
-                        |app, value| app.inspector.unicode_buf = value,
+                        "Glyph name",
+                        "Glyph name",
+                        app.inspector.name_buf.clone(),
+                        |app, value| app.inspector.name_buf = value,
                     )
-                    .on_enter(Workspace::set_unicode_from_buf),
+                    .on_enter(Workspace::overview_rename),
                 ),
-                Row::FieldRow {
-                    caption: "Kerning Groups (L · R)",
-                    fields: [
-                        TextField::new("", "", app.inspector.kern1_buf.clone(), |app, value| {
-                            app.inspector.kern1_buf = value;
-                        })
-                        .on_enter(|app, value| app.set_kern_group(true, value)),
-                        TextField::new("", "", app.inspector.kern2_buf.clone(), |app, value| {
-                            app.inspector.kern2_buf = value;
-                        })
-                        .on_enter(|app, value| app.set_kern_group(false, value)),
-                    ],
-                    third: None,
-                },
                 Row::FieldRow {
                     caption: "",
                     fields: [
@@ -154,105 +231,48 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                             app.inspector.advance_buf.clone(),
                             |app, value| app.inspector.advance_buf = value,
                         )
-                        .on_enter(Workspace::set_advance_from_buf),
+                        .on_enter(Workspace::overview_set_advance),
                         TextField::new(
-                            "LSB",
-                            "LSB",
-                            app.inspector.lsb_buf.clone(),
-                            |app, value| app.inspector.lsb_buf = value,
+                            "Unicode",
+                            "Unicode",
+                            app.inspector.unicode_buf.clone(),
+                            |app, value| app.inspector.unicode_buf = value,
                         )
-                        .on_enter(Workspace::set_lsb_from_buf),
-                    ],
-                    third: Some(
-                        TextField::new(
-                            "RSB",
-                            "RSB",
-                            app.inspector.rsb_buf.clone(),
-                            |app, value| app.inspector.rsb_buf = value,
-                        )
-                        .on_enter(Workspace::set_rsb_from_buf),
-                    ),
-                },
-                Row::FieldRow {
-                    caption: "Vertical (V-Adv · V-Org)",
-                    fields: [
-                        TextField::new(
-                            "V-Adv",
-                            "—",
-                            app.inspector.v_advance_buf.clone(),
-                            |app, value| app.inspector.v_advance_buf = value,
-                        )
-                        .on_enter(Workspace::set_v_advance_from_buf),
-                        TextField::new(
-                            "V-Org",
-                            "—",
-                            app.inspector.v_origin_buf.clone(),
-                            |app, value| app.inspector.v_origin_buf = value,
-                        )
-                        .on_enter(Workspace::set_v_origin_from_buf),
+                        .on_enter(Workspace::overview_set_unicode),
                     ],
                     third: None,
                 },
             ]);
         }
-    } else if app.selected.is_some() {
-        fields.extend([
-            Row::field(
-                TextField::new(
-                    "Glyph name",
-                    "Glyph name",
-                    app.inspector.name_buf.clone(),
-                    |app, value| app.inspector.name_buf = value,
-                )
-                .on_enter(Workspace::overview_rename),
-            ),
-            Row::FieldRow {
-                caption: "",
-                fields: [
-                    TextField::new(
-                        "Width",
-                        "Width",
-                        app.inspector.advance_buf.clone(),
-                        |app, value| app.inspector.advance_buf = value,
-                    )
-                    .on_enter(Workspace::overview_set_advance),
-                    TextField::new(
-                        "Unicode",
-                        "Unicode",
-                        app.inspector.unicode_buf.clone(),
-                        |app, value| app.inspector.unicode_buf = value,
-                    )
-                    .on_enter(Workspace::overview_set_unicode),
-                ],
-                third: None,
+        if !fields.is_empty() {
+            groups.push(Group::new("", fields));
+        }
+        if show_multi_mark {
+            groups.push(Group::new("Color", vec![mark_row(app)]));
+        }
+        section_of_with_header_height(
+            app,
+            if editing { "Editor Glyph" } else { "Glyph" },
+            "Glyph",
+            groups,
+            if nodes && app.collapsed.contains("Glyph") {
+                design::node_section_header(pal)
+            } else {
+                pal.layout.row_height
             },
-        ]);
-    }
-    if !fields.is_empty() {
-        groups.push(Group::new("", fields));
-    }
-    if editing && let Some(smart_group) = smart_component_group(app) {
-        groups.push(smart_group);
-    }
-    if show_multi_mark {
-        groups.push(Group::new("Color", vec![mark_row(app)]));
-    }
-    let glyph_section = section_of_with_header_height(
-        app,
-        if editing { "Editor Glyph" } else { "Glyph" },
-        "Glyph",
-        groups,
-        if nodes && app.collapsed.contains("Glyph") {
-            design::node_section_header(pal)
-        } else {
-            pal.layout.row_height
-        },
-    )
-    .mount();
+        )
+        .mount()
+    });
     Either::B(recipes::panel_stack((
         // Edit tools precede the glyph's own properties.
         recipes::panel_stack((
             (editing && app.tool == Tool::Pen).then(|| pen_section(app)),
+            editing
+                .then(|| smart_component_group(app))
+                .flatten()
+                .map(|group| {
+                    recipes::section_of(app, "Component", "Component", vec![group]).mount()
+                }),
             editing.then(|| anchor_section(app)).flatten(),
             // The picture's properties belong to the picture: they show while it is selected.
             (editing && app.session.image_selected && app.image_frame().is_some())
@@ -268,17 +288,18 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             (editing && app.tool == Tool::AiShape).then(|| super::super::ai_shapes::panel(app)),
             (editing && app.tool == Tool::Metaball).then(|| super::super::metaballs::panel(app)),
             (editing && app.tool == Tool::Sketch).then(|| super::super::sketch::panel(app)),
-            editing.then(|| coordinates_section(app)),
             editing.then(|| curves_section(app)),
-            (editing && !app.font.project.is_neural()).then(|| super::live_proof::section(app)),
+            (requested(super::live_proof::KEY) && !app.font.project.is_neural())
+                .then(|| super::live_proof::section(app)),
         )),
         editing.then(|| transformations_section(app)),
         editing.then(|| path_operations_section(app)),
         glyph_section,
         editing.then(|| layers_section(app)),
-        editing.then(|| background_section(app)),
-        editing.then(|| recipes::panel_stack((mark_section(app), shaping_section(app)))),
-        editing.then(|| related_section(app)),
+        requested("Background").then(|| background_section(app)),
+        requested("Mark").then(|| mark_section(app)),
+        requested("Shaping").then(|| shaping_section(app)),
+        requested("Related").then(|| related_section(app)),
         // One column for three sections: the panel's tuple is at
         // Xilem's sixteen-child limit, so the overview's first
         // three sections share a slot. Same region as the panel,

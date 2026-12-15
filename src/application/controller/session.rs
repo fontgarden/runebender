@@ -2912,7 +2912,7 @@ impl Workspace {
             self.collapsed.extend(
                 [
                     "Proof",
-                    "Transformations",
+                    "Editor Layers",
                     "Path Operations",
                     "Background",
                     "Mark",
@@ -2925,9 +2925,6 @@ impl Workspace {
                 ]
                 .map(Cow::Borrowed),
             );
-            if self.font.master_count() == 1 {
-                self.collapsed.insert(Cow::Borrowed("Editor Layers"));
-            }
         }
         self.mode = Mode::Editor(index);
     }

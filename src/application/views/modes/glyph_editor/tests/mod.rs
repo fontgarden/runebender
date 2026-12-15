@@ -74,7 +74,7 @@ fn widget() -> EditorWidget {
         sketch_source: 0,
         sketch_image: None,
         heat: std::cell::RefCell::default(),
-        comb_peak: None,
+        comb: CombCache::default(),
         grid_dots: std::cell::RefCell::default(),
         preview_mode: false,
         ghosts: Arc::new(Vec::new()),

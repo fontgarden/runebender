@@ -165,10 +165,9 @@ thicknessThick = "rainbow.red.base"
 # Hatched ink has no reliable pair of opposing edges.
 thicknessUnpaired = "oklch(0.675 0.084 17)"
 thicknessHatch = "oklch(0.525 0.093 6)"
-thicknessGuide = "oklch(0.34 0.075 158)"
-combLow = "oklch(0.50 0.09 226)"
-combMid = "oklch(0.42 0.12 255)"
-combHigh = "oklch(0.34 0.14 273)"
+combLow = "oklch(0.50 0.14 253)"
+combMid = "oklch(0.42 0.14 300)"
+combHigh = "oklch(0.34 0.14 349)"
 # Dark Agent Proof page; independent of the glyph fill.
 proofDarkBackground = "baseUi.01"
 # Outlines of other layers and masters behind the layer being edited. Dark blue, so they

@@ -16,6 +16,10 @@
 //! unit-tests on native `cargo test`. Formulas verified against Simon Cozens'
 //! `SuperTool` and Linus Romer's Curvatura.
 
+mod profile;
+pub use profile::CurvatureProfile;
+pub(crate) use profile::Feature;
+
 use crate::analysis::measure::popcount;
 use crate::font::LayerView;
 use crate::outline::glyph_paths::round_units;
@@ -250,9 +254,7 @@ pub enum GLevel {
     /// A node marked smooth whose tangents don't line up: a kink,
     /// and a defect.
     Kink,
-    /// A line↔curve smooth join: G1 is the best achievable, because
-    /// curvature must jump from 0 to κ. Intended and acceptable, as
-    /// when a stem meets a bowl.
+    /// A tangent line and curve with a curvature jump, often deliberate.
     G1Line,
     /// Tangent-continuous only, curve↔curve: a harmonize candidate.
     G1,
@@ -331,16 +333,23 @@ fn classify(in_seg: &Cubic, out_seg: &Cubic) -> GLevel {
     if in_seg.straight && out_seg.straight {
         return GLevel::G2;
     }
-    // A line meeting a curve can only reach G1 (curvature jumps 0→κ); that is
-    // the intended best, not a defect.
-    if in_seg.straight || out_seg.straight {
-        return GLevel::G1Line;
-    }
     let ki = in_seg.curvature_end();
     let ko = out_seg.curvature_start();
     let denom = ki.abs().max(ko.abs()).max(1e-6);
-    let rel = (ki - ko).abs() / denom;
-    if rel > G2_REL_TOL {
+    let matches = (ki - ko).abs() / denom <= G2_REL_TOL;
+    if in_seg.straight || out_seg.straight {
+        let handle = if in_seg.straight {
+            out_seg.p1 - out_seg.p0
+        } else {
+            in_seg.p3 - in_seg.p2
+        };
+        return if matches && handle.hypot() >= 1e-9 {
+            GLevel::G2
+        } else {
+            GLevel::G1Line
+        };
+    }
+    if !matches {
         return GLevel::G1;
     }
     let (Some(dki), Some(dko)) = (
@@ -422,21 +431,12 @@ pub fn curvature_comb(
     strips
 }
 
-/// Peak |κ| across all curved segments, for auto-scaling the comb so the
-/// tallest rib is a readable height.
+/// Largest resolved magnitude across endpoints and interior extrema.
 pub fn max_curvature(contours: &[Vec<Cubic>]) -> f64 {
-    let mut m: f64 = 0.0;
-    for contour in contours {
-        for seg in contour {
-            if seg.straight {
-                continue;
-            }
-            for i in 0..=24 {
-                m = m.max(seg.curvature(i as f64 / 24.0).abs());
-            }
-        }
-    }
-    m
+    CurvatureProfile::new(contours)
+        .peak()
+        .and_then(|f| f.kappa)
+        .unwrap_or(0.)
 }
 
 /// Infinite-line intersection of line (a,b) with line (c,d). `None` if parallel.

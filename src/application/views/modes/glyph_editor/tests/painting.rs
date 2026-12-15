@@ -12,14 +12,28 @@ use crate::application::design::{POINT_RING_WIDTH, point_marker_scale};
 fn comb_scale_and_side_stay_stable_across_a_handle_drag() {
     let mut editor = widget();
     assert!(editor.comb_samples().is_empty());
-    assert!(editor.comb_peak.is_none());
+    assert!(editor.comb.reference.is_none());
     editor.session = smooth_curve_session();
     let before = editor.comb_samples();
-    let peak = editor.comb_peak.unwrap();
+    let peak = editor.comb.reference.unwrap();
     for sample in before.iter().flatten() {
         let length = sample.on.distance(sample.outer);
-        assert!((length - 25.9 * sample.kappa.abs() / peak).abs() < 1e-9);
+        let screen = length * editor.session.viewport.zoom;
+        assert!(screen <= 40. + 1e-9);
+        if sample.kappa.abs() <= peak {
+            assert!((screen - 20. * sample.kappa.abs() / peak).abs() < 1e-9);
+        }
     }
+    editor.session.viewport.zoom *= 2.;
+    let zoomed = editor.comb_samples();
+    assert_eq!(before.len(), zoomed.len());
+    for (strip, enlarged) in before.iter().zip(&zoomed) {
+        assert!(enlarged.len() > strip.len());
+        let (a, b) = (strip[0], enlarged[0]);
+        assert_eq!(a.on, b.on);
+        assert!((a.outer.distance(a.on) - 2. * b.outer.distance(b.on)).abs() < 1e-9);
+    }
+    editor.session.viewport.zoom /= 2.;
     editor.view.comb_flipped = true;
     let flipped = editor.comb_samples();
     for (a, b) in before.iter().flatten().zip(flipped.iter().flatten()) {
@@ -31,9 +45,9 @@ fn comb_scale_and_side_stay_stable_across_a_handle_drag() {
     editor.session.begin_point_drag();
     assert!(editor.session.drag_points_to((0.0, -175.0), true));
     let dragged = editor.comb_samples();
-    assert_eq!(editor.comb_peak, Some(peak));
+    assert_eq!(editor.comb.reference, Some(peak));
     assert!(dragged[0][0].kappa.abs() > peak);
-    assert!(dragged[0][0].outer.distance(dragged[0][0].on) > 25.9);
+    assert!(dragged[0][0].outer.distance(dragged[0][0].on) * editor.session.viewport.zoom > 20.);
     assert_eq!(flipped[1][0].outer, dragged[1][0].outer);
     editor.session.end_point_drag();
     assert_eq!(editor.comb_samples()[0][0].outer, dragged[0][0].outer);
@@ -197,11 +211,13 @@ fn grid_dots_keep_their_colored_clearance_inside_point_markers() {
 }
 
 #[test]
-fn design_grid_levels_fade_in_at_the_gpui_thresholds() {
-    assert_eq!(grid_alphas(0.8), (0.0, 0.0));
-    assert_eq!(grid_alphas(1.6), (1.0, 0.0));
-    assert_eq!(grid_alphas(8.0), (1.0, 0.0));
-    assert_eq!(grid_alphas(16.0), (1.0, 1.0));
+fn design_grid_coarse_dots_fade_in_before_one_to_one() {
+    assert_eq!(grid_alphas(0.8, true), (0.0, 0.0));
+    assert_eq!(grid_alphas(0.6, false), (0.0, 0.0));
+    assert!(grid_alphas(1.0, false).0 > 0.7);
+    assert_eq!(grid_alphas(1.2, false), (1.0, 0.0));
+    assert_eq!(grid_alphas(8.0, false), (1.0, 0.0));
+    assert_eq!(grid_alphas(16.0, false), (1.0, 1.0));
 }
 
 #[test]

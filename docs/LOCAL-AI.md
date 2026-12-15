@@ -98,16 +98,24 @@ Microphone button in Chat. Source: `src/application/controller/features/voice.rs
 
 ### Model-facing proof lenses
 
+See [Curve quality and stroke width](guides/AGENT-CURVES.md) for a worked handle edit, the differences between canvas and proof overlays, and repeatable checks.
+
 Set `annotate` on a live `proof` or `specimen` to request `points`, `anchors`, `metrics`, `collisions`, `stroke_width`, `ink_thickness`, `curvature` or `continuity`.
 Choose one width overlay per proof.
 The older `thickness` name selects `stroke_width`.
+
+Check that `analyze_glyph.revision` matches `read_glyph.revision` before associating measurements with points.
+The signed `curvature.peak` and `curvature.events` locate bends by nonempty contour, segment, parameter `t` and position in font units.
+Check `unresolved_segments` and `omitted_events` before drawing conclusions.
+An unresolved segment has no trustworthy comb.
+A side-by-side curvature proof uses a common scale for both drawings.
 
 The editor’s **Curves → Thickness** overlay, `analyze_glyph` and the CLI default to **Stroke Width**.
 The engine pairs opposing edges at 512 samples per em and reports widths in font units.
 Each master uses one reference, the mean of the available stem and bar measurements from H, O, n and o.
 Without those measurements it uses 9% of the em.
 Colors saturate at ±20% of the reference.
-In the editor, green crossbars mark the ends of measured spans.
+In the editor, crossbars mark the ends of measured spans.
 Color blends across unpaired joins and terminals for continuity.
 Isolated shapes without any edge pairs stay hatched.
 PNG maps and agent proofs hatch all unpaired areas because they omit the guides.
@@ -120,6 +128,9 @@ Add `--out H.png` to export a map.
 
 - `stroke_width.sections` gives representative endpoints, widths and stroke directions.
   A horizontal cross-section measures a vertical stroke.
+  The section `kind` is `exact_nodes`, `near_node` or `run_sample`.
+  The two `contacts` identify positions on the resolved path, which can include components.
+  Use the active layer’s point IDs for edits.
 - `stroke_width.probe` reports `measured`, `unpaired` or `outside` when `at` is supplied.
   The latter two return a null width.
 - `stroke_width.stats` contains unclamped measurements over paired cells.

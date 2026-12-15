@@ -34,6 +34,7 @@ struct Drawing<'a> {
 }
 
 struct Page {
+    comb_reference: Option<f64>,
     widths: Option<(WidthScale, Measurement, WidthColors)>,
     paths: Vec<Value>,
     labels: Vec<Value>,
@@ -99,6 +100,38 @@ impl Page {
         Ok(())
     }
 
+    // Lock the scale to the first curved reference on a sheet. For an
+    // onion skin only the inspected comb is drawn, to keep the teeth legible.
+    fn comb(&mut self, curves: &[Vec<curve::Cubic>], affine: Affine, cell: Rect, draw: bool) {
+        let profile = curve::CurvatureProfile::new(curves);
+        let reference = self.comb_reference.unwrap_or_else(|| profile.reference());
+        if reference <= 0. {
+            return;
+        }
+        self.comb_reference = Some(reference);
+        if !draw {
+            return;
+        }
+        let mut teeth = BezPath::new();
+        let zoom = affine.as_coeffs()[0].abs();
+        for sample in profile
+            .comb(zoom, reference, true, false)
+            .into_iter()
+            .flatten()
+        {
+            let outer = affine * sample.outer;
+            teeth.move_to(affine * sample.on);
+            teeth.line_to(Point::new(
+                outer.x.clamp(cell.x0, cell.x1),
+                outer.y.clamp(cell.y0, cell.y1),
+            ));
+        }
+        self.path(
+            stroke(teeth, &Stroke::new(1.0), &kurbo::StrokeOpts::default(), 0.1),
+            [18, 141, 90],
+        );
+    }
+
     fn overlays(
         &mut self,
         drawing: &Drawing<'_>,
@@ -132,29 +165,7 @@ impl Page {
         if has(Annotation::Curvature) || has(Annotation::Continuity) {
             let curves = curve::cubics_from_layer(drawing.layer);
             if has(Annotation::Curvature) {
-                let mut teeth = BezPath::new();
-                for sample in curve::curvature_comb(
-                    &curves,
-                    1.0,
-                    metrics.units_per_em.powi(2) * 0.025,
-                    true,
-                    12,
-                )
-                .into_iter()
-                .flatten()
-                {
-                    let on = affine * sample.on;
-                    let outer = affine * sample.outer;
-                    teeth.move_to(on);
-                    teeth.line_to(Point::new(
-                        outer.x.clamp(cell.x0, cell.x1),
-                        outer.y.clamp(cell.y0, cell.y1),
-                    ));
-                }
-                self.path(
-                    stroke(teeth, &Stroke::new(1.0), &kurbo::StrokeOpts::default(), 0.1),
-                    [18, 141, 90],
-                );
+                self.comb(&curves, affine, cell, true);
             }
             if has(Annotation::Continuity) {
                 for node in curve::node_continuity(&curves) {
@@ -329,6 +340,7 @@ pub fn scene<'a>(
         return Err("choose either stroke_width or ink_thickness for a proof".into());
     }
     let mut page = Page {
+        comb_reference: None,
         widths: if show_width || ink {
             Some((
                 WidthScale::for_source(project, source),
@@ -415,6 +427,11 @@ pub fn scene<'a>(
             };
             if let Some(r) = &reference {
                 page.path(affine * r.path.clone(), [239, 157, 146]);
+                if options.annotate.contains(&Annotation::Curvature)
+                    && (paired || page.comb_reference.is_none())
+                {
+                    page.comb(&curve::cubics_from_layer(r.layer), affine, cell, paired);
+                }
             }
             page.path(current * drawing.path.clone(), ink);
             if let Some(r) = reference.filter(|_| !paired)
@@ -532,6 +549,55 @@ fn read_drawing<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_proofs_draw_both_combs_at_the_reference_scale() {
+        let project = Project::load(&crate::testing::fonts::regular_ufo()).unwrap();
+        let source = project.source_id(0).unwrap();
+        let picture = scene(
+            &project,
+            source,
+            None,
+            None,
+            Subject::Glyphs(&["O".into()]),
+            &VisionOptions {
+                annotate: vec![Annotation::Curvature],
+                compare_overlay: Some(Comparison::SideBySide),
+                reference_glyph: Some("O".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let paths = picture["paths"].as_array().unwrap();
+        assert_eq!(
+            paths
+                .iter()
+                .filter(|p| p["color"] == json!([18, 141, 90]))
+                .count(),
+            2
+        );
+        let mut page = Page {
+            comb_reference: None,
+            widths: None,
+            paths: vec![],
+            labels: vec![],
+            occupied: vec![],
+        };
+        let mut curves = curve::cubics_from_layer(
+            project
+                .document_layer(
+                    "O",
+                    &project.document_source(source).unwrap().default_layer(),
+                )
+                .unwrap(),
+        );
+        page.comb(&curves, Affine::IDENTITY, Rect::ZERO, false);
+        let reference = page.comb_reference.unwrap();
+        curves.truncate(1);
+        assert_ne!(curve::CurvatureProfile::new(&curves).reference(), reference);
+        page.comb(&curves, Affine::IDENTITY, Rect::ZERO, false);
+        assert_eq!(page.comb_reference, Some(reference));
+    }
 
     #[test]
     fn proof_lenses_share_the_default_width_and_reject_mixed_quantities() {

@@ -228,7 +228,7 @@ pub fn tools() -> Vec<agent::Tool> {
     });
     result.push(agent::Tool {
         name: "analyze_glyph".into(),
-        description: "Measure one live glyph without changing it: narrowest stem and bar, ink spans, stroke_width sections with endpoints, width and stroke_direction, unpaired_cells at ambiguous joins, node continuity with kinks and G1 curve joins listed, how many contour points sit on the 8, 4 and 2 unit grids, the mark label, and point-structure compatibility with the same glyph in every other source with a reason. Use layer to measure a proposal layer. Call it before judging weight, smoothness or interpolation; read_glyph gives the raw points.".into(),
+        description: agent::ANALYZE_GLYPH_DESCRIPTION.into(),
         parameters: json!({"type":"object", "properties":{
             "glyph":{"type":"string","minLength":1},
             "layer":{"type":"string"}

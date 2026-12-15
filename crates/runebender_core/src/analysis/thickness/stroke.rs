@@ -125,6 +125,7 @@ impl WidthScale {
             return Some(WidthMap {
                 field,
                 runs: vec![],
+                landmarks: vec![],
                 mode,
                 sample_step,
             });
@@ -148,7 +149,8 @@ impl WidthScale {
             coverage: coverage(&inside, &squared),
             reference: self.reference,
         };
-        let runs = pair_edges(outline, bounds, &field, &squared, cancel)?;
+        let mut landmarks = Vec::new();
+        let runs = pair_edges(outline, bounds, &field, &squared, cancel, &mut landmarks)?;
         let mut nearest = vec![f32::INFINITY; inside.len()];
         for run in &runs {
             for section in run {
@@ -158,13 +160,28 @@ impl WidthScale {
                 paint_section(&grid, &mut field, &mut nearest, *section);
             }
         }
+        // A node pair must also belong to a measured run, not an isolated bevel.
+        landmarks.retain(|s| {
+            field
+                .at(s.center())
+                .is_some_and(|w| (w - s.width()).abs() <= field.cell)
+        });
         Some(WidthMap {
+            landmarks,
             field,
             runs,
             mode,
             sample_step,
         })
     }
+}
+
+/// Location on the resolved outline, which can include component paths.
+#[derive(Clone, Copy, Debug, Serialize)]
+struct Contact {
+    contour: usize,
+    segment: usize,
+    t: f64,
 }
 
 /// One perpendicular or bisecting cross-section in font coordinates.
@@ -174,6 +191,8 @@ pub struct Section {
     pub a: Point,
     /// Opposite outline contact.
     pub b: Point,
+    contacts: [Contact; 2],
+    kind: &'static str,
 }
 
 impl Section {
@@ -203,7 +222,7 @@ impl Section {
             "oblique"
         };
         let round = |v: f64| (v * 100.).round() / 100.;
-        json!({"from":[round(self.a.x),round(self.a.y)],"to":[round(self.b.x),round(self.b.y)],"width":round(width),"stroke_direction":direction})
+        json!({"kind":self.kind, "contacts":self.contacts,"from":[round(self.a.x),round(self.a.y)],"to":[round(self.b.x),round(self.b.y)],"width":round(width),"stroke_direction":direction})
     }
 }
 
@@ -215,6 +234,7 @@ pub struct WidthMap {
     /// Measured quantity.
     pub mode: Measurement,
     runs: Vec<Vec<Section>>,
+    landmarks: Vec<Section>,
     sample_step: u16,
 }
 
@@ -398,7 +418,7 @@ impl WidthMap {
     }
 
     /// Representative widths for canvas labels and the first entries of the agent report.
-    /// Prefer long runs and include both stem and bar when measuring a closed bowl.
+    /// Prefer opposing nodes, then long runs and include both stem and bar when measuring a closed bowl.
     pub fn samples(&self) -> Vec<Section> {
         let mut runs: Vec<_> = self.runs.iter().collect();
         runs.sort_by_key(|r| std::cmp::Reverse(r.len()));
@@ -412,6 +432,9 @@ impl WidthMap {
                 samples.push(section);
             }
         };
+        for section in &self.landmarks {
+            add(*section);
+        }
         for run in &runs {
             let mid = run[run.len() / 2];
             add(mid);
@@ -428,7 +451,10 @@ impl WidthMap {
         }
         for quarter in [1, 3] {
             for run in &runs {
-                add(run[run.len() * quarter / 4]);
+                let candidate = run[run.len() * quarter / 4];
+                if candidate.width().round() != run[run.len() / 2].width().round() {
+                    add(candidate);
+                }
             }
         }
         samples
@@ -449,7 +475,7 @@ impl WidthMap {
             .zip(&f.thickness)
             .filter(|(c, w)| **c > 0. && **w == 0.)
             .count();
-        let mut report = json!({"mode":self.mode,"origin":[f.origin.x,f.origin.y],"cell":f.cell,"reference":f.reference,
+        let mut report = json!({"mode":self.mode, "units":"font_units","origin":[f.origin.x,f.origin.y],"cell":f.cell,"reference":f.reference,
           "stats":f.stats(),"unpaired_cells":unpaired,"sections":samples.into_iter().map(Section::sample).collect::<Vec<_>>()});
         if let Some([x, y]) = at {
             let p = Point::new(x, y);
@@ -458,6 +484,7 @@ impl WidthMap {
             } else {
                 json!({"width":f.at(p)})
             };
+            probe["kind"] = json!("probe");
             probe["at"] = json!([x, y]);
             probe["status"] = json!(if !self.covers(p) {
                 "outside"
@@ -487,7 +514,7 @@ fn normal(seg: PathSeg, t: f64) -> Option<Vec2> {
 
 struct Edges<'a> {
     path: &'a BezPath,
-    segments: Vec<(Rect, PathSeg)>,
+    segments: Vec<(Rect, PathSeg, Contact)>,
     reach: f64,
     field: &'a ThicknessField,
     squared: &'a [f64],
@@ -496,7 +523,7 @@ struct Edges<'a> {
 impl Edges<'_> {
     // Always take the first intersection. Re-aim along the bisector of the two
     // normals so the width follows a taper instead of measuring along an axis.
-    fn pair(&self, seg: PathSeg, t: f64) -> Option<Section> {
+    fn pair(&self, seg: PathSeg, source: Contact, t: f64) -> Option<(Section, PathSeg)> {
         let a = seg.eval(t);
         let mut initial = normal(seg, t)?;
         let step = initial * (self.field.cell * 0.1);
@@ -512,7 +539,7 @@ impl Edges<'_> {
             let line = Line::new(a, a + dir * self.reach);
             let mut nearest = None;
             let mut limit = 1.;
-            for &(bounds, other) in &self.segments {
+            for &(bounds, other, target) in &self.segments {
                 let end = line.eval(limit);
                 if bounds.x0 > a.x.max(end.x)
                     || bounds.x1 < a.x.min(end.x)
@@ -524,11 +551,18 @@ impl Edges<'_> {
                 for hit in other.intersect_line(line) {
                     if hit.line_t > 1e-7 && hit.line_t < limit {
                         limit = hit.line_t;
-                        nearest = Some((other, hit.segment_t));
+                        nearest = Some((
+                            other,
+                            Contact {
+                                t: hit.segment_t,
+                                ..target
+                            },
+                        ));
                     }
                 }
             }
-            let (other, v) = nearest?;
+            let (other, target) = nearest?;
+            let v = target.t;
             let mut n = normal(other, v)?;
             if n.dot(dir) < 0. {
                 n = -n;
@@ -552,7 +586,15 @@ impl Edges<'_> {
                 if clearance + self.field.cell < width * 0.46 {
                     return None;
                 }
-                return Some(Section { a, b });
+                return Some((
+                    Section {
+                        a,
+                        b,
+                        contacts: [Contact { t, ..source }, target],
+                        kind: "run_sample",
+                    },
+                    other,
+                ));
             }
             dir = bis;
         }
@@ -566,10 +608,29 @@ fn pair_edges(
     field: &ThicknessField,
     squared: &[f64],
     cancel: &impl Fn() -> bool,
+    landmarks: &mut Vec<Section>,
 ) -> Option<Vec<Vec<Section>>> {
     let edges = Edges {
         path: outline,
-        segments: outline.segments().map(|s| (s.bounding_box(), s)).collect(),
+        segments: outline
+            .subpaths()
+            .enumerate()
+            .flat_map(|(contour, path)| {
+                kurbo::segments(path.iter().copied())
+                    .enumerate()
+                    .map(move |(segment, s)| {
+                        (
+                            s.bounding_box(),
+                            s,
+                            Contact {
+                                contour,
+                                segment,
+                                t: 0.,
+                            },
+                        )
+                    })
+            })
+            .collect(),
         reach: bounds.width() + bounds.height(),
         field,
         squared,
@@ -592,7 +653,32 @@ fn pair_edges(
     };
     // Bound intersection work for pathological contours as well as bounding the grid.
     let mut budget = 64_000_000_usize.checked_div(edges.segments.len())?;
-    for &(_, seg) in &edges.segments {
+    let mut nearby = Vec::new();
+    for &(_, seg, source) in &edges.segments {
+        // Probe the actual node as well as the interior cell centers. Keep the
+        // normal intersection for staggered nodes so the width stays truthful.
+        budget = budget.checked_sub(2)?;
+        if cancel() {
+            return None;
+        }
+        if let Some((s, other)) = edges.pair(seg, source, 0.) {
+            let tolerance = s.width() * 0.08;
+            let gap = other
+                .eval(0.)
+                .distance(s.b)
+                .min(other.eval(1.).distance(s.b));
+            if gap < 1e-6 {
+                landmarks.push(Section {
+                    kind: "exact_nodes",
+                    ..s
+                });
+            } else if gap <= tolerance {
+                nearby.push(Section {
+                    kind: "near_node",
+                    ..s
+                });
+            }
+        }
         // Bound adjacent sample spacing by the maximum derivative of the segment.
         let speed = match seg {
             PathSeg::Line(l) => l.p0.distance(l.p1),
@@ -616,8 +702,8 @@ fn pair_edges(
             if i % 32 == 0 && cancel() {
                 return None;
             }
-            let next = edges.pair(seg, (i as f64 + 0.5) / steps as f64);
-            if let Some(s) = next {
+            let next = edges.pair(seg, source, (i as f64 + 0.5) / steps as f64);
+            if let Some((s, _)) = next {
                 if current.last().is_some_and(|p| {
                     p.a.distance(s.a) > field.cell * 2. || p.b.distance(s.b) > field.cell * 5.
                 }) {
@@ -630,6 +716,7 @@ fn pair_edges(
         }
     }
     finish(&mut current, &mut runs);
+    landmarks.extend(nearby);
     Some(runs)
 }
 
@@ -672,6 +759,32 @@ mod tests {
         WidthScale::for_em(1024.)
             .measure(&BezPath::from_svg(svg).unwrap(), Measurement::default())
             .unwrap()
+    }
+
+    #[test]
+    fn opposing_nodes_precede_run_midpoints_without_skewing_width() {
+        for y in [100, 105] {
+            let map = width(&format!("M0 0H100V100V400H0V{y}Z"));
+            let first = map.samples()[0];
+            let report = map.report_at(Some([50., 100.]));
+            let sample = &report["sections"][0];
+            assert_eq!(
+                sample["kind"],
+                if y == 100 { "exact_nodes" } else { "near_node" }
+            );
+            assert_eq!(sample["contacts"][0]["t"], 0.);
+            assert_eq!(report["probe"]["kind"], "probe");
+            assert!(
+                report["sections"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["kind"] == "run_sample")
+            );
+            assert_eq!(first.a.y, first.b.y);
+            assert_eq!(first.width(), 100.);
+            assert!([100., f64::from(y)].contains(&first.a.y));
+        }
     }
 
     #[test]

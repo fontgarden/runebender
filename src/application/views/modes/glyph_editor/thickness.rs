@@ -274,7 +274,7 @@ impl EditorWidget {
         outline: &kurbo::BezPath,
         affine: Affine,
         editable: bool,
-    ) {
+    ) -> Option<Arc<WidthMap>> {
         let upm = self.session.metrics.upm;
         let mut scale = WidthScale::for_em(upm);
         if let Some(reference) = self.view.thickness_reference {
@@ -308,7 +308,9 @@ impl EditorWidget {
                 .transform(affine)
                 .brush_transform(Some(placement))
                 .draw();
-            if editable && !self.view.grid_lines && grid_alphas(self.session.viewport.zoom).0 > 0.0
+            if editable
+                && !self.view.grid_lines
+                && grid_alphas(self.session.viewport.zoom, self.view.grid_lines).0 > 0.0
             {
                 painter.push_fill_clip_transformed(outline, affine);
                 self.paint_design_grid(
@@ -319,45 +321,47 @@ impl EditorWidget {
                 );
                 painter.pop_clip();
             }
-            if let Some(map) = probe {
-                self.paint_width_guides(painter, affine, &map, cache.pointer);
-            }
+            return probe;
         }
+        None
     }
 
-    fn paint_width_guides(
+    pub(super) fn paint_width_guides(
         &self,
         painter: &mut Painter<'_>,
         affine: Affine,
         map: &WidthMap,
-        pointer: Option<Point>,
     ) {
+        let pointer = self.heat.borrow().pointer;
         let pal = &self.palette;
         let guide = pal.width_guide();
         if map.mode == Measurement::StrokeWidth {
             let mut guides = map.centerlines();
             guides.extend(map.end_caps());
             painter
-                .stroke(
-                    affine * guides,
-                    &Stroke::new(pal.stroke),
-                    guide.with_alpha(crate::application::design::Alpha::Centerline.value()),
-                )
+                .stroke(affine * guides, &Stroke::new(pal.stroke), guide)
                 .draw();
         }
         if self.tool != Tool::Select || !matches!(self.drag, Drag::None) {
             return;
         }
-        let draw = |painter: &mut Painter<'_>, s: runebender::analysis::thickness::Section| {
+        let draw = |painter: &mut Painter<'_>,
+                    s: runebender::analysis::thickness::Section,
+                    label: &str| {
             let line = Line::new(affine * s.a, affine * s.b);
-            painter
-                .stroke(line, &Stroke::new(pal.stroke_emphasis), guide)
-                .draw();
+            painter.stroke(line, &Stroke::new(pal.stroke), guide).draw();
             for p in [line.p0, line.p1] {
                 painter
                     .fill(Circle::new(p, pal.stroke_emphasis), guide)
                     .draw();
             }
+            self.measure_tag(
+                painter,
+                affine * s.center(),
+                label,
+                pal.text,
+                Anchor::Middle,
+            );
         };
         let mut markers: Vec<_> = self
             .screen_points()
@@ -374,6 +378,7 @@ impl EditorWidget {
                     .iter()
                     .any(|&p| bounds.inset(HIT_RADIUS_PX).contains(p))
         };
+        let mut shown = Vec::<Point>::new();
         if let Some((at, p)) = pointer
             .map(|at| (at, affine.inverse() * at))
             .filter(|(_, p)| map.covers(*p))
@@ -383,32 +388,35 @@ impl EditorWidget {
                 .at(p)
                 .map_or_else(|| "Unpaired".to_owned(), |w| format!("{w:.1}"));
             if let Some(section) = map.section_at(p) {
-                draw(painter, section);
+                draw(painter, section, &label);
+                shown.push(affine * section.center());
+            } else {
+                let offset = pal.layout.control_height;
+                let pos = [
+                    (0., -offset),
+                    (0., offset),
+                    (2. * offset, 0.),
+                    (-2. * offset, 0.),
+                ]
+                .into_iter()
+                .map(|delta| at + delta)
+                .find(|&pt| clear(pt, &label))
+                .unwrap_or_else(|| {
+                    let half = self.measure_tag_bounds(at, &label, Anchor::Middle).width() / 2.;
+                    Point::new(
+                        at.x.clamp(half, (self.size.width - half).max(half)),
+                        if at.y < offset {
+                            at.y + offset
+                        } else {
+                            at.y - offset
+                        },
+                    )
+                });
+                self.measure_tag(painter, pos, &label, pal.text, Anchor::Middle);
+                shown.push(pos);
             }
-            let offset = pal.layout.control_height;
-            let pos = [
-                (0., -offset),
-                (0., offset),
-                (2. * offset, 0.),
-                (-2. * offset, 0.),
-            ]
-            .into_iter()
-            .map(|delta| at + delta)
-            .find(|&pt| clear(pt, &label))
-            .unwrap_or_else(|| {
-                let half = self.measure_tag_bounds(at, &label, Anchor::Middle).width() / 2.;
-                Point::new(
-                    at.x.clamp(half, (self.size.width - half).max(half)),
-                    if at.y < offset {
-                        at.y + offset
-                    } else {
-                        at.y - offset
-                    },
-                )
-            });
-            self.measure_tag(painter, pos, &label, guide, Anchor::Middle);
-        } else if !self.view.hide_width_values && map.mode == Measurement::StrokeWidth {
-            let mut shown = Vec::<(Point, f64)>::new();
+        }
+        if !self.view.hide_width_values && map.mode == Measurement::StrokeWidth {
             for section in map.samples() {
                 let center = affine * section.center();
                 let width = section.width().round();
@@ -416,16 +424,13 @@ impl EditorWidget {
                 let spacing = pal.layout.control_height;
                 if !clear(center, &label)
                     || (affine * section.a).distance(affine * section.b) < spacing * 0.7
-                    || shown
-                        .iter()
-                        .any(|(at, other)| at.distance(center) < spacing * 2. || *other == width)
+                    || shown.iter().any(|at| at.distance(center) < spacing * 2.)
                 {
                     continue;
                 }
-                draw(painter, section);
-                self.measure_tag(painter, center, &label, guide, Anchor::Middle);
-                shown.push((center, width));
-                if shown.len() == 3 {
+                draw(painter, section, &label);
+                shown.push(center);
+                if shown.len() == 8 {
                     break;
                 }
             }

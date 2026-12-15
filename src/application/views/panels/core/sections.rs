@@ -783,7 +783,7 @@ pub(crate) fn curves_section(app: &Workspace) -> impl WidgetView<Workspace> + us
             labels: [1. - window, 1., 1. + window]
                 .map(|factor| format!("{:.0}", reference * factor)),
             span: (view.width_mode == Measurement::StrokeWidth)
-                .then(|| ("Measured".into(), app.palette.width_guide())),
+                .then(|| ("Measured".into(), app.palette.text)),
         });
     }
     section_of(app, "Curves", "Curves", vec![Group::new("", rows)]).mount()

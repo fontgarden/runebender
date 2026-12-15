@@ -279,9 +279,9 @@ impl Palette {
             canvas: color(t.surface("canvas")),
             width_colors: t.width_colors(),
             comb_stops: [
-                stop("combLow", "purple"),
-                stop("combMid", "blue"),
-                stop("combHigh", "green"),
+                stop("combLow", "blue"),
+                stop("combMid", "purple"),
+                stop("combHigh", "pink"),
             ],
             glyph_preview: color(t.surface("glyphPreview")),
             proof_strip: color(t.surface("proofStrip")),
@@ -747,12 +747,12 @@ impl Palette {
         color(self.width_colors.at(t))
     }
 
-    /// Foreground for cross-sections and their tags on the canvas.
+    /// Cross-sections and centerlines share the comb divider by default.
     pub(crate) fn width_guide(&self) -> Color {
         self.roles
             .get("thicknessGuide")
             .copied()
-            .unwrap_or(self.text)
+            .unwrap_or_else(|| self.comb_keyline())
     }
 
     fn ramp([low, mid, high]: [Color; 3], t: f64) -> Color {
@@ -878,8 +878,7 @@ mod tests {
             let pal = Palette::load(id);
             let dark = pal.canvas.discard_alpha().relative_luminance() < 0.18;
             let [ground, line] = [pal.width_colors.unpaired, pal.width_colors.hatch].map(color);
-            let [_, _, hue, _] = pal.width_guide().convert::<Oklch>().components;
-            assert!((130.0..165.0).contains(&hue), "{id}: guide hue {hue}");
+            assert_eq!(pal.width_guide(), pal.comb_keyline(), "{id}");
             assert_ne!(ground, line, "{id}: unpaired ink needs a visible pattern");
             let mut previous = None;
             for i in 0..=16 {
@@ -892,7 +891,7 @@ mod tests {
                 let [heat, _, warm, _] = pal.thickness_fill(t).convert::<Oklch>().components;
                 let [comb, _, cool, alpha] = pal.comb_fill(t).convert::<Oklch>().components;
                 assert!((0.0..110.0).contains(&warm), "{id}: heat hue {warm}");
-                assert!((165.0..315.0).contains(&cool), "{id}: comb hue {cool}");
+                assert!((235.0..360.0).contains(&cool), "{id}: comb hue {cool}");
                 assert_eq!(alpha, 1.0);
                 if let Some((last_heat, last_comb)) = previous {
                     if dark {
@@ -1006,8 +1005,8 @@ mod tests {
             assert_eq!(palette.proof_ink(), palette.editor_ink());
             assert_eq!(Some(palette.thickness_fill(0.5)), palette.mark("orange"));
             assert_ne!(palette.width_colors.unpaired, palette.width_colors.hatch);
-            assert_eq!(palette.width_guide(), palette.text);
-            assert_eq!(Some(palette.comb_fill(0.5)), palette.mark("blue"));
+            assert_eq!(palette.width_guide(), palette.comb_keyline());
+            assert_eq!(Some(palette.comb_fill(0.5)), palette.mark("purple"));
             assert_eq!(palette.header_active_ink(), palette.header_ink);
             assert_eq!(palette.selected_outline(palette.outline), palette.outline);
             assert_eq!(
