@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use crate::ui::color::output::proof::{SPACING_INK, SVG_EXTENT, SVG_PAPER};
 use kurbo::{Rect, Shape as _};
 use serde_json::Value;
 
@@ -100,7 +101,7 @@ pub fn render(project: &Project, source: SourceId, report: &Value) -> Result<Str
         let id_y = top + 29;
         let metrics_y = top + 54;
         writeln!(body, r##"<g><title>{id}</title>
-<path d="M20 {top}h880" stroke="#ccc"/>
+<path d="M20 {top}h880" stroke="{SVG_EXTENT}"/>
 <text x="20" y="{id_y}">{id}</text>
 <text x="20" y="{metrics_y}" font-size="14">{glyph} {side} {bearing:.1} · {reference} {control:.1} · score {score:.1}</text>"##).unwrap();
         let x = 350.0 - page_bounds.x0 * scale;
@@ -131,9 +132,9 @@ pub fn render(project: &Project, source: SourceId, report: &Value) -> Result<Str
     Ok(format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="920" height="{height}" viewBox="0 0 920 {height}">
 <title>Unkerned spacing proof · {name}</title>
-<rect width="100%" height="100%" fill="white"/>
+<rect width="100%" height="100%" fill="{SVG_PAPER}"/>
 <defs>{defs}</defs>
-<g fill="#171717" font-family="sans-serif" font-size="18">
+<g fill="{SPACING_INK}" font-family="sans-serif" font-size="18">
 <text x="20" y="33">Unkerned spacing · {name}</text>
 <text x="550" y="33" font-size="14">Sidebearings and score in font units</text>
 {body}</g></svg>"##

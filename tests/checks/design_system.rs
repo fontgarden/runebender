@@ -5,8 +5,8 @@
 //!
 //! Every color, shape, and interaction state in the window comes from the
 //! design system: the theme files, then `src/application/design/`, then an
-//! area override in `design/areas.rs`. This test reads all application
-//! code outside `design/` and fails when it reaches past the system: a
+//! area override in `design/areas.rs`. Color checks also cover the design module, CLI,
+//! engine and browser. Views have additional checks for a
 //! face set by hand, a literal opacity, stroke, radius, or text size, a
 //! stock button, or a theme role no theme defines.
 //!
@@ -34,7 +34,7 @@ const RULES: &[(&str, &str)] = &[
         "local face",
         "a ControlKind for a control, or a recipe for a surface",
     ),
-    ("literal opacity", "a design::Alpha step"),
+    ("literal opacity", "pal.opacity from the active theme"),
     ("literal stroke", "pal.stroke or pal.stroke_emphasis"),
     (
         "literal radius",
@@ -42,7 +42,7 @@ const RULES: &[(&str, &str)] = &[
     ),
     ("literal text size", "a typography size from the theme"),
     ("literal dimension", "a named layout metric"),
-    ("literal color", "a theme token through the Palette"),
+    ("literal color", "a semantic role from the active Palette"),
     ("stock button", "recipes::button with a ControlStyle"),
 ];
 
@@ -91,7 +91,88 @@ fn test_only(attrs: &[syn::Attribute]) -> bool {
     })
 }
 
+// Converting channels from the active theme or a document is legitimate.
+fn literal_channel(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Array(array) => array.elems.iter().all(literal_channel),
+        syn::Expr::Repeat(repeat) => literal_channel(&repeat.expr),
+        syn::Expr::Lit(_) => true,
+        _ => false,
+    }
+}
+
+impl Controls {
+    // A module or impl constant is still a local styling decision.
+    fn check_constant(&mut self, name: &syn::Ident, value: &syn::Expr) {
+        let name = name.to_string();
+        if numeric(Some(value))
+            && name
+                .split('_')
+                .any(|word| matches!(word, "ALPHA" | "OPACITY"))
+        {
+            self.bypasses.push(("literal opacity", name));
+        } else if matches!(value, syn::Expr::Array(_) | syn::Expr::Repeat(_))
+            && literal_channel(value)
+            && name.split('_').any(|word| {
+                matches!(
+                    word,
+                    "COLOR" | "RGB" | "RGBA" | "INK" | "PAPER" | "FILL" | "STROKE"
+                )
+            })
+        {
+            self.bypasses.push(("literal color", name));
+        }
+    }
+}
+
 impl<'ast> Visit<'ast> for Controls {
+    fn visit_item_const(&mut self, item: &'ast syn::ItemConst) {
+        if !test_only(&item.attrs) {
+            self.check_constant(&item.ident, &item.expr);
+            visit::visit_item_const(self, item);
+        }
+    }
+
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        if !test_only(&item.attrs) {
+            self.check_constant(&item.ident, &item.expr);
+            visit::visit_impl_item_const(self, item);
+        }
+    }
+
+    fn visit_expr_path(&mut self, expr: &'ast syn::ExprPath) {
+        let mut parts = expr.path.segments.iter().rev();
+        if let (Some(name), Some(owner)) = (parts.next(), parts.next()) {
+            let name = name.ident.to_string();
+            if (owner.ident == "css" || owner.ident == "Color")
+                && name != "TRANSPARENT"
+                && name.bytes().all(|c| c.is_ascii_uppercase() || c == b'_')
+            {
+                self.bypasses
+                    .push(("literal color", format!("{}::{name}", owner.ident)));
+            }
+        }
+        visit::visit_expr_path(self, expr);
+    }
+
+    fn visit_lit_str(&mut self, lit: &'ast syn::LitStr) {
+        let text = lit.value();
+        // Include CSS and SVG embedded in sidecar and proof output.
+        for (index, _) in text.match_indices('#') {
+            let hex = text[index + 1..]
+                .bytes()
+                .take_while(u8::is_ascii_hexdigit)
+                .count();
+            let prefix = text[..index].trim_end();
+            if matches!(hex, 3 | 4 | 6 | 8)
+                && (prefix.is_empty() || prefix.ends_with([':', '=', '"', '\'']))
+            {
+                self.bypasses
+                    .push(("literal color", text[index..=index + hex].to_owned()));
+            }
+        }
+    }
+
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if !test_only(&item.attrs) {
             visit::visit_item_mod(self, item);
@@ -126,7 +207,10 @@ impl<'ast> Visit<'ast> for Controls {
                 Some("local face")
             }
             "with_props" if call.args.iter().any(sets_background) => Some("local face"),
-            "with_alpha" if numeric(call.args.first()) => Some("literal opacity"),
+            "with_alpha" | "multiply_alpha" if numeric(call.args.first()) => {
+                Some("literal opacity")
+            }
+            "lerp_rect" if numeric(call.args.last()) => Some("literal opacity"),
             "to_rounded_rect" if numeric(call.args.first()) => Some("literal radius"),
             "text_size" if numeric(call.args.first()) => Some("literal text size"),
             "role" => {
@@ -165,7 +249,15 @@ impl<'ast> Visit<'ast> for Controls {
                 }
                 ("Button", "new") => Some("stock button"),
                 ("Stroke", "new") if numeric(call.args.first()) => Some("literal stroke"),
-                ("Color", name) if name.starts_with("from_rgb") => Some("literal color"),
+                ("Color" | "ColorRgba" | "AlphaColor" | "OpaqueColor" | "Srgba", name)
+                    if (name.starts_with("from_") || matches!(name, "rgb" | "rgba" | "new"))
+                        && call.args.iter().any(literal_channel) =>
+                {
+                    Some("literal color")
+                }
+                (_, "Rgb" | "Rgba") if call.args.iter().any(literal_channel) => {
+                    Some("literal color")
+                }
                 ("view", "button") if path.next().as_deref() == Some("xilem") => {
                     Some("stock button")
                 }
@@ -201,6 +293,24 @@ impl<'ast> Visit<'ast> for Controls {
     }
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        // A JSON object is not a Rust expression, so the visitor cannot see
+        // inline proof colors through the normal macro path.
+        if mac
+            .path
+            .segments
+            .last()
+            .is_some_and(|part| part.ident == "json")
+        {
+            let tokens = mac.tokens.to_string();
+            if tokens
+                .split("\"color\" : [")
+                .skip(1)
+                .any(|tail| tail.trim_start().starts_with(|c: char| c.is_ascii_digit()))
+            {
+                self.bypasses
+                    .push(("literal color", "JSON color array".into()));
+            }
+        }
         // Common view macros contain comma-separated Rust expressions.
         if let Ok(args) = mac.parse_body_with(
             syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated,
@@ -216,6 +326,38 @@ fn controls(source: &str) -> Controls {
     let mut controls = Controls::default();
     controls.visit_file(&syn::parse_file(source).expect("valid application module"));
     controls
+}
+
+#[test]
+fn theme_rules_distinguish_style_literals_from_data() {
+    let raw = controls(
+        r##"
+        const PAPER: [u8; 3] = [255; 3];
+        impl Palette { const EDIT_FILL_ALPHA: f32 = 0.7; }
+        fn paint() {
+        Color::from_rgb8(12, 34, 56);
+        ColorRgba::rgba(1, 2, 3, 4);
+        Color::new([0.1, 0.1, 0.1, 1.0]);
+        let ink = css::NAVY;
+        let canvas = Color::BLACK;
+        let css = "#fedcba";
+        let svg = "<rect fill=\"#abc\"/>";
+        json!({"color": [230,40,45]});
+        ink.with_alpha(0.3);
+        ink.multiply_alpha(0.4);
+        ink.lerp_rect(canvas, 0.2);
+    }"##,
+    );
+    assert_eq!(raw.bypasses.len(), 13, "{:?}", raw.bypasses);
+    let data = controls(
+        "fn paint() {
+        Color::from_rgba8(c.r, c.g, c.b, c.a);
+        Color::TRANSPARENT;
+        pal.canvas.with_alpha(pal.opacity.underlay);
+    }
+    #[cfg(test)] mod tests { fn fixture() { Color::WHITE; } }",
+    );
+    assert!(data.bypasses.is_empty());
 }
 
 #[test]
@@ -252,24 +394,6 @@ const BUDGET: &[(&str, &str, usize)] = &[
     ("widgets/primitives/command_picker.rs", "local face", 1),
     ("widgets/primitives/command_picker.rs", "stock button", 1),
     ("widgets/primitives/drag_region.rs", "literal dimension", 1),
-    // The editor canvas draws many overlays (selection, warnings,
-    // kerning, metrics), each faded for its own reason. Name them as
-    // `areas::editor` overrides rather than raising these numbers.
-    (
-        "views/modes/glyph_editor/ai_shapes.rs",
-        "literal opacity",
-        1,
-    ),
-    ("views/modes/glyph_editor/ai_shapes.rs", "literal stroke", 1),
-    ("views/modes/glyph_editor/labels.rs", "literal opacity", 7),
-    ("views/modes/glyph_editor/labels.rs", "literal stroke", 1),
-    (
-        "views/modes/glyph_editor/metrics_card.rs",
-        "literal opacity",
-        1,
-    ),
-    ("views/modes/glyph_editor/paint.rs", "literal opacity", 16),
-    ("views/modes/glyph_editor/paint.rs", "literal stroke", 3),
     ("views/chrome.rs", "local face", 1),
     ("views/panels/core/graph.rs", "local face", 3),
     ("views/panels/core/preview.rs", "local face", 3),
@@ -280,9 +404,11 @@ fn application_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("src/application")
 }
 
-/// Every Rust file of the application, relative to `src/application/`.
 fn view_files() -> Vec<(String, String)> {
-    let root = application_dir();
+    rust_files(application_dir())
+}
+
+fn rust_files(root: PathBuf) -> Vec<(String, String)> {
     let mut files = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
@@ -293,7 +419,7 @@ fn view_files() -> Vec<(String, String)> {
             } else if path.extension().is_some_and(|e| e == "rs") {
                 let name = path
                     .strip_prefix(&root)
-                    .expect("under src/application")
+                    .expect("under source root")
                     .to_string_lossy()
                     .replace('\\', "/");
                 files.push((name, fs::read_to_string(&path).expect("source")));
@@ -306,20 +432,44 @@ fn view_files() -> Vec<(String, String)> {
 
 fn bypasses() -> BTreeMap<(String, &'static str), Vec<String>> {
     let mut found: BTreeMap<_, Vec<_>> = BTreeMap::new();
-    for (name, source) in view_files() {
-        if name.starts_with("design/") {
-            continue;
-        }
-        for (rule, spelling) in controls(&source).bypasses {
-            let remedy = RULES
-                .iter()
-                .find(|(key, _)| *key == rule)
-                .expect("known rule")
-                .1;
-            found
-                .entry((name.clone(), rule))
-                .or_default()
-                .push(format!("{name}: {spelling}: use {remedy}"));
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for dir in [
+        "src",
+        "crates/nufo/src",
+        "crates/runebender_core/src",
+        "crates/runebender_editor/src",
+        "web/compat/src",
+        "web/qa-worker/src",
+    ] {
+        for (file, source) in rust_files(root.join(dir)) {
+            if file
+                .split('/')
+                .any(|part| part == "tests" || part == "tests.rs" || part.ends_with("_tests.rs"))
+            {
+                continue;
+            }
+            let application = dir == "src" && file.starts_with("application/");
+            let name = if application {
+                file["application/".len()..].to_owned()
+            } else {
+                format!("{dir}/{file}")
+            };
+            for (rule, spelling) in controls(&source).bypasses {
+                if (!application || name.starts_with("design/"))
+                    && !matches!(rule, "literal color" | "literal opacity")
+                {
+                    continue;
+                }
+                let remedy = RULES
+                    .iter()
+                    .find(|(key, _)| *key == rule)
+                    .expect("known rule")
+                    .1;
+                found
+                    .entry((name.clone(), rule))
+                    .or_default()
+                    .push(format!("{name}: {spelling}: use {remedy}"));
+            }
         }
     }
     found
@@ -394,6 +544,10 @@ fn every_role_the_view_asks_for_resolves_in_each_builtin_theme() {
 fn budget_entries_name_real_files_and_rules() {
     let root = application_dir();
     for (file, rule, _) in BUDGET {
+        assert!(
+            !matches!(*rule, "literal color" | "literal opacity"),
+            "theme rules cannot have exceptions"
+        );
         assert!(root.join(file).exists(), "{file} in BUDGET is gone");
         assert!(
             RULES.iter().any(|(name, _)| name == rule),

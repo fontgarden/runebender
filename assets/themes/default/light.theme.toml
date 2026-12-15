@@ -160,6 +160,75 @@ continuityG1 = "rainbow.yellow.dim"
 continuityLine = "baseUi.03"
 continuityKink = "rainbow.red.dim"
 
+# Code and bit-count diagnostics
+codeBackground = "#000000"
+codeText = "#d8c8a0"
+codeKeyword = "#cc6255"
+codeFunction = "#d9be4a"
+codeType = "#4d9e78"
+codeString = "#6dbf4e"
+codeNumber = "#d4943d"
+codeComment = "#58524a"
+codeConstant = "#8878a8"
+codeOperator = "#a0a0c0"
+codeLineNumber = "#3a3632"
+codeSelection = "#2a2520"
+popcount1 = "#17b870"
+popcount2 = "#ffdb33"
+popcount3 = "#ff990f"
+popcount4 = "#ff4a3d"
+
+[opacity]
+# Controls and chrome
+mapLines = 1.0
+disabled = 0.4
+textSelection = 0.35
+shadow = 0.5
+scrollThumb = 0.5
+disabledCommand = 0.65
+headerInk = 0.7
+headerKeyline = 0.5
+placeholder = 0.5
+gridReference = 0.12
+rowHover = 0.08
+rowPress = 0.12
+inactiveTab = 0.42
+sliderDrag = 0.55
+markTint = 0.14
+graphGrid = 0.4
+
+# Canvas guides, markers and previews
+underlay = 0.22
+heatGrid = 0.22
+guideline = 0.55
+component = 0.5
+halo = 0.85
+editFill = 0.70
+labelInk = 0.85
+ghost = 0.35
+previewFill = 0.14
+previewLine = 0.95
+previewGround = 0.5
+faintOverlay = 0.10
+proposal = 0.12
+sortSelection = 0.32
+reference = 0.18
+insertRing = 0.6
+selectionFill = 0.15
+selectionLine = 0.8
+sketch = 0.55
+icfGuide = 0.396
+
+# Ink mixed with the proof page's own paper color for its controls.
+pageSelection = 0.14
+pageControl = 0.05
+pageField = 0.04
+pageHover = 0.09
+pageMuted = 0.88
+pageSubdued = 0.74
+pageOutline = 0.48
+pageDivider = 0.24
+
 [window]
 # Native macOS blur; unsupported hosts keep the flat app/header colors.
 # View > Translucent Window flips this while the application runs.

@@ -17,6 +17,10 @@ name = "Dark Gray"
 "07" = "oklch(0.625 0 0)"
 "08" = "oklch(0.650 0 0)"
 "09" = "oklch(0.675 0 0)"
+# Fine lines over the heat map, from measurements to handles to contours.
+"10" = "oklch(0.875 0 0)"
+"11" = "oklch(0.915 0 0)"
+"12" = "oklch(0.950 0 0)"
 
 [rainbow]
 marks = ["red", "orange", "yellow", "green", "blue", "purple", "pink"]
@@ -92,8 +96,6 @@ outline = "baseUi.05"
 fieldOutline = "baseUi.04"
 divider = "baseUi.05"
 canvas = "baseUi.01"
-# Lift the drawing surface above the node halos and comb dividers.
-editCanvas = "baseUi.04"
 glyphPreview = "baseUi.01"
 proofStrip = "baseUi.00"
 tabRail = "baseUi.01"
@@ -127,6 +129,8 @@ footerInk = "baseUi.06"
 thicknessThin = "oklch(0.44 0.13 2)"
 thicknessReference = "oklch(0.605 0.18 24)"
 thicknessThick = "oklch(0.825 0.137 69)"
+# Keep measurements lighter than the brightest part of the heat map.
+thicknessGuide = "baseUi.10"
 # Hatched ink has no reliable pair of opposing edges.
 thicknessUnpaired = "oklch(0.57 0.105 10)"
 thicknessHatch = "oklch(0.715 0.095 24)"
@@ -146,7 +150,7 @@ controlSelectedOutline = "baseUi.09"
 focusRing = "baseUi.09"
 headerActiveInk = "baseUi.09"
 designGridFine = "baseUi.02"
-designGridCoarse = "baseUi.02"
+designGridCoarse = "baseUi.03"
 accent = "baseUi.08"
 warning = "rainbowUi.orange.base"
 danger = "rainbowUi.red.base"
@@ -163,20 +167,91 @@ startNode = "rainbowUi.orange.base"
 textCursor = "rainbowUi.orange.base"
 kernActive = "rainbowUi.blue.base"
 kernPrevious = "rainbowUi.orange.base"
-pathStroke = "baseUi.08"
+# Keep the hairline brighter than the translucent fill and the handle lines.
+handleLine = "baseUi.11"
+pathStroke = "baseUi.12"
 pathSelected = "rainbowUi.yellow.bright"
 previewFill = "baseUi.08"
 background = "baseUi.04"
 reference = "baseUi.03"
 halo = "baseUi.01"
 metricQuiet = "baseUi.02"
-outlineFill = "baseUi.01"
-metricsLine = "baseUi.01"
+outlineFill = "baseUi.06"
+metricsLine = "baseUi.05"
 readonlyPoint = "baseUi.07"
 continuityG2 = "rainbowUi.blue.base"
 continuityG1 = "rainbowUi.yellow.base"
 continuityLine = "oklch(0.515 0 0)"
 continuityKink = "rainbowUi.red.base"
+
+# Code and bit-count diagnostics
+codeBackground = "#000000"
+codeText = "#d8c8a0"
+codeKeyword = "#cc6255"
+codeFunction = "#d9be4a"
+codeType = "#4d9e78"
+codeString = "#6dbf4e"
+codeNumber = "#d4943d"
+codeComment = "#58524a"
+codeConstant = "#8878a8"
+codeOperator = "#a0a0c0"
+codeLineNumber = "#3a3632"
+codeSelection = "#2a2520"
+popcount1 = "#17b870"
+popcount2 = "#ffdb33"
+popcount3 = "#ff990f"
+popcount4 = "#ff4a3d"
+
+[opacity]
+# Controls and chrome
+mapLines = 1.0
+disabled = 0.4
+textSelection = 0.35
+shadow = 0.5
+scrollThumb = 0.5
+disabledCommand = 0.65
+headerInk = 0.7
+headerKeyline = 0.5
+placeholder = 0.5
+gridReference = 0.12
+rowHover = 0.08
+rowPress = 0.12
+inactiveTab = 0.42
+sliderDrag = 0.55
+markTint = 0.14
+graphGrid = 0.4
+
+# Canvas guides, markers and previews
+underlay = 0.22
+heatGrid = 0.07
+guideline = 0.55
+component = 0.5
+halo = 0.85
+editFill = 0.70
+labelInk = 0.85
+ghost = 0.35
+previewFill = 0.14
+previewLine = 0.95
+previewGround = 0.5
+faintOverlay = 0.10
+proposal = 0.12
+sortSelection = 0.32
+reference = 0.18
+insertRing = 0.6
+selectionFill = 0.15
+selectionLine = 0.8
+sketch = 0.55
+icfGuide = 0.396
+
+# Ink mixed with the proof page's own paper color for its controls.
+pageSelection = 0.14
+pageControl = 0.05
+pageField = 0.04
+pageHover = 0.09
+pageMuted = 0.88
+pageSubdued = 0.74
+pageOutline = 0.48
+pageDivider = 0.24
 
 [window]
 # Native macOS blur; other hosts retain the solid app/header colors.

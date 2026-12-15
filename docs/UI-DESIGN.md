@@ -13,9 +13,9 @@ Keep the glyph and the current editing task visually prominent, even when the wi
 A person or an agent adding a section should be able to follow an existing recipe and supply its labels, values, and actions.
 When a styling or interaction problem recurs, fixing the shared recipe or control lets the sections that use it benefit together.
 
-Styles come from three layers:
+Follow these three layers when changing a style.
 
-1. The theme files in `assets/themes/default/` define theme colors and geometry.
+1. The [theme files](../assets/themes/) define the colors, opacity values and theme geometry.
 2. `src/application/design/` gives the scales, the control states, and the themed stock widgets.
 3. `src/application/design/areas.rs` gives each exception for an area of the window, with its reason.
 
@@ -23,6 +23,30 @@ A control names a `ControlKind`.
 The state table then gives it a look at rest, under the pointer, pressed, selected, disabled, and with keyboard focus.
 `tests/checks/design_system.rs` fails the build when a view sets a color, opacity, stroke, radius, or text size by itself.
 The test tracks existing exceptions and expects the budgets to shrink as those exceptions are removed.
+
+## Theme ownership
+
+Start with the visual purpose of a color.
+For example, the editable glyph edge uses `roles.pathStroke` and its body uses `roles.outlineFill`.
+Change their `baseUi` references in the affected [theme](../assets/themes/default/).
+A canvas painter should ask [`Palette`](../src/application/design/theme.rs) for the same role with every combination of overlays.
+
+| When changing | Edit |
+| --- | --- |
+| Window surfaces, ink, drawing marks or a control | Reuse an existing surface, text token or role in the active theme. Use `baseUi` for neutrals and the theme’s color ramps for accents. |
+| A missing role | Teach the [parser](../crates/runebender_core/src/ui/theme.rs) how older themes inherit it, expose it through `Palette`, and test the fallback. |
+| Opacity | Set the value in the same theme’s `[opacity]` table. For example, `editFill` controls the glyph fill through `pal.opacity.edit_fill`. |
+| Diagnostic colors | Use the theme’s `code*` and `popcount1` through `popcount4` entries in `[roles]`. |
+| A reproducible proof or comparison image | Use `[proof]` for fixed output colors. Live review captures follow the editor’s proof page and pencil. |
+| Browser startup or sidecar colors | Use `[shell]`. Keep the browser’s static install metadata in sync with the shell. |
+
+Each built-in theme supplies its own diagnostic colors and opacity settings.
+Older custom themes inherit missing entries from the bundled Dark Gray theme.
+Only fixed output and startup colors live in [output-colors.toml](../assets/data/output-colors.toml).
+Rebuild after changing those colors.
+Keep document colors, user input, pixel conversions and test fixtures separate from the UI palette.
+Tests check production color literals even inside the design module.
+Color and opacity have no exception budget.
 
 ## Changing a shared control
 
@@ -265,8 +289,15 @@ Optional `roles.controlSelectedOutline` colors selected control keylines.
 Optional `roles.savedInk` and `roles.unsavedInk` keep save-state text readable without changing glyph mark colors.
 Older custom themes retain their previous colors when these roles are absent.
 Dark uses green active controls, yellow proof type, and subdued neutral field borders to keep the glyph primary.
-Dark Gray uses Gray's filled tiles, neutral proof ink, and yellow selected labels on charcoal panels.
-Its colored ring points keep their edges visible on a dark canvas.
+Dark Gray uses a charcoal canvas, quiet dots and slightly brighter metric lines beneath a translucent mid-gray glyph.
+Check the visible fill after blending `roles.outlineFill` over the canvas using `opacity.editFill`.
+Dark Gray reserves `baseUi.10` through `baseUi.12` for measurements, handles and contours, in order of increasing lightness.
+Optional `roles.handleLine` defaults to the secondary text color.
+Use `opacity.heatGrid` to adjust the dots inside the thickness map independently of the canvas grid.
+The outline uses `roles.pathStroke` with or without Thickness.
+Draw contours and handles once, even over the comb or heat map.
+Dark Gray uses `roles.thicknessGuide` for light centerlines, cross-sections and endpoints.
+Themes that omit this role use the comb divider color.
 Built-in themes use the panel tone inside slider thumbs at rest, a neighboring tone on hover, and a stronger fill while dragging.
 Axis sliders show a center dot when the full design-space location matches a master.
 The Masters map shows the same location with persistent crosshairs and emphasizes a master only while the location matches it.

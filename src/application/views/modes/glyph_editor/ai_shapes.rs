@@ -150,11 +150,15 @@ impl EditorWidget {
                 Affine::IDENTITY
             };
             painter
-                .fill(&ghost.path, accent.with_alpha(0.35))
+                .fill(&ghost.path, accent.with_alpha(pal.opacity.ghost))
                 .transform(affine * fit)
                 .draw();
             painter
-                .stroke(&ghost.path, &Stroke::new(1.5), accent)
+                .stroke(
+                    &ghost.path,
+                    &Stroke::new(crate::application::design::areas::editor::GESTURE_RULE),
+                    accent,
+                )
                 .transform(affine * fit)
                 .draw();
         }

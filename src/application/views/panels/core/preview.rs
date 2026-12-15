@@ -55,9 +55,7 @@ fn model_strip_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             strand: mark("red", pal.role("danger")),
             active: mark("orange", pal.role("selection")),
             ring: mark("yellow", pal.role("pointSelected")),
-            cloud: pal
-                .role("previewFill")
-                .with_alpha(design::Alpha::Underlay.value()),
+            cloud: pal.role("previewFill").with_alpha(pal.opacity.underlay),
         },
         |app: &mut Workspace, event| app.model_strip_event(event),
     )

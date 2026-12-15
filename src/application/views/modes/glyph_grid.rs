@@ -1310,8 +1310,7 @@ impl Widget for GridWidget {
                 .fill(
                     Rect::new(sx, thumb_y, sx + width, thumb_y + thumb_h)
                         .to_rounded_rect(width / 2.0),
-                    pal.text_muted
-                        .with_alpha(crate::application::design::Alpha::ScrollThumb.value()),
+                    pal.text_muted.with_alpha(self.palette.opacity.scroll_thumb),
                 )
                 .draw();
         }

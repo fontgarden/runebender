@@ -61,6 +61,7 @@ pub(crate) fn set_translucency_override(translucent: Option<bool>) {
 pub(crate) struct Palette {
     /// The installed theme whose tokens produced this palette.
     pub(crate) id: &'static str,
+    pub opacity: runebender::ui::theme::Opacity,
     pub layout: runebender::ui::theme::Layout,
     pub typography: runebender::ui::theme::Typography,
     pub app: Color,
@@ -166,7 +167,7 @@ pub(crate) struct Palette {
     /// Glyph previews and their captions in the glyph grid.
     pub glyph_ink: Color,
     pub text_subdued: Color,
-    /// Neutral control-handle lines from the shared secondary text token.
+    /// Control handles use the secondary text ink when the theme omits `handleLine`.
     pub handle_line: Color,
     /// The rule around a panel and a grid cell: the keyline.
     pub outline: Color,
@@ -221,6 +222,7 @@ impl Palette {
         };
         Self {
             id,
+            opacity: t.opacity,
             layout: t.layout,
             typography: t.typography,
             app: color(t.surface("app")),
@@ -247,7 +249,7 @@ impl Palette {
                 .get("inactiveTabInk")
                 .copied()
                 .map(color)
-                .unwrap_or_else(|| text.with_alpha(0.42)),
+                .unwrap_or_else(|| text.with_alpha(t.opacity.inactive_tab)),
             header: color(t.surface("header")),
             header_ink: color(t.text("headerInk")),
             header_muted_ink: t.text.get("headerMutedInk").copied().map(color),
@@ -301,7 +303,12 @@ impl Palette {
             control_ink: color(t.text("controlInk")),
             glyph_ink: color(t.text("glyph")),
             text_subdued: color(t.text("subdued")),
-            handle_line: color(t.text("secondary")),
+            handle_line: color(
+                t.roles
+                    .get("handleLine")
+                    .copied()
+                    .unwrap_or_else(|| t.text("secondary")),
+            ),
             outline: color(t.surface("outline")),
             field_outline: color(t.surface("fieldOutline")),
             roles: t
@@ -482,7 +489,7 @@ impl Palette {
         self.roles
             .get("toolInactiveInk")
             .copied()
-            .unwrap_or_else(|| self.header_inactive_ink(0.5))
+            .unwrap_or_else(|| self.header_inactive_ink(self.opacity.header_keyline))
     }
 
     /// Active title-bar controls can use an accent independently of the document title.
@@ -497,14 +504,13 @@ impl Palette {
     /// placeholder step, so the hint is lighter than typed text whatever
     /// the theme's muted step is.
     pub(crate) fn placeholder_ink(&self) -> Color {
-        self.text
-            .with_alpha(crate::application::design::Alpha::Placeholder.value())
+        self.text.with_alpha(self.opacity.placeholder)
     }
 
     /// Empty-cell references follow the tile's ink, including selected and marked cells,
     /// but remain much fainter than real outlines and captions.
     pub(crate) fn grid_reference_ink(&self, tile_ink: Color) -> Color {
-        tile_ink.with_alpha(crate::application::design::Alpha::GridReference.value())
+        tile_ink.with_alpha(self.opacity.grid_reference)
     }
 
     /// The themed background for selected rows, tiles, and controls.
@@ -611,20 +617,20 @@ impl Palette {
                     }
                 });
         let tone = |amount| paper.lerp_rect(ink, amount);
-        let selected = tone(0.14);
+        let selected = tone(self.opacity.page_selection);
         page.panel = paper;
         page.canvas = paper;
-        page.control = tone(0.05);
-        page.field = tone(0.04);
+        page.control = tone(self.opacity.page_control);
+        page.field = tone(self.opacity.page_field);
         page.button = page.control;
-        page.button_hover = tone(0.09);
+        page.button_hover = tone(self.opacity.page_hover);
         page.button_pressed = selected;
         page.text = ink;
-        page.text_muted = tone(0.88);
-        page.text_subdued = tone(0.74);
+        page.text_muted = tone(self.opacity.page_muted);
+        page.text_subdued = tone(self.opacity.page_subdued);
         page.control_ink = ink;
-        page.outline = tone(0.48);
-        page.divider = tone(0.24);
+        page.outline = tone(self.opacity.page_outline);
+        page.divider = tone(self.opacity.page_divider);
         page.field_outline = page.outline;
         page.focus_ring = ink;
         page.slider_track_color = page.outline;
@@ -723,21 +729,18 @@ impl Palette {
             self.mark("blue")
         };
         base.unwrap_or_else(|| self.role("selection"))
-            .with_alpha(0.55)
+            .with_alpha(self.opacity.guideline)
     }
-
-    /// GPUI's opacity for the edit fill, which the curvature comb shares.
-    const EDIT_FILL_ALPHA: f32 = 0.70;
 
     /// A component's fill on the canvas: the `component` role at half strength,
     /// so the outline and points drawn over it stay readable.
     pub(crate) fn component_fill(&self) -> Color {
-        self.role("component").with_alpha(0.5)
+        self.role("component").with_alpha(self.opacity.component)
     }
 
     /// The canvas-colored halo around a point marker, which keeps its edge over a curve.
     pub(crate) fn point_halo_fill(&self) -> Color {
-        self.canvas.with_alpha(0.85)
+        self.canvas.with_alpha(self.opacity.halo)
     }
 
     /// Opaque teeth keep their hue when flipped over the warm thickness field.
@@ -774,16 +777,10 @@ impl Palette {
 
     /// The translucent fill beneath an editable glyph outline.
     ///
-    /// Keep this recipe beside the shared `outlineFill` role so every canvas
-    /// uses GPUI's opacity without restating it at individual paint sites.
+    /// Preserve any transparency authored in the theme.
     pub(crate) fn outline_fill(&self) -> Color {
-        let fill = self.role("outlineFill");
-        Color::new([
-            fill.components[0],
-            fill.components[1],
-            fill.components[2],
-            fill.components[3] * Self::EDIT_FILL_ALPHA,
-        ])
+        self.role("outlineFill")
+            .multiply_alpha(self.opacity.edit_fill)
     }
 
     pub(crate) fn role(&self, name: &str) -> Color {
@@ -814,20 +811,21 @@ impl Palette {
         mark
     }
 
-    /// Subtle dark-mode tinted container fill (Linear / GitHub Dark / Radix formula):
-    /// blends 14% of the bright semantic mark into the dark panel surface so 30+ marked
-    /// tiles stay calm and velvety while letting bright true-hue text shine on top.
+    /// Tint the tile with its semantic mark while keeping the caption readable.
     pub(crate) fn tonal_mark_fill(&self, mark: Color) -> Color {
-        let ground = self.panel.to_rgba8();
-        let tint = self.mark_accent(mark).to_rgba8();
-        let mix = |g: u8, t: u8| -> u8 {
-            ((f32::from(g) * 0.86 + f32::from(t) * 0.14).round()).clamp(0.0, 255.0) as u8
-        };
-        Color::from_rgb8(
-            mix(ground.r, tint.r),
-            mix(ground.g, tint.g),
-            mix(ground.b, tint.b),
-        )
+        self.panel
+            .lerp_rect(self.mark_accent(mark), self.opacity.mark_tint)
+    }
+
+    /// Drag feedback interpolates between the resting thumb and muted ink.
+    pub(crate) fn slider_drag_fill(&self) -> Color {
+        self.slider_thumb
+            .lerp_rect(self.text_muted, self.opacity.slider_drag)
+    }
+
+    /// Keep graph alignment dots behind nodes and wires.
+    pub(crate) fn graph_grid(&self) -> Color {
+        self.canvas.lerp_rect(self.outline, self.opacity.graph_grid)
     }
 
     /// True-hue primary ink on a `tonal_mark_fill` container, matching the mark swatch 1:1.
@@ -881,7 +879,15 @@ mod tests {
             let pal = Palette::load(id);
             let dark = pal.canvas.discard_alpha().relative_luminance() < 0.18;
             let [ground, line] = [pal.width_colors.unpaired, pal.width_colors.hatch].map(color);
-            assert_eq!(pal.width_guide(), pal.comb_keyline(), "{id}");
+            if id == "dark-gray" {
+                let lightness = |ink: Color| ink.discard_alpha().relative_luminance();
+                assert!(lightness(pal.width_guide()) > lightness(pal.thickness_fill(1.0)));
+                assert!(lightness(pal.handle_line) > lightness(pal.width_guide()));
+                assert!(lightness(pal.role("pathStroke")) > lightness(pal.handle_line));
+                assert!(pal.opacity.heat_grid < pal.opacity.underlay);
+            } else {
+                assert_eq!(pal.width_guide(), pal.comb_keyline(), "{id}");
+            }
             assert_ne!(ground, line, "{id}: unpaired ink needs a visible pattern");
             let mut previous = None;
             for i in 0..=16 {
@@ -987,22 +993,31 @@ mod tests {
     }
 
     #[test]
-    fn editing_ground_separates_dark_keylines_and_preserves_legacy_themes() {
+    fn dark_gray_keeps_the_editable_silhouette_above_the_grid() {
         let pal = Palette::load("dark-gray");
-        let ground = pal.edit_canvas.discard_alpha().relative_luminance();
-        for ink in [
-            pal.comb_keyline(),
+        let fill = pal.outline_fill();
+        // lerp_rect premultiplies both ends. Apply edit opacity only once, as the weight.
+        let painted = pal
+            .edit_canvas
+            .lerp_rect(fill.with_alpha(1.0), fill.components[3]);
+        let tones = [
+            pal.edit_canvas,
             pal.role("designGridCoarse"),
             pal.metrics_line(),
-        ] {
-            assert!(ground > ink.discard_alpha().relative_luminance());
-        }
-        let legacy = Palette::load("dark");
-        assert_eq!(legacy.edit_canvas, legacy.canvas);
+            painted,
+            pal.role("pathStroke"),
+        ]
+        .map(|ink| ink.discard_alpha().relative_luminance());
+        assert!(tones.windows(2).all(|pair| pair[0] < pair[1]), "{tones:?}");
+        let [canvas, _, _, body, edge] = tones;
+        assert!((body + 0.05) / (canvas + 0.05) >= 2.5);
+        assert!((edge + 0.05) / (body + 0.05) >= 2.0);
     }
 
     #[test]
     fn legacy_themes_keep_their_optional_appearance_colors() {
+        let legacy = Palette::load("dark");
+        assert_eq!(legacy.edit_canvas, legacy.canvas);
         for &id in runebender::ui::theme::BUILTIN_THEME_IDS {
             let mut theme = runebender::ui::theme::load_theme(id).expect("theme");
             for role in [
@@ -1011,6 +1026,7 @@ mod tests {
                 "thicknessUnpaired",
                 "thicknessHatch",
                 "thicknessGuide",
+                "handleLine",
                 "combMid",
                 "headerActiveInk",
                 "controlSelectedOutline",
@@ -1024,6 +1040,7 @@ mod tests {
             assert_eq!(Some(palette.thickness_fill(0.5)), palette.mark("orange"));
             assert_ne!(palette.width_colors.unpaired, palette.width_colors.hatch);
             assert_eq!(palette.width_guide(), palette.comb_keyline());
+            assert_eq!(palette.handle_line, color(theme.text("secondary")));
             assert_eq!(Some(palette.comb_fill(0.5)), palette.mark("purple"));
             assert_eq!(palette.header_active_ink(), palette.header_ink);
             assert_eq!(palette.selected_outline(palette.outline), palette.outline);
@@ -1051,13 +1068,24 @@ mod tests {
     }
 
     #[test]
-    fn editable_outline_fill_preserves_role_color_at_gpui_opacity() {
+    fn custom_theme_controls_canvas_and_field_opacity() {
+        let mut theme = runebender::ui::theme::load_theme_checked("dark-gray").unwrap();
+        theme.opacity.edit_fill = 0.25;
+        theme.opacity.placeholder = 0.33;
+        let palette = Palette::from_theme("test", &theme);
+        let alpha = palette.role("outlineFill").components[3];
+        assert_eq!(palette.outline_fill().components[3], alpha * 0.25);
+        assert_eq!(palette.placeholder_ink().components[3], 0.33);
+    }
+
+    #[test]
+    fn editable_outline_fill_preserves_role_color_at_theme_opacity() {
         for &theme_id in runebender::ui::theme::BUILTIN_THEME_IDS {
             let palette = Palette::load(theme_id);
             let role = palette.role("outlineFill").components;
             let fill = palette.outline_fill().components;
             assert_eq!(&fill[..3], &role[..3]);
-            assert!((fill[3] - role[3] * 0.70).abs() < f32::EPSILON);
+            assert!((fill[3] - role[3] * palette.opacity.edit_fill).abs() < f32::EPSILON);
         }
     }
 

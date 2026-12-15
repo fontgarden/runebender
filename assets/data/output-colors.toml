@@ -1,0 +1,42 @@
+# Fixed colors for files and startup surfaces without an active editor.
+# Stable output colors keep exported images comparable across sessions and themes.
+[proof]
+PAPER = [255, 255, 255]
+COMB = [18, 141, 90]
+METRICS = [84, 128, 116]
+CONTINUITY = [100, 70, 150]
+POINT = [30, 90, 184]
+ANCHOR = [180, 67, 54]
+CURRENT = [108, 162, 219]
+GLYPH = [177, 182, 191]
+REFERENCE = [239, 157, 146]
+COMMON = [138, 117, 164]
+CONTACT = [222, 45, 50]
+SPECIMEN_PAPER = [15, 15, 15]
+SPECIMEN_INK = [235, 235, 235]
+
+# Comparison raster and graph fixture pixels include alpha.
+INK = [0, 0, 0, 255]
+RULE = [120, 120, 120, 255]
+ONLY_A = [200, 40, 30, 255]
+ONLY_B = [30, 90, 210, 255]
+BOTH = [190, 190, 190, 255]
+CHECKER_DARK = [28, 28, 28, 255]
+CHECKER_LIGHT = [232, 232, 232, 255]
+
+SVG_BASELINE = "#999"
+SVG_EXTENT = "#ccc"
+SVG_HEIGHT = "#bbb"
+SVG_INK = "black"
+SVG_PAPER = "white"
+SPACING_INK = "#171717"
+
+# Browser startup and sidecar fallback before the editor can supply a palette.
+[shell]
+PAGE = "#999999"
+TEXT = "#222222"
+LOADING = "#aaaaaa"
+CHROME = "#15131a"
+SIDECAR = "#1e1e1e"
+SIDECAR_TEXT = "#e5e5e5"
+SIDECAR_CODE = "#2e2e2e"

@@ -99,6 +99,9 @@ jobs:
       - name: Check native editor and engine
         if: matrix.check == 'lint'
         run: cargo clippy --workspace --lib --bins --locked -- -D warnings
+      - name: Check design system and panel vocabulary
+        if: matrix.check == 'engine'
+        run: cargo --config 'profile.test.package."*".opt-level=0' test --locked --no-default-features --test design_system --test panel_vocabulary
       - name: Install pinned proof renderer
         if: matrix.check == 'engine'
         run: &renderer >-

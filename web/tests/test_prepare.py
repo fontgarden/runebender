@@ -8,7 +8,7 @@ import tempfile
 import tomllib
 import unittest
 
-from prepare import check_browser_pins, prepare_demo, prepare_test_site, stage_adapter
+from prepare import check_browser_pins, prepare_demo, prepare_styles, prepare_test_site, stage_adapter
 
 
 URL = 'https://github.com/eliheuer/xilem'
@@ -24,6 +24,31 @@ def manifest(url=URL, rev=REV):
         f'masonry = {{ git = "{url}", rev = "{rev}", default-features = false }}\n'
         'unrelated = "1"\n'
     )
+
+
+class BrowserThemeTest(unittest.TestCase):
+    def test_styles_use_shared_shell_colors(self):
+        root = pathlib.Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as directory:
+            dest = pathlib.Path(directory)
+            for path in ('assets/data/output-colors.toml', 'web/runtime/editor.css',
+                         'web/index.html', 'web/manifest.webmanifest'):
+                (dest / path).parent.mkdir(parents=True, exist_ok=True)
+                (dest / path).write_bytes((root / path).read_bytes())
+            prepare_styles(dest)
+            styles = (dest / 'web/pkg/editor.css').read_text()
+            shell = tomllib.loads((dest / 'assets/data/output-colors.toml').read_text())['shell']
+            for key in ('PAGE', 'TEXT', 'LOADING'):
+                self.assertIn(f'--shell-{key.lower()}: {shell[key]};', styles)
+                self.assertIn(f'var(--shell-{key.lower()})', styles)
+
+    def test_host_colors_are_themed(self):
+        web = pathlib.Path(__file__).resolve().parents[1]
+        for source in [web / 'index.html', web / 'app.js', *(web / 'runtime').rglob('*')]:
+            if source.suffix in ('.html', '.css', '.js'):
+                # The static theme-color meta tag is checked by prepare_styles.
+                text = source.read_text().replace('name="theme-color" content="#', '')
+                self.assertNotRegex(text, r'(?i)#[a-f0-9]{3,8}\b|\b(?:rgba?|hsla?|oklch)\(', str(source))
 
 
 class BrowserPinsTest(unittest.TestCase):

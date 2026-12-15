@@ -39,7 +39,7 @@ impl EditorWidget {
                     .stroke(
                         affine * sample.boundary_path(),
                         &Stroke::new(pal.stroke),
-                        pal.text_muted.with_alpha(0.4),
+                        pal.text_muted.with_alpha(pal.opacity.disabled),
                     )
                     .draw();
             }
@@ -50,9 +50,13 @@ impl EditorWidget {
             let lit = Some(area.sample) == selected && lit_letter == Some(area.letter);
             let path = affine * area.area;
             painter.with_fill_clip(&path, |painter| {
-                painter.fill(&outline, color.with_alpha(0.85)).draw();
+                painter
+                    .fill(&outline, color.with_alpha(pal.opacity.label_ink))
+                    .draw();
                 if lit {
-                    painter.fill(&outline, pal.canvas.with_alpha(0.35)).draw();
+                    painter
+                        .fill(&outline, pal.canvas.with_alpha(pal.opacity.ghost))
+                        .draw();
                 }
             });
         }
@@ -77,7 +81,9 @@ impl EditorWidget {
                 }
             }
             path.close_path();
-            painter.fill(&path, color.with_alpha(0.14)).draw();
+            painter
+                .fill(&path, color.with_alpha(pal.opacity.preview_fill))
+                .draw();
             painter
                 .stroke(&path, &Stroke::new(pal.stroke), pal.role("pathStroke"))
                 .draw();
@@ -114,7 +120,9 @@ impl EditorWidget {
                 && *region == polygon.region
             {
                 let ghost = Circle::new(affine * *at, 3.5);
-                painter.fill(ghost, color.with_alpha(0.5)).draw();
+                painter
+                    .fill(ghost, color.with_alpha(pal.opacity.preview_ground))
+                    .draw();
                 painter
                     .stroke(ghost, &Stroke::new(pal.stroke), pal.role("pathStroke"))
                     .draw();
@@ -160,7 +168,10 @@ impl EditorWidget {
         if let Drag::Label(LabelDrag::Marquee { start, current }) = &self.drag {
             let rect = affine.transform_rect_bbox(Rect::from_points(*start, *current));
             painter
-                .fill(rect, pal.role("selection").with_alpha(0.1))
+                .fill(
+                    rect,
+                    pal.role("selection").with_alpha(pal.opacity.faint_overlay),
+                )
                 .draw();
             painter
                 .stroke(rect, &Stroke::new(pal.stroke), pal.role("selection"))
@@ -181,8 +192,16 @@ impl EditorWidget {
                 path.line_to(*point);
             }
             path.close_path();
-            painter.fill(&path, color.with_alpha(0.12)).draw();
-            painter.stroke(&path, &Stroke::new(1.5), color).draw();
+            painter
+                .fill(&path, color.with_alpha(pal.opacity.proposal))
+                .draw();
+            painter
+                .stroke(
+                    &path,
+                    &Stroke::new(crate::application::design::areas::editor::GESTURE_RULE),
+                    color,
+                )
+                .draw();
         }
         // What a click does, in the corner of the canvas.
         if let Some(caption) = self.label_caption() {

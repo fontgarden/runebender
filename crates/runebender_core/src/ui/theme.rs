@@ -164,6 +164,8 @@ struct ThemeFile {
     text: HashMap<String, String>,
     roles: HashMap<String, String>,
     #[serde(default)]
+    opacity: toml::Table,
+    #[serde(default)]
     drawing: DrawingDef,
     #[serde(default)]
     geometry: Option<GeometryDef>,
@@ -506,6 +508,121 @@ impl Default for Geometry {
     }
 }
 
+/// Foreground coverage and blend weights resolved once when loading a theme.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Opacity {
+    /// Master map tracks and guides.
+    pub map_lines: f32,
+    /// Disabled control ink and outlines.
+    pub disabled: f32,
+    /// Selection behind editable text.
+    pub text_selection: f32,
+    /// Shadow beneath menus and metrics cards.
+    pub shadow: f32,
+    /// Glyph grid scroll thumb.
+    pub scroll_thumb: f32,
+    /// Unavailable menu commands.
+    pub disabled_command: f32,
+    /// Inactive header text and icons in legacy themes.
+    pub header_ink: f32,
+    /// Inactive header outlines in legacy themes.
+    pub header_keyline: f32,
+    /// Text field hint ink.
+    pub placeholder: f32,
+    /// Reference drawing in an empty glyph cell.
+    pub grid_reference: f32,
+    /// Hovered row background.
+    pub row_hover: f32,
+    /// Pressed row background.
+    pub row_press: f32,
+    /// Inactive tab ink in legacy themes.
+    pub inactive_tab: f32,
+    /// Blend toward muted ink while dragging a slider.
+    pub slider_drag: f32,
+    /// Blend toward the glyph mark on a tile.
+    pub mark_tint: f32,
+    /// Blend toward the outline for graph dots.
+    pub graph_grid: f32,
+    /// Secondary drawings beneath the active outline.
+    pub underlay: f32,
+    /// Grid dots over the thickness map.
+    pub heat_grid: f32,
+    /// Guidelines on the editing canvas.
+    pub guideline: f32,
+    /// Fill of an opened component.
+    pub component: f32,
+    /// Ground behind a point marker.
+    pub halo: f32,
+    /// Multiplier on the editable glyph fill.
+    pub edit_fill: f32,
+    /// Label outlines.
+    pub label_ink: f32,
+    /// Transient drawing and brush previews.
+    pub ghost: f32,
+    /// Read-only instance fill.
+    pub preview_fill: f32,
+    /// Read-only instance outline.
+    pub preview_line: f32,
+    /// Background outlines and preview grounds.
+    pub preview_ground: f32,
+    /// Mark clouds and label marquees.
+    pub faint_overlay: f32,
+    /// Proposed edits.
+    pub proposal: f32,
+    /// Selected sort background.
+    pub sort_selection: f32,
+    /// Reference glyph and recessed sketch.
+    pub reference: f32,
+    /// Point insertion ring.
+    pub insert_ring: f32,
+    /// Selection region interior.
+    pub selection_fill: f32,
+    /// Selection region outline.
+    pub selection_line: f32,
+    /// Sketch under the editable outline.
+    pub sketch: f32,
+    /// Ideographic character face guide.
+    pub icf_guide: f32,
+    /// Proof page selection.
+    pub page_selection: f32,
+    /// Proof page controls.
+    pub page_control: f32,
+    /// Proof page input fields.
+    pub page_field: f32,
+    /// Hovered proof page controls.
+    pub page_hover: f32,
+    /// Muted text on a proof page.
+    pub page_muted: f32,
+    /// Secondary ink on a proof page.
+    pub page_subdued: f32,
+    /// Proof page outlines.
+    pub page_outline: f32,
+    /// Proof page dividers.
+    pub page_divider: f32,
+}
+
+fn resolve_opacity(file: &ThemeFile) -> Result<Opacity, String> {
+    let mut values = LEGACY_DEFAULTS.opacity.clone();
+    for (name, value) in &file.opacity {
+        let number = match value {
+            toml::Value::Float(n) if (0.0..=1.0).contains(n) => *n,
+            toml::Value::Integer(0) => 0.0,
+            toml::Value::Integer(1) => 1.0,
+            _ => {
+                return Err(format!(
+                    "theme '{}' opacity.{name} must be between 0 and 1",
+                    file.id
+                ));
+            }
+        };
+        values.insert(name.clone(), toml::Value::Float(number));
+    }
+    values
+        .try_into()
+        .map_err(|error| format!("theme '{}' opacity: {error}", file.id))
+}
+
 #[derive(Debug)]
 /// One resolved theme: every surface, text, and role token as sRGB.
 pub struct Theme {
@@ -521,6 +638,8 @@ pub struct Theme {
     pub text: HashMap<String, ColorRgba>,
     /// Role colors by token name: points, handles, selection, and other editor roles.
     pub roles: HashMap<String, ColorRgba>,
+    /// Opacity and blend weights for editor controls and canvas drawing.
+    pub opacity: Opacity,
     /// Glyph mark colours in palette order, drawn at this theme's
     /// `markStep`. Matches the web's `--rb-mark-{name}` variables.
     pub marks: Vec<(String, ColorRgba)>,
@@ -788,6 +907,7 @@ const OPTIONAL_ROLES: &[&str] = &[
     "thicknessReference",
     "thicknessThick",
     "thicknessGuide",
+    "handleLine",
     "thicknessUnpaired",
     "thicknessHatch",
     "combLow",
@@ -806,25 +926,33 @@ const OPTIONAL_ROLES: &[&str] = &[
     "savedInk",
     "unsavedInk",
 ];
-// Shared palette for code and bit-count diagnostics; individual roles can override it.
-const DIAGNOSTIC_DEFAULTS: &[(&str, ColorRgba)] = &[
-    ("codeBackground", ColorRgba::rgb(0, 0, 0)),
-    ("codeText", ColorRgba::rgb(216, 200, 160)),
-    ("codeKeyword", ColorRgba::rgb(204, 98, 85)),
-    ("codeFunction", ColorRgba::rgb(217, 190, 74)),
-    ("codeType", ColorRgba::rgb(77, 158, 120)),
-    ("codeString", ColorRgba::rgb(109, 191, 78)),
-    ("codeNumber", ColorRgba::rgb(212, 148, 61)),
-    ("codeComment", ColorRgba::rgb(88, 82, 74)),
-    ("codeConstant", ColorRgba::rgb(136, 120, 168)),
-    ("codeOperator", ColorRgba::rgb(160, 160, 192)),
-    ("codeLineNumber", ColorRgba::rgb(58, 54, 50)),
-    ("codeSelection", ColorRgba::rgb(42, 37, 32)),
-    ("popcount1", ColorRgba::rgb(23, 184, 112)),
-    ("popcount2", ColorRgba::rgb(255, 219, 51)),
-    ("popcount3", ColorRgba::rgb(255, 153, 15)),
-    ("popcount4", ColorRgba::rgb(255, 74, 61)),
+
+// Earlier themes omit these roles and the opacity table.
+// Only missing entries inherit the original values from the bundled Dark Gray theme.
+static LEGACY_DEFAULTS: std::sync::LazyLock<ThemeFile> = std::sync::LazyLock::new(|| {
+    toml::from_str(builtin_theme_source("dark-gray").expect("bundled Dark Gray"))
+        .expect("valid Dark Gray theme")
+});
+
+const DIAGNOSTIC_ROLES: &[&str] = &[
+    "codeBackground",
+    "codeText",
+    "codeKeyword",
+    "codeFunction",
+    "codeType",
+    "codeString",
+    "codeNumber",
+    "codeComment",
+    "codeConstant",
+    "codeOperator",
+    "codeLineNumber",
+    "codeSelection",
+    "popcount1",
+    "popcount2",
+    "popcount3",
+    "popcount4",
 ];
+
 const MARK_LABELS: [&str; 7] = ["red", "orange", "yellow", "green", "blue", "purple", "pink"];
 
 fn parse_color(value: &str) -> Option<ColorRgba> {
@@ -904,7 +1032,7 @@ fn resolve_map(
     for (name, token) in map {
         if !required.contains(&name.as_str())
             && !optional.contains(&name.as_str())
-            && !(group == "roles" && DIAGNOSTIC_DEFAULTS.iter().any(|(key, _)| *key == name))
+            && !(group == "roles" && DIAGNOSTIC_ROLES.contains(&name.as_str()))
             && !fallbacks.iter().any(|(key, _)| name.as_str() == *key)
         {
             return Err(format!("theme '{theme_id}' has unknown {group}.{name}"));
@@ -1057,9 +1185,18 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         OPTIONAL_ROLES,
         ROLE_FALLBACKS,
     )?;
-    for &(name, value) in DIAGNOSTIC_DEFAULTS {
-        roles.entry(name.to_owned()).or_insert(value);
+    for &name in DIAGNOSTIC_ROLES {
+        if !roles.contains_key(name) {
+            let defaults = &*LEGACY_DEFAULTS;
+            let color = defaults
+                .roles
+                .get(name)
+                .and_then(|token| resolve_token(defaults, token))
+                .ok_or_else(|| format!("invalid Dark Gray diagnostic role '{name}'"))?;
+            roles.insert(name.to_owned(), color);
+        }
     }
+    let opacity = resolve_opacity(&file)?;
     let mark_step = file.drawing.mark_step.as_deref().unwrap_or("base");
     let (mark_prefix, mark_palette) = match file.semantic_rainbow.as_ref() {
         Some(semantic) => ("semanticRainbow", semantic),
@@ -1201,6 +1338,7 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
         surfaces,
         text,
         roles,
+        opacity,
         marks,
         mark_accents,
     })
@@ -1408,10 +1546,28 @@ mod tests {
         for &id in BUILTIN_THEME_IDS {
             load_theme_checked(id).unwrap_or_else(|error| panic!("{error}"));
             let file: toml::Value = toml::from_str(builtin_theme_source(id).unwrap()).unwrap();
+            // Built-ins must stand alone, even though older installed themes can omit keys.
+            for name in DIAGNOSTIC_ROLES {
+                assert!(
+                    file["roles"].get(*name).is_some(),
+                    "{id} must declare roles.{name}"
+                );
+            }
+            let _: Opacity = file["opacity"]
+                .clone()
+                .try_into()
+                .expect("complete opacity table");
             let base = file["baseUi"].as_table().unwrap();
-            assert_eq!(base.len(), 10, "{id} has ten Base UI stops");
-            for step in 0..10 {
+            let stops = if id == "dark-gray" { 13 } else { 10 };
+            assert_eq!(base.len(), stops, "{id} Base UI stops");
+            for step in 0..stops {
                 assert!(base.contains_key(&format!("{step:02}")));
+            }
+            for role in ["pathStroke", "outlineFill"] {
+                assert!(
+                    file["roles"][role].as_str().unwrap().starts_with("baseUi."),
+                    "{id}.roles.{role} must use the Base UI scale"
+                );
             }
             for section in ["surfaces", "text"] {
                 for (role, value) in file[section].as_table().unwrap() {
@@ -1439,6 +1595,35 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn older_themes_inherit_only_missing_opacities_and_diagnostics() {
+        let mut file: toml::Table = toml::from_str(builtin_theme_source("gray").unwrap()).unwrap();
+        file.remove("opacity");
+        let roles = file.get_mut("roles").unwrap().as_table_mut().unwrap();
+        roles.remove("codeText");
+        roles.insert("codeKeyword".into(), "baseUi.04".into());
+        let source = toml::to_string(&file).unwrap();
+        let legacy = parse_theme(&source).unwrap();
+        let defaults = load_theme_checked("dark-gray").unwrap();
+        assert_eq!(legacy.role("codeText"), defaults.role("codeText"));
+        assert_eq!(legacy.role("codeKeyword"), legacy.base_ui[4]);
+        assert_eq!(legacy.opacity, defaults.opacity);
+
+        let with = |entry: &str| parse_theme(&format!("{source}\n[opacity]\n{entry}"));
+        let edited = with("editFill = 0.21\ndisabled = 0").unwrap();
+        assert_eq!(edited.opacity.edit_fill, 0.21);
+        assert_eq!(edited.opacity.disabled, 0.0);
+        assert_eq!(edited.opacity.underlay, legacy.opacity.underlay);
+        for value in ["-0.1", "1.1", "nan", "inf", "true"] {
+            assert!(
+                with(&format!("editFill = {value}"))
+                    .unwrap_err()
+                    .contains("opacity.editFill")
+            );
+        }
+        assert!(with("editFil = 0.5").unwrap_err().contains("editFil"));
     }
 
     #[test]

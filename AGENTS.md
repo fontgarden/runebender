@@ -44,6 +44,12 @@ If the user reports heat, stop this task’s heavy workloads and verify that the
 ## Interface work
 
 - Start with the [design principles](https://runebender.org/docs/design-principles.html), [design module](src/application/design/mod.rs), and [panel guide](docs/UI-DESIGN.md).
+- Follow [theme ownership](docs/UI-DESIGN.md#theme-ownership) for every color change, including custom painters, browser chrome and proofs.
+  Keep editor colors and opacity in the same `.theme.toml` file.
+  Read opacity through `pal.opacity`.
+  Reuse a semantic role through `Palette` and use `baseUi` for neutral colors.
+  Never add local color or opacity literals, even in the design module.
+  Do not increase bypass budgets or weaken checks to make a change pass.
 - Treat a screenshot of a control as one example of its family.
   Before editing, trace the rule from the theme through the stock widget, state table or recipe to its callers.
   Look for the same control in other panels, modes and custom canvas painters.

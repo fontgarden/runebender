@@ -19,6 +19,7 @@ use crate::font::project::Project;
 use crate::font::variable::{GlyphLayerAddress, LayerId, SourceId};
 use crate::text::buffer::{TextDirection, strong_direction};
 use crate::text::layout_tables::{LayoutInputs, build_shaping_font};
+use crate::ui::color::output::proof;
 use crate::ui::theme::{WidthColors, load_theme_checked};
 
 const MAX_GLYPHS: usize = 24;
@@ -94,7 +95,7 @@ impl Page {
         let rect = box_at.ok_or("point labels do not fit; request fewer annotations")?;
         self.occupied.push(rect);
         self.line(at, rect.center(), color);
-        self.path(rect.to_path(0.1), [255, 255, 255]);
+        self.path(rect.to_path(0.1), proof::PAPER);
         self.path(Circle::new(at, 2.6).to_path(0.1), color);
         self.label(text, Point::new(rect.x0 + 2.0, rect.y0 + 2.0), 10.0);
         Ok(())
@@ -128,7 +129,7 @@ impl Page {
         }
         self.path(
             stroke(teeth, &Stroke::new(1.0), &kurbo::StrokeOpts::default(), 0.1),
-            [18, 141, 90],
+            proof::COMB,
         );
     }
 
@@ -151,14 +152,14 @@ impl Page {
                 self.line(
                     affine * Point::new(0.0, y),
                     affine * Point::new(drawing.layer.width(), y),
-                    [84, 128, 116],
+                    proof::METRICS,
                 );
             }
             for x in [0.0, drawing.layer.width()] {
                 self.line(
                     affine * Point::new(x, metrics.descender),
                     affine * Point::new(x, metrics.ascender),
-                    [84, 128, 116],
+                    proof::METRICS,
                 );
             }
         }
@@ -172,7 +173,7 @@ impl Page {
                     self.mark(
                         affine * node.at,
                         &format!("{:?}", node.level),
-                        [100, 70, 150],
+                        proof::CONTINUITY,
                         cell,
                     )?;
                 }
@@ -183,7 +184,7 @@ impl Page {
                 self.mark(
                     affine * point.position(),
                     &point.id().to_wire(),
-                    [30, 90, 184],
+                    proof::POINT,
                     cell,
                 )?;
             }
@@ -193,7 +194,7 @@ impl Page {
                 self.mark(
                     affine * anchor.position(),
                     &format!("{} {}", anchor.name(), anchor.id().to_wire()),
-                    [180, 67, 54],
+                    proof::ANCHOR,
                     cell,
                 )?;
             }
@@ -421,12 +422,12 @@ pub fn scene<'a>(
             };
             let current = translate * affine;
             let ink = if options.compare_overlay.is_some() {
-                [108, 162, 219]
+                proof::CURRENT
             } else {
-                [177, 182, 191]
+                proof::GLYPH
             };
             if let Some(r) = &reference {
-                page.path(affine * r.path.clone(), [239, 157, 146]);
+                page.path(affine * r.path.clone(), proof::REFERENCE);
                 if options.annotate.contains(&Annotation::Curvature)
                     && (paired || page.comb_reference.is_none())
                 {
@@ -449,7 +450,7 @@ pub fn scene<'a>(
                 for contour in overlap.contours() {
                     common.extend(contour.path.elements().iter().copied());
                 }
-                page.path(current * common, [138, 117, 164]);
+                page.path(current * common, proof::COMMON);
             }
             page.overlays(drawing, current, inspected, metrics, options)?;
             transforms.push(current);
@@ -483,7 +484,7 @@ pub fn scene<'a>(
                         &kurbo::StrokeOpts::default(),
                         0.1,
                     ),
-                    [222, 45, 50],
+                    proof::CONTACT,
                 );
             }
         }

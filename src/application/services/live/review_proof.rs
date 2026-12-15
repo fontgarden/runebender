@@ -141,6 +141,8 @@ impl Workspace {
         let width = 1024;
         let appearance = self.palette.proof_page(self.review.dark);
         let paper = appearance.panel.to_rgba8();
+        let pencil = self.palette.proof_pencil_ink().to_rgba8();
+        let divider = appearance.divider.to_rgba8();
         let ink = appearance.proof_ink().to_rgba8();
         let mut paths = vec![
             json!({"d":Rect::new(0.0,0.0,f64::from(width),f64::from(height)).to_path(0.1).to_svg(),
@@ -184,7 +186,7 @@ impl Workspace {
                         &kurbo::StrokeOpts::default(),
                         0.1,
                     );
-                    paths.push(json!({"d":outline.to_svg(),"color":[230,40,45]}));
+                    paths.push(json!({"d":outline.to_svg(),"color":[pencil.r,pencil.g,pencil.b]}));
                 }
             }
             let x = if index % 2 == 0 { 24.0 } else { 528.0 };
@@ -198,7 +200,9 @@ impl Workspace {
                 x + 472.0,
                 f64::from(height) - top + 1.0,
             );
-            paths.push(json!({"d":rule.to_path(0.1).to_svg(),"color":[120,120,120]}));
+            paths.push(
+                json!({"d":rule.to_path(0.1).to_svg(),"color":[divider.r,divider.g,divider.b]}),
+            );
             captions.push(json!({"label":card.label,"error":card.error}));
         }
         let scene =
@@ -239,6 +243,7 @@ mod tests {
         );
         let args = json!({"source":0,"glyph":"A","expected_document_revision":revision,"expected_document_epoch":app.live.as_ref().unwrap().document_epoch()});
         let annotated = app.capture_review_proof(&args);
+        let pencil = app.palette.proof_pencil_ink().to_rgba8();
         assert_eq!(annotated["ok"], true, "{annotated}");
         assert!(!annotated["annotations"].as_array().unwrap().is_empty());
         assert!(
@@ -246,7 +251,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|p| p["color"] == json!([230, 40, 45]))
+                .any(|p| p["color"] == json!([pencil.r, pencil.g, pencil.b]))
         );
         let mut clean = args.clone();
         clean["include_annotations"] = json!(false);

@@ -31,3 +31,8 @@ impl ColorRgba {
         Self { r, g, b, a }
     }
 }
+
+/// Fixed proof output and fallback shell colors used outside the active editor.
+pub mod output {
+    include!(concat!(env!("OUT_DIR"), "/output_colors.rs"));
+}

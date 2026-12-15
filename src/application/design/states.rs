@@ -20,8 +20,8 @@
 use masonry::peniko::color::Oklab;
 use xilem::Color;
 
+use crate::application::design::ControlSize;
 use crate::application::design::theme::Palette;
-use crate::application::design::{Alpha, ControlSize};
 
 /// What a pressable control is for. Closed: when a feature needs a kind
 /// that is not here, add it once, with a reason, and every view has it.
@@ -188,8 +188,8 @@ impl ControlStyle {
                 (
                     Face {
                         fill,
-                        outline: pal.header_inactive_ink(Alpha::HeaderKeyline.value()),
-                        ink: pal.header_inactive_ink(Alpha::HeaderInk.value()),
+                        outline: pal.header_inactive_ink(pal.opacity.header_keyline),
+                        ink: pal.header_inactive_ink(pal.opacity.header_ink),
                     },
                     Face {
                         fill,
@@ -303,12 +303,12 @@ impl ControlStyle {
             // so hover is unmistakably distinct from the solid, outlined selected row.
             (
                 Face {
-                    fill: pal.text.with_alpha(0.08),
+                    fill: pal.text.with_alpha(pal.opacity.row_hover),
                     outline: none,
                     ..rest
                 },
                 Face {
-                    fill: pal.text.with_alpha(0.12),
+                    fill: pal.text.with_alpha(pal.opacity.row_press),
                     outline: none,
                     ..rest
                 },
@@ -369,8 +369,8 @@ impl ControlStyle {
         };
         let (rest, hover, pressed) = if disabled {
             let quiet = |face: Face| Face {
-                ink: face.ink.multiply_alpha(Alpha::Disabled.value()),
-                outline: face.outline.multiply_alpha(Alpha::Disabled.value()),
+                ink: face.ink.multiply_alpha(pal.opacity.disabled),
+                outline: face.outline.multiply_alpha(pal.opacity.disabled),
                 ..face
             };
             // A disabled control does not answer the pointer.

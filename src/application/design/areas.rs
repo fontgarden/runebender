@@ -85,12 +85,6 @@ pub(crate) mod graph {
         (pal.stroke_emphasis * zoom).max(pal.stroke)
     }
 
-    /// How far the alignment dots are mixed from the canvas toward the outline.
-    ///
-    /// Why: the dots sit behind ports and wires; at full outline ink they
-    /// compete with both.
-    pub(crate) const GRID_DOT_MIX: f32 = 0.4;
-
     /// Canvas text size at `zoom`, in pixels: the body size scaled with
     /// the canvas.
     ///
@@ -173,4 +167,14 @@ pub(crate) mod missing_popover {
     pub(crate) const FOOTER_HEIGHT: f64 = 44.0;
     /// Text size of the right-aligned character preview so Arabic and mark shapes stay legible.
     pub(crate) const PREVIEW_TEXT_SIZE: f32 = 16.0;
+}
+
+/// Subpixel grid rules stay below outlines. Gestures and preview instances
+/// sit between the normal contour and the emphasized selection stroke.
+pub(crate) mod editor {
+    use crate::application::design::Stroke;
+
+    pub(crate) const GRID_RULE: f64 = Stroke::Hairline.px() / 2.0;
+    pub(crate) const GESTURE_RULE: f64 = (Stroke::Hairline.px() + Stroke::Thick.px()) / 2.0;
+    pub(crate) const INSTANCE_RULE: f64 = (GESTURE_RULE + Stroke::Thick.px()) / 2.0;
 }

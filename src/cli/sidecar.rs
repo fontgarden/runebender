@@ -535,8 +535,9 @@ fn write_json(stream: &mut TcpStream, status: u16, value: &Value) -> std::io::Re
 }
 
 fn write_fallback_html(stream: &mut TcpStream, message: &str) -> std::io::Result<()> {
+    use runebender::ui::color::output::shell::{SIDECAR, SIDECAR_CODE, SIDECAR_TEXT};
     let html = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Runebender Sidecar</title><style>body{{font-family:system-ui,sans-serif;padding:24px;background:#1e1e1e;color:#e5e5e5}}code{{background:#2e2e2e;padding:2px 6px;border-radius:4px}}</style><h2>Runebender Sidecar</h2><p>{message}</p>"
+        "<!doctype html><meta charset=\"utf-8\"><title>Runebender Sidecar</title><style>body{{font-family:system-ui,sans-serif;padding:24px;background:{SIDECAR};color:{SIDECAR_TEXT}}}code{{background:{SIDECAR_CODE};padding:2px 6px;border-radius:4px}}</style><h2>Runebender Sidecar</h2><p>{message}</p>"
     );
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",

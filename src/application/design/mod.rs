@@ -6,14 +6,12 @@
 //! Every color, shape, and interaction state comes from three layers.
 //! Code outside this folder never chooses a color or a size by itself.
 //!
-//! 1. The theme files, `assets/themes/default/*.theme.toml`, hold every
-//!    color and shape value. The font library parses them in
-//!    `src/ui/theme.rs`, which stays outside the application so that
-//!    headless tools can read themes without Xilem.
+//! 1. Each `assets/themes/default/*.theme.toml` file defines colors, opacity and geometry.
+//!    Use `baseUi` for neutral colors.
+//!    Read roles and opacity through the active [`theme::Palette`].
 //! 2. This folder turns the theme into a system:
 //!    - [`theme`]: the `Palette`, the theme as the views read it.
-//!    - `tokens`: the scales for spacing, control sizes, strokes,
-//!      text sizes, and opacities ([`Alpha`]).
+//!    - `tokens`: the scales for spacing, control sizes, strokes and text sizes.
 //!    - [`states`]: each pressable control's look at rest, under the
 //!      pointer, pressed, selected, disabled, and with keyboard focus. A
 //!      control names a [`ControlKind`], never a color.
@@ -33,9 +31,8 @@
 //! and padding at the call site. If the base does not fit, add one
 //! override to [`areas`] with its reason.
 //!
-//! `tests/checks/design_system.rs` fails the build when code outside this folder
-//! sets a face, a color, an opacity, a stroke, a radius, or a text size
-//! by itself.
+//! `tests/checks/design_system.rs` checks color and opacity here and in callers.
+//! It also checks views for local faces, strokes, radii and text sizes.
 
 pub(crate) mod areas;
 pub(crate) mod controls;

@@ -199,18 +199,8 @@ pub(crate) fn paint_ring<S: ?Sized>(
         .draw();
 }
 
-/// Separate handles from colored analysis fills with the marker ground.
-pub(crate) fn paint_handle(
-    painter: &mut Painter<'_>,
-    pal: &Palette,
-    line: kurbo::Line,
-    over_color: bool,
-) {
-    if over_color {
-        painter
-            .stroke(line, &Stroke::new(pal.stroke_emphasis), pal.canvas)
-            .draw();
-    }
+/// Draw a single control line under its point markers.
+pub(crate) fn paint_handle(painter: &mut Painter<'_>, pal: &Palette, line: kurbo::Line) {
     painter
         .stroke(line, &Stroke::new(pal.stroke), pal.handle_line)
         .draw();
@@ -277,7 +267,7 @@ pub(crate) fn paint_contours(
             for j in [(i + n - 1) % n, (i + 1) % n] {
                 let neighbor = contour[j];
                 if neighbor.point_type != LayerPointType::OffCurve {
-                    paint_handle(p, pal, Line::new(off, t * neighbor.position), false);
+                    paint_handle(p, pal, Line::new(off, t * neighbor.position));
                 }
             }
         }

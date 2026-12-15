@@ -219,9 +219,9 @@ pub fn comparison_starter(source_id: SourceId) -> NodeGraph {
 
 /// Specimen paper: near black, so light type reads as it would on a dark
 /// screen and the image stands out on the canvas.
-pub const SPECIMEN_PAPER: [u8; 3] = [15, 15, 15];
+pub const SPECIMEN_PAPER: [u8; 3] = crate::ui::color::output::proof::SPECIMEN_PAPER;
 /// Specimen ink: an off-white that does not glare on the dark paper.
-pub const SPECIMEN_INK: [u8; 3] = [235, 235, 235];
+pub const SPECIMEN_INK: [u8; 3] = crate::ui::color::output::proof::SPECIMEN_INK;
 /// How many pages [`specimen_recipes`] makes.
 pub const SPECIMEN_PAGES: usize = 2;
 

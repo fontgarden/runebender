@@ -23,7 +23,6 @@ fi
 # Build the lazy-loaded Fontspector QA Wasm worker separately so the main editor bundle stays lean.
 cargo build --manifest-path web/qa-worker/Cargo.toml --locked --target wasm32-unknown-unknown --release
 "$bindgen_tool" web/qa-worker/target/wasm32-unknown-unknown/release/runebender_qa_worker.wasm --target web --out-dir web/pkg
-cp web/runtime/editor.css web/pkg/editor.css
 cp web/runtime/recovery.js web/pkg/recovery.js
 # The website versions the generated loader by content. Include the helper's version in it
 # so a recovery-only update also gets a new loader and a fresh helper request.

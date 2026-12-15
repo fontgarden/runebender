@@ -59,8 +59,7 @@ fn title_width(title: &str) -> f64 {
 // Disabled commands remain legible, but never receive an active highlight.
 fn row_ink(pal: &Palette, enabled: bool, selected: bool) -> xilem::Color {
     if !enabled {
-        pal.header_ink
-            .with_alpha(crate::application::design::Alpha::DisabledCommand.value())
+        pal.header_ink.with_alpha(pal.opacity.disabled_command)
     } else if selected {
         pal.selected_ink()
     } else {

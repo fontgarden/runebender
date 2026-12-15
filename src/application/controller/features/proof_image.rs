@@ -18,6 +18,7 @@
 //! model about one token per 32 by 32 pixels.
 
 use kurbo::{Affine, BezPath, Rect, Shape as _};
+use runebender::ui::color::output::proof::{BOTH, INK, ONLY_A, ONLY_B, PAPER, RULE};
 use serde_json::Value;
 
 /// Width of the pair image, in pixels.
@@ -28,17 +29,6 @@ pub(super) const HEIGHT: u32 = 512;
 pub(super) const DIFF_WIDTH: u32 = 512;
 /// Samples per pixel on each axis while filling, for softer edges.
 const SUPERSAMPLE: u32 = 2;
-/// Ink at full coverage.
-const INK: [u8; 4] = [0, 0, 0, 255];
-/// Advance box lines.
-const RULE: [u8; 4] = [120, 120, 120, 255];
-/// Only in A.
-const ONLY_A: [u8; 4] = [200, 40, 30, 255];
-/// Only in B.
-const ONLY_B: [u8; 4] = [30, 90, 210, 255];
-/// In both.
-const BOTH: [u8; 4] = [190, 190, 190, 255];
-
 /// One glyph outline in font units, with its advance.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Drawing {
@@ -85,10 +75,11 @@ struct Canvas {
 
 impl Canvas {
     fn new(width: u32, height: u32) -> Self {
+        let [r, g, b] = PAPER;
         Self {
             width,
             height,
-            pixels: vec![255; (width * height * 4) as usize],
+            pixels: [r, g, b, 255].repeat((width * height) as usize),
         }
     }
 

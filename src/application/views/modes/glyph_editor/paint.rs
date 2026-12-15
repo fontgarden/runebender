@@ -31,7 +31,7 @@ impl EditorWidget {
                 )
                 .draw();
             for line in &part.handles {
-                point_marker::paint_handle(painter, pal, sort_affine * *line, false);
+                point_marker::paint_handle(painter, pal, sort_affine * *line);
             }
             for point in &part.points {
                 let kind = PointKind::of(point.on_curve, point.smooth);
@@ -191,7 +191,10 @@ impl EditorWidget {
                 painter.stroke(box_, &rule, pal.outline).draw();
             } else if self.tool == Tool::Text && sort.selected {
                 painter
-                    .fill(box_, pal.role("selection").with_alpha(0.32))
+                    .fill(
+                        box_,
+                        pal.role("selection").with_alpha(pal.opacity.sort_selection),
+                    )
                     .draw();
             }
         }
@@ -213,7 +216,7 @@ impl EditorWidget {
                         band,
                         pal.mark(hue)
                             .unwrap_or(ink)
-                            .with_alpha(crate::application::design::Alpha::Underlay.value()),
+                            .with_alpha(pal.opacity.underlay),
                     )
                     .draw();
                 let label = format!("{:+.0}", sort.spacing_before);
@@ -377,7 +380,10 @@ impl EditorWidget {
         }
         if let Some(reference) = &self.underlay.reference {
             painter
-                .fill(&**reference, pal.text_muted.with_alpha(0.18))
+                .fill(
+                    &**reference,
+                    pal.text_muted.with_alpha(pal.opacity.reference),
+                )
                 .transform(affine)
                 .draw();
         }
@@ -386,33 +392,36 @@ impl EditorWidget {
                 .stroke(
                     &(affine * (**background).clone()),
                     &Stroke::new(pal.stroke),
-                    pal.text_muted.with_alpha(0.5),
+                    pal.text_muted.with_alpha(pal.opacity.preview_ground),
                 )
                 .draw();
         }
         for mark in &self.underlay.mark_cloud {
             painter
-                .fill(&**mark, pal.role("component").with_alpha(0.10))
+                .fill(
+                    &**mark,
+                    pal.role("component").with_alpha(pal.opacity.faint_overlay),
+                )
                 .transform(affine)
                 .draw();
         }
         if let Some(proposal) = &self.underlay.proposal {
             let path = affine * (**proposal).clone();
             painter
-                .fill(&path, pal.role("warning").with_alpha(0.12))
+                .fill(&path, pal.role("warning").with_alpha(pal.opacity.proposal))
                 .draw();
             painter
                 .stroke(
                     &path,
-                    &Stroke::new(1.75),
-                    pal.role("warning").with_alpha(0.95),
+                    &Stroke::new(crate::application::design::areas::editor::INSTANCE_RULE),
+                    pal.role("warning").with_alpha(pal.opacity.preview_line),
                 )
                 .draw();
         }
         if let Some(candidate) = &self.underlay.brush_candidate {
             let path = affine * (**candidate).clone();
             painter
-                .fill(&path, pal.role("warning").with_alpha(0.35))
+                .fill(&path, pal.role("warning").with_alpha(pal.opacity.ghost))
                 .draw();
             painter
                 .stroke(
@@ -425,11 +434,7 @@ impl EditorWidget {
         if let Some(preview) = &self.underlay.offset_preview {
             let path = affine * (**preview).clone();
             painter
-                .fill(
-                    &path,
-                    pal.role("accent")
-                        .with_alpha(crate::application::design::Alpha::Underlay.value()),
-                )
+                .fill(&path, pal.role("accent").with_alpha(pal.opacity.underlay))
                 .draw();
             painter
                 .stroke(
@@ -537,7 +542,13 @@ impl EditorWidget {
                     .role("designGridCoarse")
                     .with_alpha(crate::application::views::render::px32(alpha * strength));
                 if self.view.grid_lines {
-                    painter.stroke(&marks, &Stroke::new(0.5), color).draw();
+                    painter
+                        .stroke(
+                            &marks,
+                            &Stroke::new(crate::application::design::areas::editor::GRID_RULE),
+                            color,
+                        )
+                        .draw();
                     return;
                 }
                 // The dots are the same for every pan offset, so they are built once for
@@ -614,9 +625,7 @@ impl EditorWidget {
         let advance = self.session.frame_advance();
         // Paint subtle PostScript alignment zone bands behind the metric frame.
         if !neural && !self.underlay.alignment_zones.is_empty() {
-            let zone_fill = pal
-                .metrics_line()
-                .with_alpha(crate::application::design::Alpha::Underlay.value());
+            let zone_fill = pal.metrics_line().with_alpha(pal.opacity.underlay);
             for &(lo, hi) in &self.underlay.alignment_zones {
                 if slope != 0.0 {
                     let mut band = kurbo::BezPath::new();
@@ -641,9 +650,7 @@ impl EditorWidget {
             let em_bot = em_top - m.upm;
             let inset_x = advance * 0.06;
             let inset_y = m.upm * 0.06;
-            let icf_color = pal
-                .role("metricQuiet")
-                .with_alpha(crate::application::design::Alpha::Underlay.value() * 1.8);
+            let icf_color = pal.role("metricQuiet").with_alpha(pal.opacity.icf_guide);
             let p_tl = frame_affine * Point::new(inset_x, em_top - inset_y);
             let p_br = frame_affine * Point::new(advance - inset_x, em_bot + inset_y);
             let icf_rect = Rect::new(
@@ -660,9 +667,7 @@ impl EditorWidget {
             let cy = (frame_affine * Point::new(0.0, (em_top + em_bot) * 0.5)).y;
             let em_top_px = (frame_affine * Point::new(0.0, em_top)).y;
             let em_bot_px = (frame_affine * Point::new(0.0, em_bot)).y;
-            let center_color = pal
-                .role("metricQuiet")
-                .with_alpha(crate::application::design::Alpha::Underlay.value());
+            let center_color = pal.role("metricQuiet").with_alpha(pal.opacity.underlay);
             painter.fill_rect(
                 vertical_rule_rect(cx, em_top_px, em_bot_px, rule),
                 center_color,
@@ -893,8 +898,6 @@ impl EditorWidget {
         let fill = if self.session.host.is_some() {
             pal.component_fill()
         } else {
-            // GPUI keeps the edit fill at 70% opacity so the glyph reads
-            // as a shape without hiding the design grid and metrics.
             pal.outline_fill()
         };
         painter.fill(&outline, fill).draw();
@@ -906,14 +909,8 @@ impl EditorWidget {
             None
         };
         self.paint_curvature_comb(painter, pal, affine);
-        // The canvas-colored ribs need a contrasting base when the heat fill is off.
-        let edge = if self.view.comb && self.view.thickness {
-            pal.comb_keyline()
-        } else {
-            pal.role("pathStroke")
-        };
         painter
-            .stroke(&outline, &Stroke::new(pal.stroke), edge)
+            .stroke(&outline, &Stroke::new(pal.stroke), pal.role("pathStroke"))
             .draw();
         // Keep both ends of a measurement above the comb and below editable points.
         if let Some(map) = probe {
@@ -950,12 +947,7 @@ impl EditorWidget {
         }
         if point_chrome {
             for line in self.session.handle_lines() {
-                point_marker::paint_handle(
-                    painter,
-                    pal,
-                    affine * line,
-                    self.view.thickness || self.view.comb,
-                );
+                point_marker::paint_handle(painter, pal, affine * line);
             }
         }
         let widths = point_marker::widths(self.session.viewport.zoom);
@@ -1054,8 +1046,16 @@ impl EditorWidget {
                 kind.radius() * marker_scale,
                 kind.is_square(),
             );
-            painter.fill(&shape, ink.interior.with_alpha(0.5)).draw();
-            point_marker::paint_ring(painter, &shape, ink.ring.with_alpha(0.6), None, widths);
+            painter
+                .fill(&shape, ink.interior.with_alpha(pal.opacity.preview_ground))
+                .draw();
+            point_marker::paint_ring(
+                painter,
+                &shape,
+                ink.ring.with_alpha(pal.opacity.insert_ring),
+                None,
+                widths,
+            );
         }
     }
 
@@ -1153,13 +1153,16 @@ impl EditorWidget {
         // stroked, standing in for the editable outline.
         let path = affine * (*interp.outline).clone();
         painter
-            .fill(&path, pal.role("warning").with_alpha(0.14))
+            .fill(
+                &path,
+                pal.role("warning").with_alpha(pal.opacity.preview_fill),
+            )
             .draw();
         painter
             .stroke(
                 &path,
-                &Stroke::new(1.75),
-                pal.role("warning").with_alpha(0.95),
+                &Stroke::new(crate::application::design::areas::editor::INSTANCE_RULE),
+                pal.role("warning").with_alpha(pal.opacity.preview_line),
             )
             .draw();
         point_marker::paint_contours(
@@ -1365,7 +1368,7 @@ impl EditorWidget {
                             .stroke(
                                 support,
                                 &Stroke::new(DesignStroke::Hairline.px()),
-                                marker_ring.with_alpha(0.35),
+                                marker_ring.with_alpha(pal.opacity.ghost),
                             )
                             .draw();
                     }
@@ -1385,13 +1388,16 @@ impl EditorWidget {
         if let Drag::Marquee { start, current, .. } = &self.drag {
             let rect = Rect::from_points(*start, *current);
             painter
-                .fill(rect, pal.role("selection").with_alpha(0.15))
+                .fill(
+                    rect,
+                    pal.role("selection").with_alpha(pal.opacity.selection_fill),
+                )
                 .draw();
             painter
                 .stroke(
                     rect,
                     &Stroke::new(pal.stroke),
-                    pal.role("selection").with_alpha(0.8),
+                    pal.role("selection").with_alpha(pal.opacity.selection_line),
                 )
                 .draw();
         }
@@ -1410,14 +1416,17 @@ impl EditorWidget {
             if points.len() >= 3 {
                 path.close_path();
                 painter
-                    .fill(&path, pal.role("selection").with_alpha(0.15))
+                    .fill(
+                        &path,
+                        pal.role("selection").with_alpha(pal.opacity.selection_fill),
+                    )
                     .draw();
             }
             painter
                 .stroke(
                     &path,
                     &Stroke::new(pal.stroke),
-                    pal.role("selection").with_alpha(0.8),
+                    pal.role("selection").with_alpha(pal.opacity.selection_line),
                 )
                 .draw();
         }
@@ -1465,9 +1474,9 @@ impl EditorWidget {
                 .unwrap_or_else(|error| error.into_inner());
             if sketch.matches(&self.session.glyph_name, self.sketch_source) && sketch.has_ink() {
                 let alpha: f32 = if self.underlay.brush_candidate.is_some() {
-                    0.18
+                    pal.opacity.reference
                 } else {
-                    0.55
+                    pal.opacity.sketch
                 };
                 let key = (sketch.revision(), alpha.to_bits());
                 let image = match &self.sketch_image {

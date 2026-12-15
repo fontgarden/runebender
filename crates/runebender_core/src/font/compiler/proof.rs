@@ -22,6 +22,7 @@ use super::super::project::{CanonicalDocumentEditTransaction, Project};
 use super::CompiledFont;
 use crate::text::buffer::TextProofSelection;
 use crate::text::shape::ShapingFont;
+use crate::ui::color::output::proof;
 
 const MAX_TEXT_BYTES: usize = 4 * 1024;
 const MAX_SHAPED_GLYPHS: usize = 1024;
@@ -278,8 +279,11 @@ impl Default for CompiledProofRendering {
             margin_px: PROOF_MARGIN,
             first_baseline_px: 180.0,
             line_height_px: PROOF_LINE_HEIGHT,
-            background_rgb: [255; 3],
-            ink_rgb: [0; 3],
+            background_rgb: proof::PAPER,
+            ink_rgb: {
+                let [r, g, b, _] = proof::INK;
+                [r, g, b]
+            },
             lines: Vec::new(),
         }
     }
@@ -1392,6 +1396,7 @@ fn bounded_scene(
     use serde_json::json;
 
     let mut paths = Vec::with_capacity(glyphs.len());
+    // Designbot omits white paper and black ink in its wire format.
     if rendering.background_rgb != [255; 3] {
         paths.push(json!({
             "d": format!("M0 0H{}V{}H0Z", rendering.width_px, rendering.height_px),
@@ -1561,6 +1566,7 @@ fn detail_scene(
         reference_pen_x,
     };
     let mut paths = Vec::new();
+    // Designbot omits white paper and black ink in its wire format.
     if rendering.background_rgb != [255; 3] {
         paths.push(json!({
             "d": format!("M0 0H{}V{}H0Z", rendering.width_px, rendering.height_px),

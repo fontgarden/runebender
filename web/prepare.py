@@ -67,6 +67,21 @@ def check_browser_pins(root, url, rev, *, update_pins=False):
         print(f'Pinned {manifest.relative_to(root)} to {url}@{rev[:8]}', file=sys.stderr)
 
 
+def prepare_styles(root):
+    """Resolve colors before the editor starts and check static install metadata."""
+    web = root / 'web'
+    shell = tomllib.loads((root / 'assets/data/output-colors.toml').read_text())['shell']
+    manifest = json.loads((web / 'manifest.webmanifest').read_text())
+    if (manifest['background_color'] != shell['LOADING']
+            or manifest['theme_color'] != shell['CHROME']
+            or f'name="theme-color" content="{shell["CHROME"]}"' not in (web / 'index.html').read_text()):
+        raise ValueError('Sync web install metadata with [shell] in assets/data/output-colors.toml')
+    variables = ''.join(f'  --shell-{key.lower()}: {shell[key]};\n' for key in ('PAGE', 'TEXT', 'LOADING'))
+    styles = (web / 'runtime/editor.css').read_text()
+    (web / 'pkg').mkdir(exist_ok=True)
+    (web / 'pkg/editor.css').write_text(':root {\n' + variables + '}\n' + styles)
+
+
 def prepare_demo(root):
     """Pack the pinned source tree in the same format as an opened browser folder."""
     source = root
@@ -198,6 +213,7 @@ def prepare(root, *, update_pins=False):
     dest = root / 'web/target/xilem_masonry'
     version = stage_adapter(source, dest, url, rev)
     prepare_demo(root)
+    prepare_styles(root)
     print(
         f'Prepared pinned Xilem widget adapter {version} from {url}@{rev[:8]} '
         'with a single-thread browser runtime'

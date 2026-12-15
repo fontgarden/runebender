@@ -25,8 +25,8 @@ use masonry::widgets::{
     Button, Checkbox, Divider, Label, ProgressBar, RadioButton, Slider, TextArea, TextInput,
 };
 
+use crate::application::design::INPUT_HORIZONTAL_INSET;
 use crate::application::design::theme::Palette;
-use crate::application::design::{Alpha, INPUT_HORIZONTAL_INSET};
 
 /// The stock widget properties for `pal`.
 pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
@@ -45,11 +45,9 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
     };
     let extra_stroke = pal.stroke_emphasis - pal.stroke;
     let focus_reserve = extra_stroke.max(0.0);
-    let disabled_ink = ContentColor::new(pal.text.with_alpha(Alpha::Disabled.value()));
+    let disabled_ink = ContentColor::new(pal.text.with_alpha(pal.opacity.disabled));
     let text_selection = SelectionColor {
-        color: pal
-            .role("selection")
-            .with_alpha(Alpha::TextSelection.value()),
+        color: pal.role("selection").with_alpha(pal.opacity.text_selection),
     };
 
     properties.insert::<Label, _>(ContentColor::new(pal.text));
@@ -96,7 +94,7 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
             (
                 Background::Color(pal.button),
                 BorderColor {
-                    color: pal.outline.with_alpha(Alpha::Disabled.value()),
+                    color: pal.outline.with_alpha(pal.opacity.disabled),
                 },
             ),
         );
@@ -147,12 +145,9 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
             (
                 Background::Color(disabled_field),
                 BorderColor {
-                    color: pal.field_outline.multiply_alpha(Alpha::Disabled.value()),
+                    color: pal.field_outline.multiply_alpha(pal.opacity.disabled),
                 },
-                PlaceholderColor::new(
-                    pal.placeholder_ink()
-                        .multiply_alpha(Alpha::Disabled.value()),
-                ),
+                PlaceholderColor::new(pal.placeholder_ink().multiply_alpha(pal.opacity.disabled)),
             ),
         );
         properties.insert_stack::<TextInput>(stack);
@@ -199,10 +194,10 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
             Selector::new().with_disabled(true),
             (
                 BorderColor {
-                    color: pal.field_outline.multiply_alpha(Alpha::Disabled.value()),
+                    color: pal.field_outline.multiply_alpha(pal.opacity.disabled),
                 },
                 CheckmarkColor {
-                    color: pal.text.multiply_alpha(Alpha::Disabled.value()),
+                    color: pal.text.multiply_alpha(pal.opacity.disabled),
                 },
             ),
         );

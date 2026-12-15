@@ -83,6 +83,7 @@ struct CanvasProjection {
 
 fn fixture_png() -> ImmutablePng {
     use image::{DynamicImage, Rgba, RgbaImage};
+    use runebender::ui::color::output::proof;
     use std::io::Cursor;
     use std::sync::OnceLock;
 
@@ -92,9 +93,9 @@ fn fixture_png() -> ImmutablePng {
         for (x, y, pixel) in image.enumerate_pixels_mut() {
             let dark = ((x / 24) + (y / 24)) % 2 == 0;
             *pixel = if dark {
-                Rgba([28, 28, 28, 255])
+                Rgba(proof::CHECKER_DARK)
             } else {
-                Rgba([232, 232, 232, 255])
+                Rgba(proof::CHECKER_LIGHT)
             };
         }
         let mut bytes = Cursor::new(Vec::new());

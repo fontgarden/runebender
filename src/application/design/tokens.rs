@@ -370,57 +370,6 @@ impl ControlSize {
     }
 }
 
-/// The opacity scale: how far a color is faded for a purpose.
-///
-/// Fading is a meaning, not a number picked per view. Add a step here,
-/// once, with its reason, rather than calling `with_alpha` on a literal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Alpha {
-    /// Solid ink for lines that can overlap.
-    Opaque,
-    /// A control that cannot be used now: its ink and outline.
-    Disabled,
-    /// Selected text behind its glyphs, light enough to keep them legible.
-    TextSelection,
-    /// A hard shadow under a floating menu or card.
-    Shadow,
-    /// A scroll thumb, present without competing with the content.
-    ScrollThumb,
-    /// A disabled menu command: fainter than an enabled one, but still
-    /// read, since a menu is also the list of what the app can do.
-    DisabledCommand,
-    /// A faint fill under a drawing, such as the proof's ink cloud.
-    Underlay,
-    /// Inactive header text and icons, in themes without `headerMutedInk`.
-    HeaderInk,
-    /// Inactive header keylines, in themes without `headerMutedInk`.
-    HeaderKeyline,
-    /// A field's placeholder: the hint has to read as a hint beside
-    /// typed text, so it is well under the text ink in every theme.
-    Placeholder,
-    /// A reference glyph in an empty grid cell: barely above its background.
-    GridReference,
-}
-
-impl Alpha {
-    /// The opacity, 0 to 1.
-    pub(crate) const fn value(self) -> f32 {
-        match self {
-            Self::Opaque => 1.0,
-            Self::Disabled => 0.4,
-            Self::TextSelection => 0.35,
-            Self::Shadow => 0.5,
-            Self::ScrollThumb => 0.5,
-            Self::DisabledCommand => 0.65,
-            Self::Underlay => 0.22,
-            Self::HeaderInk => 0.7,
-            Self::HeaderKeyline => 0.5,
-            Self::Placeholder => 0.5,
-            Self::GridReference => 0.12,
-        }
-    }
-}
-
 /// The stroke scale: border and outline widths.
 ///
 /// A border is either there or emphasized. Three values is already

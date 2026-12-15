@@ -317,7 +317,7 @@ impl EditorWidget {
                     painter,
                     &self.palette,
                     affine,
-                    f64::from(crate::application::design::Alpha::Underlay.value()),
+                    f64::from(self.palette.opacity.heat_grid),
                 );
                 painter.pop_clip();
             }

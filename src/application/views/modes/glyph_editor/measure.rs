@@ -117,7 +117,7 @@ impl EditorWidget {
         painter
             .fill(
                 backdrop.to_rounded_rect(self.palette.control_radius),
-                self.palette.point_halo_fill(),
+                self.palette.canvas,
             )
             .draw();
         text_label::draw(painter, at, text, size, color, anchor);

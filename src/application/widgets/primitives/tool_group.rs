@@ -424,7 +424,7 @@ impl Widget for ToolMenu {
                 ),
                 self.palette
                     .cell_shadow()
-                    .with_alpha(crate::application::design::Alpha::Shadow.value()),
+                    .with_alpha(self.palette.opacity.shadow),
             )
             .draw();
         painter.fill(&shape, self.palette.header).draw();

@@ -59,6 +59,7 @@ struct ThumbStyle {
     fill: Color,
     hover_fill: Color,
     drag_fill: Color,
+    disabled_opacity: f32,
     stroke: f64,
     focus: Color,
     focus_width: f64,
@@ -155,7 +156,7 @@ impl Widget for GestureSliderWidget {
         };
         let dim_if_disabled = |color: Color| {
             if ctx.is_disabled() {
-                color.with_alpha(crate::application::design::Alpha::Disabled.value())
+                color.with_alpha(self.thumb.disabled_opacity)
             } else {
                 color
             }
@@ -322,7 +323,8 @@ where
             outline: pal.text_muted,
             fill: pal.slider_thumb,
             hover_fill: pal.slider_thumb_active,
-            drag_fill: pal.slider_thumb.lerp_rect(pal.text_muted, 0.55),
+            drag_fill: pal.slider_drag_fill(),
+            disabled_opacity: pal.opacity.disabled,
             stroke,
             focus: pal.focus_ring,
             focus_width: pal.stroke_emphasis.max(stroke),
@@ -523,6 +525,7 @@ mod tests {
                     outline: Color::BLACK,
                     fill: Color::from_rgb8(100, 100, 100),
                     hover_fill: Color::from_rgb8(140, 140, 140),
+                    disabled_opacity: 0.4,
                     drag_fill: Color::from_rgb8(55, 55, 55),
                     stroke: SLIDER_TRACK_THICKNESS,
                     focus: Color::WHITE,

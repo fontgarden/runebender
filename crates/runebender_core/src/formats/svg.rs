@@ -255,10 +255,13 @@ fn render_proof_sheet(
     let cell_w = resolved.units_per_em * 1.2;
     let cell_h = resolved.units_per_em * 1.4;
     let rows = names.len().div_ceil(columns);
+    use crate::ui::color::output::proof::{
+        SVG_BASELINE, SVG_EXTENT, SVG_HEIGHT, SVG_INK, SVG_PAPER,
+    };
     let mut svg = String::new();
     svg.push_str(&format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\" \
-         viewBox=\"0 0 {} {}\">\n<rect width=\"100%\" height=\"100%\" fill=\"white\"/>\n",
+         viewBox=\"0 0 {} {}\">\n<rect width=\"100%\" height=\"100%\" fill=\"{SVG_PAPER}\"/>\n",
         (cell_w * columns as f64 / 4.0).round(),
         (cell_h * rows as f64 / 4.0).round(),
         cell_w * columns as f64,
@@ -292,17 +295,17 @@ fn render_proof_sheet(
                 baseline - y
             )
         };
-        svg.push_str(&line(0.0, "#999"));
-        svg.push_str(&line(resolved.ascender, "#ccc"));
-        svg.push_str(&line(resolved.descender, "#ccc"));
+        svg.push_str(&line(0.0, SVG_BASELINE));
+        svg.push_str(&line(resolved.ascender, SVG_EXTENT));
+        svg.push_str(&line(resolved.descender, SVG_EXTENT));
         if let Some(x_height) = metrics.x_height {
-            svg.push_str(&line(x_height, "#bbb"));
+            svg.push_str(&line(x_height, SVG_HEIGHT));
         }
         if let Some(cap_height) = metrics.cap_height {
-            svg.push_str(&line(cap_height, "#bbb"));
+            svg.push_str(&line(cap_height, SVG_HEIGHT));
         }
         svg.push_str(&format!(
-            "<path transform=\"translate({x0:.1} {baseline:.1}) scale(1 -1)\" d=\"{}\" fill=\"black\"/>\n",
+            "<path transform=\"translate({x0:.1} {baseline:.1}) scale(1 -1)\" d=\"{}\" fill=\"{SVG_INK}\"/>\n",
             path.to_svg()
         ));
         use kurbo::Shape as _;

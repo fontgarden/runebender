@@ -21,8 +21,8 @@ use masonry::layout::{LenReq, Length};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Color, Pod, ViewCtx};
 
+use crate::application::design::SLIDER_TRACK_THICKNESS;
 use crate::application::design::theme::Palette;
-use crate::application::design::{Alpha, SLIDER_TRACK_THICKNESS};
 use crate::application::widgets::primitives::text_label::{self, Anchor};
 
 /// Width bounds for the map card inside the dock.
@@ -463,7 +463,7 @@ impl Widget for DesignspaceMapWidget {
         let radius = pal.control_radius;
         let card = RoundedRect::from_rect(rect.inset(-0.5), radius);
         let bg = pal.field();
-        let opaque = Alpha::Opaque.value();
+        let opaque = pal.opacity.map_lines;
         let track = pal.slider_track().with_alpha(opaque);
         let guide = pal.text_subdued.with_alpha(opaque);
         let current_ink = pal.text.with_alpha(opaque);

@@ -844,7 +844,7 @@ impl Widget for GraphWidget {
                     &(tf * rings),
                     // Mixed most of the way into the ground so the grid stays
                     // behind.
-                    mix(pal.canvas, pal.outline, areas::graph::GRID_DOT_MIX),
+                    pal.graph_grid(),
                 )
                 .draw();
         }
@@ -1760,17 +1760,6 @@ impl<F: Fn(&mut Workspace, GraphEvent) + 'static> View<Workspace, (), ViewCtx> f
             },
         }
     }
-}
-
-/// `a` moved `t` of the way toward `b`, opaque.
-fn mix(a: Color, b: Color, t: f32) -> Color {
-    let (a, b) = (a.components, b.components);
-    Color::new([
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
-        1.0,
-    ])
 }
 
 #[cfg(test)]

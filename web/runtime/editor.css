@@ -9,8 +9,8 @@ html, body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #999;
-  color: #222;
+  background: var(--shell-page);
+  color: var(--shell-text);
   font: 13px system-ui, sans-serif;
 }
 #app {
@@ -33,7 +33,7 @@ html, body {
   inset: 0;
   display: grid;
   place-content: center;
-  background: #aaa;
+  background: var(--shell-loading);
   z-index: 2;
 }
 #loading[hidden] { display: none; }

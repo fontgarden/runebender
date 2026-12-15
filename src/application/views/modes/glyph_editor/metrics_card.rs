@@ -376,7 +376,7 @@ impl EditorWidget {
         painter
             .fill(
                 rounded(frame + kurbo::Vec2::new(-4.0, 4.0), radius),
-                pal.cell_shadow().with_alpha(0.5),
+                pal.cell_shadow().with_alpha(pal.opacity.shadow),
             )
             .draw();
         painter.fill(rounded(frame, radius), pal.panel).draw();
