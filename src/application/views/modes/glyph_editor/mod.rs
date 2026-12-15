@@ -58,6 +58,7 @@ use crate::application::controller::component_host::PartOwner;
 use crate::application::controller::features::ai_shapes::ShapeGhost;
 use crate::application::controller::features::label::LABEL_GRID;
 use crate::application::controller::features::sketch::SketchLayer;
+use crate::application::controller::inspector::Coordinate;
 use crate::application::controller::session::{
     LabelModifiers, LabelPress, SelectionShape, SelectionTarget, Session, SessionSyncOutcome,
 };
@@ -66,12 +67,13 @@ use crate::application::state::workspace::Tool;
 use crate::application::state::workspace::Workspace;
 use crate::application::widgets::context_menu::{ContextMenu, MenuAction, MenuRow, MenuTarget};
 use crate::application::widgets::text_label::{self, Anchor};
+use runebender::outline::path::Quadrant;
 
 use crate::application::design::{
-    ANCHOR_DIAMOND_SCALE, METRICS_CARD_BOTTOM, METRICS_CARD_HEADER as PANEL_HEADER,
-    METRICS_CARD_HEIGHT as PANEL_HEIGHT, METRICS_CARD_INSET as PANEL_PAD,
-    METRICS_CARD_WIDTH as PANEL_WIDTH, METRICS_FIELD_GAP, METRICS_FIELD_HEIGHT as PANEL_ROW,
-    METRICS_FIELD_START, METRICS_FIELD_WIDTH, POINT_CORNER_RADIUS, POINT_CURVE_RADIUS,
+    ANCHOR_DIAMOND_SCALE, METRICS_CARD_BOTTOM, METRICS_CARD_GAP,
+    METRICS_CARD_HEADER as PANEL_HEADER, METRICS_CARD_HEIGHT as PANEL_HEIGHT,
+    METRICS_CARD_INSET as PANEL_PAD, METRICS_CARD_WIDTH as PANEL_WIDTH, METRICS_FIELD_GAP,
+    METRICS_FIELD_HEIGHT as PANEL_ROW, POINT_CORNER_RADIUS, POINT_CURVE_RADIUS,
     POINT_GRID_COARSE_LINE_WIDTH, POINT_GRID_FINE_LINE_WIDTH, POINT_SELECTED_GROW,
     START_MARKER_BACK, START_MARKER_HALF_WIDTH, START_MARKER_SCALE, START_MARKER_SMOOTH_CUT,
     START_MARKER_TIP, Stroke as DesignStroke, TEXT_CURSOR_CAP_FRACTION, TEXT_CURSOR_CAP_MAX,
@@ -93,6 +95,7 @@ fn cursor_visible_at(elapsed_ns: u64) -> bool {
 /// What the editor reports upward.
 #[derive(Debug)]
 pub(crate) enum EditorEvent {
+    CoordReference(Quadrant),
     KernGroup(bool, String),
     /// Store or clear a `=...` metrics key (`0` = LSB, `1` = RSB, `2` = Width).
     MetricsKey(u8, String),
@@ -310,17 +313,14 @@ pub(crate) struct EditorWidget {
     /// The open context-menu layer, if there is one.
     menu: Option<WidgetId>,
     view: ViewOptions,
-    /// The metric box being typed into, if any, and what has been typed.
-    ///
-    /// This is a hand-written text field. The panel it lives in is
-    /// painted rather than composed, so it cannot hold Xilem's
-    /// `text_input`: there is no view for a floating panel, and the
-    /// `zstack` that would have composed one never finished compiling.
-    /// Three numbers over the drawing therefore cost an editing mode.
+    /// Both Coordinates controls use the inspector's reference in font space.
+    coord_reference: Quadrant,
+    card_hover: Option<MetricField>,
+    /// The canvas paints the floating fields and owns their keyboard focus.
     field: Option<MetricField>,
     field_buf: String,
     kern_groups: [bool; 2],
-    kern_typed: bool,
+    field_typed: bool,
     /// The local AI shapes tool: the box dragged, the word typed into
     /// the field painted under it, and what the model drew.
     ai_box: Option<Rect>,
@@ -345,6 +345,7 @@ pub(crate) enum MetricField {
     Lsb,
     Width,
     Rsb,
+    Coord(Coordinate),
 }
 
 impl EditorWidget {
@@ -435,6 +436,9 @@ impl Widget for EditorWidget {
                 }
             }
         }
+        if self.metrics_layout().is_none() {
+            self.field = None;
+        }
         ctx.set_clip_path(size.to_rect());
     }
 
@@ -511,11 +515,16 @@ impl Widget for EditorWidget {
             ctx.request_anim_frame();
             ctx.request_paint_only();
         }
+        if matches!(event, Update::FocusChanged(false)) && self.field.take().is_some() {
+            ctx.request_render();
+        }
         if matches!(event, Update::HoveredChanged(false))
             && (self.heat.get_mut().pointer.take().is_some()
+                || self.card_hover.is_some()
                 || self.proof_hover.is_some()
                 || self.kern_hover.is_some())
         {
+            self.card_hover = None;
             self.proof_hover = None;
             self.kern_hover = None;
             ctx.request_render();
@@ -566,6 +575,19 @@ impl Widget for EditorWidget {
                 CursorIcon::Grabbing
             } else if self.interpolation_hit(ctx.to_local(pos)).is_some() {
                 CursorIcon::Pointer
+            } else {
+                CursorIcon::Default
+            };
+        }
+        let at = ctx.to_local(pos);
+        if matches!(self.drag, Drag::None)
+            && !self.read_only_instance
+            && let Some(card) = self.metrics_layout().filter(|card| card.contains(at))
+        {
+            return if card.picker().contains(at) {
+                CursorIcon::Pointer
+            } else if self.card_field_at(at).is_some() {
+                CursorIcon::Text
             } else {
                 CursorIcon::Default
             };

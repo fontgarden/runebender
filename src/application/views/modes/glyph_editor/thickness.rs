@@ -352,16 +352,10 @@ impl EditorWidget {
             painter.stroke(line, &Stroke::new(pal.stroke), guide).draw();
             for p in [line.p0, line.p1] {
                 painter
-                    .fill(Circle::new(p, pal.stroke_emphasis), guide)
+                    .fill(Circle::new(p, pal.width_endpoint_radius()), guide)
                     .draw();
             }
-            self.measure_tag(
-                painter,
-                affine * s.center(),
-                label,
-                pal.text,
-                Anchor::Middle,
-            );
+            self.measure_tag(painter, affine * s.center(), label, guide, Anchor::Middle);
         };
         let mut markers: Vec<_> = self
             .screen_points()
@@ -412,7 +406,7 @@ impl EditorWidget {
                         },
                     )
                 });
-                self.measure_tag(painter, pos, &label, pal.text, Anchor::Middle);
+                self.measure_tag(painter, pos, &label, guide, Anchor::Middle);
                 shown.push(pos);
             }
         }

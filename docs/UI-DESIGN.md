@@ -55,7 +55,15 @@ A theme value supplies the color or dimension, while the stock widget or control
 A local Masonry property can override that decision even when its value comes from the theme.
 
 For example, Search, Glyph Width, and the proof reading fields use the panel field recipes.
-The canvas metrics card paints editable boxes itself and obtains their border from the same `Palette::field_border` rule as the stock text input.
+The floating glyph spacing and Coordinates panels sit side by side and stack on narrow canvases.
+The gap between them belongs to the canvas.
+Spacing values reveal their input borders on hover and focus.
+Coordinates stays visible when the selection clears, with dashes for unavailable values.
+For a single handle with one base node, the floating panel shows signed ΔX and ΔY from that node in the unused size column.
+The header shows the handle length or the straight-line distance between two selected points.
+Both Coordinates controls use the reference grid in `design/recipes/bounds.rs` and the same reference, position and resize operations in `controller/inspector.rs`.
+The canvas paints its fields using the same `Palette::field_border` rule as the stock text input.
+Tab and Shift+Tab move between editable fields, Enter commits, and Escape cancels.
 Check both rendering paths when changing that rule.
 For a pressable control, choose the semantic `ControlKind` so rebuilding its selected, disabled or hovered state preserves its treatment.
 Use `command_hint` for hover and keyboard focus help on tabs and buttons.
@@ -214,7 +222,7 @@ The `density` multiplier accepts 0.75–1.5 and scales insets, gaps, and heights
 The 246-pixel minimum dock supports a `panelInset` of 0–12 and a `labelWidth` of 32–80 before density scaling.
 The compact, row, and control height ranges are 16–28, 16–32, and 18–36 respectively.
 The optional `[typography]` table accepts `microSize` 8–13, `captionSize` 8–14, `bodySize` 8–15, `titleSize` 8–16, and `headingSize` 10–24.
-These limits reserve room for values in the narrowest inspector and fit the 20-pixel toolbar and metrics-card controls.
+These limits reserve room for values in the narrowest inspector and fit the 20-pixel toolbar and 22-pixel floating fields.
 Section titles, ordinary labels, and their values share the body size and primary ink across both panels.
 Section titles use Virtua Grotesk Medium for emphasis.
 Smaller or muted text is useful for secondary notes, status, and metadata.
@@ -273,9 +281,18 @@ The native grid reads `[drawing] markStyle` to choose the mark treatment.
 Optional `roles.gridSelectedGlyphInk` sets the selected glyph preview color independently of its caption and outline.
 The tile face, neutral caption band, and selected tile face can be set with `surfaces.gridCellBackground`, `surfaces.gridFooterBackground`, and `roles.gridSelectedFill`.
 When omitted, they inherit `surfaces.panel`, `surfaces.gridBackground`, and `roles.cellSelectedFill`, respectively.
-The floating metrics card follows the same mark treatment.
+The floating panel uses the glyph mark as the title band in dot and fill themes and as title ink in other marked themes.
+Unmarked glyphs use the neutral header surface.
+The optional `roles.metricsValue` controls the floating values independently of their labels and defaults to the primary text color.
 The drawing surface uses `surfaces.editCanvas`, falling back to `surfaces.canvas` for existing themes.
-Keep `surfaces.canvas` for Space previews, marker halos and comb dividers so their contrast is independent of the drawing surface.
+Keep `surfaces.canvas` for Space previews and marker interiors.
+Dark Gray uses `pointStyle = "singleRing"` and `pointHalo = false`.
+The canvas and preview both use the point kind’s ring color.
+Continuity draws a separate arc above the point.
+Selected points use `roles.selection` around `roles.pointSelected`, with grid intersections visible in both states.
+For styles with a halo, use `roles.halo` and `opacity.halo` for the outer edge of points and continuity rings.
+Zoom changes the marker radius while ring and halo widths stay fixed in screen pixels.
+The outer edge and dividers of the curvature comb share `roles.combDivider`, which defaults to `surfaces.canvas`.
 The inspector outline preview uses `surfaces.glyphPreview`, falling back to `surfaces.canvas` in existing custom themes.
 Gray assigns `baseUi.07` to both surfaces.
 The preview boundary owns a full-strength section keyline inside the scroll viewport.
@@ -296,8 +313,9 @@ Optional `roles.handleLine` defaults to the secondary text color.
 Use `opacity.heatGrid` to adjust the dots inside the thickness map independently of the canvas grid.
 The outline uses `roles.pathStroke` with or without Thickness.
 Draw contours and handles once, even over the comb or heat map.
-Dark Gray uses `roles.thicknessGuide` for light centerlines, cross-sections and endpoints.
+Dark Gray uses `roles.thicknessGuide` for light centerlines, cross-sections, endpoints and width labels.
 Themes that omit this role use the comb divider color.
+Measurement endpoints have a radius of twice the theme’s emphasized stroke width.
 Built-in themes use the panel tone inside slider thumbs at rest, a neighboring tone on hover, and a stronger fill while dragging.
 Axis sliders show a center dot when the full design-space location matches a master.
 The Masters map shows the same location with persistent crosshairs and emphasizes a master only while the location matches it.

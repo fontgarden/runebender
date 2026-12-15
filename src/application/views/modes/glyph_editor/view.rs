@@ -45,6 +45,7 @@ pub(crate) struct EditorView<F> {
     session: Arc<Session>,
     palette: Arc<Palette>,
     groups: (String, String),
+    coord_reference: Quadrant,
     mark: Option<xilem::Color>,
     tool: Tool,
     sketch: Arc<Mutex<SketchLayer>>,
@@ -71,6 +72,7 @@ pub(crate) fn editor<F: Fn(&mut Workspace, EditorEvent) + 'static>(
     session: Arc<Session>,
     palette: Arc<Palette>,
     groups: (String, String),
+    coord_reference: Quadrant,
     mark: Option<xilem::Color>,
     tool: Tool,
     sketch: Arc<Mutex<SketchLayer>>,
@@ -96,6 +98,7 @@ pub(crate) fn editor<F: Fn(&mut Workspace, EditorEvent) + 'static>(
         session,
         palette,
         groups,
+        coord_reference,
         mark,
         tool,
         sketch,
@@ -247,7 +250,9 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
             field: None,
             field_buf: String::new(),
             kern_groups: [false; 2],
-            kern_typed: false,
+            field_typed: false,
+            coord_reference: self.coord_reference,
+            card_hover: None,
             ai_box: None,
             ai_hover: None,
             ai_ghost: None,
@@ -312,6 +317,11 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                 element.widget.ai_box = None;
                 element.widget.ai_hover = None;
                 element.widget.ai_ghost = None;
+            }
+            if matches!(element.widget.field, Some(MetricField::Coord(_)))
+                && self.session.selection != element.widget.session.selection
+            {
+                element.widget.field = None;
             }
             let viewport = element.widget.session.viewport.clone();
             let fitted = element.widget.session.fitted;
@@ -384,6 +394,13 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
         }
         if self.preview_mode != prev.preview_mode {
             element.widget.preview_mode = self.preview_mode;
+            dirty = true;
+        }
+        if self.coord_reference != prev.coord_reference {
+            if matches!(element.widget.field, Some(MetricField::Coord(_))) {
+                element.widget.field = None;
+            }
+            element.widget.coord_reference = self.coord_reference;
             dirty = true;
         }
         if self.groups != prev.groups {

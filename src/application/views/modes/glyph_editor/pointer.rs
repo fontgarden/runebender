@@ -10,9 +10,7 @@ use masonry::ui_events::pointer::PointerType;
 impl EditorWidget {
     fn update_text_hover(&mut self, ctx: &mut EventCtx<'_>, at: Point, alt: bool) {
         let design = self.session.viewport.screen_to_design(at);
-        let over_card = self
-            .metrics_panel_origin()
-            .is_some_and(|(x, y)| Rect::new(x, y, x + PANEL_WIDTH, y + PANEL_HEIGHT).contains(at));
+        let over_card = self.metrics_layout().is_some_and(|card| card.contains(at));
         let text = self
             .text
             .as_ref()
@@ -65,18 +63,29 @@ impl EditorWidget {
         }) = event
         {
             let at = ctx.local_position(state.position);
-            if let Some(boxes) = self.metric_boxes()
-                && let Some((field, _)) = boxes.iter().find(|(_, rect)| rect.contains(at))
-            {
-                if self.toggle_kern_scope(*field) {
+            if let Some(card) = self.metrics_layout().filter(|card| card.contains(at)) {
+                let field = self.card_field_at(at);
+                if field.is_some_and(|field| self.toggle_kern_scope(field)) {
                     ctx.request_render();
                     ctx.set_handled();
                     return;
                 }
                 let edited = self.commit_card_field(ctx);
-                self.focus_metric(*field);
+                self.field = None;
+                if let Some(field) = field {
+                    self.focus_metric(field);
+                }
                 ctx.request_focus();
-                self.emit(ctx, edited);
+                if edited {
+                    self.emit(ctx, true);
+                }
+                if card.picker().contains(at) {
+                    self.coord_reference = Quadrant::for_point_in_bounds(at, card.picker());
+                    ctx.submit_action::<EditorEvent>(EditorEvent::CoordReference(
+                        self.coord_reference,
+                    ));
+                }
+                ctx.request_render();
                 ctx.set_handled();
                 return;
             }
@@ -212,6 +221,17 @@ impl EditorWidget {
                 current, pointer, ..
             }) => {
                 let at = ctx.local_position(current.position);
+                let hover = if pointer.pointer_type != PointerType::Touch
+                    && matches!(self.drag, Drag::None)
+                {
+                    self.card_field_at(at)
+                } else {
+                    None
+                };
+                if self.card_hover != hover {
+                    self.card_hover = hover;
+                    ctx.request_paint_only();
+                }
                 if self.tool == Tool::Select
                     && self.view.thickness
                     && pointer.pointer_type != PointerType::Touch

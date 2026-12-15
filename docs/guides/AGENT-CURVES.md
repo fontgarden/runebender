@@ -180,7 +180,7 @@ Two diagnostic cases expose the limits of the display and labels.
 The coordinates below are SVG path data interpreted with y up and the interior join marked smooth.
 
 - **Equal height, opposite bend.** `M0 100 C100 100 100 0 200 0 C300 0 300 -100 400 -100` has matched tangents but curvatures +1/150 and −1/150 at (200, 0).
-  The editor keeps the two heights equal and draws an inset line along the positive side.
+  The editor shows equal comb heights because height represents curvature magnitude.
   Signed proof teeth change sides at the join.
   The report correctly returns G1 with a jump of 2.
   A smooth inflection would pass through zero.
@@ -205,7 +205,7 @@ Check the reported location in the outline, especially for nearly coincident con
 
 | Surface | Reading |
 | --- | --- |
-| [Editor](../../src/application/views/modes/glyph_editor/paint.rs) | A band on one side, with an inset line for positive curvature. Flip Comb changes the side and preserves sign. The reference holds through a drag and resets when changing layers or turning off the comb. |
+| [Editor](../../src/application/views/modes/glyph_editor/paint.rs) | The band shows curvature magnitude. Its outer edge connects the tooth tips. Flip Comb moves the band to the other side. The reference holds through a drag and resets when changing layers or turning off the comb. |
 | [Proof](../../crates/runebender_core/src/analysis/vision.rs) | Signed teeth clipped to the cell. The first curved reference or drawing sets the scale for the sheet. Side-by-side shows both combs. An onion skin shows the inspected comb. |
 | [Analysis](../../crates/runebender_core/src/analysis/report.rs) | `max_curvature` gives the largest resolved magnitude. `curvature.peak` identifies its signed value, location and parameter. `curvature.reference` is the scale computed afresh for this drawing. |
 
@@ -220,8 +220,9 @@ Color uses the squared ratio of the average magnitude of two adjacent teeth to t
 Pink covers a range of peaks.
 Neither color nor height gives a reliable absolute measurement across separately opened glyphs.
 
-In the default theme, Continuity marks kinks in red, G1 curve joins in yellow, line transitions in gray and G2 or G3 joins in green.
-Intentional corners have no ring.
+In Dark Gray, Continuity draws a short arc above the point so the blue smooth marker stays visible.
+Red marks kinks, yellow marks G1 curve joins, gray marks line transitions and green marks G2 or G3 joins.
+Intentional corners keep their square markers.
 
 ### Reading the agent report
 

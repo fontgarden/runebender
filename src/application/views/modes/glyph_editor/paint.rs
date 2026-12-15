@@ -35,7 +35,7 @@ impl EditorWidget {
             }
             for point in &part.points {
                 let kind = PointKind::of(point.on_curve, point.smooth);
-                let ink = point_marker::ink(pal, kind.hue(pal), false, pal.canvas);
+                let ink = kind.ink(pal, false, pal.canvas);
                 let shape = point_marker_shape(
                     sort_affine * point.point,
                     kind.radius() * widths.scale,
@@ -103,8 +103,6 @@ impl EditorWidget {
         } else if let Some(interp) = &self.interp {
             self.paint_instance(painter, &pal, affine, interp);
         }
-        self.paint_colorize(painter, &pal, affine);
-        self.paint_measurements(painter, &pal, affine);
         self.paint_tool_overlays(painter, &pal, affine);
         self.paint_metrics(painter);
     }
@@ -854,10 +852,13 @@ impl EditorWidget {
             let Some(maxk) = self.comb.reference else {
                 return;
             };
-            // Paint all the faces first. Each shared rib belongs to a single
-            // stroke, and the glyph outline supplies the base of the comb.
-            let mut ribs = kurbo::BezPath::new();
+            // Follow the tooth tips within each strip. The glyph outline supplies the base.
+            let mut edges = kurbo::BezPath::new();
             for strip in strips {
+                let Some(first) = strip.first() else {
+                    continue;
+                };
+                edges.move_to(affine * first.outer);
                 for pair in strip.windows(2) {
                     let mut quad = kurbo::BezPath::new();
                     quad.move_to(affine * pair[0].on);
@@ -868,25 +869,15 @@ impl EditorWidget {
                     let k = (pair[0].kappa.abs() + pair[1].kappa.abs()) * 0.5 / maxk;
                     // Reserve pink for peaks and spread the lower half across blue.
                     painter.fill(&quad, pal.comb_fill(k * k)).draw();
-                    // An inset line distinguishes positive curvature even if both
-                    // sides of a join have exactly the same height and hue.
-                    if pair[0].kappa + pair[1].kappa > 0. {
-                        let inset = |s: CombSample| {
-                            let outer = affine * s.outer;
-                            let v = affine * s.on - outer;
-                            outer + v * (3. * pal.stroke / v.hypot().max(6. * pal.stroke))
-                        };
-                        ribs.move_to(inset(pair[0]));
-                        ribs.line_to(inset(pair[1]));
-                    }
+                    edges.line_to(affine * pair[1].outer);
                 }
                 for sample in strip {
-                    ribs.move_to(affine * sample.on);
-                    ribs.line_to(affine * sample.outer);
+                    edges.move_to(affine * sample.on);
+                    edges.line_to(affine * sample.outer);
                 }
             }
             painter
-                .stroke(&ribs, &Stroke::new(pal.stroke), pal.comb_keyline())
+                .stroke(&edges, &Stroke::new(pal.stroke), pal.comb_keyline())
                 .draw();
         }
     }
@@ -950,16 +941,22 @@ impl EditorWidget {
                 point_marker::paint_handle(painter, pal, affine * line);
             }
         }
+        // Keep analysis lines above the handles and beneath their endpoint markers.
+        self.paint_colorize(painter, pal, affine);
+        self.paint_measurements(painter, pal, affine);
         let widths = point_marker::widths(self.session.viewport.zoom);
-        self.paint_continuity(painter, pal, affine, widths);
+        if self.view.continuity {
+            for node in self.session.continuity() {
+                point_marker::paint_continuity(painter, pal, affine * node.at, widths, node.level);
+            }
+        }
         let marker_scale = widths.scale;
         if point_chrome {
             let start_markers = self.start_markers();
             for (id, sp, on_curve, smooth, _) in self.screen_points() {
                 let selected = self.session.selection.contains(&id);
                 let kind = PointKind::of(on_curve, smooth);
-                let hue = kind.hue(pal);
-                let ink = point_marker::ink(pal, hue, selected, pal.canvas);
+                let ink = kind.ink(pal, selected, pal.canvas);
                 let square = kind.is_square();
                 let r = (kind.radius() + if selected { POINT_SELECTED_GROW } else { 0.0 })
                     * marker_scale;
@@ -976,10 +973,6 @@ impl EditorWidget {
                     widths,
                 );
 
-                // A point is also a window onto the design grid. GPUI
-                // redraws the dots or line chords which fall inside the
-                // marker after its interior and before its ring. This makes
-                // exact grid alignment readable without weakening the point.
                 self.paint_marker_grid(
                     painter,
                     affine,
@@ -990,11 +983,7 @@ impl EditorWidget {
                     } else {
                         marks::GridWindow::Circle
                     },
-                    if selected || pal.points_filled {
-                        ink.ring
-                    } else {
-                        hue
-                    },
+                    ink.ring,
                 );
                 point_marker::paint_ring(painter, &shape, ink.ring, ink.separator, widths);
             }
@@ -1031,7 +1020,7 @@ impl EditorWidget {
         // retain the same visible feedback as committed off-curves.
         for (_, handle) in self.session.pen_handle_previews() {
             let kind = PointKind::OffCurve;
-            let ink = point_marker::ink(pal, kind.hue(pal), false, pal.canvas);
+            let ink = kind.ink(pal, false, pal.canvas);
             let shape = point_marker_shape(affine * handle, kind.radius() * marker_scale, false);
             point_marker::paint(painter, &shape, ink, point_marker::halo(pal), widths);
         }
@@ -1040,7 +1029,7 @@ impl EditorWidget {
         // cursor: a faint corner on a line, a faint smooth point on a curve.
         if let Some((position, curve)) = self.insert_preview.filter(|_| self.tool == Tool::Pen) {
             let kind = PointKind::of(true, curve);
-            let ink = point_marker::ink(pal, kind.hue(pal), false, pal.canvas);
+            let ink = kind.ink(pal, false, pal.canvas);
             let shape = point_marker_shape(
                 affine * position,
                 kind.radius() * marker_scale,
@@ -1173,22 +1162,6 @@ impl EditorWidget {
             pal.canvas,
             point_marker::widths(self.session.viewport.zoom).scale,
         );
-    }
-
-    /// Paint the continuity rings.
-    fn paint_continuity(
-        &self,
-        painter: &mut Painter<'_>,
-        pal: &Palette,
-        affine: Affine,
-        widths: point_marker::Widths,
-    ) {
-        if !self.view.continuity {
-            return;
-        }
-        for node in self.session.continuity() {
-            point_marker::paint_continuity_ring(painter, pal, affine * node.at, widths, node.level);
-        }
     }
 
     /// Paint the outline and its handles in colors by segment length.
@@ -1334,7 +1307,7 @@ impl EditorWidget {
                         .selected
                         .contains(&(group.id, ball.id));
                     let ink = if selected {
-                        point_marker::ink(pal, pal.canvas, true, pal.canvas)
+                        point_marker::selected_ink(pal)
                     } else {
                         point_marker::Ink {
                             ring: pal.editor_control_ink(),

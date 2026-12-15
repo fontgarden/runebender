@@ -17,7 +17,92 @@ use runebender::font::canonical_metadata::{KerningParticipant, KerningSide};
 #[cfg(test)]
 use runebender::font::history::HistoryDirection;
 use runebender::outline::glyph_paths::round_units;
+use runebender::outline::path::Quadrant;
 use std::sync::Arc;
+
+/// The inspector and the canvas edit the same bounds in font coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Coordinate {
+    X,
+    Y,
+    Width,
+    Height,
+}
+
+impl Coordinate {
+    pub(crate) fn enabled(self, bounds: kurbo::Rect) -> bool {
+        match self {
+            Self::X | Self::Y => true,
+            Self::Width | Self::Height => resizable_extent(bounds, self == Self::Width).is_some(),
+        }
+    }
+
+    pub(crate) fn display(self, bounds: kurbo::Rect, reference: Quadrant) -> String {
+        let value = match self {
+            Self::X => reference.point_in_dspace_rect(bounds).x,
+            Self::Y => reference.point_in_dspace_rect(bounds).y,
+            Self::Width => bounds.width(),
+            Self::Height => bounds.height(),
+        };
+        Self::format_value(value)
+    }
+
+    pub(crate) fn format_value(value: f64) -> String {
+        // Preserve half-unit centers without filling the input with trailing zeroes.
+        format!("{value:.2}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    }
+
+    pub(crate) fn edit(
+        self,
+        bounds: kurbo::Rect,
+        reference: Quadrant,
+        target: f64,
+    ) -> Option<CoordinateEdit> {
+        if !target.is_finite() {
+            return None;
+        }
+        let point = reference.point_in_dspace_rect(bounds);
+        if matches!(self, Self::X | Self::Y) {
+            let (dx, dy) = if self == Self::X {
+                (target - point.x, 0.0)
+            } else {
+                (0.0, target - point.y)
+            };
+            return (dx.is_finite() && dy.is_finite() && (dx != 0.0 || dy != 0.0))
+                .then_some(CoordinateEdit::Move(dx, dy));
+        }
+        let width = self == Self::Width;
+        let scale = target / resizable_extent(bounds, width)?;
+        if target <= 0.0 || !scale.is_finite() || (scale - 1.0).abs() < 1e-9 {
+            return None;
+        }
+        // The engine transform is in a frame centered on the selection bounds.
+        let offset = point - bounds.center();
+        let (sx, sy) = if width { (scale, 1.0) } else { (1.0, scale) };
+        Some(CoordinateEdit::Resize(
+            kurbo::Affine::translate(-offset)
+                .then_scale_non_uniform(sx, sy)
+                .then_translate(offset),
+        ))
+    }
+}
+
+pub(crate) enum CoordinateEdit {
+    Move(f64, f64),
+    Resize(kurbo::Affine),
+}
+
+impl CoordinateEdit {
+    pub(crate) fn apply(self, session: &mut Session) -> bool {
+        match self {
+            Self::Move(dx, dy) => session.nudge(dx, dy),
+            Self::Resize(transform) => session.transform(transform),
+        }
+    }
+}
 
 fn resizable_extent(bounds: kurbo::Rect, width: bool) -> Option<f64> {
     let extent = if width {
@@ -199,6 +284,7 @@ impl Workspace {
     }
 
     /// The selection's reference point, at the picked corner.
+    #[cfg(test)]
     pub(crate) fn coord_point(&self) -> Option<kurbo::Point> {
         let bounds = self.session.selection_bounds()?;
         Some(self.inspector.coord_quadrant.point_in_dspace_rect(bounds))
@@ -224,7 +310,7 @@ impl Workspace {
     }
 
     /// Pick a reference without modifying the selection or its drawing.
-    pub(crate) fn set_coord_reference(&mut self, reference: runebender::outline::path::Quadrant) {
+    pub(crate) fn set_coord_reference(&mut self, reference: Quadrant) {
         self.inspector.coord_quadrant = reference;
         self.show_coord_bounds(self.inspector.coord_bounds);
     }
@@ -240,11 +326,11 @@ impl Workspace {
     fn show_coord_bounds(&mut self, bounds: Option<kurbo::Rect>) {
         self.inspector.coord_bounds = bounds;
         if let Some(bounds) = bounds {
-            let p = self.inspector.coord_quadrant.point_in_dspace_rect(bounds);
-            self.inspector.coord_x_buf = format!("{}", round_units(p.x));
-            self.inspector.coord_y_buf = format!("{}", round_units(p.y));
-            self.inspector.coord_w_buf = format!("{}", round_units(bounds.width()));
-            self.inspector.coord_h_buf = format!("{}", round_units(bounds.height()));
+            let reference = self.inspector.coord_quadrant;
+            self.inspector.coord_x_buf = Coordinate::X.display(bounds, reference);
+            self.inspector.coord_y_buf = Coordinate::Y.display(bounds, reference);
+            self.inspector.coord_w_buf = Coordinate::Width.display(bounds, reference);
+            self.inspector.coord_h_buf = Coordinate::Height.display(bounds, reference);
         } else {
             self.inspector.coord_x_buf.clear();
             self.inspector.coord_y_buf.clear();
@@ -285,18 +371,14 @@ impl Workspace {
         } else {
             self.inspector.coord_y_buf = v.clone();
         }
-        let (Ok(target), Some(now)) = (v.trim().parse::<f64>(), self.coord_point()) else {
-            return;
-        };
-        let (dx, dy) = if axis == 0 {
-            (target - now.x, 0.0)
-        } else {
-            (0.0, target - now.y)
-        };
-        if !dx.is_finite() || !dy.is_finite() || (dx == 0.0 && dy == 0.0) {
-            return;
-        }
-        self.apply_coordinate_edit(|s| s.nudge(dx, dy));
+        self.apply_coordinate_edit(
+            if axis == 0 {
+                Coordinate::X
+            } else {
+                Coordinate::Y
+            },
+            &v,
+        );
     }
 
     /// Resize selected points about the chosen reference, through the undoable transform path.
@@ -306,34 +388,27 @@ impl Workspace {
         } else {
             self.inspector.coord_h_buf = value.clone();
         }
+        self.apply_coordinate_edit(
+            if width {
+                Coordinate::Width
+            } else {
+                Coordinate::Height
+            },
+            &value,
+        );
+    }
+
+    fn apply_coordinate_edit(&mut self, field: Coordinate, value: &str) {
         let (Ok(target), Some(bounds)) =
             (value.trim().parse::<f64>(), self.session.selection_bounds())
         else {
             return;
         };
-        if !target.is_finite() || target <= 0.0 {
-            return;
-        }
-        let Some(current) = resizable_extent(bounds, width) else {
+        let Some(edit) = field.edit(bounds, self.inspector.coord_quadrant, target) else {
             return;
         };
-        let scale = target / current;
-        if !scale.is_finite() || (scale - 1.0).abs() < 1e-9 {
-            return;
-        }
-        // The engine transform is in a frame centered on the selection bounds.
-        let reference =
-            self.inspector.coord_quadrant.point_in_dspace_rect(bounds) - bounds.center();
-        let (sx, sy) = if width { (scale, 1.0) } else { (1.0, scale) };
-        let transform = kurbo::Affine::translate(-reference)
-            .then_scale_non_uniform(sx, sy)
-            .then_translate(reference);
-        self.apply_coordinate_edit(|session| session.transform(transform));
-    }
-
-    fn apply_coordinate_edit(&mut self, edit: impl FnOnce(&mut Session) -> bool) {
         let before = self.inspector.coord_bounds;
-        self.apply_op(edit);
+        self.apply_op(|session| edit.apply(session));
         if self.inspector.coord_bounds == before {
             // A valid request can snap back to its original position or size.
             self.show_coord_bounds(before);
@@ -1844,7 +1919,7 @@ mod size_tests {
         let mut session = (*app.session).clone();
         session.select_all();
         app.session = Arc::new(session);
-        app.inspector.coord_quadrant = runebender::outline::path::Quadrant::TopRight;
+        app.inspector.coord_quadrant = Quadrant::TopRight;
         let reference = app.coord_point().expect("selected points");
         app.set_coord_size(true, "250".into());
         assert_eq!(app.session.selection_bounds().unwrap().width(), 250.0);

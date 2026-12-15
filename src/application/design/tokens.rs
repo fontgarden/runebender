@@ -267,19 +267,16 @@ pub(crate) const COORD_PICKER_EDGE: f64 = ControlSize::Control.px() * 2.0 + Spac
 pub(crate) const COORD_PICKER_TARGET: f64 = COORD_PICKER_EDGE / 3.0;
 pub(crate) const COORD_LABEL_WIDTH: f64 = 14.0;
 
-/// Floating metrics-card geometry, measured against the Gray reference capture.
-pub(crate) const METRICS_CARD_WIDTH: f64 = 360.0;
-pub(crate) const METRICS_CARD_HEIGHT: f64 = 82.0;
-pub(crate) const METRICS_CARD_HEADER: f64 = 22.0;
-pub(crate) const METRICS_CARD_INSET: f64 = 8.0;
+/// Two rows of controls in each floating editor panel.
+pub(crate) const METRICS_CARD_WIDTH: f64 = 264.0;
+pub(crate) const METRICS_CARD_HEADER: f64 = 24.0;
+pub(crate) const METRICS_CARD_INSET: f64 = Space::Md.px();
+pub(crate) const METRICS_CARD_GAP: f64 = Space::Md.px();
 pub(crate) const METRICS_CARD_BOTTOM: f64 = 12.0;
-pub(crate) const METRICS_FIELD_HEIGHT: f64 = 20.0;
-pub(crate) const METRICS_FIELD_WIDTH: f64 =
-    (METRICS_CARD_WIDTH - 2.0 * METRICS_CARD_INSET - 4.0 * METRICS_FIELD_GAP) / 5.0;
-pub(crate) const METRICS_FIELD_GAP: f64 = 6.0;
-/// Skip the left kerning field before the three editable metrics.
-pub(crate) const METRICS_FIELD_START: f64 =
-    METRICS_CARD_INSET + METRICS_FIELD_WIDTH + METRICS_FIELD_GAP;
+pub(crate) const METRICS_FIELD_HEIGHT: f64 = 22.0;
+pub(crate) const METRICS_FIELD_GAP: f64 = Space::Sm.px();
+pub(crate) const METRICS_CARD_HEIGHT: f64 =
+    METRICS_CARD_HEADER + 2.0 * (METRICS_FIELD_HEIGHT + METRICS_CARD_INSET) + METRICS_FIELD_GAP;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Space {

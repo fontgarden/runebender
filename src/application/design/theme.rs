@@ -143,7 +143,7 @@ pub(crate) struct Palette {
     /// Slider knob fill while focused or dragged.
     pub slider_thumb_active: Color,
     pub canvas: Color,
-    /// Drawing surface independent of the canvas ink used for halos and comb dividers.
+    /// Drawing surface independent of marker interiors and analysis overlays.
     pub edit_canvas: Color,
     /// Independent surface for the glyph outline preview in the inspector.
     pub glyph_preview: Color,
@@ -187,11 +187,11 @@ pub(crate) struct Palette {
     pub mark_outline: Option<Color>,
     /// The ink on a filled mark cell, when the theme names one.
     pub mark_ink: Option<Color>,
-    /// Points are hue-filled with a keyline, not dark with a hue ring.
-    pub points_filled: bool,
+    /// The theme’s point marker treatment.
+    pub point_style: runebender::ui::theme::PointStyle,
     /// The keyline around a filled point.
     pub point_outline: Option<Color>,
-    /// Points and anchors get a halo of the ground under them.
+    /// Whether points and anchors draw an outer halo.
     pub point_halo: bool,
     /// Masonry's stock widgets in this theme, built once on first use.
     widget_properties: std::sync::OnceLock<std::sync::Arc<masonry::core::DefaultProperties>>,
@@ -331,7 +331,7 @@ impl Palette {
             mark_style: t.mark_style,
             mark_outline: t.mark_outline.map(color),
             mark_ink: t.mark_ink.map(color),
-            points_filled: t.point_style == runebender::ui::theme::PointStyle::Fill,
+            point_style: t.point_style,
             point_outline: t.point_outline.map(color),
             point_halo: t.point_halo,
             widget_properties: std::sync::OnceLock::new(),
@@ -694,10 +694,20 @@ impl Palette {
             .unwrap_or_else(|| self.editor_ink())
     }
 
-    /// Follow the mark treatment on the small metrics card as well as on glyph tiles.
+    pub(crate) fn metrics_value(&self) -> Color {
+        self.roles.get("metricsValue").copied().unwrap_or(self.text)
+    }
+
+    /// The glyph mark identifies the spacing half of the floating panel.
+    fn filled_metrics_header(&self) -> bool {
+        self.marks_filled || self.mark_style == runebender::ui::theme::MarkStyle::Dot
+    }
+
     pub(crate) fn floating_header_colors(&self, mark: Option<Color>) -> (Color, Color) {
         match mark {
-            Some(mark) if self.marks_filled => (mark, self.mark_ink.unwrap_or(self.text)),
+            Some(mark) if self.filled_metrics_header() => {
+                (mark, self.mark_ink.unwrap_or(self.text))
+            }
             Some(mark) => (self.floating_pane_header_bg(), mark),
             None => (self.floating_pane_header_bg(), self.text),
         }
@@ -738,9 +748,9 @@ impl Palette {
         self.role("component").with_alpha(self.opacity.component)
     }
 
-    /// The canvas-colored halo around a point marker, which keeps its edge over a curve.
+    /// The outer edge that separates a marker from the artwork.
     pub(crate) fn point_halo_fill(&self) -> Color {
-        self.canvas.with_alpha(self.opacity.halo)
+        self.role("halo").with_alpha(self.opacity.halo)
     }
 
     /// Opaque teeth keep their hue when flipped over the warm thickness field.
@@ -770,9 +780,17 @@ impl Palette {
         }
     }
 
-    /// Use the same ground that separates markers from the artwork.
+    /// Separate neighboring comb teeth without changing the canvas or marker interiors.
     pub(crate) fn comb_keyline(&self) -> Color {
-        self.canvas
+        self.roles
+            .get("combDivider")
+            .copied()
+            .unwrap_or(self.canvas)
+    }
+
+    /// A measurement endpoint stays smaller than a node at normal zoom.
+    pub(crate) fn width_endpoint_radius(&self) -> f64 {
+        self.stroke_emphasis * 2.0
     }
 
     /// The translucent fill beneath an editable glyph outline.
@@ -1027,6 +1045,7 @@ mod tests {
                 "thicknessHatch",
                 "thicknessGuide",
                 "handleLine",
+                "combDivider",
                 "combMid",
                 "headerActiveInk",
                 "controlSelectedOutline",
@@ -1039,6 +1058,7 @@ mod tests {
             assert_eq!(palette.proof_ink(), palette.editor_ink());
             assert_eq!(Some(palette.thickness_fill(0.5)), palette.mark("orange"));
             assert_ne!(palette.width_colors.unpaired, palette.width_colors.hatch);
+            assert_eq!(palette.comb_keyline(), palette.canvas);
             assert_eq!(palette.width_guide(), palette.comb_keyline());
             assert_eq!(palette.handle_line, color(theme.text("secondary")));
             assert_eq!(Some(palette.comb_fill(0.5)), palette.mark("purple"));
@@ -1057,7 +1077,7 @@ mod tests {
             let palette = Palette::load(id);
             let mark = palette.mark("green").expect("green mark");
             let (background, ink) = palette.floating_header_colors(Some(mark));
-            if palette.marks_filled {
+            if palette.marks_filled || id == "dark-gray" {
                 assert_eq!(background, mark);
                 assert_eq!(Some(ink), palette.mark_ink);
             } else {

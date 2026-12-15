@@ -6,7 +6,7 @@
 //! Tests of the design grid, point and start markers, and the text cursor blink cycle.
 
 use super::*;
-use crate::application::design::{POINT_RING_WIDTH, point_marker_scale};
+use crate::application::design::point_marker;
 
 #[test]
 fn comb_scale_and_side_stay_stable_across_a_handle_drag() {
@@ -167,6 +167,20 @@ fn point_window_preserves_an_off_center_grid_dot() {
 }
 
 #[test]
+fn a_selected_corner_between_grid_dots_has_no_clipped_specks() {
+    let dots = point_grid_marks(
+        Affine::scale(0.93),
+        Point::new(3.72, 3.72),
+        4.5,
+        marks::GridWindow::Square,
+        8.0,
+        2.5,
+        false,
+    );
+    assert!(dots.is_empty());
+}
+
+#[test]
 fn point_window_in_anchor_diamond_shows_only_real_grid_intersections() {
     let marks = point_grid_marks(
         Affine::IDENTITY,
@@ -197,15 +211,20 @@ fn point_window_clips_line_grid_to_the_marker() {
 }
 
 #[test]
-fn grid_dots_keep_their_colored_clearance_inside_point_markers() {
+fn marker_strokes_stay_fixed_and_grid_dots_clear_the_ring_at_every_zoom() {
+    let normal = point_marker::widths(0.8);
     for zoom in [0.1, 0.8, 1.6, 3.2, 8.0, 12.0, 16.0, 28.0, 64.0] {
-        let scale = point_marker_scale(zoom);
+        let widths = point_marker::widths(zoom);
+        assert_eq!((widths.ring, widths.halo), (normal.ring, normal.halo));
         let (coarse, fine) = point_grid_dot_sizes(zoom);
-        let ring = (POINT_RING_WIDTH * scale).max(DesignStroke::Hairline.px());
-        for (radius, expected_gap) in [(POINT_CORNER_RADIUS, 1.5), (POINT_CURVE_RADIUS, 2.5)] {
-            let gap = radius * scale - ring / 2.0 - coarse / 2.0;
-            assert!((gap / scale - expected_gap).abs() < 1e-9, "zoom {zoom}");
+        for (radius, normal_gap) in [(POINT_CORNER_RADIUS, 1.5), (POINT_CURVE_RADIUS, 2.5)] {
+            let gap = radius * widths.scale - widths.ring / 2.0 - coarse / 2.0;
+            assert!(gap > 0.0, "zoom {zoom}");
+            if widths.scale == normal.scale {
+                assert!((gap - normal_gap).abs() < 1e-9);
+            }
         }
+        assert!((coarse / widths.scale - 2.5).abs() < 1e-9);
         assert!((fine / coarse - 0.6).abs() < 1e-9);
     }
 }

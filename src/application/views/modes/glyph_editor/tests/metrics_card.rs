@@ -52,56 +52,209 @@ fn empty_glyph_keeps_metrics_inputs_and_can_change_its_advance() {
     assert_eq!(widget.field_buf, "720");
 }
 
-/// The boxes are where the centered panel paints them.
 #[test]
-fn metric_boxes_sit_in_the_panel() {
-    let mut widget = widget();
-    widget.size = Size::new(600.0, 400.0);
-    let boxes = widget.metric_boxes().expect("the panel fits");
-    let origin = widget.metrics_panel_origin().expect("it fits");
-    let rect = |field| boxes.iter().find(|(f, _)| *f == field).unwrap().1;
-    let left = rect(MetricField::GroupLeft);
-    let right = rect(MetricField::GroupRight);
-    let center = origin.0 + PANEL_WIDTH / 2.0;
-    assert_eq!(rect(MetricField::Width).center().x, center);
-    assert_eq!(left.x0, origin.0 + PANEL_PAD);
-    assert_eq!(right.x1, origin.0 + PANEL_WIDTH - PANEL_PAD);
-    assert!((left.width() - right.width()).abs() < 1e-9);
-    for (_, rect) in boxes {
-        assert!(rect.x0 >= origin.0, "inside the panel's left edge");
-        assert!(rect.x1 <= origin.0 + PANEL_WIDTH, "inside its right edge");
-        assert!(rect.y0 >= origin.1, "below its top");
+fn spacing_and_selection_keep_their_targets_on_wide_and_narrow_canvases() {
+    let wide = 2.0 * PANEL_WIDTH + METRICS_CARD_GAP + 2.0 * PANEL_PAD;
+    for width in [400.0, wide - 1.0, wide, 785.0, 786.0] {
+        let mut widget = widget();
+        widget.size = Size::new(width, 510.0);
+        let layout = widget.metrics_layout().unwrap();
+        assert_eq!(layout.frame.center().x, width / 2.0);
+        assert_eq!(layout.glyph.width(), layout.selection.width());
+        assert_eq!(layout.frame.y1, 498.0);
+        let gap = if width >= wide {
+            assert_eq!(layout.glyph.y0, layout.selection.y0);
+            assert_eq!((layout.glyph.x1 + layout.selection.x0) / 2.0, width / 2.0);
+            layout.selection.x0 - layout.glyph.x1
+        } else {
+            assert_eq!(layout.glyph.x0, layout.selection.x0);
+            layout.selection.y0 - layout.glyph.y1
+        };
+        assert_eq!(gap, METRICS_CARD_GAP);
+        let between =
+            Point::new(layout.glyph.x1, layout.glyph.y1).midpoint(layout.selection.origin());
+        assert!(!layout.contains(between));
+        assert_eq!(layout.glyph.intersect(layout.selection).area(), 0.0);
+        let empty = widget.metric_boxes().unwrap();
+        assert_eq!(empty.len(), 5);
+        widget.session.select_all();
+        let boxes = widget.metric_boxes().unwrap();
+        assert_eq!(boxes.len(), 9);
+        assert_eq!(widget.metrics_layout().unwrap().frame, layout.frame);
+        let rect = |field| boxes.iter().find(|(f, _)| *f == field).unwrap().1;
+        for (field, target) in empty {
+            assert_eq!(rect(field), target);
+        }
+        let left = rect(MetricField::GroupLeft);
+        let right = rect(MetricField::GroupRight);
+        assert_eq!(left.x0, layout.glyph.x0 + PANEL_PAD);
+        assert_eq!(right.x1, layout.glyph.x1 - PANEL_PAD);
+        assert_eq!(left.width(), right.width());
+        assert_eq!(rect(MetricField::Width).center().x, layout.glyph.center().x);
+        assert_eq!(rect(MetricField::Lsb).y1 + METRICS_FIELD_GAP, left.y0);
+        assert_eq!(
+            rect(MetricField::Coord(Coordinate::X)).y0,
+            layout.selection.y0 + PANEL_HEADER + PANEL_PAD
+        );
+        assert_eq!(
+            rect(MetricField::Coord(Coordinate::Height)).y1,
+            layout.selection.y1 - PANEL_PAD
+        );
+        for (i, &(field, cell)) in boxes.iter().enumerate() {
+            let section = if matches!(field, MetricField::Coord(_)) {
+                layout.selection
+            } else {
+                layout.glyph
+            };
+            assert_eq!(cell.intersect(section), cell);
+            assert_eq!(cell.intersect(layout.picker()).area(), 0.0);
+            for &(_, other) in &boxes[..i] {
+                assert_eq!(cell.intersect(other).area(), 0.0);
+            }
+            if let Some(label) = field.label() {
+                let typography = &widget.palette.typography;
+                let content = text_label::width(label, typography.caption_size)
+                    + text_label::width("-1000", typography.body_size);
+                assert!(
+                    content + 3.0 * METRICS_FIELD_GAP <= cell.width(),
+                    "{label} needs {} of {}",
+                    content + 3.0 * METRICS_FIELD_GAP,
+                    cell.width()
+                );
+            }
+        }
     }
 }
 
 #[test]
-fn metric_captions_align_with_their_values_and_leave_room_for_both_groups() {
-    use super::super::metrics_card::metric_captions;
-
-    let mut widget = widget();
-    widget.size = Size::new(600.0, 400.0);
-    let boxes = widget.metric_boxes().unwrap();
-    let rect = |field| boxes.iter().find(|(id, _)| *id == field).unwrap().1;
-    let left = rect(MetricField::GroupLeft);
-    let right = rect(MetricField::GroupRight);
-    let captions: Vec<_> =
-        metric_captions(&boxes, widget.palette.typography.caption_size).collect();
-    assert_eq!(captions.len(), 3);
-    for (field, text) in [
-        (MetricField::Lsb, "LSB"),
-        (MetricField::Width, "Width"),
-        (MetricField::Rsb, "RSB"),
-    ] {
-        let caption = captions.iter().find(|(label, _)| *label == text).unwrap().1;
-        let field = rect(field);
-        assert!((caption.center().x - field.center().x).abs() < 1e-9);
-        assert!(caption.y0 > field.y1);
-        assert_eq!((caption.y0, caption.y1), (left.y0, left.y1));
-        assert!(caption.x0 - left.x1 >= METRICS_FIELD_GAP - 1e-9);
-        assert!(right.x0 - caption.x1 >= METRICS_FIELD_GAP - 1e-9);
+fn handle_offsets_use_the_attached_node_and_skip_read_only_cells() {
+    use norad::PointType::{Curve, Move, OffCurve, QCurve};
+    let mut editor = widget();
+    editor.size = Size::new(786.0, 510.0);
+    editor.session = session_with(&[
+        (100., 100., Move),
+        (40., 180., OffCurve),
+        (40., 180., OffCurve),
+        (240., 240., Curve),
+    ]);
+    let points = editor.session.points();
+    for (index, dx, dy) in [(1, -60., 80.), (2, -200., -60.)] {
+        editor.session.replace_point_selection([points[index].id]);
+        let offset = editor.session.selected_handle_delta().unwrap();
+        assert_eq!((offset.x, offset.y), (dx, dy));
+        let fields = editor.metric_boxes().unwrap();
+        assert_eq!(fields.len(), 7);
+        assert!(fields.iter().all(|(field, _)| !matches!(
+            field,
+            MetricField::Coord(Coordinate::Width | Coordinate::Height)
+        )));
     }
-    assert!(left.width() > METRICS_FIELD_WIDTH);
-    assert!((left.width() - right.width()).abs() < 1e-9);
+    editor.session.replace_point_selection([points[0].id]);
+    assert!(editor.session.selected_handle_delta().is_none());
+    editor
+        .session
+        .replace_point_selection([points[1].id, points[2].id]);
+    assert!(editor.session.selected_handle_delta().is_none());
+
+    let mut quad = session_with(&[(0., 0., Move), (50., 100., OffCurve), (100., 0., QCurve)]);
+    quad.replace_point_selection([quad.points()[1].id]);
+    assert!(quad.selected_handle_delta().is_none());
+}
+
+#[test]
+fn floating_coordinates_move_and_resize_about_the_picked_reference() {
+    use masonry::core::keyboard::KeyboardEvent;
+    let mut app =
+        crate::application::views::render::panel_resize_tests_support::workspace_for_layout();
+    let mut editor = widget();
+    editor.session = (*app.session).clone();
+    editor.session.select_all();
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (786, 510));
+    let picker = harness.edit_root_widget(|root| root.widget.metrics_layout().unwrap().picker());
+    harness.mouse_move(Point::new(picker.x1 - 8.0, picker.y0 + 8.0));
+    harness.mouse_button_press(Some(PointerButton::Primary));
+    let dispatch = |harness: &mut TestHarness<EditorWidget>, app: &mut Workspace| {
+        while let Some((event, _)) = harness.pop_action::<EditorEvent>() {
+            harness.edit_root_widget(|root| {
+                dispatch_editor_event(app, &mut root.widget.session, event, |app, event| {
+                    match event {
+                        EditorEvent::CoordReference(reference) => {
+                            app.set_coord_reference(reference);
+                        }
+                        EditorEvent::Edited => app.finish_open_glyph_refresh(),
+                        EditorEvent::Selection => {}
+                        _ => panic!("unexpected coordinate action"),
+                    }
+                    app.refresh_coord_bufs();
+                });
+            });
+        }
+    };
+    dispatch(&mut harness, &mut app);
+    assert_eq!(app.inspector.coord_quadrant, Quadrant::TopRight);
+    for (axis, text) in [
+        (Coordinate::X, "450"),
+        (Coordinate::Width, "300"),
+        (Coordinate::Height, "600"),
+    ] {
+        let cell = harness.edit_root_widget(|root| {
+            root.widget
+                .metric_boxes()
+                .unwrap()
+                .into_iter()
+                .find(|(field, _)| *field == MetricField::Coord(axis))
+                .unwrap()
+                .1
+        });
+        harness.mouse_move(cell.center());
+        harness.mouse_button_press(Some(PointerButton::Primary));
+        for key in [Key::Character(text.into()), Key::Named(NamedKey::Enter)] {
+            harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+                state: KeyState::Down,
+                key,
+                ..Default::default()
+            }));
+            dispatch(&mut harness, &mut app);
+        }
+    }
+    assert_eq!(
+        app.session.selection_bounds(),
+        Some(Rect::new(150.0, 100.0, 450.0, 700.0))
+    );
+    assert_eq!(app.inspector.coord_x_buf, "450");
+    assert_eq!(app.inspector.coord_h_buf, "600");
+    app.undo_open_glyph(false);
+    assert_eq!(
+        app.session.selection_bounds(),
+        Some(Rect::new(150.0, 0.0, 450.0, 700.0))
+    );
+}
+
+#[test]
+fn a_single_point_allows_position_but_skips_both_size_fields() {
+    let mut editor = widget();
+    editor.size = Size::new(786.0, 510.0);
+    let id = editor.session.points()[0].id;
+    editor.session.replace_point_selection([id]);
+    let fields = editor.metric_boxes().unwrap();
+    assert_eq!(fields.len(), 7);
+    assert!(
+        fields
+            .iter()
+            .any(|(field, _)| *field == MetricField::Coord(Coordinate::X))
+    );
+    assert!(
+        fields
+            .iter()
+            .any(|(field, _)| *field == MetricField::Coord(Coordinate::Y))
+    );
+    editor.focus_metric(MetricField::Coord(Coordinate::X));
+    editor.field_typed = true;
+    editor.field_buf = "10".to_string();
+    editor.session.clear_selection();
+    assert!(!editor.commit_metric());
+    assert_eq!(editor.session.points()[0].point, Point::ORIGIN);
 }
 
 #[test]
@@ -118,7 +271,11 @@ fn moved_metrics_fields_receive_clicks_and_commit_through_keyboard_events() {
     let width = boxes[1].1;
     harness.mouse_move(width.center());
     harness.mouse_button_press(Some(PointerButton::Primary));
-    harness.edit_root_widget(|root| root.widget.field_buf = "900".into());
+    harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
+        state: KeyState::Down,
+        key: Key::Character("900".into()),
+        ..KeyboardEvent::default()
+    }));
     harness.process_text_event(TextEvent::Keyboard(KeyboardEvent {
         state: KeyState::Down,
         key: Key::Named(NamedKey::Enter),
@@ -134,17 +291,10 @@ fn moved_metrics_fields_receive_clicks_and_commit_through_keyboard_events() {
 #[test]
 fn metrics_card_keeps_its_bottom_clearance_and_hides_when_it_cannot_fit() {
     let mut widget = widget();
-    for width in [606.0, 786.0] {
-        widget.size = Size::new(width, 510.0);
-        let (left, top) = widget.metrics_panel_origin().unwrap();
-        assert_eq!(left + PANEL_WIDTH / 2.0, width / 2.0);
-        assert_eq!(top + PANEL_HEIGHT, 498.0);
-        let boxes = widget.metric_boxes().unwrap();
-        assert_eq!(boxes[1].1.center().x, width / 2.0);
-        assert_eq!(boxes[1].1.x0 - boxes[0].1.x1, METRICS_FIELD_GAP);
-        assert_eq!(boxes[2].1.x0 - boxes[1].1.x1, METRICS_FIELD_GAP);
-    }
-    widget.size = Size::new(280.0, 510.0);
+    let minimum = PANEL_WIDTH + 2.0 * PANEL_PAD;
+    widget.size = Size::new(minimum, 510.0);
+    assert!(widget.metric_boxes().is_some());
+    widget.size.width -= 1.0;
     assert!(widget.metric_boxes().is_none());
     widget.size = Size::new(786.0, 60.0);
     assert!(widget.metric_boxes().is_none());

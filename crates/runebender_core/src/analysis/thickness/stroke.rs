@@ -153,7 +153,7 @@ impl WidthScale {
         let runs = pair_edges(outline, bounds, &field, &squared, cancel, &mut landmarks)?;
         let mut nearest = vec![f32::INFINITY; inside.len()];
         for run in &runs {
-            for section in run {
+            for section in &run.sections {
                 if cancel() {
                     return None;
                 }
@@ -226,6 +226,13 @@ impl Section {
     }
 }
 
+/// Keep display endpoints separate from the samples used for probes and reports.
+#[derive(Debug)]
+struct Run {
+    sections: Vec<Section>,
+    ends: [Line; 2],
+}
+
 /// Measured samples and the disjoint tracks of paired edges used to make them.
 #[derive(Debug)]
 pub struct WidthMap {
@@ -233,7 +240,7 @@ pub struct WidthMap {
     pub field: ThicknessField,
     /// Measured quantity.
     pub mode: Measurement,
-    runs: Vec<Vec<Section>>,
+    runs: Vec<Run>,
     landmarks: Vec<Section>,
     sample_step: u16,
 }
@@ -378,7 +385,7 @@ impl WidthMap {
         let center = f.origin + Vec2::new(x as f64 + 0.5, -(y as f64 + 0.5)) * f.cell;
         self.runs
             .iter()
-            .flatten()
+            .flat_map(|run| &run.sections)
             .copied()
             .filter(|s| f64::from(narrow(s.width())) == width)
             .min_by(|a, b| a.distance2(center).total_cmp(&b.distance2(center)))
@@ -388,10 +395,11 @@ impl WidthMap {
     pub fn centerlines(&self) -> BezPath {
         let mut path = BezPath::new();
         for run in &self.runs {
-            path.move_to(run[0].center());
-            for section in &run[1..] {
+            path.move_to(run.ends[0].eval(0.5));
+            for section in &run.sections[1..run.sections.len() - 1] {
                 path.line_to(section.center());
             }
+            path.line_to(run.ends[1].eval(0.5));
         }
         path
     }
@@ -401,16 +409,20 @@ impl WidthMap {
     pub fn end_caps(&self) -> BezPath {
         let mut path = BezPath::new();
         for run in &self.runs {
-            let last = run.len() - 1;
-            for (end, next) in [(run[0], run[1]), (run[last], run[last - 1])] {
+            let samples = &run.sections;
+            let last = samples.len() - 1;
+            for (cap, end, next) in [
+                (run.ends[0], samples[0], samples[1]),
+                (run.ends[1], samples[last], samples[last - 1]),
+            ] {
                 let across = end.b - end.a;
                 let normal = Vec2::new(-across.y, across.x).normalize();
                 let outward = normal.dot(end.center() - next.center()).signum();
                 // Step just beyond paint_section's strip, along the centerline.
                 let p = end.center() + normal * (outward * self.field.cell * 2.5);
                 if self.covers(p) && self.field.at(p).is_none() {
-                    path.move_to(end.a);
-                    path.line_to(end.b);
+                    path.move_to(cap.p0);
+                    path.line_to(cap.p1);
                 }
             }
         }
@@ -420,7 +432,7 @@ impl WidthMap {
     /// Representative widths for canvas labels and the first entries of the agent report.
     /// Prefer opposing nodes, then long runs and include both stem and bar when measuring a closed bowl.
     pub fn samples(&self) -> Vec<Section> {
-        let mut runs: Vec<_> = self.runs.iter().collect();
+        let mut runs: Vec<_> = self.runs.iter().map(|run| &run.sections).collect();
         runs.sort_by_key(|r| std::cmp::Reverse(r.len()));
         let mut samples = Vec::<Section>::new();
         let mut add = |section: Section| {
@@ -602,6 +614,29 @@ impl Edges<'_> {
     }
 }
 
+// Samples sit inside grid cells. Extend a guide by at most one sample to the
+// terminating node, keeping the other contact on its original opposing edge.
+fn guide_end(end: Section, next: Section, segments: [PathSeg; 2], cell: f64) -> Line {
+    let [a, b] = segments;
+    let outward = end.center() - next.center();
+    for (from, to, edge, opposite) in [(end.a, end.b, a, b), (end.b, end.a, b, a)] {
+        for node in [edge.eval(0.), edge.eval(1.)] {
+            let delta = node - from;
+            if delta.hypot() > cell || delta.dot(outward) < 0. {
+                continue;
+            }
+            let probe = Line::new(node, node + (to - from) * 2.);
+            for hit in opposite.intersect_line(probe) {
+                let other = opposite.eval(hit.segment_t);
+                if other.distance(to) <= cell {
+                    return Line::new(node, other);
+                }
+            }
+        }
+    }
+    Line::new(end.a, end.b)
+}
+
 fn pair_edges(
     outline: &BezPath,
     bounds: Rect,
@@ -609,7 +644,7 @@ fn pair_edges(
     squared: &[f64],
     cancel: &impl Fn() -> bool,
     landmarks: &mut Vec<Section>,
-) -> Option<Vec<Vec<Section>>> {
+) -> Option<Vec<Run>> {
     let edges = Edges {
         path: outline,
         segments: outline
@@ -635,9 +670,15 @@ fn pair_edges(
         field,
         squared,
     };
+    let mut offsets = Vec::new();
+    for (index, (_, _, contact)) in edges.segments.iter().enumerate() {
+        if contact.segment == 0 {
+            offsets.resize(contact.contour + 1, index);
+        }
+    }
     let mut runs = Vec::new();
     let mut current = Vec::<Section>::new();
-    let finish = |run: &mut Vec<Section>, runs: &mut Vec<Vec<Section>>| {
+    let finish = |run: &mut Vec<Section>, runs: &mut Vec<Run>| {
         if run.len() > 1 {
             let width = run[run.len() / 2].width();
             let travel: f64 = run
@@ -646,7 +687,17 @@ fn pair_edges(
                 .sum();
             // A tiny pair of opposing bevels at a junction is not a diagonal stem.
             if travel >= width * 0.24 {
-                runs.push(std::mem::take(run));
+                let end = |sample: Section, next: Section| {
+                    let segments = sample
+                        .contacts
+                        .map(|c| edges.segments[offsets[c.contour] + c.segment].1);
+                    guide_end(sample, next, segments, field.cell)
+                };
+                let last = run.len() - 1;
+                runs.push(Run {
+                    ends: [end(run[0], run[1]), end(run[last], run[last - 1])],
+                    sections: std::mem::take(run),
+                });
             }
         }
         run.clear();
@@ -809,6 +860,36 @@ mod tests {
         assert!(map.report()["unpaired_cells"].as_u64().unwrap() > 0);
         let ink = scale.measure(&path, Measurement::InkThickness).unwrap();
         assert!((ink.field.at(center).unwrap() - 100. * 2_f64.sqrt()).abs() < 1.);
+    }
+
+    #[test]
+    fn guides_reach_the_exact_corners_of_a_beveled_join() {
+        let map = width("M0 0V752L16 768H360V676H108L100 668V0Z");
+        for (node, opposite) in [((100., 668.), (0., 668.)), ((108., 676.), (108., 768.))] {
+            let cap = Line::new(node, opposite);
+            let center = cap.eval(0.5);
+            let nearby: Vec<_> = map
+                .end_caps()
+                .segments()
+                .filter(|s| s.eval(0.5).distance(center) < 4.)
+                .collect();
+            assert!(!nearby.is_empty());
+            for line in nearby {
+                assert!(line.eval(0.5).distance(center) < 1e-6, "{line:?}");
+                assert!(
+                    line.eval(0.)
+                        .distance(node.into())
+                        .min(line.eval(1.).distance(node.into()))
+                        < 1e-6
+                );
+            }
+            assert!(
+                map.centerlines()
+                    .segments()
+                    .any(|s| s.eval(0.).distance(center) < 1e-6
+                        || s.eval(1.).distance(center) < 1e-6)
+            );
+        }
     }
 
     #[test]

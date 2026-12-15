@@ -77,6 +77,7 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
         app.session.clone(),
         app.palette.clone(),
         groups,
+        app.inspector.coord_quadrant,
         mark,
         app.tool,
         app.sketch.clone(),
@@ -106,6 +107,9 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
         |app: &mut Workspace, ev| match ev {
             modes::glyph_editor::EditorEvent::Interpolation(event) => {
                 app.interpolation_event(event);
+            }
+            modes::glyph_editor::EditorEvent::CoordReference(reference) => {
+                app.set_coord_reference(reference);
             }
             modes::glyph_editor::EditorEvent::Selection => {
                 app.refresh_coord_bufs();

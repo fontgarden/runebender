@@ -1,80 +1,155 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The floating metrics card: its field positions, key handling and painting.
+//! Layout, key handling and painting for the floating spacing and Coordinates panels.
 
 use super::*;
 use crate::application::design::Space;
 
-/// The shaped label under each numeric field, centered on the field's own rectangle.
-pub(super) fn metric_captions(
-    fields: &[(MetricField, Rect)],
-    caption_size: f32,
-) -> impl Iterator<Item = (&'static str, Rect)> {
-    fields.iter().filter_map(move |&(field, rect)| {
-        let label = match field {
-            MetricField::Lsb => "LSB",
-            MetricField::Width => "Width",
-            MetricField::Rsb => "RSB",
-            _ => return None,
+/// Layout depends only on the canvas, so changing selection never moves a target.
+#[derive(Clone, Copy)]
+pub(super) struct CardLayout {
+    pub(super) frame: Rect,
+    pub(super) glyph: Rect,
+    pub(super) selection: Rect,
+}
+
+impl CardLayout {
+    pub(super) fn contains(self, at: Point) -> bool {
+        self.glyph.contains(at) || self.selection.contains(at)
+    }
+
+    pub(super) fn picker(self) -> Rect {
+        let edge = self.selection.height() - PANEL_HEADER - 2.0 * METRICS_FIELD_GAP;
+        let x = self.selection.x0 + PANEL_PAD;
+        let y = self.selection.y0 + PANEL_HEADER + METRICS_FIELD_GAP;
+        Rect::new(x, y, x + edge, y + edge)
+    }
+
+    fn fields(self, pairs: [bool; 2]) -> Vec<(MetricField, Rect)> {
+        use MetricField::*;
+        let row = |x: f64, y: f64, w: f64| Rect::new(x, y, x + w, y + PANEL_ROW);
+        let left = self.glyph.x0 + PANEL_PAD;
+        let top = self.glyph.y0 + PANEL_HEADER + PANEL_PAD;
+        let gap = METRICS_FIELD_GAP;
+        let width = self.glyph.width() - 2.0 * PANEL_PAD;
+        let column = (width - 2.0 * gap) / 3.0;
+        // Give the longer Width label an extra gap on either side.
+        let bearing = column - gap;
+        let mut fields = vec![
+            (Lsb, row(left, top, bearing)),
+            (Width, row(left + column, top, column + 2.0 * gap)),
+            (Rsb, row(left + width - bearing, top, bearing)),
+        ];
+        // Leave the outer two group targets in visual order, even in an RTL run.
+        let y = top + PANEL_ROW + gap;
+        let group = if pairs.contains(&true) {
+            (width - 4.0 * gap) / 5.0
+        } else {
+            column
         };
-        let center = rect.center() + kurbo::Vec2::new(0.0, rect.height() + Space::Sm.px());
-        let width = text_label::width(label, caption_size);
-        Some((
-            label,
-            Rect::from_center_size(center, (width, rect.height())),
-        ))
-    })
+        let right = left + width - group;
+        let kern = group;
+        if pairs[0] {
+            fields.push((KernLeft, row(left + group + gap, y, kern)));
+        }
+        if pairs[1] {
+            fields.push((KernRight, row(right - kern - gap, y, kern)));
+        }
+        fields.push((GroupLeft, row(left, y, group)));
+        fields.push((GroupRight, row(right, y, group)));
+
+        let picker = self.picker();
+        let x = picker.x1 + PANEL_PAD;
+        let w = (self.selection.x1 - PANEL_PAD - x - gap) / 2.0;
+        let top = self.selection.y0 + PANEL_HEADER + PANEL_PAD;
+        let bottom = self.selection.y1 - PANEL_PAD - PANEL_ROW;
+        for (coordinate, x, y) in [
+            (Coordinate::X, x, top),
+            (Coordinate::Width, x + w + gap, top),
+            (Coordinate::Y, x, bottom),
+            (Coordinate::Height, x + w + gap, bottom),
+        ] {
+            fields.push((Coord(coordinate), row(x, y, w)));
+        }
+        fields
+    }
+}
+
+impl MetricField {
+    pub(super) fn label(self) -> Option<&'static str> {
+        match self {
+            Self::Lsb => Some("LSB"),
+            Self::Width => Some("Width"),
+            Self::Rsb => Some("RSB"),
+            Self::Coord(Coordinate::X) => Some("X"),
+            Self::Coord(Coordinate::Y) => Some("Y"),
+            Self::Coord(Coordinate::Width) => Some("W"),
+            Self::Coord(Coordinate::Height) => Some("H"),
+            _ => None,
+        }
+    }
+
+    fn enabled(self, bounds: Option<Rect>) -> bool {
+        match self {
+            Self::Coord(axis) => bounds.is_some_and(|b| axis.enabled(b)),
+            _ => true,
+        }
+    }
 }
 
 impl EditorWidget {
-    /// The metrics panel that floats over the drawing, centered at its bottom.
-    ///
-    /// The numbers being edited sit with the drawing instead of in a column at
-    /// the side, which keeps the relationship visible.
-    ///
-    /// This is painted rather than composed. The view-land way is a
-    /// `zstack` around the editor pane, and that one extra container
-    /// around an application-sized view tree took the build from under a
-    /// minute to over thirty-five, at which point it was killed rather
-    /// than finished. Painting it here costs one method and no types.
-    /// Where the three metric boxes are, in widget coordinates.
-    ///
-    /// Paint and hit testing both read this, so the box you click is the
-    /// box you can see. Writing it twice is how a painted control drifts.
-    pub(super) fn metric_boxes(&self) -> Option<Vec<(MetricField, Rect)>> {
-        if self.preview_mode || self.session.neural {
+    pub(super) fn metrics_layout(&self) -> Option<CardLayout> {
+        if self.preview_mode || self.session.neural || self.tool == Tool::Interpolation {
             return None;
         }
-        let (left, top) = self.metrics_panel_origin()?;
-        let y = top + PANEL_HEADER + PANEL_PAD + DesignStroke::Hairline.px();
-        let box_at = |column: f64| {
-            let x = left + METRICS_FIELD_START + column * (METRICS_FIELD_WIDTH + METRICS_FIELD_GAP);
-            Rect::new(x, y, x + METRICS_FIELD_WIDTH, y + PANEL_ROW)
+        let available = self.size.width - 2.0 * PANEL_PAD;
+        let row_width = 2.0 * PANEL_WIDTH + METRICS_CARD_GAP;
+        let stacked = available < row_width;
+        let (width, height) = if stacked {
+            (PANEL_WIDTH, PANEL_HEIGHT * 2.0 + METRICS_CARD_GAP)
+        } else {
+            (row_width, PANEL_HEIGHT)
         };
-        let mut fields = vec![
-            (MetricField::Lsb, box_at(0.0)),
-            (MetricField::Width, box_at(1.0)),
-            (MetricField::Rsb, box_at(2.0)),
-        ];
-        for (field, col) in [(MetricField::KernLeft, -1.0), (MetricField::KernRight, 3.0)] {
-            if self.kern_pair(field).is_some() {
-                fields.push((field, box_at(col)));
-            }
+        let top = self.size.height - height - METRICS_CARD_BOTTOM;
+        if top < 0.0 || width > available {
+            return None;
         }
-        let down = kurbo::Vec2::new(0.0, PANEL_ROW + Space::Sm.px());
-        let mut group_left = box_at(-1.0) + down;
-        let mut group_right = box_at(3.0) + down;
-        // The group names share the caption row and get equal room on either side.
-        let width = metric_captions(&fields, self.palette.typography.caption_size)
-            .map(|(_, label)| (label.x0 - group_left.x0).min(group_right.x1 - label.x1))
-            .fold(f64::INFINITY, f64::min)
-            - METRICS_FIELD_GAP;
-        group_left.x1 = group_left.x0 + width;
-        group_right.x0 = group_right.x1 - width;
-        fields.push((MetricField::GroupLeft, group_left));
-        fields.push((MetricField::GroupRight, group_right));
+        let x = (self.size.width - width) / 2.0;
+        let frame = Rect::new(x, top, x + width, top + height);
+        let glyph = Rect::new(x, top, x + PANEL_WIDTH, top + PANEL_HEIGHT);
+        let selection = if stacked {
+            Rect::new(x, glyph.y1 + METRICS_CARD_GAP, frame.x1, frame.y1)
+        } else {
+            Rect::new(glyph.x1 + METRICS_CARD_GAP, top, frame.x1, frame.y1)
+        };
+        Some(CardLayout {
+            frame,
+            glyph,
+            selection,
+        })
+    }
+
+    fn card_pairs(&self) -> [bool; 2] {
+        [MetricField::KernLeft, MetricField::KernRight].map(|field| self.kern_pair(field).is_some())
+    }
+
+    /// Include only editable targets in pointer hit tests and keyboard traversal.
+    pub(super) fn metric_boxes(&self) -> Option<Vec<(MetricField, Rect)>> {
+        let mut fields = self.metrics_layout()?.fields(self.card_pairs());
+        let bounds = self.session.selection_bounds();
+        fields.retain(|(field, _)| field.enabled(bounds));
         Some(fields)
+    }
+
+    pub(super) fn card_field_at(&self, at: Point) -> Option<MetricField> {
+        if self.read_only_instance || !self.metrics_layout()?.contains(at) {
+            return None;
+        }
+        self.metric_boxes()?
+            .into_iter()
+            .find(|(_, rect)| rect.contains(at))
+            .map(|(field, _)| field)
     }
 
     /// The warning for a kerning pair, by UFO glyph or group names, that the kerning writer of
@@ -138,7 +213,7 @@ impl EditorWidget {
         scope[i] = !scope[i];
         if let Some((_, _, stored)) = self.kern_target(field, scope) {
             self.kern_groups = scope;
-            if !self.kern_typed {
+            if !self.field_typed {
                 self.field_buf = stored.map(|v| v.to_string()).unwrap_or_default();
             }
         }
@@ -166,6 +241,10 @@ impl EditorWidget {
     }
 
     pub(super) fn commit_card_field(&mut self, ctx: &mut EventCtx<'_>) -> bool {
+        // Focusing and leaving a rounded display value must never round the drawing.
+        if !self.field_typed {
+            return false;
+        }
         if let Some(field @ (MetricField::GroupLeft | MetricField::GroupRight)) = self.field {
             let (first, current) = self.card_group(field);
             if current != self.field_buf {
@@ -177,9 +256,7 @@ impl EditorWidget {
             return false;
         }
         if let Some(field @ (MetricField::KernLeft | MetricField::KernRight)) = self.field {
-            if self.kern_typed
-                && let Some((a, b, stored)) = self.kern_target(field, self.kern_groups)
-            {
+            if let Some((a, b, stored)) = self.kern_target(field, self.kern_groups) {
                 if self.field_buf.is_empty() && stored.is_some() {
                     ctx.submit_action::<EditorEvent>(EditorEvent::RemoveKernPair(
                         a.into(),
@@ -214,15 +291,6 @@ impl EditorWidget {
         self.commit_metric()
     }
 
-    /// The panel's top left corner, or `None` when it does not fit.
-    pub(super) fn metrics_panel_origin(&self) -> Option<(f64, f64)> {
-        let top = self.size.height - PANEL_HEIGHT - METRICS_CARD_BOTTOM;
-        if top < 0.0 || PANEL_WIDTH + PANEL_PAD * 2.0 > self.size.width {
-            return None;
-        }
-        Some(((self.size.width - PANEL_WIDTH) / 2.0, top))
-    }
-
     pub(super) fn metric_key(
         &mut self,
         ctx: &mut EventCtx<'_>,
@@ -246,12 +314,11 @@ impl EditorWidget {
                         || allow_formula
                         || character.is_ascii_digit()
                         || character == '-'
+                        || (matches!(field, MetricField::Coord(_)) && character == '.')
                     {
-                        if !self.kern_typed
-                            && matches!(field, MetricField::KernLeft | MetricField::KernRight)
-                        {
+                        if !self.field_typed {
                             self.field_buf.clear();
-                            self.kern_typed = true;
+                            self.field_typed = true;
                         }
                         self.field_buf.push(character);
                     }
@@ -259,11 +326,9 @@ impl EditorWidget {
                 (false, true)
             }
             Key::Named(NamedKey::Backspace) => {
-                if !self.kern_typed
-                    && matches!(field, MetricField::KernLeft | MetricField::KernRight)
-                {
+                if !self.field_typed {
                     self.field_buf.clear();
-                    self.kern_typed = true;
+                    self.field_typed = true;
                 } else {
                     self.field_buf.pop();
                 }
@@ -278,7 +343,12 @@ impl EditorWidget {
                 let Some(at) = fields.iter().position(|(f, _)| *f == field) else {
                     return (false, true);
                 };
-                let next = fields[(at + 1) % fields.len()].0;
+                let step = if key.modifiers.shift() {
+                    fields.len() - 1
+                } else {
+                    1
+                };
+                let next = fields[(at + step) % fields.len()].0;
                 let edited = self.commit_card_field(ctx);
                 self.focus_metric(next);
                 (edited, true)
@@ -294,8 +364,16 @@ impl EditorWidget {
 
     /// Put the caret in a box and seed it with the value it shows.
     pub(super) fn focus_metric(&mut self, field: MetricField) {
-        self.kern_typed = false;
+        self.field_typed = false;
         self.field_buf = match (field, self.session.side_bearings()) {
+            (MetricField::Coord(axis), _) => {
+                let Some(bounds) = self.session.selection_bounds().filter(|b| axis.enabled(*b))
+                else {
+                    self.field = None;
+                    return;
+                };
+                axis.display(bounds, self.coord_reference)
+            }
             (MetricField::GroupLeft | MetricField::GroupRight, _) => {
                 self.card_group(field).1.to_owned()
             }
@@ -334,7 +412,17 @@ impl EditorWidget {
         let Ok(value) = self.field_buf.trim().parse::<f64>() else {
             return false;
         };
+        if !value.is_finite() {
+            return false;
+        }
         match field {
+            MetricField::Coord(axis) => {
+                return self
+                    .session
+                    .selection_bounds()
+                    .and_then(|bounds| axis.edit(bounds, self.coord_reference, value))
+                    .is_some_and(|edit| edit.apply(&mut self.session));
+            }
             MetricField::GroupLeft
             | MetricField::GroupRight
             | MetricField::KernLeft
@@ -359,54 +447,255 @@ impl EditorWidget {
     }
 
     pub(super) fn paint_metrics(&self, painter: &mut Painter<'_>) {
-        const PAD: f64 = PANEL_PAD;
-        // A neural item has no advance or sidebearings to show.
-        if self.session.neural {
-            return;
-        }
-        let pal = &self.palette;
-        let bearings = self.session.side_bearings();
-        let Some((left, top)) = self.metrics_panel_origin() else {
+        let Some(card) = self.metrics_layout() else {
             return;
         };
-        let width = PANEL_WIDTH;
-        let frame = Rect::new(left, top, left + width, top + PANEL_HEIGHT);
+        let pal = &self.palette;
         let rounded = crate::application::design::rounded_rect_path;
-        let radius = pal.corner_radius;
-        painter
-            .fill(
-                rounded(frame + kurbo::Vec2::new(-4.0, 4.0), radius),
-                pal.cell_shadow().with_alpha(pal.opacity.shadow),
-            )
-            .draw();
-        painter.fill(rounded(frame, radius), pal.panel).draw();
+        let stroke = Stroke::new(DesignStroke::Hairline.px());
         let (header_bg, header_ink) = pal.floating_header_colors(self.mark);
-        painter.with_fill_clip(rounded(frame, radius), |painter| {
-            painter
-                .fill(
-                    Rect::new(left, top, left + width, top + PANEL_HEADER),
-                    header_bg,
-                )
-                .draw();
-        });
-        painter
-            .stroke(
-                rounded(frame, radius),
-                &Stroke::new(DesignStroke::Hairline.px()),
-                pal.outline,
+        let header = |section: Rect| {
+            Rect::new(
+                section.x0,
+                section.y0,
+                section.x1,
+                section.y0 + PANEL_HEADER,
             )
-            .draw();
-        painter
-            .stroke(
-                Line::new(
-                    (left, top + PANEL_HEADER),
-                    (left + width, top + PANEL_HEADER),
-                ),
-                &Stroke::new(DesignStroke::Hairline.px()),
-                pal.outline,
-            )
-            .draw();
+        };
+        let glyph = header(card.glyph);
+        let selection = header(card.selection);
+        for (panel, title, color) in [
+            (card.glyph, glyph, header_bg),
+            (card.selection, selection, pal.floating_pane_header_bg()),
+        ] {
+            let frame = rounded(panel, pal.corner_radius);
+            painter.fill(&frame, pal.panel).draw();
+            painter.with_fill_clip(&frame, |painter| {
+                painter.fill(title, color).draw();
+            });
+            painter.stroke(&frame, &stroke, pal.outline).draw();
+        }
+        self.paint_glyph_header(painter, glyph, header_ink);
 
+        let bounds = self.session.selection_bounds();
+        let selected = self.session.selection.len();
+        let total = self.session.point_count();
+        let delta = self.session.selected_handle_delta();
+        let length = match (delta, selected, bounds) {
+            (Some(v), _, _) => Some(v.hypot()),
+            (None, 2, Some(b)) => Some(b.width().hypot(b.height())),
+            _ => None,
+        };
+        let count = if let Some(length) = length {
+            format!("Length {length:.1} · {selected}/{total}")
+        } else {
+            format!(
+                "{selected} of {total} {}",
+                if total == 1 { "point" } else { "points" }
+            )
+        };
+        let size = pal.typography.body_size;
+        let caption = pal.typography.caption_size;
+        text_label::draw(
+            painter,
+            Point::new(selection.x0 + PANEL_PAD, selection.center().y),
+            "Coordinates",
+            size,
+            pal.text,
+            Anchor::Start,
+        );
+        let available =
+            selection.width() - 3.0 * PANEL_PAD - text_label::width("Coordinates", size);
+        text_label::draw_elided(
+            painter,
+            Point::new(selection.x1 - PANEL_PAD, selection.center().y),
+            &count,
+            caption,
+            if selected > 0 {
+                pal.metrics_value()
+            } else {
+                pal.text_muted
+            },
+            Anchor::End,
+            available,
+        );
+        let picker = card.picker();
+        paint_input(painter, pal, picker, false, false);
+        crate::application::design::recipes::paint_reference_picker(
+            painter,
+            pal,
+            picker,
+            self.coord_reference,
+        );
+
+        let pairs = self.card_pairs();
+        text_label::draw(
+            painter,
+            Point::new(
+                glyph.center().x,
+                card.glyph.y1 - PANEL_PAD - PANEL_ROW / 2.0,
+            ),
+            if pairs.contains(&true) {
+                "Kern"
+            } else {
+                "Kern groups"
+            },
+            caption,
+            pal.text_muted,
+            Anchor::Middle,
+        );
+        let bearings = self.session.side_bearings();
+        for (field, cell) in card.fields(pairs) {
+            // Single-point bounds have no editable size. Use that space for the handle offset.
+            let offset = match (field, delta) {
+                (MetricField::Coord(Coordinate::Width), Some(v)) => Some(("X", v.x)),
+                (MetricField::Coord(Coordinate::Height), Some(v)) => Some(("Y", v.y)),
+                _ => None,
+            };
+            if let Some((axis, value)) = offset {
+                paint_handle_offset(painter, pal, cell, axis, value);
+                continue;
+            }
+            let focused = self.field == Some(field);
+            let enabled = field.enabled(bounds);
+            let mut ink = if enabled {
+                pal.metrics_value()
+            } else {
+                pal.text_subdued
+            };
+            let value = if focused {
+                self.field_buf.clone()
+            } else {
+                match (field, bearings) {
+                    (MetricField::Coord(axis), _) => bounds
+                        .map_or_else(|| "—".to_owned(), |b| axis.display(b, self.coord_reference)),
+                    (MetricField::GroupLeft | MetricField::GroupRight, _) => {
+                        if matches!(
+                            self.field,
+                            Some(MetricField::KernLeft | MetricField::KernRight)
+                        ) {
+                            if self.kern_groups[self.scope_index(field)] {
+                                "Group".into()
+                            } else {
+                                "Glyph".into()
+                            }
+                        } else {
+                            let name = self.card_group(field).1;
+                            if name.is_empty() {
+                                ink = pal.placeholder_ink();
+                                if pairs.contains(&true) {
+                                    "Group".into()
+                                } else {
+                                    "—".into()
+                                }
+                            } else {
+                                name.to_owned()
+                            }
+                        }
+                    }
+                    (MetricField::KernLeft | MetricField::KernRight, _) => self
+                        .kern_pair(field)
+                        .map(|(_, _, v)| {
+                            if v == 0.0
+                                && ![[false, false], [false, true], [true, false], [true, true]]
+                                    .into_iter()
+                                    .any(|scope| {
+                                        self.kern_target(field, scope)
+                                            .is_some_and(|(_, _, v)| v.is_some())
+                                    })
+                            {
+                                ink = pal.placeholder_ink();
+                                "—".into()
+                            } else {
+                                format!("{v}")
+                            }
+                        })
+                        .unwrap_or_default(),
+                    (MetricField::Lsb, Some(sb)) => sb.lsb.to_string(),
+                    (MetricField::Width, Some(sb)) => format!("{:.0}", sb.advance),
+                    (MetricField::Rsb, Some(sb)) => sb.rsb.to_string(),
+                    (MetricField::Lsb, None) => "0".into(),
+                    (MetricField::Width | MetricField::Rsb, None) => {
+                        format!("{:.0}", self.session.advance())
+                    }
+                }
+            };
+            let mut rect = cell;
+            if let Some(label) = field.label() {
+                let width = match field {
+                    MetricField::Coord(_) => crate::application::design::COORD_LABEL_WIDTH,
+                    _ => text_label::width(label, caption),
+                };
+                // Keep each label with its value, even for single-digit bearings.
+                let inline = !matches!(field, MetricField::Coord(_)) && !focused;
+                let spare =
+                    (cell.width() - width - PANEL_PAD - text_label::width(&value, size)).max(0.0);
+                let end = cell.x0 + width + if inline { spare / 2.0 } else { 0.0 };
+                text_label::draw(
+                    painter,
+                    Point::new(end, cell.center().y),
+                    label,
+                    caption,
+                    pal.text,
+                    Anchor::End,
+                );
+                rect.x0 = end + Space::Sm.px();
+                if inline {
+                    rect.x1 -= spare / 2.0;
+                }
+            }
+            let hovered = enabled && self.card_hover == Some(field);
+            if focused || hovered || matches!(field, MetricField::Coord(_)) {
+                paint_input(painter, pal, rect, focused, hovered);
+            }
+            let available =
+                if field.label().is_some() && !matches!(field, MetricField::Coord(_)) && !focused {
+                    rect.width()
+                } else {
+                    rect.width() - 2.0 * Space::Sm.px()
+                };
+            if focused {
+                // Keep the insertion point visible as a long name is typed.
+                let mut visible = value.as_str();
+                while text_label::width(visible, size) > available {
+                    let Some(first) = visible.chars().next() else {
+                        break;
+                    };
+                    visible = &visible[first.len_utf8()..];
+                }
+                text_label::draw(painter, rect.center(), visible, size, ink, Anchor::Middle);
+                let end = rect.center().x + text_label::width(visible, size) / 2.0;
+                painter
+                    .fill(
+                        Rect::new(
+                            end,
+                            rect.y0 + Space::Sm.px(),
+                            end + DesignStroke::Hairline.px(),
+                            rect.y1 - Space::Sm.px(),
+                        ),
+                        ink,
+                    )
+                    .draw();
+            } else {
+                text_label::draw_elided(
+                    painter,
+                    rect.center(),
+                    &value,
+                    size,
+                    ink,
+                    Anchor::Middle,
+                    available,
+                );
+            }
+        }
+    }
+
+    fn paint_glyph_header(&self, painter: &mut Painter<'_>, glyph: Rect, header_ink: xilem::Color) {
+        const PAD: f64 = PANEL_PAD;
+        let pal = &self.palette;
+        let left = glyph.x0;
+        let top = glyph.y0;
+        let width = glyph.width();
         let header_text = |painter: &mut Painter<'_>, x: f64, s: &str, size: f32, anchor| {
             text_label::draw(
                 painter,
@@ -488,14 +777,18 @@ impl EditorWidget {
             // Reserve the Unicode label before fitting long glyph names and kerning pairs.
             let size = pal.typography.body_size;
             let mut available = width - 2.0 * PAD;
-            if let Some(codepoint) = self.session.codepoint() {
+            if !matches!(
+                self.field,
+                Some(MetricField::KernLeft | MetricField::KernRight)
+            ) && let Some(codepoint) = self.session.codepoint()
+            {
                 let code = format!("U+{:04X}", codepoint as u32);
                 available -= text_label::width(&code, size) + PAD;
                 header_text(painter, width - PAD, &code, size, Anchor::End);
             }
             text_label::draw_elided(
                 painter,
-                Point::new(left + PAD, top + PANEL_HEADER / 2.0),
+                Point::new(left + PAD, glyph.center().y),
                 &title,
                 size,
                 header_ink,
@@ -503,131 +796,58 @@ impl EditorWidget {
                 available.max(0.0),
             );
         }
-        // Three boxes you can type in. Each one is drawn here and hit tested
-        // from the same rectangles, because a painted control that computes
-        // its geometry twice will drift the moment either copy is edited.
-        //
-        // The card is glyph chrome, not an outline measurement. Keep its
-        // inputs present when the final point is deleted. An empty glyph has
-        // no measured ink bounds, so the left value is the origin and the
-        // right value is its full advance.
-        if let Some(boxes) = self.metric_boxes() {
-            for (label, rect) in metric_captions(&boxes, pal.typography.caption_size) {
-                text_label::draw(
-                    painter,
-                    rect.center(),
-                    label,
-                    pal.typography.caption_size,
-                    pal.text,
-                    Anchor::Middle,
-                );
-            }
-            for (field, rect) in boxes {
-                let focused = self.field == Some(field);
-                let mut ink = pal.text;
-                let value = if focused {
-                    self.field_buf.clone()
-                } else {
-                    match (field, bearings) {
-                        (MetricField::GroupLeft | MetricField::GroupRight, _) => {
-                            if matches!(
-                                self.field,
-                                Some(MetricField::KernLeft | MetricField::KernRight)
-                            ) {
-                                if self.kern_groups[self.scope_index(field)] {
-                                    "Group".into()
-                                } else {
-                                    "Glyph".into()
-                                }
-                            } else {
-                                let name = self.card_group(field).1;
-                                if name.is_empty() {
-                                    ink = pal.placeholder_ink();
-                                    "Group".into()
-                                } else {
-                                    name.to_owned()
-                                }
-                            }
-                        }
-                        (MetricField::KernLeft | MetricField::KernRight, _) => self
-                            .kern_pair(field)
-                            .map(|(_, _, v)| {
-                                if v == 0.0
-                                    && ![[false, false], [false, true], [true, false], [true, true]]
-                                        .into_iter()
-                                        .any(|scope| {
-                                            self.kern_target(field, scope)
-                                                .is_some_and(|(_, _, v)| v.is_some())
-                                        })
-                                {
-                                    ink = pal.placeholder_ink();
-                                    "Kern".into()
-                                } else {
-                                    format!("{v}")
-                                }
-                            })
-                            .unwrap_or_default(),
-                        (MetricField::Lsb, Some(sb)) => sb.lsb.to_string(),
-                        (MetricField::Width, Some(sb)) => format!("{:.0}", sb.advance),
-                        (MetricField::Rsb, Some(sb)) => sb.rsb.to_string(),
-                        (MetricField::Lsb, None) => "0".into(),
-                        (MetricField::Width | MetricField::Rsb, None) => {
-                            format!("{:.0}", self.session.advance())
-                        }
-                    }
-                };
-                let (border, width) = pal.field_border(focused);
-                painter
-                    .fill(rounded(rect, pal.control_radius), pal.field())
-                    .draw();
-                // Like the native inputs, the field's keyline stays inside
-                // its bounds. A centered exterior stroke blurs the edge.
-                let half = width / 2.0;
-                let keyline = Rect::new(
-                    rect.x0 + half,
-                    rect.y0 + half,
-                    rect.x1 - half,
-                    rect.y1 - half,
-                );
-                painter
-                    .stroke(
-                        rounded(keyline, (pal.control_radius - half).max(0.0)),
-                        &Stroke::new(width),
-                        border,
-                    )
-                    .draw();
-                let size = pal.typography.body_size;
-                let available =
-                    rect.width() - 2.0 * crate::application::design::INPUT_HORIZONTAL_INSET;
-                if focused {
-                    // Keep the insertion point visible as a long name is typed.
-                    let mut visible = value.as_str();
-                    while text_label::width(visible, size) > available {
-                        let Some(first) = visible.chars().next() else {
-                            break;
-                        };
-                        visible = &visible[first.len_utf8()..];
-                    }
-                    text_label::draw(painter, rect.center(), visible, size, ink, Anchor::Middle);
-                    let end = rect.center().x + text_label::width(visible, size) / 2.0;
-                    painter
-                        .fill(
-                            Rect::new(end, rect.y0 + 3.0, end + 1.0, rect.y1 - 3.0),
-                            pal.text,
-                        )
-                        .draw();
-                } else {
-                    text_label::draw_elided(
-                        painter,
-                        rect.center(),
-                        &value,
-                        size,
-                        ink,
-                        Anchor::Middle,
-                        available,
-                    );
-                }
-            }
-        }
     }
+}
+
+fn paint_handle_offset(
+    painter: &mut Painter<'_>,
+    pal: &Palette,
+    cell: Rect,
+    axis: &str,
+    value: f64,
+) {
+    // The bundled interface font lacks Δ, and browser builds have no system fallback.
+    let caption = pal.typography.caption_size;
+    let side = text_label::width("X", caption);
+    let y = cell.center().y;
+    let x = cell.x0;
+    let mut delta = kurbo::BezPath::new();
+    delta.move_to((x + side / 2.0, y - side / 2.0));
+    delta.line_to((x, y + side / 2.0));
+    delta.line_to((x + side, y + side / 2.0));
+    delta.close_path();
+    painter
+        .stroke(&delta, &Stroke::new(DesignStroke::Hairline.px()), pal.text)
+        .draw();
+    let label = Point::new(x + side + Space::Xs.px(), y);
+    text_label::draw(painter, label, axis, caption, pal.text, Anchor::Start);
+    let left = label.x + side + Space::Sm.px();
+    text_label::draw_elided(
+        painter,
+        Point::new((left + cell.x1) / 2.0, y),
+        &Coordinate::format_value(value),
+        pal.typography.body_size,
+        pal.metrics_value(),
+        Anchor::Middle,
+        cell.x1 - left,
+    );
+}
+
+fn paint_input(painter: &mut Painter<'_>, pal: &Palette, rect: Rect, focused: bool, hovered: bool) {
+    let rounded = crate::application::design::rounded_rect_path;
+    let fill = if hovered && !focused {
+        pal.button_hover
+    } else {
+        pal.field()
+    };
+    painter.fill(rounded(rect, pal.control_radius), fill).draw();
+    let (border, width) = pal.field_border(focused);
+    let half = width / 2.0;
+    painter
+        .stroke(
+            rounded(rect.inset(-half), (pal.control_radius - half).max(0.0)),
+            &Stroke::new(width),
+            border,
+        )
+        .draw();
 }

@@ -178,7 +178,10 @@ impl EditorWidget {
                     .union(sort.outline.bounding_box() + sort.origin.to_vec2())
                     .union(sort.vertical_cell.unwrap_or(cell))
             });
-            let height = (self.size.height - PANEL_HEIGHT - METRICS_CARD_BOTTOM).max(1.0);
+            let height = self
+                .metrics_layout()
+                .map_or(self.size.height, |card| card.frame.y0)
+                .max(1.0);
             let zoom = ((self.size.width * 0.8) / bounds.width().max(1.0))
                 .min(height * 0.8 / bounds.height().max(1.0))
                 .max(0.001);
@@ -210,8 +213,10 @@ impl EditorWidget {
         // Leave the same breathing room as the mature editors: roughly ten
         // percent at each horizontal edge, and reserve the floating metrics
         // card instead of centering the run behind it.
-        let available_height =
-            (self.size.height - PANEL_HEIGHT - METRICS_CARD_BOTTOM).max(design_height * 0.001);
+        let available_height = self
+            .metrics_layout()
+            .map_or(self.size.height, |card| card.frame.y0)
+            .max(design_height * 0.001);
         let zoom = ((self.size.width * 0.8) / width).min((available_height * 0.8) / design_height);
         self.session.viewport.zoom = zoom.max(0.001);
         let center_y = (sort_top + m.descender) / 2.0;

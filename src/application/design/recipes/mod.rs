@@ -14,7 +14,7 @@ mod bounds;
 pub(crate) mod keyline;
 pub(crate) mod navigation;
 pub(crate) mod proof;
-pub(crate) use bounds::{BoundsEditor, BoundsField};
+pub(crate) use bounds::{BoundsEditor, BoundsField, paint_reference_picker};
 
 use crate::application::design::controls::control::{ControlWidget, control};
 use crate::application::widgets::icon_paint;

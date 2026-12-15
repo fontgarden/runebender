@@ -155,6 +155,16 @@ pub(super) fn point_grid_marks(
             }
         }
     } else {
+        // Only show whole dots. A dot cut by the ring looks like a defect in the marker.
+        let inset = (dot_size + crate::application::design::POINT_RING_WIDTH) / 2.;
+        let radius = radius
+            - match window {
+                GridWindow::Diamond => inset * std::f64::consts::SQRT_2,
+                _ => inset,
+            };
+        if radius < 0. {
+            return marks;
+        }
         for x_index in xs {
             for y_index in ys.clone() {
                 let at = affine * Point::new(x_index as f64 * spacing, y_index as f64 * spacing);

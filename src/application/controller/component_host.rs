@@ -188,27 +188,33 @@ pub(crate) fn layer_points(layer: LayerView<'_>, transform: Affine) -> Vec<Point
     out
 }
 
+/// Pair each control point with the on-curve neighbors it connects to.
+/// Keep the point ID so measurements follow the same edges even at coincident points.
+pub(super) fn handle_edges(layer: LayerView<'_>) -> impl Iterator<Item = (PointId, Line)> {
+    layer.contours().flat_map(|contour| {
+        let mut previous = if contour.is_closed() {
+            contour.points().next_back()
+        } else {
+            None
+        };
+        contour.points().filter_map(move |point| {
+            let prev = previous.replace(point)?;
+            let (handle, base) = match (prev.point_type(), point.point_type()) {
+                (LayerPointType::OffCurve, LayerPointType::OffCurve) => return None,
+                (LayerPointType::OffCurve, _) => (prev, point),
+                (_, LayerPointType::OffCurve) => (point, prev),
+                _ => return None,
+            };
+            Some((handle.id(), Line::new(handle.position(), base.position())))
+        })
+    })
+}
+
 /// Handle lines of a layer's own contours, mapped by `transform`.
 pub(crate) fn layer_handles(layer: LayerView<'_>, transform: Affine) -> Vec<Line> {
-    let mut lines = Vec::new();
-    for contour in layer.contours() {
-        let points: Vec<_> = contour
-            .points()
-            .map(|point| (transform * point.position(), point.point_type()))
-            .collect();
-        let count = points.len();
-        for index in 0..count {
-            if !matches!(points[index].1, LayerPointType::OffCurve) {
-                continue;
-            }
-            for neighbor in [(index + count - 1) % count, (index + 1) % count] {
-                if !matches!(points[neighbor].1, LayerPointType::OffCurve) {
-                    lines.push(Line::new(points[index].0, points[neighbor].0));
-                }
-            }
-        }
-    }
-    lines
+    handle_edges(layer)
+        .map(|(_, line)| transform * line)
+        .collect()
 }
 
 /// A chain of components, followed down from the root composite.

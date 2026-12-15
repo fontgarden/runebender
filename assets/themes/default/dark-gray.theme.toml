@@ -13,14 +13,15 @@ name = "Dark Gray"
 "03" = "oklch(0.290 0 0)"
 "04" = "oklch(0.340 0 0)"
 "05" = "oklch(0.375 0 0)"
+"05a" = "oklch(0.430 0 0)"
 "06" = "oklch(0.590 0 0)"
 "07" = "oklch(0.625 0 0)"
 "08" = "oklch(0.650 0 0)"
 "09" = "oklch(0.675 0 0)"
 # Fine lines over the heat map, from measurements to handles to contours.
-"10" = "oklch(0.875 0 0)"
-"11" = "oklch(0.915 0 0)"
-"12" = "oklch(0.950 0 0)"
+"10" = "oklch(0.84 0 0)"
+"11" = "oklch(0.86 0 0)"
+"12" = "oklch(0.88 0 0)"
 
 [rainbow]
 marks = ["red", "orange", "yellow", "green", "blue", "purple", "pink"]
@@ -73,9 +74,9 @@ markStep = "base"
 swatchStep = "base"
 markStyle = "dot"
 markInk = "baseUi.00"
-# Colored rings remain crisp against the charcoal editing canvas.
-pointStyle = "ring"
-pointHalo = true
+# Continuity uses a separate arc above the node.
+pointStyle = "singleRing"
+pointHalo = false
 
 [surfaces]
 app = "baseUi.01"
@@ -125,6 +126,8 @@ headerMutedInk = "baseUi.06"
 footerInk = "baseUi.06"
 
 [roles]
+# Values on the floating panel stand out from their labels.
+metricsValue = "baseUi.12"
 # Stroke widths use a common reference across the master. Reserve the lightest tones for peaks.
 thicknessThin = "oklch(0.44 0.13 2)"
 thicknessReference = "oklch(0.605 0.18 24)"
@@ -134,6 +137,7 @@ thicknessGuide = "baseUi.10"
 # Hatched ink has no reliable pair of opposing edges.
 thicknessUnpaired = "oklch(0.57 0.105 10)"
 thicknessHatch = "oklch(0.715 0.095 24)"
+combDivider = "baseUi.09"
 combLow = "oklch(0.51 0.14 253)"
 combMid = "oklch(0.65 0.14 300)"
 combHigh = "oklch(0.79 0.14 349)"
@@ -150,7 +154,7 @@ controlSelectedOutline = "baseUi.09"
 focusRing = "baseUi.09"
 headerActiveInk = "baseUi.09"
 designGridFine = "baseUi.02"
-designGridCoarse = "baseUi.03"
+designGridCoarse = "baseUi.04"
 accent = "baseUi.08"
 warning = "rainbowUi.orange.base"
 danger = "rainbowUi.red.base"
@@ -177,9 +181,9 @@ reference = "baseUi.03"
 halo = "baseUi.01"
 metricQuiet = "baseUi.02"
 outlineFill = "baseUi.06"
-metricsLine = "baseUi.05"
+metricsLine = "baseUi.05a"
 readonlyPoint = "baseUi.07"
-continuityG2 = "rainbowUi.blue.base"
+continuityG2 = "rainbowUi.green.base"
 continuityG1 = "rainbowUi.yellow.base"
 continuityLine = "oklch(0.515 0 0)"
 continuityKink = "rainbowUi.red.base"
@@ -223,7 +227,7 @@ graphGrid = 0.4
 
 # Canvas guides, markers and previews
 underlay = 0.22
-heatGrid = 0.07
+heatGrid = 0.10
 guideline = 0.55
 component = 0.5
 halo = 0.85

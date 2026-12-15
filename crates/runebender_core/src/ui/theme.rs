@@ -425,6 +425,8 @@ pub enum PointStyle {
     /// A dark interior with the kind's hue as a ring: the web
     /// editor's recipe, for grounds far from mid lightness.
     Ring,
+    /// Point kind and selection use a single ring, with continuity in a separate arc.
+    SingleRing,
     /// The kind's hue as the fill, keyed with `pointOutline`: the
     /// treatment the mark cells use, for a mid-grey ground.
     Fill,
@@ -903,11 +905,13 @@ const ROLE_FALLBACKS: &[(&str, &str)] = &[
     ("gridSelectedFill", "cellSelectedFill"),
 ];
 const OPTIONAL_ROLES: &[&str] = &[
+    "metricsValue",
     "thicknessThin",
     "thicknessReference",
     "thicknessThick",
     "thicknessGuide",
     "handleLine",
+    "combDivider",
     "thicknessUnpaired",
     "thicknessHatch",
     "combLow",
@@ -1302,6 +1306,7 @@ pub fn parse_theme(source: &str) -> Result<Theme, String> {
     let mark_ink = resolve_optional(&file, theme_id, "markInk", file.drawing.mark_ink.as_deref())?;
     let point_style = match file.drawing.point_style.as_deref() {
         Some("fill") => PointStyle::Fill,
+        Some("singleRing") => PointStyle::SingleRing,
         Some("ring") | None => PointStyle::Ring,
         Some(value) => {
             return Err(format!(
@@ -1559,7 +1564,13 @@ mod tests {
                 .expect("complete opacity table");
             let base = file["baseUi"].as_table().unwrap();
             let stops = if id == "dark-gray" { 13 } else { 10 };
-            assert_eq!(base.len(), stops, "{id} Base UI stops");
+            let metrics_step = id == "dark-gray";
+            assert_eq!(base.contains_key("05a"), metrics_step);
+            assert_eq!(
+                base.len(),
+                stops + usize::from(metrics_step),
+                "{id} Base UI stops"
+            );
             for step in 0..stops {
                 assert!(base.contains_key(&format!("{step:02}")));
             }

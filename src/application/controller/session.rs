@@ -479,6 +479,19 @@ impl Session {
             .collect()
     }
 
+    /// Signed handle offset in font units, only when there is a unique base point.
+    pub(crate) fn selected_handle_delta(&self) -> Option<kurbo::Vec2> {
+        if self.selection.len() != 1 {
+            return None;
+        }
+        let selected = *self.selection.iter().next()?;
+        let mut edges =
+            component_host::handle_edges(self.current_layer()?).filter(|(id, _)| *id == selected);
+        let (_, line) = edges.next()?;
+        // A shared quadratic control has two possible origins.
+        edges.next().is_none().then_some(line.p0 - line.p1)
+    }
+
     pub(crate) fn handle_lines(&self) -> Vec<kurbo::Line> {
         let Some(layer) = self.current_layer() else {
             return Vec::new();
