@@ -39,6 +39,7 @@
 ## Design notes
 
 - [Why Runebender](design-notes/why-runebender.md)
+- [Font source formats](design-notes/FONT-SOURCE-FORMATS.md)
 - [Xilem and GPUI](design-notes/xilem-vs-gpui.md)
 - [Arabic text layout](design-notes/ARABIC-TEXT-LAYOUT-PLAN.md)
 - [Higher-order interpolation](design-notes/HOI-RESEARCH-PLAN.md)
