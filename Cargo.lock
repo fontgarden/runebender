@@ -3836,6 +3836,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lilufo"
+version = "0.1.0-alpha.1"
+source = "git+https://github.com/fontgarden/lilufo?rev=cc8c661bdc52e479d4b6a8e5a8031296b5eec656#cc8c661bdc52e479d4b6a8e5a8031296b5eec656"
+dependencies = [
+ "harfrust",
+ "kurbo 0.13.1",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "skrifa 0.49.0",
+]
+
+[[package]]
 name = "linebender_include_doc_path"
 version = "0.1.0"
 source = "git+https://github.com/eliheuer/xilem?rev=0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf#0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf"
@@ -6153,6 +6167,7 @@ dependencies = [
  "img2bez",
  "kurbo 0.13.1",
  "kurbo 0.9.5",
+ "lilufo",
  "linesweeper",
  "nix",
  "norad",

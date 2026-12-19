@@ -102,15 +102,27 @@ pub enum ForeignFormat {
     Glyphs,
     /// A `.fontra` folder.
     Fontra,
+    /// A `.lilufo` folder, `.lilufo.json` single-file source, or `.lilufo.jsonl` stream.
+    Lilufo,
 }
 
 impl ForeignFormat {
     /// The format a path names by its extension, if it is one of these.
     pub fn of(path: &Path) -> Option<Self> {
+        let file_name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_ascii_lowercase);
+        if let Some(name) = file_name
+            && (name.ends_with(".lilufo.json") || name.ends_with(".lilufo.jsonl"))
+        {
+            return Some(Self::Lilufo);
+        }
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
             "glyphs" | "glyphspackage" => Some(Self::Glyphs),
             "fontra" => Some(Self::Fontra),
+            "lilufo" => Some(Self::Lilufo),
             _ => None,
         }
     }
@@ -148,6 +160,10 @@ impl ForeignDocument {
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let revision = SourceRevision::from_file_bytes(text.as_bytes());
             (super::glyphs_import::open_glyphs(&text)?, revision)
+        } else if format == ForeignFormat::Lilufo && path.is_file() {
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let revision = SourceRevision::from_file_bytes(&bytes);
+            (super::lilufo::to_ufo_files(path)?, revision)
         } else {
             let revision = source_revision(path)?;
             let conversion = match format {
@@ -160,6 +176,12 @@ impl ForeignDocument {
                         .canonicalize()
                         .map_err(|error| format!("{}: {error}", path.display()))?;
                     super::fontra::to_ufo_files(&root)?
+                }
+                ForeignFormat::Lilufo => {
+                    let root = path
+                        .canonicalize()
+                        .map_err(|error| format!("{}: {error}", path.display()))?;
+                    super::lilufo::to_ufo_files(&root)?
                 }
             };
             check_revision(path, &revision)?;
@@ -437,6 +459,8 @@ fn write_back_revision(
         ForeignFormat::Glyphs if identity.is_dir() => "font.glyphspackage",
         ForeignFormat::Glyphs => "font.glyphs",
         ForeignFormat::Fontra => "font.fontra",
+        ForeignFormat::Lilufo if identity.is_dir() => "font.lilufo",
+        ForeignFormat::Lilufo => "font.lilufo.json",
     });
     let result = (|| {
         match foreign.format {
@@ -449,6 +473,10 @@ fn write_back_revision(
                 &stage,
             ),
             ForeignFormat::Fontra => super::fontra::write_back(&identity, &sources, &stage),
+            ForeignFormat::Lilufo => Err(
+                "direct write-back to .lilufo is not implemented yet; use Save As to keep the edited UFO working copy."
+                    .into(),
+            ),
         }?;
         let revision = source_revision(&stage)?;
         replace_keeping_first_original(&identity, &stage, expected)?;
@@ -595,6 +623,18 @@ mod tests {
         assert_eq!(
             ForeignFormat::of(Path::new("Font.Fontra")),
             Some(ForeignFormat::Fontra)
+        );
+        assert_eq!(
+            ForeignFormat::of(Path::new("Font.lilufo")),
+            Some(ForeignFormat::Lilufo)
+        );
+        assert_eq!(
+            ForeignFormat::of(Path::new("Font.lilufo.json")),
+            Some(ForeignFormat::Lilufo)
+        );
+        assert_eq!(
+            ForeignFormat::of(Path::new("Font.lilufo.jsonl")),
+            Some(ForeignFormat::Lilufo)
         );
         assert_eq!(ForeignFormat::of(Path::new("Font.ufo")), None);
     }

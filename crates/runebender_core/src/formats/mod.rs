@@ -18,6 +18,7 @@ pub mod glyphs_export;
 pub mod glyphs_import;
 pub mod icon_ufo;
 pub mod image_trace;
+pub mod lilufo;
 pub mod metadata;
 pub mod proposal_ufo;
 pub mod specimen_script;

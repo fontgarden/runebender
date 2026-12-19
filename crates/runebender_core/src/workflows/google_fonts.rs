@@ -177,9 +177,16 @@ pub fn inspect_config(input: &Path, args: &serde_json::Value) -> Result<serde_js
         serde_json::from_value(args.clone()).map_err(|error| error.to_string())?;
     let input = input.canonicalize().map_err(|error| error.to_string())?;
     let source_package = input.extension().is_some_and(|extension| {
-        ["ufo", "nufo", "glyphspackage", "fontra", "babelfont"]
-            .iter()
-            .any(|kind| extension.eq_ignore_ascii_case(kind))
+        [
+            "ufo",
+            "nufo",
+            "glyphspackage",
+            "fontra",
+            "lilufo",
+            "babelfont",
+        ]
+        .iter()
+        .any(|kind| extension.eq_ignore_ascii_case(kind))
     });
     let source_folder = if input.is_dir() && !source_package {
         input.as_path()

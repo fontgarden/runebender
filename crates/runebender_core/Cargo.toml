@@ -16,6 +16,7 @@ babelfont = { version = "=0.2.6", default-features = false, features = ["types",
 csv = "1.4"
 glyphslib = "=0.4.1"
 glyphs-reader = "=2.0.0"
+lilufo = { git = "https://github.com/fontgarden/lilufo", rev = "cc8c661bdc52e479d4b6a8e5a8031296b5eec656" }
 norad = "0.19"
 nufo = { path = "../nufo" }
 plist = { version = "1.4", features = ["serde"] }

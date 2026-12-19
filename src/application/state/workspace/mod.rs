@@ -924,8 +924,13 @@ impl AppState {
                     workspace.note = format!("Place image: {error}");
                 }
             }
-            "ufo" | "nufo" | "designspace" | "glyphs" | "glyphspackage" | "fontra"
+            "ufo" | "nufo" | "designspace" | "glyphs" | "glyphspackage" | "fontra" | "lilufo"
             | "babelfont" | "ttf" | "otf" => {
+                self.open_path(&path);
+            }
+            "json" | "jsonl"
+                if runebender_core::formats::foreign::ForeignFormat::of(&path).is_some() =>
+            {
                 self.open_path(&path);
             }
             _ => {

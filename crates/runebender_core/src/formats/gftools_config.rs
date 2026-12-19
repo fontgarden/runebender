@@ -222,9 +222,16 @@ pub fn find_config(input: &Path) -> Option<PathBuf> {
         return None;
     }
     if input.extension().is_some_and(|extension| {
-        ["ufo", "nufo", "glyphspackage", "fontra", "babelfont"]
-            .iter()
-            .any(|kind| extension.eq_ignore_ascii_case(kind))
+        [
+            "ufo",
+            "nufo",
+            "glyphspackage",
+            "fontra",
+            "lilufo",
+            "babelfont",
+        ]
+        .iter()
+        .any(|kind| extension.eq_ignore_ascii_case(kind))
     }) {
         return None;
     }

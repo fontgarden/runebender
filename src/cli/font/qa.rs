@@ -273,6 +273,7 @@ fn inspect_family(
             !ext.eq_ignore_ascii_case("ufo")
                 && !ext.eq_ignore_ascii_case("glyphspackage")
                 && !ext.eq_ignore_ascii_case("fontra")
+                && !ext.eq_ignore_ascii_case("lilufo")
         })
     {
         let mut binaries = Vec::new();
