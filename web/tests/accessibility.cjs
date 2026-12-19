@@ -67,9 +67,14 @@ async function exercise(engine) {
       return glyph === 'B' && mode === 'editor';
     });
     const transforms = controls.getByRole('button', { name: 'Transformations', exact: true });
+    const duplicate = controls.getByRole('button', { name: 'Duplicate Selection', exact: true });
+    // The default editor layout opens Transformations. Exercise both disclosure states.
+    await duplicate.waitFor({ state: 'attached' });
     await transforms.focus();
     await page.keyboard.press('Enter');
-    const duplicate = controls.getByRole('button', { name: 'Duplicate Selection', exact: true });
+    await duplicate.waitFor({ state: 'detached' });
+    await transforms.focus();
+    await page.keyboard.press('Enter');
     await duplicate.waitFor({ state: 'attached' });
     assert.equal(await duplicate.isDisabled(), true, 'duplicate requires selected geometry');
     const flip = controls.getByRole('button', { name: 'Flip Horizontal', exact: true });
@@ -230,6 +235,45 @@ async function exercise(engine) {
     await page.keyboard.press('Enter');
     await page.waitForFunction(() => window.runebender.state().tool === 'Hand');
     await focused('Glyph name');
+    // Palette help and rejected arguments must leave focus in the search field.
+    const palette = async query => {
+      await page.keyboard.press('ControlOrMeta+k');
+      await focused('Search commands');
+      await page.keyboard.type(query);
+    };
+    const launcher = controls.getByRole('button', { name: 'Commands', exact: true });
+    await launcher.waitFor({ state: 'attached' });
+    assert.equal(await launcher.getAttribute('aria-keyshortcuts'),
+      process.platform === 'darwin' ? 'Meta+K' : 'Control+K');
+    const bounds = await launcher.boundingBox();
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+    await focused('Search commands');
+    await page.keyboard.type('? Width');
+    await controls.getByText('Set the nonnegative advance width.', { exact: true }).waitFor({ state: 'attached' });
+    await page.keyboard.press('Escape');
+    await palette('? File');
+    await page.keyboard.press('Enter');
+    await focused('Search commands');
+    await page.keyboard.press('ControlOrMeta+a');
+    await page.keyboard.type('Open glyph A');
+    await controls.getByRole('button', { name: 'Open glyph · A' }).waitFor({ state: 'attached' });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => window.runebender.state().glyph === 'A');
+    await palette('Width -1');
+    await page.keyboard.press('Enter');
+    await focused('Search commands');
+    await page.keyboard.press('Escape');
+    await palette('Width 713');
+    await controls.getByRole('button', { name: /Advance width .*to 713/ }).waitFor({ state: 'attached' });
+    await page.keyboard.press('Enter');
+    await palette('Width 714');
+    await controls.getByRole('button', { name: /Advance width .*713 to 714/ }).waitFor({ state: 'attached' });
+    await page.keyboard.press('Escape');
+    // A resize can race the next frame while the DOM still mirrors the closed field.
+    await page.setViewportSize({ width: 960, height: 720 });
+    await palette('Width 715');
+    await controls.getByRole('button', { name: /Advance width .*713 to 715/ }).waitFor({ state: 'attached' });
+    await page.keyboard.press('Escape');
     assert.deepEqual(errors, []);
     assert.deepEqual(await page.evaluate(() => window.policyViolations), [], 'accessibility and IME obey the content security policy');
     console.log(`${engine.name()} accessibility passed: widget activation, keyboard glyph navigation, inspector tab order, UTF-16 selection, clipboard, IME and rename.`);

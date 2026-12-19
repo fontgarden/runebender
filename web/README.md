@@ -28,6 +28,8 @@ For example, if the designspace is at `MyFamily/sources/MyFamily.designspace`, c
 
 ## Keyboard and assistive technology
 
+Click **Commands** or press Cmd+K or Ctrl+K to open the [command palette](../docs/guides/COMMAND-PALETTE.md) and type `?` for the command index.
+
 The browser exposes the shared Masonry widget tree through AccessKit.
 Use the arrow keys on the glyph grid to change selection and press Enter to open the glyph.
 Assistive technology can also identify, select, and open individual visible glyph cells.

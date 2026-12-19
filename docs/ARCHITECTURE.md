@@ -74,7 +74,7 @@ Application order: `design`, `command`, `env`, `widgets`, `design::recipes`, `st
 | Order | Module | Path | Responsibility |
 |---|---|---|---|
 | 1 | `design` | `src/application/design` | The design system without the recipes: the `Palette`, the scales, the control states, the control widgets, the themed stock widgets and the area exceptions. |
-| 2 | `command` | `src/application/command/mod.rs` | `AppAction`: the workspace-level actions that shortcuts and menu items fire. |
+| 2 | `command` | `src/application/command/mod.rs` | Workspace actions and the [command registry](../src/application/command/registry.rs) shared by the palette and live command discovery. |
 | 3 | `env` | `src/application/env.rs` | Parse the capture and scene variables into shared choices; `views/launch_scene.rs` applies them to a workspace. |
 | 4 | `widgets` | `src/application/widgets` | The Masonry widgets that the editor owns, and the shortcut host. |
 | 5 | `design::recipes` | `src/application/design/recipes` | Panel sections, rows, fields and the proof page blocks. |
@@ -112,7 +112,7 @@ To list the files and paths behind each pair, run `cargo test --locked --test mo
 These are the counts at the start, measured at commit `a8d0682`.
 The test holds the current counts.
 The library now has 72 back references across 9 module pairs.
-After moving launch settings and shared tool choices below the views, the application has 135 back references across 23 module pairs.
+With the document header in the chrome view, the application has 109 back references across 18 module pairs.
 Browser font compilation now uses `platform::font_worker` for preview and export, eliminating the historical `platform` to `browser` dependency shown below.
 
 Library: 9 pairs, 90 references.

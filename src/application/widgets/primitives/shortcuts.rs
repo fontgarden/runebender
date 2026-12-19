@@ -20,7 +20,7 @@ use masonry::core::{
     WidgetPod,
 };
 use masonry::kurbo::{Axis, Point, Size};
-use masonry::layout::{LenReq, Length, SizeDef};
+use masonry::layout::{LenDef, LenReq, Length, SizeDef};
 use masonry::widgets::{ButtonPress, TextAction};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx, WidgetView};
@@ -30,9 +30,11 @@ use crate::application::state::workspace::AppState;
 
 #[path = "command_picker.rs"]
 mod picker;
+use crate::application::command::palette::Context;
+use crate::application::command::registry::{self, Entry as Command};
 use crate::application::design::theme::Palette;
 use crate::application::menus;
-use picker::{Command, Picker};
+use picker::{Choice, Picker};
 use std::sync::Arc;
 
 const HOST: masonry::core::WidgetTag<ShortcutHost> =
@@ -53,8 +55,12 @@ impl PickerKey {
         match key {
             "ArrowDown" if modifiers.is_empty() => Some(Self::Next),
             "ArrowUp" if modifiers.is_empty() => Some(Self::Previous),
-            k if k.eq_ignore_ascii_case("k") && modifiers == primary => Some(Self::Open),
-            p if p.eq_ignore_ascii_case("p") && modifiers == (primary | Modifiers::SHIFT) => {
+            k if k.eq_ignore_ascii_case(registry::OPEN_KEY) && modifiers == primary => {
+                Some(Self::Open)
+            }
+            p if p.eq_ignore_ascii_case(registry::ALTERNATE_KEY)
+                && modifiers == (primary | Modifiers::SHIFT) =>
+            {
                 Some(Self::Open)
             }
             _ => None,
@@ -115,6 +121,7 @@ pub(crate) struct ShortcutHost {
     picker: Option<Picker>,
     palette: Option<Arc<Palette>>,
     commands: Vec<Command>,
+    context: Option<Box<dyn Fn() -> Context>>,
     content_node: NodeId,
     inner: WidgetPod<dyn Widget>,
 }
@@ -127,26 +134,29 @@ impl ShortcutHost {
             palette: None,
             picker: None,
             commands: Vec::new(),
+            context: None,
         }
     }
 
     fn begin_picker(&mut self, previous: Option<WidgetId>) -> Option<WidgetId> {
-        let picker = Picker::new(&self.commands, self.palette.as_ref()?, previous);
+        let picker = Picker::new(
+            &self.commands,
+            self.palette.as_ref()?,
+            previous,
+            self.context.as_ref().map(|f| f()).unwrap_or_default(),
+        );
         let input = picker.search;
         self.picker = Some(picker);
         Some(input)
     }
 
     fn sync(&mut self, app: &AppState) {
+        self.context = app.palette_context();
         self.palette = Some(app.active_palette().clone());
         self.commands = menus::actions()
             .iter()
             .filter(|entry| entry.enabled(app))
-            .map(|entry| Command {
-                menu: entry.menu,
-                title: entry.title,
-                action: entry.action,
-            })
+            .copied()
             .collect();
     }
 
@@ -156,7 +166,7 @@ impl ShortcutHost {
 }
 
 impl Widget for ShortcutHost {
-    type Action = AppAction;
+    type Action = Choice;
 
     fn register_children(&mut self, ctx: &mut RegisterCtx<'_>) {
         ctx.register_child(&mut self.inner);
@@ -187,8 +197,11 @@ impl Widget for ShortcutHost {
             let inset = crate::application::design::Space::Md.px();
             let width = (size.width - inset * 2.0).clamp(0.0, 440.0);
             let available = Size::new(width, (size.height - inset * 2.0).max(0.0));
-            let fitted =
-                ctx.compute_size(&mut picker.panel, SizeDef::fit(available), available.into());
+            let fitted = ctx.compute_size(
+                &mut picker.panel,
+                SizeDef::new(LenDef::Fixed(Length::px(width)), LenDef::MaxContent),
+                available.into(),
+            );
             ctx.run_layout(
                 &mut picker.panel,
                 Size::new(width, fitted.height.min(available.height)),
@@ -257,7 +270,7 @@ impl Widget for ShortcutHost {
                 KeyState::Down => AppAction::BeginSpacePan,
                 KeyState::Up => AppAction::EndSpacePan,
             };
-            ctx.submit_action::<AppAction>(action);
+            ctx.submit_action::<Choice>(action);
             ctx.set_handled();
             return;
         }
@@ -265,7 +278,7 @@ impl Widget for ShortcutHost {
             return;
         }
         if let Some(action) = menus::action_for_key(&key.key, key.modifiers) {
-            ctx.submit_action::<AppAction>(action);
+            ctx.submit_action::<Choice>(action);
             ctx.set_handled();
         }
     }
@@ -299,6 +312,19 @@ impl Widget for ShortcutHost {
         action: &ErasedAction,
         source: WidgetId,
     ) {
+        if action
+            .downcast_ref::<crate::application::design::controls::control::ControlPress>()
+            .is_some_and(|press| press.window_shortcut == Some(registry::palette_shortcut()))
+        {
+            if self.picker.is_none()
+                && let Some(id) = self.begin_picker(ctx.focus_target_id())
+            {
+                ctx.children_changed();
+                ctx.set_focus(id);
+            }
+            ctx.set_handled();
+            return;
+        }
         let Some(picker) = &self.picker else {
             return;
         };
@@ -329,7 +355,7 @@ impl Widget for ShortcutHost {
                         ctx.set_handled();
                         return;
                     };
-                    Some(*action)
+                    Some(action.clone())
                 }
                 Some(TextAction::Cancelled) => None,
                 _ => return,
@@ -338,7 +364,7 @@ impl Widget for ShortcutHost {
             let Some((_, action)) = picker.buttons.iter().find(|(id, _)| *id == source) else {
                 return;
             };
-            Some(*action)
+            Some(action.clone())
         } else {
             return;
         };
@@ -349,7 +375,7 @@ impl Widget for ShortcutHost {
         ctx.remove_child(picker.panel);
         ctx.remove_child(picker.backdrop);
         if let Some(action) = chosen {
-            ctx.submit_action::<AppAction>(action);
+            ctx.submit_action::<Choice>(action);
         }
         ctx.set_handled();
     }
@@ -459,10 +485,18 @@ where
         app: &mut AppState,
     ) -> MessageResult<()> {
         if message.remaining_path().is_empty() {
-            return match message.take_message::<AppAction>() {
-                Some(action) => {
-                    if menus::action_enabled(*action, app) {
-                        app.dispatch(*action);
+            return match message.take_message::<Choice>() {
+                Some(choice) => {
+                    match *choice {
+                        Choice::Menu(action) if menus::action_enabled(action, app) => {
+                            app.dispatch(action);
+                        }
+                        Choice::Typed(op, target) => {
+                            if let Some(workspace) = &mut app.workspace {
+                                workspace.run_palette(op, target);
+                            }
+                        }
+                        _ => {}
                     }
                     MessageResult::Action(())
                 }
@@ -473,6 +507,18 @@ where
         self.inner
             .message(view_state, message, child.downcast(), app)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn menu_action(
+    harness: &mut masonry_testing::TestHarness<ShortcutHost>,
+) -> Option<(AppAction, WidgetId)> {
+    harness
+        .pop_action::<Choice>()
+        .map(|(choice, id)| match choice {
+            Choice::Menu(action) => (action, id),
+            _ => panic!("expected a menu command"),
+        })
 }
 
 #[cfg(test)]
@@ -525,11 +571,13 @@ mod tests {
         host.palette = Some(Arc::new(Palette::load("gray")));
         host.commands = vec![
             Command {
+                accelerator: None,
                 menu: "File",
                 title: "Save",
                 action: AppAction::Save,
             },
             Command {
+                accelerator: None,
                 menu: "View",
                 title: "Zoom to Fit",
                 action: AppAction::ZoomToFit,
@@ -541,7 +589,7 @@ mod tests {
             host.prepare().with_tag(HOST),
             move |signal| {
                 if let RenderRootSignal::Action(action, _) = signal
-                    && let Some(action) = action.downcast_ref::<AppAction>()
+                    && let Some(Choice::Menu(action)) = action.downcast_ref::<Choice>()
                 {
                     received.set(Some(*action));
                 }
@@ -605,16 +653,19 @@ mod tests {
         host.palette = Some(Arc::new(Palette::load("gray")));
         host.commands = vec![
             Command {
+                accelerator: None,
                 menu: "Edit",
                 title: "Undo",
                 action: AppAction::Undo,
             },
             Command {
+                accelerator: None,
                 menu: "File",
                 title: "Save",
                 action: AppAction::Save,
             },
             Command {
+                accelerator: None,
                 menu: "File",
                 title: "Save As",
                 action: AppAction::SaveAs,
@@ -657,7 +708,7 @@ mod tests {
             Modifiers::empty(),
         );
         assert_eq!(
-            harness.pop_action::<AppAction>().map(|(action, _)| action),
+            menu_action(&mut harness).map(|(action, _)| action),
             Some(AppAction::SaveAs)
         );
         assert_eq!(harness.focused_widget_id(), Some(original));
@@ -668,7 +719,7 @@ mod tests {
         let (mut harness, button_id) = harness();
         harness.focus_on(Some(button_id));
         harness.process_text_event(key(Key::Character("s".into()), true));
-        let action = harness.pop_action::<AppAction>();
+        let action = menu_action(&mut harness);
         assert_eq!(action.map(|(a, _)| a), Some(AppAction::Save));
     }
 
@@ -677,7 +728,7 @@ mod tests {
         let (mut harness, button_id) = harness();
         harness.focus_on(Some(button_id));
         harness.process_text_event(key(Key::Character("p".into()), false));
-        let action = harness.pop_action::<AppAction>();
+        let action = menu_action(&mut harness);
         assert_eq!(action.map(|(a, _)| a), Some(AppAction::Tool(Tool::Pen)));
     }
 
@@ -686,7 +737,7 @@ mod tests {
         let (mut harness, button_id) = harness();
         harness.focus_on(Some(button_id));
         harness.process_text_event(key(Key::Named(NamedKey::Escape), false));
-        let action = harness.pop_action::<AppAction>();
+        let action = menu_action(&mut harness);
         assert_eq!(action.map(|(a, _)| a), Some(AppAction::Overview));
     }
 
@@ -699,7 +750,7 @@ mod tests {
             false,
             KeyState::Down,
         ));
-        let down = harness.pop_action::<AppAction>();
+        let down = menu_action(&mut harness);
         assert_eq!(
             down.map(|(action, _)| action),
             Some(AppAction::BeginSpacePan)
@@ -710,7 +761,7 @@ mod tests {
             false,
             KeyState::Up,
         ));
-        let up = harness.pop_action::<AppAction>();
+        let up = menu_action(&mut harness);
         assert_eq!(up.map(|(action, _)| action), Some(AppAction::EndSpacePan));
     }
 
@@ -727,7 +778,7 @@ mod tests {
         harness.process_text_event(key(Key::Character("a".into()), true));
 
         while let Some((action, _)) = harness.pop_action_erased() {
-            assert!(action.downcast_ref::<AppAction>().is_none());
+            assert!(action.downcast_ref::<Choice>().is_none());
         }
     }
 }

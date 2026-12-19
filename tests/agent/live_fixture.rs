@@ -186,6 +186,18 @@ fn mcp_resources_track_the_live_glyph_selection_and_qa_without_editing() {
     assert_eq!(selection["point_ids"], json!([]));
     let point = &read["contours"][0][0]["id"];
     let context = mcp.tool("editor_context", json!({}));
+    let catalog = mcp.tool(
+        "editor_commands",
+        json!({"query":"move selection","include_disabled":true}),
+    );
+    assert_eq!(catalog["palette"]["button"], "Commands");
+    assert!(
+        catalog["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["example"] == "Move 12 -4" && cmd["enabled"] == false)
+    );
     let selected = mcp.tool(
         "editor_select_points",
         json!({"point_ids":[point],
@@ -193,6 +205,14 @@ fn mcp_resources_track_the_live_glyph_selection_and_qa_without_editing() {
     );
     let selection = resource(&mut mcp, "runebender://selection");
     assert_eq!(selection["point_ids"], json!([point]));
+    let available = mcp.tool("editor_commands", json!({"query":"move selection"}));
+    assert!(
+        available["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cmd| cmd["example"] == "Move 12 -4" && cmd["enabled"] == true)
+    );
     assert_eq!(selection["anchor_ids"], json!([]));
     assert_eq!(selection["contour_indices"], json!([0]));
     assert_eq!(selection["document_epoch"], ready["document_epoch"]);

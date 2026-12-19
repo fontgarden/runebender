@@ -3,10 +3,12 @@
 
 //! `AppAction`: the workspace-level actions that a shortcut or a menu item can fire.
 //!
-//! The action table in `actions.rs` binds keys and menu positions to these values.
+//! The action table in `menus.rs` binds keys and menu positions to these values.
 //! The type is in its own module below `widgets`, because the shortcut and menu widgets name it.
 
 pub(crate) mod choices;
+pub(crate) mod palette;
+pub(crate) mod registry;
 
 use self::choices::Tool;
 

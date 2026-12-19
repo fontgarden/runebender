@@ -291,6 +291,9 @@ impl Workspace {
             return runebender::workflows::google_fonts::inspect_config(path, &call.arguments)
                 .unwrap_or_else(|error| json!({"ok": false, "error": error}));
         }
+        if call.name == "editor_commands" {
+            return self.live_commands(&call.arguments);
+        }
         if call.name == "editor_context" {
             if !call
                 .arguments
@@ -534,6 +537,47 @@ impl Workspace {
         summary
     }
 
+    /// Publish the same action table, argument grammar and availability as the picker.
+    fn live_commands(&self, args: &serde_json::Value) -> serde_json::Value {
+        use crate::application::{command::registry, menus};
+        use serde_json::json;
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Query {
+            #[serde(default)]
+            query: String,
+            #[serde(default)]
+            include_disabled: bool,
+        }
+        let Ok(request) = serde_json::from_value::<Query>(args.clone()) else {
+            return json!({"ok":false,"error_code":"invalid_arguments","error":"Expected an optional query string and include_disabled boolean"});
+        };
+        let context = self.command_context()();
+        let needle = request.query.trim().to_lowercase();
+        let matches = |text: &str| text.to_lowercase().contains(&needle);
+        let mut commands = Vec::new();
+        for entry in menus::actions() {
+            let enabled = entry.enabled_in_workspace(self);
+            if (enabled || request.include_disabled)
+                && (matches(&entry.label()) || matches(entry.group()))
+            {
+                commands.push(json!({"group":entry.group(),"title":entry.title,"shortcut":entry.keyboard_shortcut(),"enabled":enabled}));
+            }
+        }
+        for spec in registry::SPECS {
+            let reason = spec.unavailable(&context);
+            if (reason.is_none() || request.include_disabled)
+                && (matches(spec.syntax)
+                    || matches(spec.example)
+                    || matches(spec.help)
+                    || spec.prefixes.iter().any(|prefix| matches(prefix)))
+            {
+                commands.push(json!({"group":"Parameterized","syntax":spec.syntax,"example":spec.example,"aliases":spec.prefixes,"description":spec.help,"enabled":reason.is_none(),"unavailable_reason":reason}));
+            }
+        }
+        json!({"ok":true,"summary":context.summary,"palette":{"button":"Commands","shortcut":registry::palette_shortcut(),"help":"?"},"commands":commands})
+    }
+
     fn live_context(&self) -> serde_json::Value {
         use crate::application::state::workspace::Mode;
         use serde_json::json;
@@ -676,6 +720,7 @@ impl Workspace {
                 "receipts_per_actor":super::live_edits::RECEIPTS_PER_ACTOR,
                 "application_context":true,
                 "ui_action_diagnostics":true,
+                "command_discovery":"editor_commands",
                 "glyph_navigation":true,
                 "widget_text_ranges":false,
                 "auxiliary_layer_canvas_selection":false,

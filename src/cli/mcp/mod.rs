@@ -28,6 +28,7 @@ impl McpToolset {
                 "editor_sessions"
                     | "editor_connect"
                     | "editor_context"
+                    | "editor_commands"
                     | "project_info"
                     | "font_info"
                     | "design_context"

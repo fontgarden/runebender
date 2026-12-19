@@ -390,11 +390,11 @@ Use `--fontspector` to include the standalone Fontspector JSON report. [Google F
 ### 3.2 Live tools
 
 <!-- check: live-tools -->
-The live server publishes 55 tools.
+The live server publishes 56 tools.
 
 | Group | Tools |
 | --- | --- |
-| Connection and state | `editor_sessions`, `editor_connect`, `project_info`, `editor_context`, `editor_set_source`, `editor_open_glyph`, `editor_review`, `editor_select_points`, `editor_set_text` |
+| Connection and state | `editor_sessions`, `editor_connect`, `project_info`, `editor_context`, `editor_commands`, `editor_set_source`, `editor_open_glyph`, `editor_review`, `editor_select_points`, `editor_set_text` |
 | Read and analysis | `gf_config_inspect`, `google_fonts_qa`, `font_info`, `read_glyph`, `glyph_inventory`, `design_context`, `analyze_glyph`, `analyze_font`, `spacing_scan`, `read_kerning`, `proof`, `specimen`, `review_proof`, `export_proof` |
 | Proposals and marks | `propose_edits`, `proposal_list`, `proposal_discard`, `proposal_install`, `flag_glyph`, `trace_image_proposal` |
 | Experiments | `experiment_fork`, `experiment_list`, `experiment_kern`, `experiment_apply`, `experiment_undo_apply` |
@@ -406,6 +406,12 @@ The live server publishes 55 tools.
 Registries: `crates/runebender_core/src/automation/live.rs`, `crates/runebender_core/src/automation/agent_edit.rs`,
 `crates/runebender_core/src/automation/agent_proof.rs`, `crates/runebender_core/src/automation/agent_graph.rs`,
 `crates/runebender_core/src/automation/tool_contracts.rs`.
+
+Use `editor_commands` in a live editor to discover the Commands button, keyboard shortcuts and typed palette operations.
+The default response lists enabled actions for the current workspace.
+Pass `{"query":"sidebearing","include_disabled":true}` to find matching commands even when unavailable.
+This read-only tool shares the palette registry and never dispatches a command.
+Use the dedicated live tools for navigation and authorized edits.
 
 Set `recipe.direction` to `ttb` in `proof_start` for a compiled vertical text proof.
 Columns start at the right and progress left, with newline characters starting new columns.

@@ -27,30 +27,7 @@ use crate::application::controller::features::graph;
 use crate::application::state::workspace::{AppState, Mode, Sort, Tool, Workspace};
 use masonry::core::keyboard::{Key, Modifiers, NamedKey};
 
-/// One row of the application's action table.
-///
-/// The same row supplies the menu item's title, its accelerator label,
-/// and the action both the menu and the keymap fire. They cannot drift,
-/// because there is one of them.
-// Only the native menu bar reads the table, and that exists on macOS.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "the menu table is read by the native menu bar, which is macOS only"
-    )
-)]
-#[derive(Clone, Copy)]
-pub(crate) struct Entry {
-    /// Which menu it belongs under.
-    pub menu: &'static str,
-    /// The item's title.
-    pub title: &'static str,
-    /// An accelerator in muda's syntax, if it has one.
-    pub accelerator: Option<&'static str>,
-    /// What it does.
-    pub action: AppAction,
-}
+pub(crate) use crate::application::command::registry::Entry;
 
 /// One row of `ACTIONS`.
 const fn item(

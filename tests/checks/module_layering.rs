@@ -81,14 +81,14 @@ const LIBRARY_BACK_EDGES: &[(&str, &str, usize)] = &[
 
 /// Permitted back edges between application modules, in the form of [`LIBRARY_BACK_EDGES`].
 const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
-    ("widgets", "state", 18),
+    ("widgets", "state", 16),
     ("controller", "views", 16),
     ("services", "controller", 16),
     ("state", "controller", 16),
     ("state", "services", 8),
     ("services", "views", 7),
     ("widgets", "menus", 6),
-    ("widgets", "views", 6),
+    ("widgets", "views", 5),
     ("menus", "services", 4),
     ("menus", "controller", 2),
     ("design::recipes", "state", 3),
@@ -96,11 +96,10 @@ const APPLICATION_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("design", "services", 2),
     ("design", "widgets", 1),
     ("controller", "browser", 1),
-    ("widgets", "design::recipes", 1),
     ("widgets", "services", 1),
     ("state", "browser", 1),
     ("state", "views", 1),
-    // 19 pairs, 113 references
+    // 18 pairs, 109 references
 ];
 
 /// The document that states the two orders for readers.

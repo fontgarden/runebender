@@ -786,7 +786,11 @@ for (const target of [canvas, textInput, semantics]) for (const name of ['keydow
   if (e.isComposing || composing || e.key === 'Process' || e.key === 'Dead') return;
   e.preventDefault();
   if (name === 'keydown') heldKeys.set(e.code, e.key); else heldKeys.delete(e.code);
-  runWasm(() => editor.key(name === 'keydown', e.key, e.code, mods(e), e.repeat));
+  // Masonry targets Wasm, where TextArea expects Control for Select All.
+  // Keep Meta for editor shortcuts outside a focused text field.
+  const selectAll = useSuper && target === textInput && accessibility.mirroredValue !== null &&
+    mods(e) === 8 && e.key.toLowerCase() === 'a';
+  runWasm(() => editor.key(name === 'keydown', e.key, e.code, selectAll ? 2 : mods(e), e.repeat));
   schedule();
 });
 function blur() {

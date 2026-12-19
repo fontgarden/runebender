@@ -4,6 +4,7 @@
 
 ## Edit and proof
 
+- [Command palette](guides/COMMAND-PALETTE.md)
 - [Quadratic outlines](guides/QUADRATIC-OUTLINES.md)
 - [Proof reference fonts](guides/PROOF-REFERENCES.md)
 - [Check an exported font](guides/PROJECT-PROOFS.md)

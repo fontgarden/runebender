@@ -526,6 +526,16 @@ where
     }
     fn access_action(&mut self, id: &str, kind: &str, anchor: usize, focus: usize) {
         if let Some(request) = self.accessibility.request(id, kind, anchor, focus) {
+            // The DOM mirrors the last painted frame. A viewport change just after
+            // Escape can still request a scroll to the removed palette field.
+            // Both browser scroll requests are for the focused widget.
+            if request.action == masonry::accesskit::Action::ScrollIntoView
+                && !self.root.focused_widget().is_some_and(|widget| {
+                    widget.to_raw() == request.target_node.0 && self.root.has_widget(widget)
+                })
+            {
+                return;
+            }
             self.root.handle_access_event(request);
             self.drain();
             self.dirty = true;
@@ -819,6 +829,7 @@ where
             })?,
     );
     let mut ctx = xilem::ViewCtx::new(Arc::new(BrowserProxy), runtime);
+    let _ = crate::application::command::registry::USE_SUPER.set(use_super);
     let view = logic(&mut app);
     let (pod, view_state) = view.build(&mut ctx, &mut app);
     let signals = Rc::new(RefCell::new(Vec::new()));

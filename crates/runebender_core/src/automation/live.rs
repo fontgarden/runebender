@@ -168,6 +168,14 @@ pub fn tools() -> Vec<agent::Tool> {
         parameters: json!({"type":"object", "properties":{}, "additionalProperties":false}),
     });
     result.push(agent::Tool {
+        name: "editor_commands".into(),
+        description: "Discover Runebender UI commands, shortcuts, parameter syntax, examples and current availability. Filter by query or include disabled commands. Read-only, never executes commands.".into(),
+        parameters: json!({"type":"object","properties":{
+            "query":{"type":"string"},
+            "include_disabled":{"type":"boolean"}
+        },"additionalProperties":false}),
+    });
+    result.push(agent::Tool {
         name: "editor_set_source".into(),
         description: "Navigate to an editable master by stable source ID. Requires a fresh editor context. Does not write or save a glyph.".into(),
         parameters: json!({"type":"object","properties":{
@@ -353,6 +361,7 @@ pub fn tools() -> Vec<agent::Tool> {
         if !matches!(
             tool.name.as_str(),
             "editor_context"
+                | "editor_commands"
                 | "editor_set_source"
                 | "editor_open_glyph"
                 | "editor_review"
@@ -647,6 +656,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
     if matches!(
         name,
         "editor_context"
+            | "editor_commands"
             | "editor_set_source"
             | "editor_open_glyph"
             | "editor_review"

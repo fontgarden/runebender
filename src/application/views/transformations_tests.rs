@@ -9,7 +9,7 @@ use crate::application::design::controls::icon_button::{IconClicked, IconWidget}
 use crate::application::design::{ControlSize, Space};
 use crate::application::menus::actions;
 use crate::application::views::{default_property_set, panels::sections::transformations_section};
-use crate::application::widgets::shortcuts::ShortcutHost;
+use crate::application::widgets::shortcuts::{ShortcutHost, menu_action};
 use masonry::accesskit::Role;
 use masonry::core::keyboard::{Key, KeyState, KeyboardEvent, Modifiers, NamedKey};
 use masonry::core::{TextEvent, Widget, WidgetId, WindowEvent};
@@ -221,7 +221,7 @@ fn a_command_only_activates_on_release_of_its_own_unmodified_press() {
     harness.focus_on(Some(host));
     harness.process_text_event(TextEvent::key_down(space.clone()));
     assert_eq!(
-        harness.pop_action::<A>().map(|(action, _)| action),
+        menu_action(&mut harness).map(|(action, _)| action),
         Some(A::BeginSpacePan)
     );
 
@@ -234,7 +234,7 @@ fn a_command_only_activates_on_release_of_its_own_unmodified_press() {
     }));
     harness.process_text_event(TextEvent::key_up(space));
     assert_eq!(
-        harness.pop_action::<A>().map(|(action, _)| action),
+        menu_action(&mut harness).map(|(action, _)| action),
         Some(A::EndSpacePan)
     );
     assert!(harness.pop_action_erased().is_none());
@@ -247,7 +247,7 @@ fn a_command_only_activates_on_release_of_its_own_unmodified_press() {
         ..KeyboardEvent::default()
     }));
     assert_eq!(
-        harness.pop_action::<A>().map(|(action, _)| action),
+        menu_action(&mut harness).map(|(action, _)| action),
         crate::application::controller::features::graph::VIEW_ENABLED.then_some(A::GraphRun)
     );
     harness.process_text_event(TextEvent::key_up(enter.clone()));
