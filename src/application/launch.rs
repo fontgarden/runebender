@@ -370,6 +370,10 @@ impl<D: AppDriver> AppDriver for WindowAppearanceDriver<D> {
     ) {
         let started = frame_times::start();
         self.inner.on_async_action(window_id, ctx, action);
+        #[cfg(target_os = "macos")]
+        if crate::application::menus::take_palette_request() {
+            PickerKey::Open.handle(ctx.render_root(window_id));
+        }
         frame_times::logic(started);
         self.sync_theme(window_id, ctx);
     }

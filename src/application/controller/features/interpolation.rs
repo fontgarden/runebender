@@ -473,6 +473,7 @@ pub(crate) fn command_allowed(action: crate::application::command::AppAction) ->
             | A::CycleTheme
             | A::Theme(_)
             | A::ToggleTranslucency
+            | A::CommandPalette
             | A::ZoomToFit
             | A::ShowAllMasters
             | A::NextMaster

@@ -75,7 +75,6 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             }),
             flex_row((
                 drag_region().flex(1.0),
-                commands_button(app, Ground::Titlebar),
                 editing.then(|| header_tools(app, Ground::Titlebar)),
                 tab_strip(app, Ground::Titlebar),
             ))
@@ -100,7 +99,6 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 pub(crate) fn document_header(app: &mut Workspace) -> Box<xilem::AnyWidgetView<Workspace>> {
     flex_row((
         recipes::save_indicator(&app.palette, app.modified || app.untitled),
-        commands_button(app, Ground::Header),
         xilem::view::FlexSpacer::Flex(1.0),
         matches!(app.mode, Mode::Editor(_)).then(|| header_tools(app, Ground::Header)),
         tab_strip(app, Ground::Header),
@@ -108,58 +106,6 @@ pub(crate) fn document_header(app: &mut Workspace) -> Box<xilem::AnyWidgetView<W
     .cross_axis_alignment(CrossAxisAlignment::Center)
     .gap(Space::Md)
     .boxed()
-}
-
-/// The shared palette launcher in both header layouts.
-pub(crate) fn commands_button(
-    app: &Workspace,
-    ground: Ground,
-) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::command::registry;
-    use crate::application::design::{
-        HEADER_TAB_HEIGHT, SMALL_ICON_SIZE, controls::control::control,
-    };
-    let pal = &app.palette;
-    let style = ControlStyle::new(pal, ControlKind::Secondary).on(pal, ground);
-    let ink = style.ink();
-    let pal_stroke = pal.stroke;
-    let apple = registry::apple_shortcuts();
-    // The bundled UI font has no command glyph. Draw the four loops at icon size.
-    let symbol = apple.then(|| {
-        let dim = Dim::Fixed(Length::px(SMALL_ICON_SIZE));
-        sized_box(keyed_canvas((ink, pal_stroke), move |_, scene, size| {
-            let mut painter = masonry::imaging::Painter::new(scene);
-            let path = kurbo::BezPath::from_svg(concat!(
-                "M4 4 H2.5 A1.5 1.5 0 1 1 4 2.5 V9.5 A1.5 1.5 0 1 1 2.5 8 ",
-                "H9.5 A1.5 1.5 0 1 1 8 9.5 V2.5 A1.5 1.5 0 1 1 9.5 4 Z"
-            ))
-            .expect("command key path");
-            painter
-                .stroke(
-                    kurbo::Affine::scale(size.width / 12.) * path,
-                    &kurbo::Stroke::new(pal_stroke),
-                    ink,
-                )
-                .draw();
-        }))
-        .dims(Dimensions::new(dim, dim))
-    });
-    let text = |s: &'static str| label(s).text_size(pal.typography.body_size).color(ink);
-    let keys = flex_row((symbol, text(if apple { "K" } else { "Ctrl+K" }))).gap(Space::None);
-    let content = flex_row((text("Commands"), keys)).gap(Space::Sm);
-    sized_box(
-        control(style, content, |_: &mut Workspace| {})
-            .accessibility_summary(
-                "Commands".into(),
-                "Search commands or type ? to browse".into(),
-            )
-            .window_shortcut(registry::palette_shortcut())
-            .padding(Padding::horizontal(Space::Md.length())),
-    )
-    .dims(Dimensions::new(
-        Dim::Auto,
-        Dim::Fixed(Length::px(HEADER_TAB_HEIGHT)),
-    ))
 }
 
 /// The tools as a horizontal row in the header.

@@ -1117,6 +1117,7 @@ impl Workspace {
             return;
         }
         match action {
+            A::CommandPalette => unreachable!("The window opens the command palette"),
             A::Quit => unreachable!("Quit is handled at the application shell"),
             A::Save => {
                 // On the nodes canvas, Save writes the graph file too.

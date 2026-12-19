@@ -34,16 +34,13 @@ use crate::application::design::ControlStyle;
 
 /// A control was clicked.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct ControlPress {
-    pub(crate) window_shortcut: Option<&'static str>,
-}
+pub(crate) struct ControlPress;
 
 /// The Masonry widget behind [`control`].
 pub(crate) struct ControlWidget {
     child: WidgetPod<dyn Widget>,
     style: ControlStyle,
     summary: Option<(String, String)>,
-    window_shortcut: Option<&'static str>,
     hovered: bool,
     pressed: bool,
 }
@@ -54,7 +51,6 @@ impl ControlWidget {
             child: child.erased().to_pod(),
             style,
             summary: None,
-            window_shortcut: None,
             hovered: false,
             pressed: false,
         }
@@ -126,9 +122,7 @@ impl Widget for ControlWidget {
                 ..
             }) => {
                 if ctx.is_active() && ctx.is_hovered() {
-                    ctx.submit_action::<ControlPress>(ControlPress {
-                        window_shortcut: self.window_shortcut,
-                    });
+                    ctx.submit_action::<ControlPress>(ControlPress);
                 }
                 ctx.set_handled();
             }
@@ -147,9 +141,7 @@ impl Widget for ControlWidget {
             && (matches!(&event.key, Key::Character(c) if c == " ")
                 || event.key == Key::Named(NamedKey::Enter))
         {
-            ctx.submit_action::<ControlPress>(ControlPress {
-                window_shortcut: self.window_shortcut,
-            });
+            ctx.submit_action::<ControlPress>(ControlPress);
             ctx.set_handled();
         }
     }
@@ -161,9 +153,7 @@ impl Widget for ControlWidget {
         event: &AccessEvent,
     ) {
         if event.action == Action::Click {
-            ctx.submit_action::<ControlPress>(ControlPress {
-                window_shortcut: self.window_shortcut,
-            });
+            ctx.submit_action::<ControlPress>(ControlPress);
         }
     }
 
@@ -254,9 +244,6 @@ impl Widget for ControlWidget {
         node: &mut Node,
     ) {
         node.add_action(Action::Click);
-        if let Some(keys) = self.window_shortcut {
-            node.set_keyboard_shortcut(keys);
-        }
         if let Some((name, description)) = &self.summary {
             node.set_label(name.as_str());
             node.set_description(description.as_str());
@@ -305,7 +292,6 @@ where
     ControlView {
         style,
         summary: None,
-        window_shortcut: None,
         content: content.boxed(),
         on_click: Box::new(on_click),
         phantom: PhantomData,
@@ -317,19 +303,12 @@ where
 pub(crate) struct ControlView<State> {
     style: ControlStyle,
     summary: Option<(String, String)>,
-    window_shortcut: Option<&'static str>,
     content: Box<AnyWidgetView<State>>,
     on_click: Box<dyn Fn(&mut State) + Send + Sync + 'static>,
     phantom: PhantomData<fn(State)>,
 }
 
 impl<State> ControlView<State> {
-    /// Route a button press through the window shortcut host and announce the binding.
-    pub(crate) fn window_shortcut(mut self, keys: &'static str) -> Self {
-        self.window_shortcut = Some(keys);
-        self
-    }
-
     /// Describe the complete control when its visual content spans multiple labels.
     pub(crate) fn accessibility_summary(mut self, name: String, description: String) -> Self {
         self.summary = Some((name, description));
@@ -351,7 +330,6 @@ where
         });
         let pod = ctx.with_action_widget(|ctx| {
             let mut widget = ControlWidget::new(self.style, child.new_widget);
-            widget.window_shortcut = self.window_shortcut;
             widget.summary.clone_from(&self.summary);
             let mut pod = ctx.create_pod(widget);
             pod.new_widget.options.disabled = self.style.is_disabled();
@@ -369,8 +347,7 @@ where
         state: &mut State,
     ) {
         ControlWidget::set_style(&mut element, self.style);
-        if self.summary != prev.summary || self.window_shortcut != prev.window_shortcut {
-            element.widget.window_shortcut = self.window_shortcut;
+        if self.summary != prev.summary {
             element.widget.summary.clone_from(&self.summary);
             element.ctx.request_accessibility_update();
         }

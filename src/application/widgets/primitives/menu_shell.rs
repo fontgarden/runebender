@@ -68,7 +68,12 @@ fn row_ink(pal: &Palette, enabled: bool, selected: bool) -> xilem::Color {
 }
 
 fn shortcut_label(accelerator: &str) -> String {
-    accelerator.replace("CmdOrCtrl", "Ctrl")
+    let primary = if crate::application::command::registry::apple_shortcuts() {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    accelerator.replace("CmdOrCtrl", primary)
 }
 
 fn title_rect(index: usize) -> Rect {
@@ -688,6 +693,11 @@ impl Widget for AccessibleMenuItem {
         node: &mut Node,
     ) {
         node.set_label(self.label);
+        if let MenuRow::Action(index) = self.row
+            && let Some(shortcut) = actions()[index].keyboard_shortcut()
+        {
+            node.set_keyboard_shortcut(shortcut.as_str());
+        }
         if !self.state.enabled {
             node.set_disabled();
         }
@@ -1356,6 +1366,13 @@ mod tests {
         assert_eq!(active, Some(0));
     }
 
+    fn theme_row() -> usize {
+        rows(MENUS.len() - 1, None)
+            .iter()
+            .position(|row| matches!(row, MenuRow::Submenu("Theme")))
+            .unwrap()
+    }
+
     #[test]
     fn keyboard_enters_submenu_and_dispatches_choice() {
         let (mut harness, button_id) = harness();
@@ -1363,7 +1380,7 @@ mod tests {
 
         harness.process_text_event(key(Key::Named(NamedKey::F10)));
         harness.process_text_event(key(Key::Named(NamedKey::ArrowLeft)));
-        for _ in 0..11 {
+        for _ in 0..theme_row() {
             harness.process_text_event(key(Key::Named(NamedKey::ArrowDown)));
         }
         harness.process_text_event(key(Key::Named(NamedKey::ArrowRight)));
@@ -1444,7 +1461,7 @@ mod tests {
         harness.mouse_button_press(Some(PointerButton::Primary));
         harness.mouse_button_release(Some(PointerButton::Primary));
 
-        let theme_row = 11.0;
+        let theme_row = theme_row() as f64;
         harness.mouse_move(Point::new(
             title_rect(view).x0 + 40.0,
             BAR_HEIGHT + POPUP_PAD + (theme_row + 0.5) * ROW_HEIGHT,

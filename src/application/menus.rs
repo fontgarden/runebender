@@ -48,6 +48,9 @@ impl Entry {
     /// The accelerator in AccessKit and ARIA key-shortcut notation.
     /// The browser accepts both command modifiers regardless of the host OS.
     pub(crate) fn keyboard_shortcut(&self) -> Option<String> {
+        if self.action == AppAction::CommandPalette {
+            return Some(crate::application::command::registry::palette_shortcut().into());
+        }
         self.accelerator.map(|key| {
             if cfg!(target_arch = "wasm32") && key.contains("CmdOrCtrl") {
                 format!(
@@ -132,6 +135,7 @@ impl Entry {
             return matches!(
                 self.action,
                 A::Quit
+                    | A::CommandPalette
                     | A::NewFont
                     | A::OpenFont
                     | A::OpenFontFolder
@@ -268,6 +272,7 @@ impl Entry {
             // Always available while a font is open.
             // The match has no wildcard, so a new action must choose its arm.
             A::Quit
+            | A::CommandPalette
             | A::OpenFont
             | A::OpenFontFolder
             | A::SaveAs
@@ -428,6 +433,7 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("Filter", "Round Corners", None, A::RoundCorners),
         item("Filter", "Add Extremes", None, A::AddExtremes),
         item("Filter", "Remove Overlap", None, A::RemoveOverlap),
+        item("View", "Command Palette…", Some("CmdOrCtrl+K"), A::CommandPalette),
         item("View", "Zoom to Fit", Some("CmdOrCtrl+0"), A::ZoomToFit),
         item("View", "Show All Masters", Some("CmdOrCtrl+Alt+M"), A::ShowAllMasters),
         item("View", "Sort Glyphs by Name", None, A::SortByName),
@@ -545,6 +551,10 @@ fn action_for_key_impl(
         #[cfg(target_os = "macos")]
         if entry.action == AppAction::Quit && !_include_platform_commands {
             // The native application menu owns Cmd-Q on macOS.
+            return None;
+        }
+        // PickerKey owns the platform-specific shortcut, including in text fields.
+        if entry.action == AppAction::CommandPalette {
             return None;
         }
         let accelerator = entry.accelerator?;
@@ -1035,11 +1045,27 @@ pub(crate) fn with_menu_events<V: xilem::WidgetView<AppState>>(
                 if platform::is_update(&id) {
                     crate::application::services::updates::check(app);
                 } else if let Some(action) = platform::action_for(&id) {
-                    app.dispatch(action);
+                    if action == AppAction::CommandPalette {
+                        OPEN_PALETTE.set(true);
+                    } else {
+                        app.dispatch(action);
+                    }
                 }
             },
         ),
     )
+}
+
+// The native menu callback has application state but only the window driver
+// can focus the picker. Drain this request in the same async event.
+#[cfg(target_os = "macos")]
+thread_local! {
+    static OPEN_PALETTE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn take_palette_request() -> bool {
+    OPEN_PALETTE.replace(false)
 }
 
 #[cfg(not(target_os = "macos"))]

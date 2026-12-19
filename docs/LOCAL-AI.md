@@ -407,7 +407,7 @@ Registries: `crates/runebender_core/src/automation/live.rs`, `crates/runebender_
 `crates/runebender_core/src/automation/agent_proof.rs`, `crates/runebender_core/src/automation/agent_graph.rs`,
 `crates/runebender_core/src/automation/tool_contracts.rs`.
 
-Use `editor_commands` in a live editor to discover the Commands button, keyboard shortcuts and typed palette operations.
+Use `editor_commands` in a live editor to discover the View → Command Palette menu item, keyboard shortcuts and typed palette operations.
 The default response lists enabled actions for the current workspace.
 Pass `{"query":"sidebearing","include_disabled":true}` to find matching commands even when unavailable.
 This read-only tool shares the palette registry and never dispatches a command.

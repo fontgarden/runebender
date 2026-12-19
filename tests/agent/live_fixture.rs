@@ -190,7 +190,9 @@ fn mcp_resources_track_the_live_glyph_selection_and_qa_without_editing() {
         "editor_commands",
         json!({"query":"move selection","include_disabled":true}),
     );
-    assert_eq!(catalog["palette"]["button"], "Commands");
+    assert_eq!(catalog["palette"]["menu"], "View");
+    assert_eq!(catalog["palette"]["item"], "Command Palette…");
+    assert!(catalog["palette"].get("button").is_none());
     assert!(
         catalog["commands"]
             .as_array()

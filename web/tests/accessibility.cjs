@@ -241,7 +241,11 @@ async function exercise(engine) {
       await focused('Search commands');
       await page.keyboard.type(query);
     };
-    const launcher = controls.getByRole('button', { name: 'Commands', exact: true });
+    assert.equal(await controls.getByRole('button', { name: 'Commands', exact: true }).count(), 0);
+    const viewMenu = menu.getByRole('menuitem', { name: 'View', exact: true });
+    const viewBounds = await viewMenu.boundingBox();
+    await page.mouse.click(viewBounds.x + viewBounds.width / 2, viewBounds.y + viewBounds.height / 2);
+    const launcher = controls.getByRole('menuitem', { name: 'Command Palette…', exact: true });
     await launcher.waitFor({ state: 'attached' });
     assert.equal(await launcher.getAttribute('aria-keyshortcuts'),
       process.platform === 'darwin' ? 'Meta+K' : 'Control+K');

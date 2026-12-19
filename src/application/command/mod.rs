@@ -87,6 +87,7 @@ pub(crate) enum AppAction {
     Theme(&'static str),
     /// Flip the native window blur the current theme asks for, without restarting.
     ToggleTranslucency,
+    CommandPalette,
     ZoomToFit,
     ShowAllMasters,
     NextMaster,

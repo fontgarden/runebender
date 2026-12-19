@@ -155,7 +155,7 @@ impl ShortcutHost {
         self.palette = Some(app.active_palette().clone());
         self.commands = menus::actions()
             .iter()
-            .filter(|entry| entry.enabled(app))
+            .filter(|entry| entry.action != AppAction::CommandPalette && entry.enabled(app))
             .copied()
             .collect();
     }
@@ -312,10 +312,7 @@ impl Widget for ShortcutHost {
         action: &ErasedAction,
         source: WidgetId,
     ) {
-        if action
-            .downcast_ref::<crate::application::design::controls::control::ControlPress>()
-            .is_some_and(|press| press.window_shortcut == Some(registry::palette_shortcut()))
-        {
+        if action.downcast_ref::<AppAction>() == Some(&AppAction::CommandPalette) {
             if self.picker.is_none()
                 && let Some(id) = self.begin_picker(ctx.focus_target_id())
             {

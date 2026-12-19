@@ -1,6 +1,6 @@
 # Command palette
 
-Click **Commands** in the toolbar, or press **Cmd+K** on macOS or **Ctrl+K** on Linux and Windows.
+Choose **View → Command Palette…**, or press **Cmd+K** on macOS or **Ctrl+K** on Linux and Windows.
 You can also use **Cmd+Shift+P** or **Ctrl+Shift+P**.
 Type a command, check the result, and press **Enter** to run the first button.
 Use the arrow keys to choose a different result or **Esc** to cancel.
@@ -42,7 +42,7 @@ The palette does not save these changes automatically.
 
 Try this instruction with a scratch font containing a capital H.
 
-> Click Commands in the Runebender toolbar and type ? to see available commands.
+> Choose View → Command Palette… and type ? to see available commands.
 > Replace the search text with Open glyph H and press Enter.
 > Reopen the palette and type Width 600.
 > Read the current and proposed widths to me and wait before pressing Enter.

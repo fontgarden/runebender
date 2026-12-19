@@ -1324,46 +1324,40 @@ mod panel_resize_tests {
     }
 
     #[test]
-    fn commands_button_opens_and_focuses_the_window_palette() {
-        use crate::application::design::{Ground, controls::control::ControlWidget};
+    fn view_menu_opens_and_focuses_the_command_palette() {
         use crate::application::state::workspace::AppState;
-        use crate::application::views::chrome::commands_button;
-        use crate::application::widgets::shortcuts::shortcut_host;
+        use crate::application::widgets::{menu_shell, shortcuts::shortcut_host};
         use masonry::core::{
-            PointerButton, TextEvent,
+            TextEvent,
             keyboard::{Key, NamedKey},
         };
-        use xilem::core::{View, lens};
-        for ground in [Ground::Header, Ground::Titlebar] {
-            let mut state = AppState::open(None);
-            state.workspace = Some(super::tab_tests::app());
-            let view = shortcut_host(lens(
-                move |app: &mut crate::application::state::workspace::Workspace| {
-                    commands_button(app, ground)
-                },
-                |app: &mut AppState| app.workspace.as_mut().unwrap(),
-            ));
-            let (pod, _) = view.build(&mut context(), &mut state);
-            let mut harness = TestHarness::create_with_size(
-                crate::application::views::default_property_set(),
-                pod.new_widget,
-                (480, 320),
-            );
-            let mut id = None;
-            harness.inspect_widgets(|w| {
-                if w.downcast::<ControlWidget>().is_some() {
-                    id = Some(w.id());
-                }
-            });
-            let id = id.unwrap();
-            harness.focus_on(Some(id));
-            harness.mouse_click_on(id, Some(PointerButton::Primary));
-            let search = harness.focused_widget_id().expect("search has focus");
-            assert_ne!(search, id);
-            harness.keyboard_type_chars("Width 713");
-            harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Escape)));
-            assert_eq!(harness.focused_widget_id(), Some(id));
+        use xilem::core::View;
+
+        let mut app = AppState::open(None);
+        let shell =
+            menu_shell::menu_shell(xilem::view::label(""), app.active_palette().clone(), &app);
+        let (pod, _) = shortcut_host(shell).build(&mut context(), &mut app);
+        let mut harness = TestHarness::create_with_size(
+            crate::application::views::default_property_set(),
+            pod.new_widget,
+            (1200, 800),
+        );
+        let mut menu = None;
+        harness.inspect_widgets(|w| {
+            if w.downcast::<menu_shell::MenuShell>().is_some() {
+                menu = Some(w.id());
+            }
+        });
+        let menu = menu.unwrap();
+        harness.focus_on(Some(menu));
+        for key in [NamedKey::F10, NamedKey::ArrowLeft, NamedKey::Enter] {
+            harness.process_text_event(TextEvent::key_down(Key::Named(key)));
         }
+        let search = harness.focused_widget_id().expect("search has focus");
+        assert_ne!(search, menu);
+        harness.keyboard_type_chars("? Width");
+        harness.process_text_event(TextEvent::key_down(Key::Named(NamedKey::Escape)));
+        assert_eq!(harness.focused_widget_id(), Some(menu));
     }
 
     #[cfg(target_os = "macos")]

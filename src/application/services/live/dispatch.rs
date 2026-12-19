@@ -575,7 +575,10 @@ impl Workspace {
                 commands.push(json!({"group":"Parameterized","syntax":spec.syntax,"example":spec.example,"aliases":spec.prefixes,"description":spec.help,"enabled":reason.is_none(),"unavailable_reason":reason}));
             }
         }
-        json!({"ok":true,"summary":context.summary,"palette":{"button":"Commands","shortcut":registry::palette_shortcut(),"help":"?"},"commands":commands})
+        let palette =
+            menus::entry_for_action(crate::application::command::AppAction::CommandPalette)
+                .expect("command palette menu entry");
+        json!({"ok":true,"summary":context.summary,"palette":{"menu":palette.menu,"item":palette.title,"shortcut":palette.keyboard_shortcut(),"help":"?"},"commands":commands})
     }
 
     fn live_context(&self) -> serde_json::Value {
