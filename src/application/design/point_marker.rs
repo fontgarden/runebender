@@ -212,23 +212,14 @@ pub(crate) fn paint_continuity(
         GLevel::G1Line => pal.role("continuityLine"),
         GLevel::G2 | GLevel::G3 => pal.role("continuityG2"),
     };
-    if pal.point_style == PointStyle::SingleRing {
-        use kurbo::Shape as _;
-        use std::f64::consts::{FRAC_PI_2, FRAC_PI_4};
-        let r = widths.continuity_radius();
-        let arc = kurbo::Arc::new(center, (r, r), -3. * FRAC_PI_4, FRAC_PI_2, 0.);
-        painter
-            .stroke(arc.to_path(0.1), &Stroke::new(widths.ring), hue)
-            .draw();
-        return;
-    }
     let ring = kurbo::Circle::new(center, widths.continuity_radius());
     let ink = Ink {
         ring: hue,
         interior: pal.canvas,
         separator: None,
     };
-    paint(painter, &ring, ink, halo(pal), widths);
+    // Keep the continuity hue distinct from the comb even when nodes omit halos.
+    paint(painter, &ring, ink, Some(pal.point_halo_fill()), widths);
 }
 
 /// Paint a whole marker: the halo, when there is one, the interior and the ring.

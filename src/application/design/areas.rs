@@ -171,9 +171,8 @@ pub(crate) mod missing_popover {
 
 /// Subpixel grid rules stay below outlines. Gestures and preview instances
 /// sit between the normal contour and the emphasized selection stroke.
-/// The floating panel uses a compact field height to keep the drawing visible.
-/// In dot themes its title band carries the glyph mark so it identifies the
-/// glyph without coloring selection values or adding a second marker.
+/// Continuity rings retain a halo over the comb even when individual nodes omit it.
+/// The floating panels use compact fields to keep the drawing visible.
 pub(crate) mod editor {
     use crate::application::design::Stroke;
 

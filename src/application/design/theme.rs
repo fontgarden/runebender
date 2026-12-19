@@ -569,7 +569,7 @@ impl Palette {
         self.cell_shadow_color
     }
 
-    /// The quieter header surface used by an unmarked floating metrics card.
+    /// The shared neutral surface behind the spacing and Coordinates titles.
     pub(crate) fn floating_pane_header_bg(&self) -> Color {
         self.floating_pane_header
     }
@@ -698,19 +698,9 @@ impl Palette {
         self.roles.get("metricsValue").copied().unwrap_or(self.text)
     }
 
-    /// The glyph mark identifies the spacing half of the floating panel.
-    fn filled_metrics_header(&self) -> bool {
-        self.marks_filled || self.mark_style == runebender::ui::theme::MarkStyle::Dot
-    }
-
-    pub(crate) fn floating_header_colors(&self, mark: Option<Color>) -> (Color, Color) {
-        match mark {
-            Some(mark) if self.filled_metrics_header() => {
-                (mark, self.mark_ink.unwrap_or(self.text))
-            }
-            Some(mark) => (self.floating_pane_header_bg(), mark),
-            None => (self.floating_pane_header_bg(), self.text),
-        }
+    /// Marked glyphs use the grid caption accent on the same surface as Coordinates.
+    pub(crate) fn floating_header_ink(&self, mark: Option<Color>) -> Color {
+        mark.map_or_else(|| self.metrics_value(), |color| self.mark_accent(color))
     }
 
     /// The neutral for a compact editor control.
@@ -790,7 +780,7 @@ impl Palette {
 
     /// A measurement endpoint stays smaller than a node at normal zoom.
     pub(crate) fn width_endpoint_radius(&self) -> f64 {
-        self.stroke_emphasis * 2.0
+        self.stroke_emphasis
     }
 
     /// The translucent fill beneath an editable glyph outline.
@@ -1072,17 +1062,17 @@ mod tests {
     }
 
     #[test]
-    fn metrics_headers_follow_the_mark_treatment() {
+    fn floating_titles_share_the_grid_accent_and_neutral_value_ink() {
         for &id in runebender::ui::theme::BUILTIN_THEME_IDS {
             let palette = Palette::load(id);
-            let mark = palette.mark("green").expect("green mark");
-            let (background, ink) = palette.floating_header_colors(Some(mark));
-            if palette.marks_filled || id == "dark-gray" {
-                assert_eq!(background, mark);
-                assert_eq!(Some(ink), palette.mark_ink);
-            } else {
-                assert_eq!(background, palette.floating_pane_header_bg());
-                assert_eq!(ink, mark);
+            assert_eq!(palette.floating_header_ink(None), palette.metrics_value());
+            for (name, accent) in palette.mark_list() {
+                let mark = palette.mark(&name).expect("grid mark");
+                assert_eq!(
+                    palette.floating_header_ink(Some(mark)),
+                    accent,
+                    "{id} {name}"
+                );
             }
         }
     }

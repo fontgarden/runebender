@@ -453,7 +453,6 @@ impl EditorWidget {
         let pal = &self.palette;
         let rounded = crate::application::design::rounded_rect_path;
         let stroke = Stroke::new(DesignStroke::Hairline.px());
-        let (header_bg, header_ink) = pal.floating_header_colors(self.mark);
         let header = |section: Rect| {
             Rect::new(
                 section.x0,
@@ -464,18 +463,17 @@ impl EditorWidget {
         };
         let glyph = header(card.glyph);
         let selection = header(card.selection);
-        for (panel, title, color) in [
-            (card.glyph, glyph, header_bg),
-            (card.selection, selection, pal.floating_pane_header_bg()),
-        ] {
+        for (panel, title) in [(card.glyph, glyph), (card.selection, selection)] {
             let frame = rounded(panel, pal.corner_radius);
             painter.fill(&frame, pal.panel).draw();
             painter.with_fill_clip(&frame, |painter| {
-                painter.fill(title, color).draw();
+                painter.fill(title, pal.floating_pane_header_bg()).draw();
+                let rule = Rect::new(title.x0, title.y1 - pal.divider_stroke, title.x1, title.y1);
+                painter.fill(rule, pal.divider).draw();
             });
             painter.stroke(&frame, &stroke, pal.outline).draw();
         }
-        self.paint_glyph_header(painter, glyph, header_ink);
+        self.paint_glyph_header(painter, glyph, pal.floating_header_ink(self.mark));
 
         let bounds = self.session.selection_bounds();
         let selected = self.session.selection.len();
@@ -501,7 +499,7 @@ impl EditorWidget {
             Point::new(selection.x0 + PANEL_PAD, selection.center().y),
             "Coordinates",
             size,
-            pal.text,
+            pal.floating_header_ink(None),
             Anchor::Start,
         );
         let available =

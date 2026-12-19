@@ -106,7 +106,7 @@ if (output) fs.mkdirSync(output, { recursive: true });
         });
         assert.deepEqual(sizes.actual, sizes.expected, 'canvas uses every display pixel');
       };
-      // The window ends above the metrics card, whose green header would count as a marker.
+      // Keep colored glyph names in the spacing panel out of the marker count.
       const markers = () => withPixels(frame, ctx => {
         const s = devicePixelRatio;
         const x = Math.round(450 * s), y = Math.round(70 * s), w = Math.round(500 * s), h = Math.round(420 * s);

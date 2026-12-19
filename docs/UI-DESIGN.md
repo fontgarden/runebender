@@ -281,16 +281,17 @@ The native grid reads `[drawing] markStyle` to choose the mark treatment.
 Optional `roles.gridSelectedGlyphInk` sets the selected glyph preview color independently of its caption and outline.
 The tile face, neutral caption band, and selected tile face can be set with `surfaces.gridCellBackground`, `surfaces.gridFooterBackground`, and `roles.gridSelectedFill`.
 When omitted, they inherit `surfaces.panel`, `surfaces.gridBackground`, and `roles.cellSelectedFill`, respectively.
-The floating panel uses the glyph mark as the title band in dot and fill themes and as title ink in other marked themes.
-Unmarked glyphs use the neutral header surface.
+Both floating panels use `surfaces.floatingPaneHeader` with the same divider and stroke width as panel sections.
+Only the glyph name and Unicode label use the grid mark accent.
+Coordinates and unmarked glyph titles share the active value ink.
 The optional `roles.metricsValue` controls the floating values independently of their labels and defaults to the primary text color.
 The drawing surface uses `surfaces.editCanvas`, falling back to `surfaces.canvas` for existing themes.
 Keep `surfaces.canvas` for Space previews and marker interiors.
 Dark Gray uses `pointStyle = "singleRing"` and `pointHalo = false`.
 The canvas and preview both use the point kind’s ring color.
-Continuity draws a separate arc above the point.
+Continuity draws a full ring around the point with a themed halo so it stays visible over the comb.
 Selected points use `roles.selection` around `roles.pointSelected`, with grid intersections visible in both states.
-For styles with a halo, use `roles.halo` and `opacity.halo` for the outer edge of points and continuity rings.
+Continuity rings and optional point halos share `roles.halo` and `opacity.halo`.
 Zoom changes the marker radius while ring and halo widths stay fixed in screen pixels.
 The outer edge and dividers of the curvature comb share `roles.combDivider`, which defaults to `surfaces.canvas`.
 The inspector outline preview uses `surfaces.glyphPreview`, falling back to `surfaces.canvas` in existing custom themes.
