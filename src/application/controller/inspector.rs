@@ -114,7 +114,9 @@ fn resizable_extent(bounds: kurbo::Rect, width: bool) -> Option<f64> {
 }
 
 fn kerning_participant(raw: &str, side: KerningSide) -> Option<KerningParticipant> {
-    if raw.starts_with(side.prefix()) {
+    if let Some(group) = raw.strip_prefix('@') {
+        KerningParticipant::group(side, group).ok()
+    } else if raw.starts_with(side.prefix()) {
         KerningParticipant::group(side, raw).ok()
     } else {
         KerningParticipant::glyph(raw).ok()
@@ -1461,6 +1463,7 @@ impl Workspace {
         self.inspector.features_edited = self.inspector.features_buf != self.font.feature_text();
         self.modified |= self.inspector.features_edited;
         self.inspector.features_status = None;
+        self.inspector.features_diagnostics.clear();
     }
 
     /// Discard the feature draft and restore the font's applied text.
@@ -1469,10 +1472,12 @@ impl Workspace {
         self.inspector.features_edited = false;
         self.modified = self.font.project.is_modified();
         self.inspector.features_status = Some("Reverted feature draft".into());
+        self.inspector.features_diagnostics.clear();
     }
 
     /// Put generated mark and mkmk lookups in the feature draft for review.
     pub(crate) fn generate_features(&mut self) {
+        self.inspector.features_diagnostics.clear();
         let Some(source) = self.font.project.source_id(self.font.active()) else {
             self.inspector.features_status = Some("The active source is unavailable".into());
             return;
@@ -1522,6 +1527,7 @@ impl Workspace {
     /// block that the generator owns.
     pub(crate) fn generate_joining_features(&mut self) {
         use runebender::text::arabic_features;
+        self.inspector.features_diagnostics.clear();
         let Some(source) = self.font.project.source_id(self.font.active()) else {
             self.inspector.features_status = Some("The active source is unavailable".into());
             return;
@@ -1547,38 +1553,57 @@ impl Workspace {
         self.inspector.features_status = Some(format!("{} · review and Apply", block.summary()));
     }
 
-    fn feature_compile_verdict(&self, features: &str) -> Result<(), String> {
-        self.font
-            .project
-            .check_features(features)
-            .map_err(Into::into)
+    fn check_feature_draft(
+        &self,
+        features: &str,
+    ) -> runebender::text::feature_diagnostics::FeatureCheckReport {
+        runebender::text::feature_diagnostics::check_project_features(
+            &self.font.project,
+            self.font.project.source_id(self.font.active()),
+            features,
+        )
     }
 
-    fn feature_verdict_status(prefix: &str, verdict: Result<(), String>) -> String {
-        match verdict {
-            Ok(()) => format!("{prefix} · compiled clean · shaping updated"),
-            Err(error) => {
-                let first = error
-                    .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .unwrap_or("feature compile error");
-                format!("{prefix}, but does not compile: {first}")
+    fn feature_report_status(
+        prefix: &str,
+        report: &runebender::text::feature_diagnostics::FeatureCheckReport,
+    ) -> String {
+        let errors = report.error_count();
+        let warnings = report.warning_count();
+        if errors == 0 {
+            if warnings == 0 {
+                format!("{prefix} · compiled clean · shaping updated")
+            } else {
+                let noun = if warnings == 1 { "warning" } else { "warnings" };
+                format!("{prefix} · compiled clean · {warnings} {noun}")
+            }
+        } else {
+            let err_noun = if errors == 1 { "error" } else { "errors" };
+            if warnings == 0 {
+                format!("{prefix}, but does not compile: {errors} {err_noun}")
+            } else {
+                let warn_noun = if warnings == 1 { "warning" } else { "warnings" };
+                format!(
+                    "{prefix}, but does not compile: {errors} {err_noun}, {warnings} {warn_noun}"
+                )
             }
         }
     }
 
-    /// Compile-check the current draft without applying or dirtying it further.
+    /// Validate and compile-check the current draft with `fea-rs` without applying or dirtying it.
     pub(crate) fn check_features(&mut self) {
-        let verdict = self.feature_compile_verdict(&self.inspector.features_buf);
-        self.inspector.features_status = Some(Self::feature_verdict_status("Checked", verdict));
+        let report = self.check_feature_draft(&self.inspector.features_buf);
+        self.inspector.features_status = Some(Self::feature_report_status("Checked", &report));
+        self.inspector.features_diagnostics = report.diagnostics;
     }
 
     /// Apply the shared feature draft to its default source and refresh shaping data.
     pub(crate) fn apply_features(&mut self) {
-        let verdict = self.feature_compile_verdict(&self.inspector.features_buf);
+        let report = self.check_feature_draft(&self.inspector.features_buf);
         if !self.inspector.features_edited {
             self.inspector.features_status =
-                Some(Self::feature_verdict_status("Already applied", verdict));
+                Some(Self::feature_report_status("Already applied", &report));
+            self.inspector.features_diagnostics = report.diagnostics;
             return;
         }
         let history = self.font_data_history_context();
@@ -1588,7 +1613,8 @@ impl Workspace {
         self.inspector.features_edited = false;
         self.modified = true;
         self.finish_font_data_history(history, "feature text");
-        self.inspector.features_status = Some(Self::feature_verdict_status("Applied", verdict));
+        self.inspector.features_status = Some(Self::feature_report_status("Applied", &report));
+        self.inspector.features_diagnostics = report.diagnostics;
     }
 
     /// Compute a live preview outline when `Offset ±` or `Stroke` holds a non-zero numeric draft.
@@ -2057,7 +2083,75 @@ mod size_tests {
                 .as_deref()
                 .is_some_and(|status| status.starts_with("Checked, but does not compile:"))
         );
+        assert!(!app.inspector.features_diagnostics.is_empty());
+        assert_eq!(app.inspector.features_diagnostics[0].line, Some(1));
         assert!(!app.modified);
+        std::fs::remove_dir_all(path).expect("remove disposable font");
+    }
+
+    #[test]
+    fn feature_check_surfaces_multiple_diagnostics_and_clears_on_edit() {
+        let path = disposable_font("feature-multi-diag");
+        let mut font = norad::Font::new();
+        font.default_layer_mut()
+            .insert_glyph(norad::Glyph::new("A"));
+        font.features = "\
+languagesystem DFLT dflt;
+feature liga {
+    sub A by missing_one;
+    sub A by missing_two;
+} liga;
+"
+        .into();
+        font.save(&path).expect("save disposable test font");
+        let mut app = Workspace::open(&path).expect("open test font");
+
+        app.check_features();
+
+        assert_eq!(
+            app.inspector.features_status.as_deref(),
+            Some("Checked, but does not compile: 2 errors")
+        );
+        assert_eq!(app.inspector.features_diagnostics.len(), 2);
+        assert_eq!(app.inspector.features_diagnostics[0].line, Some(3));
+        assert_eq!(app.inspector.features_diagnostics[1].line, Some(4));
+        assert!(!app.modified);
+
+        app.edit_features("languagesystem DFLT dflt;\n".into());
+        assert!(app.inspector.features_diagnostics.is_empty());
+        app.check_features();
+        assert!(app.inspector.features_diagnostics.is_empty());
+        assert!(
+            app.inspector
+                .features_status
+                .as_deref()
+                .is_some_and(|status| status.contains("compiled clean"))
+        );
+        std::fs::remove_dir_all(path).expect("remove disposable font");
+    }
+
+    #[test]
+    fn kern_pair_editor_accepts_at_group_shorthand() {
+        let path = disposable_font("kern-at-shorthand");
+        let mut font = norad::Font::new();
+        font.default_layer_mut()
+            .insert_glyph(norad::Glyph::new("A"));
+        font.default_layer_mut()
+            .insert_glyph(norad::Glyph::new("V"));
+        font.save(&path).expect("save disposable test font");
+        let mut app = Workspace::open(&path).expect("open test font");
+
+        app.inspector.kern_first_buf = "@A".into();
+        app.inspector.kern_second_buf = "@V".into();
+        app.inspector.kern_value_buf = "-45".into();
+        app.set_kern_pair_from_bufs();
+
+        let raw = app.font.font_metadata().raw_kerning();
+        assert_eq!(
+            raw.get("public.kern1.A")
+                .and_then(|seconds| seconds.get("public.kern2.V")),
+            Some(&-45.0)
+        );
         std::fs::remove_dir_all(path).expect("remove disposable font");
     }
 

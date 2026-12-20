@@ -15,6 +15,9 @@ use fea_rs::parse::{SourceLoadError, SourceResolver};
 
 use super::project::Project;
 
+/// The include directive `features.fea` uses for Runebender-generated mark lookups.
+pub const GENERATED_INCLUDE_LINE: &str = "include(features.generated.fea);";
+
 const MAX_DEPTH: usize = 16;
 const MAX_BYTES: usize = 8 * 1024 * 1024;
 const MAX_INCLUDES: usize = 4096;
@@ -22,6 +25,14 @@ const MAX_INCLUDES: usize = 4096;
 pub(super) struct CapturedFeatures {
     pub text: String,
     pub files: BTreeMap<PathBuf, Arc<str>>,
+}
+
+/// A parsed feature tree with project-confined `include(...)` resolution.
+pub(crate) struct ParsedFeatureSource {
+    pub(crate) tree: fea_rs::ParseTree,
+    pub(crate) diagnostics: fea_rs::DiagnosticSet,
+    pub(crate) file_names: BTreeMap<PathBuf, String>,
+    pub(crate) include_error: Option<String>,
 }
 
 /// Read an optional Babelfont package feature file and inline its package-local includes.
@@ -62,6 +73,49 @@ impl Project {
         source: &Path,
         text: &str,
     ) -> Result<CapturedFeatures, String> {
+        let (root, include_source) = self.feature_include_roots(source);
+        capture(root, include_source, text)
+    }
+
+    /// Parse an in-memory feature draft with project-confined `include(...)` resolution.
+    pub(crate) fn parse_feature_source(
+        &self,
+        source: Option<&Path>,
+        text: &str,
+        glyph_map: Option<&fea_rs::GlyphMap>,
+    ) -> Result<ParsedFeatureSource, String> {
+        if text.len() > MAX_BYTES {
+            return Err("feature source exceeds the byte limit".into());
+        }
+        let Some(source) = source else {
+            let root_text: Arc<str> = Arc::from(text);
+            let resolver = move |path: &Path| {
+                if path == Path::new("0") {
+                    Ok(root_text.clone())
+                } else {
+                    Err(SourceLoadError::new(
+                        path.to_path_buf(),
+                        "feature includes require a source path",
+                    ))
+                }
+            };
+            let (tree, diagnostics) =
+                fea_rs::parse::parse_root("0".into(), glyph_map, Box::new(resolver))
+                    .map_err(|error| error.to_string())?;
+            let mut file_names = BTreeMap::new();
+            file_names.insert(PathBuf::from("0"), "features.fea".to_owned());
+            return Ok(ParsedFeatureSource {
+                tree,
+                diagnostics,
+                file_names,
+                include_error: None,
+            });
+        };
+        let (root, include_source) = self.feature_include_roots(source);
+        parse_confined(root, include_source, text, glyph_map)
+    }
+
+    fn feature_include_roots<'a>(&'a self, source: &'a Path) -> (&'a Path, &'a Path) {
         // A standalone UFO is its own project root.
         // A Designspace can share feature files among its UFOs.
         // A foreign source (Glyphs or Fontra) keeps its working copy in a cache directory,
@@ -77,7 +131,7 @@ impl Project {
             .foreign_source()
             .map(|foreign| foreign.path.as_path())
             .unwrap_or(source);
-        capture(root.unwrap_or(include_source), include_source, text)
+        (root.unwrap_or(include_source), include_source)
     }
 }
 
@@ -94,12 +148,15 @@ fn capture(root: &Path, source: &Path, text: &str) -> Result<CapturedFeatures, S
     let state = Rc::new(RefCell::new(Reads {
         inputs: vec![Input {
             path: PathBuf::from("features.fea"),
+            display_name: "features.fea".to_owned(),
             parent: None,
             text: Arc::from(text),
         }],
         files: BTreeMap::new(),
         remaining: MAX_BYTES - text.len(),
+        attempts: 0,
         error: None,
+        last_error: None,
     }));
     let resolver = ConfinedResolver {
         root: root.to_owned(),
@@ -125,8 +182,51 @@ fn capture(root: &Path, source: &Path, text: &str) -> Result<CapturedFeatures, S
     })
 }
 
+fn parse_confined(
+    root: &Path,
+    source: &Path,
+    text: &str,
+    glyph_map: Option<&fea_rs::GlyphMap>,
+) -> Result<ParsedFeatureSource, String> {
+    let state = Rc::new(RefCell::new(Reads {
+        inputs: vec![Input {
+            path: PathBuf::from("features.fea"),
+            display_name: "features.fea".to_owned(),
+            parent: None,
+            text: Arc::from(text),
+        }],
+        files: BTreeMap::new(),
+        remaining: MAX_BYTES - text.len(),
+        attempts: 0,
+        error: None,
+        last_error: None,
+    }));
+    let resolver = ConfinedResolver {
+        root: root.to_owned(),
+        source: source.to_owned(),
+        directories: OnceCell::new(),
+        state: state.clone(),
+    };
+    let (tree, diagnostics) = fea_rs::parse::parse_root("0".into(), glyph_map, Box::new(resolver))
+        .map_err(|error| error.to_string())?;
+    let mut state = state.borrow_mut();
+    let file_names = state
+        .inputs
+        .iter()
+        .enumerate()
+        .map(|(id, input)| (PathBuf::from(id.to_string()), input.display_name.clone()))
+        .collect();
+    Ok(ParsedFeatureSource {
+        tree,
+        diagnostics,
+        file_names,
+        include_error: state.error.take(),
+    })
+}
+
 struct Input {
     path: PathBuf,
+    display_name: String,
     parent: Option<usize>,
     text: Arc<str>,
 }
@@ -135,7 +235,9 @@ struct Reads {
     inputs: Vec<Input>,
     files: BTreeMap<PathBuf, Arc<str>>,
     remaining: usize,
+    attempts: usize,
     error: Option<String>,
+    last_error: Option<String>,
 }
 
 struct ConfinedResolver {
@@ -147,7 +249,8 @@ struct ConfinedResolver {
 
 impl ConfinedResolver {
     fn include(&self, state: &mut Reads, raw: &Path, parent: usize) -> Result<usize, String> {
-        if state.inputs.len() > MAX_INCLUDES {
+        state.attempts += 1;
+        if state.attempts > MAX_INCLUDES || state.inputs.len() > MAX_INCLUDES {
             return Err("include count limit exceeded".into());
         }
         if raw.as_os_str().is_empty()
@@ -223,6 +326,7 @@ impl ConfinedResolver {
         let id = state.inputs.len();
         state.inputs.push(Input {
             path,
+            display_name: raw.to_string_lossy().into_owned(),
             parent: Some(parent),
             text,
         });
@@ -236,28 +340,35 @@ impl SourceResolver for ConfinedResolver {
             return path.to_owned();
         };
         let mut state = self.state.borrow_mut();
-        if state.error.is_none() {
-            // The parser only receives occurrence IDs issued by this resolver.
-            // Separate IDs preserve the depth and expanded byte cost of every branch.
-            let parent = input_id(parent).expect("parser retained the include occurrence ID");
-            match self.include(&mut state, path, parent) {
-                Ok(id) => return id.to_string().into(),
-                Err(error) => state.error = Some(error),
+        // The parser only receives occurrence IDs issued by this resolver.
+        // Separate IDs preserve the depth and expanded byte cost of every branch.
+        let parent = input_id(parent).expect("parser retained the include occurrence ID");
+        match self.include(&mut state, path, parent) {
+            Ok(id) => {
+                state.last_error = None;
+                id.to_string().into()
+            }
+            Err(error) => {
+                if state.error.is_none() {
+                    state.error = Some(error.clone());
+                }
+                state.last_error = Some(error);
+                PathBuf::new()
             }
         }
-        PathBuf::new()
     }
 
     fn get_contents(&self, path: &Path) -> Result<Arc<str>, SourceLoadError> {
+        let state = self.state.borrow();
         input_id(path)
-            .and_then(|id| {
-                self.state
-                    .borrow()
-                    .inputs
-                    .get(id)
-                    .map(|input| input.text.clone())
+            .and_then(|id| state.inputs.get(id).map(|input| input.text.clone()))
+            .ok_or_else(|| {
+                let reason = state
+                    .last_error
+                    .as_deref()
+                    .unwrap_or("feature include rejected");
+                SourceLoadError::new(path.to_owned(), reason)
             })
-            .ok_or_else(|| SourceLoadError::new(path.to_owned(), "feature include rejected"))
     }
 }
 

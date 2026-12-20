@@ -116,6 +116,7 @@ impl TextField {
 pub(crate) struct RowButton {
     pub(crate) text: String,
     pub(crate) on_click: Click,
+    pub(crate) enabled: bool,
 }
 
 impl RowButton {
@@ -126,7 +127,14 @@ impl RowButton {
         Self {
             text: text.into(),
             on_click: click(on_click),
+            enabled: true,
         }
+    }
+
+    /// Enable or disable this button in a [`Row::ButtonRow`].
+    pub(crate) fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 }
 
@@ -568,7 +576,9 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
         }
         Row::ButtonRow(buttons) => row(
             Region::Inline,
-            buttons.map(|button| secondary(pal, button.text, button.on_click).flex(1.0)),
+            buttons.map(|button| {
+                secondary_with_enabled(pal, button.text, button.enabled, button.on_click).flex(1.0)
+            }),
         )
         .boxed(),
         Row::ActionList(items) => action_list(app, items).boxed(),
@@ -917,7 +927,16 @@ fn primary(pal: &Palette, text: String, on_click: Click) -> impl WidgetView<Work
 }
 
 fn secondary(pal: &Palette, text: String, on_click: Click) -> impl WidgetView<Workspace> + use<> {
-    let style = ControlStyle::new(pal, ControlKind::Secondary);
+    secondary_with_enabled(pal, text, true, on_click)
+}
+
+fn secondary_with_enabled(
+    pal: &Palette,
+    text: String,
+    enabled: bool,
+    on_click: Click,
+) -> impl WidgetView<Workspace> + use<> {
+    let style = ControlStyle::new(pal, ControlKind::Secondary).disabled(pal, !enabled);
     sized_box(button(
         style,
         label(text)

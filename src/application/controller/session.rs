@@ -3367,6 +3367,9 @@ impl Workspace {
         let index = self.font.active();
         self.inspector.features_buf = self.font.feature_text().to_owned();
         self.inspector.features_status = None;
+        self.inspector.features_diagnostics.clear();
+        self.inspector.kern_page = 0;
+        self.inspector.group_page = 0;
         self.sync_font_info_bufs();
         if self.show_all_masters {
             self.reference_layers = (0..self.font.master_count())

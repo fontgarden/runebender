@@ -239,21 +239,27 @@ pub(crate) struct InspectorDrafts {
     pub(crate) extrude_buf: String,
     pub(crate) roughen_buf: String,
     pub(crate) roughen_seed: u64,
-    /// The Kerning section's fields: filter, then the pair being
+    /// The Kerning section's fields: filter, pagination, then the pair being
     /// edited.
     pub(crate) kern_filter_buf: String,
     pub(crate) kern_exceptions_only: bool,
+    pub(crate) kern_page: usize,
     pub(crate) kern_first_buf: String,
     pub(crate) kern_second_buf: String,
     pub(crate) kern_value_buf: String,
-    /// The Groups section's name field.
+    /// The Groups section's name, filter, pagination, and expanded-group state.
     pub(crate) group_name_buf: String,
+    pub(crate) group_filter_buf: String,
+    pub(crate) group_page: usize,
+    pub(crate) expanded_groups: std::collections::BTreeSet<String>,
     /// The editable `features.fea` draft for the active master.
     pub(crate) features_buf: String,
     /// Whether `features_buf` differs from the active master's applied text.
     pub(crate) features_edited: bool,
     /// What the Features section last did.
     pub(crate) features_status: Option<String>,
+    /// Structured diagnostics from the most recent feature check or apply.
+    pub(crate) features_diagnostics: Vec<runebender::text::feature_diagnostics::FeatureDiagnostic>,
     /// Uncommitted Font Info & Advanced metric field drafts for the active master.
     pub(crate) font_info: FontInfoDrafts,
     /// Uncommitted Designspace authoring drafts (masters, instances, avar maps, bracket rules).

@@ -46,10 +46,88 @@ pub(crate) fn dimensions_section(app: &Workspace) -> impl WidgetView<Workspace> 
     .mount()
 }
 
-/// Kerning: a filter, an editor row (first, second, value; Enter
-/// Kerning: filter, Exceptions toggle, pair editor, and capped pair list with exception badges.
+const KERN_PAGE_SIZE: usize = 50;
+const GROUP_PAGE_SIZE: usize = 20;
+const GROUP_MEMBER_PREVIEW: usize = 24;
+const MAX_FEATURE_DIAGNOSTICS: usize = 12;
+
+fn short_kern_name(name: &str) -> String {
+    name.strip_prefix("public.kern1.")
+        .or_else(|| name.strip_prefix("public.kern2."))
+        .map(|group| format!("@{group}"))
+        .unwrap_or_else(|| name.to_owned())
+}
+
+fn short_kern_name_for_side(name: &str, prefix: &str) -> String {
+    name.strip_prefix(prefix)
+        .map(|group| format!("@{group}"))
+        .unwrap_or_else(|| name.to_owned())
+}
+
+fn matches_kern_participant(raw: &str, short: &str, term: &str) -> bool {
+    short.to_lowercase().contains(term) || raw.to_lowercase().contains(term)
+}
+
+fn matches_kern_filter(
+    first_raw: &str,
+    second_raw: &str,
+    first_short: &str,
+    second_short: &str,
+    filter: &str,
+) -> bool {
+    let filter = filter.trim().to_lowercase();
+    if filter.is_empty() {
+        return true;
+    }
+    let mut terms = filter.split_whitespace();
+    let Some(first_term) = terms.next() else {
+        return true;
+    };
+    let Some(second_term) = terms.next() else {
+        return matches_kern_participant(first_raw, first_short, first_term)
+            || matches_kern_participant(second_raw, second_short, first_term);
+    };
+    if !matches_kern_participant(first_raw, first_short, first_term)
+        || !matches_kern_participant(second_raw, second_short, second_term)
+    {
+        return false;
+    }
+    terms.all(|term| {
+        matches_kern_participant(first_raw, first_short, term)
+            || matches_kern_participant(second_raw, second_short, term)
+    })
+}
+
+fn matches_group_filter(full: &str, short: &str, members: &[String], filter: &str) -> bool {
+    let filter = filter.trim().to_lowercase();
+    if filter.is_empty() {
+        return true;
+    }
+    let display = format!("@{short}").to_lowercase();
+    display.contains(&filter)
+        || full.to_lowercase().contains(&filter)
+        || members
+            .iter()
+            .any(|member| member.to_lowercase().contains(&filter))
+}
+
+fn page_bounds(
+    total: usize,
+    page_size: usize,
+    requested_page: usize,
+) -> (usize, usize, usize, usize) {
+    let page_count = total.div_ceil(page_size).max(1);
+    let page = requested_page.min(page_count - 1);
+    let start = page * page_size;
+    let end = (start + page_size).min(total);
+    (page, page_count, start, end)
+}
+
+/// Kerning: filter, Exceptions toggle, pair editor, and paginated pair list with exception badges.
 pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    const CAP: usize = 200;
+    if app.collapsed.contains("Kerning") {
+        return section_of(app, "Kerning", "Kerning", Vec::new()).mount();
+    }
     let filter = app.inspector.kern_filter_buf.trim().to_lowercase();
     let exceptions_only = app.inspector.kern_exceptions_only;
     let metadata = app.font.font_metadata();
@@ -116,11 +194,13 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
         false
     };
 
-    let mut pairs: Vec<(String, String, f64, bool)> = Vec::new();
-    let mut hidden = 0_usize;
+    let mut matched: Vec<(&str, &str, f64, bool)> = Vec::new();
+    let mut total_pairs = 0_usize;
     let mut exception_count = 0_usize;
     for (first, seconds) in &raw_kerning {
+        let first_short = short_kern_name(first);
         for (second, value) in seconds.iter() {
+            total_pairs += 1;
             let exception = is_exception(first, second);
             if exception {
                 exception_count += 1;
@@ -128,42 +208,38 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
             if exceptions_only && !exception {
                 continue;
             }
-            if !filter.is_empty()
-                && !first.as_str().to_lowercase().contains(&filter)
-                && !second.as_str().to_lowercase().contains(&filter)
-            {
-                continue;
+            if !filter.is_empty() {
+                let second_short = short_kern_name(second);
+                if !matches_kern_filter(first, second, &first_short, &second_short, &filter) {
+                    continue;
+                }
             }
-            if pairs.len() >= CAP {
-                hidden += 1;
-                continue;
-            }
-            pairs.push((first.clone(), second.clone(), *value, exception));
+            matched.push((first.as_str(), second.as_str(), *value, exception));
         }
     }
-    let total = pairs.len() + hidden;
-    let short = |name: &str| {
-        name.strip_prefix("public.kern1.")
-            .or_else(|| name.strip_prefix("public.kern2."))
-            .map(|g| format!("@{g}"))
-            .unwrap_or_else(|| name.to_string())
-    };
-    let pairs = pairs
-        .into_iter()
-        .map(|(first, second, value, exception)| {
-            let name = format!("{} · {}", short(&first), short(&second));
+
+    let matched_count = matched.len();
+    let (page, page_count, start, end) =
+        page_bounds(matched_count, KERN_PAGE_SIZE, app.inspector.kern_page);
+    let pairs = matched[start..end]
+        .iter()
+        .map(|&(first, second, value, exception)| {
+            let name = format!("{} · {}", short_kern_name(first), short_kern_name(second));
             let detail = if exception {
                 format!("{value:.0} · exc")
             } else {
                 format!("{value:.0}")
             };
-            let (delete_first, delete_second) = (first.clone(), second.clone());
+            let first_edit = short_kern_name_for_side(first, "public.kern1.");
+            let second_edit = short_kern_name_for_side(second, "public.kern2.");
+            let delete_first = first.to_owned();
+            let delete_second = second.to_owned();
             ActionItem {
                 name,
                 detail,
                 on_click: click(move |app| {
-                    app.inspector.kern_first_buf.clone_from(&first);
-                    app.inspector.kern_second_buf.clone_from(&second);
+                    app.inspector.kern_first_buf.clone_from(&first_edit);
+                    app.inspector.kern_second_buf.clone_from(&second_edit);
                     app.inspector.kern_value_buf = value.to_string();
                 }),
                 selected: false,
@@ -178,14 +254,20 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
     let mut rows = vec![
         Row::field(TextField::new(
             "",
-            "Filter pairs",
+            "Filter pairs · A V or @A",
             app.inspector.kern_filter_buf.clone(),
-            |app, value| app.inspector.kern_filter_buf = value,
+            |app, value| {
+                app.inspector.kern_filter_buf = value;
+                app.inspector.kern_page = 0;
+            },
         )),
         Row::Toggle {
             caption: format!("Exceptions only ({exception_count})"),
             checked: exceptions_only,
-            on_toggle: Arc::new(|app, checked| app.inspector.kern_exceptions_only = checked),
+            on_toggle: Arc::new(|app, checked| {
+                app.inspector.kern_exceptions_only = checked;
+                app.inspector.kern_page = 0;
+            }),
         },
         Row::FieldRow {
             caption: "",
@@ -219,21 +301,57 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
     if !pairs.is_empty() {
         rows.push(Row::ActionList(pairs));
     }
-    rows.push(Row::meta(if hidden > 0 {
-        format!("{total} pairs · {exception_count} exceptions · showing {CAP}")
-    } else if exception_count > 0 {
-        format!("{total} pairs · {exception_count} exceptions")
+    if page_count > 1 {
+        let prev_page = page.saturating_sub(1);
+        let next_page = (page + 1).min(page_count - 1);
+        rows.push(Row::ButtonRow([
+            RowButton::new("Previous", move |app| {
+                app.inspector.kern_page = prev_page;
+            })
+            .enabled(page > 0),
+            RowButton::new("Next", move |app| {
+                app.inspector.kern_page = next_page;
+            })
+            .enabled(page + 1 < page_count),
+        ]));
+    }
+    let filtered = !filter.is_empty() || exceptions_only;
+    let pair_noun = if matched_count == 1 { "pair" } else { "pairs" };
+    let mut summary = if page_count > 1 {
+        format!(
+            "Showing {}–{} of {matched_count} {pair_noun} · Page {}/{page_count}",
+            start + 1,
+            end,
+            page + 1
+        )
+    } else if filtered {
+        format!("{matched_count} of {total_pairs} pairs")
     } else {
-        format!("{total} pairs")
-    }));
+        format!("{matched_count} {pair_noun}")
+    };
+    if filtered && page_count > 1 {
+        summary.push_str(&format!(" ({total_pairs} total)"));
+    }
+    if exception_count > 0 {
+        let exc_noun = if exception_count == 1 {
+            "exception"
+        } else {
+            "exceptions"
+        };
+        summary.push_str(&format!(" · {exception_count} {exc_noun}"));
+    }
+    rows.push(Row::meta(summary));
     section_of(app, "Kerning", "Kerning", vec![Group::new("", rows)]).mount()
 }
 
-/// Groups: a name field and the current kerning groups with their members.
+/// Groups: a creation field, filter, paginated kerning groups, and expandable members.
 pub(crate) fn groups_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let mut groups = vec![Group::new(
-        "",
-        vec![Row::field(
+    if app.collapsed.contains("Groups") {
+        return section_of(app, "Groups", "Groups", Vec::new()).mount();
+    }
+    let filter = app.inspector.group_filter_buf.trim().to_owned();
+    let mut header_rows = vec![
+        Row::field(
             TextField::new(
                 "",
                 "New group · o or |o",
@@ -244,9 +362,18 @@ pub(crate) fn groups_section(app: &Workspace) -> impl WidgetView<Workspace> + us
                 app.inspector.group_name_buf = value;
                 app.new_group_from_buf();
             }),
-        )],
-    )];
-    let kerning_groups = app
+        ),
+        Row::field(TextField::new(
+            "",
+            "Filter groups or glyphs",
+            app.inspector.group_filter_buf.clone(),
+            |app, value| {
+                app.inspector.group_filter_buf = value;
+                app.inspector.group_page = 0;
+            },
+        )),
+    ];
+    let all_kerning_groups: Vec<(&str, &str, bool, &Vec<String>)> = app
         .font
         .font_metadata()
         .groups()
@@ -259,34 +386,107 @@ pub(crate) fn groups_section(app: &Workspace) -> impl WidgetView<Workspace> + us
                 name.strip_prefix("public.kern2.")
                     .map(|short| (name, short, false, members))
             }
-        });
-    for (name, short, left, members) in kerning_groups.take(40) {
+        })
+        .collect();
+    let total_groups = all_kerning_groups.len();
+    let matched: Vec<_> = all_kerning_groups
+        .into_iter()
+        .filter(|&(full, short, _, members)| matches_group_filter(full, short, members, &filter))
+        .collect();
+    let matched_count = matched.len();
+    let (page, page_count, start, end) =
+        page_bounds(matched_count, GROUP_PAGE_SIZE, app.inspector.group_page);
+
+    if total_groups > 0 {
+        let group_noun = if matched_count == 1 {
+            "group"
+        } else {
+            "groups"
+        };
+        let summary = if page_count > 1 {
+            if filter.is_empty() {
+                format!(
+                    "Showing {}–{} of {matched_count} {group_noun} · Page {}/{page_count}",
+                    start + 1,
+                    end,
+                    page + 1
+                )
+            } else {
+                format!(
+                    "Showing {}–{} of {matched_count} {group_noun} · Page {}/{page_count} ({total_groups} total)",
+                    start + 1,
+                    end,
+                    page + 1
+                )
+            }
+        } else if filter.is_empty() {
+            format!("{matched_count} {group_noun}")
+        } else {
+            format!("{matched_count} of {total_groups} groups")
+        };
+        header_rows.push(Row::meta(summary));
+    }
+    if page_count > 1 {
+        let prev_page = page.saturating_sub(1);
+        let next_page = (page + 1).min(page_count - 1);
+        header_rows.push(Row::ButtonRow([
+            RowButton::new("Previous", move |app| {
+                app.inspector.group_page = prev_page;
+            })
+            .enabled(page > 0),
+            RowButton::new("Next", move |app| {
+                app.inspector.group_page = next_page;
+            })
+            .enabled(page + 1 < page_count),
+        ]));
+    }
+    if matched_count > 0 {
+        header_rows.push(Row::meta("Click a member to remove it.".into()));
+    }
+
+    let mut groups = vec![Group::new("", header_rows)];
+    for &(name, short, left, members) in &matched[start..end] {
         let full_name = name.to_owned();
         let short_name = short.to_owned();
-        let names: Vec<String> = members.iter().take(24).map(ToString::to_string).collect();
+        let expanded = app.inspector.expanded_groups.contains(name);
+        let visible_len = if expanded {
+            members.len()
+        } else {
+            members.len().min(GROUP_MEMBER_PREVIEW)
+        };
+        let names: Vec<String> = members[..visible_len].to_vec();
+        let remove_group = full_name.clone();
         let mut rows = vec![
             Row::body_text(format!("@{short} · {}", if left { "L" } else { "R" })),
             Row::Chips {
                 items: names.clone(),
                 chosen: None,
                 on_pick: Arc::new(move |app, index| {
-                    app.remove_from_group(&full_name, &names[index]);
+                    app.remove_from_group(&remove_group, &names[index]);
                 }),
             },
         ];
-        if members.len() > 24 {
-            rows.push(Row::meta(format!("+{}", members.len() - 24)));
+        if members.len() > GROUP_MEMBER_PREVIEW {
+            let toggle_group = full_name;
+            let text = if expanded {
+                "Show fewer".into()
+            } else {
+                format!("Show all {} members", members.len())
+            };
+            rows.push(Row::Quiet {
+                text,
+                on_click: click(move |app| {
+                    if !app.inspector.expanded_groups.remove(&toggle_group) {
+                        app.inspector.expanded_groups.insert(toggle_group.clone());
+                    }
+                }),
+            });
         }
         rows.push(Row::Quiet {
             text: "Add Selection".into(),
             on_click: click(move |app| app.add_selection_to_group(left, &short_name)),
         });
         groups.push(Group::new("", rows));
-    }
-    if groups.len() > 1 {
-        groups[0]
-            .rows
-            .push(Row::meta("Click a member to remove it.".into()));
     }
     section_of(app, "Groups", "Groups", groups).mount()
 }
@@ -392,6 +592,8 @@ pub(crate) fn compare_section(app: &Workspace) -> impl WidgetView<Workspace> + u
 
 /// Features: an editable draft with generators and explicit Apply, Revert, and Check commands.
 pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    use runebender::text::feature_diagnostics::FeatureDiagnosticSeverity;
+
     let mut rows = vec![
         Row::TextArea {
             caption: "OpenType Feature Code",
@@ -412,7 +614,48 @@ pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + 
             on_click: click(Workspace::apply_features),
         },
     ];
-    rows.extend(app.inspector.features_status.clone().map(Row::meta));
+    let has_errors = app
+        .inspector
+        .features_diagnostics
+        .iter()
+        .any(|diag| diag.severity == FeatureDiagnosticSeverity::Error);
+    let has_warnings = app
+        .inspector
+        .features_diagnostics
+        .iter()
+        .any(|diag| diag.severity == FeatureDiagnosticSeverity::Warning);
+    if let Some(status) = app.inspector.features_status.clone() {
+        let tone = if has_errors {
+            Tone::Danger
+        } else if has_warnings {
+            Tone::Warning
+        } else {
+            Tone::Neutral
+        };
+        rows.push(Row::Meta { text: status, tone });
+    }
+    for diag in app
+        .inspector
+        .features_diagnostics
+        .iter()
+        .take(MAX_FEATURE_DIAGNOSTICS)
+    {
+        let tone = match diag.severity {
+            FeatureDiagnosticSeverity::Error => Tone::Danger,
+            FeatureDiagnosticSeverity::Warning => Tone::Warning,
+            FeatureDiagnosticSeverity::Info => Tone::Neutral,
+        };
+        rows.push(Row::Meta {
+            text: diag.summary_line(),
+            tone,
+        });
+    }
+    if app.inspector.features_diagnostics.len() > MAX_FEATURE_DIAGNOSTICS {
+        rows.push(Row::meta(format!(
+            "+{} more diagnostics",
+            app.inspector.features_diagnostics.len() - MAX_FEATURE_DIAGNOSTICS
+        )));
+    }
     section_of(app, "Features", "Features", vec![Group::new("", rows)]).mount()
 }
 
@@ -483,4 +726,91 @@ pub(crate) fn related_section(app: &Workspace) -> impl WidgetView<Workspace> + u
             .collect()
     };
     section_of(app, "Related", "Related", groups).mount()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kern_filter_matches_shorthand_raw_and_two_token_pairs() {
+        assert!(matches_kern_filter(
+            "public.kern1.A",
+            "public.kern2.V",
+            "@A",
+            "@V",
+            ""
+        ));
+        assert!(matches_kern_filter(
+            "public.kern1.A",
+            "public.kern2.V",
+            "@A",
+            "@V",
+            "@a"
+        ));
+        assert!(matches_kern_filter(
+            "public.kern1.A",
+            "public.kern2.V",
+            "@A",
+            "@V",
+            "public.kern2.v"
+        ));
+        assert!(matches_kern_filter(
+            "public.kern1.A",
+            "public.kern2.V",
+            "@A",
+            "@V",
+            "@a @v"
+        ));
+        assert!(matches_kern_filter("public.kern1.A", "V", "@A", "V", "A V"));
+        assert!(!matches_kern_filter(
+            "public.kern1.A",
+            "public.kern2.V",
+            "@A",
+            "@V",
+            "@v @a"
+        ));
+    }
+
+    #[test]
+    fn group_filter_matches_group_names_and_members() {
+        let members = vec!["A".to_owned(), "Aacute".to_owned(), "Agrave".to_owned()];
+        assert!(matches_group_filter("public.kern1.A", "A", &members, ""));
+        assert!(matches_group_filter("public.kern1.A", "A", &members, "@a"));
+        assert!(matches_group_filter(
+            "public.kern1.A",
+            "A",
+            &members,
+            "aacute"
+        ));
+        assert!(!matches_group_filter(
+            "public.kern1.A",
+            "A",
+            &members,
+            "oslash"
+        ));
+    }
+
+    #[test]
+    fn page_bounds_clamps_out_of_range_pages() {
+        assert_eq!(page_bounds(0, 50, 0), (0, 1, 0, 0));
+        assert_eq!(page_bounds(0, 50, 4), (0, 1, 0, 0));
+        assert_eq!(page_bounds(50, 50, 0), (0, 1, 0, 50));
+        assert_eq!(page_bounds(120, 50, 0), (0, 3, 0, 50));
+        assert_eq!(page_bounds(120, 50, 2), (2, 3, 100, 120));
+        assert_eq!(page_bounds(120, 50, 99), (2, 3, 100, 120));
+    }
+
+    #[test]
+    fn short_kern_name_for_side_preserves_opposite_side_prefix() {
+        assert_eq!(
+            short_kern_name_for_side("public.kern1.A", "public.kern1."),
+            "@A"
+        );
+        assert_eq!(
+            short_kern_name_for_side("public.kern2.A", "public.kern1."),
+            "public.kern2.A"
+        );
+        assert_eq!(short_kern_name_for_side("V", "public.kern2."), "V");
+    }
 }

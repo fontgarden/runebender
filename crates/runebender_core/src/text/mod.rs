@@ -9,6 +9,7 @@
 pub mod arabic_features;
 pub mod buffer;
 pub mod contexts;
+pub mod feature_diagnostics;
 pub mod features;
 pub mod generated;
 pub mod joining;
