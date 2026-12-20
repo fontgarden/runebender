@@ -498,6 +498,39 @@ fn named_targets_filter(id: &str, label: &str, targets: Vec<GlyphTarget>) -> Cha
     }
 }
 
+fn range_targets_filter(id: &str, label: &str, ranges: &[(u32, u32)]) -> CharacterFilter {
+    let targets: Vec<GlyphTarget> = ranges
+        .iter()
+        .flat_map(|&(start, end)| assigned_targets(start, end))
+        .collect();
+    let entries = targets
+        .iter()
+        .map(|target| (target.name.clone(), Some(target.unicode)))
+        .collect();
+    CharacterFilter {
+        id: id.into(),
+        label: label.into(),
+        glyph_names: Vec::new(),
+        expected_count: Some(targets.len()),
+        targets,
+        ranges: ranges.to_vec(),
+        entries,
+    }
+}
+
+// ---- Devanagari and Thai Unicode coverage ranges ----
+
+const DEVANAGARI_CORE_RANGES: &[(u32, u32)] =
+    &[(0x0901, 0x0939), (0x093C, 0x094D), (0x0964, 0x096F)];
+const DEVANAGARI_LETTER_RANGES: &[(u32, u32)] = &[(0x0904, 0x0939)];
+const DEVANAGARI_MARK_RANGES: &[(u32, u32)] = &[(0x0901, 0x0903), (0x093C, 0x094D)];
+const DEVANAGARI_DIGIT_RANGES: &[(u32, u32)] = &[(0x0964, 0x096F)];
+
+const THAI_CORE_RANGES: &[(u32, u32)] = &[(0x0E01, 0x0E3A), (0x0E3F, 0x0E5B)];
+const THAI_CONSONANT_RANGES: &[(u32, u32)] = &[(0x0E01, 0x0E2E)];
+const THAI_VOWEL_MARK_RANGES: &[(u32, u32)] = &[(0x0E2F, 0x0E3A), (0x0E40, 0x0E4E)];
+const THAI_DIGIT_SYMBOL_RANGES: &[(u32, u32)] = &[(0x0E3F, 0x0E3F), (0x0E4F, 0x0E5B)];
+
 // ---- Japanese targets (Hiragana, Katakana, and essential punctuation) ----
 
 const HIRAGANA_NAMES: &[(u32, &str)] = &[
@@ -771,16 +804,25 @@ pub fn language_groups() -> &'static [LanguageGroup] {
             LanguageGroup {
                 id: "Deva".into(),
                 label: "Devanagari".into(),
-                name_suffix: None,
-                filters: vec![CharacterFilter {
-                    id: "Deva".into(),
-                    label: "Devanagari".into(),
-                    glyph_names: Vec::new(),
-                    targets: Vec::new(),
-                    ranges: Vec::new(),
-                    entries: Vec::new(),
-                    expected_count: None,
-                }],
+                name_suffix: Some("-deva".into()),
+                filters: vec![
+                    range_targets_filter("Deva_Core", "Devanagari Core", DEVANAGARI_CORE_RANGES),
+                    range_targets_filter(
+                        "Deva_Letters",
+                        "Devanagari Vowels and Consonants",
+                        DEVANAGARI_LETTER_RANGES,
+                    ),
+                    range_targets_filter(
+                        "Deva_Marks",
+                        "Devanagari Matras and Signs",
+                        DEVANAGARI_MARK_RANGES,
+                    ),
+                    range_targets_filter(
+                        "Deva_Digits",
+                        "Devanagari Digits and Punctuation",
+                        DEVANAGARI_DIGIT_RANGES,
+                    ),
+                ],
             },
             LanguageGroup {
                 id: "Grek".into(),
@@ -869,16 +911,25 @@ pub fn language_groups() -> &'static [LanguageGroup] {
             LanguageGroup {
                 id: "Thai".into(),
                 label: "Thai".into(),
-                name_suffix: None,
-                filters: vec![CharacterFilter {
-                    id: "Thai".into(),
-                    label: "Thai".into(),
-                    glyph_names: Vec::new(),
-                    targets: Vec::new(),
-                    ranges: Vec::new(),
-                    entries: Vec::new(),
-                    expected_count: None,
-                }],
+                name_suffix: Some("-thai".into()),
+                filters: vec![
+                    range_targets_filter("Thai_Core", "Thai Core", THAI_CORE_RANGES),
+                    range_targets_filter(
+                        "Thai_Consonants",
+                        "Thai Consonants",
+                        THAI_CONSONANT_RANGES,
+                    ),
+                    range_targets_filter(
+                        "Thai_Vowels_Marks",
+                        "Thai Vowels and Marks",
+                        THAI_VOWEL_MARK_RANGES,
+                    ),
+                    range_targets_filter(
+                        "Thai_Digits_Symbols",
+                        "Thai Digits and Symbols",
+                        THAI_DIGIT_SYMBOL_RANGES,
+                    ),
+                ],
             },
         ];
         // Remaining scripts that only exist as glyphsets.
@@ -1419,5 +1470,110 @@ mod tests {
         assert!(glyph_matches_character_filter("a-hira", &[0x3042], hira));
         assert!(!glyph_matches_character_filter("a-kata", &[0x30A2], hira));
         assert!(glyph_matches_character_filter("a-kata", &[0x30A2], kata));
+    }
+
+    #[test]
+    fn devanagari_thai_cyrillic_and_greek_filters_provide_scaffoldable_targets() {
+        let group = |id| {
+            language_groups()
+                .iter()
+                .find(|group| group.id == id)
+                .unwrap()
+        };
+
+        let deva = group("Deva");
+        assert!(
+            deva.filters
+                .iter()
+                .all(|filter| !filter.label.contains("Devanagari"))
+        );
+        let deva_core = deva.filters.iter().find(|f| f.id == "Deva_Core").unwrap();
+        assert_eq!(deva_core.expected_count, Some(87));
+        assert_eq!(deva_core.entries.len(), 87);
+        assert!(glyph_matches_character_filter(
+            "ka-deva",
+            &[0x0915],
+            deva_core
+        ));
+        assert!(glyph_matches_character_filter(
+            "uni094D",
+            &[0x094D],
+            deva_core
+        ));
+        assert!(glyph_matches_character_filter(
+            "uni0964",
+            &[0x0964],
+            deva_core
+        ));
+        assert!(glyph_matches_character_filter(
+            "uni0966",
+            &[0x0966],
+            deva_core
+        ));
+        assert!(!glyph_matches_character_filter("A", &[0x0041], deva_core));
+        assert!(!glyph_matches_character_filter(
+            "uni093A",
+            &[0x093A],
+            deva_core
+        ));
+        assert!(glyph_matches_language_group("ka_ssa-deva.half", &[], deva));
+
+        let deva_names = HashSet::from(["ka-deva", "uni094D"]);
+        let deva_cps = HashSet::from([0x0915, 0x094D]);
+        assert_eq!(deva_core.covered_targets(&deva_names, &deva_cps), 2);
+        let deva_missing = deva_core.missing_targets(&deva_names, &deva_cps);
+        assert_eq!(deva_missing.len(), 85);
+        assert!(!deva_missing.iter().any(|(_, cp)| *cp == Some(0x0915)));
+        assert!(deva_missing.iter().any(|(_, cp)| *cp == Some(0x0901)));
+        assert_eq!(glyph_preview_text("uni0915", Some(0x0915)), "क");
+
+        let thai = group("Thai");
+        assert!(
+            thai.filters
+                .iter()
+                .all(|filter| !filter.label.contains("Thai"))
+        );
+        let thai_core = thai.filters.iter().find(|f| f.id == "Thai_Core").unwrap();
+        assert_eq!(thai_core.expected_count, Some(87));
+        assert_eq!(thai_core.entries.len(), 87);
+        assert!(glyph_matches_character_filter(
+            "koKai-thai",
+            &[0x0E01],
+            thai_core
+        ));
+        assert!(glyph_matches_character_filter("baht", &[0x0E3F], thai_core));
+        assert!(glyph_matches_character_filter(
+            "uni0E50",
+            &[0x0E50],
+            thai_core
+        ));
+        assert!(!glyph_matches_character_filter(
+            "uni0E3B",
+            &[0x0E3B],
+            thai_core
+        ));
+        assert!(glyph_matches_language_group("maiEk-thai.small", &[], thai));
+
+        let thai_names = HashSet::from(["koKai-thai", "baht"]);
+        let thai_cps = HashSet::from([0x0E01, 0x0E3F]);
+        assert_eq!(thai_core.covered_targets(&thai_names, &thai_cps), 2);
+        let thai_missing = thai_core.missing_targets(&thai_names, &thai_cps);
+        assert_eq!(thai_missing.len(), 85);
+        assert!(thai_missing.iter().any(|(_, cp)| *cp == Some(0x0E48)));
+        assert_eq!(glyph_preview_text("uni0E01", Some(0x0E01)), "ก");
+
+        for (group_id, filter_id) in [("Cyrl", "GF_Cyrillic_Core"), ("Grek", "GF_Greek_Core")] {
+            let core = group(group_id)
+                .filters
+                .iter()
+                .find(|f| f.id == filter_id)
+                .unwrap();
+            assert!(core.expected_count.is_some());
+            assert!(
+                !core
+                    .missing_targets(&HashSet::new(), &HashSet::new())
+                    .is_empty()
+            );
+        }
     }
 }

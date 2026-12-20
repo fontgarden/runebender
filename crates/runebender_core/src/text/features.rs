@@ -1,32 +1,34 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Mark positioning features written from the font's anchors.
+//! Mark positioning and standard substitution features written from anchors and glyph names.
 //!
-//! A font with `top` anchors on its bases and `_top` anchors on its
-//! marks has said everything a `mark` lookup needs; fontmake and
-//! fontc write that lookup for it at compile time. The editor shapes
-//! a font compiled on the fly from `features.fea` alone, so a mark
-//! typed after a base sat on the baseline. This writes the same
-//! features, in the same shape as fontc's mark feature writer, so the
+//! A font with `top` anchors on its bases and `_top` anchors on its marks has said everything a
+//! `mark` lookup needs; `fontmake` and `fontc` write that lookup for it at compile time.
+//! The editor shapes a font compiled on the fly from `features.fea` alone, so a mark typed after
+//! a base sat on the baseline.
+//! This writes the same features, in the same shape as `fontc`'s mark feature writer, so the
 //! shaped preview matches the built font:
 //!
-//! - one `markClass` per mark and anchor name (`_top` puts the mark in
-//!   `@MC_top`);
-//! - `feature mark`, one lookup per anchor name, positioning every
-//!   base that carries the anchor;
-//! - `feature mkmk`, one lookup per anchor name, positioning every
-//!   mark that carries the anchor as well as an `_anchor`, with a
-//!   mark filtering set so a stack attaches through its own class.
+//! - one `markClass` per mark and anchor name (`_top` puts the mark in `@MC_top`);
+//! - `feature mark`, one lookup per standard anchor name, positioning every base that carries the
+//!   anchor;
+//! - `feature mkmk`, one lookup per standard anchor name, positioning every mark that carries the
+//!   anchor as well as an `_anchor`, with a mark filtering set so a stack attaches through its own
+//!   class;
+//! - `feature abvm` and `feature blwm`, positioning Indic bases and stacked marks that carry
+//!   `abvm`/`_abvm` or `blwm`/`_blwm` anchors.
 //!
-//! A composite with no anchors of its own takes its components'
-//! anchors, translated, the way fontc propagates them; so `beh-ar`,
-//! built from `behDotless-ar` and a dot, still offers `top`.
+//! A composite with no anchors of its own takes its components' anchors, translated, the way
+//! `fontc` propagates them; so `beh-ar`, built from `behDotless-ar` and a dot, still offers
+//! `top`.
 //!
-//! Not written: `abvm` and `blwm` for Indic scripts, and ligature
-//! component anchors (`top_1`, `top_2`). Both are gaps to close when a
-//! font needs them. A `features.fea` that already defines `mark` or
-//! `mkmk` wins, and nothing is added.
+//! Not written yet: ligature component anchors (`top_1`, `top_2`).
+//! A `features.fea` that already defines `mark`, `mkmk`, `abvm` or `blwm` wins, and nothing is
+//! added.
+//! [`generate_substitution_features`] also builds standard `GSUB` features (`aalt`, `locl`,
+//! `vert`, `vrt2`, `case`, `onum`, `lnum`, `tnum`, `pnum`, `smcp`, `sups`, `subs`, `numr`,
+//! `dnom`, `frac`, `ss01`..`ss20`, `liga`) from glyph names.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -182,6 +184,23 @@ struct FeatureGlyph {
     anchors: Vec<(String, f64, f64)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MarkFeatureKind {
+    Standard,
+    AboveBase,
+    BelowBase,
+}
+
+fn mark_feature_kind(class: &str) -> MarkFeatureKind {
+    if class == "abvm" || class.starts_with("abvm_") {
+        MarkFeatureKind::AboveBase
+    } else if class == "blwm" || class.starts_with("blwm_") {
+        MarkFeatureKind::BelowBase
+    } else {
+        MarkFeatureKind::Standard
+    }
+}
+
 fn generate_from_anchors(mut glyphs: Vec<FeatureGlyph>) -> Generated {
     // Per anchor name: the marks that attach by it, with their
     // `_name` anchor, and the bases and marks that offer it.
@@ -231,6 +250,8 @@ fn generate_from_anchors(mut glyphs: Vec<FeatureGlyph>) -> Generated {
     let mut mark_lines = String::new();
     let mut base_lookups = String::new();
     let mut mark_lookups = String::new();
+    let mut abvm_lookups = String::new();
+    let mut blwm_lookups = String::new();
     let mut filter_sets = String::new();
     let mut marks_seen: BTreeSet<String> = BTreeSet::new();
     let mut bases = 0;
@@ -241,6 +262,12 @@ fn generate_from_anchors(mut glyphs: Vec<FeatureGlyph>) -> Generated {
         if base_side.is_none() && mark_side.is_none() {
             continue;
         }
+        let kind = mark_feature_kind(class);
+        let prefix = match kind {
+            MarkFeatureKind::Standard => "",
+            MarkFeatureKind::AboveBase => "abvm_",
+            MarkFeatureKind::BelowBase => "blwm_",
+        };
         classes.push(class.clone());
         for (mark, (x, y)) in marks {
             writeln!(mark_lines, "markClass {mark} <anchor {x} {y}> @MC_{class};")
@@ -248,17 +275,22 @@ fn generate_from_anchors(mut glyphs: Vec<FeatureGlyph>) -> Generated {
             marks_seen.insert(mark.clone());
         }
         if let Some(bases_here) = base_side {
-            writeln!(base_lookups, "    lookup mark2base_{class} {{")
+            let out = match kind {
+                MarkFeatureKind::Standard => &mut base_lookups,
+                MarkFeatureKind::AboveBase => &mut abvm_lookups,
+                MarkFeatureKind::BelowBase => &mut blwm_lookups,
+            };
+            writeln!(out, "    lookup {prefix}mark2base_{class} {{")
                 .expect("writing to a String cannot fail");
             for (base, (x, y)) in bases_here {
                 writeln!(
-                    base_lookups,
+                    out,
                     "        pos base {base} <anchor {x} {y}> mark @MC_{class};"
                 )
                 .expect("writing to a String cannot fail");
                 bases += 1;
             }
-            writeln!(base_lookups, "    }} mark2base_{class};")
+            writeln!(out, "    }} {prefix}mark2base_{class};")
                 .expect("writing to a String cannot fail");
         }
         if let Some(marks_here) = mark_side {
@@ -270,26 +302,31 @@ fn generate_from_anchors(mut glyphs: Vec<FeatureGlyph>) -> Generated {
             let names: Vec<&str> = set.into_iter().collect();
             writeln!(
                 filter_sets,
-                "@MFS_mark2mark_{class} = [{}];",
+                "@MFS_{prefix}mark2mark_{class} = [{}];",
                 names.join(" ")
             )
             .expect("writing to a String cannot fail");
-            writeln!(mark_lookups, "    lookup mark2mark_{class} {{")
+            let out = match kind {
+                MarkFeatureKind::Standard => &mut mark_lookups,
+                MarkFeatureKind::AboveBase => &mut abvm_lookups,
+                MarkFeatureKind::BelowBase => &mut blwm_lookups,
+            };
+            writeln!(out, "    lookup {prefix}mark2mark_{class} {{")
                 .expect("writing to a String cannot fail");
             writeln!(
-                mark_lookups,
-                "        lookupflag UseMarkFilteringSet @MFS_mark2mark_{class};"
+                out,
+                "        lookupflag UseMarkFilteringSet @MFS_{prefix}mark2mark_{class};"
             )
             .expect("writing to a String cannot fail");
             for (mark, (x, y)) in marks_here {
                 writeln!(
-                    mark_lookups,
+                    out,
                     "        pos mark {mark} <anchor {x} {y}> mark @MC_{class};"
                 )
                 .expect("writing to a String cannot fail");
                 stacked += 1;
             }
-            writeln!(mark_lookups, "    }} mark2mark_{class};")
+            writeln!(out, "    }} {prefix}mark2mark_{class};")
                 .expect("writing to a String cannot fail");
         }
     }
@@ -321,6 +358,16 @@ fn generate_from_anchors(mut glyphs: Vec<FeatureGlyph>) -> Generated {
         fea.push_str(&mark_lookups);
         fea.push_str("} mkmk;\n");
     }
+    if !abvm_lookups.is_empty() {
+        fea.push_str("\nfeature abvm {\n");
+        fea.push_str(&abvm_lookups);
+        fea.push_str("} abvm;\n");
+    }
+    if !blwm_lookups.is_empty() {
+        fea.push_str("\nfeature blwm {\n");
+        fea.push_str(&blwm_lookups);
+        fea.push_str("} blwm;\n");
+    }
     Generated {
         fea,
         classes,
@@ -330,13 +377,14 @@ fn generate_from_anchors(mut glyphs: Vec<FeatureGlyph>) -> Generated {
     }
 }
 
-/// Whether feature text already defines a `mark` or `mkmk` feature,
-/// outside comments.
+/// Whether feature text already defines a `mark`, `mkmk`, `abvm` or `blwm` feature, outside
+/// comments.
 pub fn defines_mark_features(fea: &str) -> bool {
     fea.lines().any(|line| {
         let code = line.split('#').next().unwrap_or("");
         let mut words = code.split_whitespace();
-        words.next() == Some("feature") && matches!(words.next(), Some("mark") | Some("mkmk"))
+        words.next() == Some("feature")
+            && matches!(words.next(), Some("mark" | "mkmk" | "abvm" | "blwm"))
     })
 }
 
@@ -397,64 +445,335 @@ pub fn with_generated_project(project: &Project, source: SourceId) -> Option<Str
     ))
 }
 
-/// Generate standard suffix- and ligature-based OpenType GSUB features (`vert`, `vrt2`, `case`,
-/// `tnum`, `pnum`, `smcp`, `liga`) for any feature tag not already defined in `existing_fea`.
+fn defines_feature(existing_fea: &str, tag: &str) -> bool {
+    existing_fea.lines().any(|line| {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        let mut parts = trimmed.split_whitespace();
+        parts.next() == Some("feature")
+            && parts
+                .next()
+                .is_some_and(|word| word == tag || word.strip_suffix('{') == Some(tag))
+    })
+}
+
+fn collect_suffix_rules<'a>(
+    names: &BTreeSet<&'a str>,
+    suffixes: &[&str],
+) -> Vec<(&'a str, &'a str)> {
+    let mut rules: Vec<(&'a str, &'a str)> = Vec::new();
+    for &glyph in names {
+        for &suffix in suffixes {
+            if let Some(base) = glyph.strip_suffix(suffix)
+                && !base.is_empty()
+                && names.contains(base)
+            {
+                rules.push((base, glyph));
+                break;
+            }
+        }
+    }
+    rules.sort_unstable();
+    rules.dedup_by_key(|(base, _)| *base);
+    rules
+}
+
+fn emit_single_sub_feature(out: &mut String, tag: &str, rules: &[(&str, &str)]) {
+    let _ = writeln!(out, "feature {tag} {{");
+    for &(base, target) in rules {
+        let _ = writeln!(out, "    sub {base} by {target};");
+    }
+    let _ = writeln!(out, "}} {tag};\n");
+}
+
+fn generate_locl_feature(names: &BTreeSet<&str>) -> Option<(String, bool)> {
+    let mut body = String::new();
+    let mut has_single_sub = false;
+
+    // Romanian and Moldovan: cedilla to comma accent.
+    let rom_pairs: &[(&str, &str)] = &[
+        ("Scedilla", "Scommaaccent"),
+        ("scedilla", "scommaaccent"),
+        ("Tcedilla", "Tcommaaccent"),
+        ("tcedilla", "tcommaaccent"),
+    ];
+    let rom_rules: Vec<(&str, &str)> = rom_pairs
+        .iter()
+        .copied()
+        .filter(|&(src, dst)| names.contains(src) && names.contains(dst))
+        .collect();
+    if !rom_rules.is_empty() {
+        has_single_sub = true;
+        let _ = writeln!(body, "    language ROM;");
+        let _ = writeln!(body, "    lookup locl_latn_ROM {{");
+        for (src, dst) in rom_rules {
+            let _ = writeln!(body, "        sub {src} by {dst};");
+        }
+        let _ = writeln!(body, "    }} locl_latn_ROM;");
+        let _ = writeln!(body, "    language MOL;");
+        let _ = writeln!(body, "    lookup locl_latn_ROM;");
+    }
+
+    // Turkish and Azeri: dotted lowercase i.
+    let trk_target = if !names.contains("i") {
+        None
+    } else if names.contains("i.loclTRK") {
+        Some("i.loclTRK")
+    } else if names.contains("idotaccent") {
+        Some("idotaccent")
+    } else {
+        None
+    };
+    if let Some(target) = trk_target {
+        has_single_sub = true;
+        let _ = writeln!(body, "    language TRK;");
+        let _ = writeln!(body, "    lookup locl_latn_TRK {{");
+        let _ = writeln!(body, "        sub i by {target};");
+        let _ = writeln!(body, "    }} locl_latn_TRK;");
+        let _ = writeln!(body, "    language AZE;");
+        let _ = writeln!(body, "    lookup locl_latn_TRK;");
+    }
+
+    // Dutch: acute IJ/ij digraphs and localized variants.
+    let mut nld_single: Vec<(&str, &str)> = Vec::new();
+    let mut nld_liga: Vec<(&str, &str, &str)> = Vec::new();
+    let mut nld_ctx: Vec<String> = Vec::new();
+    if names.contains("IJ") && names.contains("IJ.loclNLD") {
+        nld_single.push(("IJ", "IJ.loclNLD"));
+    }
+    if names.contains("ij") && names.contains("ij.loclNLD") {
+        nld_single.push(("ij", "ij.loclNLD"));
+    }
+    let has_upper_nld_liga =
+        if names.contains("Iacute") && names.contains("J") && names.contains("Iacute_J.loclNLD") {
+            nld_liga.push(("Iacute", "J", "Iacute_J.loclNLD"));
+            true
+        } else if names.contains("Iacute") && names.contains("J") && names.contains("IJacute") {
+            nld_liga.push(("Iacute", "J", "IJacute"));
+            true
+        } else {
+            false
+        };
+    let has_lower_nld_liga =
+        if names.contains("iacute") && names.contains("j") && names.contains("iacute_j.loclNLD") {
+            nld_liga.push(("iacute", "j", "iacute_j.loclNLD"));
+            true
+        } else if names.contains("iacute") && names.contains("j") && names.contains("ijacute") {
+            nld_liga.push(("iacute", "j", "ijacute"));
+            true
+        } else {
+            false
+        };
+    if !has_upper_nld_liga
+        && names.contains("Iacute")
+        && names.contains("J")
+        && names.contains("Jacute")
+    {
+        nld_ctx.push("sub Iacute J' by Jacute;".to_owned());
+    }
+    if !has_lower_nld_liga
+        && names.contains("iacute")
+        && names.contains("j")
+        && names.contains("jacute")
+    {
+        nld_ctx.push("sub iacute j' by jacute;".to_owned());
+    }
+    if names.contains("idotless")
+        && names.contains("acutecomb")
+        && names.contains("j")
+        && names.contains("jacute")
+    {
+        nld_ctx.push("sub idotless acutecomb j' by jacute;".to_owned());
+    }
+    if !nld_single.is_empty() || !nld_liga.is_empty() || !nld_ctx.is_empty() {
+        let _ = writeln!(body, "    language NLD;");
+        if !nld_single.is_empty() {
+            has_single_sub = true;
+            let _ = writeln!(body, "    lookup locl_latn_NLD {{");
+            for (src, dst) in nld_single {
+                let _ = writeln!(body, "        sub {src} by {dst};");
+            }
+            let _ = writeln!(body, "    }} locl_latn_NLD;");
+        }
+        if !nld_liga.is_empty() {
+            let _ = writeln!(body, "    lookup locl_latn_NLD_liga {{");
+            for (first, second, target) in nld_liga {
+                let _ = writeln!(body, "        sub {first} {second} by {target};");
+            }
+            let _ = writeln!(body, "    }} locl_latn_NLD_liga;");
+        }
+        if !nld_ctx.is_empty() {
+            let _ = writeln!(body, "    lookup locl_latn_NLD_ctx {{");
+            for rule in nld_ctx {
+                let _ = writeln!(body, "        {rule}");
+            }
+            let _ = writeln!(body, "    }} locl_latn_NLD_ctx;");
+        }
+    }
+
+    // Catalan: geminated L middle dot.
+    let mut cat_single: Vec<(&str, &str)> = Vec::new();
+    let mut cat_ctx: Vec<String> = Vec::new();
+    if names.contains("Ldot") && names.contains("Ldot.loclCAT") {
+        cat_single.push(("Ldot", "Ldot.loclCAT"));
+    }
+    if names.contains("ldot") && names.contains("ldot.loclCAT") {
+        cat_single.push(("ldot", "ldot.loclCAT"));
+    }
+    if names.contains("periodcentered") && names.contains("periodcentered.loclCAT") {
+        if names.contains("L") {
+            let target = if names.contains("periodcentered.loclCAT.case") {
+                "periodcentered.loclCAT.case"
+            } else {
+                "periodcentered.loclCAT"
+            };
+            cat_ctx.push(format!("sub L periodcentered' L by {target};"));
+        }
+        if names.contains("l") {
+            cat_ctx.push("sub l periodcentered' l by periodcentered.loclCAT;".to_owned());
+        }
+    }
+    if !cat_single.is_empty() || !cat_ctx.is_empty() {
+        let _ = writeln!(body, "    language CAT;");
+        if !cat_single.is_empty() {
+            has_single_sub = true;
+            let _ = writeln!(body, "    lookup locl_latn_CAT {{");
+            for (src, dst) in cat_single {
+                let _ = writeln!(body, "        sub {src} by {dst};");
+            }
+            let _ = writeln!(body, "    }} locl_latn_CAT;");
+        }
+        if !cat_ctx.is_empty() {
+            let _ = writeln!(body, "    lookup locl_latn_CAT_ctx {{");
+            for rule in cat_ctx {
+                let _ = writeln!(body, "        {rule}");
+            }
+            let _ = writeln!(body, "    }} locl_latn_CAT_ctx;");
+        }
+    }
+
+    if body.is_empty() {
+        return None;
+    }
+    let mut block = String::new();
+    let _ = writeln!(block, "feature locl {{");
+    let _ = writeln!(block, "    script latn;");
+    block.push_str(&body);
+    let _ = writeln!(block, "}} locl;\n");
+    Some((block, has_single_sub))
+}
+
+fn generate_frac_feature(
+    names: &BTreeSet<&str>,
+    numr_rules: &[(&str, &str)],
+    dnom_rules: &[(&str, &str)],
+) -> Option<String> {
+    if !names.contains("fraction") || numr_rules.is_empty() || dnom_rules.is_empty() {
+        return None;
+    }
+    let numr_map: BTreeMap<&str, &str> = numr_rules.iter().copied().collect();
+    let mut after_fraction: Vec<&str> = Vec::with_capacity(dnom_rules.len() + 1);
+    after_fraction.push("fraction");
+    after_fraction.extend(dnom_rules.iter().map(|&(_, dnom)| dnom));
+    let context = after_fraction.join(" ");
+
+    let mut out = String::new();
+    let _ = writeln!(out, "feature frac {{");
+    if names.contains("slash") {
+        let _ = writeln!(out, "    lookup frac_slash {{");
+        let _ = writeln!(out, "        sub slash by fraction;");
+        let _ = writeln!(out, "    }} frac_slash;");
+    }
+    let _ = writeln!(out, "    lookup frac_numr {{");
+    for &(base, numr) in numr_rules {
+        let _ = writeln!(out, "        sub {base} by {numr};");
+    }
+    let _ = writeln!(out, "    }} frac_numr;");
+    let _ = writeln!(out, "    lookup frac_dnom {{");
+    for &(base, dnom) in dnom_rules {
+        let input = numr_map.get(base).copied().unwrap_or(base);
+        let _ = writeln!(out, "        sub [{context}] {input}' by {dnom};");
+    }
+    let _ = writeln!(out, "    }} frac_dnom;");
+    let _ = writeln!(out, "}} frac;\n");
+    Some(out)
+}
+
+/// Generate standard OpenType `GSUB` features (`aalt`, `locl`, `vert`, `vrt2`, `case`, `onum`,
+/// `lnum`, `tnum`, `pnum`, `smcp`, `sups`, `subs`, `numr`, `dnom`, `frac`, `ss01`..`ss20`,
+/// `liga`) for any feature tag not already defined in `existing_fea`.
 pub fn generate_substitution_features<'a>(
     glyph_names: impl IntoIterator<Item = &'a str>,
     existing_fea: &str,
 ) -> String {
-    use std::collections::BTreeSet;
-    use std::fmt::Write as _;
-
     let names: BTreeSet<&str> = glyph_names.into_iter().collect();
     if names.is_empty() {
         return String::new();
     }
-    let defines_feature = |tag: &str| {
-        existing_fea.lines().any(|line| {
-            let trimmed = line.split('#').next().unwrap_or("").trim();
-            let mut parts = trimmed.split_whitespace();
-            parts.next() == Some("feature") && parts.next() == Some(tag)
-        })
-    };
 
-    let mut out = String::new();
+    let mut body = String::new();
+    let mut aalt_features: Vec<String> = Vec::new();
+
+    if !defines_feature(existing_fea, "locl")
+        && let Some((block, has_single_sub)) = generate_locl_feature(&names)
+    {
+        body.push_str(&block);
+        if has_single_sub {
+            aalt_features.push("locl".to_owned());
+        }
+    }
+
+    let numr_rules = collect_suffix_rules(&names, &[".numr"]);
+    let dnom_rules = collect_suffix_rules(&names, &[".dnom"]);
     let suffix_features: &[(&str, &[&str])] = &[
         ("vert", &[".vert"]),
         ("vrt2", &[".vrt2"]),
         ("case", &[".case"]),
+        ("onum", &[".osf", ".onum"]),
+        ("lnum", &[".lf", ".lnum"]),
         ("tnum", &[".tf", ".tnum"]),
-        ("pnum", &[".lf", ".pnum"]),
+        ("pnum", &[".pf", ".lf", ".pnum"]),
         ("smcp", &[".sc", ".smcp"]),
+        ("sups", &[".sups"]),
+        ("subs", &[".subs"]),
     ];
     for &(tag, suffixes) in suffix_features {
-        if defines_feature(tag) {
+        if defines_feature(existing_fea, tag) {
             continue;
         }
-        let mut rules: Vec<(&str, &str)> = Vec::new();
-        for &glyph in &names {
-            for &suffix in suffixes {
-                if let Some(base) = glyph.strip_suffix(suffix)
-                    && !base.is_empty()
-                    && names.contains(base)
-                {
-                    rules.push((base, glyph));
-                    break;
-                }
-            }
-        }
+        let rules = collect_suffix_rules(&names, suffixes);
         if !rules.is_empty() {
-            rules.sort_unstable();
-            rules.dedup_by_key(|(base, _)| *base);
-            let _ = writeln!(out, "feature {tag} {{");
-            for (base, target) in rules {
-                let _ = writeln!(out, "    sub {base} by {target};");
-            }
-            let _ = writeln!(out, "}} {tag};\n");
+            emit_single_sub_feature(&mut body, tag, &rules);
+            aalt_features.push(tag.to_owned());
+        }
+    }
+    if !defines_feature(existing_fea, "numr") && !numr_rules.is_empty() {
+        emit_single_sub_feature(&mut body, "numr", &numr_rules);
+        aalt_features.push("numr".to_owned());
+    }
+    if !defines_feature(existing_fea, "dnom") && !dnom_rules.is_empty() {
+        emit_single_sub_feature(&mut body, "dnom", &dnom_rules);
+        aalt_features.push("dnom".to_owned());
+    }
+    if !defines_feature(existing_fea, "frac")
+        && let Some(block) = generate_frac_feature(&names, &numr_rules, &dnom_rules)
+    {
+        body.push_str(&block);
+    }
+
+    for index in 1..=20 {
+        let tag = format!("ss{index:02}");
+        if defines_feature(existing_fea, &tag) {
+            continue;
+        }
+        let suffix = format!(".{tag}");
+        let rules = collect_suffix_rules(&names, &[suffix.as_str()]);
+        if !rules.is_empty() {
+            emit_single_sub_feature(&mut body, &tag, &rules);
+            aalt_features.push(tag);
         }
     }
 
-    if !defines_feature("liga") {
+    if !defines_feature(existing_fea, "liga") {
         let candidates: &[(&[&str], &str)] = &[
             (&["f", "f", "i"], "f_f_i"),
             (&["f", "f", "l"], "f_f_l"),
@@ -475,14 +794,23 @@ pub fn generate_substitution_features<'a>(
             }
         }
         if !rules.is_empty() {
-            let _ = writeln!(out, "feature liga {{");
+            let _ = writeln!(body, "feature liga {{");
             for (inputs, target) in rules {
-                let _ = writeln!(out, "    sub {} by {target};", inputs.join(" "));
+                let _ = writeln!(body, "    sub {} by {target};", inputs.join(" "));
             }
-            let _ = writeln!(out, "}} liga;\n");
+            let _ = writeln!(body, "}} liga;\n");
         }
     }
 
+    let mut out = String::new();
+    if !aalt_features.is_empty() && !defines_feature(existing_fea, "aalt") {
+        let _ = writeln!(out, "feature aalt {{");
+        for tag in &aalt_features {
+            let _ = writeln!(out, "    feature {tag};");
+        }
+        let _ = writeln!(out, "}} aalt;\n");
+    }
+    out.push_str(&body);
     out.trim_end().to_owned()
 }
 
@@ -683,5 +1011,195 @@ mod tests {
         let skipped = generate_substitution_features(glyphs, existing);
         assert!(!skipped.contains("feature vert"));
         assert!(skipped.contains("feature liga"));
+    }
+
+    #[test]
+    fn generates_localized_forms_for_romanian_turkish_dutch_and_catalan() {
+        let glyphs = [
+            "Scedilla",
+            "Scommaaccent",
+            "scedilla",
+            "scommaaccent",
+            "Tcedilla",
+            "Tcommaaccent",
+            "tcedilla",
+            "tcommaaccent",
+            "i",
+            "idotaccent",
+            "Iacute",
+            "J",
+            "Iacute_J.loclNLD",
+            "idotless",
+            "acutecomb",
+            "j",
+            "jacute",
+            "IJ",
+            "IJ.loclNLD",
+            "L",
+            "l",
+            "periodcentered",
+            "periodcentered.loclCAT",
+            "Ldot",
+            "Ldot.loclCAT",
+        ];
+        let fea = generate_substitution_features(glyphs, "");
+        assert!(fea.contains("feature locl {\n    script latn;"));
+        assert!(fea.contains("language ROM;\n    lookup locl_latn_ROM {"));
+        assert!(fea.contains("sub Scedilla by Scommaaccent;"));
+        assert!(fea.contains("sub scedilla by scommaaccent;"));
+        assert!(fea.contains("sub Tcedilla by Tcommaaccent;"));
+        assert!(fea.contains("sub tcedilla by tcommaaccent;"));
+        assert!(fea.contains("language MOL;\n    lookup locl_latn_ROM;"));
+        assert!(fea.contains("language TRK;\n    lookup locl_latn_TRK {"));
+        assert!(fea.contains("sub i by idotaccent;"));
+        assert!(fea.contains("language AZE;\n    lookup locl_latn_TRK;"));
+        assert!(fea.contains("language NLD;"));
+        assert!(fea.contains("sub IJ by IJ.loclNLD;"));
+        assert!(fea.contains("sub Iacute J by Iacute_J.loclNLD;"));
+        assert!(fea.contains("sub idotless acutecomb j' by jacute;"));
+        assert!(fea.contains("language CAT;"));
+        assert!(fea.contains("sub Ldot by Ldot.loclCAT;"));
+        assert!(fea.contains("sub L periodcentered' L by periodcentered.loclCAT;"));
+        assert!(fea.contains("sub l periodcentered' l by periodcentered.loclCAT;"));
+        assert!(fea.contains("feature aalt {\n    feature locl;\n} aalt;"));
+
+        // Explicit `.loclTRK` wins over `idotaccent` when both exist.
+        let trk_override = generate_substitution_features(["i", "idotaccent", "i.loclTRK"], "");
+        assert!(trk_override.contains("sub i by i.loclTRK;"));
+        assert!(!trk_override.contains("sub i by idotaccent;"));
+    }
+
+    #[test]
+    fn generates_figures_stylistic_sets_fractions_and_aalt() {
+        let glyphs = [
+            "zero", "zero.osf", "one", "one.onum", "two", "two.lnum", "one.sups", "two.subs",
+            "one.numr", "two.numr", "one.dnom", "two.dnom", "slash", "fraction", "a", "a.ss01",
+            "g", "g.ss01", "R", "R.ss20",
+        ];
+        let fea = generate_substitution_features(glyphs, "");
+        assert!(fea.contains(
+            "feature onum {\n    sub one by one.onum;\n    sub zero by zero.osf;\n} onum;"
+        ));
+        assert!(fea.contains("feature lnum {\n    sub two by two.lnum;\n} lnum;"));
+        assert!(fea.contains("feature sups {\n    sub one by one.sups;\n} sups;"));
+        assert!(fea.contains("feature subs {\n    sub two by two.subs;\n} subs;"));
+        assert!(fea.contains(
+            "feature numr {\n    sub one by one.numr;\n    sub two by two.numr;\n} numr;"
+        ));
+        assert!(fea.contains(
+            "feature dnom {\n    sub one by one.dnom;\n    sub two by two.dnom;\n} dnom;"
+        ));
+        assert!(fea.contains("feature frac {"));
+        assert!(fea.contains("sub slash by fraction;"));
+        assert!(fea.contains("sub [fraction one.dnom two.dnom] one.numr' by one.dnom;"));
+        assert!(fea.contains("sub [fraction one.dnom two.dnom] two.numr' by two.dnom;"));
+        assert!(
+            fea.contains("feature ss01 {\n    sub a by a.ss01;\n    sub g by g.ss01;\n} ss01;")
+        );
+        assert!(fea.contains("feature ss20 {\n    sub R by R.ss20;\n} ss20;"));
+        assert!(!fea.contains("feature ss02"));
+        assert!(fea.contains("feature aalt {"));
+        assert!(fea.contains("    feature onum;"));
+        assert!(fea.contains("    feature lnum;"));
+        assert!(fea.contains("    feature sups;"));
+        assert!(fea.contains("    feature subs;"));
+        assert!(fea.contains("    feature numr;"));
+        assert!(fea.contains("    feature dnom;"));
+        assert!(fea.contains("    feature ss01;"));
+        assert!(fea.contains("    feature ss20;"));
+        assert!(!fea.contains("    feature frac;"));
+
+        // Without `fraction`, `frac` is omitted while `numr` and `dnom` still generate.
+        let no_fraction =
+            generate_substitution_features(["one", "one.numr", "one.dnom", "slash"], "");
+        assert!(!no_fraction.contains("feature frac"));
+        assert!(no_fraction.contains("feature numr"));
+        assert!(no_fraction.contains("feature dnom"));
+
+        // Asymmetric `.numr` and `.dnom` sets without `slash` still emit valid `frac` rules.
+        let asymmetric =
+            generate_substitution_features(["one", "two", "one.numr", "two.dnom", "fraction"], "");
+        assert!(asymmetric.contains("feature frac {"));
+        assert!(!asymmetric.contains("sub slash by fraction;"));
+        assert!(asymmetric.contains("sub [fraction two.dnom] two' by two.dnom;"));
+    }
+
+    #[test]
+    fn generates_indic_abvm_and_blwm_mark_positioning() {
+        let mut f = Font::new();
+        let layer = f.default_layer_mut();
+        layer.insert_glyph(glyph(
+            "ka-deva",
+            600.0,
+            &[("abvm", 300.0, 680.0), ("blwm", 280.0, -40.0)],
+        ));
+        layer.insert_glyph(glyph(
+            "anusvara-deva",
+            0.0,
+            &[("_abvm", 0.0, 680.0), ("abvm", 0.0, 820.0)],
+        ));
+        layer.insert_glyph(glyph("candrabindu-deva", 0.0, &[("_abvm", 0.0, 680.0)]));
+        layer.insert_glyph(glyph("uMatra-deva", 0.0, &[("_blwm", 0.0, -40.0)]));
+
+        let g = generate(&f);
+        assert_eq!(g.classes, ["abvm", "blwm"]);
+        assert_eq!(g.marks, 3);
+        assert_eq!(g.bases, 2);
+        assert_eq!(g.stacked, 1);
+        assert!(
+            g.fea
+                .contains("markClass anusvara-deva <anchor 0 680> @MC_abvm;")
+        );
+        assert!(
+            g.fea
+                .contains("markClass uMatra-deva <anchor 0 -40> @MC_blwm;")
+        );
+        assert!(g.fea.contains("feature abvm {"));
+        assert!(
+            g.fea
+                .contains("pos base ka-deva <anchor 300 680> mark @MC_abvm;")
+        );
+        assert!(
+            g.fea
+                .contains("pos mark anusvara-deva <anchor 0 820> mark @MC_abvm;")
+        );
+        assert!(g.fea.contains("feature blwm {"));
+        assert!(
+            g.fea
+                .contains("pos base ka-deva <anchor 280 -40> mark @MC_blwm;")
+        );
+        assert!(!g.fea.contains("feature mark {"));
+        assert!(!g.fea.contains("feature mkmk {"));
+        assert!(defines_mark_features("feature abvm {\n} abvm;\n"));
+        assert!(defines_mark_features("feature blwm {\n} blwm;\n"));
+    }
+
+    #[test]
+    fn plain_fonts_without_matching_suffixes_emit_no_spurious_features() {
+        let plain = [
+            "a",
+            "b",
+            "i",
+            "j",
+            "L",
+            "l",
+            "zero",
+            "one",
+            "slash",
+            "idotless",
+            "periodcentered",
+        ];
+        assert_eq!(generate_substitution_features(plain, ""), "");
+
+        // Ligature-only fonts do not emit an empty `aalt` block.
+        let liga_only = generate_substitution_features(["f", "i", "f_i"], "");
+        assert!(liga_only.contains("feature liga {"));
+        assert!(!liga_only.contains("feature aalt"));
+
+        // Existing `aalt` definitions are preserved.
+        let existing_aalt = "feature aalt {\n    feature ss01;\n} aalt;\n";
+        let with_existing = generate_substitution_features(["a", "a.ss01"], existing_aalt);
+        assert!(!with_existing.contains("feature aalt"));
+        assert!(with_existing.contains("feature ss01 {"));
     }
 }

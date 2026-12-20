@@ -744,6 +744,87 @@ impl VariableData {
         self.glyphs.get(name)?.source_metadata.get(&source)
     }
 
+    pub(super) fn glyph_order(&self, source: SourceId) -> Option<Vec<String>> {
+        self.source_formats.get(&source)?.glyph_order()
+    }
+
+    pub(super) fn glyph_production_name(&self, source: SourceId, name: &str) -> Option<&str> {
+        self.source_formats.get(&source)?.production_name(name)
+    }
+
+    pub(super) fn set_glyph_exported(
+        &mut self,
+        name: &str,
+        exported: bool,
+    ) -> Result<bool, String> {
+        let Some(glyph) = self.glyphs.get(name) else {
+            return Err(format!("missing glyph {name}"));
+        };
+        let mut target_sources = Vec::new();
+        for &source in &self.source_ids {
+            let has_default = self.source_formats.get(&source).is_some_and(|format| {
+                glyph.layers.contains_key(&LayerId {
+                    source,
+                    name: format.default_layer_name().to_owned(),
+                })
+            });
+            if !has_default && !glyph.source_metadata.contains_key(&source) {
+                continue;
+            }
+            let current = glyph
+                .source_metadata
+                .get(&source)
+                .is_none_or(super::model::glyph_metadata::CanonicalSourceGlyphMetadata::exported);
+            if current != exported {
+                target_sources.push(source);
+            }
+        }
+        if target_sources.is_empty() {
+            return Ok(false);
+        }
+        let glyph = self
+            .glyphs
+            .get_mut(name)
+            .expect("validated glyph remains present");
+        for source in target_sources {
+            glyph
+                .source_metadata
+                .entry(source)
+                .or_default()
+                .set_exported(exported);
+        }
+        self.revision = self.revision.wrapping_add(1);
+        Ok(true)
+    }
+
+    pub(super) fn set_glyph_production_name(
+        &mut self,
+        name: &str,
+        production_name: Option<&str>,
+    ) -> Result<bool, String> {
+        if !self.glyphs.contains_key(name) {
+            return Err(format!("missing glyph {name}"));
+        }
+        let mut target_sources = Vec::new();
+        for &source in &self.source_ids {
+            if let Some(format) = self.source_formats.get(&source)
+                && format.production_name_would_change(name, production_name)?
+            {
+                target_sources.push(source);
+            }
+        }
+        if target_sources.is_empty() {
+            return Ok(false);
+        }
+        for source in target_sources {
+            if let Some(format) = self.source_formats.get_mut(&source) {
+                format.set_production_name(name, production_name)?;
+            }
+        }
+        self.revision = self.revision.wrapping_add(1);
+        Ok(true)
+    }
+
     pub(super) fn source_image(
         &self,
         source: SourceId,

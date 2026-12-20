@@ -248,3 +248,117 @@ lang = "ckb"
 text = "کوردستان ڕۆژ گوڵ دێ ڤیان ئەوە شەو چیا"
 covers = ["U+0686", "U+0695", "U+0698", "U+06A4", "U+06A9", "U+06AF", "U+06B5", "U+06C6", "U+06CC", "U+06CE", "U+06D5"]
 carriers = ["U+0621..U+063A", "U+0641..U+0642", "U+0644..U+0648"]
+
+# Cyrillic spacing, pangram and reading samples.
+[sample.cyrillic-glyph-spacing]
+label = "Cyrillic glyph spacing"
+scripts = ["Cyrillic"]
+text = "{glyph}{glyph}{glyph} н{glyph}н о{glyph}о Н{glyph}Н О{glyph}О"
+
+[sample.cyrillic-spacing]
+label = "Cyrillic spacing"
+scripts = ["Cyrillic"]
+text = "НОНОН нонон ПНПНП пнпнп ДЛЖФЩ длжфщ"
+
+[sample.cyrillic-pangram]
+label = "Cyrillic pangram"
+scripts = ["Cyrillic"]
+lang = "ru"
+text = "Съешь ещё этих мягких французских булок, да выпей же чаю."
+
+[sample.cyrillic-paragraph]
+label = "Cyrillic paragraph"
+scripts = ["Cyrillic"]
+lang = "ru"
+text = "Типографика живёт в ритме белых просветов и чёрных штрихов. Хороший шрифт одинаково уверенно держит строку в заголовке и в плотном книжном наборе, сохраняя ясность форм в болгарской, сербской и украинской графике: Їжачок, ґанок, људски, ђак."
+
+[sample.latin-cyrillic]
+label = "Latin and Cyrillic"
+scripts = ["Latin", "Cyrillic"]
+text = "HO no НО но БГДЖЗЙЛПФЦЧШЩ бгджзйлпфцчшщ"
+
+# Greek spacing, diacritic, pangram and reading samples.
+[sample.greek-glyph-spacing]
+label = "Greek glyph spacing"
+scripts = ["Greek"]
+text = "{glyph}{glyph}{glyph} ν{glyph}ν ο{glyph}ο Η{glyph}Η Ο{glyph}Ο"
+
+[sample.greek-spacing]
+label = "Greek spacing"
+scripts = ["Greek"]
+text = "ΗΟΗΟΗ νονον ΑΛΔΥΨ αλδυψ άέήίόύώ ϊϋΐΰ"
+
+[sample.greek-pangram]
+label = "Greek pangram"
+scripts = ["Greek"]
+lang = "el"
+text = "Ταχίστη αλώπηξ βαφής ψημένη γη, δρασκελίζει υπέρ νωθρού κυνός."
+
+[sample.greek-paragraph]
+label = "Greek paragraph"
+scripts = ["Greek"]
+lang = "el"
+text = "Η ελληνική τυπογραφία συνδυάζει τη γεωμετρική καθαρότητα των κεφαλαίων με τη ρέουσα κίνηση των πεζών. Οι τόνοι, τα διαλυτικά και το τελικό σίγμα διαμορφώνουν τον ρυθμό κάθε σελίδας: φως, ζωή, προϋπόθεση, άυλος."
+
+[sample.latin-greek]
+label = "Latin and Greek"
+scripts = ["Latin", "Greek"]
+text = "HO no ΗΟ νο ΑΒΓΔΕΖΗΘΛΞΠΣΦΨΩ αβγδεζηθλξπσφψως"
+
+# Devanagari headline, matra, conjunct, pangram and reading samples.
+[sample.devanagari-glyph-spacing]
+label = "Devanagari glyph spacing"
+scripts = ["Devanagari"]
+text = "{glyph}{glyph}{glyph} क{glyph}क म{glyph}म न{glyph}न त{glyph}त"
+
+[sample.devanagari-shaping]
+label = "Devanagari matras and conjuncts"
+scripts = ["Devanagari"]
+lang = "hi"
+text = "क का कि की कु कू कृ के कै को कौ कं कः कँ क्ष त्र ज्ञ श्र प्र क्र द्र र्क र्प ०१२३४५६७८९"
+
+[sample.devanagari-pangram]
+label = "Devanagari pangram"
+scripts = ["Devanagari"]
+lang = "hi"
+text = "ऋषियों को सताने वाले दुष्ट राक्षसों के राजा रावण का सर्वनाश करने वाले विष्णुवतार भगवान श्रीराम, अयोध्या के महाराज दशरथ के बड़े सुपुत्र थे।"
+
+[sample.devanagari-paragraph]
+label = "Devanagari paragraph"
+scripts = ["Devanagari"]
+lang = "hi"
+text = "देवनागरी लिपि में शिरोरेखा शब्दों को एक सूत्र में बाँधती है। अक्षरों के ऊपरी और निचले स्वरचिह्नों, संयुक्ताक्षरों तथा विराम चिह्नों का संतुलन पाठ की स्पष्टता और सौंदर्य तय करता है॥"
+
+[sample.latin-devanagari]
+label = "Latin and Devanagari"
+scripts = ["Latin", "Devanagari"]
+text = "HO no नमस्ते कखगघङ ०१२३४५"
+
+# Thai spacing, vowel/tone mark stacking, pangram and reading samples.
+[sample.thai-glyph-spacing]
+label = "Thai glyph spacing"
+scripts = ["Thai"]
+text = "{glyph}{glyph}{glyph} ก{glyph}ก น{glyph}น ม{glyph}ม อ{glyph}อ"
+
+[sample.thai-shaping]
+label = "Thai vowels and tone marks"
+scripts = ["Thai"]
+lang = "th"
+text = "ก่ ก้ ก๊ ก๋ กิ กี กึ กื กุ กู ป่ ป้ ปิ ปี ปุ ปู ญุ ฐู น้ำ กำ ทั้ง ก็ ฿๐๑๒๓๔๕๖๗๘๙"
+
+[sample.thai-pangram]
+label = "Thai pangram"
+scripts = ["Thai"]
+lang = "th"
+text = "เป็นมนุษย์สุดประเสริฐเลิศคุณค่า กว่าบรรดาฝูงสัตว์เดรัจฉาน จงฝ่าฟันพัฒนาวิชาการ อย่าล้างผลาญฤๅเข่นฆ่าบีฑาใคร ไม่ถือโทษโกรธแช่งซัดฮึดฮัดด่า หัดอภัยเหมือนกีฬาอัชฌาสัย ปฏิบัติประพฤติกฎกำหนดใจ พูดจาให้จ๊ะๆ จ๋าๆ น่าฟังเอยฯ"
+
+[sample.thai-paragraph]
+label = "Thai paragraph"
+scripts = ["Thai"]
+lang = "th"
+text = "การออกแบบตัวอักษรไทยต้องคำนึงถึงจังหวะการเรียงตัวที่ต่อเนื่องโดยไม่เว้นวรรคระหว่างคำ ความชัดเจนของหัวอักษร การจัดวางวรรณยุกต์เหนือสระบน และความกลมกลืนของความสูงฐานเมื่อใช้ร่วมกับอักษรละติน"
+
+[sample.latin-thai]
+label = "Latin and Thai"
+scripts = ["Latin", "Thai"]
+text = "HO no สวัสดี กขคฆง ฿๑๒๓"

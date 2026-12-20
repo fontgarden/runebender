@@ -1684,6 +1684,16 @@ impl Project {
         self.variable.source_glyph_metadata(source, name)
     }
 
+    /// Read ordered glyph names from `public.glyphOrder` for one source, when present.
+    pub fn document_glyph_order(&self, source: SourceId) -> Option<Vec<String>> {
+        self.variable.glyph_order(source)
+    }
+
+    /// Read one glyph's explicit production name from `public.postscriptNames` in a source.
+    pub fn document_glyph_production_name(&self, source: SourceId, name: &str) -> Option<&str> {
+        self.variable.glyph_production_name(source, name)
+    }
+
     /// The bytes of one PNG resource of a source, as a layer image names it.
     pub fn document_source_image(&self, source: SourceId, path: &Path) -> Option<Arc<[u8]>> {
         self.variable.source_image(source, path)

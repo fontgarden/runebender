@@ -100,10 +100,87 @@ impl SourceFormatData {
         font
     }
 
+    /// Ordered glyph names from `public.glyphOrder`, when present as a non-empty string array.
+    pub(in crate::font) fn glyph_order(&self) -> Option<Vec<String>> {
+        let entries = self.lib.get(lib_keys::GLYPH_ORDER_KEY)?.as_array()?;
+        let names: Vec<String> = entries
+            .iter()
+            .filter_map(|value| value.as_string().map(str::to_owned))
+            .collect();
+        (!names.is_empty()).then_some(names)
+    }
+
     pub(in crate::font) fn production_name(&self, glyph: &str) -> Option<&str> {
         lib_keys::production_names(&self.lib)?
             .get(glyph)?
             .as_string()
+    }
+
+    /// Validate whether setting or clearing `glyph`'s `public.postscriptNames` entry would change.
+    pub(in crate::font) fn production_name_would_change(
+        &self,
+        glyph: &str,
+        production_name: Option<&str>,
+    ) -> Result<bool, String> {
+        if let Some(value) = production_name
+            && (value.is_empty()
+                || !value.is_ascii()
+                || value
+                    .bytes()
+                    .any(|byte| byte.is_ascii_control() || byte.is_ascii_whitespace()))
+        {
+            return Err("Production name must be printable ASCII without whitespace".into());
+        }
+        match self.lib.get(lib_keys::PSNAMES_KEY) {
+            None => Ok(production_name.is_some()),
+            Some(plist::Value::Dictionary(names)) => match production_name {
+                Some(value) => {
+                    Ok(names.get(glyph).and_then(plist::Value::as_string) != Some(value))
+                }
+                None => Ok(names.contains_key(glyph)),
+            },
+            Some(_) => Err(format!("{} must be a dictionary", lib_keys::PSNAMES_KEY)),
+        }
+    }
+
+    /// Set or clear one glyph's entry in `public.postscriptNames`, removing the key when empty.
+    pub(in crate::font) fn set_production_name(
+        &mut self,
+        glyph: &str,
+        production_name: Option<&str>,
+    ) -> Result<bool, String> {
+        if !self.production_name_would_change(glyph, production_name)? {
+            return Ok(false);
+        }
+        match production_name {
+            Some(value) => {
+                if !self.lib.contains_key(lib_keys::PSNAMES_KEY) {
+                    self.lib.insert(
+                        lib_keys::PSNAMES_KEY.into(),
+                        plist::Value::Dictionary(plist::Dictionary::new()),
+                    );
+                }
+                let Some(plist::Value::Dictionary(dict)) = self.lib.get_mut(lib_keys::PSNAMES_KEY)
+                else {
+                    return Err(format!("{} must be a dictionary", lib_keys::PSNAMES_KEY));
+                };
+                dict.insert(glyph.into(), plist::Value::String(value.to_owned()));
+            }
+            None => {
+                let remove_key = if let Some(plist::Value::Dictionary(dict)) =
+                    self.lib.get_mut(lib_keys::PSNAMES_KEY)
+                {
+                    dict.remove(glyph);
+                    dict.is_empty()
+                } else {
+                    false
+                };
+                if remove_key {
+                    self.lib.remove(lib_keys::PSNAMES_KEY);
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// Whether the working source came from the Glyphs metadata projection.

@@ -954,6 +954,41 @@ impl Project {
         self.remove_auxiliary_glyph_layer(glyph, id, false)
     }
 
+    /// Set whether `name` is exported across all document sources (`public.skipExportGlyphs`) with
+    /// full undo.
+    pub fn set_document_glyph_exported(
+        &mut self,
+        name: &str,
+        exported: bool,
+    ) -> Result<bool, String> {
+        let before = SourceFrame::capture(self);
+        if !self.variable.set_glyph_exported(name, exported)? {
+            return Ok(false);
+        }
+        self.record_canonical_source_change(before);
+        self.name_latest_document_history_group("glyph export");
+        Ok(true)
+    }
+
+    /// Set or clear the explicit production name of `name` across all document sources
+    /// (`public.postscriptNames`) with full undo.
+    pub fn set_document_glyph_production_name(
+        &mut self,
+        name: &str,
+        production_name: Option<&str>,
+    ) -> Result<bool, String> {
+        let before = SourceFrame::capture(self);
+        if !self
+            .variable
+            .set_glyph_production_name(name, production_name)?
+        {
+            return Ok(false);
+        }
+        self.record_canonical_source_change(before);
+        self.name_latest_document_history_group("production name");
+        Ok(true)
+    }
+
     /// Remove one glyph's auxiliary layer as one undoable source change.
     ///
     /// With `remove_unused_container`, the layer container goes too when no other glyph uses it.

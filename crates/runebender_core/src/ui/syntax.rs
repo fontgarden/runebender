@@ -1,7 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Line-by-line syntax highlighting for the script languages the editor runs.
+//! Line-by-line syntax highlighting for script languages and OpenType feature files.
 //!
 //! This is a lexical highlighter: it reads characters, not a syntax tree.
 //! A [`LineState`] carries a block comment or a multi-line string from one line to the next.
@@ -13,6 +13,8 @@ pub enum Syntax {
     Rust,
     /// Python, as in `DrawBot` specimen scripts and recipes.
     Python,
+    /// OpenType feature files (`.fea`).
+    Fea,
 }
 
 /// What a run of characters is, for coloring.
@@ -78,6 +80,53 @@ const PYTHON_KEYWORDS: &[&str] = &[
     "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda",
     "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield",
 ];
+const FEA_KEYWORDS: &[&str] = &[
+    "IgnoreBaseGlyphs",
+    "IgnoreLigatures",
+    "IgnoreMarks",
+    "NULL",
+    "RightToLeft",
+    "UseMarkFilteringSet",
+    "anchor",
+    "anchorDef",
+    "anonymous",
+    "base",
+    "by",
+    "contourpoint",
+    "cursive",
+    "device",
+    "enum",
+    "enumerate",
+    "exclude_dflt",
+    "feature",
+    "featureNames",
+    "from",
+    "ignore",
+    "include",
+    "include_dflt",
+    "language",
+    "languagesystem",
+    "ligature",
+    "lookup",
+    "lookupflag",
+    "mark",
+    "markAttachmentType",
+    "markClass",
+    "name",
+    "nameid",
+    "parameters",
+    "pos",
+    "position",
+    "reversesub",
+    "rsub",
+    "script",
+    "sizemenuname",
+    "sub",
+    "substitute",
+    "subtable",
+    "table",
+    "valueRecordDef",
+];
 
 /// Highlight one line. `state` is read for what continues into the line and left as what
 /// continues out of it. Runs of [`TokenKind::Plain`] are included, so the tokens cover the line.
@@ -139,8 +188,8 @@ pub fn highlight_line(line: &[char], syntax: Syntax, state: &mut LineState) -> V
                 i = i_end;
                 if closed {
                     *state = LineState::Code;
-                } else if repeat == 1 && syntax == Syntax::Python {
-                    // A single-quoted Python string ends with its line.
+                } else if repeat == 1 && matches!(syntax, Syntax::Python | Syntax::Fea) {
+                    // Single-line Python and FEA strings end with their line.
                     *state = LineState::Code;
                 }
                 continue;
@@ -151,7 +200,7 @@ pub fn highlight_line(line: &[char], syntax: Syntax, state: &mut LineState) -> V
         let next = at(i + 1);
         // Comments.
         if (syntax == Syntax::Rust && c == '/' && next == Some('/'))
-            || (syntax == Syntax::Python && c == '#')
+            || (matches!(syntax, Syntax::Python | Syntax::Fea) && c == '#')
         {
             push(i, len, TokenKind::Comment);
             break;
@@ -171,7 +220,7 @@ pub fn highlight_line(line: &[char], syntax: Syntax, state: &mut LineState) -> V
             *state = LineState::String(c, repeat);
             continue;
         }
-        if c == '\'' {
+        if syntax == Syntax::Rust && c == '\'' {
             // A Rust character literal, or else a lifetime.
             let close = if next == Some('\\') {
                 (i + 2..len.min(i + 12)).find(|index| line[*index] == '\'')
@@ -189,9 +238,46 @@ pub fn highlight_line(line: &[char], syntax: Syntax, state: &mut LineState) -> V
             }
             continue;
         }
-        // Numbers.
-        if c.is_ascii_digit() {
+        // FEA `@class` glyph-class identifiers.
+        if syntax == Syntax::Fea
+            && c == '@'
+            && next.is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.')
+        {
             let start = i;
+            i += 1;
+            while i < len && (line[i].is_alphanumeric() || line[i] == '_' || line[i] == '.') {
+                i += 1;
+            }
+            push(start, i, TokenKind::Type);
+            continue;
+        }
+        // FEA backslash-escaped glyph names such as `\mark`.
+        if syntax == Syntax::Fea
+            && c == '\\'
+            && next.is_some_and(|ch| ch.is_alphanumeric() || ch == '_' || ch == '.')
+        {
+            let start = i;
+            i += 1;
+            while i < len
+                && (line[i].is_alphanumeric() || line[i] == '_' || line[i] == '.' || line[i] == '-')
+            {
+                i += 1;
+            }
+            push(start, i, TokenKind::Plain);
+            continue;
+        }
+        // Numbers.
+        let fea_negative = syntax == Syntax::Fea
+            && c == '-'
+            && next.is_some_and(|d| d.is_ascii_digit())
+            && i.checked_sub(1)
+                .and_then(at)
+                .is_none_or(|prev| !(prev.is_alphanumeric() || prev == '_' || prev == '.'));
+        if c.is_ascii_digit() || fea_negative {
+            let start = i;
+            if fea_negative {
+                i += 1;
+            }
             while i < len
                 && (line[i].is_ascii_alphanumeric()
                     || line[i] == '_'
@@ -203,16 +289,40 @@ pub fn highlight_line(line: &[char], syntax: Syntax, state: &mut LineState) -> V
             continue;
         }
         // Words.
-        if c.is_alphabetic() || c == '_' {
+        if c.is_alphabetic()
+            || c == '_'
+            || (syntax == Syntax::Fea
+                && c == '.'
+                && next.is_some_and(|ch| ch.is_alphabetic() || ch == '_'))
+        {
             let start = i;
+            if syntax == Syntax::Fea {
+                while i < len
+                    && (line[i].is_alphanumeric()
+                        || line[i] == '_'
+                        || line[i] == '.'
+                        || line[i] == '-')
+                {
+                    i += 1;
+                }
+                let word: String = line[start..i].iter().collect();
+                let kind = if FEA_KEYWORDS.contains(&word.as_str()) {
+                    TokenKind::Keyword
+                } else {
+                    TokenKind::Plain
+                };
+                push(start, i, kind);
+                continue;
+            }
             while i < len && (line[i].is_alphanumeric() || line[i] == '_') {
                 i += 1;
             }
             let word: String = line[start..i].iter().collect();
             let follows = at(i);
-            let keywords = match syntax {
-                Syntax::Rust => RUST_KEYWORDS,
-                Syntax::Python => PYTHON_KEYWORDS,
+            let keywords = if syntax == Syntax::Rust {
+                RUST_KEYWORDS
+            } else {
+                PYTHON_KEYWORDS
             };
             let constant_case = word.len() > 1
                 && word.chars().any(char::is_alphabetic)
@@ -257,7 +367,7 @@ pub fn highlight_line(line: &[char], syntax: Syntax, state: &mut LineState) -> V
             push(start, i, TokenKind::Constant);
             continue;
         }
-        let kind = if "+-*/%=<>!&|^~?:".contains(c) {
+        let kind = if "+-*/%=<>!&|^~?:".contains(c) || (syntax == Syntax::Fea && c == '\'') {
             TokenKind::Operator
         } else {
             TokenKind::Plain
@@ -265,9 +375,9 @@ pub fn highlight_line(line: &[char], syntax: Syntax, state: &mut LineState) -> V
         push(i, i + 1, kind);
         i += 1;
     }
-    // A Rust string continues past the end of its line; nothing else does.
+    // A Rust string continues past the end of its line; single-line Python and FEA strings do not.
     if let LineState::String(_, 1) = *state
-        && syntax == Syntax::Python
+        && matches!(syntax, Syntax::Python | Syntax::Fea)
     {
         *state = LineState::Code;
     }
@@ -370,10 +480,102 @@ mod tests {
     }
 
     #[test]
+    fn fea_tokens_get_their_kinds() {
+        let header = "languagesystem DFLT dflt; # default system";
+        assert_eq!(
+            kind_of(header, Syntax::Fea, "languagesystem"),
+            TokenKind::Keyword
+        );
+        assert_eq!(
+            kind_of(header, Syntax::Fea, "# default system"),
+            TokenKind::Comment
+        );
+
+        let mark = "markClass acutecomb <anchor 164 -40> @MC_top;";
+        assert_eq!(kind_of(mark, Syntax::Fea, "markClass"), TokenKind::Keyword);
+        assert_eq!(kind_of(mark, Syntax::Fea, "acutecomb"), TokenKind::Plain);
+        assert_eq!(kind_of(mark, Syntax::Fea, "<"), TokenKind::Operator);
+        assert_eq!(kind_of(mark, Syntax::Fea, "anchor"), TokenKind::Keyword);
+        assert_eq!(kind_of(mark, Syntax::Fea, "164"), TokenKind::Number);
+        assert_eq!(kind_of(mark, Syntax::Fea, "-40"), TokenKind::Number);
+        assert_eq!(kind_of(mark, Syntax::Fea, ">"), TokenKind::Operator);
+        assert_eq!(kind_of(mark, Syntax::Fea, "@MC_top"), TokenKind::Type);
+
+        let feature =
+            "feature ss01 { featureNames { name \"Stylistic 1\"; }; sub @A.alt by @B; } ss01;";
+        assert_eq!(kind_of(feature, Syntax::Fea, "feature"), TokenKind::Keyword);
+        assert_eq!(
+            kind_of(feature, Syntax::Fea, "featureNames"),
+            TokenKind::Keyword
+        );
+        assert_eq!(kind_of(feature, Syntax::Fea, "name"), TokenKind::Keyword);
+        assert_eq!(
+            kind_of(feature, Syntax::Fea, "\"Stylistic 1\""),
+            TokenKind::String
+        );
+        assert_eq!(kind_of(feature, Syntax::Fea, "sub"), TokenKind::Keyword);
+        assert_eq!(kind_of(feature, Syntax::Fea, "@A.alt"), TokenKind::Type);
+        assert_eq!(kind_of(feature, Syntax::Fea, "by"), TokenKind::Keyword);
+        assert_eq!(kind_of(feature, Syntax::Fea, "@B"), TokenKind::Type);
+
+        let extra = concat!(
+            "lookup l1 { lookupflag IgnoreMarks; script latn; language ROM; ",
+            "ignore substitute a from [b c]; position a -20; ",
+            "anchorDef 10 20 top; valueRecordDef 5 v; parameters 100 0; ",
+            "sizemenuname \"Display\"; table GDEF {}; include(features.generated.fea); } l1;"
+        );
+        for keyword in [
+            "lookup",
+            "lookupflag",
+            "IgnoreMarks",
+            "script",
+            "language",
+            "ignore",
+            "substitute",
+            "from",
+            "position",
+            "anchorDef",
+            "valueRecordDef",
+            "parameters",
+            "sizemenuname",
+            "table",
+            "include",
+        ] {
+            assert_eq!(
+                kind_of(extra, Syntax::Fea, keyword),
+                TokenKind::Keyword,
+                "keyword {keyword}"
+            );
+        }
+        assert_eq!(kind_of(extra, Syntax::Fea, "-20"), TokenKind::Number);
+        assert_eq!(
+            kind_of(extra, Syntax::Fea, "\"Display\""),
+            TokenKind::String
+        );
+
+        // Contextual target quote `'` is an operator, not a string literal, and suffixed or
+        // backslash-escaped glyph names stay plain identifiers.
+        let ctx = "sub a.mark' \\mark by beh-ar.sub";
+        assert_eq!(kind_of(ctx, Syntax::Fea, "a.mark"), TokenKind::Plain);
+        assert_eq!(kind_of(ctx, Syntax::Fea, "'"), TokenKind::Operator);
+        assert_eq!(kind_of(ctx, Syntax::Fea, "\\mark"), TokenKind::Plain);
+        assert_eq!(kind_of(ctx, Syntax::Fea, "beh-ar.sub"), TokenKind::Plain);
+
+        // An unterminated FEA string does not color the next line.
+        let mut state = LineState::Code;
+        kinds("name \"open", Syntax::Fea, &mut state);
+        assert_eq!(state, LineState::Code);
+    }
+
+    #[test]
     fn tokens_cover_the_whole_line() {
         for (line, syntax) in [
             ("    let x: f64 = draw(1.0) + 2; // done", Syntax::Rust),
             ("    return [x for x in range(3)]  # done", Syntax::Python),
+            (
+                "    pos base ka-deva <anchor 300 -40> mark @MC_blwm; # done",
+                Syntax::Fea,
+            ),
         ] {
             let chars: Vec<char> = line.chars().collect();
             let tokens = highlight_line(&chars, syntax, &mut LineState::Code);

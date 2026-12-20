@@ -43,6 +43,14 @@ pub enum SampleScript {
     Hangul,
     /// The Latin script.
     Latin,
+    /// The Cyrillic script.
+    Cyrillic,
+    /// The Greek script.
+    Greek,
+    /// The Devanagari script.
+    Devanagari,
+    /// The Thai script.
+    Thai,
     /// The Hebrew script.
     Hebrew,
     /// The Arabic script.
@@ -59,6 +67,10 @@ impl SampleScript {
             Script::Hiragana => return Some(Self::Hiragana),
             Script::Katakana => return Some(Self::Katakana),
             Script::Hangul => return Some(Self::Hangul),
+            Script::Cyrillic => return Some(Self::Cyrillic),
+            Script::Greek => return Some(Self::Greek),
+            Script::Devanagari => return Some(Self::Devanagari),
+            Script::Thai => return Some(Self::Thai),
             _ => (),
         }
         match u32::from(character) {
@@ -98,6 +110,10 @@ impl SampleScript {
             "Katakana" => Some(Self::Katakana),
             "Hangul" => Some(Self::Hangul),
             "Latin" => Some(Self::Latin),
+            "Cyrillic" => Some(Self::Cyrillic),
+            "Greek" => Some(Self::Greek),
+            "Devanagari" => Some(Self::Devanagari),
+            "Thai" => Some(Self::Thai),
             "Hebrew" => Some(Self::Hebrew),
             "Arabic" => Some(Self::Arabic),
             _ => None,
@@ -112,6 +128,10 @@ impl SampleScript {
             Self::Katakana => "Katakana",
             Self::Hangul => "Hangul",
             Self::Latin => "Latin",
+            Self::Cyrillic => "Cyrillic",
+            Self::Greek => "Greek",
+            Self::Devanagari => "Devanagari",
+            Self::Thai => "Thai",
             Self::Hebrew => "Hebrew",
             Self::Arabic => "Arabic",
         }
@@ -269,7 +289,8 @@ pub fn parse(source: &str) -> Result<SampleFile, String> {
                     SampleScript::from_name(name).ok_or_else(|| {
                         format!(
                             "sample.{key}: unknown script \"{name}\"; \
-                             the scripts are Latin, Hebrew and Arabic"
+                             supported scripts are Han, Hiragana, Katakana, Hangul, Latin, \
+                             Cyrillic, Greek, Devanagari, Thai, Hebrew and Arabic"
                         )
                     })
                 })
@@ -363,11 +384,11 @@ mod tests {
 
     #[test]
     fn errors_name_the_sample_and_the_fault() {
-        let unknown = parse("[sample.a]\nlabel = \"A\"\ntext = \"a\"\nscripts = [\"Greek\"]\n");
+        let unknown = parse("[sample.a]\nlabel = \"A\"\ntext = \"a\"\nscripts = [\"Ogham\"]\n");
         assert!(
             unknown
                 .unwrap_err()
-                .contains("sample.a: unknown script \"Greek\"")
+                .contains("sample.a: unknown script \"Ogham\"")
         );
         assert!(
             parse("[sample.a]\nlabel = \"A\"\n")
@@ -609,10 +630,90 @@ mod tests {
     fn scripts_of_characters() {
         assert_eq!(SampleScript::of('A'), Some(SampleScript::Latin));
         assert_eq!(SampleScript::of('é'), Some(SampleScript::Latin));
+        assert_eq!(SampleScript::of('Ж'), Some(SampleScript::Cyrillic));
+        assert_eq!(SampleScript::of('Ω'), Some(SampleScript::Greek));
+        assert_eq!(SampleScript::of('क'), Some(SampleScript::Devanagari));
+        assert_eq!(SampleScript::of('\u{094D}'), Some(SampleScript::Devanagari));
+        assert_eq!(SampleScript::of('ก'), Some(SampleScript::Thai));
+        assert_eq!(SampleScript::of('\u{0E48}'), Some(SampleScript::Thai));
         assert_eq!(SampleScript::of('ש'), Some(SampleScript::Hebrew));
         assert_eq!(SampleScript::of('\u{05B8}'), Some(SampleScript::Hebrew));
         assert_eq!(SampleScript::of('ك'), Some(SampleScript::Arabic));
         assert_eq!(SampleScript::of('7'), None);
         assert_eq!(SampleScript::of(' '), None);
+    }
+
+    #[test]
+    fn global_scripts_resolve_proof_samples_cleanly() {
+        let samples = default_samples();
+        for (script, ch, first_key, extra_keys) in [
+            (
+                SampleScript::Cyrillic,
+                'д',
+                "cyrillic-glyph-spacing",
+                &[
+                    "cyrillic-spacing",
+                    "cyrillic-pangram",
+                    "cyrillic-paragraph",
+                    "latin-cyrillic",
+                ][..],
+            ),
+            (
+                SampleScript::Greek,
+                'α',
+                "greek-glyph-spacing",
+                &[
+                    "greek-spacing",
+                    "greek-pangram",
+                    "greek-paragraph",
+                    "latin-greek",
+                ][..],
+            ),
+            (
+                SampleScript::Devanagari,
+                'क',
+                "devanagari-glyph-spacing",
+                &[
+                    "devanagari-shaping",
+                    "devanagari-pangram",
+                    "devanagari-paragraph",
+                    "latin-devanagari",
+                ][..],
+            ),
+            (
+                SampleScript::Thai,
+                'ก',
+                "thai-glyph-spacing",
+                &[
+                    "thai-shaping",
+                    "thai-pangram",
+                    "thai-paragraph",
+                    "latin-thai",
+                ][..],
+            ),
+        ] {
+            assert_eq!(SampleScript::from_name(script.name()), Some(script));
+            assert!(!script.has_vertical_proof());
+            assert_eq!(SampleScript::of(ch), Some(script));
+            let matched = keys(matching(&samples, Some(ch)));
+            assert_eq!(
+                matched.first().copied(),
+                Some(first_key),
+                "{}",
+                script.name()
+            );
+            for expected in extra_keys {
+                assert!(
+                    matched.contains(expected),
+                    "{}: missing {expected}",
+                    script.name()
+                );
+            }
+            let first = samples.iter().find(|s| s.key == first_key).unwrap();
+            assert!(first.uses_glyph(), "{first_key}");
+            let rendered = first.text_for(Some(ch)).unwrap();
+            assert!(rendered.contains(ch), "{rendered}");
+            assert!(!rendered.contains(GLYPH_PLACEHOLDER), "{rendered}");
+        }
     }
 }

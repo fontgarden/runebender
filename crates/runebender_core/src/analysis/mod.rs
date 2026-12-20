@@ -14,6 +14,7 @@ pub mod family_check;
 pub mod fontspector;
 pub mod glyph;
 pub mod google_fonts;
+pub mod kerning_audit;
 pub mod measure;
 pub mod report;
 pub mod spacing;
