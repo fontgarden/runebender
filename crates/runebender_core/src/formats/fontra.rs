@@ -28,24 +28,22 @@
 //! - Discrete axes open at their default value only, and sources at other values are skipped.
 //!   Cross-axis mappings are ignored.
 //! - Only the `kern` kerning table is read. Kerning groups come from the first source and
-//!   other UFO groups are dropped. Pair rows are written in sorted order, not file order.
+//!   other UFO groups are dropped.
 //! - Feature text comes from the first source only. Conditional substitutions are not read.
-//! - Font info, axes and source names edited in Runebender are not written back; of the
-//!   font data, only line metrics and the italic angle are.
-//! - `serde_json` here sorts object keys, so an edited glyph file comes back with its keys
-//!   in a different order. Unedited glyph files keep their original bytes.
+//! - Axis definitions edited in Runebender are not written back to `font-data.json`; font info,
+//!   units per em, source names, line metrics, and italic angles are merged in place.
 //! - Background images and the glyph-info columns after the code points are kept as they
 //!   were, but they cannot be edited.
 //! - Written folders have not yet been opened in Fontra itself.
 
+mod json_order;
 mod smart;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use kurbo::Affine;
-use serde::Serialize as _;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use super::foreign::{WorkingSource, close, same_anchors, same_shapes};
 use super::glyphs_import::{ConversionResult, ConvertedFile};
@@ -118,6 +116,7 @@ struct FontSource {
 /// What `font-data.json` says, read loosely so unknown keys survive a write-back.
 struct FontData {
     data: Value,
+    order: Option<json_order::JsonOrder>,
     units_per_em: f64,
     axes: Vec<Axis>,
     /// Discrete axes and their default values; only sources at the default are read.
@@ -133,6 +132,7 @@ impl FontData {
             .map_err(|error| format!("{}: {error}", path.display()))?;
         let data: Value =
             serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+        let order_tree = json_order::parse_order(&text);
         let order: SourceOrder =
             serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
         let mut warnings = Vec::new();
@@ -219,6 +219,7 @@ impl FontData {
         }
         Ok(Self {
             data,
+            order: order_tree,
             units_per_em,
             axes,
             fixed,
@@ -310,23 +311,23 @@ fn same_location(a: &BTreeMap<String, f64>, b: &BTreeMap<String, f64>) -> bool {
             .all(|((k, x), (l, y))| k == l && (x - y).abs() < 1e-6)
 }
 
-fn read_json(path: &Path) -> Result<Value, String> {
+fn read_json_with_order(path: &Path) -> Result<(Value, Option<json_order::JsonOrder>), String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+    let value =
+        serde_json::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))?;
+    Ok((value, json_order::parse_order(&text)))
+}
+
+#[cfg(test)]
+fn read_json(path: &Path) -> Result<Value, String> {
+    read_json_with_order(path).map(|(value, _)| value)
 }
 
 /// Serialize the way Fontra does: `json.dumps(indent=0, ensure_ascii=False)` and a newline.
+#[cfg(test)]
 fn fontra_json(value: &Value) -> String {
-    let mut out = Vec::new();
-    let formatter = serde_json::ser::PrettyFormatter::with_indent(b"");
-    let mut serializer = serde_json::Serializer::with_formatter(&mut out, formatter);
-    value
-        .serialize(&mut serializer)
-        .expect("a JSON value always serializes");
-    let mut text = String::from_utf8(out).expect("serde_json writes UTF-8");
-    text.push('\n');
-    text
+    json_order::serialize_preserving(value, None)
 }
 
 /// A whole number as an integer, so files read `500` rather than `500.0`.
@@ -388,10 +389,10 @@ impl GlyphInfo {
     }
 }
 
-/// Every glyph file in the folder, by glyph name: its path and contents.
-fn read_glyph_files(
-    folder: &Path,
-) -> Result<BTreeMap<String, (std::path::PathBuf, Value)>, String> {
+/// Every glyph file in the folder, by glyph name: its path, contents, and original JSON key order.
+type GlyphFileMap = BTreeMap<String, (std::path::PathBuf, Value, Option<json_order::JsonOrder>)>;
+
+fn read_glyph_files(folder: &Path) -> Result<GlyphFileMap, String> {
     let mut glyphs = BTreeMap::new();
     let directory = folder.join(GLYPHS);
     let Ok(entries) = std::fs::read_dir(&directory) else {
@@ -410,12 +411,12 @@ fn read_glyph_files(
         {
             return Err(format!("expected a regular glyph file: {}", path.display()));
         }
-        let glyph = read_json(&path)?;
+        let (glyph, order) = read_json_with_order(&path)?;
         let name = glyph["name"].as_str().map_or_else(
             || file_name_to_string(&path.file_stem().unwrap_or_default().to_string_lossy()),
             str::to_owned,
         );
-        glyphs.insert(name, (path, glyph));
+        glyphs.insert(name, (path, glyph, order));
     }
     Ok(glyphs)
 }
@@ -643,6 +644,16 @@ fn sub_layer_name<'a>(key: &'a str, layer: &str) -> Option<&'a str> {
         .filter(|name| !name.is_empty())
 }
 
+fn fontra_point_id(contour_index: usize, point_index: usize) -> Option<norad::Identifier> {
+    norad::Identifier::new(&format!("fontra-c{contour_index}-p{point_index}")).ok()
+}
+
+fn parse_fontra_point_id(identifier: &str) -> Option<(usize, usize)> {
+    let rest = identifier.strip_prefix("fontra-c")?;
+    let (contour, point) = rest.split_once("-p")?;
+    Some((contour.parse().ok()?, point.parse().ok()?))
+}
+
 fn read_layer(
     name: &str,
     glyph: &Value,
@@ -652,7 +663,7 @@ fn read_layer(
     let mut out = norad::Glyph::new(name);
     out.width = glyph["xAdvance"].as_f64().unwrap_or_default();
     out.codepoints = codepoints.iter().copied().collect();
-    for (points, closed) in read_contours(&glyph["path"]) {
+    for (contour_index, (points, closed)) in read_contours(&glyph["path"]).into_iter().enumerate() {
         let count = points.len();
         let contour: Vec<norad::ContourPoint> = points
             .iter()
@@ -667,7 +678,14 @@ fn read_layer(
                         Kind::On => norad::PointType::Line,
                     },
                 };
-                norad::ContourPoint::new(x, y, typ, smooth, None, None)
+                norad::ContourPoint::new(
+                    x,
+                    y,
+                    typ,
+                    smooth,
+                    None,
+                    fontra_point_id(contour_index, index),
+                )
             })
             .collect();
         if !contour.is_empty() {
@@ -710,8 +728,136 @@ fn read_layer(
     Ok(out)
 }
 
-/// Encode changed geometry, including the original payloads bound to edited components.
-fn write_path(glyph: &norad::Glyph) -> Value {
+fn off_curve_kind(points: &[norad::ContourPoint], closed: bool, index: usize) -> Kind {
+    let count = points.len();
+    let next_on = (1..=count)
+        .map(|step| index + step)
+        .filter(|&at| closed || at < count)
+        .map(|at| &points[at % count])
+        .find(|point| point.typ != norad::PointType::OffCurve)
+        .map(|point| point.typ);
+    match next_on {
+        Some(norad::PointType::QCurve) | None => Kind::Quad,
+        _ => Kind::Cubic,
+    }
+}
+
+fn is_packed_path(original_path: &Value) -> bool {
+    original_path.get("contours").is_none()
+        && (original_path.get("coordinates").is_some()
+            || original_path.get("pointTypes").is_some()
+            || original_path.get("contourInfo").is_some())
+}
+
+fn write_packed_path(original_path: &Value, glyph: &norad::Glyph) -> Value {
+    let orig_contour_info = original_path
+        .get("contourInfo")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let orig_attrs = original_path
+        .get("pointAttributes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice);
+    let mut flat_offsets: Vec<(usize, usize)> = Vec::with_capacity(orig_contour_info.len());
+    let mut start = 0_usize;
+    for info in orig_contour_info {
+        let Some(end) = info["endPoint"]
+            .as_u64()
+            .and_then(|end| usize::try_from(end).ok())
+        else {
+            flat_offsets.push((start, 0));
+            continue;
+        };
+        if end < start {
+            flat_offsets.push((start, 0));
+            continue;
+        }
+        flat_offsets.push((start, end - start + 1));
+        start = end + 1;
+    }
+
+    let mut coordinates: Vec<Value> = Vec::new();
+    let mut point_types: Vec<Value> = Vec::new();
+    let mut contour_info: Vec<Value> = Vec::new();
+    let mut point_attributes: Vec<Value> = Vec::new();
+    let mut any_attrs = false;
+    let mut flat_index = 0_usize;
+
+    for contour in &glyph.contours {
+        let points = &contour.points;
+        if points.is_empty() {
+            continue;
+        }
+        let closed = points
+            .first()
+            .is_some_and(|point| point.typ != norad::PointType::Move);
+        let source_contour = points
+            .iter()
+            .find_map(|point| parse_fontra_point_id(point.identifier()?.as_str()).map(|(c, _)| c));
+        for (index, point) in points.iter().enumerate() {
+            coordinates.push(number(point.x));
+            coordinates.push(number(point.y));
+            let flags = if point.typ == norad::PointType::OffCurve {
+                match off_curve_kind(points, closed, index) {
+                    Kind::Quad => 1_i64,
+                    Kind::Cubic | Kind::On => 2_i64,
+                }
+            } else if point.smooth {
+                0x08_i64
+            } else {
+                0_i64
+            };
+            point_types.push(json!(flags));
+            let preserved_attr = point
+                .identifier()
+                .and_then(|id| parse_fontra_point_id(id.as_str()))
+                .and_then(|(ci, pi)| {
+                    let &(offset, len) = flat_offsets.get(ci)?;
+                    (pi < len)
+                        .then(|| orig_attrs.and_then(|attrs| attrs.get(offset + pi)).cloned())
+                        .flatten()
+                })
+                .unwrap_or(Value::Null);
+            if !preserved_attr.is_null() {
+                any_attrs = true;
+            }
+            point_attributes.push(preserved_attr);
+            flat_index += 1;
+        }
+        let mut info_obj = source_contour
+            .and_then(|ci| orig_contour_info.get(ci))
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        info_obj.insert("endPoint".into(), json!(flat_index - 1));
+        info_obj.insert("isClosed".into(), closed.into());
+        contour_info.push(Value::Object(info_obj));
+    }
+
+    let mut path_obj = original_path.as_object().cloned().unwrap_or_default();
+    path_obj.insert("coordinates".into(), Value::Array(coordinates));
+    path_obj.insert("pointTypes".into(), Value::Array(point_types));
+    path_obj.insert("contourInfo".into(), Value::Array(contour_info));
+    if any_attrs {
+        path_obj.insert("pointAttributes".into(), Value::Array(point_attributes));
+    } else {
+        path_obj.remove("pointAttributes");
+    }
+    Value::Object(path_obj)
+}
+
+/// Encode changed geometry while preserving native per-point and per-contour fields through
+/// point identities, and retaining Fontra's packed path representation when originally used.
+fn write_path(original_path: &Value, glyph: &norad::Glyph) -> Value {
+    if is_packed_path(original_path) {
+        return write_packed_path(original_path, glyph);
+    }
+    let orig_contours = original_path
+        .get("contours")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let contours: Vec<Value> = glyph
         .contours
         .iter()
@@ -720,26 +866,41 @@ fn write_path(glyph: &norad::Glyph) -> Value {
             let closed = points
                 .first()
                 .is_some_and(|point| point.typ != norad::PointType::Move);
-            let next_on = |index: usize| {
-                let count = points.len();
-                (1..=count)
-                    .map(|step| index + step)
-                    .filter(|&at| closed || at < count)
-                    .map(|at| &points[at % count])
-                    .find(|point| point.typ != norad::PointType::OffCurve)
-                    .map(|point| point.typ)
-            };
-            let points: Vec<Value> = points
+            let source_contour = points.iter().find_map(|point| {
+                parse_fontra_point_id(point.identifier()?.as_str()).map(|(c, _)| c)
+            });
+            let encoded_points: Vec<Value> = points
                 .iter()
                 .enumerate()
                 .map(|(index, point)| {
-                    let mut out = Map::new();
-                    out.insert("x".into(), number(point.x));
-                    out.insert("y".into(), number(point.y));
+                    let previous = point
+                        .identifier()
+                        .and_then(|id| parse_fontra_point_id(id.as_str()))
+                        .and_then(|(ci, pi)| {
+                            orig_contours
+                                .get(ci)?
+                                .get("points")?
+                                .as_array()?
+                                .get(pi)
+                                .and_then(Value::as_object)
+                        });
+                    let mut out = previous.cloned().unwrap_or_default();
+                    for (key, value) in [("x", point.x), ("y", point.y)] {
+                        if previous.is_none()
+                            || !close(
+                                out.get(key).and_then(Value::as_f64).unwrap_or_default(),
+                                value,
+                            )
+                        {
+                            out.insert(key.into(), number(value));
+                        }
+                    }
+                    out.remove("type");
+                    out.remove("smooth");
                     if point.typ == norad::PointType::OffCurve {
-                        let kind = match next_on(index) {
-                            Some(norad::PointType::QCurve) | None => "quad",
-                            _ => "cubic",
+                        let kind = match off_curve_kind(points, closed, index) {
+                            Kind::Quad => "quad",
+                            Kind::Cubic | Kind::On => "cubic",
                         };
                         out.insert("type".into(), kind.into());
                     } else if point.smooth {
@@ -748,10 +909,19 @@ fn write_path(glyph: &norad::Glyph) -> Value {
                     Value::Object(out)
                 })
                 .collect();
-            json!({"points": points, "isClosed": closed})
+            let mut contour_obj = source_contour
+                .and_then(|ci| orig_contours.get(ci))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            contour_obj.insert("points".into(), Value::Array(encoded_points));
+            contour_obj.insert("isClosed".into(), closed.into());
+            Value::Object(contour_obj)
         })
         .collect();
-    json!({ "contours": contours })
+    let mut path_obj = original_path.as_object().cloned().unwrap_or_default();
+    path_obj.insert("contours".into(), Value::Array(contours));
+    Value::Object(path_obj)
 }
 
 /// Keep native fields on anchors matched by name, consuming each original at most once.
@@ -828,7 +998,7 @@ fn merge_layer(glyph: &mut Value, layer: &str, name: &str, edited: &norad::Glyph
         target["xAdvance"] = number(edited.width);
     }
     if shapes_changed {
-        target["path"] = write_path(edited);
+        target["path"] = write_path(&target["path"], edited);
     }
     if components_changed {
         target["components"] = components.into();
@@ -838,13 +1008,26 @@ fn merge_layer(glyph: &mut Value, layer: &str, name: &str, edited: &norad::Glyph
     }
 }
 
-/// One kerning table: groups on each side, the source identifiers, and values by pair.
-#[derive(Clone, Default, PartialEq)]
+/// One kerning table: groups on each side, the source identifiers, values by pair,
+/// and original file row order for minimal-diff write-back.
+#[derive(Clone, Default)]
 struct KernTable {
     groups1: BTreeMap<String, Vec<String>>,
     groups2: BTreeMap<String, Vec<String>>,
     sources: Vec<String>,
     values: BTreeMap<(String, String), Vec<Option<f64>>>,
+    groups1_order: Vec<String>,
+    groups2_order: Vec<String>,
+    pair_order: Vec<(String, String)>,
+}
+
+impl PartialEq for KernTable {
+    fn eq(&self, other: &Self) -> bool {
+        self.groups1 == other.groups1
+            && self.groups2 == other.groups2
+            && self.sources == other.sources
+            && self.values == other.values
+    }
 }
 
 /// `kerning.csv`: tables by type, in file order.
@@ -906,19 +1089,27 @@ fn read_kerning(folder: &Path) -> Result<Vec<(String, KernTable)>, String> {
                 };
                 match section {
                     "groups1" => {
+                        if !table.groups1.contains_key(&row[0]) {
+                            table.groups1_order.push(row[0].clone());
+                        }
                         table.groups1.insert(row[0].clone(), row[1..].to_vec());
                     }
                     "groups2" => {
+                        if !table.groups2.contains_key(&row[0]) {
+                            table.groups2_order.push(row[0].clone());
+                        }
                         table.groups2.insert(row[0].clone(), row[1..].to_vec());
                     }
                     "values" if row.len() >= 2 => {
+                        let key = (row[0].clone(), row[1].clone());
+                        if !table.values.contains_key(&key) {
+                            table.pair_order.push(key.clone());
+                        }
                         let values = row[2..]
                             .iter()
                             .map(|cell| cell.trim().parse::<f64>().ok())
                             .collect();
-                        table
-                            .values
-                            .insert((row[0].clone(), row[1].clone()), values);
+                        table.values.insert(key, values);
                     }
                     _ => {}
                 }
@@ -974,14 +1165,31 @@ fn write_kerning(tables: &[(String, KernTable)], crlf: bool) -> Result<String, S
         rows.push(vec!["TYPE".into()]);
         rows.push(vec![kind.clone()]);
         rows.push(vec![]);
-        for (label, groups) in [("GROUPS1", &table.groups1), ("GROUPS2", &table.groups2)] {
+        for (label, groups, order) in [
+            ("GROUPS1", &table.groups1, &table.groups1_order),
+            ("GROUPS2", &table.groups2, &table.groups2_order),
+        ] {
             rows.push(vec![label.into()]);
+            let mut emitted = std::collections::HashSet::with_capacity(groups.len());
+            for name in order {
+                if let Some(members) = groups.get(name)
+                    && emitted.insert(name.as_str())
+                {
+                    rows.push(
+                        std::iter::once(name.clone())
+                            .chain(members.iter().cloned())
+                            .collect(),
+                    );
+                }
+            }
             for (name, members) in groups {
-                rows.push(
-                    std::iter::once(name.clone())
-                        .chain(members.iter().cloned())
-                        .collect(),
-                );
+                if emitted.insert(name.as_str()) {
+                    rows.push(
+                        std::iter::once(name.clone())
+                            .chain(members.iter().cloned())
+                            .collect(),
+                    );
+                }
             }
             rows.push(vec![]);
         }
@@ -992,7 +1200,10 @@ fn write_kerning(tables: &[(String, KernTable)], crlf: bool) -> Result<String, S
                 .chain(table.sources.iter().cloned())
                 .collect(),
         );
-        for ((left, right), values) in &table.values {
+        let mut emitted_pairs = std::collections::HashSet::with_capacity(table.values.len());
+        let push_pair = |rows: &mut Vec<Vec<String>>,
+                         (left, right): &(String, String),
+                         values: &[Option<f64>]| {
             let cells = values.iter().map(|value| {
                 value.map_or_else(String::new, |value| match number(value) {
                     Value::Number(number) => number.to_string(),
@@ -1005,6 +1216,18 @@ fn write_kerning(tables: &[(String, KernTable)], crlf: bool) -> Result<String, S
                     .chain(cells)
                     .collect(),
             );
+        };
+        for pair in &table.pair_order {
+            if let Some(values) = table.values.get(pair)
+                && emitted_pairs.insert((pair.0.as_str(), pair.1.as_str()))
+            {
+                push_pair(&mut rows, pair, values);
+            }
+        }
+        for (pair, values) in &table.values {
+            if emitted_pairs.insert((pair.0.as_str(), pair.1.as_str())) {
+                push_pair(&mut rows, pair, values);
+            }
         }
     }
     csv_text(&rows, crlf)
@@ -1131,7 +1354,7 @@ pub fn to_ufo_files(folder: &Path) -> Result<ConversionResult, String> {
             ufo.features.clone_from(&features);
             let mut imported = Vec::new();
             for name in &order {
-                let Some((_, glyph)) = glyph_files.get(*name) else {
+                let Some((_, glyph, _)) = glyph_files.get(*name) else {
                     continue;
                 };
                 let Some(layer_name) = font.layer_for(glyph, source) else {
@@ -1266,7 +1489,7 @@ pub fn to_ufo_files(folder: &Path) -> Result<ConversionResult, String> {
         }
         let skipped = glyph_files
             .iter()
-            .flat_map(|(name, (_, glyph))| {
+            .flat_map(|(name, (_, glyph, _))| {
                 glyph["layers"]
                     .as_object()
                     .into_iter()
@@ -1434,14 +1657,85 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
         })
         .collect::<Result<_, _>>()?;
 
-    // Line metrics and italic angle, per source.
+    // Font-wide metadata (`unitsPerEm`, `fontInfo`) from the first source, plus per-source names,
+    // line metrics, and italic angles.
     let mut data = font.data.clone();
+    if let Some((_, first)) = font_sources.first() {
+        let info = &first.font.font_info;
+        if let Some(upm) = info.units_per_em.map(|value| value.as_f64())
+            && !close(data["unitsPerEm"].as_f64().unwrap_or(1000.0), upm)
+        {
+            data["unitsPerEm"] = number(upm);
+        }
+        let text_fields: [(&str, Option<&str>); 10] = [
+            ("copyright", info.copyright.as_deref()),
+            ("trademark", info.trademark.as_deref()),
+            ("designer", info.open_type_name_designer.as_deref()),
+            ("designerURL", info.open_type_name_designer_url.as_deref()),
+            ("manufacturer", info.open_type_name_manufacturer.as_deref()),
+            (
+                "manufacturerURL",
+                info.open_type_name_manufacturer_url.as_deref(),
+            ),
+            ("licenseDescription", info.open_type_name_license.as_deref()),
+            ("licenseInfoURL", info.open_type_name_license_url.as_deref()),
+            ("description", info.open_type_name_description.as_deref()),
+            ("vendorID", info.open_type_os2_vendor_id.as_deref()),
+        ];
+        for (key, value) in text_fields {
+            let current = data["fontInfo"][key].as_str();
+            if current != value {
+                match value {
+                    Some(text) => {
+                        if !data["fontInfo"].is_object() {
+                            data["fontInfo"] = json!({});
+                        }
+                        data["fontInfo"][key] = Value::String(text.to_owned());
+                    }
+                    None => {
+                        if let Some(obj) = data["fontInfo"].as_object_mut() {
+                            obj.remove(key);
+                        }
+                    }
+                }
+            }
+        }
+        for (key, value) in [
+            ("versionMajor", info.version_major.map(i64::from)),
+            ("versionMinor", info.version_minor.map(i64::from)),
+        ] {
+            let current = data["fontInfo"][key].as_i64();
+            if current != value {
+                match value {
+                    Some(version) => {
+                        if !data["fontInfo"].is_object() {
+                            data["fontInfo"] = json!({});
+                        }
+                        data["fontInfo"][key] = json!(version);
+                    }
+                    None => {
+                        if let Some(obj) = data["fontInfo"].as_object_mut() {
+                            obj.remove(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (source, working) in &font_sources {
         if source.id.is_empty() {
             continue;
         }
         let entry = &mut data["sources"][&source.id];
         let info = &working.font.font_info;
+        if let Some(style_name) = info
+            .style_name
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            && entry["name"].as_str() != Some(style_name)
+        {
+            entry["name"] = Value::String(style_name.to_owned());
+        }
         for (key, value) in [
             ("ascender", info.ascender),
             ("descender", info.descender),
@@ -1461,7 +1755,10 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
         }
     }
     if data != font.data {
-        write_text(&stage.join(FONT_DATA), &fontra_json(&data))?;
+        write_text(
+            &stage.join(FONT_DATA),
+            &json_order::serialize_preserving(&data, font.order.as_ref()),
+        )?;
         font.data = data;
     }
 
@@ -1509,8 +1806,23 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
         .iter()
         .map(|(name, _, rest)| (name.as_str(), rest))
         .collect();
-    let mut names: Vec<&str> = order.clone();
-    names.sort_unstable();
+    let active_names: std::collections::HashSet<&str> = order.iter().copied().collect();
+    let mut names: Vec<&str> = Vec::with_capacity(order.len());
+    let mut emitted_names = std::collections::HashSet::with_capacity(order.len());
+    for (existing_name, _, _) in &info.rows {
+        if active_names.contains(existing_name.as_str())
+            && emitted_names.insert(existing_name.as_str())
+        {
+            names.push(existing_name.as_str());
+        }
+    }
+    let mut added: Vec<&str> = order
+        .iter()
+        .copied()
+        .filter(|name| emitted_names.insert(name))
+        .collect();
+    added.sort_unstable();
+    names.extend(added);
     let mut rows = vec![info.header.clone()];
     for name in names {
         let mut row = vec![
@@ -1541,12 +1853,13 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
     // Glyph files: replace changed layers, add new glyphs and sources, drop removed glyphs.
     let mut files = read_glyph_files(stage)?;
     for name in &order {
-        let (path, mut glyph) = files.remove(*name).unwrap_or_else(|| {
+        let (path, mut glyph, glyph_order) = files.remove(*name).unwrap_or_else(|| {
             (
                 stage
                     .join(GLYPHS)
                     .join(format!("{}.json", string_to_file_name(name))),
                 json!({"name": name, "sources": [], "layers": {}}),
+                None,
             )
         });
         let before = glyph.clone();
@@ -1628,10 +1941,13 @@ pub fn write_back(original: &Path, sources: &[WorkingSource], stage: &Path) -> R
             }
         }
         if glyph != before {
-            write_text(&path, &fontra_json(&glyph))?;
+            write_text(
+                &path,
+                &json_order::serialize_preserving(&glyph, glyph_order.as_ref()),
+            )?;
         }
     }
-    for (name, (path, _)) in files {
+    for (name, (path, _, _)) in files {
         if !imported
             .iter()
             .all(|names| names.get(name.as_str()) == Some(&false))
@@ -2231,6 +2547,291 @@ mod tests {
             reread[0].font.get_glyph("A").unwrap(),
             sources[0].font.get_glyph("A").unwrap()
         ));
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    #[test]
+    fn json_key_order_is_preserved_for_glyph_and_font_data_edits() {
+        let folder = fixture("key-order");
+        let original_glyph = concat!(
+            "{\n",
+            "\"name\": \"A\",\n",
+            "\"sources\": [\n",
+            "{\n",
+            "\"name\": \"Light\",\n",
+            "\"locationBase\": \"light\",\n",
+            "\"layerName\": \"light\",\n",
+            "\"location\": {}\n",
+            "},\n",
+            "{\n",
+            "\"name\": \"Bold\",\n",
+            "\"locationBase\": \"bold\",\n",
+            "\"layerName\": \"bold\",\n",
+            "\"location\": {}\n",
+            "}\n",
+            "],\n",
+            "\"layers\": {\n",
+            "\"light\": {\n",
+            "\"glyph\": {\n",
+            "\"xAdvance\": 500,\n",
+            "\"path\": {\n",
+            "\"contours\": [\n",
+            "{\n",
+            "\"points\": [\n",
+            "{\"x\": 0, \"y\": 0}\n",
+            "],\n",
+            "\"isClosed\": true\n",
+            "}\n",
+            "]\n",
+            "},\n",
+            "\"customData\": {\n",
+            "\"zKey\": 1,\n",
+            "\"aKey\": 2\n",
+            "}\n",
+            "}\n",
+            "},\n",
+            "\"bold\": {\n",
+            "\"glyph\": {\n",
+            "\"xAdvance\": 600,\n",
+            "\"path\": {\n",
+            "\"contours\": []\n",
+            "}\n",
+            "}\n",
+            "}\n",
+            "}\n",
+            "}\n",
+        );
+        // Normalize original with Fontra indent=0 formatting while keeping exact non-alphabetical key order.
+        let order = json_order::parse_order(original_glyph).unwrap();
+        let value: Value = serde_json::from_str(original_glyph).unwrap();
+        let canonical_glyph = json_order::serialize_preserving(&value, Some(&order));
+        write_text(&folder.join("glyphs/A^1.json"), &canonical_glyph).unwrap();
+
+        let result = to_ufo_files(&folder).unwrap();
+        let mut sources = load(&result, &folder.with_file_name("out"));
+        sources[0]
+            .font
+            .default_layer_mut()
+            .get_glyph_mut("A")
+            .unwrap()
+            .width = 515.0;
+
+        let stage = folder.with_file_name("Saved.fontra");
+        write_back(&folder, &sources, &stage).unwrap();
+
+        let saved_text = std::fs::read_to_string(stage.join("glyphs/A^1.json")).unwrap();
+        let diff_lines = canonical_glyph
+            .lines()
+            .zip(saved_text.lines())
+            .filter(|(a, b)| a != b)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            canonical_glyph.lines().count(),
+            saved_text.lines().count(),
+            "{saved_text}"
+        );
+        assert_eq!(
+            diff_lines,
+            vec![("\"xAdvance\": 500,", "\"xAdvance\": 515,")],
+            "width edit should change only the xAdvance line"
+        );
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    #[test]
+    fn point_metadata_survives_outline_edits_and_splits_in_unpacked_and_packed_paths() {
+        let folder = fixture("point-meta");
+        // Unpacked contours path with per-point attrs and custom contour key in light,
+        // and packed path with pointAttributes in bold.
+        let glyph = json!({
+            "name": "A",
+            "sources": [
+                {"name": "Light", "locationBase": "light", "layerName": "light", "location": {}},
+                {"name": "Bold", "locationBase": "bold", "layerName": "bold", "location": {}}
+            ],
+            "layers": {
+                "light": {
+                    "glyph": {
+                        "xAdvance": 500,
+                        "path": {
+                            "contours": [{
+                                "points": [
+                                    {"x": 0, "y": 0, "attrs": {"corner": "round", "radius": 12}},
+                                    {"x": 100, "y": 0, "customTag": "stem"},
+                                    {"x": 100, "y": 700},
+                                    {"x": 0, "y": 700, "attrs": {"top": true}}
+                                ],
+                                "isClosed": true,
+                                "customContour": "kept"
+                            }],
+                            "customPath": 9
+                        }
+                    }
+                },
+                "bold": {
+                    "glyph": {
+                        "xAdvance": 600,
+                        "path": {
+                            "coordinates": [0, 0, 120, 0, 120, 700, 0, 700],
+                            "pointTypes": [0, 0, 0, 0],
+                            "contourInfo": [{"endPoint": 3, "isClosed": true, "extra": "ok"}],
+                            "pointAttributes": [
+                                {"corner": "bold"},
+                                null,
+                                {"peak": 1},
+                                null
+                            ]
+                        }
+                    }
+                }
+            }
+        });
+        write_text(&folder.join("glyphs/A^1.json"), &fontra_json(&glyph)).unwrap();
+
+        let result = to_ufo_files(&folder).unwrap();
+        let mut sources = load(&result, &folder.with_file_name("out"));
+
+        // Move a point and insert a new point into the unpacked light contour (simulating a split).
+        let light_a = sources[0]
+            .font
+            .default_layer_mut()
+            .get_glyph_mut("A")
+            .unwrap();
+        light_a.contours[0].points[0].x = 15.0;
+        light_a.contours[0].points.insert(
+            2,
+            norad::ContourPoint::new(100.0, 350.0, norad::PointType::Line, false, None, None),
+        );
+
+        // Move a point and insert a new point into the packed bold contour.
+        let bold_a = sources[2]
+            .font
+            .default_layer_mut()
+            .get_glyph_mut("A")
+            .unwrap();
+        bold_a.contours[0].points[0].x = 20.0;
+        bold_a.contours[0].points.insert(
+            1,
+            norad::ContourPoint::new(60.0, 0.0, norad::PointType::Line, false, None, None),
+        );
+
+        let stage = folder.with_file_name("Saved.fontra");
+        write_back(&folder, &sources, &stage).unwrap();
+
+        let saved = read_json(&stage.join("glyphs/A^1.json")).unwrap();
+        // Unpacked path preserved per-point metadata, custom contour field, and custom path field.
+        let light_path = &saved["layers"]["light"]["glyph"]["path"];
+        assert_eq!(light_path["customPath"], 9);
+        assert_eq!(light_path["contours"][0]["customContour"], "kept");
+        let pts = light_path["contours"][0]["points"].as_array().unwrap();
+        assert_eq!(pts.len(), 5);
+        assert_eq!(pts[0]["x"], 15);
+        assert_eq!(pts[0]["attrs"], json!({"corner": "round", "radius": 12}));
+        assert_eq!(pts[1]["customTag"], "stem");
+        assert!(pts[2].get("attrs").is_none());
+        assert_eq!(pts[4]["attrs"], json!({"top": true}));
+
+        // Packed path stayed packed and preserved pointAttributes on surviving points.
+        let bold_path = &saved["layers"]["bold"]["glyph"]["path"];
+        assert!(bold_path.get("contours").is_none());
+        assert_eq!(bold_path["coordinates"][0], 20);
+        assert_eq!(bold_path["contourInfo"][0]["endPoint"], 4);
+        assert_eq!(bold_path["contourInfo"][0]["extra"], "ok");
+        assert_eq!(
+            bold_path["pointAttributes"],
+            json!([{"corner": "bold"}, null, null, {"peak": 1}, null])
+        );
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    #[test]
+    fn font_info_units_per_em_and_source_names_round_trip_in_font_data() {
+        let folder = fixture("font-data-rt");
+        let result = to_ufo_files(&folder).unwrap();
+        let mut sources = load(&result, &folder.with_file_name("out"));
+
+        sources[0].font.font_info.units_per_em =
+            norad::fontinfo::NonNegativeIntegerOrFloat::new(2000.0);
+        sources[0].font.font_info.copyright = Some("Copyright 2026 Runebender".into());
+        sources[0].font.font_info.open_type_name_designer = Some("Type Designer".into());
+        sources[0].font.font_info.open_type_os2_vendor_id = Some("GOOG".into());
+        sources[0].font.font_info.version_major = Some(2);
+        sources[0].font.font_info.version_minor = Some(5);
+        sources[2].font.font_info.style_name = Some("ExtraBold".into());
+
+        let stage = folder.with_file_name("Saved.fontra");
+        write_back(&folder, &sources, &stage).unwrap();
+
+        let saved = read_json(&stage.join(FONT_DATA)).unwrap();
+        assert_eq!(saved["unitsPerEm"], 2000);
+        assert_eq!(saved["fontInfo"]["copyright"], "Copyright 2026 Runebender");
+        assert_eq!(saved["fontInfo"]["designer"], "Type Designer");
+        assert_eq!(saved["fontInfo"]["vendorID"], "GOOG");
+        assert_eq!(saved["fontInfo"]["versionMajor"], 2);
+        assert_eq!(saved["fontInfo"]["versionMinor"], 5);
+        assert_eq!(saved["sources"]["bold"]["name"], "ExtraBold");
+
+        let reread = load(
+            &to_ufo_files(&stage).unwrap(),
+            &folder.with_file_name("again"),
+        );
+        assert_eq!(
+            reread[0].font.font_info.copyright.as_deref(),
+            Some("Copyright 2026 Runebender")
+        );
+        assert_eq!(
+            reread[2].font.font_info.style_name.as_deref(),
+            Some("ExtraBold")
+        );
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
+    }
+
+    #[test]
+    fn kerning_and_glyph_info_preserve_original_row_order_on_edits() {
+        let folder = fixture("csv-order");
+        // Write non-alphabetical glyph-info.csv and kerning.csv.
+        let orig_info = "glyph name;code points\nAacute;U+00C1\nA;U+0041\n";
+        write_text(&folder.join(GLYPH_INFO), orig_info).unwrap();
+        let orig_kern = concat!(
+            "TYPE\n",
+            "kern\n",
+            "\n",
+            "GROUPS1\n",
+            "Z;Aacute\n",
+            "A;A\n",
+            "\n",
+            "GROUPS2\n",
+            "\n",
+            "VALUES\n",
+            "side1;side2;light;regular;bold\n",
+            "@Z;A;-15;;-25\n",
+            "@A;A;-10;;-30\n",
+        );
+        write_text(&folder.join(KERNING), orig_kern).unwrap();
+
+        let result = to_ufo_files(&folder).unwrap();
+        let mut sources = load(&result, &folder.with_file_name("out"));
+        // Edit just one kerning value and add one new glyph.
+        sources[2]
+            .font
+            .kerning
+            .get_mut("public.kern1.A")
+            .unwrap()
+            .insert(norad::Name::new("A").unwrap(), -35.0);
+        let mut b = norad::Glyph::new("B");
+        b.codepoints = ['B'].into_iter().collect();
+        sources[0].font.default_layer_mut().insert_glyph(b);
+
+        let stage = folder.with_file_name("Saved.fontra");
+        write_back(&folder, &sources, &stage).unwrap();
+
+        let saved_info = std::fs::read_to_string(stage.join(GLYPH_INFO)).unwrap();
+        assert_eq!(
+            saved_info,
+            "glyph name;code points\nAacute;U+00C1\nA;U+0041\nB;U+0042\n"
+        );
+        let saved_kern = std::fs::read_to_string(stage.join(KERNING)).unwrap();
+        assert_eq!(saved_kern, orig_kern.replace("-30", "-35"));
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 }

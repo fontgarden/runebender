@@ -8,7 +8,6 @@ The final section records substantial questions that still need a reproducer or 
 
 - Extend interrupted multi-master save recovery to platforms outside Linux and macOS.
   Native [publication] uses a durable forward-recovery journal on Linux and macOS.
-- Preserve native per-point fields through outline edits. [Fontra write-back] rebuilds the native path when shapes change, so add a fixture with identifiable point metadata and verify that editing or splitting a contour retains fields on surviving points.
 
 ## Text, drawing, and accessibility
 
@@ -35,6 +34,5 @@ The final section records substantial questions that still need a reproducer or 
 - Recheck the [audit’s local tooling and file-handling findings](archive/AUDIT-2026-11-09.md#3-security) against the current code before treating individual reports as open defects.
 
 [Publication]: ../crates/runebender_core/src/font/persistence/mod.rs
-[Fontra write-back]: ../crates/runebender_core/src/formats/fontra.rs
 [Context samples]: ../crates/runebender_core/src/text/contexts.rs
 [The grid]: ../src/application/views/modes/glyph_grid.rs
