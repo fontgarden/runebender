@@ -81,6 +81,22 @@ struct SaveAsPlan {
 }
 
 impl Project {
+    /// Read a copy of the Designspace `lib` dictionary, when this project has a Designspace.
+    pub fn document_designspace_lib(&self) -> Option<plist::Dictionary> {
+        self.document_designspace()?
+            .to_norad()
+            .ok()
+            .map(|doc| doc.lib)
+    }
+
+    /// Read a copy of one source UFO's `lib.plist` dictionary by stable identity.
+    pub fn document_source_lib(&self, source: SourceId) -> Option<plist::Dictionary> {
+        self.variable
+            .source_formats
+            .get(&source)
+            .map(|format| format.to_ufo_template().lib)
+    }
+
     /// Resolve every file read by this document's relative OpenType feature includes.
     ///
     /// Paths are normalized against each source UFO and include nested dependencies. Hosts use
@@ -505,6 +521,117 @@ fn remove_path_any(path: &Path) -> Result<(), String> {
     result.map_err(|error| format!("{}: {error}", path.display()))
 }
 
+const BOOKMARKS_LIB_KEY: &str = "com.runebender.bookmarks";
+const GLYPH_STATUS_LIB_KEY: &str = "com.runebender.glyphStatus";
+
+fn plist_f64(value: &plist::Value) -> Option<f64> {
+    value
+        .as_real()
+        .or_else(|| value.as_signed_integer().map(|v| v as f64))
+        .or_else(|| value.as_unsigned_integer().map(|v| v as f64))
+        .filter(|v| v.is_finite())
+}
+
+fn parse_bookmarks_from_lib(lib: &plist::Dictionary) -> BTreeMap<String, Bookmark> {
+    let Some(entries) = lib.get(BOOKMARKS_LIB_KEY).and_then(plist::Value::as_array) else {
+        return BTreeMap::new();
+    };
+    let mut bookmarks = BTreeMap::new();
+    for entry in entries {
+        let Some(dict) = entry.as_dictionary() else {
+            continue;
+        };
+        let Some(name) = dict
+            .get("name")
+            .and_then(plist::Value::as_string)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let mut at = BTreeMap::new();
+        if let Some(loc_dict) = dict.get("location").and_then(plist::Value::as_dictionary) {
+            for (tag, val) in loc_dict {
+                if let Some(coord) = plist_f64(val) {
+                    at.insert(tag.clone(), clean_f64(coord));
+                }
+            }
+        }
+        let coverage = if dict
+            .get("coverage")
+            .and_then(plist::Value::as_string)
+            .is_some_and(|raw| raw.trim().eq_ignore_ascii_case("sparse"))
+        {
+            BookmarkCoverage::Sparse
+        } else {
+            BookmarkCoverage::Full
+        };
+        bookmarks.insert(name.to_owned(), Bookmark { at, coverage });
+    }
+    bookmarks
+}
+
+fn read_lilufo_bookmarks(
+    project: &Project,
+    default_source_id: SourceId,
+) -> BTreeMap<String, Bookmark> {
+    if let Some(lib) = project.document_designspace_lib() {
+        let bookmarks = parse_bookmarks_from_lib(&lib);
+        if !bookmarks.is_empty() {
+            return bookmarks;
+        }
+    }
+    project
+        .document_source_lib(default_source_id)
+        .map(|lib| parse_bookmarks_from_lib(&lib))
+        .unwrap_or_default()
+}
+
+fn parse_glyph_status_str(raw: &str) -> Option<GlyphStatus> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "draft" => Some(GlyphStatus::Draft),
+        "needs_review" | "review" => Some(GlyphStatus::NeedsReview),
+        "needs_revision" | "revision" => Some(GlyphStatus::NeedsRevision),
+        "approved" | "final" => Some(GlyphStatus::Approved),
+        "locked" => Some(GlyphStatus::Locked),
+        _ => None,
+    }
+}
+
+fn parse_glyph_statuses_from_lib(lib: &plist::Dictionary) -> BTreeMap<String, GlyphStatus> {
+    let Some(dict) = lib
+        .get(GLYPH_STATUS_LIB_KEY)
+        .and_then(plist::Value::as_dictionary)
+    else {
+        return BTreeMap::new();
+    };
+    let mut statuses = BTreeMap::new();
+    for (glyph_name, value) in dict {
+        if let Some(raw) = value.as_string()
+            && let Some(status) = parse_glyph_status_str(raw)
+        {
+            statuses.insert(glyph_name.clone(), status);
+        }
+    }
+    statuses
+}
+
+fn read_lilufo_glyph_statuses(
+    project: &Project,
+    default_source_id: SourceId,
+) -> BTreeMap<String, GlyphStatus> {
+    if let Some(lib) = project.document_source_lib(default_source_id) {
+        let statuses = parse_glyph_statuses_from_lib(&lib);
+        if !statuses.is_empty() {
+            return statuses;
+        }
+    }
+    project
+        .document_designspace_lib()
+        .map(|lib| parse_glyph_statuses_from_lib(&lib))
+        .unwrap_or_default()
+}
+
 fn project_to_lilufo_document(project: &Project) -> Result<lilufo::Document, String> {
     let default_source_id = project
         .source_id(project.default_source_index())
@@ -514,6 +641,7 @@ fn project_to_lilufo_document(project: &Project) -> Result<lilufo::Document, Str
 
     let (mut axes_doc, masters) = build_lilufo_axes_and_masters(project, default_source_id)?;
     let kerning = build_lilufo_kerning(project, default_source_id, &mut axes_doc, &masters);
+    let glyph_statuses = read_lilufo_glyph_statuses(project, default_source_id);
     let features = project
         .document_feature_text(default_source_id)
         .filter(|text| !text.trim().is_empty())
@@ -525,12 +653,17 @@ fn project_to_lilufo_document(project: &Project) -> Result<lilufo::Document, Str
 
     let mut glyphs = BTreeMap::new();
     for glyph_name in project.glyph_names() {
+        let status = glyph_statuses
+            .get(glyph_name)
+            .copied()
+            .unwrap_or(GlyphStatus::Draft);
         let glyph = build_lilufo_glyph(
             project,
             default_source_id,
             axes_doc.as_ref(),
             &masters,
             glyph_name,
+            status,
         )?;
         glyphs.insert(glyph_name.to_owned(), glyph);
     }
@@ -562,6 +695,7 @@ fn build_lilufo_axes_and_masters(
     project: &Project,
     default_source_id: SourceId,
 ) -> Result<(Option<AxesDocument>, Vec<LilufoMaster>), String> {
+    let stored_bookmarks = read_lilufo_bookmarks(project, default_source_id);
     if let Some(ds) = project.document_designspace()
         && !ds.axes().is_empty()
     {
@@ -588,7 +722,7 @@ fn build_lilufo_axes_and_masters(
         let mut axes_doc = AxesDocument {
             axes,
             avar2: Vec::new(),
-            bookmarks: BTreeMap::new(),
+            bookmarks: stored_bookmarks,
             instances: Vec::new(),
         };
         let mut masters = Vec::new();
@@ -630,8 +764,14 @@ fn build_lilufo_axes_and_masters(
     let source = project
         .document_source(default_source_id)
         .ok_or("missing default source")?;
+    let axes_doc = (!stored_bookmarks.is_empty()).then_some(AxesDocument {
+        axes: Vec::new(),
+        avar2: Vec::new(),
+        bookmarks: stored_bookmarks,
+        instances: Vec::new(),
+    });
     Ok((
-        None,
+        axes_doc,
         vec![LilufoMaster {
             source_id: source.id(),
             layer_id: source.default_layer(),
@@ -957,6 +1097,7 @@ fn build_lilufo_glyph(
     axes_doc: Option<&AxesDocument>,
     masters: &[LilufoMaster],
     glyph_name: &str,
+    status: GlyphStatus,
 ) -> Result<Glyph, String> {
     let default_loc = axes_doc
         .map(AxesDocument::default_location)
@@ -1053,7 +1194,7 @@ fn build_lilufo_glyph(
         category: None,
         export,
         sort_key: None,
-        status: GlyphStatus::Draft,
+        status,
         mark_color: None,
         note: None,
         local_axes: Vec::new(),
@@ -2917,6 +3058,108 @@ glyphs = ({
                 .abs()
                 < 1e-6,
             "write-back save updates retargeted .lilufo directory"
+        );
+    }
+
+    #[test]
+    fn save_as_lilufo_preserves_bookmarks_and_glyph_status() {
+        let scratch = Scratch::new("lilufo-bookmarks-status");
+        let regular_ufo = scratch.0.join("Regular.ufo");
+        let bold_ufo = scratch.0.join("Bold.ufo");
+        write_box_font(&regular_ufo, "Regular", 500.0, 400.0, "");
+        write_box_font(&bold_ufo, "Bold", 700.0, 620.0, "");
+
+        let mut regular_font = norad::Font::load(&regular_ufo).expect("load regular UFO");
+        let mut status_dict = plist::Dictionary::new();
+        status_dict.insert("A".into(), plist::Value::String("approved".into()));
+        status_dict.insert(".notdef".into(), plist::Value::String("locked".into()));
+        regular_font.lib.insert(
+            GLYPH_STATUS_LIB_KEY.into(),
+            plist::Value::Dictionary(status_dict),
+        );
+        regular_font
+            .save(&regular_ufo)
+            .expect("save regular UFO with glyphStatus");
+
+        let designspace = scratch.0.join("Family.designspace");
+        let mut document = crate::font::persistence::memory::designspace_from_str(
+            r#"<designspace format="5.0">
+  <axes>
+    <axis tag="wght" name="Weight" minimum="400" default="400" maximum="700"/>
+  </axes>
+  <sources>
+    <source filename="Regular.ufo" stylename="Regular"><location><dimension name="Weight" xvalue="400"/></location></source>
+    <source filename="Bold.ufo" stylename="Bold"><location><dimension name="Weight" xvalue="700"/></location></source>
+  </sources>
+</designspace>"#,
+        )
+        .expect("parse designspace");
+        let make_bm = |name: &str, wght: f64, coverage: &str| {
+            let mut loc = plist::Dictionary::new();
+            loc.insert("wght".into(), plist::Value::Real(wght));
+            let mut dict = plist::Dictionary::new();
+            dict.insert("name".into(), plist::Value::String(name.into()));
+            dict.insert("location".into(), plist::Value::Dictionary(loc));
+            dict.insert("coverage".into(), plist::Value::String(coverage.into()));
+            plist::Value::Dictionary(dict)
+        };
+        document.lib.insert(
+            BOOKMARKS_LIB_KEY.into(),
+            plist::Value::Array(vec![
+                make_bm("regular_pole", 400.0, "full"),
+                make_bm("bold_pole", 700.0, "full"),
+                make_bm("medium_pole", 550.0, "sparse"),
+            ]),
+        );
+        document.save(&designspace).expect("save designspace");
+
+        let mut project = Project::load(&designspace).expect("load designspace");
+        let json_target = scratch.0.join("Preserved.lilufo.json");
+        project
+            .save_as(&json_target)
+            .expect("save as .lilufo.json with bookmarks and status");
+
+        let doc = lilufo::load_path(&json_target).expect("load exported .lilufo.json");
+        let report = lilufo::validate(&doc);
+        assert!(
+            report.ok,
+            "exported .lilufo.json must validate cleanly: {:?}",
+            report.diagnostics
+        );
+        let bookmarks = &doc.axes.as_ref().expect("axes exported").bookmarks;
+        assert_eq!(
+            bookmarks.get("regular_pole"),
+            Some(&Bookmark {
+                at: BTreeMap::from([("wght".into(), 400.0)]),
+                coverage: BookmarkCoverage::Full,
+            }),
+            "regular bookmark preserved"
+        );
+        assert_eq!(
+            bookmarks.get("bold_pole"),
+            Some(&Bookmark {
+                at: BTreeMap::from([("wght".into(), 700.0)]),
+                coverage: BookmarkCoverage::Full,
+            }),
+            "bold bookmark preserved"
+        );
+        assert_eq!(
+            bookmarks.get("medium_pole"),
+            Some(&Bookmark {
+                at: BTreeMap::from([("wght".into(), 550.0)]),
+                coverage: BookmarkCoverage::Sparse,
+            }),
+            "sparse bookmark preserved"
+        );
+        assert_eq!(
+            doc.glyphs["A"].status,
+            GlyphStatus::Approved,
+            "glyph A status preserved"
+        );
+        assert_eq!(
+            doc.glyphs[".notdef"].status,
+            GlyphStatus::Locked,
+            "glyph .notdef status preserved"
         );
     }
 }

@@ -321,14 +321,38 @@ fn static_exports_apply_designspace_cross_axis_mappings_without_opening_the_proj
         "--out",
         published.to_str().unwrap(),
     ]);
-    assert_eq!(code, 2, "{result}");
-    assert!(
-        result
-            .to_string()
-            .contains("cross-axis mappings are not supported"),
-        "{result}"
+    assert_eq!(code, 0, "{result}");
+    let variable_bytes = std::fs::read(&published).unwrap();
+    let variable_font = skrifa::FontRef::new(&variable_bytes).unwrap();
+    let fvar = variable_font.fvar().unwrap();
+    let avar = variable_font.avar().unwrap();
+    assert_eq!(avar.version().major, 2);
+    assert!(avar.var_store().is_some());
+    let mut normalized = [skrifa::raw::types::F2Dot14::ZERO; 2];
+    fvar.user_to_normalized(
+        Some(&avar),
+        [
+            (
+                skrifa::Tag::new(b"wght"),
+                skrifa::raw::types::Fixed::from_f64(700.0),
+            ),
+            (
+                skrifa::Tag::new(b"wdth"),
+                skrifa::raw::types::Fixed::from_f64(200.0),
+            ),
+        ],
+        &mut normalized,
     );
-    assert!(!published.exists());
+    assert!(
+        (normalized[0].to_f64() - 0.5).abs() < 1e-3,
+        "expected wght to remap to 0.5, got {}",
+        normalized[0].to_f64()
+    );
+    assert!(
+        (normalized[1].to_f64() - 1.0).abs() < 1e-3,
+        "expected wdth to stay at 1.0, got {}",
+        normalized[1].to_f64()
+    );
     assert_eq!(std::fs::read_to_string(designspace).unwrap(), mapped);
 }
 

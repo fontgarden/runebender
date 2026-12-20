@@ -20,19 +20,418 @@ use lilufo::model::glyph::{
     Segment, SmoothKind, VarcComponent, Winding,
 };
 use lilufo::model::hoi::{
-    HandlePolicy, Trajectory, TrajectoryCurve, TrajectoryFrame, TrajectoryTiming, chord_to_world,
-    circular_arc_sweep, circular_arc_to_cubic, nonlinear_deviations, quad_to_cubic_controls,
+    HandlePolicy, Trajectory, TrajectoryCurve, TrajectoryFrame, TrajectoryTiming,
+    catmull_rom_hermite_controls, chord_to_world, circular_arc_sweep, circular_arc_to_cubic,
+    nonlinear_deviations, quad_to_cubic_controls,
 };
 use lilufo::model::kerning::{KerningDirection, KerningPair, KerningTable};
 
 use super::glyphs_import::{ConversionResult, ConvertedFile};
 use crate::font::canonical_metadata::{FIRST_KERN_GROUP_PREFIX, SECOND_KERN_GROUP_PREFIX};
-use crate::font::model::designspace::{CanonicalDesignspace, CanonicalLocation};
+use crate::font::hoi::HoiInterval;
+use crate::font::model::designspace::{AxisId, CanonicalDesignspace, CanonicalLocation};
 use crate::font::model::hoi_trajectories::{HoiEasing, HoiTrajectory, write_trajectories};
 use crate::font::persistence::{fresh_sibling, move_to_vacant_path};
 use crate::font::project::Project;
+use crate::font::var_model::normalize_value;
 use crate::font::variable::{LayerId, SourceId};
 use crate::font::{ContourView, LayerPointType, LayerView, PointId, PointView};
+
+/// Lib key storing named `lilufo` designspace bookmarks as an array of dictionaries.
+pub const BOOKMARKS_LIB_KEY: &str = "com.runebender.bookmarks";
+/// Lib key storing per-glyph workflow statuses as a glyph-name-to-status dictionary.
+pub const GLYPH_STATUS_LIB_KEY: &str = "com.runebender.glyphStatus";
+/// Lib key storing calibrated `lilufo` proof specimens as an array of dictionaries.
+pub const SPECIMENS_LIB_KEY: &str = "com.runebender.specimens";
+
+/// One named designspace bookmark bridged through `com.runebender.bookmarks`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BridgedBookmark {
+    /// Bookmark name without the leading `@` prefix.
+    pub name: String,
+    /// User-space axis coordinates keyed by 4-character axis tag.
+    pub location: BTreeMap<String, f64>,
+    /// Bookmark coverage kind (`"full"` or `"sparse"`).
+    pub coverage: String,
+}
+
+/// One calibrated proof specimen entry bridged through `com.runebender.specimens`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BridgedSpecimen {
+    /// Display name identifying the specimen sheet and line.
+    pub name: String,
+    /// Text string to proof.
+    pub text: String,
+    /// Suggested proof size in pixels.
+    pub size: f64,
+}
+
+fn plist_f64(value: &plist::Value) -> Option<f64> {
+    value
+        .as_real()
+        .or_else(|| value.as_signed_integer().map(|v| v as f64))
+        .or_else(|| value.as_unsigned_integer().map(|v| v as f64))
+        .filter(|v| v.is_finite())
+}
+
+/// Read named designspace bookmarks from a `DesignSpace` or UFO `lib` dictionary.
+pub fn read_bookmarks_from_lib(lib: &plist::Dictionary) -> Vec<BridgedBookmark> {
+    let Some(entries) = lib.get(BOOKMARKS_LIB_KEY).and_then(plist::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut bookmarks = Vec::new();
+    for entry in entries {
+        let Some(dict) = entry.as_dictionary() else {
+            continue;
+        };
+        let Some(name) = dict
+            .get("name")
+            .and_then(plist::Value::as_string)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let mut location = BTreeMap::new();
+        if let Some(loc_dict) = dict.get("location").and_then(plist::Value::as_dictionary) {
+            for (tag, val) in loc_dict {
+                if let Some(coord) = plist_f64(val) {
+                    location.insert(tag.clone(), coord);
+                }
+            }
+        }
+        let coverage = dict
+            .get("coverage")
+            .and_then(plist::Value::as_string)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("full")
+            .to_owned();
+        bookmarks.push(BridgedBookmark {
+            name: name.to_owned(),
+            location,
+            coverage,
+        });
+    }
+    bookmarks
+}
+
+/// Write named designspace bookmarks to a `DesignSpace` or UFO `lib` dictionary.
+pub fn write_bookmarks_to_lib(lib: &mut plist::Dictionary, bookmarks: &[BridgedBookmark]) {
+    if bookmarks.is_empty() {
+        lib.remove(BOOKMARKS_LIB_KEY);
+        return;
+    }
+    let array = bookmarks
+        .iter()
+        .map(|bookmark| {
+            let mut loc_dict = plist::Dictionary::new();
+            for (tag, &val) in &bookmark.location {
+                if val.is_finite() {
+                    loc_dict.insert(tag.clone(), plist::Value::Real(clean_f64(val)));
+                }
+            }
+            let mut dict = plist::Dictionary::new();
+            dict.insert("name".into(), plist::Value::String(bookmark.name.clone()));
+            dict.insert("location".into(), plist::Value::Dictionary(loc_dict));
+            dict.insert(
+                "coverage".into(),
+                plist::Value::String(bookmark.coverage.clone()),
+            );
+            plist::Value::Dictionary(dict)
+        })
+        .collect();
+    lib.insert(BOOKMARKS_LIB_KEY.into(), plist::Value::Array(array));
+}
+
+/// Read per-glyph workflow statuses from a UFO or `DesignSpace` `lib` dictionary.
+pub fn read_glyph_statuses_from_lib(lib: &plist::Dictionary) -> BTreeMap<String, String> {
+    let Some(dict) = lib
+        .get(GLYPH_STATUS_LIB_KEY)
+        .and_then(plist::Value::as_dictionary)
+    else {
+        return BTreeMap::new();
+    };
+    let mut statuses = BTreeMap::new();
+    for (glyph_name, value) in dict {
+        if let Some(status) = value
+            .as_string()
+            .map(str::trim)
+            .filter(|status| !status.is_empty())
+        {
+            statuses.insert(glyph_name.clone(), status.to_owned());
+        }
+    }
+    statuses
+}
+
+/// Write per-glyph workflow statuses to a UFO or `DesignSpace` `lib` dictionary.
+pub fn write_glyph_statuses_to_lib(
+    lib: &mut plist::Dictionary,
+    statuses: &BTreeMap<String, String>,
+) {
+    if statuses.is_empty() {
+        lib.remove(GLYPH_STATUS_LIB_KEY);
+        return;
+    }
+    let mut dict = plist::Dictionary::new();
+    for (glyph_name, status) in statuses {
+        dict.insert(glyph_name.clone(), plist::Value::String(status.clone()));
+    }
+    lib.insert(GLYPH_STATUS_LIB_KEY.into(), plist::Value::Dictionary(dict));
+}
+
+/// Read calibrated proof specimens from a `DesignSpace` or UFO `lib` dictionary.
+pub fn read_specimens_from_lib(lib: &plist::Dictionary) -> Vec<BridgedSpecimen> {
+    let Some(entries) = lib.get(SPECIMENS_LIB_KEY).and_then(plist::Value::as_array) else {
+        return Vec::new();
+    };
+    let mut specimens = Vec::new();
+    for entry in entries {
+        let Some(dict) = entry.as_dictionary() else {
+            continue;
+        };
+        let Some(name) = dict
+            .get("name")
+            .and_then(plist::Value::as_string)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+        else {
+            continue;
+        };
+        let Some(text) = dict
+            .get("text")
+            .and_then(plist::Value::as_string)
+            .filter(|text| !text.trim().is_empty())
+        else {
+            continue;
+        };
+        let size = dict
+            .get("size")
+            .and_then(plist_f64)
+            .filter(|size| *size > 0.0)
+            .unwrap_or(32.0);
+        specimens.push(BridgedSpecimen {
+            name: name.to_owned(),
+            text: text.to_owned(),
+            size,
+        });
+    }
+    specimens
+}
+
+/// Write calibrated proof specimens to a `DesignSpace` or UFO `lib` dictionary.
+pub fn write_specimens_to_lib(lib: &mut plist::Dictionary, specimens: &[BridgedSpecimen]) {
+    if specimens.is_empty() {
+        lib.remove(SPECIMENS_LIB_KEY);
+        return;
+    }
+    let array = specimens
+        .iter()
+        .map(|specimen| {
+            let mut dict = plist::Dictionary::new();
+            dict.insert("name".into(), plist::Value::String(specimen.name.clone()));
+            dict.insert("text".into(), plist::Value::String(specimen.text.clone()));
+            dict.insert("size".into(), plist::Value::Real(clean_f64(specimen.size)));
+            plist::Value::Dictionary(dict)
+        })
+        .collect();
+    lib.insert(SPECIMENS_LIB_KEY.into(), plist::Value::Array(array));
+}
+
+fn bookmark_coverage_str(coverage: BookmarkCoverage) -> &'static str {
+    match coverage {
+        BookmarkCoverage::Full => "full",
+        BookmarkCoverage::Sparse => "sparse",
+    }
+}
+
+fn parse_bookmark_coverage(raw: &str) -> BookmarkCoverage {
+    if raw.trim().eq_ignore_ascii_case("sparse") {
+        BookmarkCoverage::Sparse
+    } else {
+        BookmarkCoverage::Full
+    }
+}
+
+fn glyph_status_str(status: GlyphStatus) -> &'static str {
+    match status {
+        GlyphStatus::Draft => "draft",
+        GlyphStatus::NeedsReview => "needs_review",
+        GlyphStatus::NeedsRevision => "needs_revision",
+        GlyphStatus::Approved => "approved",
+        GlyphStatus::Locked => "locked",
+    }
+}
+
+fn parse_glyph_status(raw: &str) -> Option<GlyphStatus> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "draft" => Some(GlyphStatus::Draft),
+        "needs_review" | "review" => Some(GlyphStatus::NeedsReview),
+        "needs_revision" | "revision" => Some(GlyphStatus::NeedsRevision),
+        "approved" | "final" => Some(GlyphStatus::Approved),
+        "locked" => Some(GlyphStatus::Locked),
+        _ => None,
+    }
+}
+
+fn collect_doc_bookmarks(doc: &lilufo::Document) -> Vec<BridgedBookmark> {
+    let Some(axes) = doc.axes.as_ref() else {
+        return Vec::new();
+    };
+    axes.bookmarks
+        .iter()
+        .map(|(name, bookmark)| BridgedBookmark {
+            name: name.clone(),
+            location: bookmark.at.clone(),
+            coverage: bookmark_coverage_str(bookmark.coverage).to_owned(),
+        })
+        .collect()
+}
+
+fn collect_doc_glyph_statuses(doc: &lilufo::Document) -> BTreeMap<String, String> {
+    let Some((_, _, _, glyphs)) = doc.style_entries().into_iter().next() else {
+        return BTreeMap::new();
+    };
+    glyphs
+        .iter()
+        .map(|(glyph_name, glyph)| {
+            (
+                glyph_name.clone(),
+                glyph_status_str(glyph.status).to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn collect_doc_specimens(doc: &lilufo::Document) -> Vec<BridgedSpecimen> {
+    let mut out = Vec::new();
+    let mut seen_names = BTreeSet::new();
+    let upm = f64::from(doc.font.upm);
+    if let Some(specimens) = &doc.specimens {
+        for (sheet_name, sheet) in &specimens.sheets {
+            for line in &sheet.lines {
+                if line.text.trim().is_empty() {
+                    continue;
+                }
+                let base_name = if line.id.trim().is_empty() || line.id == *sheet_name {
+                    sheet_name.clone()
+                } else {
+                    format!("{sheet_name} · {}", line.id)
+                };
+                let mut name = base_name.clone();
+                let mut suffix = 1_usize;
+                while !seen_names.insert(name.clone()) {
+                    name = format!("{base_name} ({suffix})");
+                    suffix += 1;
+                }
+                let size = line
+                    .at
+                    .get("opsz")
+                    .copied()
+                    .filter(|value| value.is_finite() && *value > 0.0)
+                    .or_else(|| {
+                        (line.px_per_upm.is_finite() && line.px_per_upm > 0.0)
+                            .then(|| (line.px_per_upm * upm).clamp(8.0, 160.0))
+                    })
+                    .unwrap_or(32.0);
+                out.push(BridgedSpecimen {
+                    name,
+                    text: line.text.clone(),
+                    size: clean_f64(size),
+                });
+            }
+        }
+    }
+    if let Some(proofs) = &doc.proofs {
+        for specimen in &proofs.specimens {
+            if specimen.text.trim().is_empty() {
+                continue;
+            }
+            let base_name = if specimen.id.trim().is_empty() {
+                "Specimen".to_owned()
+            } else {
+                specimen.id.clone()
+            };
+            let mut name = base_name.clone();
+            let mut suffix = 1_usize;
+            while !seen_names.insert(name.clone()) {
+                name = format!("{base_name} ({suffix})");
+                suffix += 1;
+            }
+            let size = specimen
+                .at
+                .get("opsz")
+                .copied()
+                .filter(|value| value.is_finite() && *value > 0.0)
+                .unwrap_or(32.0);
+            out.push(BridgedSpecimen {
+                name,
+                text: specimen.text.clone(),
+                size: clean_f64(size),
+            });
+        }
+    }
+    out
+}
+
+fn edit_ufo_lib(ufo_dir: &Path, edit: impl FnOnce(&mut plist::Dictionary)) -> Result<(), String> {
+    let lib_path = ufo_dir.join("lib.plist");
+    let mut dict = if lib_path.is_file() {
+        plist::from_file::<_, plist::Dictionary>(&lib_path)
+            .map_err(|error| format!("{}: {error}", lib_path.display()))?
+    } else {
+        plist::Dictionary::new()
+    };
+    edit(&mut dict);
+    plist::Value::Dictionary(dict)
+        .to_file_xml(&lib_path)
+        .map_err(|error| format!("{}: {error}", lib_path.display()))
+}
+
+fn edit_designspace_lib(
+    designspace_path: &Path,
+    edit: impl FnOnce(&mut plist::Dictionary),
+) -> Result<(), String> {
+    let mut ds_doc = crate::font::persistence::designspace::load(designspace_path)
+        .map_err(|error| error.to_string())?;
+    edit(&mut ds_doc.lib);
+    let xml = crate::font::persistence::designspace::to_xml(&ds_doc)?;
+    std::fs::write(designspace_path, xml)
+        .map_err(|error| format!("{}: {error}", designspace_path.display()))
+}
+
+fn read_project_bookmarks(project: &Project) -> Vec<BridgedBookmark> {
+    if let Some(lib) = project.document_designspace_lib() {
+        let bookmarks = read_bookmarks_from_lib(&lib);
+        if !bookmarks.is_empty() {
+            return bookmarks;
+        }
+    }
+    project
+        .source_id(project.default_source_index())
+        .or_else(|| project.source_id(0))
+        .and_then(|source| project.document_source_lib(source))
+        .map(|lib| read_bookmarks_from_lib(&lib))
+        .unwrap_or_default()
+}
+
+fn read_project_glyph_statuses(project: &Project) -> BTreeMap<String, String> {
+    if let Some(source) = project
+        .source_id(project.default_source_index())
+        .or_else(|| project.source_id(0))
+        && let Some(lib) = project.document_source_lib(source)
+    {
+        let statuses = read_glyph_statuses_from_lib(&lib);
+        if !statuses.is_empty() {
+            return statuses;
+        }
+    }
+    project
+        .document_designspace_lib()
+        .map(|lib| read_glyph_statuses_from_lib(&lib))
+        .unwrap_or_default()
+}
 
 /// Convert a `.lilufo/` directory, `.lilufo.json`, or `.lilufo.jsonl` source to UFO files
 /// and, when it defines axes or multiple masters, a `DesignSpace` 5 document with native HOI
@@ -47,17 +446,56 @@ pub fn to_ufo_files(path: &Path) -> Result<ConversionResult, String> {
     let scratch = temporary.path();
 
     let report = lilufo::export_designspace_masters_only(&doc, None, scratch)?;
+    let bookmarks = collect_doc_bookmarks(&doc);
+    let glyph_statuses = collect_doc_glyph_statuses(&doc);
+    let specimens = collect_doc_specimens(&doc);
 
     let mut warnings = Vec::new();
+    let default_ufo = report
+        .sources
+        .first()
+        .map(|source| scratch.join(&source.filename));
     // Single-master static fonts open directly as one UFO without a DesignSpace wrapper.
     if !has_axes && report.master_count <= 1 {
         let _ = std::fs::remove_file(&report.designspace_path);
+        if let Some(ufo_dir) = &default_ufo
+            && (!bookmarks.is_empty() || !glyph_statuses.is_empty() || !specimens.is_empty())
+        {
+            edit_ufo_lib(ufo_dir, |lib| {
+                if !bookmarks.is_empty() {
+                    write_bookmarks_to_lib(lib, &bookmarks);
+                }
+                if !glyph_statuses.is_empty() {
+                    write_glyph_statuses_to_lib(lib, &glyph_statuses);
+                }
+                if !specimens.is_empty() {
+                    write_specimens_to_lib(lib, &specimens);
+                }
+            })?;
+        }
     } else {
         let bridged = bridge_lilufo_trajectories(&doc, &report.designspace_path, &mut warnings)?;
         if bridged > 0 {
             warnings.push(format!(
                 "Loaded {bridged} native Higher-Order Interpolation (HOI) node trajectories (press I in the glyph editor to inspect and edit)."
             ));
+        }
+        if !bookmarks.is_empty() || !specimens.is_empty() {
+            edit_designspace_lib(&report.designspace_path, |lib| {
+                if !bookmarks.is_empty() {
+                    write_bookmarks_to_lib(lib, &bookmarks);
+                }
+                if !specimens.is_empty() {
+                    write_specimens_to_lib(lib, &specimens);
+                }
+            })?;
+        }
+        if let Some(ufo_dir) = &default_ufo
+            && !glyph_statuses.is_empty()
+        {
+            edit_ufo_lib(ufo_dir, |lib| {
+                write_glyph_statuses_to_lib(lib, &glyph_statuses);
+            })?;
         }
     }
 
@@ -78,6 +516,74 @@ pub fn to_ufo_files(path: &Path) -> Result<ConversionResult, String> {
     })
 }
 
+fn pass_through_location_keys(
+    glyph: &Glyph,
+    axes_doc: Option<&AxesDocument>,
+) -> BTreeSet<Vec<(String, i64)>> {
+    let mut keys = BTreeSet::new();
+    for sample in &glyph.samples {
+        if sample.interpolation != SampleInterpolation::HoiPassThrough {
+            continue;
+        }
+        let is_sparse_only = sample.deltas.is_some()
+            && sample.contours.is_empty()
+            && sample.width.is_none()
+            && sample.anchors.is_empty()
+            && sample.components.is_empty();
+        if is_sparse_only {
+            continue;
+        }
+        if let Ok(loc) = sample.at.resolve(axes_doc) {
+            keys.insert(coord_key(&fill_defaults(axes_doc, &loc)));
+        }
+    }
+    keys
+}
+
+type IntervalSliceKey = (AxisId, Vec<(String, i64)>);
+
+fn group_interval_chains<'a>(
+    intervals: &'a [HoiInterval],
+    project: &Project,
+) -> Result<Vec<(AxisId, Vec<&'a HoiInterval>)>, String> {
+    let mut grouped: BTreeMap<IntervalSliceKey, Vec<&'a HoiInterval>> = BTreeMap::new();
+    for interval in intervals {
+        let orth_coords = project.hoi_interval_orthogonal_user_coords(interval)?;
+        let orth_key: Vec<(String, i64)> = orth_coords
+            .into_iter()
+            .map(|(tag, val)| (tag, (val * 10_000.0).round() as i64))
+            .collect();
+        grouped
+            .entry((interval.axis, orth_key))
+            .or_default()
+            .push(interval);
+    }
+
+    let mut chains = Vec::new();
+    for ((axis_id, _), mut slice_intervals) in grouped {
+        slice_intervals.sort_by(|left, right| {
+            left.lower_location
+                .total_cmp(&right.lower_location)
+                .then_with(|| left.upper_location.total_cmp(&right.upper_location))
+        });
+        let mut current: Vec<&'a HoiInterval> = Vec::new();
+        for interval in slice_intervals {
+            let continues = current.last().is_some_and(|prev| {
+                prev.upper == interval.lower
+                    && (prev.upper_location - interval.lower_location).abs() <= 1e-4
+            });
+            if !continues && !current.is_empty() {
+                chains.push((axis_id, std::mem::take(&mut current)));
+            }
+            current.push(interval);
+        }
+        if !current.is_empty() {
+            chains.push((axis_id, current));
+        }
+    }
+    Ok(chains)
+}
+
 fn bridge_lilufo_trajectories(
     doc: &lilufo::Document,
     designspace_path: &Path,
@@ -93,16 +599,10 @@ fn bridge_lilufo_trajectories(
             .iter()
             .any(|sample| sample.interpolation == SampleInterpolation::HoiPassThrough)
     });
-    if has_pass_through {
-        warnings.push(
-            "Source uses hoi_pass_through samples; interactive preview uses linear knot interpolation while CLI lilufo export lowers full Catmull-Rom splines.".into(),
-        );
-    }
-
     let has_trajectories = glyphs
         .values()
         .any(|glyph| glyph.trajectories.iter().any(|t| t.suspended.is_none()));
-    if !has_trajectories {
+    if !has_trajectories && !has_pass_through {
         return Ok(0);
     }
 
@@ -113,13 +613,16 @@ fn bridge_lilufo_trajectories(
     let axes_doc = doc.axes.as_ref();
 
     let mut records: Vec<HoiTrajectory> = Vec::new();
+    let mut pass_through_bridged = 0_usize;
     let mut skipped_non_neighbor = 0_usize;
     let mut skipped_large_arc = 0_usize;
     let mut approx_cubic_timing = 0_usize;
     let mut approx_handle_policy = 0_usize;
 
     for (glyph_name, glyph) in glyphs {
-        if glyph.trajectories.iter().all(|t| t.suspended.is_some()) {
+        let has_glyph_traj = glyph.trajectories.iter().any(|t| t.suspended.is_none());
+        let pt_keys = pass_through_location_keys(glyph, axes_doc);
+        if !has_glyph_traj && pt_keys.is_empty() {
             continue;
         }
         let Ok(intervals) = project.hoi_intervals(glyph_name) else {
@@ -359,8 +862,146 @@ fn bridge_lilufo_trajectories(
                 }
             }
         }
+
+        if !pt_keys.is_empty() {
+            for (axis_id, chain) in group_interval_chains(&intervals, &project)? {
+                if chain.len() < 2 {
+                    continue;
+                }
+                let Some(ds_axis) = ds.axes().iter().find(|axis| axis.id() == axis_id) else {
+                    continue;
+                };
+                let mut chain_layers: Vec<(&LayerId, f64)> = Vec::with_capacity(chain.len() + 1);
+                chain_layers.push((&chain[0].lower, chain[0].lower_location));
+                for interval in &chain {
+                    chain_layers.push((&interval.upper, interval.upper_location));
+                }
+
+                let chain_has_pass_through = chain_layers.iter().any(|(layer_id, _)| {
+                    layer_canonical_location(ds, layer_id).is_some_and(|loc| {
+                        let user = canonical_location_to_user_map(loc, ds, axes_doc);
+                        pt_keys.contains(&coord_key(&fill_defaults(axes_doc, &user)))
+                    })
+                });
+                if !chain_has_pass_through {
+                    continue;
+                }
+
+                let u_coords: Vec<f64> = chain_layers
+                    .iter()
+                    .map(|(_, design_x)| {
+                        normalize_value(
+                            *design_x,
+                            ds_axis.design_minimum(),
+                            ds_axis.design_default(),
+                            ds_axis.design_maximum(),
+                        )
+                    })
+                    .collect();
+
+                type LayerContourPoints = Vec<Vec<(PointId, LayerPointType, [f64; 2])>>;
+                let mut layer_points: Vec<LayerContourPoints> =
+                    Vec::with_capacity(chain_layers.len());
+                let mut missing_layer = false;
+                for (layer_id, _) in &chain_layers {
+                    let Some(layer) = project.document_layer(glyph_name, layer_id) else {
+                        missing_layer = true;
+                        break;
+                    };
+                    let contours: LayerContourPoints = layer
+                        .contours()
+                        .map(|contour| {
+                            contour
+                                .points()
+                                .map(|pt| {
+                                    (pt.id(), pt.point_type(), [pt.position().x, pt.position().y])
+                                })
+                                .collect()
+                        })
+                        .collect();
+                    layer_points.push(contours);
+                }
+                if missing_layer {
+                    continue;
+                }
+
+                let contour_count = layer_points[0].len();
+                if layer_points
+                    .iter()
+                    .any(|contours| contours.len() != contour_count)
+                {
+                    continue;
+                }
+
+                let k = chain_layers.len();
+                for ci in 0..contour_count {
+                    let point_count = layer_points[0][ci].len();
+                    if layer_points
+                        .iter()
+                        .any(|contours| contours[ci].len() != point_count)
+                    {
+                        continue;
+                    }
+                    for pi in 0..point_count {
+                        if layer_points
+                            .iter()
+                            .any(|contours| contours[ci][pi].1 == LayerPointType::OffCurve)
+                        {
+                            continue;
+                        }
+                        let positions: Vec<[f64; 2]> = layer_points
+                            .iter()
+                            .map(|contours| contours[ci][pi].2)
+                            .collect();
+
+                        for (i, interval) in chain.iter().enumerate() {
+                            let prev = i.checked_sub(1).map(|idx| (u_coords[idx], positions[idx]));
+                            let next = (i + 2 < k).then(|| (u_coords[i + 2], positions[i + 2]));
+                            let (c1, c2) = catmull_rom_hermite_controls(
+                                prev,
+                                u_coords[i],
+                                positions[i],
+                                u_coords[i + 1],
+                                positions[i + 1],
+                                next,
+                            );
+                            let (dc1, dc2) =
+                                nonlinear_deviations(positions[i], c1, c2, positions[i + 1]);
+                            if dc1[0].hypot(dc1[1]) <= 1e-3 && dc2[0].hypot(dc2[1]) <= 1e-3 {
+                                continue;
+                            }
+                            let lower_point_id = layer_points[i][ci][pi].0;
+                            let Ok(mut record) = project.prepare_hoi_trajectory(
+                                glyph_name,
+                                interval.axis,
+                                &interval.lower,
+                                &interval.upper,
+                                lower_point_id,
+                            ) else {
+                                continue;
+                            };
+                            if records.iter().any(|old| old.same_scope(&record)) {
+                                continue;
+                            }
+                            record.controls = [c1, c2];
+                            record.easing = HoiEasing::Linear;
+                            if record.validate().is_err() {
+                                continue;
+                            }
+                            records.push(record);
+                            pass_through_bridged += 1;
+                        }
+                    }
+                }
+            }
+        }
     }
 
+    if pass_through_bridged > 0 {
+        warnings.push(format!(
+            "Bridged {pass_through_bridged} Catmull-Rom hoi_pass_through trajectories for live curved preview and HOI export."
+        ));
+    }
     if skipped_non_neighbor > 0 {
         warnings.push(format!(
             "{skipped_non_neighbor} lilufo HOI trajectory span(s) do not match a single neighboring master interval and were skipped."
@@ -533,6 +1174,8 @@ pub(super) fn write_back_to(
     let eval_base_doc = strip_base_variants(&original_doc, style_key.as_deref());
     let working_masters = collect_working_masters(&project, doc.axes.as_ref())?;
     let working_glyph_names: BTreeSet<String> = project.glyph_names().map(str::to_owned).collect();
+    let working_bookmarks = read_project_bookmarks(&project);
+    let working_glyph_statuses = read_project_glyph_statuses(&project);
 
     let (axes_mut, kerning_mut, glyphs_mut, glyph_order_mut) = match style_key.as_deref() {
         Some(key) => {
@@ -604,6 +1247,29 @@ pub(super) fn write_back_to(
         glyphs_mut.insert(glyph_name.clone(), new_glyph);
         if !glyph_order_mut.is_empty() && !glyph_order_mut.iter().any(|name| name == glyph_name) {
             glyph_order_mut.push(glyph_name.clone());
+        }
+    }
+
+    if !working_glyph_statuses.is_empty() {
+        for (glyph_name, glyph) in glyphs_mut.iter_mut() {
+            if let Some(raw_status) = working_glyph_statuses.get(glyph_name)
+                && let Some(parsed) = parse_glyph_status(raw_status)
+            {
+                glyph.status = parsed;
+            }
+        }
+    }
+
+    if !working_bookmarks.is_empty() {
+        let axes = axes_mut.get_or_insert_with(AxesDocument::default);
+        for bookmark in working_bookmarks {
+            axes.bookmarks.insert(
+                bookmark.name,
+                Bookmark {
+                    at: bookmark.location,
+                    coverage: parse_bookmark_coverage(&bookmark.coverage),
+                },
+            );
         }
     }
 
@@ -2207,6 +2873,129 @@ fn expected_bridged_hoi_for_glyph(
         }
     }
 
+    let pt_keys = pass_through_location_keys(orig_glyph, axes_doc);
+    if !pt_keys.is_empty() {
+        for (axis_id, chain) in group_interval_chains(&intervals, project)? {
+            if chain.len() < 2 {
+                continue;
+            }
+            let Some(ds_axis) = ds.axes().iter().find(|axis| axis.id() == axis_id) else {
+                continue;
+            };
+            let mut chain_layers: Vec<(&LayerId, f64)> = Vec::with_capacity(chain.len() + 1);
+            chain_layers.push((&chain[0].lower, chain[0].lower_location));
+            for interval in &chain {
+                chain_layers.push((&interval.upper, interval.upper_location));
+            }
+
+            let chain_has_pass_through = chain_layers.iter().any(|(layer_id, _)| {
+                layer_canonical_location(ds, layer_id).is_some_and(|loc| {
+                    let user = canonical_location_to_user_map(loc, ds, axes_doc);
+                    pt_keys.contains(&coord_key(&fill_defaults(axes_doc, &user)))
+                })
+            });
+            if !chain_has_pass_through {
+                continue;
+            }
+
+            let u_coords: Vec<f64> = chain_layers
+                .iter()
+                .map(|(_, design_x)| {
+                    normalize_value(
+                        *design_x,
+                        ds_axis.design_minimum(),
+                        ds_axis.design_default(),
+                        ds_axis.design_maximum(),
+                    )
+                })
+                .collect();
+
+            let mut evals = Vec::with_capacity(chain_layers.len());
+            let mut eval_missing = false;
+            for (layer_id, _) in &chain_layers {
+                let Some(loc) = layer_canonical_location(ds, layer_id) else {
+                    eval_missing = true;
+                    break;
+                };
+                let user = canonical_location_to_user_map(loc, ds, axes_doc);
+                let evaluated =
+                    lilufo::evaluate_glyph(eval_base_doc, style_key, glyph_name, &user)?;
+                evals.push(evaluated);
+            }
+            if eval_missing {
+                continue;
+            }
+
+            let k = chain_layers.len();
+            for (ci, c0) in evals[0].contours.iter().enumerate() {
+                for nid in c0.nodes.keys() {
+                    let mut positions = Vec::with_capacity(k);
+                    let mut node_missing = false;
+                    for ev in &evals {
+                        if let Some(&pos) = ev.contours.get(ci).and_then(|c| c.nodes.get(nid)) {
+                            positions.push(pos);
+                        } else {
+                            node_missing = true;
+                            break;
+                        }
+                    }
+                    if node_missing {
+                        continue;
+                    }
+                    let ident = format!("{}.{nid}", c0.id);
+                    for (i, interval) in chain.iter().enumerate() {
+                        let (Some(lower_src), Some(upper_src)) = (
+                            ds.sources()
+                                .iter()
+                                .find(|src| src.id() == interval.lower.source),
+                            ds.sources()
+                                .iter()
+                                .find(|src| src.id() == interval.upper.source),
+                        ) else {
+                            continue;
+                        };
+                        let prev = i.checked_sub(1).map(|idx| (u_coords[idx], positions[idx]));
+                        let next = (i + 2 < k).then(|| (u_coords[i + 2], positions[i + 2]));
+                        let (c1, c2) = catmull_rom_hermite_controls(
+                            prev,
+                            u_coords[i],
+                            positions[i],
+                            u_coords[i + 1],
+                            positions[i + 1],
+                            next,
+                        );
+                        let (dc1, dc2) =
+                            nonlinear_deviations(positions[i], c1, c2, positions[i + 1]);
+                        if dc1[0].hypot(dc1[1]) <= 1e-3 && dc2[0].hypot(dc2[1]) <= 1e-3 {
+                            continue;
+                        }
+                        let already_covered = expected.iter().any(|old| {
+                            old.axis_tag == ds_axis.coordinates.tag
+                                && old.lower_source == lower_src.filename
+                                && old.lower_layer == interval.lower.name
+                                && old.upper_source == upper_src.filename
+                                && old.upper_layer == interval.upper.name
+                                && old.node_ident == ident
+                        });
+                        if already_covered {
+                            continue;
+                        }
+                        expected.push(ExpectedBridgedHoi {
+                            axis_tag: ds_axis.coordinates.tag.clone(),
+                            lower_source: lower_src.filename.clone(),
+                            lower_layer: interval.lower.name.clone(),
+                            upper_source: upper_src.filename.clone(),
+                            upper_layer: interval.upper.name.clone(),
+                            node_ident: ident.clone(),
+                            controls: [c1, c2],
+                            easing: HoiEasing::Linear,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     Ok((expected, non_bridged))
 }
 
@@ -3057,6 +3846,408 @@ mod tests {
         assert!(
             (direct_reloaded.glyphs["a"].origin.width - 530.0).abs() < 1e-6,
             "direct write_back must persist edited width"
+        );
+    }
+
+    fn three_master_pass_through_lilufo_json() -> &'static str {
+        r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Lilufo PassThrough Sans",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "axes": {
+    "axes": [{"tag": "wght", "name": "Weight", "min": 400, "default": 400, "max": 900}],
+    "bookmarks": {
+      "regular": {"at": {"wght": 400}, "coverage": "full"},
+      "medium": {"at": {"wght": 650}, "coverage": "full"},
+      "black": {"at": {"wght": 900}, "coverage": "full"}
+    }
+  },
+  "style": {
+    "name": "Upright",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {
+    "a": {
+      "unicodes": ["U+0061"],
+      "origin": {
+        "at": "@regular",
+        "width": 500,
+        "contours": [
+          {
+            "id": "outer",
+            "segments": [
+              ["M", "bl", [100, 0]],
+              ["L", "br", [200, 0]],
+              ["L", "tr", [200, 500]],
+              ["L", "tl", [100, 500]],
+              ["Z"]
+            ]
+          }
+        ]
+      },
+      "samples": [
+        {
+          "id": "medium",
+          "at": "@medium",
+          "interpolation": "hoi_pass_through",
+          "width": 550,
+          "contours": {
+            "outer": {
+              "bl": [[100, 0]],
+              "br": [[300, 80]],
+              "tr": [[300, 500]],
+              "tl": [[100, 500]]
+            }
+          }
+        },
+        {
+          "id": "black",
+          "at": "@black",
+          "width": 600,
+          "contours": {
+            "outer": {
+              "bl": [[100, 0]],
+              "br": [[400, 0]],
+              "tr": [[400, 500]],
+              "tl": [[100, 500]]
+            }
+          }
+        }
+      ]
+    }
+  }
+}"#
+    }
+
+    #[test]
+    fn hoi_pass_through_three_master_bridges_catmull_rom_and_preserves_on_write_back() {
+        use lilufo::model::glyph::SampleInterpolation;
+        use lilufo::model::hoi::catmull_rom_hermite_controls;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("PassThrough.lilufo.json");
+        std::fs::write(&path, three_master_pass_through_lilufo_json())
+            .expect("write pass-through lilufo");
+
+        let converted = super::to_ufo_files(&path).expect("convert pass-through lilufo");
+        assert!(
+            converted
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Bridged") && warning.contains("hoi_pass_through")),
+            "expected informative Catmull-Rom bridge message, got {:?}",
+            converted.warnings
+        );
+        assert!(
+            !converted
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("linear knot interpolation")),
+            "old fallback warning must be replaced: {:?}",
+            converted.warnings
+        );
+
+        let mut project = Project::load(&path).expect("load pass-through project");
+        let records = project.hoi_trajectories().expect("read bridged HOI");
+        // Only `outer.br` bends nonlinearly through (200,0) -> (300,80) -> (400,0):
+        // 1 record on [400, 650] and 1 record on [650, 900].
+        assert_eq!(
+            records.len(),
+            2,
+            "expected 2 Catmull-Rom HOI records for outer.br across both spans, got {records:?}"
+        );
+
+        let (exp_c1_low, exp_c2_low) = catmull_rom_hermite_controls(
+            None,
+            0.0,
+            [200.0, 0.0],
+            0.5,
+            [300.0, 80.0],
+            Some((1.0, [400.0, 0.0])),
+        );
+        let (exp_c1_hi, exp_c2_hi) = catmull_rom_hermite_controls(
+            Some((0.0, [200.0, 0.0])),
+            0.5,
+            [300.0, 80.0],
+            1.0,
+            [400.0, 0.0],
+            None,
+        );
+
+        let low = records
+            .iter()
+            .find(|rec| (rec.lower.location - 400.0).abs() < 1e-3)
+            .expect("lower span record");
+        let hi = records
+            .iter()
+            .find(|rec| (rec.lower.location - 650.0).abs() < 1e-3)
+            .expect("upper span record");
+        assert!(
+            (low.controls[0][0] - exp_c1_low[0]).abs() < 1e-3
+                && (low.controls[0][1] - exp_c1_low[1]).abs() < 1e-3
+                && (low.controls[1][0] - exp_c2_low[0]).abs() < 1e-3
+                && (low.controls[1][1] - exp_c2_low[1]).abs() < 1e-3,
+            "lower span controls must match exact Catmull-Rom Hermite tangents: got {:?}, expected [{exp_c1_low:?}, {exp_c2_low:?}]",
+            low.controls
+        );
+        assert!(
+            (hi.controls[0][0] - exp_c1_hi[0]).abs() < 1e-3
+                && (hi.controls[0][1] - exp_c1_hi[1]).abs() < 1e-3
+                && (hi.controls[1][0] - exp_c2_hi[0]).abs() < 1e-3
+                && (hi.controls[1][1] - exp_c2_hi[1]).abs() < 1e-3,
+            "upper span controls must match exact Catmull-Rom Hermite tangents: got {:?}, expected [{exp_c1_hi:?}, {exp_c2_hi:?}]",
+            hi.controls
+        );
+
+        // Verify midpoint preview bends smoothly and matches lilufo::evaluate_glyph.
+        let doc = lilufo::load_path(&path).expect("load doc");
+        for (norm, user_wght) in [(0.25_f64, 525.0_f64), (0.75_f64, 775.0_f64)] {
+            let loc = Location::from([("Weight".into(), norm)]);
+            let curved = project
+                .preview_hoi_trajectories("a", &loc, &records)
+                .expect("curved midpoint preview");
+            let linear = project
+                .preview_hoi_trajectories("a", &loc, &[])
+                .expect("linear midpoint preview");
+            assert_ne!(
+                curved, linear,
+                "bridged Catmull-Rom preview at wght={user_wght} must deviate from linear"
+            );
+            let eval = lilufo::evaluate_glyph(
+                &doc,
+                None,
+                "a",
+                &std::collections::BTreeMap::from([("wght".into(), user_wght)]),
+            )
+            .expect("evaluate lilufo midpoint");
+            let expected_br = eval.contours[0].nodes["br"];
+            // Inspect `outer.br` (second path element: LineTo).
+            let actual_br = match curved.elements()[1] {
+                kurbo::PathEl::LineTo(pt) => [pt.x, pt.y],
+                other => panic!("expected LineTo for outer.br, got {other:?}"),
+            };
+            assert!(
+                (actual_br[0] - expected_br[0]).abs() < 1e-2
+                    && (actual_br[1] - expected_br[1]).abs() < 1e-2,
+                "midpoint at wght={user_wght} must match lilufo evaluator: got {actual_br:?}, expected {expected_br:?}"
+            );
+        }
+
+        // Edit width and save via write-back: SampleInterpolation::HoiPassThrough must survive
+        // and no duplicate explicit trajectories should be added.
+        let regular_layer = project
+            .document_sources()
+            .next()
+            .expect("regular source")
+            .default_layer();
+        project
+            .edit_document_layer("a", &regular_layer, |draft| {
+                draft.set_width(512.0)?;
+                Ok(())
+            })
+            .expect("edit width");
+        project.save().expect("save pass-through via write-back");
+
+        let saved_doc = lilufo::load_path(&path).expect("reload saved pass-through");
+        let validation = lilufo::validate(&saved_doc);
+        assert!(
+            validation.ok,
+            "saved pass-through lilufo must validate cleanly: {:?}",
+            validation.diagnostics
+        );
+        let saved_a = &saved_doc.glyphs["a"];
+        assert!(
+            (saved_a.origin.width - 512.0).abs() < 1e-6,
+            "edited width must persist"
+        );
+        let medium = saved_a
+            .samples
+            .iter()
+            .find(|sample| sample.id == "medium")
+            .expect("medium sample");
+        assert_eq!(
+            medium.interpolation,
+            SampleInterpolation::HoiPassThrough,
+            "write_back must preserve SampleInterpolation::HoiPassThrough"
+        );
+        assert!(
+            saved_a.trajectories.is_empty(),
+            "untouched bridged pass-through curves must not duplicate into explicit trajectories: {:?}",
+            saved_a.trajectories
+        );
+    }
+
+    #[test]
+    fn bookmarks_glyph_status_and_specimens_roundtrip_through_project_and_write_back() {
+        use std::collections::BTreeMap;
+
+        use lilufo::model::axes::{Bookmark, BookmarkCoverage};
+        use lilufo::model::font::AssetPointer;
+        use lilufo::model::glyph::GlyphStatus;
+        use lilufo::model::specimen::{
+            SpecimenLine, SpecimenProvenance, SpecimenSheet, SpecimensDocument,
+        };
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("MetadataBridge.lilufo.json");
+        let mut initial_doc: lilufo::Document =
+            serde_json::from_str(minimal_lilufo_json()).expect("parse minimal fixture");
+        initial_doc
+            .axes
+            .as_mut()
+            .expect("axes present")
+            .bookmarks
+            .insert(
+                "medium_pole".into(),
+                Bookmark {
+                    at: BTreeMap::from([("wght".into(), 550.0)]),
+                    coverage: BookmarkCoverage::Sparse,
+                },
+            );
+        initial_doc.glyphs.get_mut("I").expect("glyph I").status = GlyphStatus::NeedsReview;
+        initial_doc.font.assets.insert(
+            "sheet_png".into(),
+            AssetPointer {
+                sha256: "0".repeat(64),
+                size: 128,
+                media_type: "image/png".into(),
+                uri: "assets/sheet.png".into(),
+            },
+        );
+        initial_doc.specimens = Some(SpecimensDocument {
+            sheets: BTreeMap::from([(
+                "revival".into(),
+                SpecimenSheet {
+                    asset: "sheet_png".into(),
+                    provenance: SpecimenProvenance::PublicDomainScan,
+                    width_px: 1200,
+                    height_px: 400,
+                    source_note: Some("Calibrated revival line".into()),
+                    prompt_note: None,
+                    lines: vec![SpecimenLine {
+                        id: "display_72".into(),
+                        text: "III".into(),
+                        at: BTreeMap::from([("opsz".into(), 72.0)]),
+                        baseline_px: [[0.0, 200.0], [1000.0, 200.0]],
+                        cap_height_px: Some(150.0),
+                        x_height_px: None,
+                        px_per_upm: 0.072,
+                    }],
+                },
+            )]),
+        });
+        lilufo::save_single_file(&initial_doc, &path).expect("save metadata fixture");
+
+        let mut project = Project::load(&path).expect("load metadata fixture");
+        let ds_lib = project
+            .document_designspace_lib()
+            .expect("designspace lib present");
+        let bookmarks = super::read_bookmarks_from_lib(&ds_lib);
+        assert_eq!(
+            bookmarks.len(),
+            3,
+            "all 3 bookmarks should bridge into Designspace lib: {bookmarks:?}"
+        );
+        let medium_bm = bookmarks
+            .iter()
+            .find(|bm| bm.name == "medium_pole")
+            .expect("medium_pole bookmark bridged");
+        assert_eq!(medium_bm.coverage, "sparse", "coverage preserved");
+        assert_eq!(
+            medium_bm.location.get("wght"),
+            Some(&550.0),
+            "bookmark location preserved"
+        );
+
+        let specimens = super::read_specimens_from_lib(&ds_lib);
+        assert_eq!(
+            specimens.len(),
+            1,
+            "specimen line should bridge into Designspace lib: {specimens:?}"
+        );
+        assert_eq!(
+            specimens[0].name, "revival · display_72",
+            "specimen name preserved"
+        );
+        assert_eq!(specimens[0].text, "III", "specimen text preserved");
+        assert!(
+            (specimens[0].size - 72.0).abs() < 1e-6,
+            "specimen opsz size preserved: got {}",
+            specimens[0].size
+        );
+
+        let default_source = project
+            .source_id(project.default_source_index())
+            .expect("default source id");
+        let src_lib = project
+            .document_source_lib(default_source)
+            .expect("default source lib");
+        let statuses = super::read_glyph_statuses_from_lib(&src_lib);
+        assert_eq!(
+            statuses.get("I").map(String::as_str),
+            Some("needs_review"),
+            "glyph status bridged into default source lib"
+        );
+
+        // Edit width and save via write-back; bookmarks, status, and specimens survive intact.
+        let layer = project
+            .document_source(default_source)
+            .expect("default source")
+            .default_layer();
+        project
+            .edit_document_layer("I", &layer, |draft| {
+                draft.set_width(275.0)?;
+                Ok(())
+            })
+            .expect("edit width");
+        project.save().expect("save via write-back");
+
+        let saved_doc = lilufo::load_path(&path).expect("reload saved lilufo");
+        let report = lilufo::validate(&saved_doc);
+        assert!(
+            report.ok,
+            "saved document must validate cleanly: {:?}",
+            report.diagnostics
+        );
+        let saved_bm = saved_doc
+            .axes
+            .as_ref()
+            .expect("axes saved")
+            .bookmarks
+            .get("medium_pole")
+            .expect("medium_pole bookmark persisted");
+        assert_eq!(
+            saved_bm.coverage,
+            BookmarkCoverage::Sparse,
+            "sparse bookmark coverage persisted"
+        );
+        assert_eq!(
+            saved_bm.at.get("wght"),
+            Some(&550.0),
+            "bookmark coordinate persisted"
+        );
+        assert_eq!(
+            saved_doc.glyphs["I"].status,
+            GlyphStatus::NeedsReview,
+            "glyph status persisted on write-back"
+        );
+        assert_eq!(
+            saved_doc.specimens, initial_doc.specimens,
+            "specimens document preserved on write-back"
         );
     }
 }

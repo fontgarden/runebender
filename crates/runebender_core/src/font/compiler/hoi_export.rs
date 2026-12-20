@@ -114,11 +114,20 @@ impl StaticExportSource {
         family: Option<&str>,
         stat_override: Option<&super::stat::StatPlan>,
     ) -> Result<CompiledFont, super::CompileError> {
-        if self.cross_axis.is_some() {
-            return Err("this Designspace can export named static instances, but variable compilation does not yet support its cross-axis mappings".to_owned().into());
+        let compiled =
+            self.project
+                .compile_family_source_with_stat(variable, family, stat_override)?;
+        if variable
+            && let Some(resolver) = &self.cross_axis
+            && self
+                .project
+                .document_designspace()
+                .is_none_or(|designspace| designspace.cross_axis_mappings().is_empty())
+        {
+            let bytes = resolver.patch_avar2(compiled.bytes.as_ref().clone())?;
+            return CompiledFont::from_bytes(super::stable_modified_timestamp(bytes)?);
         }
-        self.project
-            .compile_family_source_with_stat(variable, family, stat_override)
+        Ok(compiled)
     }
 
     /// Capture a named instance using its authored style metadata and mapped geometry.
@@ -155,28 +164,7 @@ impl StaticExportSource {
         let remapped = self
             .cross_axis
             .as_ref()
-            .map(|mapper| {
-                validate_static_location(
-                    &instance.location.to_normalized(designspace.axes())?,
-                    designspace.axes(),
-                )?;
-                let user = designspace
-                    .axes()
-                    .iter()
-                    .map(|axis| {
-                        let tag = axis
-                            .coordinates
-                            .tag
-                            .parse()
-                            .map_err(|_| "invalid axis tag".to_owned())?;
-                        Ok((
-                            tag,
-                            fontdrasil::coords::UserCoord::new(instance_user_value(instance, axis)),
-                        ))
-                    })
-                    .collect::<Result<_, String>>()?;
-                remapped_location(designspace, mapper.remap(&user)?)
-            })
+            .map(|mapper| remap_instance_location(designspace, instance, mapper))
             .transpose()?;
         self.project
             .snapshot_for_instance(designspace, instance, remapped)
@@ -194,26 +182,61 @@ impl StaticExportSource {
             .project
             .document_designspace()
             .ok_or("missing Designspace")?;
-        validate_static_location(location, designspace.axes())?;
-        let normalized = designspace
-            .axes()
-            .iter()
-            .map(|axis| {
-                let tag = axis
-                    .coordinates
-                    .tag
-                    .parse()
-                    .map_err(|_| "invalid axis tag".to_owned())?;
-                let value = location
-                    .get(&axis.coordinates.name)
-                    .copied()
-                    .unwrap_or_default();
-                Ok((tag, fontdrasil::coords::NormalizedCoord::new(value)))
-            })
-            .collect::<Result<_, String>>()?;
-        let mapped = remapped_location(designspace, mapping.remap_normalized(&normalized)?)?;
-        self.project.static_babelfont_snapshot(&mapped)
+        let mapped = remap_normalized_location(designspace, location, mapping)?;
+        self.project.static_snapshot_at(&mapped, None)
     }
+}
+
+fn remap_instance_location(
+    designspace: &CanonicalDesignspace,
+    instance: &CanonicalInstance,
+    mapper: &super::cross_axis::CrossAxisResolver,
+) -> Result<Location, String> {
+    validate_static_location(
+        &instance.location.to_normalized(designspace.axes())?,
+        designspace.axes(),
+    )?;
+    let user = designspace
+        .axes()
+        .iter()
+        .map(|axis| {
+            let tag = axis
+                .coordinates
+                .tag
+                .parse()
+                .map_err(|_| "invalid axis tag".to_owned())?;
+            Ok((
+                tag,
+                fontdrasil::coords::UserCoord::new(instance_user_value(instance, axis)),
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    remapped_location(designspace, mapper.remap(&user)?)
+}
+
+fn remap_normalized_location(
+    designspace: &CanonicalDesignspace,
+    location: &Location,
+    mapper: &super::cross_axis::CrossAxisResolver,
+) -> Result<Location, String> {
+    validate_static_location(location, designspace.axes())?;
+    let normalized = designspace
+        .axes()
+        .iter()
+        .map(|axis| {
+            let tag = axis
+                .coordinates
+                .tag
+                .parse()
+                .map_err(|_| "invalid axis tag".to_owned())?;
+            let value = location
+                .get(&axis.coordinates.name)
+                .copied()
+                .unwrap_or_default();
+            Ok((tag, fontdrasil::coords::NormalizedCoord::new(value)))
+        })
+        .collect::<Result<_, String>>()?;
+    remapped_location(designspace, mapper.remap_normalized(&normalized)?)
 }
 
 fn remapped_location(
@@ -497,12 +520,19 @@ impl Project {
     ///
     /// Metrics interpolate across the full sources.
     /// Kerning uses the default source and each other full source that supplies kerning.
-    /// Static snapshots keep default-source naming and reject cross-axis mappings.
+    /// Static snapshots keep default-source naming and apply Designspace cross-axis mappings.
     /// It does not use the variable-font sampler.
     pub fn static_babelfont_snapshot(
         &self,
         location: &Location,
     ) -> Result<babelfont::Font, String> {
+        if let Some(designspace) = self.document_designspace()
+            && let Some(mapping) =
+                super::cross_axis::CrossAxisResolver::from_designspace(designspace)?
+        {
+            let mapped = remap_normalized_location(designspace, location, &mapping)?;
+            return self.static_snapshot_at(&mapped, None);
+        }
         self.static_snapshot_at(location, None)
     }
 
@@ -618,6 +648,12 @@ impl Project {
         instance: &CanonicalInstance,
         remapped: Option<Location>,
     ) -> Result<babelfont::Font, super::CompileError> {
+        let remapped = match remapped {
+            Some(location) => Some(location),
+            None => super::cross_axis::CrossAxisResolver::from_designspace(designspace)?
+                .map(|mapper| remap_instance_location(designspace, instance, &mapper))
+                .transpose()?,
+        };
         let authored = remapped.is_none().then_some(&instance.location);
         let location =
             remapped.map_or_else(|| instance.location.to_normalized(designspace.axes()), Ok)?;

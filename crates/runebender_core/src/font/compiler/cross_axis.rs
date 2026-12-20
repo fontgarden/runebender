@@ -1,7 +1,7 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Axis mappings used by detached static Designspace export.
+//! Cross-axis (`avar` v2) coordinate resolution and OpenType table patching.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,19 +11,30 @@ use fontdrasil::{
     types::Axes,
     variations::VariationModel,
 };
-use write_fonts::read::{FontData, FontRead};
 use write_fonts::{
-    dump_table,
+    FontBuilder, dump_table,
+    read::{FontData, FontRead, FontRef},
     tables::{
         avar::{Avar, AxisValueMap, SegmentMaps},
         fvar::{Fvar, VariationAxisRecord},
         variations::{DeltaSetIndexMap, ivs_builder::VariationStoreBuilder},
     },
-    types::{F2Dot14, Fixed},
+    types::{F2Dot14, Fixed, Tag},
 };
 
+use crate::font::model::designspace::{CanonicalCompilerStructure, CanonicalDesignspace};
+
+/// Compiler-snapshot key carrying sparse normalized cross-axis (`avar` v2) mappings.
+const CROSS_AXIS_MAPPINGS_KEY: &str = "com.runebender.compiler.crossAxisMappings";
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+struct SnapshotCrossAxisMapping {
+    input: Vec<(String, f64)>,
+    output: Vec<(String, f64)>,
+}
+
 #[derive(Debug)]
-pub(super) struct CrossAxisResolver {
+pub(in crate::font) struct CrossAxisResolver {
     fvar: Vec<u8>,
     avar: Vec<u8>,
     design_fvar: Vec<u8>,
@@ -31,6 +42,99 @@ pub(super) struct CrossAxisResolver {
 }
 
 impl CrossAxisResolver {
+    /// Build a resolver from a canonical Designspace's cross-axis mappings, if any.
+    pub(in crate::font) fn from_designspace(
+        designspace: &CanonicalDesignspace,
+    ) -> Result<Option<Self>, String> {
+        let mappings = designspace.cross_axis_mappings();
+        if mappings.is_empty() {
+            return Ok(None);
+        }
+        let axes = designspace
+            .axes()
+            .iter()
+            .map(|axis| axis.coordinates.fontdrasil_axis())
+            .collect::<Result<Vec<_>, String>>()?;
+        let pairs = mappings
+            .iter()
+            .map(|mapping| mapping.to_normalized_pair(designspace.axes()))
+            .collect::<Result<Vec<_>, String>>()?;
+        Self::new(&Axes::new(axes), pairs).map(Some)
+    }
+
+    /// Attach sparse normalized cross-axis mappings to a variable compiler snapshot.
+    pub(super) fn attach_to_snapshot(
+        structure: &CanonicalCompilerStructure,
+        font: &mut babelfont::Font,
+    ) -> Result<(), String> {
+        if structure.cross_axis_mappings.is_empty() {
+            return Ok(());
+        }
+        let encode = |location: NormalizedLocation| {
+            location
+                .iter()
+                .map(|(tag, value)| (tag.to_string(), value.to_f64()))
+                .collect::<Vec<_>>()
+        };
+        let encoded = structure
+            .cross_axis_mappings
+            .iter()
+            .map(|mapping| {
+                let (input, output) = mapping.to_normalized_pair(&structure.axes)?;
+                Ok(SnapshotCrossAxisMapping {
+                    input: encode(input),
+                    output: encode(output),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        font.format_specific.insert(
+            CROSS_AXIS_MAPPINGS_KEY.into(),
+            serde_json::to_value(encoded).map_err(|error| error.to_string())?,
+        );
+        Ok(())
+    }
+
+    /// Remove and resolve cross-axis mappings carried by a variable compiler snapshot.
+    pub(super) fn take_from_snapshot(font: &mut babelfont::Font) -> Result<Option<Self>, String> {
+        let Some(raw) = font.format_specific.remove(CROSS_AXIS_MAPPINGS_KEY) else {
+            return Ok(None);
+        };
+        if font.axes.is_empty() {
+            return Ok(None);
+        }
+        let encoded: Vec<SnapshotCrossAxisMapping> =
+            serde_json::from_value(raw).map_err(|error| error.to_string())?;
+        if encoded.is_empty() {
+            return Ok(None);
+        }
+        let axes = font
+            .axes
+            .iter()
+            .map(|axis| {
+                axis.try_into()
+                    .map_err(|error: babelfont::BabelfontError| error.to_string())
+            })
+            .collect::<Result<Vec<fontdrasil::types::Axis>, String>>()?;
+        let decode = |entries: Vec<(String, f64)>| {
+            let mut out = NormalizedLocation::new();
+            for (tag, value) in entries {
+                if !value.is_finite() {
+                    return Err("cross-axis mapping contains a non-finite coordinate".into());
+                }
+                let tag = tag
+                    .parse()
+                    .map_err(|_| format!("invalid cross-axis mapping tag {tag}"))?;
+                out.insert(tag, NormalizedCoord::new(value));
+            }
+            Ok::<_, String>(out)
+        };
+        let pairs = encoded
+            .into_iter()
+            .map(|mapping| Ok((decode(mapping.input)?, decode(mapping.output)?)))
+            .collect::<Result<Vec<_>, String>>()?;
+        Self::new(&Axes::new(axes), pairs).map(Some)
+    }
+
     pub(super) fn new(
         axes: &Axes,
         mappings: impl IntoIterator<Item = (NormalizedLocation, NormalizedLocation)>,
@@ -166,7 +270,7 @@ impl CrossAxisResolver {
         Self::evaluate(&self.fvar, &self.avar, location)
     }
 
-    pub(super) fn remap_normalized(
+    pub(in crate::font) fn remap_normalized(
         &self,
         location: &NormalizedLocation,
     ) -> Result<NormalizedLocation, String> {
@@ -175,6 +279,33 @@ impl CrossAxisResolver {
             .map(|(&tag, value)| (tag, fontdrasil::coords::UserCoord::new(value.to_f64())))
             .collect();
         Self::evaluate(&self.design_fvar, &self.design_avar, &as_user)
+    }
+
+    /// Replace or insert this resolver's OpenType `avar` v2 table into a compiled variable font.
+    pub(super) fn patch_avar2(&self, font_bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+        use skrifa::raw::TableProvider as _;
+
+        let out = {
+            let font = FontRef::new(&font_bytes).map_err(|error| error.to_string())?;
+            let mut builder = FontBuilder::new();
+            builder.add_raw(Tag::new(b"avar"), self.avar.clone());
+            builder.copy_missing_tables(font);
+            builder.build()
+        };
+        let verified = FontRef::new(&out).map_err(|error| error.to_string())?;
+        let fvar = verified.fvar().map_err(|error| error.to_string())?;
+        let avar = verified.avar().map_err(|error| error.to_string())?;
+        if avar.version().major != 2 || avar.var_store().is_none() {
+            return Err("patched avar table does not contain version 2 variation data".into());
+        }
+        if fvar.axis_count() != avar.axis_count() {
+            return Err(format!(
+                "patched avar axis count ({}) does not match fvar axis count ({})",
+                avar.axis_count(),
+                fvar.axis_count()
+            ));
+        }
+        Ok(out)
     }
 
     fn evaluate(
@@ -229,7 +360,6 @@ fn avar1(axes: &Axes) -> Result<Option<Avar>, String> {
 mod tests {
     use super::*;
     use fontdrasil::coords::{CoordConverter, DesignCoord, NormalizedCoord, UserCoord};
-    use write_fonts::types::Tag;
 
     const WIDTH: Tag = Tag::new(b"wdth");
     const WEIGHT: Tag = Tag::new(b"wght");
@@ -339,5 +469,81 @@ mod tests {
             .is_err()
         );
         assert!(CrossAxisResolver::new(&axes, [(origin, location(&[(WEIGHT, 0.5)]))]).is_err());
+    }
+
+    #[test]
+    fn patch_avar2_embeds_readable_v2_table_into_compiled_variable_ttf() {
+        use skrifa::raw::TableProvider as _;
+
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/core/Core.designspace");
+        let project = crate::font::project::Project::load(&path).unwrap();
+        let compiled = project.compile().unwrap();
+        let axes = Axes::new(
+            project
+                .document_designspace()
+                .unwrap()
+                .axes()
+                .iter()
+                .map(|axis| axis.coordinates.fontdrasil_axis().unwrap())
+                .collect(),
+        );
+        let resolver = CrossAxisResolver::new(
+            &axes,
+            [(location(&[(WEIGHT, 1.0)]), location(&[(WEIGHT, 0.75)]))],
+        )
+        .unwrap();
+        let patched = resolver
+            .patch_avar2(compiled.bytes.as_ref().clone())
+            .unwrap();
+        let font = FontRef::new(&patched).unwrap();
+        let fvar = font.fvar().unwrap();
+        let avar = font.avar().unwrap();
+        assert_eq!(avar.version().major, 2);
+        assert!(avar.var_store().is_some());
+        let mut out = [F2Dot14::ZERO; 1];
+        fvar.user_to_normalized(Some(&avar), [(WEIGHT, Fixed::from_f64(700.0))], &mut out);
+        assert!(
+            (out[0].to_f64() - 0.75).abs() < 1e-3,
+            "expected patched avar2 to remap Weight=700 to 0.75, got {}",
+            out[0].to_f64()
+        );
+    }
+
+    #[test]
+    fn project_compile_emits_avar2_for_cross_axis_mappings() {
+        use crate::font::model::designspace::{CanonicalLocation, CoordinateValue};
+        use skrifa::raw::TableProvider as _;
+
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/core/Core.designspace");
+        let mut project = crate::font::project::Project::load(&path).unwrap();
+        let weight_id = project.document_designspace().unwrap().axes()[0].id();
+        project
+            .add_cross_axis_mapping(
+                Some("cap weight".into()),
+                CanonicalLocation::from_coordinates(vec![(
+                    weight_id,
+                    CoordinateValue::Design(700.0),
+                )]),
+                CanonicalLocation::from_coordinates(vec![(
+                    weight_id,
+                    CoordinateValue::Design(550.0),
+                )]),
+            )
+            .unwrap();
+        let compiled = project.compile().unwrap();
+        let font = FontRef::new(&compiled.bytes).unwrap();
+        let fvar = font.fvar().unwrap();
+        let avar = font.avar().unwrap();
+        assert_eq!(avar.version().major, 2);
+        assert!(avar.var_store().is_some());
+        let mut out = [F2Dot14::ZERO; 1];
+        fvar.user_to_normalized(Some(&avar), [(WEIGHT, Fixed::from_f64(700.0))], &mut out);
+        assert!(
+            (out[0].to_f64() - 0.5).abs() < 1e-3,
+            "expected compiled avar2 to remap Weight=700 to 0.5, got {}",
+            out[0].to_f64()
+        );
     }
 }

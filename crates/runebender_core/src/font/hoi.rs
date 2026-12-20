@@ -9,7 +9,7 @@
 
 mod authoring;
 mod evaluate;
-pub use authoring::HoiInterval;
+pub use authoring::{HoiCurvePreset, HoiInterval, apply_hoi_curve_preset};
 pub(super) use evaluate::curvature_bound;
 
 use super::history::{HistoryDirection, HistoryReplayError, HistoryReplayOutcome};

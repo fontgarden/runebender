@@ -11,8 +11,8 @@ use norad::designspace::{
     Instance, LocalizedString, Rule, RuleProcessing, Rules, Source, Substitution,
 };
 use runebender::font::model::designspace::{
-    CanonicalDesignspace, CanonicalLocation, SourceDescriptor, SourceOrderEntry,
-    SparseSourceDescriptor,
+    CanonicalDesignspace, CanonicalLocation, CoordinateValue, CrossAxisMapping, SourceDescriptor,
+    SourceOrderEntry, SparseSourceDescriptor,
 };
 use runebender::font::project::{Project, SourceInput};
 use runebender::font::var_model::Location;
@@ -347,18 +347,106 @@ fn assigned_source_ids_and_checked_source_authoring_survive_reorder() {
 #[test]
 fn unsupported_or_ambiguous_structure_is_rejected_at_import() {
     let mut cross_axis = fixture();
+    cross_axis.format = 5.1;
     cross_axis.axis_mappings = Some(AxisMappings {
         description: Some("avar2".into()),
         mappings: vec![norad::designspace::AxisMappingEntry {
+            description: Some("narrow heavy".into()),
+            input: vec![
+                dimension("Weight", None, Some(1000.0)),
+                dimension("Width", None, Some(125.0)),
+            ],
+            output: vec![dimension("Weight", None, Some(750.0))],
+        }],
+    });
+    let canonical = CanonicalDesignspace::from_norad(&cross_axis).unwrap();
+    assert_eq!(canonical.cross_axis_mappings().len(), 1);
+    assert_eq!(
+        canonical.cross_axis_mappings()[0].description.as_deref(),
+        Some("narrow heavy")
+    );
+    let (norm_in, norm_out) = canonical.cross_axis_mappings()[0]
+        .to_normalized_pair(canonical.axes())
+        .unwrap();
+    assert_eq!(norm_in.iter().count(), 2);
+    assert_eq!(norm_out.iter().count(), 1);
+    assert_eq!(canonical.to_norad().unwrap(), cross_axis);
+    let xml =
+        runebender::font::persistence::designspace::to_xml(&canonical.to_norad().unwrap()).unwrap();
+    let reparsed = runebender::font::persistence::designspace::parse(&xml).unwrap();
+    assert_eq!(
+        CanonicalDesignspace::from_norad(&reparsed).unwrap(),
+        canonical
+    );
+
+    let mut edited = canonical.clone();
+    let weight_id = edited.axes()[0].id();
+    let added = edited
+        .insert_cross_axis_mapping(CrossAxisMapping {
+            description: Some("extra".into()),
+            input: CanonicalLocation::from_coordinates(vec![(
+                weight_id,
+                CoordinateValue::Design(500.0),
+            )]),
+            output: CanonicalLocation::from_coordinates(vec![(
+                weight_id,
+                CoordinateValue::Design(600.0),
+            )]),
+        })
+        .unwrap();
+    assert_eq!(added, 1);
+    assert_eq!(edited.cross_axis_mappings().len(), 2);
+    assert!(edited.remove_cross_axis_mapping(1).is_some());
+    assert_eq!(edited, canonical);
+
+    let mut unknown_mapping_axis = fixture();
+    unknown_mapping_axis.axis_mappings = Some(AxisMappings {
+        description: None,
+        mappings: vec![norad::designspace::AxisMappingEntry {
             description: None,
-            input: vec![dimension("Weight", None, Some(100.0))],
+            input: vec![dimension("Unknown", None, Some(100.0))],
             output: vec![dimension("Weight", None, Some(120.0))],
         }],
     });
     assert!(
-        CanonicalDesignspace::from_norad(&cross_axis)
+        CanonicalDesignspace::from_norad(&unknown_mapping_axis)
             .unwrap_err()
-            .contains("cross-axis mappings")
+            .contains("unknown axis")
+    );
+
+    let mut anisotropic_mapping = fixture();
+    anisotropic_mapping.axis_mappings = Some(AxisMappings {
+        description: None,
+        mappings: vec![norad::designspace::AxisMappingEntry {
+            description: None,
+            input: vec![Dimension {
+                name: "Weight".into(),
+                uservalue: None,
+                xvalue: Some(1000.0),
+                yvalue: Some(900.0),
+            }],
+            output: vec![dimension("Weight", None, Some(750.0))],
+        }],
+    });
+    assert!(
+        CanonicalDesignspace::from_norad(&anisotropic_mapping)
+            .unwrap_err()
+            .contains("anisotropic or ambiguous")
+    );
+
+    let mut empty_mapping = fixture();
+    empty_mapping.axis_mappings = Some(AxisMappings {
+        description: None,
+        mappings: vec![norad::designspace::AxisMappingEntry {
+            description: None,
+            input: Vec::new(),
+            output: vec![dimension("Weight", None, Some(750.0))],
+        }],
+    });
+    assert!(
+        CanonicalDesignspace::from_norad(&empty_mapping)
+            .unwrap_err()
+            .contains("non-empty")
     );
 
     let mut discrete = fixture();

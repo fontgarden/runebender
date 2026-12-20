@@ -207,6 +207,11 @@ pub struct CanonicalLocation {
 }
 
 impl CanonicalLocation {
+    /// Construct a sparse location from explicit axis-coordinate pairs.
+    pub fn from_coordinates(coordinates: Vec<(AxisId, CoordinateValue)>) -> Self {
+        Self { coordinates }
+    }
+
     /// Explicit dimensions in their source order.
     pub fn coordinates(&self) -> &[(AxisId, CoordinateValue)] {
         &self.coordinates
@@ -504,6 +509,56 @@ impl CanonicalRule {
     }
 }
 
+/// One Designspace cross-axis (`avar` v2) coordinate remapping entry.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CrossAxisMapping {
+    /// Optional human-readable description of this mapping.
+    pub description: Option<String>,
+    /// Sparse input coordinates before remapping.
+    pub input: CanonicalLocation,
+    /// Sparse output coordinates after remapping.
+    pub output: CanonicalLocation,
+}
+
+impl CrossAxisMapping {
+    /// Convert this mapping's sparse input and output locations to normalized `fontdrasil` coordinates.
+    pub fn to_normalized_pair(
+        &self,
+        axes: &[CanonicalAxis],
+    ) -> Result<
+        (
+            fontdrasil::coords::NormalizedLocation,
+            fontdrasil::coords::NormalizedLocation,
+        ),
+        String,
+    > {
+        let known: HashSet<_> = axes.iter().map(|axis| axis.id).collect();
+        validate_location(&self.input, &known)?;
+        validate_location(&self.output, &known)?;
+        let to_sparse = |location: &CanonicalLocation| {
+            let mut out = fontdrasil::coords::NormalizedLocation::new();
+            for &(axis_id, value) in location.coordinates() {
+                let axis = axes
+                    .iter()
+                    .find(|axis| axis.id == axis_id)
+                    .ok_or("cross-axis mapping refers to an unknown axis")?;
+                let tag = axis
+                    .coordinates
+                    .tag
+                    .parse()
+                    .map_err(|_| format!("invalid axis tag {}", axis.coordinates.tag))?;
+                let normalized = match value {
+                    CoordinateValue::User(coord) => axis.coordinates.user_to_normalized(coord),
+                    CoordinateValue::Design(coord) => axis.coordinates.design_to_normalized(coord),
+                };
+                out.insert(tag, fontdrasil::coords::NormalizedCoord::new(normalized));
+            }
+            Ok::<_, String>(out)
+        };
+        Ok((to_sparse(&self.input)?, to_sparse(&self.output)?))
+    }
+}
+
 /// Immutable structural input consumed by interpolation and compilation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CanonicalCompilerStructure {
@@ -521,6 +576,8 @@ pub struct CanonicalCompilerStructure {
     pub rules: Vec<CanonicalRule>,
     /// Ordered sparse source descriptors.
     pub sparse_sources: Vec<SparseSourceDescriptor>,
+    /// Ordered cross-axis (`avar` v2) coordinate mappings.
+    pub cross_axis_mappings: Vec<CrossAxisMapping>,
     /// Whether variable export derives Glyphs-style STAT axis value records.
     pub variable_stat_export: bool,
 }
@@ -536,6 +593,8 @@ pub struct CanonicalDesignspace {
     instances: Vec<CanonicalInstance>,
     rule_processing: RuleProcessing,
     rules: Vec<CanonicalRule>,
+    cross_axis_mappings: Vec<CrossAxisMapping>,
+    axis_mappings_description: Option<String>,
     lib: plist::Dictionary,
     preserved_empty_axis_mappings: bool,
 }
@@ -587,13 +646,6 @@ impl CanonicalDesignspace {
         doc: &norad::designspace::DesignSpaceDocument,
         identities: CanonicalDesignspaceIdentities,
     ) -> Result<Self, String> {
-        if doc
-            .axis_mappings
-            .as_ref()
-            .is_some_and(|mappings| !mappings.is_empty())
-        {
-            return Err("cross-axis mappings are not supported".into());
-        }
         let full_source_count = doc
             .sources
             .iter()
@@ -750,6 +802,34 @@ impl CanonicalDesignspace {
             .zip(identities.rules)
             .map(|(rule, id)| import_rule(id, rule, &axis_ids))
             .collect::<Result<Vec<_>, _>>()?;
+        let axis_mappings_description = doc
+            .axis_mappings
+            .as_ref()
+            .and_then(|group| group.description.clone());
+        let preserved_empty_axis_mappings = doc
+            .axis_mappings
+            .as_ref()
+            .is_some_and(norad::designspace::AxisMappings::is_empty);
+        let cross_axis_mappings = doc
+            .axis_mappings
+            .iter()
+            .flat_map(|group| &group.mappings)
+            .map(|entry| {
+                let input = import_location(&entry.input, &axis_ids, "cross-axis mapping input")?;
+                let output =
+                    import_location(&entry.output, &axis_ids, "cross-axis mapping output")?;
+                if input.coordinates().is_empty() || output.coordinates().is_empty() {
+                    return Err(
+                        "cross-axis mapping requires non-empty input and output locations".into(),
+                    );
+                }
+                Ok(CrossAxisMapping {
+                    description: entry.description.clone(),
+                    input,
+                    output,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
         let result = Self {
             format: f64::from(doc.format),
             axes,
@@ -762,8 +842,10 @@ impl CanonicalDesignspace {
                 norad::designspace::RuleProcessing::Last => RuleProcessing::Last,
             },
             rules,
+            cross_axis_mappings,
+            axis_mappings_description,
             lib: doc.lib.clone(),
-            preserved_empty_axis_mappings: doc.axis_mappings.is_some(),
+            preserved_empty_axis_mappings,
         };
         result.validate()?;
         Ok(result)
@@ -921,12 +1003,30 @@ impl CanonicalDesignspace {
             .iter()
             .map(|rule| export_rule(rule, &axis_names))
             .collect::<Result<Vec<_>, _>>()?;
+        let axis_mappings =
+            if !self.cross_axis_mappings.is_empty() || self.preserved_empty_axis_mappings {
+                let mappings = self
+                    .cross_axis_mappings
+                    .iter()
+                    .map(|mapping| {
+                        Ok(norad::designspace::AxisMappingEntry {
+                            description: mapping.description.clone(),
+                            input: export_location(&mapping.input, &axis_names)?,
+                            output: export_location(&mapping.output, &axis_names)?,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Some(norad::designspace::AxisMappings {
+                    description: self.axis_mappings_description.clone(),
+                    mappings,
+                })
+            } else {
+                None
+            };
         Ok(norad::designspace::DesignSpaceDocument {
             format: checked_f32("format", self.format)?,
             axes,
-            axis_mappings: self
-                .preserved_empty_axis_mappings
-                .then(norad::designspace::AxisMappings::default),
+            axis_mappings,
             rules: norad::designspace::Rules {
                 processing: match self.rule_processing {
                     RuleProcessing::First => norad::designspace::RuleProcessing::First,
@@ -1053,6 +1153,11 @@ impl CanonicalDesignspace {
         &self.rules
     }
 
+    /// Ordered cross-axis (`avar` v2) coordinate mappings.
+    pub fn cross_axis_mappings(&self) -> &[CrossAxisMapping] {
+        &self.cross_axis_mappings
+    }
+
     /// Rule processing order.
     pub fn rule_processing(&self) -> RuleProcessing {
         self.rule_processing
@@ -1068,6 +1173,7 @@ impl CanonicalDesignspace {
             rule_processing: self.rule_processing,
             rules: self.rules.clone(),
             sparse_sources: self.sparse_sources.clone(),
+            cross_axis_mappings: self.cross_axis_mappings.clone(),
             variable_stat_export: self
                 .lib
                 .get(crate::font::compiler::stat::VARIABLE_STAT_EXPORT_KEY)
@@ -1176,6 +1282,23 @@ impl CanonicalDesignspace {
     /// Find one rule mutably within a checked edit draft.
     pub fn rule_mut(&mut self, id: RuleId) -> Option<&mut CanonicalRule> {
         self.rules.iter_mut().find(|rule| rule.id == id)
+    }
+
+    /// Append one cross-axis (`avar` v2) coordinate mapping and return its index.
+    pub fn insert_cross_axis_mapping(
+        &mut self,
+        mapping: CrossAxisMapping,
+    ) -> Result<usize, String> {
+        let known_axes: HashSet<_> = self.axes.iter().map(|axis| axis.id).collect();
+        validate_cross_axis_mapping(&mapping, &known_axes)?;
+        let index = self.cross_axis_mappings.len();
+        self.cross_axis_mappings.push(mapping);
+        Ok(index)
+    }
+
+    /// Remove one cross-axis (`avar` v2) coordinate mapping by index.
+    pub fn remove_cross_axis_mapping(&mut self, index: usize) -> Option<CrossAxisMapping> {
+        (index < self.cross_axis_mappings.len()).then(|| self.cross_axis_mappings.remove(index))
     }
 
     /// Insert a Project-identified full source at one full-source display position.
@@ -1438,8 +1561,23 @@ impl CanonicalDesignspace {
                 }
             }
         }
+        for mapping in &self.cross_axis_mappings {
+            validate_cross_axis_mapping(mapping, &known_axes)?;
+        }
         Ok(())
     }
+}
+
+fn validate_cross_axis_mapping(
+    mapping: &CrossAxisMapping,
+    known_axes: &HashSet<AxisId>,
+) -> Result<(), String> {
+    if mapping.input.coordinates().is_empty() || mapping.output.coordinates().is_empty() {
+        return Err("cross-axis mapping requires non-empty input and output locations".into());
+    }
+    validate_location(&mapping.input, known_axes)?;
+    validate_location(&mapping.output, known_axes)?;
+    Ok(())
 }
 
 fn import_location(
@@ -1748,6 +1886,8 @@ mod glyph_reference_tests {
                     substitutions: substitutions(&[("c", "a")]),
                 },
             ],
+            cross_axis_mappings: Vec::new(),
+            axis_mappings_description: None,
             lib: plist::Dictionary::from_iter([(
                 "vendor.opaque",
                 plist::Value::Data(vec![0, 1, 255]),

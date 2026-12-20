@@ -8,7 +8,7 @@
 
 #[cfg(test)]
 mod arabic_fixture_tests;
-mod cross_axis;
+pub(super) mod cross_axis;
 mod hoi_export;
 mod metadata;
 mod preview_tolerance;
@@ -545,6 +545,7 @@ impl CompiledFont {
         // Disable fontc filesystem resolution even for snapshots supplied by other callers.
         font.source = None;
         font.features.include_paths.clear();
+        let cross_axis = cross_axis::CrossAxisResolver::take_from_snapshot(&mut font)?;
         let varc = variable_components
             .then(|| varc::Plan::take(&mut font))
             .transpose()?;
@@ -576,6 +577,10 @@ impl CompiledFont {
                     })?;
                 plan.finish(bytes, &order)?
             }
+            None => bytes,
+        };
+        let bytes = match cross_axis {
+            Some(resolver) => resolver.patch_avar2(bytes)?,
             None => bytes,
         };
         Self::from_bytes(stable_modified_timestamp(bytes)?)
@@ -905,6 +910,9 @@ impl Project {
         metadata::apply(&mut font, info)?;
         if variable_rules {
             metadata::rules(structure.as_ref(), &mut font)?;
+            if let Some(structure) = structure.as_ref() {
+                cross_axis::CrossAxisResolver::attach_to_snapshot(structure, &mut font)?;
+            }
             if let Some(plan) = structure.as_ref().and_then(stat::derive_from_structure) {
                 font.format_specific.insert(
                     stat::STAT_PLAN_KEY.into(),

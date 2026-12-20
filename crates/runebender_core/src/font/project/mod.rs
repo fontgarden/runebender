@@ -605,13 +605,6 @@ impl Project {
         canonical_variable: Option<VariableData>,
         directives: Option<crate::font::persistence::designspace::LegacyDirectives>,
     ) -> Result<Self, DesignspaceOpenError> {
-        if doc
-            .axis_mappings
-            .as_ref()
-            .is_some_and(|mappings| !mappings.is_empty())
-        {
-            return Err(DesignspaceOpenError::CrossAxisMappings);
-        }
         let mut names = HashSet::new();
         let mut tags = HashSet::new();
         let mut axes = Vec::new();
@@ -779,6 +772,8 @@ impl Project {
                 &doc,
                 source_identities,
             )
+            .map_err(DesignspaceOpenError::InvalidDesignspace)?;
+        super::compiler::cross_axis::CrossAxisResolver::from_designspace(&canonical_designspace)
             .map_err(DesignspaceOpenError::InvalidDesignspace)?;
         if let Some(directives) = directives {
             canonical_designspace.set_legacy_directives(directives);
@@ -955,12 +950,10 @@ impl Project {
         if self.location.values().all(|value| value.abs() < 1e-9) {
             return None;
         }
-        let layer = self
-            .try_interpolated_layer_at(glyph_name, &self.location)
-            .ok()?;
+        let location = self.effective_preview_location();
+        let layer = self.try_interpolated_layer_at(glyph_name, &location).ok()?;
         Some((
-            self.interpolated_outline_at(glyph_name, &self.location)
-                .ok()?,
+            self.interpolated_outline_at(glyph_name, &location).ok()?,
             layer.width,
         ))
     }
@@ -1231,6 +1224,10 @@ impl Project {
         let designspace = self.document_designspace()?;
         (designspace.sources().len() > 1).then_some(())?;
         let axis = designspace.axes().first()?;
+        let resolver =
+            super::compiler::cross_axis::CrossAxisResolver::from_designspace(designspace)
+                .ok()
+                .flatten();
         let mut per_point: Vec<Vec<kurbo::Point>> = Vec::new();
         for step in 0..=steps {
             let t = step as f64 / steps as f64;
@@ -1246,6 +1243,10 @@ impl Project {
                     axis.design_maximum(),
                 ),
             );
+            if let Some(resolver) = &resolver {
+                location =
+                    remap_preview_location(designspace, resolver, &location).unwrap_or(location);
+            }
             let layer = self.try_interpolated_layer_at(glyph_name, &location).ok()?;
             let mut flat = Vec::new();
             for contour in layer.contours() {
@@ -1274,13 +1275,13 @@ impl Project {
     /// holds; an empty condition set always holds.
     pub fn rule_substitute(&self, glyph_name: &str) -> Option<String> {
         let designspace = self.document_designspace()?;
+        let effective = self.effective_preview_location();
         // Current location in design coordinates.
         let design: HashMap<_, _> = designspace
             .axes()
             .iter()
             .map(|axis| {
-                let normalized = self
-                    .location
+                let normalized = effective
                     .get(&axis.coordinates.name)
                     .copied()
                     .unwrap_or(0.0);
@@ -1510,6 +1511,25 @@ impl Project {
     /// Normalized preview coordinates keyed by axis name.
     pub fn preview_location(&self) -> &Location {
         &self.location
+    }
+
+    /// Normalized preview coordinates after applying Designspace cross-axis (`avar` v2) mappings.
+    ///
+    /// Returns the raw preview location unchanged when no cross-axis mappings are present.
+    pub fn effective_preview_location(&self) -> Location {
+        let Some(designspace) = self.document_designspace() else {
+            return self.location.clone();
+        };
+        if designspace.cross_axis_mappings().is_empty() {
+            return self.location.clone();
+        }
+        let Ok(Some(resolver)) =
+            super::compiler::cross_axis::CrossAxisResolver::from_designspace(designspace)
+        else {
+            return self.location.clone();
+        };
+        remap_preview_location(designspace, &resolver, &self.location)
+            .unwrap_or_else(|| self.location.clone())
     }
 
     /// Set the normalized coordinates used by the interactive preview.
@@ -2069,6 +2089,32 @@ impl Project {
     pub(crate) fn codec_data(&self) -> &VariableData {
         &self.variable
     }
+}
+
+fn remap_preview_location(
+    designspace: &super::model::designspace::CanonicalDesignspace,
+    resolver: &super::compiler::cross_axis::CrossAxisResolver,
+    location: &Location,
+) -> Option<Location> {
+    let normalized: fontdrasil::coords::NormalizedLocation = designspace
+        .axes()
+        .iter()
+        .map(|axis| {
+            let tag = axis.coordinates.tag.parse().ok()?;
+            let value = location.get(&axis.coordinates.name).copied().unwrap_or(0.0);
+            Some((tag, fontdrasil::coords::NormalizedCoord::new(value)))
+        })
+        .collect::<Option<_>>()?;
+    let warped = resolver.remap_normalized(&normalized).ok()?;
+    designspace
+        .axes()
+        .iter()
+        .map(|axis| {
+            let tag = axis.coordinates.tag.parse().ok()?;
+            let value = warped.get(tag).unwrap_or_default().to_f64();
+            Some((axis.coordinates.name.clone(), value))
+        })
+        .collect()
 }
 
 /// The character named by `U+0035`, `u+0035`, `uni0035`, `u1F600`, or a

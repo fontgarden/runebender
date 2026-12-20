@@ -16,8 +16,8 @@ use crate::font::canonical_metadata::CanonicalFontMetadata;
 use crate::font::history::HistoryDirection;
 use crate::font::model::designspace::{
     AxisId, CanonicalCondition, CanonicalConditionSet, CanonicalInstance, CanonicalLocation,
-    CanonicalRule, CanonicalSubstitution, InstanceId, RuleId, SourceDescriptor, SourceOrderEntry,
-    SparseSourceDescriptor,
+    CanonicalRule, CanonicalSubstitution, CrossAxisMapping, InstanceId, RuleId, SourceDescriptor,
+    SourceOrderEntry, SparseSourceDescriptor,
 };
 use crate::font::model::font_info::CanonicalFontInfo;
 use crate::font::variable::source_builder;
@@ -829,6 +829,62 @@ impl Project {
         Ok(true)
     }
 
+    /// Add a Designspace cross-axis (`avar` v2) coordinate mapping with full undo.
+    ///
+    /// Invalid mappings (empty locations, unknown axes, default shifts, or duplicate OpenType inputs) are rejected atomically.
+    pub fn add_cross_axis_mapping(
+        &mut self,
+        description: Option<String>,
+        input: CanonicalLocation,
+        output: CanonicalLocation,
+    ) -> Result<usize, String> {
+        let designspace = self
+            .begin_source_designspace_edit()
+            .ok_or("not a Designspace")?;
+        let description = description.and_then(|text| {
+            let trimmed = text.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_owned())
+        });
+        let mapping = CrossAxisMapping {
+            description,
+            input,
+            output,
+        };
+        let mut replacement = designspace.clone();
+        let mut inserted_index = 0;
+        replacement.edit_checked(|draft| {
+            inserted_index = draft.insert_cross_axis_mapping(mapping)?;
+            Ok(())
+        })?;
+        crate::font::compiler::cross_axis::CrossAxisResolver::from_designspace(&replacement)?;
+        let before = SourceFrame::capture(self);
+        self.install_source_designspace_edit(&designspace, replacement)?;
+        self.record_canonical_source_change(before);
+        Ok(inserted_index)
+    }
+
+    /// Remove one Designspace cross-axis (`avar` v2) coordinate mapping by index with full undo.
+    pub fn remove_cross_axis_mapping(&mut self, index: usize) -> Result<bool, String> {
+        let designspace = self
+            .begin_source_designspace_edit()
+            .ok_or("not a Designspace")?;
+        if index >= designspace.cross_axis_mappings().len() {
+            return Ok(false);
+        }
+        let mut replacement = designspace.clone();
+        replacement.edit_checked(|draft| {
+            draft
+                .remove_cross_axis_mapping(index)
+                .ok_or("missing cross-axis mapping")?;
+            Ok(())
+        })?;
+        crate::font::compiler::cross_axis::CrossAxisResolver::from_designspace(&replacement)?;
+        let before = SourceFrame::capture(self);
+        self.install_source_designspace_edit(&designspace, replacement)?;
+        self.record_canonical_source_change(before);
+        Ok(true)
+    }
+
     /// Read this source's conventional background glyph layer without a UFO projection.
     pub fn document_background_layer(
         &self,
@@ -1088,5 +1144,144 @@ impl Project {
         self.sources[index].dirty = true;
         self.record_source_change(before);
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::model::designspace::CoordinateValue;
+
+    fn core_designspace() -> Project {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/core/Core.designspace");
+        Project::load(&path).expect("core designspace loads")
+    }
+
+    #[test]
+    fn cross_axis_mapping_edits_validate_atomically_and_support_undo_redo() {
+        let mut project = core_designspace();
+        let weight_id = project.document_designspace().unwrap().axes()[0].id();
+        let before_designspace = project.document_designspace().unwrap().clone();
+        let before_revision = project.document_revision();
+
+        // Shifting the default location must fail atomically without mutating the document.
+        let shifted_default = project.add_cross_axis_mapping(
+            Some("shift default".into()),
+            CanonicalLocation::from_coordinates(vec![(weight_id, CoordinateValue::Design(400.0))]),
+            CanonicalLocation::from_coordinates(vec![(weight_id, CoordinateValue::Design(550.0))]),
+        );
+        assert!(
+            shifted_default.is_err(),
+            "shifting default must be rejected"
+        );
+        assert_eq!(project.document_designspace().unwrap(), &before_designspace);
+        assert_eq!(project.document_revision(), before_revision);
+
+        // Adding a valid mapping updates canonical state and warps live preview.
+        let index = project
+            .add_cross_axis_mapping(
+                Some("cap heavy".into()),
+                CanonicalLocation::from_coordinates(vec![(
+                    weight_id,
+                    CoordinateValue::Design(700.0),
+                )]),
+                CanonicalLocation::from_coordinates(vec![(
+                    weight_id,
+                    CoordinateValue::Design(550.0),
+                )]),
+            )
+            .unwrap();
+        assert_eq!(index, 0);
+        assert_eq!(
+            project
+                .document_designspace()
+                .unwrap()
+                .cross_axis_mappings()
+                .len(),
+            1
+        );
+
+        // A duplicate OpenType-quantized input is rejected atomically.
+        let duplicate = project.add_cross_axis_mapping(
+            Some("duplicate".into()),
+            CanonicalLocation::from_coordinates(vec![(weight_id, CoordinateValue::Design(700.0))]),
+            CanonicalLocation::from_coordinates(vec![(weight_id, CoordinateValue::Design(600.0))]),
+        );
+        assert!(duplicate.is_err(), "duplicate input must be rejected");
+        assert_eq!(
+            project
+                .document_designspace()
+                .unwrap()
+                .cross_axis_mappings()
+                .len(),
+            1
+        );
+
+        // Live preview location and interpolated glyph reflect the avar2 warp.
+        project.set_preview_location([("Weight".into(), 1.0)].into());
+        let effective = project.effective_preview_location();
+        assert!(
+            (effective["Weight"] - 0.5).abs() < 1e-3,
+            "expected effective Weight near 0.5, got {}",
+            effective["Weight"]
+        );
+        let (_, warped_width) = project.interpolated_glyph("H").unwrap();
+        let expected_layer = project
+            .try_interpolated_layer_at("H", &[("Weight".into(), 0.5)].into())
+            .unwrap();
+        assert!(
+            (warped_width - expected_layer.width).abs() < 1e-3,
+            "expected warped width {}, got {}",
+            expected_layer.width,
+            warped_width
+        );
+
+        // Undo and redo of addition.
+        assert!(project.undo_sources(HistoryDirection::Undo).unwrap());
+        assert!(
+            project
+                .document_designspace()
+                .unwrap()
+                .cross_axis_mappings()
+                .is_empty()
+        );
+        assert!(project.undo_sources(HistoryDirection::Redo).unwrap());
+        assert_eq!(
+            project
+                .document_designspace()
+                .unwrap()
+                .cross_axis_mappings()
+                .len(),
+            1
+        );
+
+        // Out-of-bounds removal is a no-op; valid removal supports undo and redo.
+        assert!(!project.remove_cross_axis_mapping(99).unwrap());
+        assert!(project.remove_cross_axis_mapping(0).unwrap());
+        assert!(
+            project
+                .document_designspace()
+                .unwrap()
+                .cross_axis_mappings()
+                .is_empty()
+        );
+        assert!(project.undo_sources(HistoryDirection::Undo).unwrap());
+        assert_eq!(
+            project
+                .document_designspace()
+                .unwrap()
+                .cross_axis_mappings()
+                .len(),
+            1
+        );
+        assert!(project.undo_sources(HistoryDirection::Redo).unwrap());
+        assert!(
+            project
+                .document_designspace()
+                .unwrap()
+                .cross_axis_mappings()
+                .is_empty()
+        );
     }
 }
