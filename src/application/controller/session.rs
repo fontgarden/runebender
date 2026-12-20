@@ -547,6 +547,28 @@ impl Session {
             .collect()
     }
 
+    /// Per-contour compatibility metadata for each closed contour: `(start_point, point_count, is_ccw)`.
+    pub(crate) fn contour_compatibility_badges(&self) -> Vec<(Point, usize, bool)> {
+        use kurbo::Shape as _;
+
+        self.current_layer()
+            .into_iter()
+            .flat_map(|layer| {
+                layer.contours().filter_map(|contour| {
+                    if !contour.is_closed() {
+                        return None;
+                    }
+                    let points = contour.points().collect::<Vec<_>>();
+                    let start = points
+                        .iter()
+                        .find(|point| point.point_type() != LayerPointType::OffCurve)?;
+                    let area = glyph_paths::ordinary_contour_to_bezpath(contour).area();
+                    Some((start.position(), points.len(), area >= 0.0))
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn segment_bounds(&self) -> Vec<Rect> {
         use kurbo::Shape as _;
         self.current_layer()

@@ -83,7 +83,126 @@ pub(crate) fn layers_section(app: &Workspace) -> impl WidgetView<Workspace> + us
             on_click: click(Workspace::use_glyph_layer_as_master),
         });
     }
-    section_of(app, "Editor Layers", "Layers", vec![Group::new("", rows)]).mount()
+    let mut groups = vec![Group::new("", rows)];
+    let glyph = &app.session.glyph_name;
+    if let Some(default_address) = app.font.default_layer_address(glyph) {
+        let declared_axes = app
+            .font
+            .project
+            .document_smart_component_axes(glyph, &default_address.layer)
+            .map(|axes| axes.axes().to_vec())
+            .unwrap_or_default();
+        if backup && !declared_axes.is_empty() {
+            let active_pole = app.session.canonical_address().and_then(|address| {
+                app.font
+                    .project
+                    .document_smart_component_pole(&address.glyph, &address.layer)
+            });
+            let mut pole_rows = Vec::new();
+            for axis in &declared_axes {
+                let axis_name = axis.name().to_owned();
+                let bottom = axis.bottom_value();
+                let top = axis.top_value();
+                let default = axis.default_value();
+                let current = active_pole
+                    .map(|pole| pole.coordinate(axis))
+                    .unwrap_or(default);
+                let is_default = (current - default).abs() < 1e-6;
+                let is_bottom = (current - bottom).abs() < 1e-6 && !is_default;
+                let is_top = (current - top).abs() < 1e-6 && !is_default;
+                let mut options = vec![
+                    "Default".into(),
+                    format!("Min ({bottom:.0})"),
+                    format!("Max ({top:.0})"),
+                ];
+                let chosen = if is_default {
+                    0
+                } else if is_bottom {
+                    1
+                } else if is_top {
+                    2
+                } else {
+                    options.push(format!("{current:.0}"));
+                    3
+                };
+                pole_rows.push(Row::meta(axis_name.clone()));
+                pole_rows.push(Row::Choice {
+                    options,
+                    chosen,
+                    on_pick: Arc::new(move |app, index| match index {
+                        0 => app.set_active_layer_smart_pole(&axis_name, None),
+                        1 => app.set_active_layer_smart_pole(&axis_name, Some(bottom)),
+                        2 => app.set_active_layer_smart_pole(&axis_name, Some(top)),
+                        _ => {}
+                    }),
+                });
+            }
+            groups.push(Group::new("Layer Pole", pole_rows));
+        }
+
+        let mut axis_rows = Vec::new();
+        if !declared_axes.is_empty() {
+            let axis_items = declared_axes
+                .iter()
+                .map(|axis| {
+                    let name = axis.name().to_owned();
+                    let edit_name = name.clone();
+                    let delete_name = name.clone();
+                    let bottom = axis.bottom_value();
+                    let top = axis.top_value();
+                    ActionItem {
+                        name,
+                        detail: format!("{bottom:.0}..{top:.0}"),
+                        selected: false,
+                        on_click: click(move |app| {
+                            app.inspector.smart_axis.name_buf.clone_from(&edit_name);
+                            app.inspector.smart_axis.min_buf = format!("{bottom:.0}");
+                            app.inspector.smart_axis.max_buf = format!("{top:.0}");
+                        }),
+                        action: Some(ActionIcon {
+                            icon: "close",
+                            label: "Remove Smart Axis".into(),
+                            on_click: click(move |app| app.remove_smart_axis(&delete_name)),
+                        }),
+                    }
+                })
+                .collect();
+            axis_rows.push(Row::ActionList(axis_items));
+        }
+        axis_rows.push(Row::Field {
+            caption: "Axis",
+            placeholder: "e.g. Width",
+            value: app.inspector.smart_axis.name_buf.clone(),
+            on_change: Arc::new(|app, value| app.inspector.smart_axis.name_buf = value),
+            on_enter: Arc::new(|app, _| app.add_smart_axis_from_bufs()),
+        });
+        axis_rows.push(Row::FieldRow {
+            caption: "",
+            fields: [
+                TextField::new(
+                    "",
+                    "Min (0)",
+                    app.inspector.smart_axis.min_buf.clone(),
+                    |app, value| app.inspector.smart_axis.min_buf = value,
+                )
+                .on_enter(|app, _| app.add_smart_axis_from_bufs()),
+                TextField::new(
+                    "",
+                    "Max (100)",
+                    app.inspector.smart_axis.max_buf.clone(),
+                    |app, value| app.inspector.smart_axis.max_buf = value,
+                )
+                .on_enter(|app, _| app.add_smart_axis_from_bufs()),
+            ],
+            third: None,
+        });
+        axis_rows.push(Row::Secondary {
+            text: "Add Smart Axis".into(),
+            on_click: click(Workspace::add_smart_axis_from_bufs),
+        });
+        groups.push(Group::new("Smart Axes", axis_rows));
+    }
+    section_of(app, "Editor Layers", "Layers", groups).mount()
 }
 
 fn layer_item(
@@ -367,28 +486,51 @@ pub(crate) fn axes_section(app: &Workspace) -> Option<impl WidgetView<Workspace>
             }
         })
         .collect::<Vec<_>>();
-    let mismatch = (matches!(app.mode, Mode::Editor(_)) && !app.collapsed.contains("Axes"))
+    let in_editor = matches!(app.mode, Mode::Editor(_)) && !app.collapsed.contains("Axes");
+    let mismatch = in_editor
         .then(|| app.font.incompatibility_detail(&app.session.glyph_name))
         .flatten();
+    let winding_mismatch = in_editor
+        .then(|| app.font.winding_mismatch_detail(&app.session.glyph_name))
+        .flatten();
     let mut groups = vec![Group::new("", rows)];
-    if let Some(text) = mismatch {
-        let start_point = Row::Secondary {
-            text: "Use Selected Start Point".into(),
-            on_click: click(|app| {
-                app.dispatch(crate::application::command::AppAction::SetStartPoint);
-            }),
+    if mismatch.is_some() || winding_mismatch.is_some() {
+        let mut compat_rows = Vec::new();
+        if let Some(text) = mismatch {
+            compat_rows.push(Row::Prose {
+                text,
+                tone: Tone::Warning,
+            });
+            compat_rows.push(
+                Row::Secondary {
+                    text: "Use Selected Start Point".into(),
+                    on_click: click(|app| {
+                        app.dispatch(crate::application::command::AppAction::SetStartPoint);
+                    }),
+                }
+                .enabled(app.selected_start_matches_master()),
+            );
         }
-        .enabled(app.selected_start_matches_master());
-        groups.push(Group::new(
-            "Incompatible Masters",
-            vec![
-                Row::Prose {
-                    text,
-                    tone: Tone::Warning,
-                },
-                start_point,
-            ],
-        ));
+        if let Some(text) = winding_mismatch {
+            compat_rows.push(Row::Prose {
+                text,
+                tone: Tone::Warning,
+            });
+        }
+        compat_rows.push(Row::Secondary {
+            text: "Correct Directions (All Masters)".into(),
+            on_click: click(Workspace::command_correct_directions_all_masters),
+        });
+        compat_rows.push(Row::Toggle {
+            caption: "Show All Masters".into(),
+            checked: app.show_all_masters,
+            on_toggle: Arc::new(|app, checked| {
+                if app.show_all_masters != checked {
+                    app.dispatch(crate::application::command::AppAction::ShowAllMasters);
+                }
+            }),
+        });
+        groups.push(Group::new("Compatibility", compat_rows));
     }
     Some(recipes::rows::slider_section(app, "Axes", "Axes", groups).mount())
 }

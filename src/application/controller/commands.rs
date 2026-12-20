@@ -292,6 +292,78 @@ impl Workspace {
         self.note = format!("{name}: reinterpolated from the other masters");
     }
 
+    /// Normalize closed-contour winding direction (CCW outers, CW holes) across all masters
+    /// for the open glyph in one undoable edit.
+    pub(crate) fn command_correct_directions_all_masters(&mut self) {
+        let glyph = self.session.glyph_name.clone();
+        if self.font.index_of(&glyph).is_none() {
+            return;
+        }
+        let layers: Vec<_> = self
+            .font
+            .project
+            .document_sources()
+            .map(|source| source.default_layer())
+            .filter(|layer| self.font.project.document_layer(&glyph, layer).is_some())
+            .collect();
+        let mut transactions = Vec::new();
+        let mut reversed_total = 0_usize;
+        for layer in layers {
+            let address = runebender::font::variable::GlyphLayerAddress {
+                glyph: glyph.clone(),
+                layer,
+            };
+            let Ok(mut transaction) = self.font.project.begin_document_layer_transaction(&address)
+            else {
+                continue;
+            };
+            match transaction.draft_mut().correct_path_directions() {
+                Ok(count) if count > 0 => {
+                    reversed_total += count;
+                    transactions.push(transaction);
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    self.note = format!("Correct directions failed: {error}");
+                    return;
+                }
+            }
+        }
+        if transactions.is_empty() {
+            self.note = "All masters already have canonical path directions".into();
+            return;
+        }
+        let masters_touched = transactions.len();
+        match self
+            .font
+            .project
+            .commit_document_layer_group("correct directions across masters", transactions)
+        {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Document);
+                self.font.project.recheck_compat(&glyph);
+                self.refresh_open_glyph();
+                let contour_noun = if reversed_total == 1 {
+                    "contour"
+                } else {
+                    "contours"
+                };
+                let master_noun = if masters_touched == 1 {
+                    "master"
+                } else {
+                    "masters"
+                };
+                self.note = format!(
+                    "Reversed {reversed_total} {contour_noun} across {masters_touched} {master_noun}"
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Correct directions failed: {error}");
+            }
+        }
+    }
+
     /// Apply Glyphs-style sidebearing formulas in every master.
     pub(crate) fn command_update_metrics(&mut self) {
         use std::collections::BTreeMap;

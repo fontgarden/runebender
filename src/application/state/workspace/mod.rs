@@ -264,6 +264,20 @@ pub(crate) struct InspectorDrafts {
     pub(crate) font_info: FontInfoDrafts,
     /// Uncommitted Designspace authoring drafts (masters, instances, avar maps, bracket rules).
     pub(crate) designspace: DesignspaceDrafts,
+    /// Uncommitted local smart-component axis fields in the Layers panel.
+    pub(crate) smart_axis: SmartAxisDrafts,
+    /// Latest cross-source family & STAT check report for a `gftools` family.
+    pub(crate) family_check: Option<runebender::analysis::family_check::FamilyCheckReport>,
+    /// Failure message if loading sibling sources for a family check failed.
+    pub(crate) family_check_error: Option<String>,
+}
+
+/// Uncommitted drafts for declaring a smart/variable component axis on the open glyph.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SmartAxisDrafts {
+    pub(crate) name_buf: String,
+    pub(crate) min_buf: String,
+    pub(crate) max_buf: String,
 }
 
 /// Uncommitted drafts for the Designspace authoring inspector section.

@@ -279,7 +279,11 @@ impl Workspace {
             image: self.placed_image(),
             guidelines,
             alignment_zones: self.font.font_info().metrics.alignment_zone_pairs(),
-            incompatible: self.font.glyph_is_incompatible(&self.session.glyph_name),
+            incompatible: self.font.glyph_is_incompatible(&self.session.glyph_name)
+                || self
+                    .font
+                    .winding_mismatch_detail(&self.session.glyph_name)
+                    .is_some(),
             vertical_metrics,
             cjkv_em_box,
         }
@@ -590,6 +594,255 @@ impl Workspace {
         }
     }
 
+    /// Clear all smart-axis overrides on the selected component so it returns to its default.
+    pub(crate) fn reset_selected_smart_component_values(&mut self) {
+        let Some(component_id) = self.session.selected_component else {
+            return;
+        };
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut transaction = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            if !transaction
+                .draft_mut()
+                .clear_smart_component_values(component_id)
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("reset smart component axes", vec![transaction])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                self.note = "Reset component axes to default".into();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Reset smart component failed: {error}");
+            }
+        }
+    }
+
+    /// Open the selected component's base glyph in its own tab.
+    pub(crate) fn open_selected_component_base(&mut self) {
+        let Some(component_id) = self.session.selected_component else {
+            return;
+        };
+        let Some(address) = self.session.canonical_address() else {
+            return;
+        };
+        let base = self
+            .font
+            .project
+            .document_layer(&address.glyph, &address.layer)
+            .and_then(|layer| {
+                layer
+                    .components()
+                    .find(|component| component.id() == component_id)
+                    .map(|component| component.reference().to_owned())
+            });
+        if let Some(base) = base {
+            self.open_glyph_tab(&base);
+        }
+    }
+
+    /// Declare or update a local smart/variable component axis on the open glyph's default layer.
+    pub(crate) fn add_smart_axis_from_bufs(&mut self) {
+        use runebender::font::model::smart_components::{SmartComponentAxes, SmartComponentAxis};
+
+        let name = self.inspector.smart_axis.name_buf.trim().to_owned();
+        if name.is_empty() {
+            self.note = "Enter a smart axis name".into();
+            return;
+        }
+        let min_text = self.inspector.smart_axis.min_buf.trim();
+        let max_text = self.inspector.smart_axis.max_buf.trim();
+        let bottom = if min_text.is_empty() {
+            0.0
+        } else {
+            match min_text.parse::<f64>() {
+                Ok(value) if value.is_finite() => value,
+                _ => {
+                    self.note = "Smart axis Min must be a finite number".into();
+                    return;
+                }
+            }
+        };
+        let top = if max_text.is_empty() {
+            100.0
+        } else {
+            match max_text.parse::<f64>() {
+                Ok(value) if value.is_finite() => value,
+                _ => {
+                    self.note = "Smart axis Max must be a finite number".into();
+                    return;
+                }
+            }
+        };
+        if (top - bottom).abs() < 1e-9 {
+            self.note = "Smart axis Min and Max must differ".into();
+            return;
+        }
+        let Ok(axis) = SmartComponentAxis::new(name.clone(), bottom, top, None) else {
+            self.note = "Invalid smart axis definition".into();
+            return;
+        };
+        let glyph = self.session.glyph_name.clone();
+        let Some(address) = self.font.default_layer_address(&glyph) else {
+            return;
+        };
+        let result = (|| {
+            let mut transaction = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let mut axes = transaction
+                .draft()
+                .view()
+                .smart_component_axes()
+                .cloned()
+                .unwrap_or_else(SmartComponentAxes::default);
+            if !axes.upsert_axis(axis) {
+                return Ok(None);
+            }
+            if !transaction.draft_mut().set_smart_component_axes(Some(axes)) {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("add smart component axis", vec![transaction])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.inspector.smart_axis.name_buf.clear();
+                self.inspector.smart_axis.min_buf.clear();
+                self.inspector.smart_axis.max_buf.clear();
+                self.refresh_open_glyph();
+                self.note = format!("Added smart axis {name} ({bottom:.0}..{top:.0})");
+            }
+            Ok(None) => {
+                self.note = format!("Smart axis {name} is unchanged");
+            }
+            Err(error) => {
+                self.note = format!("Add smart axis failed: {error}");
+            }
+        }
+    }
+
+    /// Remove a local smart/variable component axis from the open glyph's default layer.
+    pub(crate) fn remove_smart_axis(&mut self, axis_name: &str) {
+        let glyph = self.session.glyph_name.clone();
+        let Some(address) = self.font.default_layer_address(&glyph) else {
+            return;
+        };
+        let result = (|| {
+            let mut transaction = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let Some(mut axes) = transaction.draft().view().smart_component_axes().cloned() else {
+                return Ok(None);
+            };
+            if !axes.remove_axis(axis_name) {
+                return Ok(None);
+            }
+            let next = (!axes.is_empty()).then_some(axes);
+            if !transaction.draft_mut().set_smart_component_axes(next) {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("remove smart component axis", vec![transaction])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                self.note = format!("Removed smart axis {axis_name}");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Remove smart axis failed: {error}");
+            }
+        }
+    }
+
+    /// Assign or clear the active backup layer's pole coordinate for one local smart axis.
+    pub(crate) fn set_active_layer_smart_pole(&mut self, axis_name: &str, value: Option<f64>) {
+        use runebender::font::model::smart_components::SmartComponentPole;
+
+        if !self.editing_backup_layer() {
+            return;
+        }
+        let glyph = self.session.glyph_name.clone();
+        let Some(default_address) = self.font.default_layer_address(&glyph) else {
+            return;
+        };
+        let Some(axis) = self
+            .font
+            .project
+            .document_smart_component_axes(&glyph, &default_address.layer)
+            .and_then(|axes| axes.axes().iter().find(|a| a.name() == axis_name).cloned())
+        else {
+            return;
+        };
+        let Some(layer_address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut transaction = self
+                .font
+                .project
+                .begin_document_layer_transaction(&layer_address)
+                .map_err(|error| error.to_string())?;
+            let mut pole = transaction
+                .draft()
+                .view()
+                .smart_component_pole()
+                .cloned()
+                .unwrap_or_else(SmartComponentPole::default);
+            if !pole
+                .set_coordinate(&axis, value)
+                .map_err(|error| error.to_string())?
+            {
+                return Ok(None);
+            }
+            let next = (!pole.is_empty()).then_some(pole);
+            if !transaction.draft_mut().set_smart_component_pole(next) {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("smart component pole", vec![transaction])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Smart component pole failed: {error}");
+            }
+        }
+    }
+
     /// Put the open glyph in a kerning group on one side. An empty name
     /// takes it out of the group.
     pub(crate) fn set_kern_group(&mut self, first_side: bool, value: String) {
@@ -606,53 +859,90 @@ impl Workspace {
         }
     }
 
-    /// Store or clear a Glyphs-style metrics key (`=H`, `=|o`, `=n+10`, or `=` to clear) on the
-    /// active glyph layer and immediately run `Update Metrics` so dependent sidebearings sync live.
+    /// Store or clear a Glyphs-style metrics key (`=H`, `=|o`, `=n+10`, `==H` for active master
+    /// only, or `=` to clear) and immediately run `Update Metrics` so dependent sidebearings sync live.
     pub(crate) fn set_metrics_key_from_buf(&mut self, slot: u8, raw: &str) {
+        use runebender::font::model::glyph_metadata::{
+            metrics_key_is_layer_local, parse_metrics_key,
+        };
+
         let trimmed = raw.trim();
         let formula = if trimmed == "=" {
             None
-        } else if runebender::font::model::glyph_metadata::parse_metrics_key(trimmed).is_some() {
+        } else if parse_metrics_key(trimmed).is_some() {
             Some(trimmed.to_owned())
         } else {
             self.note = format!("Invalid metrics key: {trimmed}");
             self.refresh_metric_bufs();
             return;
         };
-        let Some(address) = self.session.canonical_address().cloned() else {
+        let Some(active_address) = self.session.canonical_address().cloned() else {
             return;
         };
-        let result = (|| {
-            let mut transaction = self
+        let layer_local = self.editing_backup_layer() || metrics_key_is_layer_local(trimmed);
+        let targets: Vec<runebender::font::variable::GlyphLayerAddress> = if layer_local {
+            vec![active_address]
+        } else {
+            let glyph = &active_address.glyph;
+            let all: Vec<_> = self
                 .font
                 .project
-                .begin_document_layer_transaction(&address)
-                .map_err(|error| error.to_string())?;
-            let changed = match slot {
-                0 => transaction
-                    .draft_mut()
-                    .set_metrics_key(true, formula.clone())
-                    .map_err(|error| error.to_string())?,
-                1 => transaction
-                    .draft_mut()
-                    .set_metrics_key(false, formula.clone())
-                    .map_err(|error| error.to_string())?,
-                _ => transaction
-                    .draft_mut()
-                    .set_width_metrics_key(formula.clone())
-                    .map_err(|error| error.to_string())?,
-            };
-            if !changed {
+                .document_sources()
+                .map(|source| source.default_layer())
+                .filter(|layer| self.font.project.document_layer(glyph, layer).is_some())
+                .map(|layer| runebender::font::variable::GlyphLayerAddress {
+                    glyph: glyph.clone(),
+                    layer,
+                })
+                .collect();
+            if all.is_empty() {
+                vec![active_address]
+            } else {
+                all
+            }
+        };
+        let result = (|| {
+            let mut transactions = Vec::new();
+            for address in targets {
+                let mut transaction = self
+                    .font
+                    .project
+                    .begin_document_layer_transaction(&address)
+                    .map_err(|error| error.to_string())?;
+                let changed = match slot {
+                    0 => transaction
+                        .draft_mut()
+                        .set_metrics_key(true, formula.clone())
+                        .map_err(|error| error.to_string())?,
+                    1 => transaction
+                        .draft_mut()
+                        .set_metrics_key(false, formula.clone())
+                        .map_err(|error| error.to_string())?,
+                    _ => transaction
+                        .draft_mut()
+                        .set_width_metrics_key(formula.clone())
+                        .map_err(|error| error.to_string())?,
+                };
+                if changed {
+                    transactions.push(transaction);
+                }
+            }
+            if transactions.is_empty() {
                 return Ok(None);
             }
             self.font
                 .project
-                .commit_document_layer_group("metrics key", vec![transaction])
+                .commit_document_layer_group("metrics key", transactions)
                 .map_err(|error| error.to_string())
         })();
         match result {
             Ok(Some((group, change))) => {
-                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                let scope = if layer_local {
+                    DocumentGroupScope::Contextual
+                } else {
+                    DocumentGroupScope::Document
+                };
+                self.record_document_group(group, &change, scope);
                 self.command_update_metrics();
                 self.refresh_metric_bufs();
             }
@@ -664,6 +954,69 @@ impl Workspace {
                 self.note = format!("Metrics key failed: {error}");
                 self.refresh_metric_bufs();
             }
+        }
+    }
+
+    /// Whether any glyph in the active master has a metrics key referencing `changed_glyph`
+    /// directly or through one of its kerning groups.
+    fn has_metrics_key_dependents(&self, changed_glyph: &str) -> bool {
+        use runebender::font::model::glyph_metadata::MetricsFormula;
+
+        let Some(source) = self.font.project.source_id(self.font.active()) else {
+            return false;
+        };
+        let Some(layer) = self
+            .font
+            .project
+            .document_source(source)
+            .map(|view| view.default_layer())
+        else {
+            return false;
+        };
+        let groups: Vec<String> = self
+            .font
+            .project
+            .document_font_metadata(source)
+            .map(|metadata| {
+                metadata
+                    .groups()
+                    .iter()
+                    .filter(|(_, members)| members.iter().any(|m| m == changed_glyph))
+                    .filter_map(|(name, _)| {
+                        name.strip_prefix("public.kern1.")
+                            .or_else(|| name.strip_prefix("public.kern2."))
+                            .map(|short| format!("@{short}"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let references = |formula: Option<MetricsFormula>| {
+            let Some(MetricsFormula::Reference { glyph, .. }) = formula else {
+                return false;
+            };
+            glyph == changed_glyph || groups.iter().any(|group| group == &glyph)
+        };
+        for name in self.font.project.glyph_names() {
+            if name == changed_glyph {
+                continue;
+            }
+            let Some(view) = self.font.project.document_layer(name, &layer) else {
+                continue;
+            };
+            if references(view.metrics_formula(true).ok().flatten())
+                || references(view.metrics_formula(false).ok().flatten())
+                || references(view.width_metrics_formula().ok().flatten())
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Re-run `Update Metrics` automatically when spacing on a glyph referenced by metrics keys changes.
+    fn propagate_metrics_keys_if_referenced(&mut self, changed_glyph: &str) {
+        if self.has_metrics_key_dependents(changed_glyph) {
+            self.command_update_metrics();
         }
     }
 
@@ -679,6 +1032,7 @@ impl Workspace {
         if let Ok(t) = trimmed.parse::<f64>()
             && t.is_finite()
         {
+            let changed_glyph = self.session.glyph_name.clone();
             let mut sess = (*self.session).clone();
             if let Some(sb) = sess.side_bearings() {
                 let delta = t - sb.min_x;
@@ -689,6 +1043,7 @@ impl Workspace {
                 sess.end_metric_drag();
                 self.session = Arc::new(sess);
                 self.refresh_open_glyph();
+                self.propagate_metrics_keys_if_referenced(&changed_glyph);
                 self.inspector.advance_buf = format!("{}", round_units(self.session.advance()));
                 if let Some(sb2) = self.session.side_bearings() {
                     self.inspector.rsb_buf = format!("{}", sb2.rsb);
@@ -709,6 +1064,7 @@ impl Workspace {
         if let Ok(t) = trimmed.parse::<f64>()
             && t.is_finite()
         {
+            let changed_glyph = self.session.glyph_name.clone();
             let mut sess = (*self.session).clone();
             if let Some(sb) = sess.side_bearings() {
                 let advance = (sb.max_x + t).max(0.0);
@@ -718,6 +1074,7 @@ impl Workspace {
                 sess.set_advance(advance);
                 self.session = Arc::new(sess);
                 self.refresh_open_glyph();
+                self.propagate_metrics_keys_if_referenced(&changed_glyph);
                 self.inspector.advance_buf = format!("{}", round_units(self.session.advance()));
             }
         }
@@ -858,8 +1215,10 @@ impl Workspace {
             && let Some(i) = self.selected
             && self.font.set_glyph_advance(i, width)
         {
+            let changed = self.font.glyphs[i].name.clone();
             self.modified = true;
             self.refresh_glyph_entry(i);
+            self.propagate_metrics_keys_if_referenced(&changed);
         }
     }
 
@@ -932,10 +1291,12 @@ impl Workspace {
             && w.is_finite()
             && w.max(0.0) != self.session.advance()
         {
+            let changed_glyph = self.session.glyph_name.clone();
             let mut sess = (*self.session).clone();
             sess.set_advance(w);
             self.session = Arc::new(sess);
             self.refresh_open_glyph();
+            self.propagate_metrics_keys_if_referenced(&changed_glyph);
         }
     }
 }
@@ -1617,6 +1978,33 @@ impl Workspace {
         self.inspector.features_diagnostics = report.diagnostics;
     }
 
+    /// Check cross-source consistency and `STAT` configuration across the active `config.yaml`
+    /// family, using the live unsaved document for the currently open source.
+    pub(crate) fn check_family_consistency(&mut self) {
+        let Some(build) = self.font.family_build.as_deref() else {
+            self.inspector.family_check = None;
+            self.inspector.family_check_error =
+                Some("Open a gftools config.yaml family to check sibling sources".into());
+            return;
+        };
+        match runebender::analysis::family_check::check_family_build_with_open(
+            build,
+            self.font.document_source(),
+            &self.font.project,
+        ) {
+            Ok(report) => {
+                self.note = report.summary_line();
+                self.inspector.family_check = Some(report);
+                self.inspector.family_check_error = None;
+            }
+            Err(error) => {
+                self.note = format!("Family check failed: {error}");
+                self.inspector.family_check = None;
+                self.inspector.family_check_error = Some(error);
+            }
+        }
+    }
+
     /// Compute a live preview outline when `Offset ±` or `Stroke` holds a non-zero numeric draft.
     pub(crate) fn live_offset_preview(&self) -> Option<Arc<kurbo::BezPath>> {
         let offset = self
@@ -2153,6 +2541,349 @@ feature liga {
             Some(&-45.0)
         );
         std::fs::remove_dir_all(path).expect("remove disposable font");
+    }
+
+    #[test]
+    fn smart_component_axes_poles_and_reset_round_trip_with_undo() {
+        use kurbo::Shape as _;
+
+        let path = disposable_font("smart-component-ui");
+        let mut font = norad::Font::new();
+        // Base glyph `_part` is a 100x500 rectangle.
+        let mut part = norad::Glyph::new("_part");
+        part.width = 200.0;
+        part.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(0.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(100.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(100.0, 500.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(0.0, 500.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        // Wide pole layer widens `_part` to 200 units.
+        let mut part_wide = norad::Glyph::new("_part");
+        part_wide.width = 300.0;
+        part_wide.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(0.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(200.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(200.0, 500.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(0.0, 500.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        let mut composite = norad::Glyph::new("A");
+        composite.width = 400.0;
+        composite.components.push(norad::Component::new(
+            norad::Name::new("_part").unwrap(),
+            norad::AffineTransform::default(),
+            None,
+        ));
+        font.default_layer_mut().insert_glyph(part);
+        font.default_layer_mut().insert_glyph(composite);
+        font.layers
+            .new_layer("wide")
+            .unwrap()
+            .insert_glyph(part_wide);
+        font.save(&path).expect("save smart component test font");
+
+        let mut app = Workspace::open(&path).expect("open test font");
+        // 1. Declare smart axis `Width 0..100` on `_part`.
+        app.open_glyph(app.font.index_of("_part").unwrap());
+        app.inspector.smart_axis.name_buf = "Width".into();
+        app.inspector.smart_axis.min_buf = "0".into();
+        app.inspector.smart_axis.max_buf = "100".into();
+        app.add_smart_axis_from_bufs();
+        let default_addr = app.font.active_layer_address("_part").unwrap();
+        let axes = app
+            .font
+            .project
+            .document_smart_component_axes("_part", &default_addr.layer)
+            .expect("smart axis added");
+        assert_eq!(axes.axes().len(), 1);
+        assert_eq!(axes.axes()[0].name(), "Width");
+
+        // 2. Switch to backup layer `wide` and assign it as the top pole (`100`).
+        let wide_layer = app
+            .glyph_layer_rows()
+            .into_iter()
+            .find(|row| row.name == "wide")
+            .expect("wide layer exists")
+            .layer;
+        app.edit_glyph_layer(&wide_layer);
+        app.set_active_layer_smart_pole("Width", Some(100.0));
+        let pole_addr = app.session.canonical_address().unwrap();
+        assert!(
+            app.font
+                .project
+                .document_smart_component_pole(&pole_addr.glyph, &pole_addr.layer)
+                .is_some_and(|pole| pole.is_top("Width"))
+        );
+
+        // 3. Open composite `A`, select its component, scrub `Width` to 50, verify live outline.
+        app.open_glyph(app.font.index_of("A").unwrap());
+        Arc::make_mut(&mut app.session).select_component(0);
+        app.set_selected_smart_component_value("Width".into(), 50.0);
+        let bounds = app
+            .session
+            .selected_component_path()
+            .expect("resolved smart component")
+            .bounding_box();
+        assert!((bounds.width() - 150.0).abs() < 1e-6, "bounds={bounds:?}");
+
+        // 4. Reset to default -> width returns to 100; undo -> returns to 150.
+        app.reset_selected_smart_component_values();
+        let reset_bounds = app
+            .session
+            .selected_component_path()
+            .expect("resolved default component")
+            .bounding_box();
+        assert!(
+            (reset_bounds.width() - 100.0).abs() < 1e-6,
+            "reset_bounds={reset_bounds:?}"
+        );
+        app.undo_active_edit(false);
+        let undone_bounds = app
+            .session
+            .selected_component_path()
+            .expect("resolved undone component")
+            .bounding_box();
+        assert!(
+            (undone_bounds.width() - 150.0).abs() < 1e-6,
+            "undone_bounds={undone_bounds:?}"
+        );
+        std::fs::remove_dir_all(path).expect("remove disposable font");
+    }
+
+    #[test]
+    fn sibling_config_yaml_auto_discovers_family_and_checks_stat() {
+        let dir = disposable_font("paired-family");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let roman = dir.join("Demo.ufo");
+        let italic = dir.join("Demo-Italic.ufo");
+        for (ufo_path, style, angle, glyphs) in [
+            (&roman, "Regular", None, &["A", "B"][..]),
+            (&italic, "Italic", Some(-11.0), &["A"][..]),
+        ] {
+            let mut font = norad::Font::new();
+            font.font_info.family_name = Some("Demo".into());
+            font.font_info.style_name = Some(style.into());
+            font.font_info.italic_angle = angle;
+            for name in glyphs {
+                font.default_layer_mut()
+                    .insert_glyph(norad::Glyph::new(*name));
+            }
+            font.save(ufo_path).unwrap();
+        }
+        std::fs::write(
+            dir.join("config.yaml"),
+            "sources:\n  - Demo.ufo\n  - Demo-Italic.ufo\n",
+        )
+        .unwrap();
+
+        // Opening the Italic UFO directly discovers the sibling config.yaml at source index 1.
+        let mut app = Workspace::open(&italic).expect("open italic source directly");
+        assert_eq!(app.font.family_source_index(), Some(1));
+        assert_eq!(app.font.family_build.as_ref().unwrap().sources.len(), 2);
+
+        app.check_family_consistency();
+        let report = app
+            .inspector
+            .family_check
+            .as_ref()
+            .expect("family check report populated");
+        assert_eq!(report.sources.len(), 2);
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "glyph-set-mismatch"),
+            "{:?}",
+            report.issues
+        );
+        assert!(
+            report
+                .issues
+                .iter()
+                .any(|issue| issue.code == "stat-missing"),
+            "{:?}",
+            report.issues
+        );
+        std::fs::remove_dir_all(dir).expect("remove disposable family");
+    }
+
+    #[test]
+    fn metrics_key_single_equals_applies_to_all_masters_double_is_local_and_propagates_live() {
+        let dir = disposable_font("metrics-key-propagate");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let rect = |x0: f64, x1: f64, width: f64, name: &str| {
+            let mut g = norad::Glyph::new(name);
+            g.width = width;
+            g.contours.push(norad::Contour::new(
+                vec![
+                    norad::ContourPoint::new(x0, 0.0, norad::PointType::Line, false, None, None),
+                    norad::ContourPoint::new(x1, 0.0, norad::PointType::Line, false, None, None),
+                    norad::ContourPoint::new(x1, 700.0, norad::PointType::Line, false, None, None),
+                    norad::ContourPoint::new(x0, 700.0, norad::PointType::Line, false, None, None),
+                ],
+                None,
+            ));
+            g
+        };
+        for (ufo_name, width) in [("Light.ufo", 600.0), ("Bold.ufo", 650.0)] {
+            let mut font = norad::Font::new();
+            font.default_layer_mut()
+                .insert_glyph(rect(50.0, 500.0, width, "H"));
+            font.default_layer_mut()
+                .insert_glyph(rect(20.0, 400.0, 500.0, "I"));
+            font.save(dir.join(ufo_name)).unwrap();
+        }
+        let ds_path = dir.join("Metrics.designspace");
+        std::fs::write(
+            &ds_path,
+            r#"<?xml version='1.0' encoding='UTF-8'?>
+<designspace format="5.0">
+  <axes><axis tag="wght" name="Weight" minimum="400" maximum="700" default="400"/></axes>
+  <sources>
+    <source filename="Light.ufo" name="Light"><location><dimension name="Weight" xvalue="400"/></location></source>
+    <source filename="Bold.ufo" name="Bold"><location><dimension name="Weight" xvalue="700"/></location></source>
+  </sources>
+</designspace>
+"#,
+        )
+        .unwrap();
+
+        let mut app = Workspace::open(&ds_path).expect("open designspace");
+        app.open_glyph(app.font.index_of("I").unwrap());
+        // Single `=H` applies across BOTH masters; double `==H+10` applies only on active master.
+        app.set_metrics_key_from_buf(0, "=H");
+        app.set_metrics_key_from_buf(1, "==H+10");
+        let light_id = app.font.project.source_id(0).unwrap();
+        let bold_id = app.font.project.source_id(1).unwrap();
+        let light_layer = app
+            .font
+            .project
+            .document_source(light_id)
+            .unwrap()
+            .default_layer();
+        let bold_layer = app
+            .font
+            .project
+            .document_source(bold_id)
+            .unwrap()
+            .default_layer();
+        assert_eq!(
+            app.font
+                .project
+                .document_layer("I", &light_layer)
+                .unwrap()
+                .metrics_key(true)
+                .unwrap(),
+            Some("=H")
+        );
+        assert_eq!(
+            app.font
+                .project
+                .document_layer("I", &bold_layer)
+                .unwrap()
+                .metrics_key(true)
+                .unwrap(),
+            Some("=H")
+        );
+        assert_eq!(
+            app.font
+                .project
+                .document_layer("I", &light_layer)
+                .unwrap()
+                .metrics_key(false)
+                .unwrap(),
+            Some("==H+10")
+        );
+        assert_eq!(
+            app.font
+                .project
+                .document_layer("I", &bold_layer)
+                .unwrap()
+                .metrics_key(false)
+                .unwrap(),
+            None
+        );
+
+        // Editing H's LSB automatically propagates to dependent glyph I.
+        app.open_glyph(app.font.index_of("H").unwrap());
+        app.set_lsb_from_buf("80".into());
+        app.open_glyph(app.font.index_of("I").unwrap());
+        let sb_i = app.session.side_bearings().expect("I sidebearings");
+        assert_eq!(sb_i.lsb, 80, "dependent glyph I should auto-sync LSB to H");
+        std::fs::remove_dir_all(dir).expect("remove disposable designspace");
+    }
+
+    #[test]
+    fn correct_directions_all_masters_fixes_winding_mismatch_and_undoes() {
+        let dir = disposable_font("winding-fix");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // Light has CCW square (standard), Bold has CW square (flipped!).
+        let make_ufo = |pts: &[(f64, f64)]| {
+            let mut font = norad::Font::new();
+            let mut g = norad::Glyph::new("O");
+            g.width = 600.0;
+            g.contours.push(norad::Contour::new(
+                pts.iter()
+                    .map(|&(x, y)| {
+                        norad::ContourPoint::new(x, y, norad::PointType::Line, false, None, None)
+                    })
+                    .collect(),
+                None,
+            ));
+            font.default_layer_mut().insert_glyph(g);
+            font
+        };
+        make_ufo(&[(50.0, 0.0), (550.0, 0.0), (550.0, 700.0), (50.0, 700.0)])
+            .save(dir.join("Light.ufo"))
+            .unwrap();
+        make_ufo(&[(50.0, 0.0), (50.0, 700.0), (550.0, 700.0), (550.0, 0.0)])
+            .save(dir.join("Bold.ufo"))
+            .unwrap();
+        let ds_path = dir.join("Winding.designspace");
+        std::fs::write(
+            &ds_path,
+            r#"<?xml version='1.0' encoding='UTF-8'?>
+<designspace format="5.0">
+  <axes><axis tag="wght" name="Weight" minimum="400" maximum="700" default="400"/></axes>
+  <sources>
+    <source filename="Light.ufo" name="Light"><location><dimension name="Weight" xvalue="400"/></location></source>
+    <source filename="Bold.ufo" name="Bold"><location><dimension name="Weight" xvalue="700"/></location></source>
+  </sources>
+</designspace>
+"#,
+        )
+        .unwrap();
+
+        let mut app = Workspace::open(&ds_path).expect("open winding designspace");
+        app.open_glyph(app.font.index_of("O").unwrap());
+        assert!(
+            app.font
+                .winding_mismatch_detail("O")
+                .as_deref()
+                .is_some_and(|detail| detail.contains("reversed winding on contour 0")),
+            "{:?}",
+            app.font.winding_mismatch_detail("O")
+        );
+
+        app.command_correct_directions_all_masters();
+        assert!(
+            app.font.winding_mismatch_detail("O").is_none(),
+            "{:?}",
+            app.font.winding_mismatch_detail("O")
+        );
+
+        app.undo_active_edit(false);
+        assert!(app.font.winding_mismatch_detail("O").is_some());
+        std::fs::remove_dir_all(dir).expect("remove disposable designspace");
     }
 
     #[test]

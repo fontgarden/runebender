@@ -467,6 +467,9 @@ impl Workspace {
                 features_diagnostics: Vec::new(),
                 font_info: font_info_drafts,
                 designspace: crate::application::state::workspace::DesignspaceDrafts::default(),
+                smart_axis: crate::application::state::workspace::SmartAxisDrafts::default(),
+                family_check: None,
+                family_check_error: None,
             },
             session,
             interpolation:

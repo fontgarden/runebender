@@ -424,6 +424,21 @@ impl FontModel {
         })
     }
 
+    /// Address of the active master's default layer for `glyph`, even when editing a backup layer.
+    pub(crate) fn default_layer_address(
+        &self,
+        glyph: &str,
+    ) -> Option<runebender::font::variable::GlyphLayerAddress> {
+        let source = self.project.source_id(self.active())?;
+        let layer = self.project.document_source(source)?.default_layer();
+        self.project.document_layer(glyph, &layer).map(|_| {
+            runebender::font::variable::GlyphLayerAddress {
+                glyph: glyph.to_owned(),
+                layer,
+            }
+        })
+    }
+
     pub(crate) fn preview_font(
         &self,
     ) -> Result<Option<Arc<runebender::font::compiler::CompiledFont>>, String> {
@@ -638,8 +653,40 @@ impl FontModel {
             let build = Arc::new(FamilyBuild::read(&config)?);
             return Self::open_family_source(build, 0);
         }
+        if let Some((build, index)) = Self::sibling_family_source(path) {
+            return Self::open_family_source(Arc::new(build), index);
+        }
         let project = Project::load(path)?;
         Ok(Self::from_project(project))
+    }
+
+    /// Look for a sibling or parent `config.yaml` that lists `path` as one of its family sources.
+    fn sibling_family_source(
+        path: &FsPath,
+    ) -> Option<(runebender::formats::gftools_config::FamilyBuild, usize)> {
+        use runebender::formats::gftools_config::FamilyBuild;
+
+        let canonical = path.canonicalize().ok()?;
+        let parent = canonical.parent()?;
+        let candidates = [
+            Some(parent.join("config.yaml")),
+            parent.parent().map(|grand| grand.join("config.yaml")),
+        ];
+        for candidate in candidates.into_iter().flatten() {
+            if !candidate.is_file() {
+                continue;
+            }
+            let Ok(build) = FamilyBuild::read(&candidate) else {
+                continue;
+            };
+            if let Some(index) = build.sources.iter().position(|source| {
+                source == &canonical
+                    || source.canonicalize().ok().as_deref() == Some(canonical.as_path())
+            }) {
+                return Some((build, index));
+            }
+        }
+        None
     }
 
     /// Open one source from a loaded `gftools` family configuration while retaining the family list.
@@ -1285,6 +1332,38 @@ impl FontModel {
             }
         }
         self.project.compat_detail(glyph)
+    }
+
+    /// Describe any closed-contour winding direction mismatch across masters for `glyph`.
+    pub(crate) fn winding_mismatch_detail(&self, glyph: &str) -> Option<String> {
+        if self.master_count() < 2 {
+            return None;
+        }
+        let mut layers = self.project.document_sources().filter_map(|source| {
+            self.project
+                .document_layer(glyph, &source.default_layer())
+                .map(|layer| (source.name(), layer))
+        });
+        let (base, first) = layers.next()?;
+        for (other, second) in layers {
+            let flipped = runebender::font::contour_winding_mismatches(first, second);
+            if !flipped.is_empty() {
+                let list = flipped
+                    .iter()
+                    .map(usize::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let noun = if flipped.len() == 1 {
+                    "contour"
+                } else {
+                    "contours"
+                };
+                return Some(format!(
+                    "{base} / {other} · reversed winding on {noun} {list}"
+                ));
+            }
+        }
+        None
     }
 
     /// Compare one source's default-layer coverage and advances with the active source.

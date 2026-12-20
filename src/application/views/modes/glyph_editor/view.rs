@@ -160,7 +160,7 @@ pub(crate) struct Underlay {
     pub guidelines: Vec<runebender::font::model::font_info::CanonicalGuideline>,
     /// PostScript alignment zones (`BlueValues` and `OtherBlues`) as `(min_y, max_y)` pairs.
     pub alignment_zones: Vec<(f64, f64)>,
-    /// Whether this glyph is structurally incompatible across masters.
+    /// Whether this glyph has structural or contour-winding incompatibility across masters.
     pub incompatible: bool,
     /// Authored `(vertical_advance, vertical_origin)` when set for CJKV vertical layout.
     pub vertical_metrics: Option<(f64, Option<f64>)>,

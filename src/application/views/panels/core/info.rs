@@ -5,8 +5,10 @@
 
 use crate::application::design;
 use crate::application::design::recipes::{
-    self, Group, Row,
-    rows::{SliderOptions, TextField, section_of_with_header_height},
+    self, Group, Row, click,
+    rows::{
+        AxisPosition, RowButton, SliderOptions, TextField, Tone, section_of_with_header_height,
+    },
 };
 use crate::application::state::workspace::{Mode, Tool, Workspace};
 use crate::application::views::panels::glyph_editor_info::{
@@ -40,46 +42,148 @@ fn smart_component_group(app: &Workspace) -> Option<Group> {
         .project
         .document_layer(&address.glyph, &address.layer)?;
     let component = layer.components().find(|item| item.id() == component_id)?;
-    let base_glyph = component.reference();
+    let base_glyph = component.reference().to_owned();
     let axes = app
         .font
         .project
-        .document_smart_component_axes(base_glyph, &address.layer)?;
+        .document_smart_component_axes(&base_glyph, &address.layer)?;
     if axes.axes().is_empty() {
         return None;
     }
-    let rows: Vec<Row> = axes
-        .axes()
-        .iter()
-        .map(|axis| {
-            let axis_name = axis.name().to_owned();
-            let value = app
-                .font
+    let mut rows = vec![Row::meta(format!("Base · {base_glyph}"))];
+    let mut any_overridden = false;
+    for axis in axes.axes() {
+        let axis_name = axis.name().to_owned();
+        let default = axis.default_value();
+        let stored =
+            app.font
                 .project
-                .document_smart_component_value(address, component_id, &axis_name)
-                .unwrap_or_else(|| axis.default_value());
-            let min = axis.bottom_value().min(axis.top_value());
-            let max = axis.bottom_value().max(axis.top_value());
-            let caption = format!("{axis_name}: {:.0}", value.round());
-            let axis_for_cb = axis_name.clone();
-            Row::Slider {
-                caption,
-                min,
-                max,
-                value: value.clamp(min, max),
-                on_change: std::sync::Arc::new(move |app, next| {
-                    app.set_selected_smart_component_value(axis_for_cb.clone(), next);
-                }),
-                options: SliderOptions::default(),
-            }
+                .document_smart_component_value(address, component_id, &axis_name);
+        let value = stored.unwrap_or(default);
+        if stored.is_some_and(|v| (v - default).abs() >= 1e-6) {
+            any_overridden = true;
+        }
+        let min = axis.bottom_value().min(axis.top_value());
+        let max = axis.bottom_value().max(axis.top_value());
+        let axis_position = if (value - default).abs() < 1e-6 {
+            AxisPosition::Master
+        } else {
+            AxisPosition::BetweenMasters
+        };
+        let axis_for_cb = axis_name.clone();
+        rows.push(Row::Slider {
+            caption: axis_name,
+            min,
+            max,
+            value: value.clamp(min, max),
+            on_change: std::sync::Arc::new(move |app, next| {
+                app.set_selected_smart_component_value(axis_for_cb.clone(), next);
+            }),
+            options: SliderOptions {
+                step: Some(1.0),
+                readout: Some(format!("{:.0}", value.round())),
+                axis_position: Some(axis_position),
+                ..Default::default()
+            },
+        });
+    }
+    rows.push(Row::ButtonRow([
+        RowButton::new("Open Base", Workspace::open_selected_component_base),
+        RowButton::new(
+            "Reset Axes",
+            Workspace::reset_selected_smart_component_values,
+        )
+        .enabled(any_overridden),
+    ]));
+    Some(Group::new("Smart Component", rows))
+}
+
+/// Paired family switcher and shared `STAT` checker for `gftools` `config.yaml` families.
+fn family_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    use runebender::analysis::family_check::FamilyIssueSeverity;
+
+    let build = app.font.family_build.as_ref()?;
+    if build.sources.len() < 2 {
+        return None;
+    }
+    let labels: Vec<String> = build
+        .sources
+        .iter()
+        .map(|path| {
+            path.file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Source")
+                .to_owned()
         })
         .collect();
-    Some(Group::new("Smart Component", rows))
+    let active_index = app.font.family_source_index();
+    let mut rows = Vec::new();
+    if labels.len() <= 3 {
+        rows.push(Row::Choice {
+            options: labels,
+            chosen: active_index.unwrap_or(0),
+            on_pick: std::sync::Arc::new(|app, index| {
+                app.switch_family_source(index);
+            }),
+        });
+    } else {
+        rows.push(Row::Dropdown {
+            key: "Family Source Top",
+            caption: "Source".into(),
+            choices: labels,
+            chosen: active_index,
+            on_pick: std::sync::Arc::new(|app, index| {
+                app.switch_family_source(index);
+            }),
+        });
+    }
+    rows.push(Row::Secondary {
+        text: "Check Family & STAT".into(),
+        on_click: click(Workspace::check_family_consistency),
+    });
+    if let Some(error) = &app.inspector.family_check_error {
+        rows.push(Row::Meta {
+            text: error.clone(),
+            tone: Tone::Danger,
+        });
+    } else if let Some(report) = &app.inspector.family_check {
+        let tone = if report.error_count() > 0 {
+            Tone::Danger
+        } else if report.warning_count() > 0 {
+            Tone::Warning
+        } else {
+            Tone::Positive
+        };
+        rows.push(Row::Meta {
+            text: report.summary_line(),
+            tone,
+        });
+        const MAX_SHOWN: usize = 8;
+        for issue in report.issues.iter().take(MAX_SHOWN) {
+            let issue_tone = match issue.severity {
+                FamilyIssueSeverity::Error => Tone::Danger,
+                FamilyIssueSeverity::Warning => Tone::Warning,
+                FamilyIssueSeverity::Info => Tone::Neutral,
+            };
+            rows.push(Row::Meta {
+                text: issue.summary_line(),
+                tone: issue_tone,
+            });
+        }
+        if report.issues.len() > MAX_SHOWN {
+            rows.push(Row::meta(format!(
+                "+{} more findings",
+                report.issues.len() - MAX_SHOWN
+            )));
+        }
+    }
+    Some(recipes::section_of(app, "Family", "Family", vec![Group::new("", rows)]).mount())
 }
 
 pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let editing = matches!(app.mode, Mode::Editor(_));
     recipes::panel_stack((
+        family_section(app),
         (!editing).then(|| axes_section(app)).flatten(),
         masters_section(app),
         editing.then(|| axes_section(app)).flatten(),
