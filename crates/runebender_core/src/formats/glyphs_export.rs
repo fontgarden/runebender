@@ -17,8 +17,11 @@
 //! Basic alpha support; see also the shared gaps in [`super::foreign`] and what the import
 //! does not read in [`super::glyphs_import`].
 //!
-//! - Saving a single `.glyphs` file changes formatting, including key order.
-//!   Glyphs 3 files keep unchanged native values and packages retain unchanged files byte for byte.
+//! - Single `.glyphs` files and `.glyphspackage` records preserve original formatting, key order,
+//!   and untouched glyph/layer bytes via span patching.
+//!   Glyphs 2 single files preserve Glyphs 2 format for width, point, anchor, component-translation,
+//!   kerning, and feature edits; structural changes outside the Glyphs 2 schema upgrade to Glyphs 3.
+//!   Packages retain unchanged files byte for byte.
 //! - UFO object identifiers bind edited points to native node data and path attributes.
 //!   Ambiguous topology edits stop write-back and leave the UFO working copy available.
 //!   Layers with hints require the original point and shape order.
@@ -110,6 +113,10 @@ pub(super) fn write_back_document(
         GlyphsFont::Glyphs2(font) if original.is_dir() => Some(font.clone()),
         _ => None,
     };
+    let legacy_single = match &loaded {
+        GlyphsFont::Glyphs2(font) if !original.is_dir() => Some(font.clone()),
+        _ => None,
+    };
     let GlyphsFont::Glyphs3(mut font) = upgrade_source(loaded) else {
         return Err("Glyphs upgrade did not yield a Glyphs 3 font".into());
     };
@@ -152,9 +159,16 @@ pub(super) fn write_back_document(
             changes.features = true;
         }
     }
-    if !native && !original.is_dir() && write_legacy_widths(original, stage, &mut baseline, &font)?
-    {
-        return Ok(());
+    if !native && !original.is_dir() {
+        let mut width_check = baseline.clone();
+        if write_legacy_widths(original, stage, &mut width_check, &font)? {
+            return Ok(());
+        }
+        if let Some(legacy) = legacy_single
+            && patch_legacy_single_file(original, stage, legacy, &font, &changes)?
+        {
+            return Ok(());
+        }
     }
     if native && !original.is_dir() {
         save_single_file(original, stage, baseline, font, &changes)?;
@@ -184,6 +198,166 @@ pub(super) fn write_back_document(
     validate_staged_axes(stage)
 }
 
+fn project_legacy_glyphs2(font: glyphslib::glyphs2::Glyphs2) -> Result<Plist, String> {
+    fn records<'a>(record: &'a mut Plist, key: &str) -> &'a mut [Plist] {
+        if let Plist::Dictionary(fields) = record
+            && let Some(Plist::Array(items)) = fields.get_mut(key)
+        {
+            return items;
+        }
+        &mut []
+    }
+    let text = GlyphsFont::Glyphs2(font)
+        .to_string()
+        .map_err(|e| e.to_string())?;
+    let mut raw = Plist::parse(&text).map_err(|e| e.to_string())?;
+    // The shared Feature serializer uses the Glyphs 3 spelling.
+    for feature in records(&mut raw, "features") {
+        if let Plist::Dictionary(fields) = feature
+            && let Some(tag) = fields.remove("tag")
+        {
+            fields.insert("name".into(), tag);
+        }
+    }
+    // glyphslib 0.4.1 wraps each legacy node string in a one-element array.
+    // Remove this workaround once its Glyphs 2 writer emits bare strings.
+    for glyph in records(&mut raw, "glyphs") {
+        for layer in records(glyph, "layers") {
+            for path in records(layer, "paths") {
+                for node in records(path, "nodes") {
+                    if let Plist::Array(items) = node
+                        && let [Plist::String(value)] = items.as_slice()
+                    {
+                        *node = Plist::String(value.clone());
+                    }
+                }
+            }
+        }
+    }
+    Ok(raw)
+}
+
+/// Patch a single-file Glyphs 2 source in place for edits representable in the Glyphs 2 schema
+/// (widths, node coordinates, anchors, component translations, kerning, and features), avoiding
+/// a noisy Glyphs 2 to Glyphs 3 upgrade. Returns `Ok(false)` to fall back to upgrading when an
+/// edit changes topology or metadata outside the Glyphs 2 projection.
+fn patch_legacy_single_file(
+    original: &Path,
+    stage: &Path,
+    mut legacy: glyphslib::glyphs2::Glyphs2,
+    edited: &Glyphs3,
+    changes: &Changes,
+) -> Result<bool, String> {
+    if changes.glyph_set
+        || changes.designspace
+        || changes.master_metrics
+        || !edited.kerning_rtl.is_empty()
+    {
+        return Ok(false);
+    }
+    legacy.glyphs.retain(|g| changes.glyphs.contains(&g.name));
+    let mut before = project_legacy_glyphs2(legacy.clone())?;
+    legacy.kerning.clone_from(&edited.kerning);
+    legacy.features.clone_from(&edited.features);
+    legacy.feature_prefixes.clone_from(&edited.feature_prefixes);
+    legacy.classes.clone_from(&edited.classes);
+    for glyph in &mut legacy.glyphs {
+        let Some(updated) = edited.glyphs.iter().find(|g| g.name == glyph.name) else {
+            return Ok(false);
+        };
+        if glyph.layers.len() != updated.layers.len() {
+            return Ok(false);
+        }
+        for (layer, new) in glyph.layers.iter_mut().zip(&updated.layers) {
+            layer.width = new.width;
+            layer.anchors = new
+                .anchors
+                .iter()
+                .map(|a| glyphslib::glyphs2::Anchor {
+                    name: a.name.clone(),
+                    position: a.pos,
+                })
+                .collect();
+            let mut paths = layer.paths.iter_mut();
+            let mut components = layer.components.iter_mut();
+            for shape in &new.shapes {
+                match shape {
+                    Shape::Path(path) => {
+                        let Some(old) = paths.next() else {
+                            return Ok(false);
+                        };
+                        if old.nodes.len() != path.nodes.len() {
+                            return Ok(false);
+                        }
+                        for (node, point) in old.nodes.iter_mut().zip(&path.nodes) {
+                            node.x = point.x;
+                            node.y = point.y;
+                        }
+                    }
+                    Shape::Component(component) => {
+                        let Some(old) = components.next() else {
+                            return Ok(false);
+                        };
+                        (old.transform.t_x, old.transform.t_y) = component.position;
+                    }
+                    Shape::Image(_) | Shape::ShapeGroup(_) => return Ok(false),
+                }
+            }
+            if paths.next().is_some() || components.next().is_some() {
+                return Ok(false);
+            }
+        }
+    }
+    let mut after = project_legacy_glyphs2(legacy)?;
+    let old_glyphs = take_glyphs(&mut before)?;
+    let new_glyphs = take_glyphs(&mut after)?;
+
+    let text = std::fs::read_to_string(original).map_err(|e| e.to_string())?;
+    let raw_before = Plist::parse(&text).map_err(|e| e.to_string())?;
+    let mut raw = raw_before.clone();
+    let original_order = match raw.get("glyphs") {
+        Some(Plist::Array(items)) => items
+            .iter()
+            .filter_map(|g| {
+                g.get("glyphname")
+                    .and_then(Plist::as_str)
+                    .map(str::to_owned)
+            })
+            .collect::<Vec<_>>(),
+        _ => return Ok(false),
+    };
+    let mut records = take_glyphs(&mut raw)?;
+    if patch_native_record(&mut raw, &before, &after).is_err() {
+        return Ok(false);
+    }
+    let mut glyphs = Vec::with_capacity(original_order.len());
+    for name in original_order {
+        let Some(mut record) = records.remove(&name) else {
+            return Ok(false);
+        };
+        if let (Some(prior), Some(next)) = (old_glyphs.get(&name), new_glyphs.get(&name))
+            && patch_native_record(&mut record, prior, next).is_err()
+        {
+            return Ok(false);
+        }
+        glyphs.push(record);
+    }
+    let Plist::Dictionary(root) = &mut raw else {
+        return Ok(false);
+    };
+    root.insert("glyphs".into(), Plist::Array(glyphs));
+    write_native_record_preserving(&text, stage, &raw_before, &raw)?;
+    let Ok(reopened) = GlyphsFont::load(stage) else {
+        let _ = std::fs::remove_file(stage);
+        return Ok(false);
+    };
+    if !matches!(upgrade_source(reopened), GlyphsFont::Glyphs3(font) if &font == edited) {
+        let _ = std::fs::remove_file(stage);
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 // Project only the fields representable in the old schema, then patch the original
 // dictionaries so unrelated data survives. The full staged comparison rejects any
 // edit this projection cannot express, including unsupported shape topology.
@@ -194,45 +368,7 @@ fn patch_legacy_package(
     changes: &Changes,
 ) -> Result<(), String> {
     legacy.glyphs.retain(|g| changes.glyphs.contains(&g.name));
-    fn records<'a>(record: &'a mut Plist, key: &str) -> &'a mut [Plist] {
-        if let Plist::Dictionary(fields) = record
-            && let Some(Plist::Array(items)) = fields.get_mut(key)
-        {
-            return items;
-        }
-        &mut []
-    }
-    let project = |font| -> Result<Plist, String> {
-        let text = GlyphsFont::Glyphs2(font)
-            .to_string()
-            .map_err(|e| e.to_string())?;
-        let mut raw = Plist::parse(&text).map_err(|e| e.to_string())?;
-        // The shared Feature serializer uses the Glyphs 3 spelling.
-        for feature in records(&mut raw, "features") {
-            if let Plist::Dictionary(fields) = feature
-                && let Some(tag) = fields.remove("tag")
-            {
-                fields.insert("name".into(), tag);
-            }
-        }
-        // glyphslib 0.4.1 wraps each legacy node string in a one-element array.
-        // Remove this workaround once its Glyphs 2 writer emits bare strings.
-        for glyph in records(&mut raw, "glyphs") {
-            for layer in records(glyph, "layers") {
-                for path in records(layer, "paths") {
-                    for node in records(path, "nodes") {
-                        if let Plist::Array(items) = node
-                            && let [Plist::String(value)] = items.as_slice()
-                        {
-                            *node = Plist::String(value.clone());
-                        }
-                    }
-                }
-            }
-        }
-        Ok(raw)
-    };
-    let mut before = project(legacy.clone())?;
+    let mut before = project_legacy_glyphs2(legacy.clone())?;
     legacy.kerning.clone_from(&edited.kerning);
     legacy.features.clone_from(&edited.features);
     legacy.feature_prefixes.clone_from(&edited.feature_prefixes);
@@ -275,7 +411,7 @@ fn patch_legacy_package(
             }
         }
     }
-    let mut after = project(legacy)?;
+    let mut after = project_legacy_glyphs2(legacy)?;
     let old = take_glyphs(&mut before)?;
     let new = take_glyphs(&mut after)?;
     let patch = |path: &Path, before: &Plist, after: &Plist| -> Result<(), String> {
@@ -283,9 +419,10 @@ fn patch_legacy_package(
             return Ok(());
         }
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-        let mut raw = Plist::parse(&text).map_err(|e| e.to_string())?;
+        let raw_before = Plist::parse(&text).map_err(|e| e.to_string())?;
+        let mut raw = raw_before.clone();
         patch_native_record(&mut raw, before, after)?;
-        write_native_record(path, &raw)
+        write_native_record_preserving(&text, path, &raw_before, &raw)
     };
     patch(&stage.join("fontinfo.plist"), &before, &after)?;
     for entry in std::fs::read_dir(stage.join("glyphs")).map_err(|e| e.to_string())? {
@@ -346,7 +483,8 @@ fn write_legacy_widths(
         return Ok(false);
     }
     let text = std::fs::read_to_string(original).map_err(|e| e.to_string())?;
-    let mut raw = Plist::parse(&text).map_err(|e| e.to_string())?;
+    let raw_before = Plist::parse(&text).map_err(|e| e.to_string())?;
+    let mut raw = raw_before.clone();
     let Plist::Dictionary(root) = &mut raw else {
         return Err("missing Glyphs dictionary".into());
     };
@@ -381,7 +519,7 @@ fn write_legacy_widths(
     if !edits.is_empty() {
         return Err("cannot identify every edited Glyphs 2 layer".into());
     }
-    write_native_record(stage, &raw)?;
+    write_native_record_preserving(&text, stage, &raw_before, &raw)?;
     let reopened = GlyphsFont::load(stage).map_err(|e| e.to_string())?;
     if !matches!(upgrade_source(reopened), GlyphsFont::Glyphs3(font) if &font == after) {
         return Err("staged Glyphs 2 width edit changed other records".into());
@@ -1107,7 +1245,8 @@ fn save_single_file(
         .map(|g| g.name.clone())
         .collect::<Vec<_>>();
     let text = std::fs::read_to_string(original).map_err(|e| e.to_string())?;
-    let mut raw = Plist::parse(&text).map_err(|e| e.to_string())?;
+    let raw_before = Plist::parse(&text).map_err(|e| e.to_string())?;
+    let mut raw = raw_before.clone();
     let mut old = project(before)?;
     let mut new = project(after)?;
     let mut records = take_glyphs(&mut raw)?;
@@ -1135,7 +1274,7 @@ fn save_single_file(
         return Err("expected a Glyphs dictionary".into());
     };
     root.insert("glyphs".into(), Plist::Array(glyphs));
-    write_native_record(stage, &raw)
+    write_native_record_preserving(&text, stage, &raw_before, &raw)
 }
 
 fn take_glyphs(value: &mut Plist) -> Result<HashMap<String, Plist>, String> {
@@ -1162,10 +1301,15 @@ fn take_glyphs(value: &mut Plist) -> Result<HashMap<String, Plist>, String> {
     Ok(records)
 }
 
-fn write_native_record(path: &Path, raw: &Plist) -> Result<(), String> {
-    let encoded = super::glyphs_codec::encode_native(raw);
+fn write_native_record_preserving(
+    original_text: &str,
+    path: &Path,
+    before: &Plist,
+    after: &Plist,
+) -> Result<(), String> {
+    let encoded = super::glyphs_codec::patch_native_text(original_text, before, after);
     let decoded = Plist::parse(&encoded).map_err(|e| e.to_string())?;
-    if !same_native_value(raw, &decoded) {
+    if !same_native_value(after, &decoded) {
         return Err(format!(
             "{} contains values the Glyphs serializer cannot preserve exactly",
             path.display()
@@ -1210,31 +1354,22 @@ fn preserve_package_records(
         if !source.is_file() || !target.is_file() {
             continue;
         }
-        let mut raw = parse(&source)?;
+        let source_text =
+            std::fs::read_to_string(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+        let raw_before =
+            Plist::parse(&source_text).map_err(|e| format!("{}: {e}", source.display()))?;
+        let mut raw = raw_before.clone();
         let old = parse(&before.join(&relative))?;
         let new = parse(&target)?;
         patch_native_record(&mut raw, &old, &new)
             .map_err(|e| format!("{}: {e}", relative.display()))?;
-        write_native_record(&target, &raw)?;
+        write_native_record_preserving(&source_text, &target, &raw_before, &raw)?;
     }
     Ok(())
 }
 
 fn same_native_value(left: &Plist, right: &Plist) -> bool {
-    match (left, right) {
-        (Plist::Float(a), Plist::Float(b)) => a == b,
-        (Plist::Array(a), Plist::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same_native_value(a, b))
-        }
-        (Plist::Dictionary(a), Plist::Dictionary(b)) => {
-            a.len() == b.len()
-                && a.iter().all(|(key, value)| {
-                    b.get(key)
-                        .is_some_and(|other| same_native_value(value, other))
-                })
-        }
-        _ => left == right,
-    }
+    super::glyphs_codec::same_native_value(left, right)
 }
 
 fn patch_native_record(raw: &mut Plist, before: &Plist, after: &Plist) -> Result<(), String> {
@@ -3955,9 +4090,209 @@ glyphs = ({glyphname = A; unicode = 0041; layers = ({layerId = m01; width = 500;
         let mut edited = before.clone();
         edited.glyphs[0].layers[0].width = 525.;
         assert!(write_legacy_widths(&path, &stage, &mut before, &edited).unwrap());
-        let actual = Plist::parse(&std::fs::read_to_string(&stage).unwrap()).unwrap();
-        let expected = Plist::parse(&text.replace("width = 500;", "width = 525.0;")).unwrap();
+        let written = std::fs::read_to_string(&stage).unwrap();
+        assert_eq!(
+            written,
+            text.replace("width = 500;", "width = 525;"),
+            "legacy single-file width save must change only the edited width"
+        );
+        let actual = Plist::parse(&written).unwrap();
+        let expected = Plist::parse(&text.replace("width = 500;", "width = 525;")).unwrap();
         assert!(same_native_value(&actual, &expected));
+    }
+
+    #[test]
+    fn legacy_single_file_combines_geometry_anchor_component_kerning_and_feature_edits() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("legacy-single").unwrap();
+        let path = scratch.path().join("Source.glyphs");
+        let stage = scratch.path().join("Edited.glyphs");
+        let text = r#"{
+familyName = Test;
+opaqueTop = kept;
+unitsPerEm = 1000;
+fontMaster = (
+{
+id = m01;
+weightValue = 100;
+}
+);
+glyphs = (
+{
+glyphname = a;
+layers = (
+{
+anchors = (
+{
+name = top;
+opaque = keep;
+position = "{100, 200}";
+}
+);
+components = (
+{
+name = b;
+}
+);
+layerId = m01;
+paths = (
+{
+closed = 1;
+nodes = (
+"0 0 LINE",
+"20 10 LINE",
+"0 20 LINE"
+);
+}
+);
+width = 500;
+}
+);
+},
+{
+glyphname = b;
+userData = { note = verbatim; };
+layers = (
+{
+layerId = m01;
+width =   400;
+}
+);
+}
+);
+}
+"#;
+        std::fs::write(&path, text).unwrap();
+        let source = GlyphsFont::load(&path).unwrap();
+        let GlyphsFont::Glyphs3(mut edited) = upgrade_source(source.clone()) else {
+            unreachable!()
+        };
+        let GlyphsFont::Glyphs2(legacy) = source else {
+            unreachable!()
+        };
+        let layer = &mut edited.glyphs[0].layers[0];
+        layer.anchors[0].pos = (105., 203.);
+        let Shape::Component(component) = &mut layer.shapes[0] else {
+            unreachable!()
+        };
+        component.position = (2., 0.);
+        let Shape::Path(contour) = &mut layer.shapes[1] else {
+            unreachable!()
+        };
+        contour.nodes[0].x = 3.;
+        edited
+            .kerning
+            .entry("m01".into())
+            .or_default()
+            .entry("a".into())
+            .or_default()
+            .insert("a".into(), -11.);
+        edited.features.push(glyphslib::common::Feature {
+            tag: "RBqa".into(),
+            code: "pos a 7;".into(),
+            ..Default::default()
+        });
+        let changes = Changes {
+            glyphs: HashSet::from(["a".into()]),
+            features: true,
+            kerning: true,
+            ..Default::default()
+        };
+        assert!(
+            patch_legacy_single_file(&path, &stage, legacy, &edited, &changes).unwrap(),
+            "single-file Glyphs 2 edit must patch in place without upgrading to Glyphs 3"
+        );
+        let written = std::fs::read_to_string(&stage).unwrap();
+        assert!(!written.contains(".formatVersion = 3"));
+        assert!(!written.contains("shapes ="));
+        assert!(written.contains("opaqueTop = kept;"));
+        assert!(written.contains("opaque = keep;"));
+        assert!(written.contains("userData = { note = verbatim; };"));
+        assert!(written.contains("width =   400;"));
+        assert!(written.contains("\"3 0 LINE\""));
+        assert!(written.contains("position = \"{105, 203}\";"));
+        assert!(written.contains("name = RBqa;"));
+    }
+
+    #[test]
+    fn glyphs3_single_file_width_edit_changes_only_one_line() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("g3-minimal-diff").unwrap();
+        let path = scratch.path().join("Source.glyphs");
+        let stage = scratch.path().join("Edited.glyphs");
+        let text = r#"{
+.formatVersion = 3;
+familyName = TestSans;
+axes = (
+{
+name = Weight;
+tag = wght;
+}
+);
+customParameters = (
+{
+name = fsType;
+value = (
+);
+}
+);
+fontMaster = (
+{
+axesValues = (
+400
+);
+id = m01;
+name = Regular;
+}
+);
+glyphs = (
+{
+glyphname = A;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(0,0,l),
+(100,0,l),
+(50,100,l)
+);
+}
+);
+width = 500;
+}
+);
+unicode = 65;
+},
+{
+glyphname = B;
+layers = (
+{
+layerId = m01;
+width = 400;
+}
+);
+unicode = 66;
+}
+);
+unitsPerEm = 1000;
+}
+"#;
+        std::fs::write(&path, text).unwrap();
+        let (_, mut sources) = convert_source("g3-minimal", text);
+        sources[0]
+            .font
+            .default_layer_mut()
+            .get_glyph_mut("A")
+            .unwrap()
+            .width = 777.;
+        write_back(&path, &sources, &stage).unwrap();
+        let written = std::fs::read_to_string(&stage).unwrap();
+        assert_eq!(
+            written,
+            text.replace("width = 500;", "width = 777;"),
+            "Glyphs 3 single-file width edit must change only that single line"
+        );
     }
 
     #[test]
