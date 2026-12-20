@@ -3,8 +3,7 @@
 
 //! Supply exact metaball boundary features and tangents to img2bez for cubic fitting.
 
-use super::{field, field_scale, support_radius, tangent};
-use crate::formats::metadata::metaballs::MetaballGroup;
+use super::{MetaballGroup, field, field_scale, support_radius, tangent};
 use kurbo::{BezPath, Point, Vec2};
 
 #[derive(Clone, Copy)]

@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use kurbo::{BezPath, Point, Vec2};
 
-use crate::formats::metadata::metaballs::{Metaball, MetaballGroup, Metaballs};
+mod types;
+pub use types::{Metaball, MetaballGroup, Metaballs};
 
 /// Sampling and curve fitting settings, both in font units.
 #[derive(Clone, Copy, Debug)]

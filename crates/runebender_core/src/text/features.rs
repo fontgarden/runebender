@@ -43,7 +43,7 @@ use crate::outline::glyph_paths::round_units;
 
 /// The line `features.fea` gets so a compiled font positions marks
 /// the same way the editor does.
-pub const INCLUDE_LINE: &str = "include(features.generated.fea);";
+pub use crate::font::feature_includes::GENERATED_INCLUDE_LINE as INCLUDE_LINE;
 
 /// The file the generated features are written to, beside
 /// `features.fea` in the UFO.

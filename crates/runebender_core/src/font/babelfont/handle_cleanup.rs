@@ -169,7 +169,7 @@ impl LayerEditDraft {
                 {
                     continue;
                 }
-                let Some((incoming, outgoing)) = crate::analysis::curve::harmonize(
+                let Some((incoming, outgoing)) = crate::outline::curve_ops::harmonize(
                     node_position(&original[first_incoming]),
                     node_position(&original[adjacent_incoming]),
                     node_position(node),
@@ -325,7 +325,7 @@ impl LayerEditDraft {
                 if !all && !segment_ids.iter().any(|id| selected.contains(id)) {
                     continue;
                 }
-                let Some((first_position, second_position)) = crate::analysis::curve::balance(
+                let Some((first_position, second_position)) = crate::outline::curve_ops::balance(
                     node_position(&original[start]),
                     node_position(&original[first]),
                     node_position(&original[second]),
@@ -408,14 +408,14 @@ impl LayerEditDraft {
             let input: Vec<_> = path
                 .nodes
                 .iter()
-                .map(|node| crate::analysis::curve::OptPoint {
+                .map(|node| crate::outline::curve_ops::OptPoint {
                     p: node_position(node),
                     on: node.nodetype != NodeType::OffCurve,
                     smooth: node.smooth,
                 })
                 .collect();
             ensure_points_finite(&input.iter().map(|point| point.p).collect::<Vec<_>>())?;
-            let output = crate::analysis::curve::optimize_contour(&input, tolerance);
+            let output = crate::outline::curve_ops::optimize_contour(&input, tolerance);
             if output.len() != path.nodes.len() {
                 return Err(DocumentEditError::Rejected);
             }

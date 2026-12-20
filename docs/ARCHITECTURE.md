@@ -211,6 +211,7 @@ Each directory under `src` has one row.
 | `crates/runebender_core/src/font/variable` | Glyph-first storage: constructors, glyph transactions, proposal transactions, background layers and the source builder. |
 | `crates/runebender_core/src/formats` | One file for each file format. |
 | `crates/runebender_core/src/formats/fontra` | Fontra variable-component axes, pole mappings and placement records. |
+| `crates/runebender_core/src/formats/glyphs_export` | Glyphs 2/3 span-preserving write-back, feature merging and package preservation helpers. |
 | `crates/runebender_core/src/formats/metadata` | Codecs for UFO lib keys: mark colors, metaballs and metrics keys. |
 | `crates/runebender_core/src/outline` | One file for each group of geometry operations. |
 | `crates/runebender_core/src/outline/metaballs` | The fit of metaball boundaries to cubic contours. |
@@ -248,7 +249,7 @@ The other files in the row are the next ones that the change touches.
 | An agent tool | `tools` in `crates/runebender_core/src/automation/agent.rs` for a disk tool, `tools` and `call` in `crates/runebender_core/src/automation/live.rs` for a live tool | `crates/runebender_core/src/automation/tool_contracts.rs` for effects, `handle_live` in `src/application/services/live/dispatch.rs` for dispatch, `docs/LOCAL-AI.md` for the reference. |
 | The MCP transport | `src/cli/mcp/mod.rs` for the stdio host | `crates/runebender_core/src/automation/live_socket.rs` for the socket mailbox, `src/application/services/live/dispatch.rs` for the editor side, `src/cli/mcp/install.rs` for client registration. |
 | A CLI subcommand | The `Command` enum in `src/cli/mod.rs` | The file of the command group in `src/cli`. |
-| The node graph | `crates/runebender_core/src/workflows/graph.rs` for the model | `crates/runebender_core/src/workflows/graph_run.rs` for the disk runner, `crates/runebender_core/src/workflows/graph_session.rs` and `src/application/controller/features/graph` for the live graph, `crates/runebender_core/src/ui/graph.rs` for layout, `src/application/views/modes/node_graph.rs` for the canvas. |
+| The node graph | `crates/runebender_core/src/workflows/graph.rs` for the model | `crates/runebender_core/src/workflows/graph_run.rs` for the disk runner, `crates/runebender_core/src/workflows/graph_session.rs` and `src/application/controller/features/graph` for the live graph, `crates/runebender_core/src/workflows/graph_layout.rs` for layout, `src/application/views/modes/node_graph.rs` for the canvas. |
 | Text | `crates/runebender_core/src/text/buffer/mod.rs` for the buffer, `crates/runebender_core/src/text/shape.rs` for shaping | `src/application/controller/features/text.rs` for the Text tool. |
 | Kerning direction | `crates/runebender_core/src/text/kern_direction.rs` for the rules of the kerning writer of fontc | `crates/runebender_core/src/text/buffer/kerning.rs` for the pair of a kerning drag, `src/application/views/modes/glyph_editor/metrics_card.rs` for the warning on the metrics card. |
 | Arabic feature generators | `crates/runebender_core/src/text/arabic_features.rs` | `assets/data/arabic-skeletons.toml` for the skeletons and marks of the letters, `generate_joining_features` in `src/application/controller/inspector.rs` for the feature draft of the panel, and `src/cli/font/features.rs` for `runebender features --joining`. |

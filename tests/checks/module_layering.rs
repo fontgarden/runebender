@@ -69,14 +69,9 @@ const APPLICATION_ORDER: &[&str] = &[
 const LIBRARY_BACK_EDGES: &[(&str, &str, usize)] = &[
     ("outline", "font", 31),
     ("font", "formats", 17),
-    ("ui", "workflows", 5),
-    ("font", "analysis", 4),
-    ("font", "text", 3),
-    ("outline", "formats", 4),
-    ("ui", "font", 2),
-    ("formats", "workflows", 1),
+    ("font", "text", 2),
     ("ui", "formats", 1),
-    // 9 pairs, 72 references
+    // 4 pairs, 51 references
 ];
 
 /// Permitted back edges between application modules, in the form of [`LIBRARY_BACK_EDGES`].

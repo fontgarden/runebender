@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 mod process_tree;
 pub(crate) use process_tree::ProcessTree;
+pub mod python_environment;
 
 #[cfg(windows)]
 const PLATFORM_ENVIRONMENT: &[&str] = &[

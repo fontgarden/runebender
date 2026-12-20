@@ -1073,7 +1073,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
             let matches = layers
                 .into_iter()
                 .filter_map(|(name, layer)| {
-                    let label = crate::ui::theme::mark_label_for_layer(layer, &theme);
+                    let label = mark_label_for_layer(layer, &theme);
                     if mark.is_some_and(|mark| label.as_deref() != Some(mark))
                         || codepoint.is_some_and(|codepoint| {
                             !layer.codepoints().any(|candidate| candidate == codepoint)
@@ -1147,7 +1147,7 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
                     .document_layer(glyph, &layer_id)
                     .ok_or_else(|| format!("no glyph named {glyph}"))?;
                 (
-                    crate::ui::theme::mark_label_for_layer(layer, &theme),
+                    mark_label_for_layer(layer, &theme),
                     layer.note().map(str::to_owned),
                 )
             };
@@ -1344,6 +1344,18 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         project.remember_experiment_proof(source, branch, scene.clone());
     }
     Ok(result)
+}
+
+fn mark_label_for_layer(layer: LayerView<'_>, theme: &crate::ui::theme::Theme) -> Option<String> {
+    crate::ui::theme::mark_label_for_values(
+        layer.mark_label().ok().flatten(),
+        layer
+            .mark_color()
+            .ok()
+            .flatten()
+            .map(crate::font::model::glyph_metadata::MarkColor::rgb),
+        theme,
+    )
 }
 
 #[cfg(test)]
@@ -1606,10 +1618,7 @@ mod tests {
         assert!(view.note().unwrap().ends_with("] kink at 10,20"));
         assert!(view.note().unwrap().starts_with("[agent 20"));
         let theme = crate::ui::theme::load_theme("dark").unwrap();
-        assert_eq!(
-            crate::ui::theme::mark_label_for_layer(view, &theme).as_deref(),
-            Some("pink")
-        );
+        assert_eq!(mark_label_for_layer(view, &theme).as_deref(), Some("pink"));
         let again = call(
             &mut project,
             "flag_glyph",

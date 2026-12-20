@@ -4,7 +4,7 @@
 //! The nodes canvas: the open `.graph.json` as boxes and wires, drawn
 //! by Vello.
 //!
-//! The layout comes from the font engine (`runebender::ui::graph`): where every
+//! The layout comes from the font engine (`runebender::workflows::graph_layout`): where every
 //! box, port and wire sits, in canvas units, and what is under a
 //! point. This widget adds the paint calls and the mouse, the same
 //! way the glyph editor does: the engine's `ViewPort` for pan and zoom, one
@@ -31,8 +31,8 @@ use masonry::layout::{LenReq, Length};
 use masonry::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
 use masonry::widgets::{Image as MasonryImage, TextAction};
 use runebender::ui::editing::viewport::ViewPort;
-use runebender::ui::graph::{self as nl, Hit, NodeBox, NodeContentMap, NodeRegion};
 use runebender::workflows::graph::{Kind, NodeGraph, Registry};
+use runebender::workflows::graph_layout::{self as nl, Hit, NodeBox, NodeContentMap, NodeRegion};
 use runebender::workflows::graph_run::Status;
 use xilem::Color;
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewId, ViewMarker, ViewPathTracker};
@@ -1770,7 +1770,7 @@ mod tests {
     use masonry::core::{Ime, TextEvent};
     use masonry_testing::TestHarness;
     use runebender::font::variable::SourceId;
-    use runebender::ui::graph::{
+    use runebender::workflows::graph_layout::{
         ContentState, ImageContent, ImmutablePng, NodeContent, ScriptContent,
     };
     use runebender::workflows::graph_live;

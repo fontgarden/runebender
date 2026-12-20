@@ -11,7 +11,6 @@
 
 use std::collections::HashMap;
 
-use crate::font::model::glyph_metadata::MarkColor;
 #[cfg(test)]
 use crate::font::model::glyph_metadata::{MARK_COLOR_KEY, MARK_LABEL_KEY};
 use crate::ui::color::ColorRgba;
@@ -1457,28 +1456,19 @@ pub fn mark_label_for_glyph(glyph: &norad::Glyph, theme: &Theme) -> Option<Strin
 
 /// Resolve canonical mark values against a display palette.
 ///
-/// Unknown labels fall back to a recognized legacy color, if present.
+/// Unknown labels fall back to a recognized legacy RGB color in `[0.0, 1.0]`, if present.
 pub fn mark_label_for_values(
     label: Option<&str>,
-    color: Option<MarkColor>,
+    color_rgb: Option<[f64; 3]>,
     theme: &Theme,
 ) -> Option<String> {
     label
         .filter(|label| theme.mark(label).is_some())
         .map(str::to_owned)
         .or_else(|| {
-            let color = color?;
-            label_for_channels(color.red, color.green, color.blue, theme)
+            let [red, green, blue] = color_rgb?;
+            label_for_channels(red, green, blue, theme)
         })
-}
-
-/// Resolve the display mark for one canonical glyph layer.
-pub fn mark_label_for_layer(layer: crate::font::LayerView<'_>, theme: &Theme) -> Option<String> {
-    mark_label_for_values(
-        layer.mark_label().ok().flatten(),
-        layer.mark_color().ok().flatten(),
-        theme,
-    )
 }
 
 /// Snap a UFO "r,g,b,a" colour (0–1 floats) to the nearest saved mark

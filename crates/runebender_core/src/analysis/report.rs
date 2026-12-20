@@ -230,7 +230,15 @@ pub fn analyze_project_font(
             continue;
         };
         total += 1;
-        if let Some(label) = crate::ui::theme::mark_label_for_layer(layer, &theme) {
+        if let Some(label) = crate::ui::theme::mark_label_for_values(
+            layer.mark_label().ok().flatten(),
+            layer
+                .mark_color()
+                .ok()
+                .flatten()
+                .map(crate::font::model::glyph_metadata::MarkColor::rgb),
+            &theme,
+        ) {
             *marks.entry(label).or_default() += 1;
         }
         if layer.contours().next().is_none() && layer.components().next().is_none() {

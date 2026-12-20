@@ -8,6 +8,7 @@
 //! The segment maths (cubic, quadratic, hyperbezier) is in `path`.
 
 pub mod component_ops;
+pub mod curve_ops;
 pub mod drawing;
 pub mod effects;
 pub mod embolden;

@@ -12,6 +12,8 @@ pub mod digest;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod google_fonts;
 pub mod graph;
+/// Canvas geometry and hit-testing for saved and live node graphs.
+pub mod graph_layout;
 /// Connected workflows over the editor's isolated font versions.
 pub mod graph_live;
 pub mod graph_run;
@@ -26,7 +28,7 @@ mod model_server;
 /// Bounded native subprocess execution shared by worker adapters.
 pub mod process;
 /// Runebender's own Python virtual environment, shared with tools outside the editor.
-pub mod python_environment;
+pub use crate::helper_process::python_environment;
 /// Bounded retry receipts that evict the oldest finished entry.
 pub mod receipt_ledger;
 /// A supervised `whisper-server` child turning speech into chat text.

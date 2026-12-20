@@ -378,7 +378,7 @@ pub fn recipe_raster(recipe: &Value) -> Option<[f64; 2]> {
 pub fn specimen_starter(source_id: SourceId, recipes: Vec<Value>) -> NodeGraph {
     // A proof node shows its image at the standard content width, 240 px,
     // inside a header, two port rows, and padding: 80 px in all
-    // (see `ui::graph::node_box_with_content`). Then a gap.
+    // (see `workflows::graph_layout::node_box_with_content`). Then a gap.
     const CONTENT_WIDTH: f64 = 240.0;
     const NODE_CHROME: f32 = 80.0;
     const GAP: f32 = 32.0;

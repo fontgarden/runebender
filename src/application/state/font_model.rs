@@ -264,7 +264,13 @@ impl GlyphEntry {
             outline: entry.outline().clone(),
             ink: entry.ink(),
             mark: mark_theme.and_then(|theme| {
-                theme::mark_label_for_values(entry.mark_label(), entry.mark_color(), theme)
+                theme::mark_label_for_values(
+                    entry.mark_label(),
+                    entry
+                        .mark_color()
+                        .map(runebender::font::model::glyph_metadata::MarkColor::rgb),
+                    theme,
+                )
             }),
             category: GlyphCategory::from_glyph(entry.name(), entry.codepoint()),
         }

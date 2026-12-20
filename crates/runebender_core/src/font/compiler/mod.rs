@@ -895,7 +895,7 @@ impl Project {
                     .expect("default source metadata"),
             )
             .lines()
-            .filter(|line| line.trim() != crate::text::features::INCLUDE_LINE)
+            .filter(|line| line.trim() != crate::font::feature_includes::GENERATED_INCLUDE_LINE)
             .collect::<Vec<_>>()
             .join("\n");
         let captured = self.capture_features(&default_source.path, &features)?;

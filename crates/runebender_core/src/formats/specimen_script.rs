@@ -148,7 +148,7 @@ fn renderer(language: ScriptLanguage) -> Result<PathBuf, String> {
     }
     if std::env::var_os(variable).is_none()
         && language == ScriptLanguage::Drawbot
-        && let Some(path) = crate::workflows::python_environment::command(name)
+        && let Some(path) = helper_process::python_environment::command(name)
     {
         return std::path::absolute(path).map_err(|error| format!("{label} unavailable: {error}"));
     }

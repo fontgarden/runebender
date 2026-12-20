@@ -29,12 +29,12 @@ use masonry::properties::Dimensions;
 use masonry::properties::LineBreaking;
 use masonry::properties::types::CrossAxisAlignment;
 use runebender::font::variable::SourceId;
-use runebender::ui::graph::{
+use runebender::ui::syntax::Syntax;
+use runebender::workflows::graph::{NodeGraph, Registry};
+use runebender::workflows::graph_layout::{
     ContentState, ImageAction, ImageContent, ImmutablePng, NodeContent, NodeContentMap,
     ScriptContent,
 };
-use runebender::ui::syntax::Syntax;
-use runebender::workflows::graph::{NodeGraph, Registry};
 use runebender::workflows::graph_session::GraphGuard;
 use std::sync::Arc;
 use xilem::WidgetView;
@@ -136,7 +136,11 @@ fn legacy_projection(app: &Workspace) -> Option<CanvasProjection> {
                         } else {
                             ContentState::Idle
                         },
-                        size: content_size(app, node.id, runebender::ui::graph::CODE_H),
+                        size: content_size(
+                            app,
+                            node.id,
+                            runebender::workflows::graph_layout::CODE_H,
+                        ),
                     }),
                 );
             }
@@ -151,7 +155,11 @@ fn legacy_projection(app: &Workspace) -> Option<CanvasProjection> {
                         } else {
                             ContentState::Idle
                         },
-                        size: content_size(app, node.id, runebender::ui::graph::IMAGE_H),
+                        size: content_size(
+                            app,
+                            node.id,
+                            runebender::workflows::graph_layout::IMAGE_H,
+                        ),
                     }),
                 );
             }
@@ -182,7 +190,8 @@ fn proof_size(app: &Workspace, node: &runebender::workflows::graph::Node) -> [f3
     if let Some(size) = app.graph.content_sizes.get(&node.id) {
         return *size;
     }
-    let width = runebender::ui::graph::LIVE_W - runebender::ui::graph::PAD * 2.0;
+    let width = runebender::workflows::graph_layout::LIVE_W
+        - runebender::workflows::graph_layout::PAD * 2.0;
     match node
         .values
         .get("recipe")
@@ -192,13 +201,16 @@ fn proof_size(app: &Workspace, node: &runebender::workflows::graph::Node) -> [f3
             px32(width),
             px32(width * raster_height / raster_width.max(1.0)),
         ],
-        None => content_size(app, node.id, runebender::ui::graph::IMAGE_H),
+        None => content_size(app, node.id, runebender::workflows::graph_layout::IMAGE_H),
     }
 }
 
 /// The open font's basic character set, set in five centered lines from the active source's
 /// outlines, for the Current font node. Missing characters are left out.
-fn font_preview(app: &Workspace, node: u32) -> Option<runebender::ui::graph::GlyphsContent> {
+fn font_preview(
+    app: &Workspace,
+    node: u32,
+) -> Option<runebender::workflows::graph_layout::GlyphsContent> {
     const LINES: [&str; 5] = [
         "ABCDEFGHIJKLM",
         "NOPQRSTUVWXYZ",
@@ -237,7 +249,7 @@ fn font_preview(app: &Workspace, node: u32) -> Option<runebender::ui::graph::Gly
             x += glyph.advance;
         }
     }
-    (!outline.elements().is_empty()).then(|| runebender::ui::graph::GlyphsContent {
+    (!outline.elements().is_empty()).then(|| runebender::workflows::graph_layout::GlyphsContent {
         outline: Arc::new(outline),
         // A new master shows other outlines at the same document revision.
         revision: app
@@ -255,7 +267,10 @@ const FONT_PREVIEW_H: f64 = 200.0;
 
 fn content_size(app: &Workspace, node: u32, height: f64) -> [f32; 2] {
     app.graph.content_sizes.get(&node).copied().unwrap_or([
-        px32(runebender::ui::graph::LIVE_W - runebender::ui::graph::PAD * 2.0),
+        px32(
+            runebender::workflows::graph_layout::LIVE_W
+                - runebender::workflows::graph_layout::PAD * 2.0,
+        ),
         px32(height),
     ])
 }
@@ -362,7 +377,11 @@ fn live_projection(app: &Workspace) -> Option<CanvasProjection> {
                         syntax: Syntax::Python,
                         content_hash,
                         state: node_state.clone(),
-                        size: content_size(app, node.id, runebender::ui::graph::CODE_H),
+                        size: content_size(
+                            app,
+                            node.id,
+                            runebender::workflows::graph_layout::CODE_H,
+                        ),
                     }),
                 );
             }
@@ -863,7 +882,8 @@ fn proof_image(
         .image
         .clone()
         .or_else(|| image.previous_image.clone())?;
-    let title = runebender::ui::graph::node_box(graph, registry, graph.node(node)?).title;
+    let title =
+        runebender::workflows::graph_layout::node_box(graph, registry, graph.node(node)?).title;
     Some((png, title))
 }
 
