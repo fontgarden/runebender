@@ -14,8 +14,8 @@ use crate::application::views::panels::glyph_editor_info::{
     related_section,
 };
 use crate::application::views::panels::sections::{
-    axes_section, background_section, coordinates_section, curves_section, font_advanced_section,
-    font_info_section, layers_section, mark_row, mark_section, masters_section, measure_section,
+    axes_section, background_section, curves_section, font_advanced_section, font_info_section,
+    layers_section, mark_row, mark_section, masters_section, measure_section,
     path_operations_section, shaping_section, transformations_section,
 };
 use xilem::WidgetView;
@@ -80,7 +80,6 @@ fn smart_component_group(app: &Workspace) -> Option<Group> {
 pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let editing = matches!(app.mode, Mode::Editor(_));
     recipes::panel_stack((
-        editing.then(|| coordinates_section(app)),
         (!editing).then(|| axes_section(app)).flatten(),
         masters_section(app),
         editing.then(|| axes_section(app)).flatten(),

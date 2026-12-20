@@ -431,6 +431,7 @@ impl<State> IconView<State> {
     }
 
     /// Center the face, glyph and focus halo on this mark inside the full-size hit target.
+    #[cfg(test)]
     pub(crate) fn mark_frame(mut self, frame: Rect) -> Self {
         self.icon_size = Some(frame.width().min(frame.height()));
         self.mark_frame = Some(frame);

@@ -331,6 +331,7 @@ impl Space {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum ControlSize {
     /// 10 px. A dot in a picker, a status light.
+    #[cfg(test)]
     Dot,
     /// 24 px. A color swatch or a chip.
     Swatch,
@@ -349,6 +350,7 @@ impl ControlSize {
     /// The height, in logical pixels.
     pub(crate) const fn px(self) -> f64 {
         match self {
+            #[cfg(test)]
             Self::Dot => 10.0,
             Self::Swatch => 24.0,
             Self::Icon => 20.0,

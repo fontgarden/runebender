@@ -64,22 +64,22 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             ))
             .gap(Space::Md)
             .flex(1.0),
-            (!editing).then(|| {
-                label(if app.on_active_master() {
-                    master.clone()
-                } else {
-                    format!("{master} · Preview")
-                })
-                .text_size(pal.typography.body_size)
-                .color(pal.tool_active_ink())
-            }),
-            flex_row((
-                drag_region().flex(1.0),
-                editing.then(|| header_tools(app, Ground::Titlebar)),
-                tab_strip(app, Ground::Titlebar),
-            ))
-            .gap(Space::Md)
-            .flex(if editing { 5.0 } else { 1.0 }),
+            if editing {
+                xilem::core::one_of::Either::A(header_tools(app, Ground::Titlebar))
+            } else {
+                xilem::core::one_of::Either::B(
+                    label(if app.on_active_master() {
+                        master.clone()
+                    } else {
+                        format!("{master} · Preview")
+                    })
+                    .text_size(pal.typography.body_size)
+                    .color(pal.tool_active_ink()),
+                )
+            },
+            flex_row((drag_region().flex(1.0), tab_strip(app, Ground::Titlebar)))
+                .gap(Space::Md)
+                .flex(1.0),
         ))
         .cross_axis_alignment(CrossAxisAlignment::Center)
         .gap(Space::Md)
@@ -101,6 +101,7 @@ pub(crate) fn document_header(app: &mut Workspace) -> Box<xilem::AnyWidgetView<W
         recipes::save_indicator(&app.palette, app.modified || app.untitled),
         xilem::view::FlexSpacer::Flex(1.0),
         matches!(app.mode, Mode::Editor(_)).then(|| header_tools(app, Ground::Header)),
+        xilem::view::FlexSpacer::Flex(1.0),
         tab_strip(app, Ground::Header),
     ))
     .cross_axis_alignment(CrossAxisAlignment::Center)

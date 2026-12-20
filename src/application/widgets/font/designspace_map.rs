@@ -94,6 +94,8 @@ pub(crate) struct DesignspaceMapModel {
     pub(crate) x_axis: MapAxis,
     pub(crate) y_axis: Option<MapAxis>,
     pub(crate) masters: Vec<MapMaster>,
+    /// Optional highlighted normalized `[0, 1]` edge for the active HOI interval.
+    pub(crate) active_edge: Option<((f64, f64), (f64, f64))>,
 }
 
 /// Events emitted by the designspace map back to `Workspace`.
@@ -494,6 +496,18 @@ impl Widget for DesignspaceMapWidget {
                 &line_stroke,
             );
         }
+        if let Some((start, end)) = self.model.active_edge {
+            painter
+                .stroke(
+                    Line::new(
+                        self.to_screen(plot, start.0, start.1),
+                        self.to_screen(plot, end.0, end.1),
+                    ),
+                    &Stroke::new(SLIDER_TRACK_THICKNESS * 2.0),
+                    pal.role("selection"),
+                )
+                .draw();
+        }
 
         let (cur_x, cur_y) = self.active_location();
         let cur_nx = self.model.x_axis.normalize(cur_x);
@@ -551,7 +565,12 @@ impl Widget for DesignspaceMapWidget {
         }
 
         if !self.model.masters.iter().any(|master| master.current) {
-            painter.fill(Circle::new(probe, 4.0), current_ink).draw();
+            let dot_color = if self.model.active_edge.is_some() {
+                pal.role("selection")
+            } else {
+                current_ink
+            };
+            painter.fill(Circle::new(probe, 4.0), dot_color).draw();
         }
         painter.pop_clip();
 

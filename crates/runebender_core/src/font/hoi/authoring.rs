@@ -123,7 +123,7 @@ impl Project {
     }
 
     /// User-space orthogonal axis coordinates `(tag, user_value)` for an interval's slice.
-    pub(crate) fn hoi_interval_orthogonal_user_coords(
+    pub fn hoi_interval_orthogonal_user_coords(
         &self,
         interval: &HoiInterval,
     ) -> Result<Vec<(String, f64)>, String> {

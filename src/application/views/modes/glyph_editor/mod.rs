@@ -264,6 +264,8 @@ pub(crate) struct EditorWidget {
     preview_hold: Option<Arc<std::sync::atomic::AtomicBool>>,
     hoi_drag: Option<interpolation::InterpolationDrag>,
     hoi_control: Option<usize>,
+    hoi_hover: Option<interpolation::Hit>,
+    hoi_marquee: Option<(Point, Point)>,
     session: Session,
     palette: Arc<Palette>,
     /// The glyph's kerning groups, shown in the floating metrics card.

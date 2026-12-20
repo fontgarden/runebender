@@ -316,6 +316,7 @@ impl Workspace {
     }
 
     /// Whether the selected dimension can scale about the chosen reference.
+    #[cfg(test)]
     pub(crate) fn can_resize_coords(&self, width: bool) -> bool {
         self.inspector
             .coord_bounds
@@ -382,6 +383,7 @@ impl Workspace {
     }
 
     /// Resize selected points about the chosen reference, through the undoable transform path.
+    #[cfg(test)]
     pub(crate) fn set_coord_size(&mut self, width: bool, value: String) {
         if width {
             self.inspector.coord_w_buf = value.clone();

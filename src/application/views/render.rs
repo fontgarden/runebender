@@ -2257,14 +2257,14 @@ mod rail_width_tests {
     }
 
     #[test]
-    fn coordinates_lead_the_editor_dock_while_axes_lead_the_overview() {
+    fn masters_lead_the_editor_dock_while_axes_lead_the_overview() {
         use masonry::widgets::Label;
 
         let mut app = workspace_for_layout();
         let glyph = app.font.index_of("A").unwrap();
         for (mode, expected) in [
             (Mode::Overview, &["Axes", "Masters"][..]),
-            (Mode::Editor(glyph), &["Coordinates", "Masters", "Axes"][..]),
+            (Mode::Editor(glyph), &["Masters", "Axes"][..]),
         ] {
             app.mode = mode;
             let view = sized_box(super::app_logic(&mut app));

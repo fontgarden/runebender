@@ -213,6 +213,8 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
             preview_hold: self.preview_hold.clone(),
             hoi_drag: None,
             hoi_control: None,
+            hoi_hover: None,
+            hoi_marquee: None,
             session,
             palette: self.palette.clone(),
             groups: self.groups.clone(),

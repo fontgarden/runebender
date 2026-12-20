@@ -18,15 +18,54 @@ use xilem::view::{canvas, sized_box};
 
 pub(crate) fn preview_strip(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use crate::application::state::pieces::PreviewView;
-    use xilem::core::one_of::OneOf3;
+    use xilem::core::one_of::OneOf4;
     if app.font.project.is_neural() {
         match app.preview.preview_view {
-            PreviewView::Pieces => return OneOf3::A(piece_strip(app)),
-            PreviewView::Model => return OneOf3::B(model_strip_view(app)),
+            PreviewView::Pieces => return OneOf4::A(piece_strip(app)),
+            PreviewView::Model => return OneOf4::B(model_strip_view(app)),
             PreviewView::Outline => {}
         }
     }
-    OneOf3::C(outline_strip(app))
+    if app.interpolation_is_active()
+        && let Ok(hoi_canvas) = app.interpolation_canvas()
+        && !hoi_canvas.progression.is_empty()
+    {
+        return OneOf4::C(hoi_progression_strip(app, hoi_canvas));
+    }
+    OneOf4::D(outline_strip(app))
+}
+
+fn hoi_progression_strip(
+    app: &Workspace,
+    data: std::sync::Arc<
+        crate::application::controller::features::interpolation::InterpolationCanvas,
+    >,
+) -> impl WidgetView<Workspace> + use<> {
+    use crate::application::widgets::font::progression_strip::{
+        ProgressionStripModel, progression_strip,
+    };
+
+    let pal = &app.palette;
+    let (fill, background) = if app.preview.preview_invert {
+        (pal.selected_ink(), pal.selected_bg())
+    } else {
+        (pal.proof_ink(), pal.proof_strip)
+    };
+    let model = ProgressionStripModel {
+        steps: data.progression.clone(),
+        bounds: data.reference_bounds(),
+        progress: data.progress,
+        blur: app.preview.preview_blur,
+        fill,
+        background,
+        accent: pal.role("selection"),
+        muted: pal.text_muted,
+        label_size: (pal.typography.body_size * 0.85).max(10.0),
+        stroke_emphasis: pal.stroke_emphasis,
+    };
+    progression_strip(model, |app, progress| {
+        app.scrub_interpolation(progress * 100.0);
+    })
 }
 
 /// The text drawn by the trained font, with a draggable node at every caret.

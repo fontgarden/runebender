@@ -8,13 +8,15 @@ use std::sync::Arc;
 use crate::application::controller::session::Session;
 use crate::application::design;
 use crate::application::design::recipes::{
-    self, BoundsEditor, BoundsField, Group, Row, click,
+    self, Group, Row, click,
     rows::{
         ActionIcon, ActionItem, AxisPosition, RowButton, SliderOptions, SliderSnap, TextField,
         Tone, section_of_with_header_height,
     },
     section_of,
 };
+#[cfg(test)]
+use crate::application::design::recipes::{BoundsEditor, BoundsField};
 use crate::application::state::workspace::{Mode, Workspace};
 
 use xilem::WidgetView;
@@ -204,15 +206,26 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
             })
             .collect();
 
+        let active_edge = app
+            .interpolation_is_active()
+            .then(|| app.interpolation_active_map_edge(x_idx, y_idx))
+            .flatten();
         let model = DesignspaceMapModel {
             x_axis,
             y_axis,
             masters,
+            active_edge,
         };
         rows.push(Row::DesignspaceMap {
             model,
             on_event: Arc::new(move |app, event| match event {
-                DesignspaceMapEvent::SelectMaster(index) => app.set_master(index),
+                DesignspaceMapEvent::SelectMaster(index) => {
+                    if app.interpolation_is_active() {
+                        app.select_interpolation_master(index);
+                    } else {
+                        app.set_master(index);
+                    }
+                }
                 DesignspaceMapEvent::SetLocation { x, y, commit } => {
                     app.set_axis_pair(x_idx, x, y_idx.zip(y), commit);
                 }
@@ -684,6 +697,9 @@ pub(crate) fn metric_bufs(session: &Session) -> (String, String) {
 }
 
 /// The selection's position and size about a reference point, also shown when no points are selected.
+///
+/// The floating canvas card owns live Coordinates editing; this section remains for unit tests.
+#[cfg(test)]
 pub(crate) fn coordinates_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let positioned = app.inspector.coord_bounds.is_some();
     let bounds = BoundsEditor {

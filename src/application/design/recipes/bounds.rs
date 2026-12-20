@@ -5,30 +5,42 @@
 
 use masonry::imaging::Painter;
 use masonry::kurbo::{Line, Point, Rect, Stroke};
+#[cfg(test)]
 use masonry::layout::{Dim, Length};
+#[cfg(test)]
 use masonry::properties::Dimensions;
 use runebender::outline::path::Quadrant;
+#[cfg(test)]
 use xilem::WidgetView;
+#[cfg(test)]
 use xilem::style::Style;
+#[cfg(test)]
 use xilem::view::{FlexExt as _, sized_box, zstack};
 
+#[cfg(test)]
 use super::{Workspace, column, input_typography, panel_value, row, text_input};
+#[cfg(test)]
 use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::theme::Palette;
+#[cfg(test)]
 use crate::application::design::{
-    COORD_LABEL_WIDTH, ControlKind, ControlSize, ControlStyle, DOCK_WIDTH, INPUT_HORIZONTAL_INSET,
-    Region, Space,
+    COORD_LABEL_WIDTH, ControlSize, DOCK_WIDTH, INPUT_HORIZONTAL_INSET, Region,
 };
+use crate::application::design::{ControlKind, ControlStyle, Space};
+#[cfg(test)]
 use crate::application::widgets::text_label;
+#[cfg(test)]
 use xilem::core::one_of::Either;
 
 /// A displayed coordinate and the existing live editor operation that changes it.
+#[cfg(test)]
 pub(crate) struct BoundsField {
     value: String,
     enabled: bool,
     on_change: fn(&mut Workspace, String),
 }
 
+#[cfg(test)]
 impl BoundsField {
     pub(crate) fn new(value: &str, enabled: bool, on_change: fn(&mut Workspace, String)) -> Self {
         Self {
@@ -40,6 +52,7 @@ impl BoundsField {
 }
 
 /// Geometry in font coordinates, edited about one of the nine points of its bounds.
+#[cfg(test)]
 pub(crate) struct BoundsEditor {
     pub(crate) reference: Quadrant,
     pub(crate) on_reference: fn(&mut Workspace, Quadrant),
@@ -49,6 +62,7 @@ pub(crate) struct BoundsEditor {
     pub(crate) height: BoundsField,
 }
 
+#[cfg(test)]
 impl BoundsEditor {
     pub(super) fn view(self, pal: &Palette) -> impl WidgetView<Workspace> + use<> {
         let content_width = DOCK_WIDTH - 2.0 * pal.layout.panel_inset;
@@ -156,6 +170,7 @@ pub(crate) fn paint_reference_picker(
     }
 }
 
+#[cfg(test)]
 fn reference_picker(
     pal: &Palette,
     reference: Quadrant,
@@ -204,6 +219,7 @@ fn reference_picker(
         .dims(Dimensions::fixed(Length::px(edge), Length::px(edge)))
 }
 
+#[cfg(test)]
 fn field(
     pal: &Palette,
     letter: &'static str,

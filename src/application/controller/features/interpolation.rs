@@ -21,6 +21,8 @@ pub(crate) struct InterpolationState {
     pub progress: f64,
     pub compare: bool,
     pub preview_only: bool,
+    pub show_linear_ghost: bool,
+    pub show_steps: bool,
     draft: Option<Draft>,
 }
 
@@ -33,6 +35,8 @@ impl Default for InterpolationState {
             progress: 0.5,
             compare: false,
             preview_only: false,
+            show_linear_ghost: true,
+            show_steps: false,
             draft: None,
         }
     }
@@ -52,16 +56,41 @@ pub(crate) struct Connection {
     pub points: [Point; 4],
 }
 
+impl Connection {
+    /// Whether this trajectory deviates from straight linear interpolation or uses non-linear easing.
+    pub(crate) fn is_curved(&self) -> bool {
+        if self.record.easing != HoiEasing::Linear {
+            return true;
+        }
+        let [p0, c1, c2, p1] = self.points;
+        let t1 = p0.lerp(p1, 1.0 / 3.0);
+        let t2 = p0.lerp(p1, 2.0 / 3.0);
+        c1.distance(t1) > 0.5 || c2.distance(t2) > 0.5
+    }
+}
+
+/// One step rendered in the realtime HOI progression preview strip.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProgressionStep {
+    pub progress: f64,
+    pub user_value: f64,
+    pub outline: Arc<BezPath>,
+}
+
 /// Immutable drawing inputs; the widget never receives a mutable font.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct InterpolationCanvas {
     pub glyph: String,
     pub revision: u64,
     pub interval: HoiInterval,
+    pub progress: f64,
     pub connections: Vec<Connection>,
     pub selected: BTreeSet<usize>,
     pub endpoints: [Arc<BezPath>; 2],
     pub preview: Arc<BezPath>,
+    pub linear_ghost: Option<Arc<BezPath>>,
+    pub step_outlines: Vec<Arc<BezPath>>,
+    pub progression: Vec<ProgressionStep>,
     pub compiled: Option<Arc<BezPath>>,
     pub comparison_status: String,
     pub preview_only: bool,
@@ -90,7 +119,9 @@ pub(crate) enum InterpolationEvent {
     Cancel,
     Nudge { delta: Vec2, control: Option<usize> },
     Reset,
+    ResetIndex(usize),
     SelectAll,
+    SelectCurved,
 }
 
 impl Workspace {
@@ -119,9 +150,229 @@ impl Workspace {
         self.interpolation.draft = None;
         self.has_text_session = false;
         self.right_collapsed = false;
+        self.sync_axes_from_interpolation();
         if let Err(error) = self.interpolation_canvas() {
             self.note = error;
         }
+    }
+
+    /// Keep `axis_values` and the project preview location aligned with the active HOI interval.
+    pub(crate) fn sync_axes_from_interpolation(&mut self) {
+        let Ok(intervals) = self.interpolation_intervals() else {
+            return;
+        };
+        let index = self.interpolation_interval_index(&intervals);
+        let Some(interval) = intervals.get(index) else {
+            return;
+        };
+        let Ok(location) = self
+            .font
+            .project
+            .hoi_location(interval, self.interpolation.progress)
+        else {
+            return;
+        };
+        for (axis, value) in self.font.axes.iter().zip(self.axis_values.iter_mut()) {
+            let norm = location.get(&axis.name).copied().unwrap_or(0.0);
+            *value = axis.normalized_to_user(norm);
+        }
+        self.font.project.set_preview_location(location);
+    }
+
+    /// Restore axis sliders to the active master when leaving HOI mode for outline editing.
+    pub(crate) fn restore_axes_to_active_master(&mut self) {
+        let values = self.font.master_axis_values(self.font.active());
+        if values.len() == self.axis_values.len() {
+            self.axis_values = values;
+            self.apply_axis_values(true, false);
+        }
+    }
+
+    /// Follow `axis_values` (from the Designspace Map or Axes sliders) while in HOI mode.
+    pub(crate) fn sync_interpolation_from_axes(&mut self, changed_axis: Option<usize>) {
+        self.ensure_interpolation();
+        let Ok(intervals) = self.interpolation_intervals() else {
+            return;
+        };
+        if intervals.is_empty() {
+            return;
+        }
+        let Some(ds) = self.font.project.document_designspace() else {
+            return;
+        };
+        let current_idx = self.interpolation_interval_index(&intervals);
+        let current_axis = intervals[current_idx].axis;
+        let preferred_tag = changed_axis
+            .and_then(|i| self.font.axes.get(i))
+            .map(|axis| axis.tag.as_str());
+
+        let mut best: Option<(usize, f64, f64)> = None;
+        for (idx, interval) in intervals.iter().enumerate() {
+            let Some(ds_axis) = ds.axes().iter().find(|a| a.id() == interval.axis) else {
+                continue;
+            };
+            let Some(font_ax_idx) = self
+                .font
+                .axes
+                .iter()
+                .position(|a| a.tag == ds_axis.coordinates.tag)
+            else {
+                continue;
+            };
+            let user_val = self
+                .axis_values
+                .get(font_ax_idx)
+                .copied()
+                .unwrap_or(ds_axis.coordinates.default);
+            let design_val = ds_axis.coordinates.user_to_design(user_val);
+            let span = interval.upper_location - interval.lower_location;
+            if span.abs() < 1e-9 {
+                continue;
+            }
+            let raw_t = (design_val - interval.lower_location) / span;
+            let outside_span = if raw_t < -1e-4 {
+                -raw_t
+            } else if raw_t > 1.0 + 1e-4 {
+                raw_t - 1.0
+            } else {
+                0.0
+            };
+
+            // Measure orthogonal slice distance in normalized [0, 1] units.
+            let mut orth_err = 0.0;
+            if let Ok(orth_coords) = self
+                .font
+                .project
+                .hoi_interval_orthogonal_user_coords(interval)
+            {
+                for (orth_tag, slice_user) in orth_coords {
+                    if let Some((i, orth_ax)) = self
+                        .font
+                        .axes
+                        .iter()
+                        .enumerate()
+                        .find(|(_, a)| a.tag == orth_tag)
+                    {
+                        let cur = self.axis_values.get(i).copied().unwrap_or(orth_ax.default);
+                        let range = (orth_ax.max - orth_ax.min).abs().max(1.0);
+                        orth_err += (cur - slice_user).abs() / range;
+                    }
+                }
+            }
+
+            let axis_penalty = match preferred_tag {
+                Some(tag) if tag == ds_axis.coordinates.tag => 0.0,
+                Some(_) => 0.35,
+                None if interval.axis == current_axis => 0.0,
+                None => 0.05,
+            };
+            let score = orth_err * 4.0 + outside_span * 2.0 + axis_penalty;
+            if best.is_none_or(|(_, best_score, _)| score < best_score) {
+                best = Some((idx, score, raw_t.clamp(0.0, 1.0)));
+            }
+        }
+
+        if let Some((picked, _, progress)) = best {
+            if picked != self.interpolation.interval {
+                self.interpolation.draft = None;
+                self.interpolation.interval = picked;
+                self.interpolation.selected.clear();
+            }
+            self.interpolation.progress = progress;
+        }
+    }
+
+    /// Click a master node on the Designspace Map while in HOI mode without exiting HOI.
+    pub(crate) fn select_interpolation_master(&mut self, master_index: usize) {
+        self.ensure_interpolation();
+        let Some(source_id) = self.font.project.source_id(master_index) else {
+            return;
+        };
+        if let Ok(intervals) = self.interpolation_intervals() {
+            let current_axis = intervals
+                .get(self.interpolation_interval_index(&intervals))
+                .map(|span| span.axis);
+            let picked = intervals
+                .iter()
+                .enumerate()
+                .find(|(_, span)| Some(span.axis) == current_axis && span.lower.source == source_id)
+                .map(|(i, _)| (i, 0.0))
+                .or_else(|| {
+                    intervals
+                        .iter()
+                        .enumerate()
+                        .find(|(_, span)| {
+                            Some(span.axis) == current_axis && span.upper.source == source_id
+                        })
+                        .map(|(i, _)| (i, 1.0))
+                })
+                .or_else(|| {
+                    intervals
+                        .iter()
+                        .enumerate()
+                        .find(|(_, span)| span.lower.source == source_id)
+                        .map(|(i, _)| (i, 0.0))
+                })
+                .or_else(|| {
+                    intervals
+                        .iter()
+                        .enumerate()
+                        .find(|(_, span)| span.upper.source == source_id)
+                        .map(|(i, _)| (i, 1.0))
+                });
+            if let Some((idx, progress)) = picked {
+                if idx != self.interpolation.interval {
+                    self.interpolation.draft = None;
+                    self.interpolation.interval = idx;
+                    self.interpolation.selected.clear();
+                }
+                self.interpolation.progress = progress;
+                self.sync_axes_from_interpolation();
+                return;
+            }
+        }
+        let values = self.font.master_axis_values(master_index);
+        if values.len() == self.axis_values.len() {
+            self.axis_values = values;
+            self.sync_interpolation_from_axes(None);
+            self.apply_axis_values(true, false);
+        }
+    }
+
+    /// Normalized `[0, 1]` endpoints of the active HOI interval for highlighting in the Designspace Map.
+    pub(crate) fn interpolation_active_map_edge(
+        &self,
+        x_idx: usize,
+        y_idx: Option<usize>,
+    ) -> Option<((f64, f64), (f64, f64))> {
+        let intervals = self.interpolation_intervals().ok()?;
+        let interval = intervals.get(self.interpolation_interval_index(&intervals))?;
+        let loc_for = |progress: f64| -> Option<(f64, f64)> {
+            let loc = self.font.project.hoi_location(interval, progress).ok()?;
+            let x_ax = self.font.axes.get(x_idx)?;
+            let x_user = x_ax.normalized_to_user(loc.get(&x_ax.name).copied().unwrap_or(0.0));
+            let x_span = x_ax.max - x_ax.min;
+            let nx = if x_span.abs() <= f64::EPSILON {
+                0.5
+            } else {
+                ((x_user - x_ax.min) / x_span).clamp(0.0, 1.0)
+            };
+            let ny = match y_idx.and_then(|yi| self.font.axes.get(yi)) {
+                Some(y_ax) => {
+                    let y_user =
+                        y_ax.normalized_to_user(loc.get(&y_ax.name).copied().unwrap_or(0.0));
+                    let y_span = y_ax.max - y_ax.min;
+                    if y_span.abs() <= f64::EPSILON {
+                        0.5
+                    } else {
+                        ((y_user - y_ax.min) / y_span).clamp(0.0, 1.0)
+                    }
+                }
+                None => 0.5,
+            };
+            Some((nx, ny))
+        };
+        Some((loc_for(0.0)?, loc_for(1.0)?))
     }
 
     pub(crate) fn cancel_interpolation_draft(&mut self) -> bool {
@@ -184,6 +435,52 @@ impl Workspace {
         }
         let location = project.hoi_location(&interval, self.interpolation.progress)?;
         let preview = Arc::new(project.preview_hoi_trajectories(glyph, &location, &records)?);
+        let linear_ghost = self
+            .interpolation
+            .show_linear_ghost
+            .then(|| {
+                project
+                    .preview_hoi_trajectories(glyph, &location, &[])
+                    .ok()
+                    .map(Arc::new)
+            })
+            .flatten();
+        let step_outlines = if self.interpolation.show_steps {
+            [0.25, 0.5, 0.75]
+                .into_iter()
+                .filter_map(|t| {
+                    let loc = project.hoi_location(&interval, t).ok()?;
+                    project
+                        .preview_hoi_trajectories(glyph, &loc, &records)
+                        .ok()
+                        .map(Arc::new)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let ds_axis = project
+            .document_designspace()
+            .and_then(|ds| ds.axes().iter().find(|a| a.id() == interval.axis));
+        let progression = [0.0, 0.25, 0.5, 0.75, 1.0]
+            .into_iter()
+            .filter_map(|t| {
+                let loc = project.hoi_location(&interval, t).ok()?;
+                let outline = project
+                    .preview_hoi_trajectories(glyph, &loc, &records)
+                    .ok()
+                    .map(Arc::new)?;
+                let design = interval.lower_location
+                    + t * (interval.upper_location - interval.lower_location);
+                let user_value =
+                    ds_axis.map_or(design, |axis| axis.coordinates.design_to_user(design));
+                Some(ProgressionStep {
+                    progress: t,
+                    user_value,
+                    outline,
+                })
+            })
+            .collect();
         let endpoint = |layer| {
             project
                 .document_layer_path(&GlyphLayerAddress {
@@ -236,6 +533,7 @@ impl Workspace {
                 endpoint(interval.upper.clone())?,
             ],
             interval,
+            progress: self.interpolation.progress,
             selected: if self.interpolation.glyph == *glyph {
                 self.interpolation
                     .selected
@@ -248,6 +546,9 @@ impl Workspace {
             },
             connections,
             preview,
+            linear_ghost,
+            step_outlines,
+            progression,
             compiled,
             comparison_status,
             preview_only: self.interpolation.preview_only,
@@ -260,6 +561,7 @@ impl Workspace {
         self.interpolation.interval = index;
         self.interpolation.selected.clear();
         self.note.clear();
+        self.sync_axes_from_interpolation();
     }
 
     pub(crate) fn set_interpolation_preview(&mut self, index: usize) {
@@ -271,6 +573,7 @@ impl Workspace {
     pub(crate) fn scrub_interpolation(&mut self, value: f64) {
         self.ensure_interpolation();
         self.interpolation.progress = (value / 100.0).clamp(0.0, 1.0);
+        self.sync_axes_from_interpolation();
     }
 
     fn install_interpolation(&mut self, records: &[HoiTrajectory]) -> Result<(), String> {
@@ -329,6 +632,25 @@ impl Workspace {
             InterpolationEvent::SelectAll => {
                 self.interpolation.selected =
                     (0..self.interpolation_canvas()?.connections.len()).collect();
+            }
+            InterpolationEvent::SelectCurved => {
+                let canvas = self.interpolation_canvas()?;
+                self.interpolation.selected = canvas
+                    .connections
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, connection)| connection.is_curved())
+                    .map(|(index, _)| index)
+                    .collect();
+            }
+            InterpolationEvent::ResetIndex(index) => {
+                self.interpolation.draft = None;
+                let canvas = self.interpolation_canvas()?;
+                if let Some(connection) = canvas.connections.get(index) {
+                    let mut records = self.font.project.hoi_trajectories()?;
+                    records.retain(|record| !record.same_scope(&connection.record));
+                    self.install_interpolation(&records)?;
+                }
             }
             InterpolationEvent::Begin(selected) => {
                 self.interpolation.selected = selected.into_iter().collect();

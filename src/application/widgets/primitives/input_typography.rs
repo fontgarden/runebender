@@ -152,6 +152,7 @@ pub(crate) fn input_typography<V>(
 }
 impl<V> InputTypographyView<V> {
     /// Name a stock editable field that already has a visible caption beside it.
+    #[cfg(test)]
     pub(crate) fn field_name(mut self, name: &'static str) -> Self {
         self.field_name = Some(name);
         self

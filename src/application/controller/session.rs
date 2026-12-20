@@ -2996,11 +2996,14 @@ impl Workspace {
 
     /// Pick a tool while preserving any text composition already on the tab.
     pub(crate) fn select_tool(&mut self, tool: Tool) {
+        let leaving_hoi = self.tool == Tool::Interpolation && tool != Tool::Interpolation;
         self.cancel_interpolation_draft();
         self.tool_before_space_pan = None;
         self.tool = tool;
         if tool == Tool::Interpolation {
             self.begin_interpolation();
+        } else if leaving_hoi {
+            self.restore_axes_to_active_master();
         }
         if tool == Tool::Metaball && self.session.metaballs.selected.is_empty() {
             Arc::make_mut(&mut self.session).select_all_metaballs();
@@ -3431,7 +3434,7 @@ impl Workspace {
     /// a read-only overlay. `None` on a master (the editable outline is enough)
     /// or when the glyph is not interpolatable.
     pub(crate) fn interp_preview(&self) -> Option<Arc<InstanceGeometry>> {
-        if self.on_active_master() {
+        if self.interpolation_is_active() || self.on_active_master() {
             return None;
         }
         let axis_values: Vec<u64> = self
@@ -3465,6 +3468,11 @@ impl Workspace {
         if let Some(v) = self.axis_values.get_mut(index) {
             *v = value;
         }
+        if self.interpolation_is_active() {
+            self.sync_interpolation_from_axes(Some(index));
+            self.apply_axis_values(false, false);
+            return;
+        }
         self.apply_axis_values(false, true);
     }
 
@@ -3486,11 +3494,20 @@ impl Workspace {
         {
             *v = y_value;
         }
+        if self.interpolation_is_active() {
+            self.sync_interpolation_from_axes(None);
+            self.apply_axis_values(commit, false);
+            return;
+        }
         self.apply_axis_values(commit, commit);
     }
 
     /// Advance coalesced visible-glyph previews or off-screen backfill chunks on background ticks.
     pub(crate) fn pump_preview_cells(&mut self) {
+        if self.interpolation_is_active() {
+            // Live HOI evaluation runs directly on the active glyph; skip full-grid preview backfill.
+            return;
+        }
         if self.on_active_master() {
             self.axis_preview.reset();
             return;
@@ -3562,6 +3579,10 @@ impl Workspace {
                 .map(|(axis, value)| (axis.name.clone(), axis.user_to_normalized(*value)))
                 .collect(),
         );
+        if self.interpolation_is_active() {
+            // Live HOI evaluation runs directly on the active glyph; skip full-grid preview backfill.
+            return;
+        }
         if self.on_active_master() {
             self.axis_preview.reset();
             self.cells = Arc::new(cells_of(&self.font, &self.palette));

@@ -65,6 +65,8 @@ fn widget() -> EditorWidget {
         preview_hold: None,
         hoi_drag: None,
         hoi_control: None,
+        hoi_hover: None,
+        hoi_marquee: None,
         session: session(),
         palette: Arc::new(Palette::load("dark")),
         groups: (String::new(), String::new()),
