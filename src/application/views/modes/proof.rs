@@ -173,14 +173,24 @@ pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         .collect();
     let show_references =
         app.review.reading.show_references && !app.review.reading.references.faces.is_empty();
+    let hinted_note = hinted_preview_note(app).map(|note| page::band(recipes::prose(pal, note)));
     let specimens = if show_references {
-        references::specimens(app, pal, comparison, codepoint).boxed()
+        column(
+            Region::List,
+            (
+                references::specimens(app, pal, comparison, codepoint).flex(1.0),
+                hinted_note,
+            ),
+        )
+        .gap(Space::None)
+        .boxed()
     } else {
         column(
             Region::List,
             (
                 row(Region::Inline, captions).gap(Length::px(design::COLUMN_GAP)),
                 specimen(app, pal, comparison, app.review.mode, show_before).flex(1.0),
+                hinted_note,
             ),
         )
         .gap(Space::None)
@@ -422,6 +432,53 @@ fn specimen(
     .dims(Dimensions::new(Dim::Stretch, Dim::Stretch))
 }
 
+/// Draw one glyph's hinted outline preview from a compiled font snapshot.
+///
+/// Shares the `skrifa` smooth hinting configuration used by the proof compiler so native proof
+/// inspection matches rendered proofs without mutating workspace state.
+pub(crate) fn hinted_glyph_preview(
+    compiled: &runebender::font::compiler::CompiledFont,
+    glyph_name: &str,
+    pixels_per_em: f64,
+    normalized_location: &[f64],
+) -> Option<kurbo::BezPath> {
+    let glyph_id = *compiled.glyph_ids.get(glyph_name)?;
+    runebender::font::compiler::proof::hinted_outline_for_glyph(
+        &compiled.bytes,
+        glyph_id,
+        pixels_per_em,
+        normalized_location,
+    )
+    .ok()
+}
+
+/// Summarize hinted outline preview status for the open glyph's compiled baseline, when ready.
+fn hinted_preview_note(app: &Workspace) -> Option<String> {
+    let compiled = app.review_before_font()?.result()?.ok()?;
+    let ppem = app.review.reading.size;
+    let normalized = app.font.normalized_values(&app.axis_values);
+    let outline = hinted_glyph_preview(&compiled, &app.session.glyph_name, ppem, &normalized)?;
+    let engine =
+        if runebender::font::compiler::proof::font_prefers_hinting_interpreter(&compiled.bytes) {
+            "embedded hints"
+        } else {
+            "auto-hinter"
+        };
+    let contours = outline
+        .elements()
+        .iter()
+        .filter(|element| matches!(element, kurbo::PathEl::MoveTo(_)))
+        .count();
+    if contours == 0 {
+        Some(format!("Hinted preview ({ppem:.0} px, {engine})"))
+    } else {
+        let noun = if contours == 1 { "contour" } else { "contours" };
+        Some(format!(
+            "Hinted preview ({ppem:.0} px, {engine}, {contours} {noun})"
+        ))
+    }
+}
+
 /// Include sidebearings, overhangs and both revisions, even when Toggle hides one.
 pub(crate) fn comparison_bounds(working: &ReviewDrawing, before: Option<&ReviewDrawing>) -> Rect {
     let drawings = [Some(working), before];
@@ -539,6 +596,38 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hinted_glyph_preview_draws_compiled_outline_at_requested_size() {
+        let mut app = Workspace::untitled().expect("a new font opens");
+        let address = app.font.active_layer_address("A").unwrap();
+        app.font
+            .project
+            .edit_document_layer("A", &address.layer, |draft| {
+                draft.add_shape_contour(Rect::new(100.0, 0.0, 500.0, 700.0), false)?;
+                Ok(())
+            })
+            .unwrap();
+        let snapshot = runebender::font::compiler::proof::compile(
+            runebender::font::compiler::proof::capture(&app.font.project).unwrap(),
+        )
+        .unwrap();
+        let compiled = snapshot.compiled_font();
+        let hinted = hinted_glyph_preview(&compiled, "A", 32.0, &[])
+            .expect("compiled glyph A should produce a hinted preview outline");
+        let bounds = hinted.bounding_box();
+        assert!(
+            !hinted.is_empty() && bounds.width() > 1.0 && bounds.height() > 1.0,
+            "hinted preview outline should have non-zero pixel bounds, got {bounds:?}"
+        );
+        assert!(
+            bounds.x0.is_finite()
+                && bounds.y0.is_finite()
+                && bounds.x1.is_finite()
+                && bounds.y1.is_finite(),
+            "hinted preview outline bounds must be finite"
+        );
     }
 }
 

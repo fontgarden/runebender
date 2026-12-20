@@ -279,6 +279,9 @@ impl EditorWidget {
                 }
             }
         }
+        if self.tool == Tool::Text && placed.len() > 1 {
+            self.paint_text_mark_collisions(painter, pal, view_affine, &placed, &text.buffer);
+        }
         // Draw crosses over every sort's quiet rules, including shared
         // boundaries. Only the Text tool draws marks on the active sort.
         if mark >= 3.0 && !vertical {
@@ -1622,6 +1625,172 @@ impl EditorWidget {
             }
         }
     }
+
+    /// Highlight mark-to-neighbor outline collisions while composing text.
+    fn paint_text_mark_collisions(
+        &self,
+        painter: &mut Painter<'_>,
+        pal: &Palette,
+        view_affine: Affine,
+        placed: &[crate::application::controller::features::text::PlacedSort],
+        buffer: &runebender::text::buffer::TextBuffer,
+    ) {
+        let regions = text_mark_collision_regions(placed, buffer, self.session.metrics.upm);
+        if regions.is_empty() {
+            return;
+        }
+        let danger = pal.role("danger");
+        let danger_fill = danger.with_alpha(pal.opacity.underlay);
+        let hairline_px = DesignStroke::Hairline.px();
+        let rule = Stroke::new(hairline_px);
+        for region in regions {
+            let mut rect = view_affine.transform_rect_bbox(region);
+            if rect.width() < hairline_px {
+                rect = rect.inflate(hairline_px, 0.0);
+            }
+            if rect.height() < hairline_px {
+                rect = rect.inflate(0.0, hairline_px);
+            }
+            painter.fill(rect, danger_fill).draw();
+            painter.stroke(rect, &rule, danger).draw();
+        }
+    }
+}
+
+fn is_whitespace_sort(buffer: &runebender::text::buffer::TextBuffer, index: usize) -> bool {
+    buffer.sort(index).is_some_and(|sort| {
+        matches!(
+            sort.kind,
+            runebender::text::buffer::TextSortKind::Glyph {
+                codepoint: Some(character),
+                ..
+            } if character.is_whitespace()
+        )
+    })
+}
+
+fn mark_base_cluster(buffer: &runebender::text::buffer::TextBuffer, index: usize) -> usize {
+    if !buffer.is_mark_sort(index) {
+        return index;
+    }
+    for candidate in (0..index).rev() {
+        let Some(sort) = buffer.sort(candidate) else {
+            continue;
+        };
+        if matches!(sort.kind, runebender::text::buffer::TextSortKind::LineBreak) {
+            break;
+        }
+        if !sort.is_absorbed() && !buffer.is_mark_sort(candidate) {
+            return candidate;
+        }
+    }
+    index
+}
+
+fn rect_is_finite(rect: Rect) -> bool {
+    rect.x0.is_finite() && rect.y0.is_finite() && rect.x1.is_finite() && rect.y1.is_finite()
+}
+
+/// Find design-space intersection boxes where a mark outline collides with a neighbor.
+fn text_mark_collision_regions(
+    placed: &[crate::application::controller::features::text::PlacedSort],
+    buffer: &runebender::text::buffer::TextBuffer,
+    upm: f64,
+) -> Vec<Rect> {
+    use runebender::analysis::collisions::{
+        CollisionKind, CollisionOptions, IslandRole, PlacedGlyph, find_collisions,
+    };
+
+    struct Candidate {
+        placed_index: usize,
+        bounds: Rect,
+        cluster: usize,
+        is_mark: bool,
+    }
+
+    if placed.len() < 2 {
+        return Vec::new();
+    }
+    let mut candidates = Vec::new();
+    let mut has_mark = false;
+    for (placed_index, sort) in placed.iter().enumerate() {
+        if sort.outline.elements().is_empty() || is_whitespace_sort(buffer, sort.index) {
+            continue;
+        }
+        let bounds = sort.outline.bounding_box() + sort.origin.to_vec2();
+        if !rect_is_finite(bounds) {
+            continue;
+        }
+        let is_mark = buffer.is_mark_sort(sort.index);
+        has_mark |= is_mark;
+        candidates.push(Candidate {
+            placed_index,
+            bounds,
+            cluster: mark_base_cluster(buffer, sort.index),
+            is_mark,
+        });
+    }
+    if !has_mark || candidates.len() < 2 {
+        return Vec::new();
+    }
+    let mut involved = vec![false; candidates.len()];
+    let mut any_overlap = false;
+    for (i, first) in candidates.iter().enumerate() {
+        if !first.is_mark {
+            continue;
+        }
+        for (j, second) in candidates.iter().enumerate() {
+            if i == j || (!second.is_mark && first.cluster == second.cluster) {
+                continue;
+            }
+            if first.bounds.x0 <= second.bounds.x1
+                && second.bounds.x0 <= first.bounds.x1
+                && first.bounds.y0 <= second.bounds.y1
+                && second.bounds.y0 <= first.bounds.y1
+            {
+                involved[i] = true;
+                involved[j] = true;
+                any_overlap = true;
+            }
+        }
+    }
+    if !any_overlap {
+        return Vec::new();
+    }
+    let items: Vec<PlacedGlyph<'_, usize>> = candidates
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| involved[*i])
+        .map(|(i, candidate)| {
+            let sort = &placed[candidate.placed_index];
+            PlacedGlyph {
+                key: i,
+                outline: &sort.outline,
+                origin: sort.origin,
+                cluster: candidate.cluster,
+                is_mark: candidate.is_mark,
+            }
+        })
+        .collect();
+    let units_per_em = if upm.is_finite() && upm > 0.0 {
+        upm
+    } else {
+        1000.0
+    };
+    let mut options = CollisionOptions::for_units_per_em(units_per_em);
+    options.clearance = 0.0;
+    find_collisions(&items, &options)
+        .into_iter()
+        .filter(|collision| {
+            matches!(
+                collision.kind,
+                CollisionKind::Overlap | CollisionKind::Containment
+            ) && (collision.first_role == IslandRole::Mark
+                || collision.second_role == IslandRole::Mark)
+                && rect_is_finite(collision.region)
+        })
+        .map(|collision| collision.region)
+        .collect()
 }
 
 fn anchor_diamond(p: Point, r: f64) -> kurbo::BezPath {
@@ -1632,4 +1801,92 @@ fn anchor_diamond(p: Point, r: f64) -> kurbo::BezPath {
         kurbo::PathEl::LineTo(Point::new(p.x - r, p.y)),
         kurbo::PathEl::ClosePath,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::controller::features::text::PlacedSort;
+    use runebender::text::buffer::TextBuffer;
+
+    fn placed_box(index: usize, rect: Rect, origin: Point) -> PlacedSort {
+        PlacedSort {
+            nominal_width: rect.width(),
+            spacing_before: 0.0,
+            kern_exception: false,
+            vertical_cell: None,
+            index,
+            cluster_glyph: None,
+            outline: Arc::new(rect.to_path(0.1)),
+            origin,
+            advance: rect.width(),
+            active: false,
+            selected: false,
+        }
+    }
+
+    #[test]
+    fn mark_collision_regions_detect_mark_overlapping_neighbor_and_ignore_own_base_and_spaces() {
+        let mut buffer = TextBuffer::new();
+        buffer.insert_glyph("a", Some('a'), 500.0);
+        buffer.insert_glyph("acutecomb", Some('\u{0301}'), 0.0);
+        buffer.insert_glyph("space", Some(' '), 250.0);
+        buffer.insert_glyph("b", Some('b'), 500.0);
+
+        let base_a = placed_box(0, Rect::new(0.0, 0.0, 200.0, 500.0), Point::new(0.0, 0.0));
+        let space = placed_box(2, Rect::new(0.0, 0.0, 250.0, 500.0), Point::new(250.0, 0.0));
+        let base_b = placed_box(3, Rect::new(0.0, 0.0, 200.0, 500.0), Point::new(600.0, 0.0));
+
+        // Overlapping its own base does not trigger a neighbor collision.
+        let own_base_mark = placed_box(
+            1,
+            Rect::new(0.0, 0.0, 150.0, 100.0),
+            Point::new(50.0, 450.0),
+        );
+        assert!(
+            text_mark_collision_regions(&[base_a, own_base_mark, space, base_b], &buffer, 1000.0)
+                .is_empty(),
+            "mark overlapping only its own base should not be reported"
+        );
+
+        // Overlapping only a whitespace sort is ignored.
+        let base_a = placed_box(0, Rect::new(0.0, 0.0, 200.0, 500.0), Point::new(0.0, 0.0));
+        let space = placed_box(2, Rect::new(0.0, 0.0, 250.0, 500.0), Point::new(250.0, 0.0));
+        let base_b = placed_box(3, Rect::new(0.0, 0.0, 200.0, 500.0), Point::new(600.0, 0.0));
+        let space_mark = placed_box(
+            1,
+            Rect::new(0.0, 0.0, 100.0, 100.0),
+            Point::new(300.0, 200.0),
+        );
+        assert!(
+            text_mark_collision_regions(&[base_a, space_mark, space, base_b], &buffer, 1000.0)
+                .is_empty(),
+            "mark overlapping a whitespace glyph should not be reported"
+        );
+
+        // Overlapping a neighboring non-space glyph reports its intersection box.
+        let base_a = placed_box(0, Rect::new(0.0, 0.0, 200.0, 500.0), Point::new(0.0, 0.0));
+        let space = placed_box(2, Rect::new(0.0, 0.0, 250.0, 500.0), Point::new(250.0, 0.0));
+        let base_b = placed_box(3, Rect::new(0.0, 0.0, 200.0, 500.0), Point::new(600.0, 0.0));
+        let colliding_mark = placed_box(
+            1,
+            Rect::new(0.0, 0.0, 150.0, 100.0),
+            Point::new(550.0, 450.0),
+        );
+        let regions =
+            text_mark_collision_regions(&[base_a, colliding_mark, space, base_b], &buffer, 1000.0);
+        assert_eq!(
+            regions.len(),
+            1,
+            "mark intersecting a neighboring glyph should produce one collision box"
+        );
+        let hit = regions[0];
+        assert!(
+            (hit.x0 - 600.0).abs() < 1.0
+                && (hit.x1 - 700.0).abs() < 1.0
+                && (hit.y0 - 450.0).abs() < 1.0
+                && (hit.y1 - 500.0).abs() < 1.0,
+            "collision region should match the mark-neighbor intersection box, got {hit:?}"
+        );
+    }
 }

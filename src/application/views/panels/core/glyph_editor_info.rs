@@ -640,21 +640,191 @@ pub(crate) fn compare_section(app: &Workspace) -> impl WidgetView<Workspace> + u
     section_of(app, "Compare", "Compare", groups).mount()
 }
 
-/// Features: an editable draft with generators and explicit Apply, Revert, and Check commands.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FeaSummary {
+    features: Vec<String>,
+    classes: usize,
+}
+
+fn summarize_fea(text: &str) -> FeaSummary {
+    let mut features: Vec<String> = Vec::new();
+    let mut classes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for raw_line in text.lines() {
+        let code = raw_line.split('#').next().unwrap_or("").trim();
+        if code.is_empty() {
+            continue;
+        }
+        let mut words = code.split_whitespace();
+        let Some(first) = words.next() else {
+            continue;
+        };
+        if first == "feature"
+            && let Some(second) = words.next()
+        {
+            let rest = words.next().unwrap_or("");
+            // Exclude `feature tag;` references inside `aalt` blocks.
+            if !second.ends_with(';') && !rest.starts_with(';') {
+                let tag = second.trim_end_matches('{');
+                if !tag.is_empty() && !features.iter().any(|seen| seen == tag) {
+                    features.push(tag.to_owned());
+                }
+            }
+        } else if first == "markClass" {
+            for token in words {
+                if token.starts_with('@') {
+                    let name = token.trim_end_matches(';');
+                    if name.len() > 1 {
+                        classes.insert(name.to_owned());
+                    }
+                }
+            }
+        } else if first.starts_with('@') {
+            if let Some((name, _)) = first.split_once('=') {
+                if name.len() > 1 {
+                    classes.insert(name.to_owned());
+                }
+            } else if words.next().is_some_and(|next| next.starts_with('=')) && first.len() > 1 {
+                classes.insert(first.to_owned());
+            }
+        }
+    }
+    FeaSummary {
+        features,
+        classes: classes.len(),
+    }
+}
+
+fn format_fea_summary(summary: &FeaSummary, unapplied: bool) -> String {
+    let mut out = if summary.features.is_empty() && summary.classes == 0 {
+        "No features or classes defined".to_owned()
+    } else {
+        let feature_noun = if summary.features.len() == 1 {
+            "feature"
+        } else {
+            "features"
+        };
+        let feature_part = if summary.features.is_empty() {
+            "0 features".to_owned()
+        } else if summary.features.len() <= 6 {
+            format!(
+                "{} {feature_noun} ({})",
+                summary.features.len(),
+                summary.features.join(", ")
+            )
+        } else {
+            format!(
+                "{} {feature_noun} ({}, +{})",
+                summary.features.len(),
+                summary.features[..6].join(", "),
+                summary.features.len() - 6
+            )
+        };
+        let class_noun = if summary.classes == 1 {
+            "class"
+        } else {
+            "classes"
+        };
+        format!("{feature_part} · {} {class_noun}", summary.classes)
+    };
+    if unapplied {
+        out.push_str(" · Unapplied");
+    }
+    out
+}
+
+fn predict_generatable_features(app: &Workspace, existing_fea: &str) -> Vec<String> {
+    let mut tags = Vec::new();
+    if !runebender::text::features::defines_mark_features(existing_fea)
+        && let Some(source) = app.font.project.source_id(app.font.active())
+        && let Some(generated) =
+            runebender::text::features::generate_project(&app.font.project, source)
+        && !generated.is_empty()
+    {
+        for tag in summarize_fea(&generated.fea).features {
+            if !tags.iter().any(|seen| seen == &tag) {
+                tags.push(tag);
+            }
+        }
+    }
+    let gsub = runebender::text::features::generate_substitution_features(
+        app.font.project.glyph_names(),
+        existing_fea,
+    );
+    if !gsub.is_empty() {
+        for tag in summarize_fea(&gsub).features {
+            if !tags.iter().any(|seen| seen == &tag) {
+                tags.push(tag);
+            }
+        }
+    }
+    tags
+}
+
+fn format_quick_generate_preview(tags: &[String], has_existing_features: bool) -> String {
+    if tags.is_empty() {
+        return if has_existing_features {
+            "All detected standard features are defined".into()
+        } else {
+            "No standard anchor or suffix features detected".into()
+        };
+    }
+    let shown = if tags.len() <= 8 {
+        tags.join(", ")
+    } else {
+        format!("{}, +{}", tags[..8].join(", "), tags.len() - 8)
+    };
+    let noun = if tags.len() == 1 {
+        "feature"
+    } else {
+        "features"
+    };
+    format!("Will emit {} {noun}: {shown}", tags.len())
+}
+
+fn diagnostic_glyph_target(
+    app: &Workspace,
+    diag: &runebender::text::feature_diagnostics::FeatureDiagnostic,
+) -> Option<usize> {
+    let snippet = diag.source_line.as_deref()?;
+    for token in snippet.split(|ch: char| {
+        ch.is_whitespace() || matches!(ch, ';' | ',' | '[' | ']' | '{' | '}' | '(' | ')' | '\'')
+    }) {
+        let name = token.trim_start_matches('\\');
+        if !name.is_empty()
+            && !name.starts_with('@')
+            && let Some(index) = app.font.index_of(name)
+        {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn diagnostic_jump_note(diag: &runebender::text::feature_diagnostics::FeatureDiagnostic) -> String {
+    let summary = diag.summary_line();
+    match diag.source_line.as_deref() {
+        Some(snippet) if !snippet.is_empty() => format!("{summary} · {snippet}"),
+        _ => summary,
+    }
+}
+
+/// Features: live FEA summary, editable draft, quick-generate preview, and structured diagnostics.
 pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use runebender::text::feature_diagnostics::FeatureDiagnosticSeverity;
 
-    let mut rows = vec![
+    if app.collapsed.contains("Features") {
+        return section_of(app, "Features", "Features", Vec::new()).mount();
+    }
+
+    let summary = summarize_fea(&app.inspector.features_buf);
+    let editor_rows = vec![
+        Row::meta(format_fea_summary(&summary, app.inspector.features_edited)),
         Row::TextArea {
             caption: "OpenType Feature Code",
             value: app.inspector.features_buf.clone(),
             size: TextAreaSize::Editor,
             on_change: Arc::new(Workspace::edit_features),
         },
-        Row::ButtonRow([
-            RowButton::new("Generate", Workspace::generate_features),
-            RowButton::new("Generate Joining", Workspace::generate_joining_features),
-        ]),
         Row::ButtonRow([
             RowButton::new("Check", Workspace::check_features),
             RowButton::new("Revert", Workspace::revert_features),
@@ -664,6 +834,24 @@ pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + 
             on_click: click(Workspace::apply_features),
         },
     ];
+
+    let pending_features = predict_generatable_features(app, &app.inspector.features_buf);
+    let quick_generate_group = Group::new(
+        "Quick Generate",
+        vec![
+            Row::meta(format_quick_generate_preview(
+                &pending_features,
+                !summary.features.is_empty(),
+            )),
+            Row::ButtonRow([
+                RowButton::new("Generate", Workspace::generate_features),
+                RowButton::new("Generate Joining", Workspace::generate_joining_features),
+            ]),
+        ],
+    );
+
+    let mut groups = vec![Group::new("", editor_rows), quick_generate_group];
+
     let has_errors = app
         .inspector
         .features_diagnostics
@@ -674,39 +862,78 @@ pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + 
         .features_diagnostics
         .iter()
         .any(|diag| diag.severity == FeatureDiagnosticSeverity::Warning);
+    let mut diag_rows = Vec::new();
     if let Some(status) = app.inspector.features_status.clone() {
         let tone = if has_errors {
             Tone::Danger
         } else if has_warnings {
             Tone::Warning
+        } else if status.contains("compiled clean") {
+            Tone::Positive
         } else {
             Tone::Neutral
         };
-        rows.push(Row::Meta { text: status, tone });
+        diag_rows.push(Row::Meta { text: status, tone });
     }
-    for diag in app
-        .inspector
-        .features_diagnostics
-        .iter()
-        .take(MAX_FEATURE_DIAGNOSTICS)
-    {
-        let tone = match diag.severity {
-            FeatureDiagnosticSeverity::Error => Tone::Danger,
-            FeatureDiagnosticSeverity::Warning => Tone::Warning,
-            FeatureDiagnosticSeverity::Info => Tone::Neutral,
-        };
-        rows.push(Row::Meta {
-            text: diag.summary_line(),
-            tone,
-        });
+    if !app.inspector.features_diagnostics.is_empty() {
+        if let Some(first) = app.inspector.features_diagnostics.first() {
+            let first_tone = match first.severity {
+                FeatureDiagnosticSeverity::Error => Tone::Danger,
+                FeatureDiagnosticSeverity::Warning => Tone::Warning,
+                FeatureDiagnosticSeverity::Info => Tone::Neutral,
+            };
+            diag_rows.push(Row::Meta {
+                text: diagnostic_jump_note(first),
+                tone: first_tone,
+            });
+        }
+        let diag_items = app
+            .inspector
+            .features_diagnostics
+            .iter()
+            .take(MAX_FEATURE_DIAGNOSTICS)
+            .map(|diag| {
+                let severity_prefix = match diag.severity {
+                    FeatureDiagnosticSeverity::Error => "Error",
+                    FeatureDiagnosticSeverity::Warning => "Warning",
+                    FeatureDiagnosticSeverity::Info => "Note",
+                };
+                let location = diag.location_label();
+                let detail = if location.is_empty() {
+                    severity_prefix.to_owned()
+                } else {
+                    location
+                };
+                let name = format!("{severity_prefix} · {}", diag.message);
+                let note = diagnostic_jump_note(diag);
+                let diag_clone = diag.clone();
+                ActionItem {
+                    name,
+                    detail,
+                    selected: false,
+                    on_click: click(move |app| {
+                        if let Some(glyph_index) = diagnostic_glyph_target(app, &diag_clone) {
+                            app.selected = Some(glyph_index);
+                        }
+                        app.note.clone_from(&note);
+                    }),
+                    action: None,
+                }
+            })
+            .collect();
+        diag_rows.push(Row::ActionList(diag_items));
+        if app.inspector.features_diagnostics.len() > MAX_FEATURE_DIAGNOSTICS {
+            diag_rows.push(Row::meta(format!(
+                "+{} more diagnostics",
+                app.inspector.features_diagnostics.len() - MAX_FEATURE_DIAGNOSTICS
+            )));
+        }
     }
-    if app.inspector.features_diagnostics.len() > MAX_FEATURE_DIAGNOSTICS {
-        rows.push(Row::meta(format!(
-            "+{} more diagnostics",
-            app.inspector.features_diagnostics.len() - MAX_FEATURE_DIAGNOSTICS
-        )));
+    if !diag_rows.is_empty() {
+        groups.push(Group::new("Diagnostics", diag_rows));
     }
-    section_of(app, "Features", "Features", vec![Group::new("", rows)]).mount()
+
+    section_of(app, "Features", "Features", groups).mount()
 }
 
 /// Related: the open glyph's components, its suffix siblings, and the
@@ -862,5 +1089,109 @@ mod tests {
             "public.kern2.A"
         );
         assert_eq!(short_kern_name_for_side("V", "public.kern2."), "V");
+    }
+
+    #[test]
+    fn fea_summary_counts_features_and_classes_ignoring_comments_and_aalt_refs() {
+        assert_eq!(
+            format_fea_summary(&summarize_fea(""), false),
+            "No features or classes defined",
+            "empty draft reports no features or classes"
+        );
+        let fea = "\
+# feature ignored { } ignored;
+@UPPER = [A B];
+@LOWER=[a b];
+@DIGITS = [zero one];
+@PUNCT = [period comma];
+markClass acutecomb <anchor 164 -40> @MC_top;
+markClass gravecomb <anchor 120 -40> @MC_top;
+markClass cedillacomb <anchor 100 0> @MC_bottom;
+feature mark {
+    pos base A <anchor 300 720> mark @MC_top;
+} mark;
+feature mkmk {
+    pos mark acutecomb <anchor 164 720> mark @MC_top;
+} mkmk;
+feature locl {
+    script latn;
+    language ROM;
+    sub Scedilla by Scommaaccent;
+} locl;
+feature ss01 {
+    sub @UPPER by @LOWER;
+} ss01;
+";
+        let summary = summarize_fea(fea);
+        assert_eq!(
+            summary.features,
+            vec!["mark", "mkmk", "locl", "ss01"],
+            "extracts top-level feature blocks in source order"
+        );
+        assert_eq!(
+            summary.classes, 6,
+            "counts unique glyph classes and deduplicated mark classes"
+        );
+        assert_eq!(
+            format_fea_summary(&summary, false),
+            "4 features (mark, mkmk, locl, ss01) · 6 classes",
+            "formats compact feature and class readout"
+        );
+        assert_eq!(
+            format_fea_summary(&summary, true),
+            "4 features (mark, mkmk, locl, ss01) · 6 classes · Unapplied",
+            "marks unapplied drafts cleanly"
+        );
+
+        let aalt_only = "feature aalt {\n    feature locl;\n    feature ss01;\n} aalt;\n";
+        assert_eq!(
+            summarize_fea(aalt_only).features,
+            vec!["aalt"],
+            "does not count feature references inside aalt as top-level blocks"
+        );
+    }
+
+    #[test]
+    fn quick_generate_preview_formats_pending_and_empty_states() {
+        assert_eq!(
+            format_quick_generate_preview(&[], false),
+            "No standard anchor or suffix features detected",
+            "empty font reports no standard features"
+        );
+        assert_eq!(
+            format_quick_generate_preview(&[], true),
+            "All detected standard features are defined",
+            "fully covered draft reports all standard features defined"
+        );
+        assert_eq!(
+            format_quick_generate_preview(&["locl".into(), "ss01".into()], false),
+            "Will emit 2 features: locl, ss01",
+            "lists pending standard feature tags"
+        );
+        let many: Vec<String> = (1..=10).map(|n| format!("ss{n:02}")).collect();
+        assert_eq!(
+            format_quick_generate_preview(&many, false),
+            "Will emit 10 features: ss01, ss02, ss03, ss04, ss05, ss06, ss07, ss08, +2",
+            "truncates long feature tag previews cleanly"
+        );
+    }
+
+    #[test]
+    fn diagnostic_jump_note_includes_location_and_source_snippet() {
+        use runebender::text::feature_diagnostics::{FeatureDiagnostic, FeatureDiagnosticSeverity};
+
+        let diag = FeatureDiagnostic {
+            severity: FeatureDiagnosticSeverity::Error,
+            file: Some("features.fea".into()),
+            line: Some(4),
+            column: Some(14),
+            message: "undefined glyph 'missing'".into(),
+            source_line: Some("sub A by missing;".into()),
+        };
+        assert_eq!(
+            diagnostic_jump_note(&diag),
+            "L4:14 · undefined glyph 'missing' · sub A by missing;",
+            "combines location, message, and source snippet"
+        );
     }
 }

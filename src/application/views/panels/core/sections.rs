@@ -1536,13 +1536,26 @@ pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Wor
             .iter()
             .map(|a| a.coordinates.tag.clone())
             .collect();
+        let axis = &ds.axes()[axis_idx];
         let current_map = if app.inspector.designspace.axis_map_buf.is_empty() {
-            crate::application::controller::sources::format_axis_map(
-                &ds.axes()[axis_idx].coordinates.map,
-            )
+            crate::application::controller::sources::format_axis_map(&axis.coordinates.map)
         } else {
             app.inspector.designspace.axis_map_buf.clone()
         };
+        const AVAR_PRESETS: [(&str, &str); 4] = [
+            ("Linear", "linear"),
+            ("Ease In", "ease_in"),
+            ("Ease Out", "ease_out"),
+            ("S-Curve", "s_curve"),
+        ];
+        let chosen_preset = AVAR_PRESETS.iter().position(|&(_, key)| {
+            crate::application::controller::sources::avar_preset_map(
+                axis.coordinates.min,
+                axis.coordinates.max,
+                key,
+            )
+            .is_some_and(|expected| expected == axis.coordinates.map)
+        });
         groups.push(Group::new(
             "Axis Mapping (avar)",
             vec![
@@ -1557,6 +1570,15 @@ pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Wor
                     })
                     .on_enter(Workspace::commit_designspace_axis_map),
                 ),
+                Row::Chips {
+                    items: AVAR_PRESETS.map(|(caption, _)| caption.into()).into(),
+                    chosen: chosen_preset,
+                    on_pick: Arc::new(move |app, index| {
+                        if let Some(&(_, preset)) = AVAR_PRESETS.get(index) {
+                            app.apply_avar_preset(axis_idx, preset);
+                        }
+                    }),
+                },
             ],
         ));
 

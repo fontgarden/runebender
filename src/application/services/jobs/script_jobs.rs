@@ -12,7 +12,9 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use runebender::automation::script_recipe::{ScriptRecipeInput, ScriptRecipeResult};
+use runebender::automation::script_recipe::{
+    ScriptOperation, ScriptRecipeInput, ScriptRecipeResult,
+};
 
 /// Maximum queued jobs accepted by one runner.
 pub(crate) const MAX_SCRIPT_QUEUE_CAPACITY: usize = 8;
@@ -20,8 +22,8 @@ pub(crate) const MAX_SCRIPT_QUEUE_CAPACITY: usize = 8;
 pub(crate) const MAX_RETAINED_SCRIPT_JOBS: usize = 16;
 
 const MAX_SCRIPT_BYTES: usize = 256 * 1024;
-const MAX_INPUT_BYTES: usize = 1024 * 1024;
-const MAX_STDOUT_BYTES: usize = 1024 * 1024;
+const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const MAX_DEADLINE: Duration = Duration::from_secs(300);
 
@@ -194,6 +196,8 @@ pub(crate) struct ScriptJobInspection {
     pub(crate) status: ScriptJobStatus,
     /// Terminal result when available.
     pub(crate) outcome: Option<ScriptJobOutcome>,
+    /// Validated font-level operations emitted by a completed script.
+    pub(crate) font_operations: Vec<ScriptOperation>,
 }
 
 /// Why a queue could not be constructed or accept a request.
@@ -250,6 +254,7 @@ mod native {
     use std::thread::JoinHandle;
     use std::time::Duration;
 
+    use runebender::automation::script_recipe::ScriptRecipeOutput;
     use runebender::workflows::digest::hex_digest;
     use runebender::workflows::process::{
         OutputStream, ProcessCancellation, ProcessLimits, ProcessOutcome, run,
@@ -265,6 +270,7 @@ mod native {
     struct JobRecord {
         identity: ScriptJobIdentity,
         phase: JobPhase,
+        font_operations: Vec<ScriptOperation>,
         cancel: ProcessCancellation,
         reported: bool,
     }
@@ -451,9 +457,9 @@ mod native {
             let input_bytes = serde_json::to_vec(&request.input)
                 .map_err(|error| ScriptJobSubmitError::InvalidRequest(error.to_string()))?;
             if input_bytes.len() > MAX_INPUT_BYTES {
-                return Err(ScriptJobSubmitError::InvalidRequest(
-                    "serialized recipe input exceeds 1048576 bytes".into(),
-                ));
+                return Err(ScriptJobSubmitError::InvalidRequest(format!(
+                    "serialized recipe input exceeds {MAX_INPUT_BYTES} bytes"
+                )));
             }
             let identity = ScriptJobIdentity {
                 job_id: request.input.job_id.clone(),
@@ -476,6 +482,7 @@ mod native {
                     JobRecord {
                         identity,
                         phase: JobPhase::Queued(Box::new(request)),
+                        font_operations: Vec::new(),
                         cancel: ProcessCancellation::default(),
                         reported: false,
                     },
@@ -507,6 +514,7 @@ mod native {
                 identity: record.identity.clone(),
                 status: record.phase.status(),
                 outcome: record.phase.outcome(),
+                font_operations: record.font_operations.clone(),
             })
         }
 
@@ -606,18 +614,23 @@ mod native {
             let Some((request, cancel)) = request else {
                 continue;
             };
-            let outcome = run_process(&config, *request, &cancel);
-            publish_outcome(&shared, handle, outcome);
+            let (outcome, font_operations) = run_process(&config, *request, &cancel);
+            publish_outcome(&shared, handle, outcome, font_operations);
             shared.signal();
         }
     }
 
-    fn publish_outcome(shared: &SharedQueue, handle: ScriptJobHandle, outcome: ScriptJobOutcome) {
+    fn publish_outcome(
+        shared: &SharedQueue,
+        handle: ScriptJobHandle,
+        outcome: ScriptJobOutcome,
+        font_operations: Vec<ScriptOperation>,
+    ) {
         let mut state = lock(&shared.state);
         if let Some(record) = state.jobs.get_mut(&handle)
             && matches!(record.phase, JobPhase::Running)
         {
-            let outcome = if record.cancel.is_cancelled()
+            let (outcome, font_operations) = if record.cancel.is_cancelled()
                 && !matches!(&outcome, ScriptJobOutcome::Cancelled { .. })
             {
                 let stderr = match outcome {
@@ -625,14 +638,18 @@ mod native {
                     | ScriptJobOutcome::Failed { stderr, .. }
                     | ScriptJobOutcome::Cancelled { stderr, .. } => stderr,
                 };
-                ScriptJobOutcome::Cancelled {
-                    while_running: true,
-                    stderr,
-                }
+                (
+                    ScriptJobOutcome::Cancelled {
+                        while_running: true,
+                        stderr,
+                    },
+                    Vec::new(),
+                )
             } else {
-                outcome
+                (outcome, font_operations)
             };
             record.phase = JobPhase::Terminal(outcome);
+            record.font_operations = font_operations;
         }
     }
 
@@ -665,24 +682,40 @@ mod native {
         config: &ScriptJobConfig,
         request: ScriptJobRequest,
         cancel: &ProcessCancellation,
-    ) -> ScriptJobOutcome {
+    ) -> (ScriptJobOutcome, Vec<ScriptOperation>) {
         if cancel.is_cancelled() {
-            return ScriptJobOutcome::Cancelled {
-                while_running: false,
-                stderr: String::new(),
-            };
+            return (
+                ScriptJobOutcome::Cancelled {
+                    while_running: false,
+                    stderr: String::new(),
+                },
+                Vec::new(),
+            );
         }
         let input = match serde_json::to_vec(&request.input) {
             Ok(input) => input,
-            Err(error) => return failed(ScriptJobFailure::InvalidRequest(error.to_string()), ""),
+            Err(error) => {
+                return (
+                    failed(ScriptJobFailure::InvalidRequest(error.to_string()), ""),
+                    Vec::new(),
+                );
+            }
         };
         let temporary = match TemporaryDirectory::new() {
             Ok(temporary) => temporary,
-            Err(error) => return failed(ScriptJobFailure::Io(error.to_string()), ""),
+            Err(error) => {
+                return (
+                    failed(ScriptJobFailure::Io(error.to_string()), ""),
+                    Vec::new(),
+                );
+            }
         };
         let script_path = temporary.path.join("recipe.py");
         if let Err(error) = write_script(&script_path, request.script.as_bytes()) {
-            return failed(ScriptJobFailure::Io(error.to_string()), "");
+            return (
+                failed(ScriptJobFailure::Io(error.to_string()), ""),
+                Vec::new(),
+            );
         }
         let mut command = Command::new(&config.python_executable);
         command
@@ -708,51 +741,83 @@ mod native {
         match output.outcome {
             ProcessOutcome::Exited { success: true, .. } => {}
             ProcessOutcome::Exited { code, .. } => {
-                return failed(ScriptJobFailure::NonZeroExit { code }, stderr);
+                return (
+                    failed(ScriptJobFailure::NonZeroExit { code }, stderr),
+                    Vec::new(),
+                );
             }
             ProcessOutcome::Cancelled { started } => {
-                return ScriptJobOutcome::Cancelled {
-                    while_running: started,
-                    stderr,
-                };
+                return (
+                    ScriptJobOutcome::Cancelled {
+                        while_running: started,
+                        stderr,
+                    },
+                    Vec::new(),
+                );
             }
             ProcessOutcome::DeadlineExceeded => {
-                return failed(ScriptJobFailure::DeadlineExceeded, stderr);
+                return (
+                    failed(ScriptJobFailure::DeadlineExceeded, stderr),
+                    Vec::new(),
+                );
             }
             ProcessOutcome::OutputLimitExceeded { stream } => {
-                return failed(
-                    ScriptJobFailure::OutputLimitExceeded {
-                        stream: match stream {
-                            OutputStream::Stdout => "stdout",
-                            OutputStream::Stderr => "stderr",
+                return (
+                    failed(
+                        ScriptJobFailure::OutputLimitExceeded {
+                            stream: match stream {
+                                OutputStream::Stdout => "stdout",
+                                OutputStream::Stderr => "stderr",
+                            },
                         },
-                    },
-                    stderr,
+                        stderr,
+                    ),
+                    Vec::new(),
                 );
             }
             ProcessOutcome::SpawnFailed(error) => {
-                return failed(ScriptJobFailure::PythonUnavailable(error), stderr);
+                return (
+                    failed(ScriptJobFailure::PythonUnavailable(error), stderr),
+                    Vec::new(),
+                );
             }
             ProcessOutcome::IoFailed(error) => {
-                return failed(ScriptJobFailure::Io(error), stderr);
+                return (failed(ScriptJobFailure::Io(error), stderr), Vec::new());
             }
             ProcessOutcome::InvalidRequest(error) => {
-                return failed(ScriptJobFailure::InvalidRequest(error), stderr);
+                return (
+                    failed(ScriptJobFailure::InvalidRequest(error), stderr),
+                    Vec::new(),
+                );
             }
             ProcessOutcome::BrowserUnavailable => {
-                return failed(ScriptJobFailure::BrowserUnavailable, stderr);
+                return (
+                    failed(ScriptJobFailure::BrowserUnavailable, stderr),
+                    Vec::new(),
+                );
             }
         }
-        let result = match serde_json::from_slice::<ScriptRecipeResult>(&output.stdout) {
-            Ok(result) => result,
+        let mut parsed = match serde_json::from_slice::<ScriptRecipeOutput>(&output.stdout) {
+            Ok(parsed) => parsed,
             Err(error) => {
-                return failed(ScriptJobFailure::InvalidResult(error.to_string()), stderr);
+                return (
+                    failed(ScriptJobFailure::InvalidResult(error.to_string()), stderr),
+                    Vec::new(),
+                );
             }
         };
-        if let Err(error) = result.validate_against(&request.input) {
-            return failed(ScriptJobFailure::InvalidResult(error.to_string()), stderr);
+        if let Err(error) = parsed.validate_against(&request.input) {
+            return (
+                failed(ScriptJobFailure::InvalidResult(error.to_string()), stderr),
+                Vec::new(),
+            );
         }
-        ScriptJobOutcome::Completed { result, stderr }
+        let font_operations = std::mem::take(&mut parsed.operations);
+        let result = parsed.into_result();
+        (
+            ScriptJobOutcome::Completed { result, stderr },
+            font_operations,
+        )
     }
 
     fn failed(failure: ScriptJobFailure, stderr: impl Into<String>) -> ScriptJobOutcome {
@@ -935,6 +1000,7 @@ mod native {
                                 python_executable: PathBuf::from("python3"),
                             },
                             phase: JobPhase::Running,
+                            font_operations: Vec::new(),
                             cancel: cancel.clone(),
                             reported: false,
                         },
@@ -953,9 +1019,21 @@ mod native {
                 stderr: "diagnostic".into(),
             };
             assert!(cancel.cancel());
-            publish_outcome(&shared, handle, completed);
+            publish_outcome(
+                &shared,
+                handle,
+                completed,
+                vec![ScriptOperation::SetGlyphExported {
+                    glyph: "A".into(),
+                    exported: false,
+                }],
+            );
             let state = lock(&shared.state);
             let record = state.jobs.get(&handle).expect("retained record");
+            assert!(
+                record.font_operations.is_empty(),
+                "cancelled jobs must discard font operations"
+            );
             assert!(matches!(
                 record.phase.outcome(),
                 Some(ScriptJobOutcome::Cancelled {
@@ -972,6 +1050,7 @@ mod native {
                     while_running: false,
                     stderr: String::new(),
                 },
+                Vec::new(),
             );
             assert_eq!(
                 lock(&shared.state).jobs[&handle].phase.status(),
@@ -1098,7 +1177,10 @@ mod native {
             let oversized = queue
                 .submit(ScriptJobRequest {
                     input: input(),
-                    script: "import sys\nsys.stdout.write('x' * 1100000)\n".into(),
+                    script: format!(
+                        "import sys\nsys.stdout.write('x' * {})\n",
+                        MAX_STDOUT_BYTES + 1024
+                    ),
                 })
                 .expect("submit oversized output");
             assert!(matches!(
@@ -1244,6 +1326,97 @@ mod native {
                     ..
                 }
             ));
+        }
+
+        #[test]
+        fn validates_font_level_operations_and_rejects_invalid_font_ops() {
+            let Some(python) = python() else {
+                return;
+            };
+            let queue = queue(python, Duration::from_secs(2));
+            let valid_script = format!(
+                concat!(
+                    "import json, sys\n",
+                    "data = json.load(sys.stdin)\n",
+                    "json.dump({{\n",
+                    "  'schema_version': {},\n",
+                    "  'job_id': data['job_id'],\n",
+                    "  'input_hash': data['input_hash'],\n",
+                    "  'report': 'font ops',\n",
+                    "  'reads': [data['layers'][0]['guard']],\n",
+                    "  'edits': [],\n",
+                    "  'operations': [\n",
+                    "    {{'op': 'set_kerning_pair', 'first': 'A', 'second': 'V', 'value': -40.0}},\n",
+                    "    {{'op': 'set_glyph_exported', 'glyph': 'A', 'exported': False}}\n",
+                    "  ]\n",
+                    "}}, sys.stdout)\n",
+                ),
+                SCRIPT_RECIPE_SCHEMA_VERSION
+            );
+            let handle = queue
+                .submit(ScriptJobRequest {
+                    input: input(),
+                    script: valid_script,
+                })
+                .expect("submit valid font-ops script");
+            match wait(&queue, handle) {
+                ScriptJobOutcome::Completed { result, .. } => {
+                    assert_eq!(result.report, "font ops", "report is echoed");
+                }
+                other => panic!("unexpected outcome: {other:?}"),
+            }
+            let inspection = queue.inspect(handle).expect("retained job");
+            assert_eq!(
+                inspection.font_operations,
+                vec![
+                    ScriptOperation::SetKerningPair {
+                        first: "A".into(),
+                        second: "V".into(),
+                        value: Some(-40.0),
+                    },
+                    ScriptOperation::SetGlyphExported {
+                        glyph: "A".into(),
+                        exported: false,
+                    },
+                ],
+                "validated font operations are retained on job inspection"
+            );
+            assert!(queue.discard(handle), "completed job should be discardable");
+
+            let invalid_script = format!(
+                concat!(
+                    "import json, sys\n",
+                    "data = json.load(sys.stdin)\n",
+                    "json.dump({{\n",
+                    "  'schema_version': {},\n",
+                    "  'job_id': data['job_id'],\n",
+                    "  'input_hash': data['input_hash'],\n",
+                    "  'report': 'out of scope',\n",
+                    "  'reads': [],\n",
+                    "  'edits': [],\n",
+                    "  'operations': [\n",
+                    "    {{'op': 'set_glyph_exported', 'glyph': 'UncapturedGlyph', 'exported': False}}\n",
+                    "  ]\n",
+                    "}}, sys.stdout)\n",
+                ),
+                SCRIPT_RECIPE_SCHEMA_VERSION
+            );
+            let invalid = queue
+                .submit(ScriptJobRequest {
+                    input: input(),
+                    script: invalid_script,
+                })
+                .expect("submit invalid font-ops script");
+            assert!(
+                matches!(
+                    wait(&queue, invalid),
+                    ScriptJobOutcome::Failed {
+                        failure: ScriptJobFailure::InvalidResult(_),
+                        ..
+                    }
+                ),
+                "out-of-scope font operations must fail strict validation"
+            );
         }
     }
 }

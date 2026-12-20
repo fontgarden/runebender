@@ -1217,11 +1217,69 @@ impl Workspace {
         };
         match self.font.project.set_axis_map(axis_id, map) {
             Ok(true) => {
+                self.font.axes = self
+                    .font
+                    .project
+                    .axes()
+                    .iter()
+                    .map(|axis| axis.user.clone())
+                    .collect();
                 self.modified = true;
                 self.refresh_source_views();
                 self.note = "Updated axis avar mapping".into();
             }
             Ok(false) => {}
+            Err(error) => self.note = format!("Axis map failed: {error}"),
+        }
+    }
+
+    /// Apply a named nonlinear `avar` curve preset to `axis_index` through the undoable map API.
+    ///
+    /// Supported presets are `"linear"` (clears the map), `"ease_in"` (5-point quadratic ease-in),
+    /// `"ease_out"` (5-point quadratic ease-out), and `"s_curve"` (5-point smoothstep S-curve).
+    pub(crate) fn apply_avar_preset(&mut self, axis_index: usize, preset: &str) {
+        let Some((axis_id, axis_tag, min, max)) = self
+            .font
+            .project
+            .document_designspace()
+            .and_then(|ds| ds.axes().get(axis_index))
+            .map(|axis| {
+                (
+                    axis.id(),
+                    axis.coordinates.tag.clone(),
+                    axis.coordinates.min,
+                    axis.coordinates.max,
+                )
+            })
+        else {
+            return;
+        };
+        let Some(map) = avar_preset_map(min, max, preset) else {
+            self.note = format!("Unknown avar preset '{preset}'");
+            return;
+        };
+        self.inspector.designspace.axis_map_axis = axis_index;
+        let formatted = format_axis_map(&map);
+        match self.font.project.set_axis_map(axis_id, map) {
+            Ok(true) => {
+                self.inspector.designspace.axis_map_buf = formatted;
+                self.font.axes = self
+                    .font
+                    .project
+                    .axes()
+                    .iter()
+                    .map(|axis| axis.user.clone())
+                    .collect();
+                self.font
+                    .project
+                    .name_latest_document_history_group("avar preset");
+                self.modified = true;
+                self.refresh_source_views();
+                self.note = format!("Applied {preset} avar preset to {axis_tag}");
+            }
+            Ok(false) => {
+                self.inspector.designspace.axis_map_buf = formatted;
+            }
             Err(error) => self.note = format!("Axis map failed: {error}"),
         }
     }
@@ -1364,6 +1422,49 @@ pub(crate) fn format_axis_map(map: &[(f64, f64)]) -> String {
         .map(|(u, d)| format!("{u}={d}"))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Compute `(user, design)` `avar` knots across `[min..max]` for a named curve preset.
+///
+/// Returns `Some(Vec::new())` for `"linear"`, 5 monotonic knots for `"ease_in"`, `"ease_out"`,
+/// and `"s_curve"`, or `None` when the preset name is unknown or the bounds are invalid.
+pub(crate) fn avar_preset_map(min: f64, max: f64, preset: &str) -> Option<Vec<(f64, f64)>> {
+    if !min.is_finite() || !max.is_finite() || max <= min {
+        return None;
+    }
+    if preset == "linear" {
+        return Some(Vec::new());
+    }
+    let curve: fn(f64) -> f64 = match preset {
+        "ease_in" => |t| t * t,
+        "ease_out" => |t| 1.0 - (1.0 - t) * (1.0 - t),
+        "s_curve" => |t| t * t * (3.0 - 2.0 * t),
+        _ => return None,
+    };
+    let span = max - min;
+    let use_integers = (span >= 4.0 && min.fract() == 0.0 && max.fract() == 0.0) || span >= 8.0;
+    let clean = |value: f64| if value == 0.0 { 0.0 } else { value };
+    let round = |value: f64| {
+        let rounded = if use_integers {
+            value.round_ties_even()
+        } else {
+            (value * 100.0).round_ties_even() / 100.0
+        };
+        clean(rounded.clamp(min, max))
+    };
+    let mut pairs = Vec::with_capacity(5);
+    for step in 0..=4_u32 {
+        let t = f64::from(step) / 4.0;
+        let (user, design) = if step == 0 {
+            (clean(min), clean(min))
+        } else if step == 4 {
+            (clean(max), clean(max))
+        } else {
+            (round(min + t * span), round(min + curve(t) * span))
+        };
+        pairs.push((user, design));
+    }
+    Some(pairs)
 }
 
 /// Parse `"user=design, ..."` pairs into an `avar` axis map; empty string clears the map.
@@ -2033,6 +2134,136 @@ mod layer_tests {
             alignment(&app),
             CornerAlignment::Unaligned,
             "undo restores the previous alignment"
+        );
+    }
+
+    #[test]
+    fn avar_preset_writes_valid_monotonic_maps_and_clears_on_linear_with_undo() {
+        use crate::application::command::AppAction;
+
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core.designspace");
+        let mut app = Workspace::open(&fixture).expect("core designspace opens");
+        let axis_map = |app: &Workspace| {
+            app.font
+                .project
+                .document_designspace()
+                .expect("designspace present")
+                .axes()[0]
+                .coordinates
+                .map
+                .clone()
+        };
+        assert!(
+            axis_map(&app).is_empty(),
+            "core designspace starts with linear identity axis map"
+        );
+
+        let mut expected_maps = Vec::new();
+        for preset in ["ease_in", "ease_out", "s_curve"] {
+            app.apply_avar_preset(0, preset);
+            let axis = &app
+                .font
+                .project
+                .document_designspace()
+                .expect("designspace present")
+                .axes()[0]
+                .coordinates;
+            assert!(
+                axis.validate().is_ok(),
+                "{preset} preset produces a valid axis mapping"
+            );
+            assert_eq!(
+                axis.map.len(),
+                5,
+                "{preset} preset produces 5 (user, design) knots"
+            );
+            assert_eq!(
+                axis.map.first().copied(),
+                Some((400.0, 400.0)),
+                "{preset} pins minimum endpoint"
+            );
+            assert_eq!(
+                axis.map.last().copied(),
+                Some((700.0, 700.0)),
+                "{preset} pins maximum endpoint"
+            );
+            for &(u, d) in &axis.map {
+                assert_eq!(
+                    u.fract(),
+                    0.0,
+                    "{preset} user knot {u} is a clean integer on [400..700]"
+                );
+                assert_eq!(
+                    d.fract(),
+                    0.0,
+                    "{preset} design knot {d} is a clean integer on [400..700]"
+                );
+            }
+            for pair in axis.map.windows(2) {
+                assert!(
+                    pair[0].0 < pair[1].0 && pair[0].1 <= pair[1].1,
+                    "{preset} knots remain strictly increasing in input and monotonic in output: {:?}",
+                    axis.map
+                );
+            }
+            assert_eq!(
+                app.inspector.designspace.axis_map_buf,
+                super::format_axis_map(&axis.map),
+                "{preset} syncs the inspector text buffer"
+            );
+            expected_maps.push(axis.map.clone());
+        }
+
+        // Verify the distinct curve shapes on [400..700]: ease_in bows down, ease_out bows up,
+        // and s_curve bows down below midpoint and up above midpoint.
+        assert!(
+            expected_maps[0][2].1 < expected_maps[0][2].0,
+            "ease_in compresses lighter weights below midpoint: {:?}",
+            expected_maps[0]
+        );
+        assert!(
+            expected_maps[1][2].1 > expected_maps[1][2].0,
+            "ease_out expands lighter weights above midpoint: {:?}",
+            expected_maps[1]
+        );
+        assert!(
+            expected_maps[2][1].1 < expected_maps[2][1].0
+                && expected_maps[2][2].1 == expected_maps[2][2].0
+                && expected_maps[2][3].1 > expected_maps[2][3].0,
+            "s_curve forms a symmetric smoothstep S-curve: {:?}",
+            expected_maps[2]
+        );
+
+        app.apply_avar_preset(0, "unknown_curve");
+        assert_eq!(
+            axis_map(&app),
+            expected_maps[2],
+            "unknown preset leaves the active axis map untouched"
+        );
+
+        app.apply_avar_preset(0, "linear");
+        assert!(
+            axis_map(&app).is_empty(),
+            "linear preset clears the avar map"
+        );
+        assert!(
+            app.inspector.designspace.axis_map_buf.is_empty(),
+            "linear preset clears the inspector text buffer"
+        );
+
+        app.dispatch(AppAction::Undo);
+        assert_eq!(
+            axis_map(&app),
+            expected_maps[2],
+            "first undo restores the s_curve map before linear clear"
+        );
+
+        app.dispatch(AppAction::Undo);
+        assert_eq!(
+            axis_map(&app),
+            expected_maps[1],
+            "second undo restores the ease_out map"
         );
     }
 }
