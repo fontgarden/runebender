@@ -48,11 +48,11 @@ pub(in crate::font) fn curvature_bound(points: [Point; 4], easing: HoiEasing) ->
 }
 
 impl Project {
-    pub(in crate::font) fn hoi_curve_points(
+    fn hoi_curve_points_bound(
         &self,
         record: &HoiTrajectory,
+        bound: &super::BoundHoiTrajectory,
     ) -> Result<[Point; 4], String> {
-        let bound = self.bind_hoi_trajectory(record)?;
         let point = |layer| {
             self.document_layer(&record.glyph, layer)
                 .and_then(|layer| layer.contours().nth(record.lower.contour))
@@ -68,6 +68,14 @@ impl Project {
         ])
     }
 
+    pub(in crate::font) fn hoi_curve_points(
+        &self,
+        record: &HoiTrajectory,
+    ) -> Result<[Point; 4], String> {
+        let bound = self.bind_hoi_trajectory(record)?;
+        self.hoi_curve_points_bound(record, &bound)
+    }
+
     pub(crate) fn apply_hoi_trajectories(
         &self,
         glyph: &str,
@@ -75,14 +83,24 @@ impl Project {
         output: &mut InterpolatedLayer,
         records: &[HoiTrajectory],
     ) -> Result<(), String> {
-        for record in records.iter().filter(|record| record.glyph == glyph) {
-            let points = self.hoi_curve_points(record)?;
-            let axis = self
-                .document_designspace()
-                .expect("bound HOI has a Designspace")
+        let mut glyph_records = records
+            .iter()
+            .filter(|record| record.glyph == glyph)
+            .peekable();
+        if glyph_records.peek().is_none() {
+            return Ok(());
+        }
+        let ds = self
+            .document_designspace()
+            .ok_or("HOI needs a Designspace")?;
+        let glyph_sources = self.glyph_sources(glyph).map_err(|e| e.to_string())?;
+        for record in glyph_records {
+            let bound = self.bind_hoi_trajectory(record)?;
+            let points = self.hoi_curve_points_bound(record, &bound)?;
+            let axis = ds
                 .axes()
                 .iter()
-                .find(|axis| axis.coordinates.tag == record.axis.tag)
+                .find(|axis| axis.id() == bound.axis)
                 .expect("bound HOI has its axis");
             let normalized = location.get(&axis.coordinates.name).copied().unwrap_or(0.0);
             if !normalized.is_finite() {
@@ -100,7 +118,53 @@ impl Project {
             if t <= 0.0 || t >= 1.0 {
                 continue;
             }
-            let position = evaluate(points, record.easing, t);
+            let lower_loc = self.hoi_layer_location(ds, &bound.lower_layer)?;
+            let mut s_perp = 1.0;
+            for other in ds.axes() {
+                if other.id() == axis.id() {
+                    continue;
+                }
+                let q_norm = location
+                    .get(&other.coordinates.name)
+                    .copied()
+                    .unwrap_or(0.0);
+                if !q_norm.is_finite() {
+                    return Err("HOI location must be finite".into());
+                }
+                let q_val = denormalize_value(
+                    q_norm,
+                    other.design_minimum(),
+                    other.design_default(),
+                    other.design_maximum(),
+                );
+                let slice_val = lower_loc.design(other);
+                let mut distinct: Vec<f64> = Vec::new();
+                for src in &glyph_sources {
+                    let v = self.hoi_layer_location(ds, &src.layer)?.design(other);
+                    if !distinct.iter().any(|&d| (d - v).abs() <= 1e-6) {
+                        distinct.push(v);
+                    }
+                }
+                distinct.sort_by(f64::total_cmp);
+                let prev = distinct.iter().copied().rfind(|&v| v < slice_val - 1e-6);
+                let next = distinct.iter().copied().find(|&v| v > slice_val + 1e-6);
+                let weight = if q_val < slice_val {
+                    prev.map_or(1.0, |p| ((q_val - p) / (slice_val - p)).clamp(0.0, 1.0))
+                } else if q_val > slice_val {
+                    next.map_or(1.0, |n| ((n - q_val) / (n - slice_val)).clamp(0.0, 1.0))
+                } else {
+                    1.0
+                };
+                s_perp *= weight;
+                if s_perp <= 0.0 {
+                    break;
+                }
+            }
+            if s_perp <= 0.0 {
+                continue;
+            }
+            let linear = points[0].lerp(points[3], t);
+            let displacement = (evaluate(points, record.easing, t) - linear) * s_perp;
             let ci = record.lower.contour;
             let pi = record.lower.point;
             let contour = output
@@ -111,7 +175,7 @@ impl Project {
                 .points
                 .get(pi)
                 .ok_or("HOI output point is missing")?;
-            let displacement = position - point.position;
+            let position = point.position + displacement;
             let count = contour.points.len();
             let attached: Vec<_> = [(pi + count - 1) % count, (pi + 1) % count]
                 .into_iter()

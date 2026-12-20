@@ -940,3 +940,159 @@ fn overflowing_curvature_never_becomes_a_silent_linear_export() {
             .contains("finite")
     );
 }
+
+#[test]
+fn multi_axis_hoi_preserves_orthogonal_variation_and_bakes_without_slice_bleed() {
+    let mut input = files(&root());
+    // Clone Light, Regular, Bold UFOs as Display masters shifted +50 in X on `box`.
+    let shift_box_x = |glif: &str| {
+        let mut out = String::with_capacity(glif.len());
+        let mut rest = glif;
+        while let Some(pos) = rest.find("x=\"") {
+            out.push_str(&rest[..pos + 3]);
+            rest = &rest[pos + 3..];
+            let end = rest.find('"').unwrap();
+            let val: f64 = rest[..end].parse().unwrap();
+            out.push_str(&format!("{}", val + 50.0));
+            rest = &rest[end..];
+        }
+        out.push_str(rest);
+        out
+    };
+    for master in ["Light", "Regular", "Bold"] {
+        let prefix = format!("HOIShapes-{master}.ufo/");
+        let display_prefix = format!("HOIShapes-{master}Display.ufo/");
+        let cloned: Vec<_> = input
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .map(|(k, v)| {
+                let new_key = k.replacen(&prefix, &display_prefix, 1);
+                let new_bytes = if k.ends_with("/glyphs/box.glif") {
+                    shift_box_x(std::str::from_utf8(v).unwrap()).into_bytes()
+                } else {
+                    v.clone()
+                };
+                (new_key, new_bytes)
+            })
+            .collect();
+        for (k, v) in cloned {
+            input.insert(k, v);
+        }
+    }
+    let mut doc = crate::font::persistence::memory::designspace_from_str(
+        std::str::from_utf8(&input["HOIShapes.designspace"]).unwrap(),
+    )
+    .unwrap();
+    let mut opsz = doc.axes[0].clone();
+    opsz.name = "Optical Size".into();
+    opsz.tag = "opsz".into();
+    opsz.minimum = Some(14.0);
+    opsz.default = 14.0;
+    opsz.maximum = Some(144.0);
+    opsz.map = None;
+    doc.axes.push(opsz);
+    let mut display_sources = Vec::new();
+    for src in &mut doc.sources {
+        src.location.push(norad::designspace::Dimension {
+            name: "Optical Size".into(),
+            uservalue: None,
+            xvalue: Some(14.0),
+            yvalue: None,
+        });
+        let mut display = src.clone();
+        display.filename = display.filename.replace(".ufo", "Display.ufo");
+        display.name = display.name.as_ref().map(|n| format!("{n} Display"));
+        display.stylename = display.stylename.as_ref().map(|n| format!("{n} Display"));
+        display.location.last_mut().unwrap().xvalue = Some(144.0);
+        display_sources.push(display);
+    }
+    doc.sources.extend(display_sources);
+    input.insert(
+        "HOIShapes.designspace".into(),
+        crate::font::persistence::designspace::to_xml(&doc)
+            .unwrap()
+            .into_bytes(),
+    );
+
+    let mut memory = open(&input);
+    let project = &mut memory.project;
+    let intervals = project.hoi_intervals("box").unwrap();
+    // 2 weight intervals on opsz=14 + 2 weight intervals on opsz=144 + 3 opsz intervals = 7.
+    assert_eq!(intervals.len(), 7);
+    // Default orthogonal slice (opsz=14) comes first: index 1 is Regular (400, 14) -> Bold (900, 14).
+    let reg_to_bold_14 = &intervals[1];
+    assert_eq!(reg_to_bold_14.axis_name, "Weight");
+    assert_eq!(reg_to_bold_14.lower_location, 400.0);
+    assert_eq!(reg_to_bold_14.upper_location, 900.0);
+
+    let pt = project
+        .document_layer("box", &reg_to_bold_14.lower)
+        .unwrap()
+        .contours()
+        .next()
+        .unwrap()
+        .points()
+        .next()
+        .unwrap()
+        .id();
+    let mut curve = project
+        .prepare_hoi_trajectory(
+            "box",
+            reg_to_bold_14.axis,
+            &reg_to_bold_14.lower,
+            &reg_to_bold_14.upper,
+            pt,
+        )
+        .unwrap();
+    curve.controls[0][1] += 120.0;
+    curve.controls[1][1] += 120.0;
+
+    let loc_14 = Location::from([("Weight".into(), 0.5), ("Optical Size".into(), 0.0)]);
+    let loc_mid = Location::from([("Weight".into(), 0.5), ("Optical Size".into(), 0.5)]);
+    let loc_144 = Location::from([("Weight".into(), 0.5), ("Optical Size".into(), 1.0)]);
+
+    let base_14 = project.try_interpolated_layer_at("box", &loc_14).unwrap();
+    let base_mid = project.try_interpolated_layer_at("box", &loc_mid).unwrap();
+    let base_144 = project.try_interpolated_layer_at("box", &loc_144).unwrap();
+    let p_base_14 = base_14.contours().next().unwrap().points[0].position;
+    let p_base_mid = base_mid.contours().next().unwrap().points[0].position;
+    let p_base_144 = base_144.contours().next().unwrap().points[0].position;
+    assert!((p_base_144.x - p_base_14.x - 50.0).abs() < 1e-6);
+
+    project.set_hoi_trajectories(&[curve]).unwrap();
+
+    // At t=0.5 with dc1=dc2=+120 in Y, cubic deviation = 0.75 * 120 = +90.0.
+    let eval_14 = project.try_interpolated_layer_at("box", &loc_14).unwrap();
+    let eval_mid = project.try_interpolated_layer_at("box", &loc_mid).unwrap();
+    let eval_144 = project.try_interpolated_layer_at("box", &loc_144).unwrap();
+    let p_14 = eval_14.contours().next().unwrap().points[0].position;
+    let p_mid = eval_mid.contours().next().unwrap().points[0].position;
+    let p_144 = eval_144.contours().next().unwrap().points[0].position;
+
+    assert_point(p_14, Point::new(p_base_14.x, p_base_14.y + 90.0));
+    assert_point(p_mid, Point::new(p_base_mid.x, p_base_mid.y + 45.0));
+    // Display slice (opsz=144) has no HOI trajectory so it must remain completely linear and preserve +50 X.
+    assert_point(p_144, p_base_144);
+
+    // Baking and compiling must match the exact evaluator on both slices and halfway between.
+    let compiled = project.compile().unwrap();
+    assert_eq!(compiled.axis_tags, ["wght", "opsz"]);
+    for (coords, loc) in [
+        (vec![0.5, 0.0], &loc_14),
+        (vec![0.5, 0.5], &loc_mid),
+        (vec![0.5, 1.0], &loc_144),
+    ] {
+        let outlines = compiled.outlines(&coords).unwrap();
+        let compiled_box = &outlines.iter().find(|(n, _)| n == "box").unwrap().1;
+        let expected_box = project
+            .try_interpolated_layer_at("box", loc)
+            .unwrap()
+            .contours_to_bezpath();
+        let error = directed_distance(&expected_box, compiled_box)
+            .max(directed_distance(compiled_box, &expected_box));
+        assert!(
+            error <= 2.0,
+            "multi-axis compiled mismatch at {coords:?}: error={error}"
+        );
+    }
+}

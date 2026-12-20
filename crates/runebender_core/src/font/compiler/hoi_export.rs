@@ -303,8 +303,9 @@ impl Project {
         for (index, record) in records.iter().enumerate() {
             let same_interval = |other: &&crate::font::model::hoi_trajectories::HoiTrajectory| {
                 other.glyph == record.glyph
-                    && other.lower.location == record.lower.location
-                    && other.upper.location == record.upper.location
+                    && other.axis.tag == record.axis.tag
+                    && (other.lower.location - record.lower.location).abs() <= 1e-6
+                    && (other.upper.location - record.upper.location).abs() <= 1e-6
             };
             if records[..index].iter().any(|other| same_interval(&other)) {
                 continue;
@@ -325,10 +326,22 @@ impl Project {
             if !bound.is_finite() {
                 return Err("HOI curvature exceeds the finite sampling range".into());
             }
+            let ds = self.document_designspace().expect("HOI has a Designspace");
+            let axis = ds
+                .axes()
+                .iter()
+                .find(|candidate| candidate.coordinates.tag == record.axis.tag)
+                .ok_or("HOI axis is missing")?;
+            let slices = self.hoi_slices(&record.glyph, axis)?;
+            let slice_count = u32::try_from(slices.len().max(1)).unwrap_or(u32::MAX);
             let mut segments = 1_u32;
             while bound / (8.0 * f64::from(segments).powi(2)) > options.source_tolerance {
                 segments = segments.checked_mul(2).ok_or("HOI sample limit exceeded")?;
-                if segments - 1
+                let needed = segments
+                    .saturating_sub(1)
+                    .checked_mul(slice_count)
+                    .ok_or("HOI sample limit exceeded")?;
+                if needed
                     > options
                         .max_generated_layers
                         .saturating_sub(report.generated_layers)
@@ -342,50 +355,69 @@ impl Project {
             report.source_error_bound = report
                 .source_error_bound
                 .max(bound / (8.0 * f64::from(segments).powi(2)));
-            let ds = self.document_designspace().expect("HOI has a Designspace");
-            let axis = &ds.axes()[0]; // Binding already established a single explicit axis.
-            let tag = babelfont::Tag::new(
-                record
-                    .axis
-                    .tag
-                    .as_bytes()
-                    .try_into()
-                    .map_err(|_| "invalid HOI axis tag")?,
-            );
             let glyph_index = glyph_indices
                 .get(record.glyph.as_str())
                 .ok_or("HOI compiler glyph is missing")?;
             let glyph = &mut font.glyphs.0[*glyph_index];
-            for step in 1..segments {
-                let design = record.lower.location
-                    + (record.upper.location - record.lower.location) * f64::from(step)
-                        / f64::from(segments);
-                let normalized = normalize_value(
-                    design,
-                    axis.design_minimum(),
-                    axis.design_default(),
-                    axis.design_maximum(),
-                );
-                let location = Location::from([(axis.coordinates.name.clone(), normalized)]);
-                let mut layer = self.evaluated_backend_layer(&record.glyph, &location)?;
-                let mut suffix = report.generated_layers;
-                let id = loop {
-                    let candidate = format!("runebender-hoi-sample-{suffix}");
-                    if !glyph
-                        .layers
+            for (orth_coords, slice_sources) in &slices {
+                for step in 1..segments {
+                    let design = record.lower.location
+                        + (record.upper.location - record.lower.location) * f64::from(step)
+                            / f64::from(segments);
+                    if slice_sources
                         .iter()
-                        .any(|layer| layer.id.as_ref() == Some(&candidate))
+                        .any(|(_, source_design)| (source_design - design).abs() <= 1e-6)
                     {
-                        break candidate;
+                        continue;
                     }
-                    suffix += 1;
-                };
-                layer.id = Some(id.clone());
-                layer.name = Some(id);
-                layer.master = LayerType::FreeFloating;
-                layer.location = Some([(tag, DesignCoord::new(design))].into_iter().collect());
-                glyph.layers.push(layer);
-                report.generated_layers += 1;
+                    let mut location = Location::new();
+                    let mut design_location = DesignLocation::new();
+                    for ds_axis in ds.axes() {
+                        let ds_design = if ds_axis.id() == axis.id() {
+                            design
+                        } else {
+                            orth_coords
+                                .iter()
+                                .find(|(id, _)| *id == ds_axis.id())
+                                .map_or_else(|| ds_axis.design_default(), |(_, value)| *value)
+                        };
+                        let normalized = normalize_value(
+                            ds_design,
+                            ds_axis.design_minimum(),
+                            ds_axis.design_default(),
+                            ds_axis.design_maximum(),
+                        );
+                        location.insert(ds_axis.coordinates.name.clone(), normalized);
+                        let ds_tag = babelfont::Tag::new(
+                            ds_axis
+                                .coordinates
+                                .tag
+                                .as_bytes()
+                                .try_into()
+                                .map_err(|_| "invalid HOI axis tag")?,
+                        );
+                        design_location.insert(ds_tag, DesignCoord::new(ds_design));
+                    }
+                    let mut layer = self.evaluated_backend_layer(&record.glyph, &location)?;
+                    let mut suffix = report.generated_layers;
+                    let id = loop {
+                        let candidate = format!("runebender-hoi-sample-{suffix}");
+                        if !glyph
+                            .layers
+                            .iter()
+                            .any(|layer| layer.id.as_ref() == Some(&candidate))
+                        {
+                            break candidate;
+                        }
+                        suffix += 1;
+                    };
+                    layer.id = Some(id.clone());
+                    layer.name = Some(id);
+                    layer.master = LayerType::FreeFloating;
+                    layer.location = Some(design_location);
+                    glyph.layers.push(layer);
+                    report.generated_layers += 1;
+                }
             }
         }
         Ok(report)

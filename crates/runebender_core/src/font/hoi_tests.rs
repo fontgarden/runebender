@@ -680,9 +680,9 @@ fn source_location_edits_and_removal_suspend_records_without_discarding_them() {
 }
 
 #[test]
-fn second_axis_is_reported_as_unsupported_instead_of_choosing_the_first() {
+fn multi_axis_hoi_binds_within_orthogonal_slices_and_rejects_cross_slice_endpoints() {
     let curve = record(&fixture().project, "box", 0, 1, 0);
-    let memory = with_document(|doc| {
+    let mut memory = with_document(|doc| {
         let mut width = doc.axes[0].clone();
         width.name = "Width".into();
         width.tag = "wdth".into();
@@ -691,12 +691,23 @@ fn second_axis_is_reported_as_unsupported_instead_of_choosing_the_first() {
         width.maximum = Some(125.0);
         doc.axes.push(width);
     });
+    // All existing sources sit on the default orthogonal slice (Width = 100), so binding succeeds.
+    assert!(memory.project.bind_hoi_trajectory(&curve).is_ok());
+
+    // Moving one endpoint off the orthogonal slice breaks slice alignment and rejects the curve.
+    let bound = memory.project.bind_hoi_trajectory(&curve).unwrap();
+    let shifted =
+        crate::font::var_model::Location::from([("Weight".into(), -1.0), ("Width".into(), 1.0)]);
+    memory
+        .project
+        .update_source(bound.lower_layer.source, "Light", &shifted)
+        .unwrap();
     assert!(
         memory
             .project
             .bind_hoi_trajectory(&curve)
             .unwrap_err()
-            .contains("single continuous axis")
+            .contains("orthogonal slice")
     );
 }
 

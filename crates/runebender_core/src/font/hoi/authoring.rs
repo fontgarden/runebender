@@ -8,7 +8,7 @@ use kurbo::{BezPath, Point};
 use super::{AxisId, HoiTrajectory, LayerId, LayerPointType, Project};
 use crate::font::var_model::{Location, normalize_value};
 
-/// One supported neighboring interval for a glyph on its single continuous axis.
+/// One supported neighboring interval for a glyph on a continuous axis slice.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HoiInterval {
     /// Stable axis identity.
@@ -31,23 +31,26 @@ impl Project {
         let ds = self
             .document_designspace()
             .ok_or("Interpolation editing needs a Designspace")?;
-        let axis = ds
-            .axes()
-            .first()
-            .ok_or("Interpolation editing needs a continuous axis")?;
-        self.hoi_axis(axis.id())?;
-        let sources = self.hoi_sources(glyph, axis)?;
-        Ok(sources
-            .windows(2)
-            .map(|pair| HoiInterval {
-                axis: axis.id(),
-                axis_name: axis.coordinates.name.clone(),
-                lower: pair[0].0.clone(),
-                upper: pair[1].0.clone(),
-                lower_location: pair[0].1,
-                upper_location: pair[1].1,
-            })
-            .collect())
+        if ds.axes().is_empty() {
+            return Err("Interpolation editing needs a continuous axis".into());
+        }
+        let mut intervals = Vec::new();
+        for axis in ds.axes() {
+            self.hoi_axis(axis.id())?;
+            for (_, sources) in self.hoi_slices(glyph, axis)? {
+                for pair in sources.windows(2) {
+                    intervals.push(HoiInterval {
+                        axis: axis.id(),
+                        axis_name: axis.coordinates.name.clone(),
+                        lower: pair[0].0.clone(),
+                        upper: pair[1].0.clone(),
+                        lower_location: pair[0].1,
+                        upper_location: pair[1].1,
+                    });
+                }
+            }
+        }
+        Ok(intervals)
     }
 
     /// All on-curve connections in an interval, using stored curves where they still bind.
@@ -99,10 +102,15 @@ impl Project {
         if !progress.is_finite() || !(0.0..=1.0).contains(&progress) {
             return Err("Interpolation progress must be between zero and one".into());
         }
+        let ds = self
+            .document_designspace()
+            .ok_or("HOI needs a Designspace")?;
         let axis = self.hoi_axis(interval.axis)?;
+        let lower_loc = self.hoi_layer_location(ds, &interval.lower)?;
+        let mut location = lower_loc.to_normalized(ds.axes())?;
         let design = interval.lower_location
             + progress * (interval.upper_location - interval.lower_location);
-        Ok(Location::from([(
+        location.insert(
             axis.coordinates.name.clone(),
             normalize_value(
                 design,
@@ -110,7 +118,28 @@ impl Project {
                 axis.design_default(),
                 axis.design_maximum(),
             ),
-        )]))
+        );
+        Ok(location)
+    }
+
+    /// User-space orthogonal axis coordinates `(tag, user_value)` for an interval's slice.
+    pub(crate) fn hoi_interval_orthogonal_user_coords(
+        &self,
+        interval: &HoiInterval,
+    ) -> Result<Vec<(String, f64)>, String> {
+        let ds = self
+            .document_designspace()
+            .ok_or("HOI needs a Designspace")?;
+        let lower_loc = self.hoi_layer_location(ds, &interval.lower)?;
+        let mut coords = Vec::with_capacity(ds.axes().len().saturating_sub(1));
+        for axis in ds.axes() {
+            if axis.id() == interval.axis {
+                continue;
+            }
+            let user = axis.coordinates.design_to_user(lower_loc.design(axis));
+            coords.push((axis.coordinates.tag.clone(), user));
+        }
+        Ok(coords)
     }
 
     /// Evaluate a transient authoring draft, including components, without history, revision, or writes.

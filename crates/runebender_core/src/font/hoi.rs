@@ -21,6 +21,9 @@ use super::project::Project;
 use super::variable::LayerId;
 use super::{LayerPointType, LayerView, PointId};
 
+/// One orthogonal axis slice `(orthogonal_coords, sorted_axis_sources)` for a glyph.
+pub(in crate::font) type HoiSlice = (Vec<(AxisId, f64)>, Vec<(LayerId, f64)>);
+
 /// Session-local addresses recovered from a validated persistent trajectory record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundHoiTrajectory {
@@ -123,49 +126,108 @@ impl Project {
         let ds = self
             .document_designspace()
             .ok_or("HOI needs a Designspace")?;
-        if ds.axes().len() != 1 {
-            return Err("HOI v1 authoring requires a single continuous axis".into());
-        }
         ds.axes()
             .iter()
             .find(|axis| axis.id() == id)
             .ok_or_else(|| "HOI axis no longer exists".into())
     }
 
-    fn hoi_sources(
+    pub(in crate::font) fn hoi_layer_location<'a>(
+        &'a self,
+        ds: &'a super::model::designspace::CanonicalDesignspace,
+        layer: &LayerId,
+    ) -> Result<&'a super::model::designspace::CanonicalLocation, String> {
+        ds.sparse_sources()
+            .iter()
+            .find(|candidate| candidate.layer == *layer)
+            .map(|candidate| &candidate.location)
+            .or_else(|| {
+                ds.sources()
+                    .iter()
+                    .find(|candidate| candidate.default_layer == *layer)
+                    .map(|candidate| &candidate.location)
+            })
+            .ok_or_else(|| "HOI source descriptor is missing".into())
+    }
+
+    pub(in crate::font) fn hoi_slices(
         &self,
         glyph: &str,
         axis: &CanonicalAxis,
-    ) -> Result<Vec<(LayerId, f64)>, String> {
+    ) -> Result<Vec<HoiSlice>, String> {
         let ds = self
             .document_designspace()
             .ok_or("HOI needs a Designspace")?;
-        let mut sources = Vec::new();
+        let mut slices: Vec<HoiSlice> = Vec::new();
         for source in self.glyph_sources(glyph)? {
-            let location = ds
-                .sparse_sources()
-                .iter()
-                .find(|candidate| candidate.layer == source.layer)
-                .map(|candidate| &candidate.location)
-                .or_else(|| {
-                    ds.sources()
-                        .iter()
-                        .find(|candidate| candidate.default_layer == source.layer)
-                        .map(|candidate| &candidate.location)
-                })
-                .ok_or("HOI source descriptor is missing")?;
+            let location = self.hoi_layer_location(ds, &source.layer)?;
             let value = location.design(axis);
             if !value.is_finite() || value < axis.design_minimum() || value > axis.design_maximum()
             {
                 return Err("HOI source lies outside the supported axis range".into());
             }
-            sources.push((source.layer, value));
+            let mut orth = Vec::with_capacity(ds.axes().len().saturating_sub(1));
+            for other in ds.axes() {
+                if other.id() == axis.id() {
+                    continue;
+                }
+                let other_value = location.design(other);
+                if !other_value.is_finite()
+                    || other_value < other.design_minimum()
+                    || other_value > other.design_maximum()
+                {
+                    return Err("HOI source lies outside the supported axis range".into());
+                }
+                orth.push((other.id(), other_value));
+            }
+            if let Some((_, members)) = slices.iter_mut().find(|(coords, _)| {
+                coords.len() == orth.len()
+                    && coords
+                        .iter()
+                        .zip(&orth)
+                        .all(|((_, a), (_, b))| (a - b).abs() <= 1e-6)
+            }) {
+                members.push((source.layer, value));
+            } else {
+                slices.push((orth, vec![(source.layer, value)]));
+            }
         }
-        sources.sort_by(|a, b| a.1.total_cmp(&b.1));
-        if sources.windows(2).any(|pair| pair[0].1 == pair[1].1) {
-            return Err("HOI has ambiguous glyph sources at the same axis location".into());
+        for (_, sources) in &mut slices {
+            sources.sort_by(|a, b| a.1.total_cmp(&b.1));
+            if sources
+                .windows(2)
+                .any(|pair| (pair[0].1 - pair[1].1).abs() <= 1e-6)
+            {
+                return Err("HOI has ambiguous glyph sources at the same axis location".into());
+            }
         }
-        Ok(sources)
+        let default_orth: Vec<(AxisId, f64)> = ds
+            .axes()
+            .iter()
+            .filter(|other| other.id() != axis.id())
+            .map(|other| (other.id(), other.design_default()))
+            .collect();
+        let is_default_slice = |coords: &[(AxisId, f64)]| {
+            coords.len() == default_orth.len()
+                && coords
+                    .iter()
+                    .zip(&default_orth)
+                    .all(|((_, a), (_, b))| (a - b).abs() <= 1e-6)
+        };
+        slices.sort_by(|(left, _), (right, _)| {
+            is_default_slice(right)
+                .cmp(&is_default_slice(left))
+                .then_with(|| {
+                    left.iter()
+                        .zip(right)
+                        .find_map(|((_, a), (_, b))| {
+                            let ord = a.total_cmp(b);
+                            (ord != std::cmp::Ordering::Equal).then_some(ord)
+                        })
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+        });
+        Ok(slices)
     }
 
     fn hoi_interval(
@@ -175,12 +237,16 @@ impl Project {
         lower: &LayerId,
         upper: &LayerId,
     ) -> Result<(f64, f64), String> {
-        let sources = self.hoi_sources(glyph, axis)?;
-        let pair = sources
-            .windows(2)
-            .find(|pair| &pair[0].0 == lower && &pair[1].0 == upper)
+        let slices = self.hoi_slices(glyph, axis)?;
+        let pair = slices
+            .iter()
+            .find_map(|(_, sources)| {
+                sources
+                    .windows(2)
+                    .find(|pair| &pair[0].0 == lower && &pair[1].0 == upper)
+            })
             .ok_or(
-                "HOI endpoints must be neighboring contributing glyph sources in increasing order",
+                "HOI endpoints must be neighboring contributing glyph sources on the same orthogonal slice in increasing order",
             )?;
         let a = self
             .document_layer(glyph, lower)
