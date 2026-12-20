@@ -124,7 +124,7 @@ pub(crate) fn header_tools(app: &Workspace, ground: Ground) -> impl WidgetView<W
             app.select_tool(tool);
         })
         .tile_size(ControlSize::Icon.px());
-        if tool == Tool::Text {
+        if matches!(tool, Tool::Text | Tool::Interpolation) {
             button.focus_target(editor_focus.clone())
         } else {
             button
@@ -144,7 +144,7 @@ pub(crate) fn header_tools(app: &Workspace, ground: Ground) -> impl WidgetView<W
             tile("knife", "Knife", Tool::Knife),
             tile("measure", "Measure", Tool::Measure),
             tile(
-                "select-all-layers",
+                "interpolation",
                 "Edit Interpolation (I)",
                 Tool::Interpolation,
             ),

@@ -46,6 +46,8 @@
 	<string>grid.glif</string>
 	<key>hyperpen</key>
 	<string>hyperpen.glif</string>
+	<key>interpolation</key>
+	<string>interpolation.glif</string>
 	<key>intersect</key>
 	<string>intersect.glif</string>
 	<key>invert</key>

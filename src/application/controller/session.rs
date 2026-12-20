@@ -2940,6 +2940,9 @@ impl Workspace {
             );
         }
         self.mode = Mode::Editor(index);
+        if self.tool == Tool::Interpolation {
+            self.begin_interpolation();
+        }
     }
 
     fn text_context(&self) -> TextContext {

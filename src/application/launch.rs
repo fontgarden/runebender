@@ -9,7 +9,7 @@ use crate::application::services::screenshot;
 use crate::application::state::workspace::AppState;
 use crate::application::views::render::root_logic;
 use crate::application::views::{UI_FONT, default_property_set};
-use crate::application::widgets::shortcuts::PickerKey;
+use crate::application::widgets::shortcuts::{PickerKey, sync_focus_fallback};
 use masonry::core::{ErasedAction, WidgetId};
 use masonry_winit::app::{
     AppDriver, DriverCtx, MasonryState, MasonryUserEvent, WgpuContext, WindowId,
@@ -274,6 +274,11 @@ impl<D: AppDriver> ApplicationHandler<MasonryUserEvent> for TimedEventLoop<D> {
         {
             return;
         }
+        if let WindowEvent::KeyboardInput { .. } = &event {
+            for root in self.state.roots() {
+                sync_focus_fallback(root);
+            }
+        }
         let started = frame_times::start();
         // The name of the event and whether the user caused it; `None` for a redraw.
         let kind = match &event {
@@ -358,6 +363,7 @@ impl<D: AppDriver> AppDriver for WindowAppearanceDriver<D> {
     ) {
         let started = frame_times::start();
         self.inner.on_action(window_id, ctx, widget_id, action);
+        sync_focus_fallback(ctx.render_root(window_id));
         frame_times::logic(started);
         self.sync_theme(window_id, ctx);
     }
@@ -370,6 +376,7 @@ impl<D: AppDriver> AppDriver for WindowAppearanceDriver<D> {
     ) {
         let started = frame_times::start();
         self.inner.on_async_action(window_id, ctx, action);
+        sync_focus_fallback(ctx.render_root(window_id));
         #[cfg(target_os = "macos")]
         if crate::application::menus::take_palette_request() {
             PickerKey::Open.handle(ctx.render_root(window_id));
@@ -380,6 +387,9 @@ impl<D: AppDriver> AppDriver for WindowAppearanceDriver<D> {
 
     fn on_start(&mut self, state: &mut MasonryState) {
         self.inner.on_start(state);
+        for root in state.roots() {
+            sync_focus_fallback(root);
+        }
     }
 
     fn on_close_requested(&mut self, window_id: WindowId, ctx: &mut DriverCtx<'_>) {

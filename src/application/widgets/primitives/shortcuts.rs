@@ -40,6 +40,13 @@ use std::sync::Arc;
 const HOST: masonry::core::WidgetTag<ShortcutHost> =
     masonry::core::WidgetTag::named("runebender-shortcuts");
 
+/// Ensure window-level shortcuts still receive keys when no control has focus.
+pub(crate) fn sync_focus_fallback(root: &mut masonry::app::RenderRoot) -> bool {
+    root.get_widget_with_tag(HOST)
+        .map(|host| host.id())
+        .is_some_and(|id| root.set_focus_fallback(Some(id)))
+}
+
 /// Keys that the window handles before Masonry delivers them to its focused text area.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PickerKey {
@@ -727,6 +734,40 @@ mod tests {
         harness.process_text_event(key(Key::Character("p".into()), false));
         let action = menu_action(&mut harness);
         assert_eq!(action.map(|(a, _)| a), Some(AppAction::Tool(Tool::Pen)));
+    }
+
+    #[test]
+    fn tool_letter_dispatches_tool_when_no_widget_is_focused() {
+        use masonry::app::{RenderRoot, RenderRootOptions, RenderRootSignal, WindowSizePolicy};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let button = Button::new(Label::new("ok").prepare()).prepare();
+        let host = ShortcutHost::new(button).prepare().with_tag(HOST);
+        let received = Rc::new(Cell::new(None));
+        let received_cb = received.clone();
+        let mut root = RenderRoot::new(
+            host,
+            move |signal| {
+                if let RenderRootSignal::Action(action, _) = signal
+                    && let Some(Choice::Menu(action)) = action.downcast_ref::<Choice>()
+                {
+                    received_cb.set(Some(*action));
+                }
+            },
+            RenderRootOptions {
+                default_properties: Arc::new(default_property_set()),
+                use_system_fonts: false,
+                size_policy: WindowSizePolicy::User,
+                size: (240, 120).into(),
+                scale_factor: 1.0,
+                test_font: None,
+            },
+        );
+        assert!(sync_focus_fallback(&mut root));
+        assert_eq!(root.focused_widget(), None);
+        root.handle_text_event(key(Key::Character("i".into()), false));
+        assert_eq!(received.get(), Some(AppAction::Tool(Tool::Interpolation)));
     }
 
     #[test]

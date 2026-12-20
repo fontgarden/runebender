@@ -83,6 +83,7 @@ The `select-all-layers` glyph is reserved for a future multi-layer editing tool;
 | `U+E036` | `sidebar-right-open` |
 | `U+E037` | `sidebar-right-closed` |
 | `U+E038` | `components` |
+| `U+E039` | `interpolation` |
 | `U+E0A1` | `mic` |
 | `U+E0A2` | `send` |
 | `U+E0A3` | `stop` |
