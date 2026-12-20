@@ -22,7 +22,19 @@ use super::super::project::{CanonicalDocumentEditTransaction, Project};
 use super::CompiledFont;
 use crate::text::buffer::TextProofSelection;
 use crate::text::shape::ShapingFont;
-use crate::ui::color::output::proof;
+mod output_colors {
+    #![expect(
+        dead_code,
+        reason = "proof rendering reads only the generated proof paper and ink tokens"
+    )]
+    #![expect(
+        unreachable_pub,
+        reason = "shared build.rs token file declares public constants for crate::ui::color::output"
+    )]
+    include!(concat!(env!("OUT_DIR"), "/output_colors.rs"));
+}
+
+use output_colors::proof;
 
 const MAX_TEXT_BYTES: usize = 4 * 1024;
 const MAX_SHAPED_GLYPHS: usize = 1024;

@@ -11,9 +11,8 @@ Their opt-in model driver reads `RUNEBENDER_EVAL_PROVIDER`, `RUNEBENDER_EVAL_MOD
 
 ## 1. Runtimes
 
-Each feature runs on one of five local runtimes. No runtime is a Cargo feature;
-the default `application` feature includes `neuraltype-core` for the trained-font
-preview and `cpal` for the microphone.
+Each feature runs on one of five local runtimes.
+The default `application` feature stays free of audio and neural-model crates; enable the opt-in `voice` feature for microphone dictation (`cpal`) and the opt-in `neural` feature for the trained-font preview (`neuraltype-core`).
 
 | Runtime | Used by | Found at |
 | --- | --- | --- |
@@ -84,7 +83,7 @@ Rail tab Chat. Source: `src/application/views/panels/tools/chat.rs`,
 
 ### 2.2 Voice input
 
-Microphone button in Chat. Source: `src/application/controller/features/voice.rs`,
+Microphone button in Chat (requires building with `--features voice`). Source: `src/application/controller/features/voice.rs`,
 `crates/runebender_core/src/workflows/whisper_server.rs`.
 
 - Records up to 90 s and sends 16 kHz mono WAV to `POST /inference`, with a

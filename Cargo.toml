@@ -368,6 +368,10 @@ experimental_graph_view = []
 embedded-fontspector = ["runebender_core/embedded-fontspector"]
 woff2 = ["dep:ttf2woff2", "runebender_core/woff2"]
 macos-updater = ["application", "dep:sparkle-updater", "dep:objc2-foundation"]
+# Optional desktop microphone input (`cpal`) for local Whisper dictation.
+voice = ["application", "dep:cpal"]
+# Optional desktop neural-font proof strip (`neuraltype-core`).
+neural = ["application", "dep:neuraltype-core"]
 # Enable tests that use a separate Virtua Grotesk checkout.
 # By default, tests use the fonts in tests/fixtures/
 integration-fonts = ["runebender_core/integration-fonts"]
@@ -375,11 +379,9 @@ application = [
     "woff2",
     "runebender_core/application",
     "dep:accesskit_consumer",
-    "dep:neuraltype-core",
     "dep:toml_edit",
     "dep:clap",
     "dep:copypasta",
-    "dep:cpal",
     "dep:imaging_vello_cpu",
     "dep:masonry",
     "dep:masonry_winit",

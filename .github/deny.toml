@@ -50,6 +50,7 @@ allow-git = [
     "https://github.com/eliheuer/img2bez",
     "https://github.com/eliheuer/post-opentype",
     "https://github.com/eliheuer/xilem",
+    "https://github.com/fontgarden/lilufo",
     "https://github.com/linebender/spline",
     "https://github.com/vaimeai/rust-block",
 ]

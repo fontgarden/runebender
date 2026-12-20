@@ -164,6 +164,7 @@ fn update(workspace: &mut Workspace, job: BackgroundJob) {
         BackgroundJob::Graph => workspace.graph_pump(),
         #[cfg(unix)]
         BackgroundJob::Live => workspace.service_live_events(),
+        #[cfg(feature = "neural")]
         BackgroundJob::Model => workspace.model_pump(),
         BackgroundJob::Preview => {
             if workspace.font.project.preview_pending() {
@@ -184,6 +185,7 @@ fn update(workspace: &mut Workspace, job: BackgroundJob) {
             workspace.reload_from_disk();
         }
         BackgroundJob::Training => workspace.train_pump(),
+        #[cfg(feature = "voice")]
         BackgroundJob::Voice => workspace.voice_pump(),
     }
 }

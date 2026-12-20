@@ -20,6 +20,7 @@ pub(crate) enum BackgroundJob {
     Graph,
     #[cfg(unix)]
     Live,
+    #[cfg(feature = "neural")]
     Model,
     Preview,
     Proof,
@@ -29,6 +30,7 @@ pub(crate) enum BackgroundJob {
     Shapes,
     Sources,
     Training,
+    #[cfg(feature = "voice")]
     Voice,
 }
 

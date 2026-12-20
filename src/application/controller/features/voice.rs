@@ -10,21 +10,30 @@
 //! Nothing listens until Talk is pressed, and the recording is dropped
 //! once it is transcribed.
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
 use std::path::PathBuf;
+use std::sync::Arc;
+#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+#[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
 use std::time::Duration;
 
-use runebender::workflows::whisper_server::{self, WhisperServer};
+#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
+use runebender::workflows::whisper_server;
+#[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
+use runebender::workflows::whisper_server::WhisperServer;
 
 use crate::application::controller::features::chat::ChatJob;
 use crate::application::state::workspace::Workspace;
 
 /// The longest one recording may run before it stops on its own.
+#[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
 const MAX_RECORDING: Duration = Duration::from_secs(90);
 
 /// Words the speech model should expect, so it spells them as a type
 /// designer would. The open font's family name is added to it.
+#[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
 const VOCABULARY: &str = "Runebender. Glyph, glyphs, outline, contour, stem, bowl, counter, \
     serif, terminal, overshoot, sidebearing, sidebearings, advance width, kerning, kern pair, \
     baseline, x-height, cap height, ascender, descender, master, interpolation, units. \
@@ -33,12 +42,16 @@ const VOCABULARY: &str = "Runebender. Glyph, glyphs, outline, contour, stem, bow
 /// A microphone capture in progress, owned by its own thread.
 #[derive(Debug, Default)]
 pub(crate) struct Capture {
+    #[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
     samples: Arc<Mutex<Vec<f32>>>,
     stop: Arc<AtomicBool>,
     /// The device's rate and channel count, set once the stream is open.
+    #[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
     format: Arc<Mutex<Option<(u32, u16)>>>,
+    #[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
     error: Arc<Mutex<Option<String>>>,
     /// Where the thread reports that samples are flowing.
+    #[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
     events: Arc<Mutex<Vec<serde_json::Value>>>,
     /// Samples have arrived: the device takes a moment to start, and the
     /// panel says so until then.
@@ -55,6 +68,7 @@ impl Capture {
         }
     }
 
+    #[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
     fn thread_view(&self) -> Self {
         Self {
             samples: self.samples.clone(),
@@ -77,6 +91,7 @@ pub(crate) struct VoiceState {
     /// carries the text.
     pub(crate) job: Option<ChatJob>,
     /// The `whisper-server` child, kept across requests so the model loads once.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
     server: Arc<Mutex<Option<WhisperServer>>>,
 }
 
@@ -100,6 +115,7 @@ impl Drop for VoiceState {
 
 /// Whether a transcription is only the model's note about non-speech,
 /// such as `(audience mumbling)` or `[BLANK_AUDIO]`.
+#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
 fn is_placeholder(text: &str) -> bool {
     let text = text.trim();
     (text.starts_with('(') && text.ends_with(')')) || (text.starts_with('[') && text.ends_with(']'))
@@ -159,16 +175,10 @@ mod tests {
     }
 }
 
-/// The browser host has no microphone access yet.
-#[cfg(target_arch = "wasm32")]
-fn record(_capture: &Capture, _job: &ChatJob) -> Result<(), String> {
-    Err("the browser cannot record audio yet".into())
-}
-
 /// Open the default input device and collect its samples until `stop` is
 /// set or [`MAX_RECORDING`] passes. Runs on its own thread, which owns the
 /// stream.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
 fn record(capture: &Capture, job: &ChatJob) -> Result<(), String> {
     use cpal::traits::{DeviceTrait as _, HostTrait as _, StreamTrait as _};
     let host = cpal::default_host();
@@ -267,6 +277,7 @@ fn record(capture: &Capture, job: &ChatJob) -> Result<(), String> {
 }
 
 /// Run on the microphone worker. Only a finished capture can hand samples to transcription.
+#[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
 fn run_voice_job(
     capture: &Capture,
     job: &ChatJob,
@@ -318,16 +329,42 @@ fn run_voice_job(
 
 impl Workspace {
     /// Whether a speech model and server are on this machine.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
     pub(crate) fn voice_available(&self) -> bool {
         whisper_server::find_binary().is_some() && self.voice_model().is_some()
     }
 
+    /// Voice input is disabled unless built with the optional `voice` feature on desktop.
+    #[cfg(any(target_arch = "wasm32", not(feature = "voice")))]
+    pub(crate) fn voice_available(&self) -> bool {
+        false
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
     fn voice_model(&self) -> Option<PathBuf> {
         let roots = runebender::workflows::graph_run::model_roots(Self::models_dir().as_deref());
         whisper_server::find_model(&roots)
     }
 
     /// Talk: open the microphone.
+    #[cfg(any(target_arch = "wasm32", not(feature = "voice")))]
+    pub(crate) fn voice_start(&mut self) {
+        if self.ai_tools.voice.active() {
+            return;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.note = "The browser cannot record audio yet".into();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.note =
+                "Voice input is disabled in this build; rebuild with --features voice".into();
+        }
+    }
+
+    /// Talk: open the microphone.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "voice"))]
     pub(crate) fn voice_start(&mut self) {
         if self.ai_tools.voice.active() {
             return;
@@ -403,6 +440,7 @@ impl Workspace {
 
     /// Follow the microphone, then put a finished transcription into the
     /// chat's text field.
+    #[cfg(any(test, all(not(target_arch = "wasm32"), feature = "voice")))]
     pub(crate) fn voice_pump(&mut self) {
         let Some(job) = self.ai_tools.voice.job.clone() else {
             return;
@@ -449,7 +487,7 @@ impl Workspace {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "voice"))]
 mod real_microphone {
     //! Runs only with `RUNEBENDER_REAL_MICROPHONE=1`: records two seconds
     //! from the default input and checks that samples arrived.
@@ -488,7 +526,7 @@ mod real_microphone {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_arch = "wasm32"), feature = "voice"))]
 mod real_voice {
     //! Runs only with `RUNEBENDER_REAL_VOICE=<designspace>`, a microphone,
     //! `whisper-server` and a speech model: Talk, five seconds, Done, and
