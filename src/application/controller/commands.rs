@@ -155,6 +155,251 @@ impl Workspace {
         .into();
     }
 
+    /// Realign every anchor-locked component on the open glyph across all masters and inherit
+    /// the primary aligned base component's advance width when no local contours are present.
+    pub(crate) fn command_realign_all_components(&mut self) {
+        let glyph = self.session.glyph_name.clone();
+        if self.font.index_of(&glyph).is_none() {
+            return;
+        }
+        let layers: Vec<_> = self
+            .font
+            .project
+            .document_sources()
+            .map(|source| source.default_layer())
+            .filter(|layer| self.font.project.document_layer(&glyph, layer).is_some())
+            .collect();
+        let mut transactions = Vec::new();
+        {
+            let project = &self.font.project;
+            for layer in layers {
+                let address = runebender::font::variable::GlyphLayerAddress {
+                    glyph: glyph.clone(),
+                    layer: layer.clone(),
+                };
+                let Ok(mut tx) = project.begin_document_layer_transaction(&address) else {
+                    continue;
+                };
+                let mut changed = runebender::font::composites::realign_document_layer(
+                    tx.draft_mut(),
+                    |name| project.document_layer(name, &layer),
+                    true,
+                )
+                .unwrap_or(false);
+                // When the composite has no local contours and its primary component is aligned,
+                // inherit the base glyph's advance width (matching Glyphs automaticAlignment).
+                let inherited_width = {
+                    let view = tx.draft().view();
+                    let no_contours = view.contours().next().is_none();
+                    view.components()
+                        .next()
+                        .filter(|component| no_contours && !component.alignment_disabled())
+                        .and_then(|component| project.document_layer(component.reference(), &layer))
+                        .map(|base| base.width())
+                };
+                if let Some(base_width) = inherited_width
+                    && tx.draft_mut().set_width(base_width).unwrap_or(false)
+                {
+                    changed = true;
+                }
+                if changed {
+                    transactions.push(tx);
+                }
+            }
+        }
+        if transactions.is_empty() {
+            self.note = "All components are already aligned across masters".into();
+            return;
+        }
+        let masters = transactions.len();
+        match self
+            .font
+            .project
+            .commit_document_layer_group("realign all components", transactions)
+        {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Document);
+                self.refresh_open_glyph();
+                self.note = format!("Realigned components across {masters} master(s)");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Realign components failed: {error}");
+            }
+        }
+    }
+
+    /// Return `(contour_index, point_index)` when exactly one on-curve point is selected.
+    pub(crate) fn selected_on_curve_location(&self) -> Option<(usize, usize)> {
+        if self.session.selection.len() != 1 {
+            return None;
+        }
+        let selected_id = *self.session.selection.iter().next()?;
+        let layer = self.session.current_layer()?;
+        for (ci, contour) in layer.contours().enumerate() {
+            for (pi, point) in contour.points().enumerate() {
+                if point.id() == selected_id
+                    && point.point_type() != runebender::font::LayerPointType::OffCurve
+                {
+                    return Some((ci, pi));
+                }
+            }
+        }
+        None
+    }
+
+    /// Attach a Glyphs-style `_corner.*` or `_cap.*` component to the selected on-curve point.
+    pub(crate) fn attach_corner_component_to_selected(&mut self, base_name: String) {
+        use runebender::font::model::corner_components::CornerComponent;
+
+        let Some((ci, pi)) = self.selected_on_curve_location() else {
+            self.note = "Select one on-curve point to attach a corner or cap component".into();
+            return;
+        };
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let mut items = tx.draft().view().corner_components();
+            items.push(CornerComponent::new(base_name.clone(), ci, pi));
+            if !tx.draft_mut().set_corner_components(&items) {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("attach corner component", vec![tx])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                self.note = format!("Attached {base_name} at c{ci} p{pi}");
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Attach corner component failed: {error}");
+            }
+        }
+    }
+
+    /// Toggle horizontal mirroring (`scale.0`) on one attached corner or cap component.
+    pub(crate) fn flip_corner_component(&mut self, index: usize) {
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let mut items = tx.draft().view().corner_components();
+            let Some(item) = items.get_mut(index) else {
+                return Ok(None);
+            };
+            item.scale.0 = -item.scale.0;
+            if !tx.draft_mut().set_corner_components(&items) {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("flip corner component", vec![tx])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Flip corner component failed: {error}");
+            }
+        }
+    }
+
+    /// Remove one attached corner or cap component from the active layer.
+    pub(crate) fn remove_corner_component(&mut self, index: usize) {
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let mut items = tx.draft().view().corner_components();
+            if index >= items.len() {
+                return Ok(None);
+            }
+            items.remove(index);
+            if !tx.draft_mut().set_corner_components(&items) {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("remove corner component", vec![tx])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Remove corner component failed: {error}");
+            }
+        }
+    }
+
+    /// Bake all attached corner and cap components on the active layer into canonical contours.
+    pub(crate) fn command_decompose_corner_components(&mut self) {
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let layer = address.layer.clone();
+            let count = tx
+                .draft_mut()
+                .decompose_corner_components(|name| self.font.project.document_layer(name, &layer))
+                .map_err(|error| error.to_string())?;
+            if count == 0 {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("decompose corner components", vec![tx])
+                .map(|res| res.map(|(g, c)| (g, c, count)))
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change, count))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                self.note = format!("Decomposed {count} corner/cap component(s)");
+            }
+            Ok(None) => {
+                self.note = "No corner or cap components to decompose".into();
+            }
+            Err(error) => {
+                self.note = format!("Decompose corner components failed: {error}");
+            }
+        }
+    }
+
     /// Add an empty glyph with the first free `glyph(.NNN)` name and open it.
     pub(crate) fn command_new_glyph(&mut self) {
         let mut name = "glyph".to_string();
@@ -360,6 +605,183 @@ impl Workspace {
             Ok(None) => {}
             Err(error) => {
                 self.note = format!("Correct directions failed: {error}");
+            }
+        }
+    }
+
+    /// Reorder contours, match closed winding directions, and rotate start points across all
+    /// non-active masters to match the active master in one undoable edit.
+    pub(crate) fn command_match_contours_to_active_master(&mut self) {
+        let glyph = self.session.glyph_name.clone();
+        if self.font.index_of(&glyph).is_none() {
+            return;
+        }
+        let Some(active_source) = self.font.project.source_id(self.font.active()) else {
+            return;
+        };
+        let Some(active_layer_id) = self
+            .font
+            .project
+            .document_source(active_source)
+            .map(|source| source.default_layer())
+        else {
+            return;
+        };
+        let other_layers: Vec<_> = self
+            .font
+            .project
+            .document_sources()
+            .filter(|source| source.id() != active_source)
+            .map(|source| source.default_layer())
+            .filter(|layer| self.font.project.document_layer(&glyph, layer).is_some())
+            .collect();
+        let mut transactions = Vec::new();
+        let mut total_changes = 0_usize;
+        {
+            let Some(reference) = self.font.project.document_layer(&glyph, &active_layer_id) else {
+                return;
+            };
+            for layer in other_layers {
+                let address = runebender::font::variable::GlyphLayerAddress {
+                    glyph: glyph.clone(),
+                    layer,
+                };
+                let Ok(mut transaction) =
+                    self.font.project.begin_document_layer_transaction(&address)
+                else {
+                    continue;
+                };
+                match transaction
+                    .draft_mut()
+                    .match_contour_structure_to(reference)
+                {
+                    Ok(count) if count > 0 => {
+                        total_changes += count;
+                        transactions.push(transaction);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        self.note = format!("Match contours failed: {error}");
+                        return;
+                    }
+                }
+            }
+        }
+        if transactions.is_empty() {
+            self.note =
+                "Other masters already match the active master's contour order and starts".into();
+            return;
+        }
+        let masters_touched = transactions.len();
+        match self
+            .font
+            .project
+            .commit_document_layer_group("match contours to active master", transactions)
+        {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Document);
+                self.font.project.recheck_compat(&glyph);
+                self.refresh_open_glyph();
+                let master_noun = if masters_touched == 1 {
+                    "master"
+                } else {
+                    "masters"
+                };
+                self.note = format!(
+                    "Matched {total_changes} contour alignment(s) across {masters_touched} {master_noun}"
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Match contours failed: {error}");
+            }
+        }
+    }
+
+    /// Harmonize smooth-node handle ratios across all non-active masters to match the active
+    /// master, eliminating cross-master interpolation kinks in one undoable edit.
+    pub(crate) fn command_fix_interpolation_kinks(&mut self) {
+        let glyph = self.session.glyph_name.clone();
+        if self.font.index_of(&glyph).is_none() {
+            return;
+        }
+        let Some(active_source) = self.font.project.source_id(self.font.active()) else {
+            return;
+        };
+        let Some(active_layer_id) = self
+            .font
+            .project
+            .document_source(active_source)
+            .map(|source| source.default_layer())
+        else {
+            return;
+        };
+        let other_layers: Vec<_> = self
+            .font
+            .project
+            .document_sources()
+            .filter(|source| source.id() != active_source)
+            .map(|source| source.default_layer())
+            .filter(|layer| self.font.project.document_layer(&glyph, layer).is_some())
+            .collect();
+        let mut transactions = Vec::new();
+        let mut fixed_total = 0_usize;
+        {
+            let Some(reference) = self.font.project.document_layer(&glyph, &active_layer_id) else {
+                return;
+            };
+            for layer in other_layers {
+                let address = runebender::font::variable::GlyphLayerAddress {
+                    glyph: glyph.clone(),
+                    layer,
+                };
+                let Ok(mut transaction) =
+                    self.font.project.begin_document_layer_transaction(&address)
+                else {
+                    continue;
+                };
+                match transaction
+                    .draft_mut()
+                    .harmonize_interpolation_kinks(reference)
+                {
+                    Ok(count) if count > 0 => {
+                        fixed_total += count;
+                        transactions.push(transaction);
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        self.note = format!("Fix interpolation kinks failed: {error}");
+                        return;
+                    }
+                }
+            }
+        }
+        if transactions.is_empty() {
+            self.note = "No cross-master interpolation kinks found".into();
+            return;
+        }
+        let masters_touched = transactions.len();
+        match self
+            .font
+            .project
+            .commit_document_layer_group("fix interpolation kinks", transactions)
+        {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Document);
+                self.refresh_open_glyph();
+                let kink_noun = if fixed_total == 1 { "kink" } else { "kinks" };
+                let master_noun = if masters_touched == 1 {
+                    "master"
+                } else {
+                    "masters"
+                };
+                self.note = format!(
+                    "Harmonized {fixed_total} interpolation {kink_noun} across {masters_touched} {master_noun}"
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Fix interpolation kinks failed: {error}");
             }
         }
     }

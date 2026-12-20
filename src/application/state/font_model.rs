@@ -1366,6 +1366,106 @@ impl FontModel {
         None
     }
 
+    /// Positions on the active master where a smooth node's handle ratio diverges enough from
+    /// another compatible master to introduce a midpoint interpolation kink.
+    pub(crate) fn interpolation_kink_points(&self, glyph: &str) -> Vec<kurbo::Point> {
+        if self.master_count() < 2 {
+            return Vec::new();
+        }
+        let Some(active_source) = self.project.source_id(self.active()) else {
+            return Vec::new();
+        };
+        let Some(active_layer_id) = self
+            .project
+            .document_source(active_source)
+            .map(|source| source.default_layer())
+        else {
+            return Vec::new();
+        };
+        let Some(active_layer) = self.project.document_layer(glyph, &active_layer_id) else {
+            return Vec::new();
+        };
+        let mut points = Vec::new();
+        for source in self.project.document_sources() {
+            if source.id() == active_source {
+                continue;
+            }
+            let Some(other_layer) = self.project.document_layer(glyph, &source.default_layer())
+            else {
+                continue;
+            };
+            for kink in runebender::font::contour_interpolation_kinks(active_layer, other_layer) {
+                if !points
+                    .iter()
+                    .any(|p: &kurbo::Point| (*p - kink.position).hypot() < 1e-3)
+                {
+                    points.push(kink.position);
+                }
+            }
+        }
+        points
+    }
+
+    /// One-line summary of cross-master interpolation kinks against the active master, if any.
+    pub(crate) fn interpolation_kink_detail(&self, glyph: &str) -> Option<String> {
+        if self.master_count() < 2 {
+            return None;
+        }
+        let active_source = self.project.source_id(self.active())?;
+        let active_meta = self.project.document_source(active_source)?;
+        let active_name = active_meta.name().to_owned();
+        let active_layer = self
+            .project
+            .document_layer(glyph, &active_meta.default_layer())?;
+        for source in self.project.document_sources() {
+            if source.id() == active_source {
+                continue;
+            }
+            let Some(other_layer) = self.project.document_layer(glyph, &source.default_layer())
+            else {
+                continue;
+            };
+            let kinks = runebender::font::contour_interpolation_kinks(active_layer, other_layer);
+            if !kinks.is_empty() {
+                let max_dev = kinks.iter().map(|k| k.deviation).fold(0.0_f64, f64::max);
+                let noun = if kinks.len() == 1 { "kink" } else { "kinks" };
+                return Some(format!(
+                    "{active_name} / {} · {} interpolation {noun} (max {max_dev:.1} u)",
+                    source.name(),
+                    kinks.len()
+                ));
+            }
+        }
+        None
+    }
+
+    /// Whether every master containing `glyph` has the same nonzero contour count.
+    pub(crate) fn masters_share_contour_count(&self, glyph: &str) -> bool {
+        if self.master_count() < 2 {
+            return false;
+        }
+        let mut expected: Option<usize> = None;
+        let mut seen = 0_usize;
+        for source in self.project.document_sources() {
+            let Some(layer) = self.project.document_layer(glyph, &source.default_layer()) else {
+                continue;
+            };
+            let count = layer.contours().count();
+            if count == 0 {
+                return false;
+            }
+            if let Some(first) = expected {
+                if count != first {
+                    return false;
+                }
+            } else {
+                expected = Some(count);
+            }
+            seen += 1;
+        }
+        seen >= 2
+    }
+
     /// Compare one source's default-layer coverage and advances with the active source.
     pub(crate) fn source_geometry_comparison(&self, index: usize) -> Option<(usize, usize, usize)> {
         let key = self.readout_key();

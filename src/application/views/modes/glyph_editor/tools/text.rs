@@ -220,27 +220,47 @@ pub(in super::super) fn command_key(
     false
 }
 
-/// Adjust kerning of the pair at the text caret with Alt+Arrow or Ctrl+Alt+Arrow.
+/// Adjust sidebearings or kerning right in the text line without leaving `Tool::Text`.
 ///
-/// Matches Glyphs ergonomics (`Ctrl+Alt+Arrow` = 10u, `Ctrl+Alt+Shift+Arrow` = 100u,
-/// `Alt+Arrow` = 1u, `Alt+Shift+Arrow` = 10u) and respects RTL sign and group scope.
+/// Matches Glyphs/Counterpunch spacing ergonomics:
+/// - `Alt+ArrowLeft/Right` = kerning ±1u (`+Shift` = 10u, `+Ctrl` = 10u, `+Ctrl+Shift` = 100u).
+/// - `Alt+ArrowDown` = split a group-kerned pair at the caret into a glyph exception.
+/// - `Alt+Backspace/Delete` = delete the active pair (drops an exception back to its group).
+/// - `Ctrl+ArrowLeft/Right` = nudge LSB ±1u (`+Shift` = 10u).
+/// - `Cmd+ArrowLeft/Right` = nudge RSB ±1u (`+Shift` = 10u).
 pub(in super::super) fn kern_key(
     editor: &mut EditorWidget,
     ctx: &mut EventCtx<'_>,
     key: &KeyboardEvent,
 ) -> bool {
-    if editor.tool != Tool::Text
-        || !key.modifiers.alt()
-        || key.modifiers.meta()
-        || editor.field.is_some()
-    {
+    if editor.tool != Tool::Text || editor.field.is_some() {
         return false;
     }
-    let dir = match &key.key {
-        Key::Named(NamedKey::ArrowLeft) => -1.0,
-        Key::Named(NamedKey::ArrowRight) => 1.0,
-        _ => return false,
-    };
+    let alt = key.modifiers.alt();
+    let ctrl = key.modifiers.ctrl();
+    let meta = key.modifiers.meta();
+    let shift = key.modifiers.shift();
+
+    // Sidebearing nudges directly in the text line (Ctrl+Arrow = LSB, Cmd+Arrow = RSB).
+    if !alt && (ctrl ^ meta) {
+        let dir = match &key.key {
+            Key::Named(NamedKey::ArrowLeft) => -1.0,
+            Key::Named(NamedKey::ArrowRight) => 1.0,
+            _ => return false,
+        };
+        let step = if shift { 10.0 } else { 1.0 };
+        ctx.submit_action::<EditorEvent>(EditorEvent::NudgeSidebearing {
+            left: ctrl,
+            delta: dir * step,
+        });
+        ctx.request_render();
+        ctx.set_handled();
+        return true;
+    }
+
+    if !alt || meta {
+        return false;
+    }
     let Some(text) = editor.text.as_ref() else {
         return false;
     };
@@ -252,21 +272,52 @@ pub(in super::super) fn kern_key(
     else {
         return false;
     };
-    let base_step = if key.modifiers.ctrl() { 10.0 } else { 1.0 };
-    let step = if key.modifiers.shift() {
-        base_step * 10.0
-    } else {
-        base_step
-    };
-    let delta = if rtl { -dir * step } else { dir * step };
     let scope = text.buffer.kern_scope(a, b);
     let [ga, gb] = text.buffer.pair_groups(a, b);
     let first = if scope[0] { ga.unwrap_or(a) } else { a }.to_owned();
     let second = if scope[1] { gb.unwrap_or(b) } else { b }.to_owned();
-    ctx.submit_action::<EditorEvent>(EditorEvent::KernPair(first, second, original + delta));
-    ctx.request_render();
-    ctx.set_handled();
-    true
+
+    match &key.key {
+        Key::Named(NamedKey::ArrowLeft) | Key::Named(NamedKey::ArrowRight) => {
+            let dir = if matches!(key.key, Key::Named(NamedKey::ArrowLeft)) {
+                -1.0
+            } else {
+                1.0
+            };
+            let base_step = if ctrl { 10.0 } else { 1.0 };
+            let step = if shift { base_step * 10.0 } else { base_step };
+            let delta = if rtl { -dir * step } else { dir * step };
+            ctx.submit_action::<EditorEvent>(EditorEvent::KernPair(
+                first,
+                second,
+                original + delta,
+            ));
+            ctx.request_render();
+            ctx.set_handled();
+            true
+        }
+        Key::Named(NamedKey::ArrowDown) => {
+            if (ga.is_some() && scope[0]) || (gb.is_some() && scope[1]) {
+                ctx.submit_action::<EditorEvent>(EditorEvent::KernPair(
+                    a.to_owned(),
+                    b.to_owned(),
+                    original,
+                ));
+                ctx.request_render();
+                ctx.set_handled();
+                true
+            } else {
+                false
+            }
+        }
+        Key::Named(NamedKey::Backspace | NamedKey::Delete) => {
+            ctx.submit_action::<EditorEvent>(EditorEvent::RemoveKernPair(first, second));
+            ctx.request_render();
+            ctx.set_handled();
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Type into the text line.

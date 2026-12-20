@@ -32,7 +32,100 @@ pub(crate) fn preview_strip(app: &Workspace) -> impl WidgetView<Workspace> + use
     {
         return OneOf4::C(hoi_progression_strip(app, hoi_canvas));
     }
+    if app.live_instance_strip
+        && let Some(view) = live_instance_progression_strip(app)
+    {
+        return OneOf4::C(view);
+    }
     OneOf4::D(outline_strip(app))
+}
+
+fn live_instance_progression_strip(
+    app: &Workspace,
+) -> Option<crate::application::widgets::font::progression_strip::ProgressionStripView<Workspace>> {
+    use crate::application::widgets::font::progression_strip::{
+        ProgressionStep, ProgressionStripModel, progression_strip,
+    };
+    use masonry::kurbo::Shape as _;
+    use std::collections::HashMap;
+
+    if app.font.axes.is_empty() || app.font.master_count() < 2 {
+        return None;
+    }
+    let axis_idx = app.masters_map_axes[0].min(app.font.axes.len().saturating_sub(1));
+    let axis = &app.font.axes[axis_idx];
+    let span = axis.max - axis.min;
+    if span.abs() < 1e-6 {
+        return None;
+    }
+    let mut base_loc: HashMap<String, f64> = app
+        .font
+        .axes
+        .iter()
+        .enumerate()
+        .map(|(i, ax)| {
+            let value = app.axis_values.get(i).copied().unwrap_or(ax.default);
+            (ax.name.clone(), value)
+        })
+        .collect();
+    const STEPS: usize = 7;
+    let mut steps = Vec::with_capacity(STEPS);
+    let mut bounds: Option<kurbo::Rect> = None;
+    for step in 0..STEPS {
+        let progress = step as f64 / (STEPS - 1) as f64;
+        let user_value = axis.min + progress * span;
+        base_loc.insert(axis.name.clone(), user_value);
+        let geom = app
+            .font
+            .interpolate_geometry(&app.session.glyph_name, &base_loc)?;
+        let rect = geom.outline.bounding_box();
+        if rect.width() > 0.0 || rect.height() > 0.0 {
+            bounds = Some(match bounds {
+                Some(acc) => acc.union(rect),
+                None => rect,
+            });
+        }
+        steps.push(ProgressionStep {
+            progress,
+            user_value,
+            outline: geom.outline,
+        });
+    }
+    let current = app
+        .axis_values
+        .get(axis_idx)
+        .copied()
+        .unwrap_or(axis.default);
+    let progress = ((current - axis.min) / span).clamp(0.0, 1.0);
+    let pal = &app.palette;
+    let (fill, background) = if app.preview.preview_invert {
+        (pal.selected_ink(), pal.selected_bg())
+    } else {
+        (pal.proof_ink(), pal.proof_strip)
+    };
+    let model = ProgressionStripModel {
+        steps,
+        bounds: bounds.unwrap_or_else(|| {
+            kurbo::Rect::new(
+                0.0,
+                app.session.metrics.descender,
+                app.session.advance().max(1.0),
+                app.session.metrics.ascender,
+            )
+        }),
+        progress,
+        blur: app.preview.preview_blur,
+        fill,
+        background,
+        accent: pal.role("selection"),
+        muted: pal.text_muted,
+        label_size: pal.typography.caption_size,
+        stroke_emphasis: pal.stroke_emphasis,
+    };
+    let min = axis.min;
+    Some(progression_strip(model, move |app: &mut Workspace, p| {
+        app.set_axis(axis_idx, min + p * span);
+    }))
 }
 
 fn hoi_progression_strip(
@@ -40,7 +133,7 @@ fn hoi_progression_strip(
     data: std::sync::Arc<
         crate::application::controller::features::interpolation::InterpolationCanvas,
     >,
-) -> impl WidgetView<Workspace> + use<> {
+) -> crate::application::widgets::font::progression_strip::ProgressionStripView<Workspace> {
     use crate::application::widgets::font::progression_strip::{
         ProgressionStripModel, progression_strip,
     };
@@ -60,7 +153,7 @@ fn hoi_progression_strip(
         background,
         accent: pal.role("selection"),
         muted: pal.text_muted,
-        label_size: (pal.typography.body_size * 0.85).max(10.0),
+        label_size: pal.typography.caption_size,
         stroke_emphasis: pal.stroke_emphasis,
     };
     progression_strip(model, |app: &mut Workspace, progress| {

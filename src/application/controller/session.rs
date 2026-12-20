@@ -3241,6 +3241,145 @@ impl Workspace {
         false
     }
 
+    /// When `edit_all_masters` is active and the pending edit preserves topology on the active
+    /// master's default layer, build matching sibling transactions applying the same point,
+    /// anchor, and advance deltas to every structurally compatible non-active master.
+    fn mirror_compatible_masters(
+        &self,
+        address: &runebender::font::variable::GlyphLayerAddress,
+        transaction: &CanonicalLayerTransaction,
+    ) -> Vec<CanonicalLayerTransaction> {
+        if !self.edit_all_masters || self.font.master_count() < 2 || self.editing_backup_layer() {
+            return Vec::new();
+        }
+        let Some(active_source) = self.font.project.source_id(self.font.active()) else {
+            return Vec::new();
+        };
+        let Some(active_default) = self
+            .font
+            .project
+            .document_source(active_source)
+            .map(|source| source.default_layer())
+        else {
+            return Vec::new();
+        };
+        if address.layer != active_default {
+            return Vec::new();
+        }
+        let Some(before) = self
+            .font
+            .project
+            .document_layer(&address.glyph, &address.layer)
+        else {
+            return Vec::new();
+        };
+        let after = transaction.draft().view();
+        if runebender::font::layer_compatibility(before, after).is_err() {
+            return Vec::new();
+        }
+
+        let mut point_deltas: Vec<(usize, usize, kurbo::Vec2)> = Vec::new();
+        for (ci, (bc, ac)) in before.contours().zip(after.contours()).enumerate() {
+            for (pi, (bp, ap)) in bc.points().zip(ac.points()).enumerate() {
+                let delta = ap.position() - bp.position();
+                if delta.hypot2() > 1e-12 {
+                    point_deltas.push((ci, pi, delta));
+                }
+            }
+        }
+        let mut anchor_deltas: Vec<(String, kurbo::Vec2)> = Vec::new();
+        for ba in before.anchors() {
+            if let Some(aa) = after.anchors().find(|a| a.name() == ba.name()) {
+                let delta = aa.position() - ba.position();
+                if delta.hypot2() > 1e-12 {
+                    anchor_deltas.push((ba.name().to_owned(), delta));
+                }
+            }
+        }
+        let width_delta = after.width() - before.width();
+        if point_deltas.is_empty() && anchor_deltas.is_empty() && width_delta.abs() <= 1e-12 {
+            return Vec::new();
+        }
+
+        let mut mirrored = Vec::new();
+        for source in self.font.project.document_sources() {
+            if source.id() == active_source {
+                continue;
+            }
+            let other_layer_id = source.default_layer();
+            let Some(other_view) = self
+                .font
+                .project
+                .document_layer(&address.glyph, &other_layer_id)
+            else {
+                continue;
+            };
+            if runebender::font::layer_compatibility(before, other_view).is_err() {
+                continue;
+            }
+            let other_address = runebender::font::variable::GlyphLayerAddress {
+                glyph: address.glyph.clone(),
+                layer: other_layer_id,
+            };
+            let Ok(mut other_tx) = self
+                .font
+                .project
+                .begin_document_layer_transaction(&other_address)
+            else {
+                continue;
+            };
+            let point_targets: Vec<(PointId, Point)> = {
+                let contours: Vec<_> = other_tx.draft().view().contours().collect();
+                point_deltas
+                    .iter()
+                    .filter_map(|&(ci, pi, delta)| {
+                        let point = contours.get(ci)?.points().nth(pi)?;
+                        Some((point.id(), point.position() + delta))
+                    })
+                    .collect()
+            };
+            let anchor_targets: Vec<(AnchorId, Point)> = {
+                let view = other_tx.draft().view();
+                anchor_deltas
+                    .iter()
+                    .filter_map(|(name, delta)| {
+                        let anchor = view.anchors().find(|a| a.name() == name)?;
+                        Some((anchor.id(), anchor.position() + *delta))
+                    })
+                    .collect()
+            };
+            let mut changed = false;
+            for (id, pos) in point_targets {
+                if other_tx
+                    .draft_mut()
+                    .set_point_position(id, pos)
+                    .unwrap_or(false)
+                {
+                    changed = true;
+                }
+            }
+            for (id, pos) in anchor_targets {
+                if other_tx
+                    .draft_mut()
+                    .set_anchor_position(id, pos)
+                    .unwrap_or(false)
+                {
+                    changed = true;
+                }
+            }
+            if width_delta.abs() > 1e-12 {
+                let next_width = (other_tx.draft().view().width() + width_delta).max(0.0);
+                if other_tx.draft_mut().set_width(next_width).unwrap_or(false) {
+                    changed = true;
+                }
+            }
+            if changed {
+                mirrored.push(other_tx);
+            }
+        }
+        mirrored
+    }
+
     /// Commit the island's live session to the project and make it the app's session
     /// (called on every editor event so save and previews see interactive edits).
     ///
@@ -3258,40 +3397,83 @@ impl Workspace {
                 .take()
                 .unwrap_or("canonical editor edit");
             let address = transaction.address().clone();
-            let commit = if moves_anchors(label) {
+            let mirror_transactions = self.mirror_compatible_masters(&address, &transaction);
+            let commit = if !mirror_transactions.is_empty() {
+                let mut all = Vec::with_capacity(1 + mirror_transactions.len());
+                all.push(transaction);
+                all.extend(mirror_transactions);
+                self.font
+                    .project
+                    .commit_document_layer_group(label, all)
+                    .map(|result| {
+                        let revision = self.font.project.document_revision();
+                        match result {
+                            Some((group, change)) => (
+                                Some(group),
+                                runebender::font::project::DocumentEditOutcome::Changed {
+                                    revision,
+                                    change,
+                                },
+                            ),
+                            None => (
+                                None,
+                                runebender::font::project::DocumentEditOutcome::Unchanged {
+                                    revision,
+                                },
+                            ),
+                        }
+                    })
+                    .map_err(|error| error.to_string())
+            } else if moves_anchors(label) {
                 self.font
                     .project
                     .commit_document_anchor_edit(label, transaction)
                     .map(|result| {
                         let revision = self.font.project.document_revision();
                         match result {
-                            Some((_, change)) => {
+                            Some((_, change)) => (
+                                None,
                                 runebender::font::project::DocumentEditOutcome::Changed {
                                     revision,
                                     change,
-                                }
-                            }
-                            None => runebender::font::project::DocumentEditOutcome::Unchanged {
-                                revision,
-                            },
+                                },
+                            ),
+                            None => (
+                                None,
+                                runebender::font::project::DocumentEditOutcome::Unchanged {
+                                    revision,
+                                },
+                            ),
                         }
                     })
             } else {
                 self.font
                     .project
                     .commit_document_layer_transaction(transaction)
+                    .map(|outcome| (None, outcome))
                     .map_err(|error| error.to_string())
             };
             match commit {
-                Ok(runebender::font::project::DocumentEditOutcome::Changed { change, .. }) => {
+                Ok((
+                    mirrored_group,
+                    runebender::font::project::DocumentEditOutcome::Changed { change, .. },
+                )) => {
                     outcome = SessionSyncOutcome::Changed;
-                    // The grid, rail, previews and text inputs read cached glyph entries,
-                    // not the project, so refresh this glyph and the composites using it.
-                    self.refresh_changed_glyphs(&change);
-                    self.remember_layer_selection(
-                        label,
-                        (self.session.selected_component, session.selected_component),
-                    );
+                    if let Some(group) = mirrored_group {
+                        self.record_document_group(
+                            group,
+                            &change,
+                            crate::application::state::workspace::DocumentGroupScope::Document,
+                        );
+                    } else {
+                        // The grid, rail, previews and text inputs read cached glyph entries,
+                        // not the project, so refresh this glyph and the composites using it.
+                        self.refresh_changed_glyphs(&change);
+                        self.remember_layer_selection(
+                            label,
+                            (self.session.selected_component, session.selected_component),
+                        );
+                    }
                     if !session.reload_from_project(&self.font.project, &address) {
                         self.note = "The committed glyph layer could not be reloaded".into();
                         session.sync_rejected = true;
@@ -3299,7 +3481,7 @@ impl Workspace {
                         retain_session = false;
                     }
                 }
-                Ok(runebender::font::project::DocumentEditOutcome::Unchanged { .. }) => {
+                Ok((_, runebender::font::project::DocumentEditOutcome::Unchanged { .. })) => {
                     if !session.reload_from_project(&self.font.project, &address) {
                         self.note = "The unchanged glyph layer could not be reloaded".into();
                         session.sync_rejected = true;

@@ -175,11 +175,29 @@ fn finding_details(app: &Workspace, finding: &Finding) -> Vec<Row> {
     rows.extend(glyph_links(app, &finding.glyphs, &finding.codepoints));
     let mut manual_suggestions = Vec::new();
     for op in &finding.suggested_operations {
+        let font_scoped = match op.as_str() {
+            "sync_vertical_metrics" => Some("Sync Vertical Metrics (GF)"),
+            "sync_nbsp_width" => Some("Sync nbspace Width"),
+            _ => None,
+        };
+        if let Some(label) = font_scoped {
+            let op_name = op.clone();
+            rows.push(Row::Secondary {
+                text: format!("Fix: {label}"),
+                on_click: click(move |app| {
+                    app.apply_qa_remediation(&op_name, Vec::new());
+                }),
+            });
+            continue;
+        }
         let auto_label = match op.as_str() {
             "add_extrema" => Some("Add Extrema"),
             "correct_contour_direction" => Some("Correct Direction"),
             "remove_overlaps" => Some("Remove Overlaps"),
             "fix_compatibility" => Some("Fix Compatibility"),
+            "fix_interpolation_kinks" => Some("Fix Interpolation Kinks"),
+            "tidy_contours" => Some("Tidy Contours"),
+            "round_coordinates" => Some("Round Coordinates"),
             _ => None,
         };
         if let Some(label) = auto_label
@@ -328,6 +346,29 @@ pub(crate) fn section(
     }
     let mut groups = vec![Group::new("", rows)];
     groups.extend(result_rows(app).map(|rows| Group::new("Results", rows)));
+    groups.push(Group::new(
+        "Quick Font Fixes",
+        vec![
+            Row::Secondary {
+                text: "Sync Vertical Metrics (GF)".into(),
+                on_click: click(|app| {
+                    app.apply_qa_remediation("sync_vertical_metrics", Vec::new());
+                }),
+            },
+            Row::Secondary {
+                text: "Sync nbspace Width".into(),
+                on_click: click(|app| {
+                    app.apply_qa_remediation("sync_nbsp_width", Vec::new());
+                }),
+            },
+            Row::Secondary {
+                text: "Round All Coordinates".into(),
+                on_click: click(|app| {
+                    app.apply_qa_remediation("round_coordinates", Vec::new());
+                }),
+            },
+        ],
+    ));
     section_of(app, "Google Fonts QA", "QA", groups)
 }
 

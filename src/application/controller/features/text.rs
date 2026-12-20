@@ -930,6 +930,12 @@ impl TextState {
                 let selected = selection
                     .as_ref()
                     .is_some_and(|range| range.start < cluster_end && range.end > item.index);
+                let kern_exception = item.spacing_before.abs() >= 0.5
+                    && buffer.drag_pair(item.index).is_some_and(|(a, b, _, _, _)| {
+                        let [ga, gb] = buffer.pair_groups(a, b);
+                        let scope = buffer.kern_scope(a, b);
+                        (ga.is_some() && !scope[0]) || (gb.is_some() && !scope[1])
+                    });
                 Some(PlacedSort {
                     index: item.index,
                     cluster_glyph: item.cluster_glyph,
@@ -938,6 +944,7 @@ impl TextState {
                     advance: item.advance_width,
                     nominal_width: item.nominal_width,
                     spacing_before: item.spacing_before,
+                    kern_exception,
                     vertical_cell: item.vertical_cell,
                     active: active == Some((item.index, item.cluster_glyph)),
                     selected,
@@ -1045,6 +1052,7 @@ impl TextState {
 pub(crate) struct PlacedSort {
     pub nominal_width: f64,
     pub spacing_before: f64,
+    pub kern_exception: bool,
     pub vertical_cell: Option<Rect>,
     pub index: usize,
     pub cluster_glyph: Option<usize>,

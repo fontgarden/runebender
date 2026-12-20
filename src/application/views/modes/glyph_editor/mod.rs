@@ -99,6 +99,11 @@ pub(crate) enum EditorEvent {
     KernGroup(bool, String),
     /// Store or clear a `=...` metrics key (`0` = LSB, `1` = RSB, `2` = Width).
     MetricsKey(u8, String),
+    /// Nudge the open glyph's left (`left = true`) or right (`left = false`) sidebearing by `delta` units.
+    NudgeSidebearing {
+        left: bool,
+        delta: f64,
+    },
     PreviewKern(Option<(usize, f64)>),
     KernPair(String, String, f64),
     RemoveKernPair(String, String),

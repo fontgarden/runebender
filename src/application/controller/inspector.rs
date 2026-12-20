@@ -5,9 +5,7 @@
 
 use crate::application::controller::session::{Session, semantic_mark};
 use crate::application::state::font_model::FontModel;
-#[cfg(unix)]
-use crate::application::state::workspace::Tool;
-use crate::application::state::workspace::{DocumentGroupScope, Mode, Workspace};
+use crate::application::state::workspace::{DocumentGroupScope, Mode, Tool, Workspace};
 use crate::application::views::modes;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;
@@ -254,6 +252,35 @@ impl Workspace {
             .and_then(|g| g.codepoint);
         let cjkv_em_box =
             vertical_metrics.is_some() || is_cjkv_glyph(&self.session.glyph_name, glyph_cp);
+        let corner_previews = self
+            .session
+            .canonical_address()
+            .and_then(|address| {
+                let host = self
+                    .font
+                    .project
+                    .document_layer(&address.glyph, &address.layer)?;
+                let items = host.corner_components();
+                if items.is_empty() {
+                    return None;
+                }
+                Some(
+                    items
+                        .iter()
+                        .filter_map(|item| {
+                            let base = self
+                                .font
+                                .project
+                                .document_layer(&item.name, &address.layer)?;
+                            runebender::font::model::corner_components::evaluate_corner_component_path(
+                                host, item, base,
+                            )
+                            .map(Arc::new)
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
         modes::glyph_editor::Underlay {
             background,
             reference,
@@ -276,6 +303,7 @@ impl Workspace {
             proposal,
             brush_candidate,
             offset_preview: self.live_offset_preview(),
+            corner_previews,
             image: self.placed_image(),
             guidelines,
             alignment_zones: self.font.font_info().metrics.alignment_zone_pairs(),
@@ -284,6 +312,9 @@ impl Workspace {
                     .font
                     .winding_mismatch_detail(&self.session.glyph_name)
                     .is_some(),
+            interpolation_kinks: self
+                .font
+                .interpolation_kink_points(&self.session.glyph_name),
             vertical_metrics,
             cjkv_em_box,
         }
@@ -1080,6 +1111,55 @@ impl Workspace {
         }
     }
 
+    /// Nudge the open glyph's left (`left = true`) or right (`left = false`) sidebearing by
+    /// `delta` font units, preserving undo history and propagating live metrics keys.
+    pub(crate) fn nudge_sidebearing(&mut self, left: bool, delta: f64) {
+        if delta == 0.0 || !delta.is_finite() {
+            return;
+        }
+        if let Some(sb) = self.session.side_bearings() {
+            if left {
+                let target = sb.min_x + delta;
+                self.set_lsb_from_buf(format!("{target}"));
+            } else {
+                let rsb = self.session.advance() - sb.max_x;
+                let target = (rsb + delta).max(0.0);
+                self.set_rsb_from_buf(format!("{target}"));
+            }
+        } else if !left {
+            let target = (self.session.advance() + delta).max(0.0);
+            self.set_advance_from_buf(format!("{target}"));
+        }
+    }
+
+    /// Populate the editor text line with a spacing/kerning context string around the open glyph
+    /// and switch to the Text tool for immediate keyboard spacing and kerning.
+    pub(crate) fn apply_spacing_context(&mut self, template: &str) {
+        let name = self.session.glyph_name.clone();
+        let codepoint = self
+            .font
+            .index_of(&name)
+            .and_then(|index| self.font.glyphs.get(index))
+            .and_then(|glyph| glyph.codepoint);
+        let text = if template == "ARABIC" {
+            let Some(ch) = codepoint else {
+                return;
+            };
+            let ctx = runebender::text::contexts::context_text(
+                ch,
+                runebender::text::contexts::DEFAULT_PARTNER,
+                &[],
+            );
+            if ctx.is_empty() { ch.to_string() } else { ctx }
+        } else if let Some(ch) = codepoint {
+            template.replace('?', &ch.to_string())
+        } else {
+            return;
+        };
+        self.set_editor_text(text);
+        self.select_tool(Tool::Text);
+    }
+
     pub(crate) fn set_unicode_from_buf(&mut self, v: String) {
         self.inspector.unicode_buf = v;
         let name = self.session.glyph_name.clone();
@@ -1729,9 +1809,175 @@ impl Workspace {
     }
 
     /// Apply one guarded QA remediation (`add_extrema`, `correct_contour_direction`,
-    /// `remove_overlaps`, or `fix_compatibility`) across the affected glyphs as one undoable step.
+    /// `remove_overlaps`, `fix_compatibility`, `fix_interpolation_kinks`, `tidy_contours`,
+    /// `round_coordinates`, `sync_vertical_metrics`, or `sync_nbsp_width`) as one undoable step.
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "vertical font metrics fit safely in signed/unsigned 32-bit OpenType integers"
+    )]
     pub(crate) fn apply_qa_remediation(&mut self, operation: &str, glyphs: Vec<String>) -> usize {
+        use kurbo::Shape as _;
         use runebender::font::variable::GlyphLayerAddress;
+
+        if operation == "sync_vertical_metrics" {
+            let sources: Vec<_> = self
+                .font
+                .project
+                .document_sources()
+                .map(|s| s.id())
+                .collect();
+            if sources.is_empty() {
+                return 0;
+            }
+            let mut max_y = f64::NEG_INFINITY;
+            let mut min_y = f64::INFINITY;
+            for source_id in &sources {
+                if let Some(meta) = self.font.project.document_source(*source_id) {
+                    let layer_id = meta.default_layer();
+                    for name in self.font.project.glyph_names() {
+                        if let Some(layer) = self.font.project.document_layer(name, &layer_id) {
+                            for contour in layer.contours() {
+                                let bb =
+                                    runebender::outline::glyph_paths::ordinary_contour_to_bezpath(
+                                        contour,
+                                    )
+                                    .bounding_box();
+                                if bb.width() > 0.0 || bb.height() > 0.0 {
+                                    max_y = max_y.max(bb.y1);
+                                    min_y = min_y.min(bb.y0);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let history = self.font_data_history_context();
+            let mut changed_sources = 0_usize;
+            for source_id in sources {
+                let outcome = self
+                    .font
+                    .project
+                    .edit_document_source_metadata(source_id, |draft| {
+                        let mut info = draft.font_info().clone();
+                        let asc = info.metrics.ascender.unwrap_or(800.0).round() as i32;
+                        let desc = info.metrics.descender.unwrap_or(-200.0).round() as i32;
+                        let win_asc = if max_y.is_finite() {
+                            max_y.ceil().max(f64::from(asc)).max(0.0) as u32
+                        } else {
+                            asc.max(0) as u32
+                        };
+                        let win_desc = if min_y.is_finite() {
+                            (-min_y).ceil().max(f64::from(-desc)).max(0.0) as u32
+                        } else {
+                            (-desc).max(0) as u32
+                        };
+                        info.open_type_metrics.typo_ascender = Some(asc);
+                        info.open_type_metrics.typo_descender = Some(desc);
+                        info.open_type_metrics.typo_line_gap = Some(0);
+                        info.open_type_metrics.hhea_ascender = Some(asc);
+                        info.open_type_metrics.hhea_descender = Some(desc);
+                        info.open_type_metrics.hhea_line_gap = Some(0);
+                        info.open_type_metrics.win_ascent = Some(win_asc);
+                        info.open_type_metrics.win_descent = Some(win_desc);
+                        draft.set_font_info(info);
+                        Ok(())
+                    });
+                if matches!(
+                    outcome,
+                    Ok(runebender::font::project::DocumentEditOutcome::Changed { .. })
+                ) {
+                    changed_sources += 1;
+                }
+            }
+            if changed_sources == 0 {
+                self.note = "Vertical metrics are already synced across all masters".into();
+                return 0;
+            }
+            self.modified = true;
+            let updated = crate::application::controller::session::Metrics::of_canonical(
+                self.font.font_info(),
+            );
+            Arc::make_mut(&mut self.session).metrics = updated;
+            for tab in &mut self.tabs {
+                Arc::make_mut(&mut tab.session).metrics = updated;
+            }
+            self.sync_font_info_bufs();
+            self.finish_font_data_history(history, "QA fix: sync vertical metrics");
+            self.note = format!(
+                "Synced OS/2 Typo, hhea, and Win vertical metrics across {changed_sources} master(s)"
+            );
+            return changed_sources;
+        }
+
+        if operation == "sync_nbsp_width" {
+            let mut transactions = Vec::new();
+            let mut changed_names = Vec::new();
+            for source in self.font.project.document_sources() {
+                let layer = source.default_layer();
+                let Some(space_name) = self.font.project.glyph_names().find(|name| {
+                    self.font
+                        .project
+                        .document_layer(name, &layer)
+                        .is_some_and(|l| l.codepoints().any(|c| c == ' '))
+                }) else {
+                    continue;
+                };
+                let Some(nbsp_name) = self.font.project.glyph_names().find(|name| {
+                    self.font
+                        .project
+                        .document_layer(name, &layer)
+                        .is_some_and(|l| l.codepoints().any(|c| c == '\u{00A0}'))
+                }) else {
+                    continue;
+                };
+                let Some(space_width) = self
+                    .font
+                    .project
+                    .document_layer(space_name, &layer)
+                    .map(|l| l.width())
+                else {
+                    continue;
+                };
+                let nbsp_owned = nbsp_name.to_owned();
+                let address = GlyphLayerAddress {
+                    glyph: nbsp_owned.clone(),
+                    layer,
+                };
+                let Ok(mut tx) = self.font.project.begin_document_layer_transaction(&address)
+                else {
+                    continue;
+                };
+                if tx.draft_mut().set_width(space_width).unwrap_or(false) {
+                    transactions.push(tx);
+                    if !changed_names.contains(&nbsp_owned) {
+                        changed_names.push(nbsp_owned);
+                    }
+                }
+            }
+            if transactions.is_empty() {
+                self.note = "nbspace width already matches space (or one is missing)".into();
+                return 0;
+            }
+            let count = transactions.len();
+            match self
+                .font
+                .project
+                .commit_document_layer_group("QA fix: sync nbspace width", transactions)
+            {
+                Ok(Some((group, change))) => {
+                    self.record_document_group(group, &change, DocumentGroupScope::Document);
+                    self.after_font_change(&changed_names);
+                    self.note = format!("Synced nbspace width to space across {count} master(s)");
+                    return count;
+                }
+                Ok(None) => return 0,
+                Err(error) => {
+                    self.note = format!("QA fix failed: {error}");
+                    return 0;
+                }
+            }
+        }
 
         let Some(source) = self.font.project.source_id(self.font.active()) else {
             return 0;
@@ -1750,9 +1996,77 @@ impl Workspace {
             .document_sources()
             .nth(self.font.project.default_source_index())
             .map(|source| source.default_layer());
+        let targets: Vec<String> = if glyphs.is_empty() && operation == "round_coordinates" {
+            self.font.project.glyph_names().map(str::to_owned).collect()
+        } else {
+            glyphs
+        };
+
+        if operation == "fix_interpolation_kinks" {
+            let other_layers: Vec<_> = self
+                .font
+                .project
+                .document_sources()
+                .filter(|s| s.id() != source)
+                .map(|s| s.default_layer())
+                .collect();
+            let mut transactions = Vec::new();
+            let mut changed_names = Vec::new();
+            for glyph in targets {
+                let Some(reference) = self.font.project.document_layer(&glyph, &layer) else {
+                    continue;
+                };
+                for other_layer in &other_layers {
+                    let address = GlyphLayerAddress {
+                        glyph: glyph.clone(),
+                        layer: other_layer.clone(),
+                    };
+                    let Ok(mut tx) = self.font.project.begin_document_layer_transaction(&address)
+                    else {
+                        continue;
+                    };
+                    if tx
+                        .draft_mut()
+                        .harmonize_interpolation_kinks(reference)
+                        .map(|n| n > 0)
+                        .unwrap_or(false)
+                    {
+                        transactions.push(tx);
+                        if !changed_names.contains(&glyph) {
+                            changed_names.push(glyph.clone());
+                        }
+                    }
+                }
+            }
+            if transactions.is_empty() {
+                self.note = "No cross-master interpolation kinks to fix".into();
+                return 0;
+            }
+            let count = changed_names.len();
+            match self
+                .font
+                .project
+                .commit_document_layer_group("QA fix: interpolation kinks", transactions)
+            {
+                Ok(Some((group, change))) => {
+                    self.record_document_group(group, &change, DocumentGroupScope::Document);
+                    self.after_font_change(&changed_names);
+                    self.note = format!(
+                        "Harmonized interpolation kinks in {count} glyph(s) · re-run QA to verify"
+                    );
+                    return count;
+                }
+                Ok(None) => return 0,
+                Err(error) => {
+                    self.note = format!("QA fix failed: {error}");
+                    return 0;
+                }
+            }
+        }
+
         let mut transactions = Vec::new();
         let mut changed_names = Vec::new();
-        for glyph in glyphs {
+        for glyph in targets {
             let address = GlyphLayerAddress {
                 glyph: glyph.clone(),
                 layer: layer.clone(),
@@ -1778,10 +2092,13 @@ impl Workspace {
                     .and_then(|reference| {
                         transaction
                             .draft_mut()
-                            .match_contour_structure(reference)
+                            .match_contour_structure_to(reference)
+                            .map(|count| count > 0)
                             .ok()
                     })
                     .unwrap_or(false),
+                "tidy_contours" => transaction.draft_mut().tidy_contours() > 0,
+                "round_coordinates" => transaction.draft_mut().round_coordinates() > 0,
                 _ => false,
             };
             if changed {
@@ -1814,6 +2131,34 @@ impl Workspace {
             Err(error) => {
                 self.note = format!("QA fix failed: {error}");
                 0
+            }
+        }
+    }
+
+    /// Generate and write a Google Fonts-compatible paired `stat:` table into the active family's
+    /// `config.yaml`, reload the builder config, and re-run `Check Family & STAT`.
+    pub(crate) fn write_paired_family_stat(&mut self) {
+        let Some(family) = self.font.family_build.clone() else {
+            self.note = "No config.yaml family loaded".into();
+            return;
+        };
+        let open_path = self.font.document_source().to_path_buf();
+        match runebender::analysis::family_check::write_paired_stat_to_config(
+            &family,
+            Some((open_path.as_path(), &self.font.project)),
+        ) {
+            Ok(written) => {
+                if let Ok(reloaded) =
+                    runebender::formats::gftools_config::FamilyBuild::read(&family.path)
+                {
+                    self.font.family_build = Some(Arc::new(reloaded));
+                }
+                self.check_family_consistency();
+                self.note =
+                    format!("Wrote paired STAT entries for {written} source(s) to config.yaml");
+            }
+            Err(error) => {
+                self.note = format!("Write paired STAT failed: {error}");
             }
         }
     }
@@ -2884,6 +3229,466 @@ feature liga {
         app.undo_active_edit(false);
         assert!(app.font.winding_mismatch_detail("O").is_some());
         std::fs::remove_dir_all(dir).expect("remove disposable designspace");
+    }
+
+    #[test]
+    fn match_contours_and_fix_interpolation_kinks_round_trip_with_undo() {
+        let dir = disposable_font("compat-kink-matcher");
+        std::fs::create_dir_all(&dir).expect("create compat dir");
+
+        let d = std::f64::consts::FRAC_1_SQRT_2;
+        let build_s = |in_pt: (f64, f64), out_pt: (f64, f64)| {
+            let mut glyph = norad::Glyph::new("S");
+            glyph.width = 500.0;
+            glyph.contours.push(norad::Contour::new(
+                vec![
+                    norad::ContourPoint::new(0.0, 0.0, norad::PointType::Line, false, None, None),
+                    norad::ContourPoint::new(
+                        50.0,
+                        100.0,
+                        norad::PointType::OffCurve,
+                        false,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        in_pt.0,
+                        in_pt.1,
+                        norad::PointType::OffCurve,
+                        false,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        200.0,
+                        300.0,
+                        norad::PointType::Curve,
+                        true,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        out_pt.0,
+                        out_pt.1,
+                        norad::PointType::OffCurve,
+                        false,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        450.0,
+                        500.0,
+                        norad::PointType::OffCurve,
+                        false,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        400.0,
+                        600.0,
+                        norad::PointType::Curve,
+                        false,
+                        None,
+                        None,
+                    ),
+                ],
+                None,
+            ));
+            glyph
+        };
+
+        let mut light = norad::Font::new();
+        light.font_info.family_name = Some("CompatTest".into());
+        light.font_info.style_name = Some("Light".into());
+        light
+            .default_layer_mut()
+            .insert_glyph(build_s((150.0, 300.0), (350.0, 300.0)));
+        light.save(dir.join("Light.ufo")).unwrap();
+
+        let mut bold = norad::Font::new();
+        bold.font_info.family_name = Some("CompatTest".into());
+        bold.font_info.style_name = Some("Bold".into());
+        bold.default_layer_mut().insert_glyph(build_s(
+            (200.0 - 150.0 * d, 300.0 - 150.0 * d),
+            (200.0 + 50.0 * d, 300.0 + 50.0 * d),
+        ));
+        bold.save(dir.join("Bold.ufo")).unwrap();
+
+        let ds_path = dir.join("CompatTest.designspace");
+        std::fs::write(
+            &ds_path,
+            r#"<?xml version='1.0' encoding='UTF-8'?>
+<designspace format="5.0">
+  <axes><axis tag="wght" name="Weight" minimum="400" maximum="700" default="400"/></axes>
+  <sources>
+    <source filename="Light.ufo" name="Light"><location><dimension name="Weight" xvalue="400"/></location></source>
+    <source filename="Bold.ufo" name="Bold"><location><dimension name="Weight" xvalue="700"/></location></source>
+  </sources>
+</designspace>
+"#,
+        )
+        .unwrap();
+
+        let mut app = Workspace::open(&ds_path).expect("open compat designspace");
+        app.open_glyph(app.font.index_of("S").unwrap());
+        assert_eq!(app.font.interpolation_kink_points("S").len(), 1);
+        assert!(
+            app.font
+                .interpolation_kink_detail("S")
+                .as_deref()
+                .is_some_and(|detail| detail.contains("1 interpolation kink")),
+            "{:?}",
+            app.font.interpolation_kink_detail("S")
+        );
+
+        app.command_fix_interpolation_kinks();
+        assert!(app.font.interpolation_kink_points("S").is_empty());
+        assert!(app.font.interpolation_kink_detail("S").is_none());
+
+        app.undo_active_edit(false);
+        assert_eq!(app.font.interpolation_kink_points("S").len(), 1);
+        std::fs::remove_dir_all(dir).expect("remove disposable designspace");
+    }
+
+    #[test]
+    fn edit_all_masters_synchronizes_point_nudge_and_undoes_atomically() {
+        let dir = disposable_font("sync-all-masters");
+        std::fs::create_dir_all(&dir).expect("create sync dir");
+        let make_box = |x0: f64, x1: f64, width: f64| {
+            let mut glyph = norad::Glyph::new("I");
+            glyph.width = width;
+            glyph.contours.push(norad::Contour::new(
+                vec![
+                    norad::ContourPoint::new(x0, 0.0, norad::PointType::Line, false, None, None),
+                    norad::ContourPoint::new(x1, 0.0, norad::PointType::Line, false, None, None),
+                    norad::ContourPoint::new(x1, 700.0, norad::PointType::Line, false, None, None),
+                    norad::ContourPoint::new(x0, 700.0, norad::PointType::Line, false, None, None),
+                ],
+                None,
+            ));
+            glyph
+        };
+        let mut light = norad::Font::new();
+        light.font_info.family_name = Some("SyncTest".into());
+        light.font_info.style_name = Some("Light".into());
+        light
+            .default_layer_mut()
+            .insert_glyph(make_box(50.0, 150.0, 200.0));
+        light.save(dir.join("Light.ufo")).unwrap();
+
+        let mut bold = norad::Font::new();
+        bold.font_info.family_name = Some("SyncTest".into());
+        bold.font_info.style_name = Some("Bold".into());
+        bold.default_layer_mut()
+            .insert_glyph(make_box(40.0, 220.0, 260.0));
+        bold.save(dir.join("Bold.ufo")).unwrap();
+
+        let ds_path = dir.join("SyncTest.designspace");
+        std::fs::write(
+            &ds_path,
+            r#"<?xml version='1.0' encoding='UTF-8'?>
+<designspace format="5.0">
+  <axes><axis tag="wght" name="Weight" minimum="400" maximum="700" default="400"/></axes>
+  <sources>
+    <source filename="Light.ufo" name="Light"><location><dimension name="Weight" xvalue="400"/></location></source>
+    <source filename="Bold.ufo" name="Bold"><location><dimension name="Weight" xvalue="700"/></location></source>
+  </sources>
+</designspace>
+"#,
+        )
+        .unwrap();
+
+        let mut app = Workspace::open(&ds_path).expect("open sync designspace");
+        app.open_glyph(app.font.index_of("I").unwrap());
+        app.edit_all_masters = true;
+
+        // Select all points on Light and nudge (+20, +10).
+        let mut sess = (*app.session).clone();
+        sess.select_all();
+        assert!(sess.nudge_with(20.0, 10.0, false));
+        app.sync_session_from(&mut sess);
+
+        let light_id = app.font.project.source_id(0).unwrap();
+        let bold_id = app.font.project.source_id(1).unwrap();
+        let light_layer = app
+            .font
+            .project
+            .document_source(light_id)
+            .unwrap()
+            .default_layer();
+        let bold_layer = app
+            .font
+            .project
+            .document_source(bold_id)
+            .unwrap()
+            .default_layer();
+
+        let light_p0 = app
+            .font
+            .project
+            .document_layer("I", &light_layer)
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .next()
+            .unwrap()
+            .position();
+        let bold_p0 = app
+            .font
+            .project
+            .document_layer("I", &bold_layer)
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .next()
+            .unwrap()
+            .position();
+        assert_eq!(light_p0, kurbo::Point::new(70.0, 10.0));
+        assert_eq!(bold_p0, kurbo::Point::new(60.0, 10.0));
+
+        // One undo restores BOTH Light and Bold atomically.
+        app.undo_active_edit(false);
+        let light_undone = app
+            .font
+            .project
+            .document_layer("I", &light_layer)
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .next()
+            .unwrap()
+            .position();
+        let bold_undone = app
+            .font
+            .project
+            .document_layer("I", &bold_layer)
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .next()
+            .unwrap()
+            .position();
+        assert_eq!(light_undone, kurbo::Point::new(50.0, 0.0));
+        assert_eq!(bold_undone, kurbo::Point::new(40.0, 0.0));
+        std::fs::remove_dir_all(dir).expect("remove disposable designspace");
+    }
+
+    #[test]
+    fn qa_remediations_sync_vertical_metrics_nbsp_and_round_coordinates() {
+        let path = disposable_font("qa-remediations");
+        let mut font = norad::Font::new();
+        font.font_info.ascender = Some(800.0);
+        font.font_info.descender = Some(-200.0);
+
+        let mut space = norad::Glyph::new("space");
+        space.width = 250.0;
+        space.codepoints.insert(' ');
+        font.default_layer_mut().insert_glyph(space);
+
+        let mut nbsp = norad::Glyph::new("nbspace");
+        nbsp.width = 400.0;
+        nbsp.codepoints.insert('\u{00A0}');
+        font.default_layer_mut().insert_glyph(nbsp);
+
+        let mut tall = norad::Glyph::new("Aacute");
+        tall.width = 600.0;
+        tall.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(50.4, -250.2, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(550.6, -250.2, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(550.6, 940.3, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(50.4, 940.3, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        font.default_layer_mut().insert_glyph(tall);
+        font.save(&path).expect("save qa font");
+
+        let mut app = Workspace::open(&path).expect("open qa font");
+        assert_eq!(app.apply_qa_remediation("round_coordinates", Vec::new()), 1);
+        let layer_id = app
+            .font
+            .project
+            .document_source(app.font.project.source_id(0).unwrap())
+            .unwrap()
+            .default_layer();
+        let rounded_p0 = app
+            .font
+            .project
+            .document_layer("Aacute", &layer_id)
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .next()
+            .unwrap()
+            .position();
+        assert_eq!(rounded_p0, kurbo::Point::new(50.0, -250.0));
+
+        assert_eq!(app.apply_qa_remediation("sync_nbsp_width", Vec::new()), 1);
+        let nbsp_width = app
+            .font
+            .project
+            .document_layer("nbspace", &layer_id)
+            .unwrap()
+            .width();
+        assert_eq!(nbsp_width, 250.0);
+
+        assert_eq!(
+            app.apply_qa_remediation("sync_vertical_metrics", Vec::new()),
+            1
+        );
+        let ot = &app.font.font_info().open_type_metrics;
+        assert_eq!(ot.typo_ascender, Some(800));
+        assert_eq!(ot.typo_descender, Some(-200));
+        assert_eq!(ot.typo_line_gap, Some(0));
+        assert_eq!(ot.hhea_ascender, Some(800));
+        assert_eq!(ot.hhea_descender, Some(-200));
+        assert_eq!(ot.hhea_line_gap, Some(0));
+        assert_eq!(ot.win_ascent, Some(940));
+        assert_eq!(ot.win_descent, Some(250));
+        std::fs::remove_dir_all(path).expect("remove disposable qa font");
+    }
+
+    #[test]
+    fn corner_component_attach_flip_decompose_and_realign_all_components_round_trip() {
+        let path = disposable_font("corner-cap-align");
+        let mut font = norad::Font::new();
+
+        // Base glyph A with width 620 and top anchor at (310, 700).
+        let mut a = norad::Glyph::new("A");
+        a.width = 620.0;
+        a.codepoints.insert('A');
+        a.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(60.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(560.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(560.0, 700.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(60.0, 700.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        a.anchors.push(norad::Anchor::new(
+            310.0,
+            700.0,
+            Some(norad::Name::new("top").unwrap()),
+            None,
+            None,
+        ));
+        font.default_layer_mut().insert_glyph(a);
+
+        // Acute mark with _top anchor at (50, 720).
+        let mut acute = norad::Glyph::new("acutecomb");
+        acute.width = 0.0;
+        acute.anchors.push(norad::Anchor::new(
+            50.0,
+            720.0,
+            Some(norad::Name::new("_top").unwrap()),
+            None,
+            None,
+        ));
+        font.default_layer_mut().insert_glyph(acute);
+
+        // Composite Aacute with stale width (500) and misaligned acutecomb at (0, 0).
+        let mut aacute = norad::Glyph::new("Aacute");
+        aacute.width = 500.0;
+        aacute.codepoints.insert('Á');
+        aacute.components.push(norad::Component::new(
+            norad::Name::new("A").unwrap(),
+            norad::AffineTransform::default(),
+            None,
+        ));
+        aacute.components.push(norad::Component::new(
+            norad::Name::new("acutecomb").unwrap(),
+            norad::AffineTransform::default(),
+            None,
+        ));
+        font.default_layer_mut().insert_glyph(aacute);
+
+        // Corner component _corner.serif.
+        let mut serif = norad::Glyph::new("_corner.serif");
+        serif.width = 100.0;
+        serif.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(0.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(40.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(0.0, 60.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        font.default_layer_mut().insert_glyph(serif);
+        font.save(&path).expect("save corner font");
+
+        let mut app = Workspace::open(&path).expect("open corner font");
+        // 1. Realign All Components snaps acutecomb to A's top anchor and inherits width 620.
+        app.open_glyph(app.font.index_of("Aacute").unwrap());
+        app.command_realign_all_components();
+        let layer_id = app
+            .font
+            .project
+            .document_source(app.font.project.source_id(0).unwrap())
+            .unwrap()
+            .default_layer();
+        let aacute_layer = app
+            .font
+            .project
+            .document_layer("Aacute", &layer_id)
+            .unwrap();
+        assert_eq!(aacute_layer.width(), 620.0);
+        let mark_offset = aacute_layer
+            .components()
+            .nth(1)
+            .unwrap()
+            .transform()
+            .translation();
+        assert_eq!(mark_offset, kurbo::Vec2::new(260.0, -20.0));
+
+        // 2. Attach _corner.serif to point 0 of A, verify live preview, flip X, decompose, and undo.
+        app.open_glyph(app.font.index_of("A").unwrap());
+        let p0 = app
+            .session
+            .current_layer()
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .next()
+            .unwrap()
+            .id();
+        Arc::make_mut(&mut app.session).selection.insert(p0);
+        app.attach_corner_component_to_selected("_corner.serif".into());
+        assert_eq!(app.underlay().corner_previews.len(), 1);
+
+        app.flip_corner_component(0);
+        let items = app
+            .font
+            .project
+            .document_layer("A", &layer_id)
+            .unwrap()
+            .corner_components();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].scale.0, -1.0);
+
+        app.command_decompose_corner_components();
+        let after = app.font.project.document_layer("A", &layer_id).unwrap();
+        assert!(after.corner_components().is_empty());
+        assert_eq!(after.contours().count(), 2);
+
+        app.undo_active_edit(false);
+        let undone = app.font.project.document_layer("A", &layer_id).unwrap();
+        assert_eq!(undone.corner_components().len(), 1);
+        assert_eq!(undone.contours().count(), 1);
+        std::fs::remove_dir_all(path).expect("remove disposable corner font");
     }
 
     #[test]

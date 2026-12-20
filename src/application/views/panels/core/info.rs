@@ -33,8 +33,8 @@ fn pen_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     section_of(app, "Pen", "Pen", vec![Group::new("", vec![mode])]).mount()
 }
 
-/// Interactive axis sliders for the selected smart/variable component (`VARC`).
-fn smart_component_group(app: &Workspace) -> Option<Group> {
+/// Controls for the selected component: base glyph, auto-alignment, and smart/variable axes.
+fn component_group(app: &Workspace) -> Option<Group> {
     let component_id = app.session.selected_component?;
     let address = app.session.canonical_address()?;
     let layer = app
@@ -43,59 +43,75 @@ fn smart_component_group(app: &Workspace) -> Option<Group> {
         .document_layer(&address.glyph, &address.layer)?;
     let component = layer.components().find(|item| item.id() == component_id)?;
     let base_glyph = component.reference().to_owned();
+    let auto_aligned = !component.alignment_disabled();
+    let mut rows = vec![
+        Row::meta(format!("Base · {base_glyph}")),
+        Row::Toggle {
+            caption: "Auto-Align".into(),
+            checked: auto_aligned,
+            on_toggle: std::sync::Arc::new(move |app, checked| {
+                if checked != auto_aligned {
+                    app.command_toggle_component_alignment();
+                }
+            }),
+        },
+        Row::ButtonRow([
+            RowButton::new("Open Base", Workspace::open_selected_component_base),
+            RowButton::new("Realign All", Workspace::command_realign_all_components),
+        ]),
+    ];
     let axes = app
         .font
         .project
-        .document_smart_component_axes(&base_glyph, &address.layer)?;
-    if axes.axes().is_empty() {
-        return None;
-    }
-    let mut rows = vec![Row::meta(format!("Base · {base_glyph}"))];
-    let mut any_overridden = false;
-    for axis in axes.axes() {
-        let axis_name = axis.name().to_owned();
-        let default = axis.default_value();
-        let stored =
-            app.font
-                .project
-                .document_smart_component_value(address, component_id, &axis_name);
-        let value = stored.unwrap_or(default);
-        if stored.is_some_and(|v| (v - default).abs() >= 1e-6) {
-            any_overridden = true;
+        .document_smart_component_axes(&base_glyph, &address.layer);
+    if let Some(axes) = axes
+        && !axes.axes().is_empty()
+    {
+        let mut any_overridden = false;
+        for axis in axes.axes() {
+            let axis_name = axis.name().to_owned();
+            let default = axis.default_value();
+            let stored =
+                app.font
+                    .project
+                    .document_smart_component_value(address, component_id, &axis_name);
+            let value = stored.unwrap_or(default);
+            if stored.is_some_and(|v| (v - default).abs() >= 1e-6) {
+                any_overridden = true;
+            }
+            let min = axis.bottom_value().min(axis.top_value());
+            let max = axis.bottom_value().max(axis.top_value());
+            let axis_position = if (value - default).abs() < 1e-6 {
+                AxisPosition::Master
+            } else {
+                AxisPosition::BetweenMasters
+            };
+            let axis_for_cb = axis_name.clone();
+            rows.push(Row::Slider {
+                caption: axis_name,
+                min,
+                max,
+                value: value.clamp(min, max),
+                on_change: std::sync::Arc::new(move |app, next| {
+                    app.set_selected_smart_component_value(axis_for_cb.clone(), next);
+                }),
+                options: SliderOptions {
+                    step: Some(1.0),
+                    readout: Some(format!("{:.0}", value.round())),
+                    axis_position: Some(axis_position),
+                    ..Default::default()
+                },
+            });
         }
-        let min = axis.bottom_value().min(axis.top_value());
-        let max = axis.bottom_value().max(axis.top_value());
-        let axis_position = if (value - default).abs() < 1e-6 {
-            AxisPosition::Master
-        } else {
-            AxisPosition::BetweenMasters
-        };
-        let axis_for_cb = axis_name.clone();
-        rows.push(Row::Slider {
-            caption: axis_name,
-            min,
-            max,
-            value: value.clamp(min, max),
-            on_change: std::sync::Arc::new(move |app, next| {
-                app.set_selected_smart_component_value(axis_for_cb.clone(), next);
-            }),
-            options: SliderOptions {
-                step: Some(1.0),
-                readout: Some(format!("{:.0}", value.round())),
-                axis_position: Some(axis_position),
-                ..Default::default()
-            },
-        });
+        rows.push(
+            Row::Secondary {
+                text: "Reset Smart Axes".into(),
+                on_click: click(Workspace::reset_selected_smart_component_values),
+            }
+            .enabled(any_overridden),
+        );
     }
-    rows.push(Row::ButtonRow([
-        RowButton::new("Open Base", Workspace::open_selected_component_base),
-        RowButton::new(
-            "Reset Axes",
-            Workspace::reset_selected_smart_component_values,
-        )
-        .enabled(any_overridden),
-    ]));
-    Some(Group::new("Smart Component", rows))
+    Some(Group::new("", rows))
 }
 
 /// Paired family switcher and shared `STAT` checker for `gftools` `config.yaml` families.
@@ -175,6 +191,16 @@ fn family_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>>
                 "+{} more findings",
                 report.issues.len() - MAX_SHOWN
             )));
+        }
+        if report
+            .issues
+            .iter()
+            .any(|issue| issue.code.contains("stat"))
+        {
+            rows.push(Row::Secondary {
+                text: "Generate Paired STAT in config.yaml".into(),
+                on_click: click(Workspace::write_paired_family_stat),
+            });
         }
     }
     Some(recipes::section_of(app, "Family", "Family", vec![Group::new("", rows)]).mount())
@@ -371,7 +397,7 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         recipes::panel_stack((
             (editing && app.tool == Tool::Pen).then(|| pen_section(app)),
             editing
-                .then(|| smart_component_group(app))
+                .then(|| component_group(app))
                 .flatten()
                 .map(|group| {
                     recipes::section_of(app, "Component", "Component", vec![group]).mount()

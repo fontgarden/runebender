@@ -217,15 +217,31 @@ impl EditorWidget {
                             .with_alpha(pal.opacity.underlay),
                     )
                     .draw();
-                let label = format!("{:+.0}", sort.spacing_before);
-                let size = pal.typography.body_size;
-                if band.width() >= text_label::width(&label, size) + 4.0 {
+                let suffix = if sort.kern_exception { "!" } else { "" };
+                let label = format!("{:+.0}{suffix}", sort.spacing_before);
+                let label_ink = if sort.kern_exception {
+                    pal.role("warning")
+                } else {
+                    pal.text
+                };
+                let body_size = pal.typography.body_size;
+                if band.width() >= text_label::width(&label, body_size) + 4.0 {
                     text_label::draw(
                         painter,
-                        Point::new(band.center().x, band.y0 + f64::from(size)),
+                        Point::new(band.center().x, band.y0 + f64::from(body_size)),
                         &label,
-                        size,
-                        pal.text,
+                        body_size,
+                        label_ink,
+                        Anchor::Middle,
+                    );
+                } else if self.tool == Tool::Text && mark >= 2.0 {
+                    let caption_size = pal.typography.caption_size;
+                    text_label::draw(
+                        painter,
+                        Point::new(band.center().x, band.y0 + f64::from(caption_size)),
+                        &label,
+                        caption_size,
+                        label_ink,
                         Anchor::Middle,
                     );
                 }
@@ -818,6 +834,13 @@ impl EditorWidget {
                     .draw();
             }
         }
+        for corner in &self.underlay.corner_previews {
+            let outline = affine * (**corner).clone();
+            painter.fill(&outline, pal.component_fill()).draw();
+            painter
+                .stroke(&outline, &Stroke::new(pal.stroke), pal.role("pathStroke"))
+                .draw();
+        }
     }
 
     pub(super) fn comb_samples(&mut self) -> Vec<Vec<CombSample>> {
@@ -1022,6 +1045,29 @@ impl EditorWidget {
                         label_size,
                         label_color,
                         Anchor::Middle,
+                    );
+                }
+            }
+            if !self.underlay.interpolation_kinks.is_empty() {
+                let kink_color = pal.role("continuityKink");
+                let offset = widths.contour_label_offset(self.view.continuity);
+                let ring_r = widths.scale * PointKind::Smooth.radius() + widths.ring * 2.0;
+                for &kink_pos in &self.underlay.interpolation_kinks {
+                    let screen = affine * kink_pos;
+                    painter
+                        .stroke(
+                            Circle::new(screen, ring_r),
+                            &Stroke::new(widths.ring),
+                            kink_color,
+                        )
+                        .draw();
+                    text_label::draw(
+                        painter,
+                        Point::new(screen.x + offset, screen.y - offset),
+                        "kink",
+                        label_size,
+                        kink_color,
+                        Anchor::Start,
                     );
                 }
             }

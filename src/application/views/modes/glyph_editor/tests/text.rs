@@ -520,3 +520,86 @@ fn option_drag_in_text_moves_teh_toward_reh_and_commits_one_snapped_group_pair()
     );
     assert!(harness.pop_action::<EditorEvent>().is_none());
 }
+
+#[test]
+fn text_line_keyboard_nudges_sidebearings_splits_exceptions_and_resets_pairs() {
+    use masonry::core::keyboard::Modifiers;
+
+    let mut editor = widget();
+    let mut text = crate::application::controller::features::text::TextState::test_buffer();
+    text.buffer = runebender::text::buffer::TextBuffer::new();
+    text.buffer.insert_glyph("A", Some('A'), 600.0);
+    text.buffer.insert_glyph("V", Some('V'), 600.0);
+    text.buffer.set_kerning_model(
+        serde_json::from_value(serde_json::json!({
+            "groups": {"public.kern1.A": ["A"], "public.kern2.V": ["V"]},
+            "rightGroups": {"A": "public.kern1.A"},
+            "leftGroups": {"V": "public.kern2.V"},
+            "kerning": {"public.kern1.A": {"public.kern2.V": -30}}
+        }))
+        .unwrap(),
+    );
+    // Caret sits between A (index 0) and V (index 1).
+    text.buffer.set_cursor(1);
+    editor.text = Some(text);
+    editor.tool = Tool::Text;
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (786, 510));
+    harness.focus_on(Some(harness.root_id()));
+
+    // Ctrl+Shift+Right nudges LSB by +10u.
+    harness.process_text_event(TextEvent::Keyboard(
+        masonry::core::keyboard::KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::ArrowRight),
+            modifiers: Modifiers::CONTROL | Modifiers::SHIFT,
+            ..Default::default()
+        },
+    ));
+    assert!(matches!(
+        harness.pop_action::<EditorEvent>(),
+        Some((EditorEvent::NudgeSidebearing { left: true, delta }, _)) if delta == 10.0
+    ));
+
+    // Meta+Left nudges RSB by -1u.
+    harness.process_text_event(TextEvent::Keyboard(
+        masonry::core::keyboard::KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::ArrowLeft),
+            modifiers: Modifiers::META,
+            ..Default::default()
+        },
+    ));
+    assert!(matches!(
+        harness.pop_action::<EditorEvent>(),
+        Some((EditorEvent::NudgeSidebearing { left: false, delta }, _)) if delta == -1.0
+    ));
+
+    // Alt+ArrowDown splits the group pair into a glyph exception at the current -30 value.
+    harness.process_text_event(TextEvent::Keyboard(
+        masonry::core::keyboard::KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::ArrowDown),
+            modifiers: Modifiers::ALT,
+            ..Default::default()
+        },
+    ));
+    assert!(matches!(
+        harness.pop_action::<EditorEvent>(),
+        Some((EditorEvent::KernPair(a, b, -30.0), _)) if a == "A" && b == "V"
+    ));
+
+    // Alt+Backspace removes the active resolved pair.
+    harness.process_text_event(TextEvent::Keyboard(
+        masonry::core::keyboard::KeyboardEvent {
+            state: KeyState::Down,
+            key: Key::Named(NamedKey::Backspace),
+            modifiers: Modifiers::ALT,
+            ..Default::default()
+        },
+    ));
+    assert!(matches!(
+        harness.pop_action::<EditorEvent>(),
+        Some((EditorEvent::RemoveKernPair(a, b), _)) if a == "public.kern1.A" && b == "public.kern2.V"
+    ));
+}

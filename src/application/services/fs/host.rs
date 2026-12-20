@@ -498,6 +498,8 @@ impl Workspace {
             reference_layers: std::collections::HashSet::new(),
             visible_layers: std::collections::BTreeSet::new(),
             show_all_masters: false,
+            edit_all_masters: false,
+            live_instance_strip: false,
             sample_index: 0,
             graph: graph::GraphState::default(),
             #[cfg(unix)]

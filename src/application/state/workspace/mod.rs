@@ -705,6 +705,12 @@ pub(crate) struct Workspace {
         std::collections::BTreeSet<runebender::font::variable::GlyphLayerAddress>,
     /// Whether every non-active master is shown as a reference outline.
     pub(crate) show_all_masters: bool,
+    /// When enabled, compatible point, anchor, and width edits on the active master mirror across
+    /// all structurally compatible masters in one undoable edit.
+    pub(crate) edit_all_masters: bool,
+    /// Show a realtime 7-step interpolated progression strip across the primary axis in the bottom
+    /// preview strip during ordinary drawing.
+    pub(crate) live_instance_strip: bool,
     /// Current built-in proof string selected from the View menu.
     pub(crate) sample_index: usize,
     /// The nodes file, the files beside the font, and a run.

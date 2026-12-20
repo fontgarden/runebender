@@ -493,9 +493,30 @@ pub(crate) fn axes_section(app: &Workspace) -> Option<impl WidgetView<Workspace>
     let winding_mismatch = in_editor
         .then(|| app.font.winding_mismatch_detail(&app.session.glyph_name))
         .flatten();
+    let kink_detail = in_editor
+        .then(|| app.font.interpolation_kink_detail(&app.session.glyph_name))
+        .flatten();
     let mut groups = vec![Group::new("", rows)];
-    if mismatch.is_some() || winding_mismatch.is_some() {
+    if in_editor && app.font.master_count() > 1 {
+        groups.push(Group::new(
+            "Multi-Master",
+            vec![
+                Row::Toggle {
+                    caption: "Edit Across Masters".into(),
+                    checked: app.edit_all_masters,
+                    on_toggle: Arc::new(|app, checked| app.edit_all_masters = checked),
+                },
+                Row::Toggle {
+                    caption: "Live Instance Strip".into(),
+                    checked: app.live_instance_strip,
+                    on_toggle: Arc::new(|app, checked| app.live_instance_strip = checked),
+                },
+            ],
+        ));
+    }
+    if mismatch.is_some() || winding_mismatch.is_some() || kink_detail.is_some() {
         let mut compat_rows = Vec::new();
+        let has_structural_or_winding = mismatch.is_some() || winding_mismatch.is_some();
         if let Some(text) = mismatch {
             compat_rows.push(Row::Prose {
                 text,
@@ -517,10 +538,32 @@ pub(crate) fn axes_section(app: &Workspace) -> Option<impl WidgetView<Workspace>
                 tone: Tone::Warning,
             });
         }
-        compat_rows.push(Row::Secondary {
-            text: "Correct Directions (All Masters)".into(),
-            on_click: click(Workspace::command_correct_directions_all_masters),
-        });
+        if has_structural_or_winding
+            && app
+                .font
+                .masters_share_contour_count(&app.session.glyph_name)
+        {
+            compat_rows.push(Row::Secondary {
+                text: "Match Contours to Active Master".into(),
+                on_click: click(Workspace::command_match_contours_to_active_master),
+            });
+        }
+        if let Some(text) = kink_detail {
+            compat_rows.push(Row::Prose {
+                text,
+                tone: Tone::Warning,
+            });
+            compat_rows.push(Row::Secondary {
+                text: "Fix Interpolation Kinks".into(),
+                on_click: click(Workspace::command_fix_interpolation_kinks),
+            });
+        }
+        if has_structural_or_winding {
+            compat_rows.push(Row::Secondary {
+                text: "Correct Directions (All Masters)".into(),
+                on_click: click(Workspace::command_correct_directions_all_masters),
+            });
+        }
         compat_rows.push(Row::Toggle {
             caption: "Show All Masters".into(),
             checked: app.show_all_masters,
@@ -618,6 +661,39 @@ pub(crate) fn shaping_section(app: &Workspace) -> impl WidgetView<Workspace> + u
             },
         ],
     )];
+    if matches!(app.mode, Mode::Editor(_)) {
+        const CONTEXTS: [(&str, &str); 5] = [
+            ("nn·oo", "nn?nn oo?oo"),
+            ("HH·OO", "HH?HH OO?OO"),
+            ("nn?oo", "nn?oo"),
+            ("HH?OO", "HH?OO"),
+            ("00?00", "00?00"),
+        ];
+        let is_arabic = app
+            .font
+            .index_of(&app.session.glyph_name)
+            .and_then(|index| app.font.glyphs.get(index))
+            .and_then(|glyph| glyph.codepoint)
+            .is_some_and(|ch| !runebender::text::contexts::joining_forms(ch).is_empty());
+        let mut labels: Vec<String> = CONTEXTS.iter().map(|(label, _)| (*label).into()).collect();
+        let mut templates: Vec<&'static str> = CONTEXTS.iter().map(|(_, tpl)| *tpl).collect();
+        if is_arabic {
+            labels.push("Arabic".into());
+            templates.push("ARABIC");
+        }
+        groups.push(Group::new(
+            "Spacing Context",
+            vec![Row::Chips {
+                items: labels,
+                chosen: None,
+                on_pick: Arc::new(move |app, index| {
+                    if let Some(&template) = templates.get(index) {
+                        app.apply_spacing_context(template);
+                    }
+                }),
+            }],
+        ));
+    }
     if !app.collapsed.contains("Shaping") {
         let live = app.font.live_layout(&app.axis_values);
         let options = shaping_font_options(app, live.options());
@@ -821,13 +897,69 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
             }),
         ),
     ];
-    section_of(
-        app,
-        "Path Operations",
-        "Path Operations",
-        vec![Group::new("", rows)],
-    )
-    .mount()
+    let mut groups = vec![Group::new("", rows)];
+    let available_corners: Vec<String> = app
+        .font
+        .glyphs
+        .iter()
+        .filter(|g| {
+            runebender::font::model::corner_components::is_corner_or_cap_glyph_name(&g.name)
+        })
+        .map(|g| g.name.clone())
+        .collect();
+    let attached_corners = app
+        .session
+        .current_layer()
+        .map(|layer| layer.corner_components())
+        .unwrap_or_default();
+    if !available_corners.is_empty() || !attached_corners.is_empty() {
+        let mut corner_rows = Vec::new();
+        if !attached_corners.is_empty() {
+            let items = attached_corners
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let flipped = if item.scale.0 < 0.0 { " · flip" } else { "" };
+                    ActionItem {
+                        name: item.name.clone(),
+                        detail: format!("c{} p{}{flipped}", item.contour_index, item.point_index),
+                        selected: false,
+                        on_click: click(move |app| app.flip_corner_component(index)),
+                        action: Some(ActionIcon {
+                            icon: "close",
+                            label: "Remove Corner Component".into(),
+                            on_click: click(move |app| app.remove_corner_component(index)),
+                        }),
+                    }
+                })
+                .collect();
+            corner_rows.push(Row::ActionList(items));
+        }
+        if !available_corners.is_empty() && app.selected_on_curve_location().is_some() {
+            let choices = available_corners.clone();
+            corner_rows.push(Row::Dropdown {
+                key: "Attach Corner Component",
+                caption: "Attach".into(),
+                choices: available_corners,
+                chosen: None,
+                on_pick: Arc::new(move |app, index| {
+                    if let Some(name) = choices.get(index) {
+                        app.attach_corner_component_to_selected(name.clone());
+                    }
+                }),
+            });
+        }
+        if !attached_corners.is_empty() {
+            corner_rows.push(Row::Secondary {
+                text: "Decompose Corner / Cap".into(),
+                on_click: click(Workspace::command_decompose_corner_components),
+            });
+        }
+        if !corner_rows.is_empty() {
+            groups.push(Group::new("Corner & Cap", corner_rows));
+        }
+    }
+    section_of(app, "Path Operations", "Path Operations", groups).mount()
 }
 
 /// The LSB/RSB text-buffer strings for a session.

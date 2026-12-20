@@ -137,6 +137,9 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
             modes::glyph_editor::EditorEvent::MetricsKey(slot, key) => {
                 app.set_metrics_key_from_buf(slot, &key);
             }
+            modes::glyph_editor::EditorEvent::NudgeSidebearing { left, delta } => {
+                app.nudge_sidebearing(left, delta);
+            }
             modes::glyph_editor::EditorEvent::RemoveKernPair(a, b) => app.delete_kern_pair(&a, &b),
             modes::glyph_editor::EditorEvent::PreviewKern(gap) => app.preview.proof_drag_gap = gap,
             modes::glyph_editor::EditorEvent::KernPair(first, second, value) => {

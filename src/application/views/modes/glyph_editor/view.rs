@@ -154,6 +154,8 @@ pub(crate) struct Underlay {
     pub brush_candidate: Option<Arc<kurbo::BezPath>>,
     /// Live preview of an uncommitted `Offset ±` or `Stroke` operation on the open glyph.
     pub offset_preview: Option<Arc<kurbo::BezPath>>,
+    /// Live outlines of attached Glyphs-style `_corner.*` and `_cap.*` components.
+    pub corner_previews: Vec<Arc<kurbo::BezPath>>,
     /// The picture placed behind the glyph, such as a page of calligraphy to trace.
     pub image: Option<PlacedImage>,
     /// Font-wide (global) and glyph-local UFO guidelines.
@@ -162,6 +164,8 @@ pub(crate) struct Underlay {
     pub alignment_zones: Vec<(f64, f64)>,
     /// Whether this glyph has structural or contour-winding incompatibility across masters.
     pub incompatible: bool,
+    /// Smooth-node coordinates on the active master with cross-master interpolation kinks.
+    pub interpolation_kinks: Vec<Point>,
     /// Authored `(vertical_advance, vertical_origin)` when set for CJKV vertical layout.
     pub vertical_metrics: Option<(f64, Option<f64>)>,
     /// Show the CJKV em-box and ICF optical reference guides on the edit canvas.
