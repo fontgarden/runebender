@@ -123,7 +123,7 @@ fn page_bounds(
     (page, page_count, start, end)
 }
 
-/// Kerning: filter, Exceptions toggle, pair editor, and paginated pair list with exception badges.
+/// Kerning: filter, Exceptions toggle, pair editor, paginated pair list, pair queue, and hygiene.
 pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     if app.collapsed.contains("Kerning") {
         return section_of(app, "Kerning", "Kerning", Vec::new()).mount();
@@ -341,7 +341,57 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
         summary.push_str(&format!(" · {exception_count} {exc_noun}"));
     }
     rows.push(Row::meta(summary));
-    section_of(app, "Kerning", "Kerning", vec![Group::new("", rows)]).mount()
+
+    let queue = runebender::analysis::kerning_audit::default_kerning_pair_queue(&app.font.project);
+    let has_queue = !queue.is_empty();
+    let queue_status = if has_queue {
+        let index = app.inspector.kerning_queue_index % queue.len();
+        let pair = &queue[index];
+        let pair_label = if pair.first.chars().count() == 1 && pair.second.chars().count() == 1 {
+            format!("{}{}", pair.first, pair.second)
+        } else {
+            format!("{} {}", pair.first, pair.second)
+        };
+        format!("{pair_label} · {} / {}", index + 1, queue.len())
+    } else {
+        "No curated pairs in this font".into()
+    };
+    let queue_group = Group::new(
+        "Pair Queue",
+        vec![
+            Row::meta(queue_status),
+            Row::ButtonRow([
+                RowButton::new("Prev", |app| app.kerning_queue_step(-1)).enabled(queue.len() > 1),
+                RowButton::new("Next", |app| app.kerning_queue_step(1)).enabled(queue.len() > 1),
+            ]),
+            Row::Secondary {
+                text: "Open Pair in Text".into(),
+                on_click: click(Workspace::kerning_queue_open_in_text),
+            }
+            .enabled(has_queue),
+        ],
+    );
+
+    let mut hygiene_rows = vec![Row::Secondary {
+        text: "Audit Kerning".into(),
+        on_click: click(Workspace::command_audit_kerning),
+    }];
+    if let Some(note) = app.inspector.kerning_audit_note.clone() {
+        hygiene_rows.push(Row::meta(note));
+    }
+    hygiene_rows.push(Row::ButtonRow([
+        RowButton::new("Compress", Workspace::command_compress_redundant_kerning),
+        RowButton::new("Purge Zeros", Workspace::command_purge_zero_kerning),
+    ]));
+    let hygiene_group = Group::new("Kerning Hygiene", hygiene_rows);
+
+    section_of(
+        app,
+        "Kerning",
+        "Kerning",
+        vec![Group::new("", rows), queue_group, hygiene_group],
+    )
+    .mount()
 }
 
 /// Groups: a creation field, filter, paginated kerning groups, and expandable members.

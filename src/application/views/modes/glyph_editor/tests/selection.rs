@@ -635,3 +635,351 @@ fn lasso_selects_enclosed_point_without_editing_outline() {
         assert_eq!(projected_glyph(&root.widget.session), original);
     });
 }
+
+fn move_pointer_with(
+    harness: &mut TestHarness<EditorWidget>,
+    at: Point,
+    modifiers: masonry::core::keyboard::Modifiers,
+) {
+    harness.process_pointer_event(PointerEvent::Move(PointerUpdate {
+        pointer: PRIMARY_MOUSE,
+        current: PointerState {
+            position: PhysicalPosition::new(at.x, at.y),
+            modifiers,
+            ..PointerState::default()
+        },
+        coalesced: vec![],
+        predicted: vec![],
+    }));
+}
+
+fn unit_zoom_affine(harness: &mut TestHarness<EditorWidget>) -> Affine {
+    harness.edit_root_widget(|root| {
+        root.widget.session.viewport.zoom = 1.0;
+        root.widget.session.viewport.offset = kurbo::Vec2::new(120.0, 560.0);
+        root.widget.glyph_affine()
+    })
+}
+
+#[test]
+fn shift_drag_constrains_point_movement_to_axis_and_diagonal() {
+    use masonry::core::keyboard::Modifiers;
+    use norad::PointType::Line;
+
+    let mut editor = widget();
+    editor.session = session_with(&[
+        (100.0, 200.0, Line),
+        (400.0, 200.0, Line),
+        (400.0, 400.0, Line),
+        (100.0, 400.0, Line),
+    ]);
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (800, 720));
+    let affine = unit_zoom_affine(&mut harness);
+
+    harness.mouse_move(affine * Point::new(100.0, 200.0));
+    harness.mouse_button_press(Some(PointerButton::Primary));
+
+    // Shallow angle locks horizontally.
+    move_pointer_with(
+        &mut harness,
+        affine * Point::new(160.0, 212.0),
+        Modifiers::SHIFT,
+    );
+    harness.edit_root_widget(|root| {
+        assert_eq!(
+            root.widget.session.points()[0].point,
+            Point::new(160.0, 200.0),
+            "Shift constrains shallow drags to horizontal motion"
+        );
+    });
+
+    // Steep angle locks vertically.
+    move_pointer_with(
+        &mut harness,
+        affine * Point::new(110.0, 270.0),
+        Modifiers::SHIFT,
+    );
+    harness.edit_root_widget(|root| {
+        assert_eq!(
+            root.widget.session.points()[0].point,
+            Point::new(100.0, 270.0),
+            "Shift constrains steep drags to vertical motion"
+        );
+    });
+
+    // Mid-quadrant angle locks to 45 degrees.
+    move_pointer_with(
+        &mut harness,
+        affine * Point::new(160.0, 240.0),
+        Modifiers::SHIFT,
+    );
+    harness.edit_root_widget(|root| {
+        assert_eq!(
+            root.widget.session.points()[0].point,
+            Point::new(150.0, 250.0),
+            "Shift constrains diagonal drags to 45-degree motion"
+        );
+    });
+
+    harness.mouse_button_release(Some(PointerButton::Primary));
+    harness.edit_root_widget(|root| {
+        assert!(
+            root.widget.snap_guides.is_empty(),
+            "releasing a point drag clears snap guides"
+        );
+    });
+}
+
+#[test]
+fn smart_snap_drag_snaps_to_baseline_and_x_height_and_populates_snap_guides() {
+    use masonry::core::keyboard::Modifiers;
+    use norad::PointType::Line;
+    use runebender::outline::point_ops::SnapGuide;
+
+    let mut editor = widget();
+    editor.session = session_with(&[
+        (100.0, 460.0, Line),
+        (350.0, 460.0, Line),
+        (350.0, 250.0, Line),
+        (100.0, 250.0, Line),
+    ]);
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (800, 720));
+    let affine = unit_zoom_affine(&mut harness);
+
+    harness.mouse_move(affine * Point::new(100.0, 460.0));
+    harness.mouse_button_press(Some(PointerButton::Primary));
+
+    // Drag within 6 px of x-height (500).
+    harness.mouse_move(affine * Point::new(115.0, 497.0));
+    harness.edit_root_widget(|root| {
+        assert_eq!(
+            root.widget.session.points()[0].point,
+            Point::new(115.0, 500.0),
+            "dragging within 6 px snaps y to x-height"
+        );
+        assert_eq!(
+            root.widget.snap_guides,
+            vec![SnapGuide {
+                horizontal: true,
+                coord: 500.0,
+                label: Some("x-height".to_owned()),
+            }],
+            "snapping to x-height records a labeled horizontal snap guide"
+        );
+    });
+
+    // Drag within 6 px of baseline (0).
+    harness.mouse_move(affine * Point::new(115.0, 3.0));
+    harness.edit_root_widget(|root| {
+        assert_eq!(
+            root.widget.session.points()[0].point,
+            Point::new(115.0, 0.0),
+            "dragging within 6 px snaps y to baseline"
+        );
+        assert_eq!(
+            root.widget.snap_guides,
+            vec![SnapGuide {
+                horizontal: true,
+                coord: 0.0,
+                label: Some("baseline".to_owned()),
+            }],
+            "snapping to baseline records a labeled horizontal snap guide"
+        );
+    });
+
+    // Holding Alt suppresses smart snapping and clears snap guides.
+    move_pointer_with(
+        &mut harness,
+        affine * Point::new(115.0, 497.0),
+        Modifiers::ALT,
+    );
+    harness.edit_root_widget(|root| {
+        assert_eq!(
+            root.widget.session.points()[0].point,
+            Point::new(115.0, 497.0),
+            "holding Alt bypasses smart snapping"
+        );
+        assert!(
+            root.widget.snap_guides.is_empty(),
+            "holding Alt clears active snap guides"
+        );
+    });
+
+    harness.mouse_button_release(Some(PointerButton::Primary));
+    harness.edit_root_widget(|root| {
+        assert!(
+            root.widget.snap_guides.is_empty(),
+            "ending a drag leaves no active snap guides"
+        );
+    });
+}
+
+#[test]
+fn tunni_line_drag_adjusts_cubic_handles_symmetrically_and_double_click_balances() {
+    use norad::PointType::{Curve, Line, OffCurve};
+
+    let mut editor = widget();
+    editor.session = session_with(&[
+        (0.0, 100.0, Line),
+        (110.0, 100.0, OffCurve),
+        (200.0, 55.0, OffCurve),
+        (200.0, 0.0, Curve),
+        (0.0, 0.0, Line),
+    ]);
+    let start_id = editor.session.points()[0].id;
+    editor.session.selection = HashSet::from([start_id]);
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (800, 720));
+    let affine = unit_zoom_affine(&mut harness);
+
+    // Drag the Tunni midpoint outward along its normal by (10, 20).
+    let midpoint = Point::new(155.0, 77.5);
+    harness.mouse_move(affine * midpoint);
+    harness.mouse_button_press(Some(PointerButton::Primary));
+    harness.mouse_move(affine * (midpoint + kurbo::Vec2::new(10.0, 20.0)));
+    harness.edit_root_widget(|root| {
+        assert!(
+            matches!(root.widget.drag, Drag::Tunni { .. }),
+            "pressing the Tunni midpoint starts a Tunni drag"
+        );
+        let pts = root.widget.session.points();
+        assert_eq!(pts[0].point, Point::new(0.0, 100.0), "p0 stays fixed");
+        assert_eq!(pts[3].point, Point::new(200.0, 0.0), "p3 stays fixed");
+        assert_eq!(
+            pts[1].point,
+            Point::new(160.0, 100.0),
+            "first handle scales symmetrically along its tangent"
+        );
+        assert_eq!(
+            pts[2].point,
+            Point::new(200.0, 80.0),
+            "second handle scales symmetrically along its tangent"
+        );
+    });
+    harness.mouse_button_release(Some(PointerButton::Primary));
+    harness.edit_root_widget(|root| {
+        assert!(
+            matches!(root.widget.drag, Drag::None),
+            "releasing ends the Tunni drag"
+        );
+        assert!(
+            root.widget.session.pending_canonical.is_some(),
+            "committing a Tunni drag stages a canonical edit"
+        );
+    });
+
+    // Double-clicking the Tunni midpoint balances an uneven cubic segment.
+    let mut unbalanced = widget();
+    unbalanced.session = session_with(&[
+        (0.0, 100.0, Line),
+        (80.0, 100.0, OffCurve),
+        (200.0, 20.0, OffCurve),
+        (200.0, 0.0, Curve),
+        (0.0, 0.0, Line),
+    ]);
+    let unbalanced_start = unbalanced.session.points()[0].id;
+    unbalanced.session.selection = HashSet::from([unbalanced_start]);
+    let mut balance_harness =
+        TestHarness::create_with_size(default_property_set(), unbalanced.prepare(), (800, 720));
+    let balance_affine = unit_zoom_affine(&mut balance_harness);
+    double_click(
+        &mut balance_harness,
+        balance_affine * Point::new(140.0, 60.0),
+    );
+    balance_harness.edit_root_widget(|root| {
+        let pts = root.widget.session.points();
+        assert_eq!(
+            pts[1].point,
+            Point::new(60.0, 100.0),
+            "double-clicking the Tunni midpoint balances c1"
+        );
+        assert_eq!(
+            pts[2].point,
+            Point::new(200.0, 30.0),
+            "double-clicking the Tunni midpoint balances c2"
+        );
+        assert!(
+            root.widget.session.pending_canonical.is_some(),
+            "balancing from the Tunni midpoint stages a canonical edit"
+        );
+    });
+}
+
+#[test]
+fn dragging_cubic_curve_interior_reshapes_handles_and_keeps_endpoints_fixed() {
+    use kurbo::ParamCurve as _;
+    use norad::PointType::{Curve, Line, OffCurve};
+
+    let mut editor = widget();
+    editor.session = session_with(&[
+        (0.0, 0.0, Line),
+        (0.0, 200.0, OffCurve),
+        (300.0, 200.0, OffCurve),
+        (300.0, 0.0, Curve),
+    ]);
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (800, 720));
+    let affine = unit_zoom_affine(&mut harness);
+    let curve_mid = Point::new(150.0, 150.0);
+
+    // Clicking without dragging selects the cubic segment's points without editing.
+    harness.mouse_move(affine * curve_mid);
+    harness.mouse_button_press(Some(PointerButton::Primary));
+    harness.mouse_button_release(Some(PointerButton::Primary));
+    harness.edit_root_widget(|root| {
+        assert_eq!(
+            root.widget.session.selection.len(),
+            4,
+            "clicking a cubic segment selects all four of its points"
+        );
+        assert!(
+            root.widget.session.pending_canonical.is_none(),
+            "clicking without dragging does not stage an edit"
+        );
+    });
+
+    // Dragging the curve midpoint up by 30 units shifts both handles up by 40 units.
+    harness.mouse_move(affine * curve_mid);
+    harness.mouse_button_press(Some(PointerButton::Primary));
+    harness.edit_root_widget(|root| {
+        assert!(
+            matches!(root.widget.drag, Drag::CurveReshape { .. }),
+            "pressing a cubic curve interior starts a direct curve-reshape drag"
+        );
+    });
+    harness.mouse_move(affine * (curve_mid + kurbo::Vec2::new(0.0, 30.0)));
+    harness.edit_root_widget(|root| {
+        let pts = root.widget.session.points();
+        assert_eq!(pts[0].point, Point::new(0.0, 0.0), "p0 stays fixed");
+        assert_eq!(pts[3].point, Point::new(300.0, 0.0), "p3 stays fixed");
+        assert_eq!(
+            pts[1].point,
+            Point::new(0.0, 240.0),
+            "c1 shifts to reshape the curve through the dragged point"
+        );
+        assert_eq!(
+            pts[2].point,
+            Point::new(300.0, 240.0),
+            "c2 shifts to reshape the curve through the dragged point"
+        );
+        let eval_mid =
+            kurbo::CubicBez::new(pts[0].point, pts[1].point, pts[2].point, pts[3].point).eval(0.5);
+        assert!(
+            eval_mid.distance(Point::new(150.0, 180.0)) < 1e-6,
+            "reshaped cubic passes through eval(t) + delta: {eval_mid:?}"
+        );
+    });
+    harness.mouse_button_release(Some(PointerButton::Primary));
+    harness.edit_root_widget(|root| {
+        assert!(
+            matches!(root.widget.drag, Drag::None),
+            "releasing finishes the curve-reshape drag"
+        );
+        assert!(
+            root.widget.session.pending_canonical.is_some(),
+            "committing a curve reshape stages a canonical edit"
+        );
+    });
+}

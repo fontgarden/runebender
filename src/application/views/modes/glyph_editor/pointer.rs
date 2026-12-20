@@ -125,6 +125,7 @@ impl EditorWidget {
                     && *button == Some(PointerButton::Primary)
                     && self.tool == Tool::Select
                     && self.hit_point(at).is_none()
+                    && self.hit_tunni_midpoint(at).is_none()
                     && let Some(event) = self.component_double_click(at)
                 {
                     ctx.submit_action::<EditorEvent>(event);
@@ -135,6 +136,7 @@ impl EditorWidget {
                 }
                 if state.count >= 2
                     && *button == Some(PointerButton::Primary)
+                    && self.hit_tunni_midpoint(at).is_none()
                     && let Some(text) = self.text.as_mut()
                 {
                     let design = self.session.viewport.screen_to_design(at);
@@ -270,6 +272,8 @@ impl EditorWidget {
                     | Drag::VerticalAdvanceLine { .. }
                     | Drag::Component { .. }
                     | Drag::Points { .. }
+                    | Drag::Tunni { .. }
+                    | Drag::CurveReshape { .. }
                     | Drag::Marquee { .. }
                     | Drag::Lasso { .. } => {
                         select::drag(self, ctx, at, glyph_design, glyph_affine, current);
@@ -313,6 +317,8 @@ impl EditorWidget {
                     Drag::Sketch { .. } => sketch::release(self, ctx),
                     Drag::Metaballs { .. } => metaball::release(self, ctx, cancelled),
                     Drag::Points { .. }
+                    | Drag::Tunni { .. }
+                    | Drag::CurveReshape { .. }
                     | Drag::Marquee { .. }
                     | Drag::Image { .. }
                     | Drag::Lasso { .. }

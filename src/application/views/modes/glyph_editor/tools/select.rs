@@ -16,6 +16,7 @@ pub(in super::super) fn press(
     state: &PointerState,
 ) {
     let shift = state.modifiers.shift();
+    editor.snap_guides.clear();
     if editor.tool == Tool::Select {
         let design = editor.screen_to_glyph_design(at);
         if editor.session.select_metaball_at(
@@ -35,6 +36,11 @@ pub(in super::super) fn press(
     }
     // Sidebearing lines (only when not near a point).
     let affine = editor.glyph_affine();
+    let tunni = (editor.tool == Tool::Select
+        && editor.hit_point(at).is_none()
+        && editor.hit_part_point(at).is_none())
+    .then(|| editor.hit_tunni_midpoint(at))
+    .flatten();
     let segment = (editor.tool == Tool::Select
         && editor.hit_point(at).is_none()
         && editor.hit_part_point(at).is_none())
@@ -49,6 +55,7 @@ pub(in super::super) fn press(
     let adv_x = (affine * Point::new(editor.session.advance(), 0.0)).x;
     let lsb_x = (affine * Point::new(0.0, 0.0)).x;
     if segment.is_none()
+        && tunni.is_none()
         && editor.hit_point(at).is_none()
         && editor.hit_part_point(at).is_none()
         && !editor.session.neural
@@ -96,6 +103,29 @@ pub(in super::super) fn press(
         editor.emit(ctx, false);
         return;
     }
+    if let Some(seg) = tunni {
+        if state.count >= 2 {
+            let changed = editor
+                .session
+                .balance_cubic_segment(seg.p0, seg.c1_id, seg.c1, seg.c2_id, seg.c2, seg.p3);
+            editor.emit(ctx, changed);
+            ctx.request_render();
+            return;
+        }
+        editor.session.begin_handle_pair_drag();
+        editor.drag = Drag::Tunni {
+            p0: seg.p0,
+            p3: seg.p3,
+            c1_id: seg.c1_id,
+            c2_id: seg.c2_id,
+            c1_orig: seg.c1,
+            c2_orig: seg.c2,
+            start: at,
+        };
+        ctx.request_cursor_icon_change();
+        ctx.request_render();
+        return;
+    }
     if editor.tool == Tool::Select && state.modifiers.alt() && editor.hit_point(at).is_none() {
         let position = editor.screen_to_glyph_design(at);
         let radius = HIT_RADIUS_PX / editor.session.viewport.zoom;
@@ -134,7 +164,7 @@ pub(in super::super) fn press(
         }
         None => {
             let design = editor.screen_to_glyph_design(at);
-            if let Some((segment, _)) = segment {
+            if let Some((segment, t)) = segment {
                 let ids = segment.point_ids();
                 if !shift {
                     editor.session.select_only(SelectionTarget::Nothing);
@@ -146,8 +176,35 @@ pub(in super::super) fn press(
                 } else {
                     editor.session.select_points(ids, true);
                 }
-                editor.session.begin_point_drag();
-                editor.drag = Drag::Points { start: at };
+                if !shift
+                    && let (
+                        runebender::font::DocumentSegmentEndpoint::Point(_),
+                        runebender::font::DocumentSegmentEndpoint::Point(_),
+                        [c1_id, c2_id],
+                        kurbo::PathSeg::Cubic(cubic),
+                    ) = (
+                        segment.start,
+                        segment.end,
+                        segment.controls.as_slice(),
+                        segment.seg,
+                    )
+                {
+                    editor.session.begin_handle_pair_drag();
+                    editor.drag = Drag::CurveReshape {
+                        p0: cubic.p0,
+                        p3: cubic.p3,
+                        c1_id: *c1_id,
+                        c2_id: *c2_id,
+                        c1_orig: cubic.p1,
+                        c2_orig: cubic.p2,
+                        t,
+                        start: at,
+                    };
+                    ctx.request_cursor_icon_change();
+                } else {
+                    editor.session.begin_point_drag();
+                    editor.drag = Drag::Points { start: at };
+                }
                 editor.emit(ctx, false);
                 ctx.request_render();
                 return;
@@ -255,15 +312,120 @@ pub(in super::super) fn drag(
             }
         }
         Drag::Points { start } => {
+            let start = *start;
             // Through the inverse, so a flipped or scaled component follows the
             // pointer too.
             let inverse = glyph_affine.inverse();
-            let delta = inverse * at - inverse * *start;
+            let start_design = inverse * start;
+            let raw_delta = inverse * at - start_design;
+            let shift = current.modifiers.shift();
+            let alt = current.modifiers.alt();
+            let mut delta = if shift {
+                runebender::outline::point_ops::constrain_delta_axis(raw_delta, true)
+            } else {
+                raw_delta
+            };
+            let mut guides = Vec::new();
+            if !alt {
+                let anchor = editor
+                    .session
+                    .point_drag_anchor(start_design)
+                    .unwrap_or(start_design);
+                let targets = editor.smart_snap_targets();
+                let tolerance = 6.0 / editor.session.viewport.zoom.max(1e-6);
+                if shift {
+                    // Keep the Shift-locked axis intact while allowing snaps along that axis.
+                    let lock_x_only = delta.y == 0.0 && delta.x != 0.0;
+                    let lock_y_only = delta.x == 0.0 && delta.y != 0.0;
+                    if lock_x_only || lock_y_only {
+                        let (snapped, candidate_guides) =
+                            runebender::outline::point_ops::smart_snap_delta(
+                                anchor, delta, &targets, tolerance,
+                            );
+                        if lock_x_only {
+                            delta.x = snapped.x;
+                            guides = candidate_guides
+                                .into_iter()
+                                .filter(|guide| !guide.horizontal)
+                                .collect();
+                        } else {
+                            delta.y = snapped.y;
+                            guides = candidate_guides
+                                .into_iter()
+                                .filter(|guide| guide.horizontal)
+                                .collect();
+                        }
+                    }
+                } else {
+                    let (snapped, candidate_guides) =
+                        runebender::outline::point_ops::smart_snap_delta(
+                            anchor, delta, &targets, tolerance,
+                        );
+                    delta = snapped;
+                    guides = candidate_guides;
+                }
+            }
+            let guides_changed = editor.snap_guides != guides;
+            editor.snap_guides = guides;
             let total = (delta.x, delta.y);
             // Option moves on-curve points without their handles.
-            let independent = current.modifiers.alt();
-            if editor.session.drag_points_to(total, independent) {
+            if editor.session.drag_points_to(total, alt) {
                 // Selected anchors move with the points, and marks in the line follow them.
+                editor.follow_gesture();
+                ctx.request_render();
+            } else if guides_changed {
+                ctx.request_render();
+            }
+        }
+        Drag::Tunni {
+            p0,
+            p3,
+            c1_id,
+            c2_id,
+            c1_orig,
+            c2_orig,
+            start,
+        } => {
+            let (p0, p3, c1_id, c2_id, c1_orig, c2_orig, start) =
+                (*p0, *p3, *c1_id, *c2_id, *c1_orig, *c2_orig, *start);
+            let inverse = glyph_affine.inverse();
+            let delta = inverse * at - inverse * start;
+            let (new_c1, new_c2) =
+                runebender::outline::curve_ops::drag_tunni_line(p0, c1_orig, c2_orig, p3, delta);
+            if editor
+                .session
+                .move_handle_pair_drag(c1_id, c2_id, new_c1, new_c2)
+            {
+                editor.follow_gesture();
+                ctx.request_render();
+            }
+        }
+        Drag::CurveReshape {
+            p0,
+            p3,
+            c1_id,
+            c2_id,
+            c1_orig,
+            c2_orig,
+            t,
+            start,
+        } => {
+            let (p0, p3, c1_id, c2_id, c1_orig, c2_orig, t, start) =
+                (*p0, *p3, *c1_id, *c2_id, *c1_orig, *c2_orig, *t, *start);
+            let inverse = glyph_affine.inverse();
+            let raw_delta = inverse * at - inverse * start;
+            let delta = if current.modifiers.shift() {
+                runebender::outline::point_ops::constrain_delta_axis(raw_delta, true)
+            } else {
+                raw_delta
+            };
+            let (new_c1, new_c2) = runebender::outline::curve_ops::reshape_cubic_segment(
+                p0, c1_orig, c2_orig, p3, t, delta,
+            );
+            if editor
+                .session
+                .move_handle_pair_drag(c1_id, c2_id, new_c1, new_c2)
+            {
                 editor.follow_gesture();
                 ctx.request_render();
             }
@@ -297,8 +459,35 @@ pub(in super::super) fn release(
                 editor.session.end_point_drag();
             }
             editor.drag = Drag::None;
+            editor.snap_guides.clear();
             editor.end_gesture(cancelled);
             editor.emit(ctx, !cancelled);
+        }
+        Drag::Tunni { .. } => {
+            let changed = if cancelled {
+                editor.session.cancel_handle_pair_drag();
+                false
+            } else {
+                editor.session.end_handle_pair_drag("tunni drag")
+            };
+            editor.drag = Drag::None;
+            editor.snap_guides.clear();
+            editor.end_gesture(cancelled);
+            ctx.request_cursor_icon_change();
+            editor.emit(ctx, changed);
+        }
+        Drag::CurveReshape { .. } => {
+            let changed = if cancelled {
+                editor.session.cancel_handle_pair_drag();
+                false
+            } else {
+                editor.session.end_handle_pair_drag("reshape curve")
+            };
+            editor.drag = Drag::None;
+            editor.snap_guides.clear();
+            editor.end_gesture(cancelled);
+            ctx.request_cursor_icon_change();
+            editor.emit(ctx, changed);
         }
         // A cancelled marquee leaves the selection as it was.
         Drag::Marquee { .. } if cancelled => {

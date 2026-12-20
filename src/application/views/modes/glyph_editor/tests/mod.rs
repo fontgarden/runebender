@@ -109,6 +109,7 @@ fn widget() -> EditorWidget {
         kern_alt_down: false,
         cursor_blink_elapsed_ns: 0,
         cursor_visible: true,
+        snap_guides: Vec::new(),
     }
 }
 

@@ -963,6 +963,7 @@ impl EditorWidget {
             for line in self.session.handle_lines() {
                 point_marker::paint_handle(painter, pal, affine * line);
             }
+            self.paint_tunni_lines(painter, pal, affine);
         }
         // Keep analysis lines above the handles and beneath their endpoint markers.
         self.paint_colorize(painter, pal, affine);
@@ -1338,8 +1339,90 @@ impl EditorWidget {
         }
     }
 
+    /// Paint the Tunni connector line and interactive midpoint dot for selected cubic segments.
+    fn paint_tunni_lines(&self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
+        if self.tool != Tool::Select || self.interp.is_some() {
+            return;
+        }
+        let widths = point_marker::widths(self.session.viewport.zoom);
+        let dot_radius = POINT_CORNER_RADIUS
+            * crate::application::design::INSPECTOR_PREVIEW_POINT_SCALE
+            * widths.scale;
+        let stroke = Stroke::new(DesignStroke::Hairline.px());
+        for seg in self.session.selected_cubic_segments() {
+            if seg.c1.distance(seg.c2) < 1e-6 {
+                continue;
+            }
+            let sc1 = affine * seg.c1;
+            let sc2 = affine * seg.c2;
+            let active = matches!(
+                self.drag,
+                Drag::Tunni { c1_id, c2_id, .. } if c1_id == seg.c1_id && c2_id == seg.c2_id
+            );
+            let line_color = if active {
+                pal.role("selection")
+            } else {
+                pal.handle_line
+            };
+            let dot_fill = if active {
+                pal.role("pointSelected")
+            } else {
+                pal.canvas
+            };
+            painter
+                .stroke(Line::new(sc1, sc2), &stroke, line_color)
+                .draw();
+            let mid = sc1.midpoint(sc2);
+            let dot = Circle::new(mid, dot_radius);
+            painter.fill(dot, dot_fill).draw();
+            painter.stroke(dot, &stroke, line_color).draw();
+        }
+    }
+
+    /// Paint active smart-snap alignment guides and any named metric labels.
+    fn paint_snap_guides(&self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
+        if self.snap_guides.is_empty() || self.interp.is_some() {
+            return;
+        }
+        let color = pal.role("selection");
+        let rule = DesignStroke::Hairline.px();
+        let label_size = pal.typography.caption_size;
+        let inset = crate::application::design::Space::Md.px();
+        let label_height = f64::from(label_size);
+        for guide in &self.snap_guides {
+            if guide.horizontal {
+                let sy = (affine * Point::new(0.0, guide.coord)).y;
+                painter.fill_rect(horizontal_rule_rect(0.0, self.size.width, sy, rule), color);
+                if let Some(label) = &guide.label {
+                    text_label::draw(
+                        painter,
+                        Point::new(inset, (sy - label_height).max(label_height)),
+                        label,
+                        label_size,
+                        color,
+                        Anchor::Start,
+                    );
+                }
+            } else {
+                let sx = (affine * Point::new(guide.coord, 0.0)).x;
+                painter.fill_rect(vertical_rule_rect(sx, 0.0, self.size.height, rule), color);
+                if let Some(label) = &guide.label {
+                    text_label::draw(
+                        painter,
+                        Point::new(sx + inset, inset + label_height),
+                        label,
+                        label_size,
+                        color,
+                        Anchor::Start,
+                    );
+                }
+            }
+        }
+    }
+
     /// Paint what the active tool and the current drag show over the glyph, in order.
     fn paint_tool_overlays(&mut self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
+        self.paint_snap_guides(painter, pal, affine);
         if (self.tool == Tool::Measure || (self.tool == Tool::Select && self.hover.is_some()))
             && self.interp.is_none()
         {

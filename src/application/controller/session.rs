@@ -90,6 +90,17 @@ pub(crate) struct PointView {
     pub start: bool,
 }
 
+/// One explicit cubic segment on the active layer, with stable handle identities and design positions.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CubicSegmentInfo {
+    pub p0: Point,
+    pub c1_id: PointId,
+    pub c1: Point,
+    pub c2_id: PointId,
+    pub c2: Point,
+    pub p3: Point,
+}
+
 /// Where a click would split a segment; see [`Session::segment_insert_at`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SegmentInsert {
@@ -153,6 +164,7 @@ pub(crate) struct Session {
     /// compatibility sync from the same widget-owned session.
     sync_rejected: bool,
     active_point_drag: Option<CanonicalPointDrag>,
+    active_handle_pair_drag: Option<CanonicalGesture>,
     active_component_drag: Option<CanonicalComponentDrag>,
     active_metric_drag: Option<CanonicalGesture>,
     active_metaball_drag: Option<CanonicalGesture>,
@@ -249,6 +261,7 @@ impl Session {
             pending_canonical_label: None,
             sync_rejected: false,
             active_point_drag: None,
+            active_handle_pair_drag: None,
             active_component_drag: None,
             active_metric_drag: None,
             active_metaball_drag: None,
@@ -316,6 +329,7 @@ impl Session {
             pending_canonical_label: None,
             sync_rejected: false,
             active_point_drag: None,
+            active_handle_pair_drag: None,
             active_component_drag: None,
             active_metric_drag: None,
             active_metaball_drag: None,
@@ -674,6 +688,11 @@ impl Session {
         self.active_point_drag
             .as_ref()
             .map(|drag| &drag.transaction)
+            .or_else(|| {
+                self.active_handle_pair_drag
+                    .as_ref()
+                    .map(|drag| &drag.transaction)
+            })
             .or_else(|| {
                 self.active_component_drag
                     .as_ref()
@@ -1135,6 +1154,7 @@ impl Session {
         self.pending_canonical_label = None;
         self.sync_rejected = false;
         self.active_point_drag = None;
+        self.active_handle_pair_drag = None;
         self.active_component_drag = None;
         self.active_metric_drag = None;
         self.active_metaball_drag = None;
@@ -1356,6 +1376,157 @@ impl Session {
             self.parts = drag.parts;
         }
         self.in_drag = false;
+    }
+
+    /// Original design position of the dragged point or anchor closest to `near`.
+    pub(crate) fn point_drag_anchor(&self, near: Point) -> Option<Point> {
+        let drag = self.active_point_drag.as_ref()?;
+        drag.origins
+            .iter()
+            .filter(|(id, _)| self.selection.contains(id))
+            .map(|(_, position)| *position)
+            .chain(drag.anchor_origins.iter().map(|(_, position)| *position))
+            .min_by(|a, b| a.distance(near).total_cmp(&b.distance(near)))
+    }
+
+    /// Explicit cubic segments whose endpoints or off-curve handles touch the selection.
+    pub(crate) fn selected_cubic_segments(&self) -> Vec<CubicSegmentInfo> {
+        if self.selection.is_empty() {
+            return Vec::new();
+        }
+        let Some(layer) = self.current_layer() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for hit in runebender::outline::segment_ops::ordinary_layer_segments(layer) {
+            if let (
+                DocumentSegmentEndpoint::Point(p0_id),
+                DocumentSegmentEndpoint::Point(p3_id),
+                [c1_id, c2_id],
+                kurbo::PathSeg::Cubic(cubic),
+            ) = (hit.start, hit.end, hit.controls.as_slice(), hit.seg)
+                && [p0_id, *c1_id, *c2_id, p3_id]
+                    .iter()
+                    .any(|id| self.selection.contains(id))
+            {
+                out.push(CubicSegmentInfo {
+                    p0: cubic.p0,
+                    c1_id: *c1_id,
+                    c1: cubic.p1,
+                    c2_id: *c2_id,
+                    c2: cubic.p2,
+                    p3: cubic.p3,
+                });
+            }
+        }
+        out
+    }
+
+    /// Begin a gesture that moves a cubic segment's two off-curve handles through one transaction.
+    pub(crate) fn begin_handle_pair_drag(&mut self) {
+        let Some(mut transaction) = self.canonical_base.clone() else {
+            return;
+        };
+        transaction.draft_mut().set_grid_spacing(self.grid_spacing);
+        self.active_handle_pair_drag = Some(CanonicalGesture {
+            transaction,
+            changed: false,
+        });
+        self.in_drag = true;
+    }
+
+    /// Preview moving a cubic segment's off-curve handles `c1` and `c2` to `new_c1` and `new_c2`.
+    pub(crate) fn move_handle_pair_drag(
+        &mut self,
+        c1: PointId,
+        c2: PointId,
+        new_c1: Point,
+        new_c2: Point,
+    ) -> bool {
+        if !new_c1.x.is_finite()
+            || !new_c1.y.is_finite()
+            || !new_c2.x.is_finite()
+            || !new_c2.y.is_finite()
+        {
+            return false;
+        }
+        let spacing = self.grid_spacing;
+        let snap = |p: Point| {
+            Point::new(
+                runebender::outline::point_ops::snap_to_spacing(p.x, spacing),
+                runebender::outline::point_ops::snap_to_spacing(p.y, spacing),
+            )
+        };
+        let target_c1 = snap(new_c1);
+        let target_c2 = snap(new_c2);
+        let Some(drag) = &mut self.active_handle_pair_drag else {
+            return false;
+        };
+        let Ok(moved_c1) = drag
+            .transaction
+            .draft_mut()
+            .set_point_position(c1, target_c1)
+        else {
+            return false;
+        };
+        let Ok(moved_c2) = drag
+            .transaction
+            .draft_mut()
+            .set_point_position(c2, target_c2)
+        else {
+            return false;
+        };
+        let moved = moved_c1 || moved_c2;
+        drag.changed |= moved;
+        moved
+    }
+
+    /// Finish a handle-pair gesture, staging its canonical transaction if either handle moved.
+    pub(crate) fn end_handle_pair_drag(&mut self, label: &'static str) -> bool {
+        self.in_drag = false;
+        if let Some(drag) = self.active_handle_pair_drag.take()
+            && drag.changed
+        {
+            self.pending_canonical = Some(drag.transaction);
+            self.pending_canonical_label = Some(label);
+            return true;
+        }
+        false
+    }
+
+    /// Discard an active handle-pair gesture without staging a canonical edit.
+    pub(crate) fn cancel_handle_pair_drag(&mut self) {
+        self.active_handle_pair_drag = None;
+        self.in_drag = false;
+    }
+
+    /// Balance one cubic segment's two off-curve handles using Tunni balancing.
+    pub(crate) fn balance_cubic_segment(
+        &mut self,
+        p0: Point,
+        c1_id: PointId,
+        c1: Point,
+        c2_id: PointId,
+        c2: Point,
+        p3: Point,
+    ) -> bool {
+        let Some((new_c1, new_c2)) = runebender::outline::curve_ops::balance(p0, c1, c2, p3) else {
+            return false;
+        };
+        let spacing = self.grid_spacing;
+        let snap = |p: Point| {
+            Point::new(
+                runebender::outline::point_ops::snap_to_spacing(p.x, spacing),
+                runebender::outline::point_ops::snap_to_spacing(p.y, spacing),
+            )
+        };
+        let target_c1 = snap(new_c1);
+        let target_c2 = snap(new_c2);
+        self.stage_canonical_edit("balance handles", |draft| {
+            let moved_c1 = draft.set_point_position(c1_id, target_c1)?;
+            let moved_c2 = draft.set_point_position(c2_id, target_c2)?;
+            Ok(moved_c1 || moved_c2)
+        })
     }
 
     /// The one selected anchor, when exactly one is selected.

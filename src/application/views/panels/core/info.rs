@@ -10,7 +10,7 @@ use crate::application::design::recipes::{
         AxisPosition, RowButton, SliderOptions, TextField, Tone, section_of_with_header_height,
     },
 };
-use crate::application::state::workspace::{Mode, Tool, Workspace};
+use crate::application::state::workspace::{Mode, Sort, Tool, Workspace};
 use crate::application::views::panels::glyph_editor_info::{
     compare_section, dimensions_section, features_section, groups_section, kerning_section,
     related_section,
@@ -410,8 +410,82 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 },
             ]);
         }
+        let target_glyph = if editing {
+            Some(app.session.glyph_name.clone())
+        } else {
+            app.selected
+                .and_then(|index| app.font.glyphs.get(index))
+                .map(|glyph| glyph.name.clone())
+        };
+        if !neural && let Some(glyph_name) = target_glyph {
+            let exported = app.font.glyph_is_exported(&glyph_name);
+            let revision = app.font.project.document_revision();
+            let prod_value = app
+                .inspector
+                .production_name_draft
+                .as_ref()
+                .filter(|(name, rev, _)| name == &glyph_name && *rev == revision)
+                .map_or_else(
+                    || {
+                        app.font
+                            .project
+                            .source_id(app.font.active())
+                            .and_then(|source| {
+                                app.font
+                                    .project
+                                    .document_glyph_production_name(source, &glyph_name)
+                            })
+                            .unwrap_or_default()
+                            .to_owned()
+                    },
+                    |(_, _, text)| text.clone(),
+                );
+            let export_glyph = glyph_name.clone();
+            let prod_change_glyph = glyph_name.clone();
+            let prod_commit_glyph = glyph_name;
+            fields.push(Row::Field {
+                caption: "Production Name",
+                placeholder: "Auto",
+                value: prod_value,
+                on_change: std::sync::Arc::new(move |app, value| {
+                    let rev = app.font.project.document_revision();
+                    app.inspector.production_name_draft =
+                        Some((prod_change_glyph.clone(), rev, value));
+                }),
+                on_enter: std::sync::Arc::new(move |app, value| {
+                    app.set_glyph_production_name(&prod_commit_glyph, value);
+                }),
+            });
+            fields.push(Row::Toggle {
+                caption: "Export Glyph".into(),
+                checked: exported,
+                on_toggle: std::sync::Arc::new(move |app, checked| {
+                    app.set_glyph_exported(&export_glyph, checked);
+                }),
+            });
+        }
         if !fields.is_empty() {
             groups.push(Group::new("", fields));
+        }
+        if !editing {
+            groups.push(Group::new(
+                "Sort",
+                vec![Row::Choice {
+                    options: vec!["Name".into(), "Unicode".into(), "Glyph Order".into()],
+                    chosen: match app.filters.sort {
+                        Sort::Name => 0,
+                        Sort::Unicode => 1,
+                        Sort::GlyphOrder => 2,
+                    },
+                    on_pick: std::sync::Arc::new(|app, index| {
+                        app.filters.sort = match index {
+                            1 => Sort::Unicode,
+                            2 => Sort::GlyphOrder,
+                            _ => Sort::Name,
+                        };
+                    }),
+                }],
+            ));
         }
         if show_multi_mark {
             groups.push(Group::new("Color", vec![mark_row(app)]));
@@ -544,7 +618,11 @@ mod tests {
                 inputs.push((widget.id(), input.area_pod().id()));
             }
         });
-        assert_eq!(inputs.len(), 3, "Glyph name, Width and Unicode");
+        assert_eq!(
+            inputs.len(),
+            4,
+            "Glyph name, Width, Unicode and Production name"
+        );
         let width = Length::px(app.palette.field_stroke);
         for (input, editor) in inputs {
             let rest = harness.get_widget_with_id(input);

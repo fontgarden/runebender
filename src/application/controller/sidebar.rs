@@ -96,6 +96,21 @@ impl Workspace {
             Sort::Unicode => {
                 out.sort_by_key(|c| c.codepoint.map(|cp| cp as u32).unwrap_or(u32::MAX));
             }
+            Sort::GlyphOrder => {
+                if let Some(source) = self.font.project.source_id(self.font.active())
+                    && let Some(order) = self.font.project.document_glyph_order(source)
+                {
+                    let mut rank = std::collections::HashMap::with_capacity(order.len());
+                    for (index, name) in order.into_iter().enumerate() {
+                        rank.entry(name).or_insert(index);
+                    }
+                    out.sort_by(|a, b| {
+                        let ra = rank.get(a.name.as_ref()).copied().unwrap_or(usize::MAX);
+                        let rb = rank.get(b.name.as_ref()).copied().unwrap_or(usize::MAX);
+                        ra.cmp(&rb).then_with(|| a.index.cmp(&b.index))
+                    });
+                }
+            }
         }
         let out = Arc::new(out);
         *self.filters.filtered.borrow_mut() = Some((key, out.clone()));
@@ -804,5 +819,36 @@ mod tests {
         app.undo_active_edit(false);
         assert!(app.font.index_of("a-hira").is_none());
         assert_eq!(app.language_filter_count(japanese, 0).0, 0);
+    }
+
+    #[test]
+    fn glyph_order_sort_follows_public_glyph_order_with_stable_tail() {
+        use runebender::font::project::{Project, SourceInput};
+
+        let mut font = norad::Font::new();
+        for (name, cp) in [
+            ("A", Some('A')),
+            ("B", Some('B')),
+            ("C", Some('C')),
+            ("extra", None),
+        ] {
+            let mut glyph = norad::Glyph::new(name);
+            if let Some(ch) = cp {
+                glyph.codepoints.insert(ch);
+            }
+            font.default_layer_mut().insert_glyph(glyph);
+        }
+        font.lib.insert(
+            "public.glyphOrder".into(),
+            plist::Value::Array(vec!["C".into(), "A".into(), "B".into()]),
+        );
+        let project = Project::from_source(SourceInput::from_font(font, "Order.ufo".into()))
+            .expect("valid glyph order fixture");
+        let mut app = Workspace::from_model(model::FontModel::from_project(project)).unwrap();
+
+        app.filters.sort = Sort::GlyphOrder;
+        let cells = app.filtered_cells();
+        let ordered: Vec<&str> = cells.iter().map(|cell| cell.name.as_ref()).collect();
+        assert_eq!(ordered, vec!["C", "A", "B", "extra"]);
     }
 }

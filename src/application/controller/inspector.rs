@@ -9,11 +9,13 @@ use crate::application::state::workspace::{DocumentGroupScope, Mode, Tool, Works
 use crate::application::views::modes;
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;
+use runebender::font::AlignAxis;
 use runebender::font::AnchorId;
 use runebender::font::CanonicalSourceMetadataSnapshot;
 use runebender::font::canonical_metadata::{KerningParticipant, KerningSide};
 #[cfg(test)]
 use runebender::font::history::HistoryDirection;
+use runebender::font::model::font_info::{CanonicalGuideline, OpenTypeWidthClass};
 use runebender::outline::glyph_paths::round_units;
 use runebender::outline::path::Quadrant;
 use std::sync::Arc;
@@ -186,11 +188,16 @@ impl Workspace {
         if !matches!(self.mode, Mode::Editor(_)) {
             return modes::glyph_editor::Underlay::default();
         }
-        let background = self
-            .show_background
-            .then(|| self.font.background_outline(&self.session.glyph_name))
-            .flatten()
-            .map(Arc::new);
+        let background = if self.editing_background_layer() {
+            self.font
+                .default_layer_address(&self.session.glyph_name)
+                .and_then(|address| self.font.layer_outline(&address.glyph, &address.layer))
+        } else {
+            self.show_background
+                .then(|| self.font.background_outline(&self.session.glyph_name))
+                .flatten()
+                .map(Arc::new)
+        };
         let reference = {
             let name = self.inspector.reference_buf.trim();
             (!name.is_empty() && name != self.session.glyph_name)
@@ -220,7 +227,14 @@ impl Workspace {
             let mut list = Vec::new();
             if let Some(source_id) = self.font.project.source_id(self.font.active()) {
                 list.extend(self.font.project.document_font_guidelines(source_id));
-                if let Some(source) = self.font.project.document_source(source_id)
+                if let Some(address) = self.session.canonical_address()
+                    && let Some(layer) = self
+                        .font
+                        .project
+                        .document_layer(&address.glyph, &address.layer)
+                {
+                    list.extend(layer.guidelines());
+                } else if let Some(source) = self.font.project.document_source(source_id)
                     && let Some(layer) = self
                         .font
                         .project
@@ -1688,6 +1702,48 @@ impl Workspace {
                 Ok((!values.is_empty()).then_some(values))
             };
 
+        let parse_opt_width_class = || -> Result<Option<OpenTypeWidthClass>, String> {
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            let code = trimmed
+                .parse::<u8>()
+                .map_err(|_| "Width class must be an integer 1–9".to_owned())?;
+            match code {
+                1 => Ok(Some(OpenTypeWidthClass::UltraCondensed)),
+                2 => Ok(Some(OpenTypeWidthClass::ExtraCondensed)),
+                3 => Ok(Some(OpenTypeWidthClass::Condensed)),
+                4 => Ok(Some(OpenTypeWidthClass::SemiCondensed)),
+                5 => Ok(Some(OpenTypeWidthClass::Normal)),
+                6 => Ok(Some(OpenTypeWidthClass::SemiExpanded)),
+                7 => Ok(Some(OpenTypeWidthClass::Expanded)),
+                8 => Ok(Some(OpenTypeWidthClass::ExtraExpanded)),
+                9 => Ok(Some(OpenTypeWidthClass::UltraExpanded)),
+                _ => Err("Width class must be 1–9".into()),
+            }
+        };
+        let parse_opt_version = || -> Result<(Option<i32>, Option<u32>), String> {
+            if trimmed.is_empty() {
+                return Ok((None, None));
+            }
+            if let Some((maj_str, min_str)) = trimmed.split_once('.') {
+                let major = maj_str
+                    .trim()
+                    .parse::<u16>()
+                    .map_err(|_| "Version must be major.minor (e.g. 1.0)".to_owned())?;
+                let minor = min_str
+                    .trim()
+                    .parse::<u16>()
+                    .map_err(|_| "Version must be major.minor (e.g. 1.0)".to_owned())?;
+                Ok((Some(i32::from(major)), Some(u32::from(minor))))
+            } else {
+                let major = trimmed
+                    .parse::<u16>()
+                    .map_err(|_| "Version must be major.minor (e.g. 1.0)".to_owned())?;
+                Ok((Some(i32::from(major)), Some(0)))
+            }
+        };
+
         let history = self.font_data_history_context();
         let mut parse_error: Option<String> = None;
         let outcome = self
@@ -1766,6 +1822,62 @@ impl Workspace {
                     F::StemSnapV => parse_opt_f64_list("StemSnapV", false).map(|v| {
                         info.metrics.postscript_stem_snap_v = v;
                     }),
+                    F::WeightClass => parse_opt_u32("Weight class").and_then(|v| {
+                        if v.is_some_and(|n| !(1..=1000).contains(&n)) {
+                            Err("Weight class must be 1–1000".into())
+                        } else {
+                            info.open_type.weight_class = v;
+                            Ok(())
+                        }
+                    }),
+                    F::WidthClass => parse_opt_width_class().map(|v| {
+                        info.open_type.width_class = v;
+                    }),
+                    F::VendorId => {
+                        if trimmed.is_empty() {
+                            info.open_type.vendor_id = None;
+                            Ok(())
+                        } else if trimmed.len() <= 4
+                            && trimmed.bytes().all(|byte| (0x20..=0x7E).contains(&byte))
+                        {
+                            info.open_type.vendor_id = Some(trimmed.to_owned());
+                            Ok(())
+                        } else {
+                            Err("Vendor ID must be 1–4 printable ASCII characters".into())
+                        }
+                    }
+                    F::Copyright => {
+                        info.names.copyright = opt_str();
+                        Ok(())
+                    }
+                    F::License => {
+                        info.names.license = opt_str();
+                        Ok(())
+                    }
+                    F::LicenseUrl => {
+                        info.names.license_url = opt_str();
+                        Ok(())
+                    }
+                    F::Designer => {
+                        info.names.designer = opt_str();
+                        Ok(())
+                    }
+                    F::DesignerUrl => {
+                        info.names.designer_url = opt_str();
+                        Ok(())
+                    }
+                    F::Manufacturer => {
+                        info.names.manufacturer = opt_str();
+                        Ok(())
+                    }
+                    F::Version => parse_opt_version().map(|(major, minor)| {
+                        info.version_major = major;
+                        info.version_minor = minor;
+                    }),
+                    F::Description => {
+                        info.names.description = opt_str();
+                        Ok(())
+                    }
                 };
                 if let Err(err) = result {
                     parse_error = Some(err);
@@ -1780,7 +1892,22 @@ impl Workspace {
             self.sync_font_info_bufs();
             return;
         }
-        let metrics_field = !matches!(field, F::FamilyName | F::StyleName);
+        let metrics_field = !matches!(
+            field,
+            F::FamilyName
+                | F::StyleName
+                | F::WeightClass
+                | F::WidthClass
+                | F::VendorId
+                | F::Copyright
+                | F::License
+                | F::LicenseUrl
+                | F::Designer
+                | F::DesignerUrl
+                | F::Manufacturer
+                | F::Version
+                | F::Description
+        );
         match outcome {
             Ok(runebender::font::project::DocumentEditOutcome::Changed { .. }) => {
                 self.modified = true;
@@ -1805,6 +1932,492 @@ impl Workspace {
                 self.note = format!("Font info update failed: {error}");
                 self.sync_font_info_bufs();
             }
+        }
+    }
+
+    /// Toggle `USE_TYPO_METRICS` (`OS/2.fsSelection` bit 7) on the active master with full undo.
+    pub(crate) fn set_font_info_use_typo_metrics(&mut self, enabled: bool) {
+        let Some(source) = self.font.project.source_id(self.font.active()) else {
+            return;
+        };
+        let history = self.font_data_history_context();
+        let outcome = self
+            .font
+            .project
+            .edit_document_source_metadata(source, |draft| {
+                let mut info = draft.font_info().clone();
+                if enabled {
+                    let bits = info.open_type.fs_selection.get_or_insert_with(Vec::new);
+                    if !bits.contains(&7) {
+                        bits.push(7);
+                    }
+                } else if let Some(bits) = &mut info.open_type.fs_selection {
+                    bits.retain(|&bit| bit != 7);
+                    if bits.is_empty() {
+                        info.open_type.fs_selection = None;
+                    }
+                }
+                draft.set_font_info(info);
+                Ok(())
+            });
+        match outcome {
+            Ok(runebender::font::project::DocumentEditOutcome::Changed { .. }) => {
+                self.modified = true;
+                self.sync_font_info_bufs();
+                self.finish_font_data_history(history, "font info");
+            }
+            Ok(runebender::font::project::DocumentEditOutcome::Unchanged { .. }) => {
+                self.sync_font_info_bufs();
+            }
+            Err(error) => {
+                self.note = format!("Font info update failed: {error}");
+                self.sync_font_info_bufs();
+            }
+        }
+    }
+
+    /// Toggle whether `name` participates in export (`public.skipExportGlyphs`) with full undo.
+    pub(crate) fn set_glyph_exported(&mut self, name: &str, exported: bool) {
+        match self
+            .font
+            .project
+            .set_document_glyph_exported(name, exported)
+        {
+            Ok(true) => {
+                self.modified = true;
+                self.font.rebuild_cache();
+                self.cells = Arc::new(cells_of(&self.font, &self.palette));
+                self.note = if exported {
+                    format!("{name} will export")
+                } else {
+                    format!("{name} marked non-exporting")
+                };
+            }
+            Ok(false) => {}
+            Err(error) => self.note = format!("Export flag failed: {error}"),
+        }
+    }
+
+    /// Set or clear the explicit production name of `name` (`public.postscriptNames`) with undo.
+    pub(crate) fn set_glyph_production_name(&mut self, name: &str, raw: String) {
+        let trimmed = raw.trim();
+        let value = (!trimmed.is_empty()).then_some(trimmed);
+        match self
+            .font
+            .project
+            .set_document_glyph_production_name(name, value)
+        {
+            Ok(true) => {
+                self.inspector.production_name_draft = None;
+                self.modified = true;
+                self.note = match value {
+                    Some(prod) => format!("Production name for {name} set to {prod}"),
+                    None => format!("Cleared production name for {name}"),
+                };
+            }
+            Ok(false) => {
+                self.inspector.production_name_draft = None;
+            }
+            Err(error) => {
+                self.inspector.production_name_draft = None;
+                self.note = format!("Production name failed: {error}");
+            }
+        }
+    }
+
+    /// Align selected points and anchors to an edge or center line with full undo.
+    pub(crate) fn command_align_selected(&mut self, axis: AlignAxis) {
+        if !matches!(self.mode, Mode::Editor(_)) || !self.can_edit_at_current_location() {
+            return;
+        }
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let points: Vec<_> = self.session.selection.iter().copied().collect();
+        let anchors: Vec<_> = self.session.selected_anchors.iter().copied().collect();
+        if points.len() + anchors.len() < 2 {
+            self.note = "Select at least two points or anchors to align".into();
+            return;
+        }
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let changed = tx
+                .draft_mut()
+                .align_selected(&points, &anchors, axis)
+                .map_err(|error| error.to_string())?;
+            if !changed {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("align selection", vec![tx])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                let label = match axis {
+                    AlignAxis::Left => "Left",
+                    AlignAxis::CenterX => "Center X",
+                    AlignAxis::Right => "Right",
+                    AlignAxis::Top => "Top",
+                    AlignAxis::CenterY => "Center Y",
+                    AlignAxis::Bottom => "Bottom",
+                };
+                self.note = format!("Aligned selection ({label})");
+            }
+            Ok(None) => self.note = "Selection is already aligned".into(),
+            Err(error) => self.note = format!("Align failed: {error}"),
+        }
+    }
+
+    /// Distribute three or more selected points and anchors evenly along one axis with full undo.
+    pub(crate) fn command_distribute_selected(&mut self, horizontal: bool) {
+        if !matches!(self.mode, Mode::Editor(_)) || !self.can_edit_at_current_location() {
+            return;
+        }
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let points: Vec<_> = self.session.selection.iter().copied().collect();
+        let anchors: Vec<_> = self.session.selected_anchors.iter().copied().collect();
+        if points.len() + anchors.len() < 3 {
+            self.note = "Select at least three points or anchors to distribute".into();
+            return;
+        }
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let changed = tx
+                .draft_mut()
+                .distribute_selected(&points, &anchors, horizontal)
+                .map_err(|error| error.to_string())?;
+            if !changed {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("distribute selection", vec![tx])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                self.note = if horizontal {
+                    "Distributed selection horizontally"
+                } else {
+                    "Distributed selection vertically"
+                }
+                .into();
+            }
+            Ok(None) => self.note = "Selection is already evenly distributed".into(),
+            Err(error) => self.note = format!("Distribute failed: {error}"),
+        }
+    }
+
+    /// Rotate selected points and anchors (or the whole layer) by the angle in `rotate_deg_buf`.
+    pub(crate) fn command_rotate_selected_buf(&mut self) {
+        if !matches!(self.mode, Mode::Editor(_)) || !self.can_edit_at_current_location() {
+            return;
+        }
+        let raw = self.inspector.rotate_deg_buf.trim();
+        if raw.is_empty() {
+            return;
+        }
+        let Ok(degrees) = raw.trim_end_matches('°').trim().parse::<f64>() else {
+            self.note = "Rotation angle must be a number in degrees".into();
+            return;
+        };
+        if !degrees.is_finite() {
+            self.note = "Rotation angle must be finite".into();
+            return;
+        }
+        if degrees.rem_euclid(360.0) == 0.0 {
+            self.note = "Rotation angle is 0°".into();
+            return;
+        }
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let points: Vec<_> = self.session.selection.iter().copied().collect();
+        let anchors: Vec<_> = self.session.selected_anchors.iter().copied().collect();
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let changed = tx
+                .draft_mut()
+                .rotate_selected(&points, &anchors, degrees, None)
+                .map_err(|error| error.to_string())?;
+            if !changed {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("rotate selection", vec![tx])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                self.note = format!("Rotated {degrees}°");
+            }
+            Ok(None) => self.note = "Nothing to rotate".into(),
+            Err(error) => self.note = format!("Rotate failed: {error}"),
+        }
+    }
+
+    /// Scale selected points and anchors (or the whole layer) by the percentage in `scale_pct_buf`.
+    pub(crate) fn command_scale_selected_buf(&mut self) {
+        if !matches!(self.mode, Mode::Editor(_)) || !self.can_edit_at_current_location() {
+            return;
+        }
+        let raw = self.inspector.scale_pct_buf.trim();
+        if raw.is_empty() {
+            return;
+        }
+        let tokens: Vec<&str> = raw
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .map(|token| token.trim_end_matches('%').trim())
+            .filter(|token| !token.is_empty())
+            .collect();
+        let parse_pct = |token: &str| -> Result<f64, String> {
+            let pct = token
+                .parse::<f64>()
+                .map_err(|_| "Scale % must be a number (e.g. 110 or 110,95)".to_owned())?;
+            if !pct.is_finite() || pct == 0.0 {
+                return Err("Scale % must be a finite non-zero percentage".into());
+            }
+            Ok(pct / 100.0)
+        };
+        let (sx, sy) = match tokens.as_slice() {
+            [] => return,
+            [uniform] => match parse_pct(uniform) {
+                Ok(scale) => (scale, scale),
+                Err(error) => {
+                    self.note = error;
+                    return;
+                }
+            },
+            [x_tok, y_tok] => match (parse_pct(x_tok), parse_pct(y_tok)) {
+                (Ok(sx), Ok(sy)) => (sx, sy),
+                (Err(error), _) | (_, Err(error)) => {
+                    self.note = error;
+                    return;
+                }
+            },
+            _ => {
+                self.note = "Scale % expects one value or two (x,y)".into();
+                return;
+            }
+        };
+        if (sx - 1.0).abs() < 1e-12 && (sy - 1.0).abs() < 1e-12 {
+            self.note = "Scale is 100%".into();
+            return;
+        }
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let points: Vec<_> = self.session.selection.iter().copied().collect();
+        let anchors: Vec<_> = self.session.selected_anchors.iter().copied().collect();
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            let changed = tx
+                .draft_mut()
+                .scale_selected(&points, &anchors, sx, sy, None)
+                .map_err(|error| error.to_string())?;
+            if !changed {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("scale selection", vec![tx])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                self.note = format!("Scaled {:.0}% × {:.0}%", sx * 100.0, sy * 100.0);
+            }
+            Ok(None) => self.note = "Nothing to scale".into(),
+            Err(error) => self.note = format!("Scale failed: {error}"),
+        }
+    }
+
+    /// Add one horizontal or vertical glyph-local guideline on the active layer with full undo.
+    pub(crate) fn command_add_local_guideline(&mut self, horizontal: bool) {
+        if !matches!(self.mode, Mode::Editor(_)) || !self.can_edit_at_current_location() {
+            return;
+        }
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let guideline = if horizontal {
+            let y = self.session.selection_bounds().map_or_else(
+                || self.font.font_info().metrics.resolved().x_height.round(),
+                |bounds| bounds.center().y.round(),
+            );
+            CanonicalGuideline {
+                x: None,
+                y: Some(y),
+                angle: 0.0,
+                name: None,
+                is_global: false,
+            }
+        } else {
+            let x = self.session.selection_bounds().map_or_else(
+                || (self.session.advance() * 0.5).round(),
+                |bounds| bounds.center().x.round(),
+            );
+            CanonicalGuideline {
+                x: Some(x),
+                y: None,
+                angle: 90.0,
+                name: None,
+                is_global: false,
+            }
+        };
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            if !tx.draft_mut().add_guideline(guideline) {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("add guideline", vec![tx])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                self.note = if horizontal {
+                    "Added horizontal guideline"
+                } else {
+                    "Added vertical guideline"
+                }
+                .into();
+            }
+            Ok(None) => {}
+            Err(error) => self.note = format!("Add guideline failed: {error}"),
+        }
+    }
+
+    /// Remove a glyph-local guideline by index on the active layer with full undo.
+    pub(crate) fn command_remove_local_guideline(&mut self, index: usize) {
+        if !matches!(self.mode, Mode::Editor(_)) || !self.can_edit_at_current_location() {
+            return;
+        }
+        let Some(address) = self.session.canonical_address().cloned() else {
+            return;
+        };
+        let result = (|| {
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            if !tx.draft_mut().remove_guideline(index) {
+                return Ok(None);
+            }
+            self.font
+                .project
+                .commit_document_layer_group("remove guideline", vec![tx])
+                .map_err(|error| error.to_string())
+        })();
+        match result {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.refresh_open_glyph();
+                self.note = "Removed local guideline".into();
+            }
+            Ok(None) => {}
+            Err(error) => self.note = format!("Remove guideline failed: {error}"),
+        }
+    }
+
+    /// Whether the open glyph is currently editing its UFO background layer.
+    pub(crate) fn editing_background_layer(&self) -> bool {
+        self.font
+            .active_layer_address(&self.session.glyph_name)
+            .is_some_and(|address| {
+                address.layer.name == "public.background"
+                    || address.layer.name.eq_ignore_ascii_case("background")
+            })
+    }
+
+    /// Switch the editor directly onto `public.background`, or back to the default master layer.
+    pub(crate) fn command_toggle_edit_background(&mut self) {
+        if !matches!(self.mode, Mode::Editor(_)) {
+            return;
+        }
+        let glyph = self.session.glyph_name.clone();
+        let Some(source) = self.font.project.source_id(self.font.active()) else {
+            return;
+        };
+        let Some(master) = self
+            .font
+            .project
+            .document_source(source)
+            .map(|view| view.default_layer())
+        else {
+            return;
+        };
+        if self.editing_background_layer() {
+            self.edit_glyph_layer(&master);
+            self.note = "Editing foreground layer".into();
+            return;
+        }
+        if let Some((bg_layer, _)) = self.font.project.document_background_layer(&glyph, source) {
+            self.show_background = true;
+            self.edit_glyph_layer(&bg_layer);
+            self.note = format!("Editing background layer ({})", bg_layer.name);
+            return;
+        }
+        let default_address = runebender::font::variable::GlyphLayerAddress {
+            glyph: glyph.clone(),
+            layer: master,
+        };
+        match self
+            .font
+            .project
+            .copy_document_layer_to_background(&default_address)
+        {
+            Ok(Some((group, change))) => {
+                self.record_document_group(group, &change, DocumentGroupScope::Contextual);
+                self.modified = true;
+            }
+            Ok(None) => {}
+            Err(error) => {
+                self.note = format!("Edit background failed: {error}");
+                return;
+            }
+        }
+        if let Some((bg_layer, _)) = self.font.project.document_background_layer(&glyph, source) {
+            self.show_background = true;
+            self.edit_glyph_layer(&bg_layer);
+            self.note = format!("Editing background layer ({})", bg_layer.name);
         }
     }
 
@@ -4400,6 +5013,313 @@ unitsPerEm = 1000;
         assert_eq!(
             app.apply_qa_remediation("correct_contour_direction", vec!["A".into()]),
             0
+        );
+
+        std::fs::remove_dir_all(&path).ok();
+    }
+
+    #[test]
+    fn google_fonts_os2_and_name_metadata_commit_and_undo() {
+        use crate::application::state::workspace::FontInfoField as F;
+
+        let path = disposable_font("gf-font-info");
+        let mut font = norad::Font::new();
+        font.default_layer_mut()
+            .insert_glyph(norad::Glyph::new("A"));
+        font.save(&path).expect("save gf font info fixture");
+
+        let mut app = Workspace::open(&path).expect("open gf font info fixture");
+        app.commit_font_info_field(F::WeightClass, "700".into());
+        app.commit_font_info_field(F::WidthClass, "3".into());
+        app.commit_font_info_field(F::VendorId, "GOOG".into());
+        app.set_font_info_use_typo_metrics(true);
+        app.commit_font_info_field(F::Copyright, "Copyright 2026 Authors".into());
+        app.commit_font_info_field(F::Designer, "Runebender Foundry".into());
+        app.commit_font_info_field(F::DesignerUrl, "https://runebender.org".into());
+        app.commit_font_info_field(F::License, "OFL-1.1".into());
+        app.commit_font_info_field(F::LicenseUrl, "https://openfontlicense.org".into());
+        app.commit_font_info_field(F::Manufacturer, "Runebender".into());
+        app.commit_font_info_field(F::Version, "2.5".into());
+        app.commit_font_info_field(F::Description, "Test GF family".into());
+
+        let info = app.font.font_info();
+        assert_eq!(info.open_type.weight_class, Some(700));
+        assert_eq!(
+            info.open_type.width_class,
+            Some(OpenTypeWidthClass::Condensed)
+        );
+        assert_eq!(info.open_type.vendor_id.as_deref(), Some("GOOG"));
+        assert!(
+            info.open_type
+                .fs_selection
+                .as_ref()
+                .is_some_and(|bits| bits.contains(&7))
+        );
+        assert_eq!(
+            info.names.copyright.as_deref(),
+            Some("Copyright 2026 Authors")
+        );
+        assert_eq!(info.names.designer.as_deref(), Some("Runebender Foundry"));
+        assert_eq!(
+            info.names.designer_url.as_deref(),
+            Some("https://runebender.org")
+        );
+        assert_eq!(info.names.license.as_deref(), Some("OFL-1.1"));
+        assert_eq!(
+            info.names.license_url.as_deref(),
+            Some("https://openfontlicense.org")
+        );
+        assert_eq!(info.names.manufacturer.as_deref(), Some("Runebender"));
+        assert_eq!(info.version_major, Some(2));
+        assert_eq!(info.version_minor, Some(5));
+        assert_eq!(info.names.description.as_deref(), Some("Test GF family"));
+        assert_eq!(app.inspector.font_info.weight_class, "700");
+        assert_eq!(app.inspector.font_info.width_class, "3");
+        assert_eq!(app.inspector.font_info.vendor_id, "GOOG");
+        assert!(app.inspector.font_info.use_typo_metrics);
+        assert_eq!(app.inspector.font_info.version, "2.5");
+
+        // Invalid values are rejected without mutating stored OS/2 fields.
+        app.commit_font_info_field(F::WeightClass, "2000".into());
+        assert_eq!(app.font.font_info().open_type.weight_class, Some(700));
+        app.commit_font_info_field(F::VendorId, "TOOLONG".into());
+        assert_eq!(
+            app.font.font_info().open_type.vendor_id.as_deref(),
+            Some("GOOG")
+        );
+
+        // Undo Description -> Version -> Manufacturer -> LicenseUrl -> License -> DesignerUrl
+        // -> Designer -> Copyright -> UseTypoMetrics -> VendorId -> WidthClass -> WeightClass.
+        for _ in 0..12 {
+            app.undo_active_edit(false);
+        }
+        let undone = app.font.font_info();
+        assert_eq!(undone.open_type.weight_class, None);
+        assert_eq!(undone.open_type.width_class, None);
+        assert_eq!(undone.open_type.vendor_id, None);
+        assert!(!app.inspector.font_info.use_typo_metrics);
+        assert_eq!(undone.names.copyright, None);
+        assert_eq!(undone.names.designer, None);
+
+        // Redo restores the OS/2 weight class.
+        app.undo_active_edit(true);
+        assert_eq!(app.font.font_info().open_type.weight_class, Some(700));
+        std::fs::remove_dir_all(&path).ok();
+    }
+
+    #[test]
+    fn glyph_export_toggle_and_production_name_commit_save_and_undo() {
+        let path = disposable_font("glyph-export-psname");
+        let mut font = norad::Font::new();
+        for name in ["A", "_corner.serif", "alef-ar"] {
+            font.default_layer_mut()
+                .insert_glyph(norad::Glyph::new(name));
+        }
+        font.save(&path).expect("save export/psname fixture");
+
+        let mut app = Workspace::open(&path).expect("open export/psname fixture");
+        let source = app.font.project.source_id(0).unwrap();
+        assert!(app.font.glyph_is_exported("_corner.serif"));
+        assert_eq!(
+            app.font
+                .project
+                .document_glyph_production_name(source, "alef-ar"),
+            None
+        );
+
+        app.set_glyph_exported("_corner.serif", false);
+        assert!(!app.font.glyph_is_exported("_corner.serif"));
+
+        app.set_glyph_production_name("alef-ar", "uni0627".into());
+        assert_eq!(
+            app.font
+                .project
+                .document_glyph_production_name(source, "alef-ar"),
+            Some("uni0627")
+        );
+
+        // Invalid whitespace production name is rejected without modifying the stored name.
+        app.set_glyph_production_name("alef-ar", "bad name".into());
+        assert_eq!(
+            app.font
+                .project
+                .document_glyph_production_name(source, "alef-ar"),
+            Some("uni0627")
+        );
+
+        // Save and verify both UFO lib keys persist on disk.
+        assert!(app.save(), "save failed: {}", app.note);
+        let saved = norad::Font::load(&path).expect("reload saved UFO");
+        assert_eq!(
+            runebender::formats::metadata::lib_keys::read_production_name(&saved, "alef-ar")
+                .as_deref(),
+            Some("uni0627")
+        );
+        assert_eq!(
+            saved.lib.get("public.skipExportGlyphs"),
+            Some(&plist::Value::Array(vec!["_corner.serif".into()]))
+        );
+
+        // Undo production name, then undo export flag.
+        app.undo_active_edit(false);
+        assert_eq!(
+            app.font
+                .project
+                .document_glyph_production_name(source, "alef-ar"),
+            None
+        );
+        assert!(!app.font.glyph_is_exported("_corner.serif"));
+
+        app.undo_active_edit(false);
+        assert!(app.font.glyph_is_exported("_corner.serif"));
+
+        // Redo restores both in order.
+        app.undo_active_edit(true);
+        assert!(!app.font.glyph_is_exported("_corner.serif"));
+        app.undo_active_edit(true);
+        assert_eq!(
+            app.font
+                .project
+                .document_glyph_production_name(source, "alef-ar"),
+            Some("uni0627")
+        );
+        std::fs::remove_dir_all(&path).ok();
+    }
+
+    #[test]
+    fn align_distribute_rotate_scale_guidelines_and_edit_background_work_with_undo() {
+        let path = disposable_font("transform-guides-bg");
+        let mut font = norad::Font::new();
+        let mut glyph = norad::Glyph::new("A");
+        glyph.width = 600.0;
+        glyph.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(100.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(200.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(500.0, 400.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(100.0, 400.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        font.default_layer_mut().insert_glyph(glyph);
+        font.save(&path).expect("save transform fixture");
+
+        let mut app = Workspace::open(&path).expect("open transform fixture");
+        app.open_glyph(app.font.index_of("A").unwrap());
+        let p0 = app.session.point_id_at(0, 0).unwrap();
+        let p1 = app.session.point_id_at(0, 1).unwrap();
+        let p2 = app.session.point_id_at(0, 2).unwrap();
+
+        // 1. Align p0 (x=100) and p2 (x=500) to Left -> both at x=100; undo restores p2 to 500.
+        Arc::make_mut(&mut app.session).selection = [p0, p2].into_iter().collect();
+        app.command_align_selected(AlignAxis::Left);
+        let p2_pos = app
+            .session
+            .current_layer()
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .nth(2)
+            .unwrap()
+            .position();
+        assert_eq!(p2_pos.x, 100.0);
+        app.undo_active_edit(false);
+        let p2_undone = app
+            .session
+            .current_layer()
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .nth(2)
+            .unwrap()
+            .position();
+        assert_eq!(p2_undone.x, 500.0);
+
+        // 2. Distribute p0 (100), p1 (200), p2 (500) horizontally -> p1 moves to 300; undo -> 200.
+        Arc::make_mut(&mut app.session).selection = [p0, p1, p2].into_iter().collect();
+        app.command_distribute_selected(true);
+        let p1_pos = app
+            .session
+            .current_layer()
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .nth(1)
+            .unwrap()
+            .position();
+        assert!((p1_pos.x - 300.0).abs() < 1e-6);
+        app.undo_active_edit(false);
+        let p1_undone = app
+            .session
+            .current_layer()
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .nth(1)
+            .unwrap()
+            .position();
+        assert!((p1_undone.x - 200.0).abs() < 1e-6);
+
+        // 3. Rotate whole layer 90° (empty selection) and undo.
+        Arc::make_mut(&mut app.session).selection.clear();
+        let before_rotate = projected_glyph(&app.session);
+        app.inspector.rotate_deg_buf = "90".into();
+        app.command_rotate_selected_buf();
+        assert_ne!(projected_glyph(&app.session), before_rotate);
+        app.undo_active_edit(false);
+        assert_eq!(projected_glyph(&app.session), before_rotate);
+
+        // 4. Scale whole layer 200% (width 400 -> 800) and undo.
+        app.inspector.scale_pct_buf = "200".into();
+        app.command_scale_selected_buf();
+        let scaled_bounds = app
+            .session
+            .current_layer()
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), point| {
+                (lo.min(point.position().x), hi.max(point.position().x))
+            });
+        assert!((scaled_bounds.1 - scaled_bounds.0 - 800.0).abs() < 1e-6);
+        app.undo_active_edit(false);
+        assert_eq!(projected_glyph(&app.session), before_rotate);
+
+        // 5. Add horizontal + vertical local guidelines, remove first, and undo both.
+        app.command_add_local_guideline(true);
+        app.command_add_local_guideline(false);
+        assert_eq!(app.session.current_layer().unwrap().guidelines().len(), 2);
+        app.command_remove_local_guideline(0);
+        assert_eq!(app.session.current_layer().unwrap().guidelines().len(), 1);
+        app.undo_active_edit(false);
+        assert_eq!(app.session.current_layer().unwrap().guidelines().len(), 2);
+        app.undo_active_edit(false);
+        app.undo_active_edit(false);
+        assert!(app.session.current_layer().unwrap().guidelines().is_empty());
+
+        // 6. Toggle Edit Background switches onto `public.background` and back to master layer.
+        assert!(!app.editing_background_layer());
+        app.command_toggle_edit_background();
+        assert!(app.editing_background_layer());
+        assert_eq!(
+            app.session.canonical_address().unwrap().layer.name,
+            "public.background"
+        );
+        app.command_toggle_edit_background();
+        assert!(!app.editing_background_layer());
+        assert_eq!(
+            app.session.canonical_address().unwrap().layer.name,
+            "public.default"
         );
 
         std::fs::remove_dir_all(&path).ok();

@@ -25,6 +25,7 @@ use std::sync::Arc;
 pub(crate) enum Sort {
     Name,
     Unicode,
+    GlyphOrder,
 }
 
 type QaResult = Result<QaReport, String>;
@@ -223,6 +224,8 @@ pub(crate) struct InspectorDrafts {
     pub(crate) component_base_buf: String,
     /// Uncommitted inspector text for the selected anchor.
     pub(crate) anchor_name_draft: Option<(runebender::font::AnchorId, String)>,
+    /// Uncommitted production name text, keyed by glyph name and document revision.
+    pub(crate) production_name_draft: Option<(String, u64, String)>,
     /// Reference corner for the Coordinates fields (the 9-point picker).
     pub(crate) coord_quadrant: runebender::outline::path::Quadrant,
     /// The unrounded selection bounds used to populate the Coordinates inspector.
@@ -232,6 +235,8 @@ pub(crate) struct InspectorDrafts {
     pub(crate) coord_w_buf: String,
     pub(crate) coord_h_buf: String,
     /// Typed parameters shared by the Transformations fields and Filter menu.
+    pub(crate) rotate_deg_buf: String,
+    pub(crate) scale_pct_buf: String,
     pub(crate) slant_buf: String,
     /// Width in font units for expanding selected contours into strokes.
     pub(crate) stroke_buf: String,
@@ -247,6 +252,10 @@ pub(crate) struct InspectorDrafts {
     pub(crate) kern_first_buf: String,
     pub(crate) kern_second_buf: String,
     pub(crate) kern_value_buf: String,
+    /// Active pair index in the kerning queue workflow.
+    pub(crate) kerning_queue_index: usize,
+    /// Latest kerning audit summary or note shown in the Kerning section.
+    pub(crate) kerning_audit_note: Option<String>,
     /// The Groups section's name, filter, pagination, and expanded-group state.
     pub(crate) group_name_buf: String,
     pub(crate) group_filter_buf: String,
@@ -317,6 +326,17 @@ pub(crate) enum FontInfoField {
     OtherBlues,
     StemSnapH,
     StemSnapV,
+    WeightClass,
+    WidthClass,
+    VendorId,
+    Copyright,
+    License,
+    LicenseUrl,
+    Designer,
+    DesignerUrl,
+    Manufacturer,
+    Version,
+    Description,
 }
 
 /// Uncommitted text buffers for the active master's Font Info and Advanced metrics.
@@ -343,6 +363,18 @@ pub(crate) struct FontInfoDrafts {
     pub(crate) other_blues: String,
     pub(crate) stem_snap_h: String,
     pub(crate) stem_snap_v: String,
+    pub(crate) weight_class: String,
+    pub(crate) width_class: String,
+    pub(crate) vendor_id: String,
+    pub(crate) use_typo_metrics: bool,
+    pub(crate) copyright: String,
+    pub(crate) license: String,
+    pub(crate) license_url: String,
+    pub(crate) designer: String,
+    pub(crate) designer_url: String,
+    pub(crate) manufacturer: String,
+    pub(crate) version: String,
+    pub(crate) description: String,
 }
 
 impl FontInfoDrafts {
@@ -376,6 +408,12 @@ impl FontInfoDrafts {
                 })
                 .unwrap_or_default()
         };
+        let version = match (info.version_major, info.version_minor) {
+            (Some(major), Some(minor)) => format!("{major}.{minor}"),
+            (Some(major), None) => format!("{major}.0"),
+            (None, Some(minor)) => format!("0.{minor}"),
+            (None, None) => String::new(),
+        };
         Self {
             family_name: info.names.family_name.clone().unwrap_or_default(),
             style_name: info.names.style_name.clone().unwrap_or_default(),
@@ -398,6 +436,26 @@ impl FontInfoDrafts {
             other_blues: fmt_vec(&info.metrics.postscript_other_blues),
             stem_snap_h: fmt_vec(&info.metrics.postscript_stem_snap_h),
             stem_snap_v: fmt_vec(&info.metrics.postscript_stem_snap_v),
+            weight_class: fmt_u32(info.open_type.weight_class),
+            width_class: info
+                .open_type
+                .width_class
+                .map(|width| (width as u8).to_string())
+                .unwrap_or_default(),
+            vendor_id: info.open_type.vendor_id.clone().unwrap_or_default(),
+            use_typo_metrics: info
+                .open_type
+                .fs_selection
+                .as_ref()
+                .is_some_and(|bits| bits.contains(&7)),
+            copyright: info.names.copyright.clone().unwrap_or_default(),
+            license: info.names.license.clone().unwrap_or_default(),
+            license_url: info.names.license_url.clone().unwrap_or_default(),
+            designer: info.names.designer.clone().unwrap_or_default(),
+            designer_url: info.names.designer_url.clone().unwrap_or_default(),
+            manufacturer: info.names.manufacturer.clone().unwrap_or_default(),
+            version,
+            description: info.names.description.clone().unwrap_or_default(),
         }
     }
 }

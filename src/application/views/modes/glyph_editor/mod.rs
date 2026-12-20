@@ -60,7 +60,8 @@ use crate::application::controller::features::label::LABEL_GRID;
 use crate::application::controller::features::sketch::SketchLayer;
 use crate::application::controller::inspector::Coordinate;
 use crate::application::controller::session::{
-    LabelModifiers, LabelPress, SelectionShape, SelectionTarget, Session, SessionSyncOutcome,
+    CubicSegmentInfo, LabelModifiers, LabelPress, SelectionShape, SelectionTarget, Session,
+    SessionSyncOutcome,
 };
 use crate::application::design::theme::Palette;
 use crate::application::state::workspace::Tool;
@@ -260,6 +261,27 @@ enum Drag {
         origin_y: f64,
         value: f64,
     },
+    /// Dragging a cubic segment's Tunni midpoint to scale both handles symmetrically.
+    Tunni {
+        p0: Point,
+        p3: Point,
+        c1_id: PointId,
+        c2_id: PointId,
+        c1_orig: Point,
+        c2_orig: Point,
+        start: Point,
+    },
+    /// Dragging a cubic segment directly on its curve interior to reshape both handles.
+    CurveReshape {
+        p0: Point,
+        p3: Point,
+        c1_id: PointId,
+        c2_id: PointId,
+        c1_orig: Point,
+        c2_orig: Point,
+        t: f64,
+        start: Point,
+    },
 }
 
 pub(crate) struct EditorWidget {
@@ -340,6 +362,8 @@ pub(crate) struct EditorWidget {
     kern_alt_down: bool,
     cursor_blink_elapsed_ns: u64,
     cursor_visible: bool,
+    /// Active visual alignment guides triggered during a smart-snap point drag.
+    snap_guides: Vec<runebender::outline::point_ops::SnapGuide>,
 }
 
 /// Which number in the metrics panel is being typed into.
@@ -387,6 +411,94 @@ impl EditorWidget {
                 text.buffer.proof_selection(),
             ));
         }
+    }
+
+    /// Build design-space smart-snap targets from font metrics, alignment zones, guidelines,
+    /// and unselected on-curve points on the active layer.
+    pub(super) fn smart_snap_targets(&self) -> runebender::outline::point_ops::SmartSnapTargets {
+        let mut targets = runebender::outline::point_ops::SmartSnapTargets::default();
+        if self.session.host.is_none() {
+            let m = &self.session.metrics;
+            targets
+                .horizontal_metrics
+                .push((0.0, "baseline".to_owned()));
+            if !self.session.neural {
+                for (y, label) in [
+                    (m.x_height, "x-height"),
+                    (m.cap_height, "cap-height"),
+                    (m.ascender, "ascender"),
+                    (m.descender, "descender"),
+                ] {
+                    if y.is_finite() {
+                        targets.horizontal_metrics.push((y, label.to_owned()));
+                    }
+                }
+                for &(lo, hi) in &self.underlay.alignment_zones {
+                    if lo.is_finite() {
+                        targets.horizontal_metrics.push((lo, "zone".to_owned()));
+                    }
+                    if hi.is_finite() {
+                        targets.horizontal_metrics.push((hi, "zone".to_owned()));
+                    }
+                }
+                for guide in &self.underlay.guidelines {
+                    let push_horizontal =
+                        |targets: &mut runebender::outline::point_ops::SmartSnapTargets, y: f64| {
+                            if let Some(name) =
+                                guide.name.as_deref().filter(|text| !text.is_empty())
+                            {
+                                targets.horizontal_metrics.push((y, name.to_owned()));
+                            } else {
+                                targets.guide_ys.push(y);
+                            }
+                        };
+                    match (guide.x, guide.y) {
+                        (None, Some(y)) => push_horizontal(&mut targets, y),
+                        (Some(x), None) => targets.guide_xs.push(x),
+                        (Some(x), Some(y)) => {
+                            let angle = guide.angle.rem_euclid(180.0);
+                            if angle.abs() < 1e-6 || (180.0 - angle).abs() < 1e-6 {
+                                push_horizontal(&mut targets, y);
+                            } else if (angle - 90.0).abs() < 1e-6 {
+                                targets.guide_xs.push(x);
+                            }
+                        }
+                        (None, None) => {}
+                    }
+                }
+            }
+        }
+        if let Some(layer) = self.session.current_layer() {
+            for contour in layer.contours() {
+                for point in contour.points() {
+                    if point.point_type() != runebender::font::LayerPointType::OffCurve
+                        && !self.session.selection.contains(&point.id())
+                    {
+                        targets.align_points.push(point.position());
+                    }
+                }
+            }
+        }
+        targets
+    }
+
+    /// Return the selected cubic segment whose Tunni midpoint lies within `HIT_RADIUS_PX` of `at`.
+    pub(super) fn hit_tunni_midpoint(&self, at: Point) -> Option<CubicSegmentInfo> {
+        if self.tool != Tool::Select || self.interp.is_some() {
+            return None;
+        }
+        let affine = self.glyph_affine();
+        self.session
+            .selected_cubic_segments()
+            .into_iter()
+            .filter(|seg| seg.c1.distance(seg.c2) >= 1e-6)
+            .map(|seg| {
+                let mid = (affine * seg.c1).midpoint(affine * seg.c2);
+                (seg, mid.distance(at))
+            })
+            .filter(|(_, dist)| *dist <= HIT_RADIUS_PX)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(seg, _)| seg)
     }
 }
 
@@ -502,6 +614,7 @@ impl Widget for EditorWidget {
             Update::ActiveChanged(false) | Update::StashedChanged(true)
         ) {
             self.hold_preview(false);
+            self.snap_guides.clear();
         }
         if matches!(
             event,
@@ -606,6 +719,16 @@ impl Widget for EditorWidget {
             if self.kern_hover.is_some() {
                 return CursorIcon::Grab;
             }
+        }
+        if matches!(self.drag, Drag::Tunni { .. } | Drag::CurveReshape { .. }) {
+            return CursorIcon::Grabbing;
+        }
+        if self.tool == Tool::Select
+            && matches!(self.drag, Drag::None)
+            && self.hit_point(at).is_none()
+            && self.hit_tunni_midpoint(at).is_some()
+        {
+            return CursorIcon::Grab;
         }
         let resizing = match self.drag {
             Drag::AiResize { handle } => Some(handle),

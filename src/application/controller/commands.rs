@@ -2057,6 +2057,178 @@ impl Workspace {
         }
     }
 
+    /// Audit kerning pairs and cross-master kerning groups for the active master.
+    pub(crate) fn command_audit_kerning(&mut self) {
+        let report = runebender::analysis::kerning_audit::audit_kerning(
+            &self.font.project,
+            self.font.active(),
+        );
+        let summary = report.summary_line();
+        self.inspector.kerning_audit_note = Some(summary.clone());
+        self.note = summary;
+    }
+
+    /// Delete redundant kerning pairs whose values match their inherited group fallback.
+    pub(crate) fn command_compress_redundant_kerning(&mut self) {
+        let report = runebender::analysis::kerning_audit::audit_kerning(
+            &self.font.project,
+            self.font.active(),
+        );
+        if report.redundant_pairs.is_empty() {
+            self.inspector.kerning_audit_note = Some(report.summary_line());
+            self.note = "No redundant kerning pairs to compress".into();
+            return;
+        }
+        let pairs: Vec<(String, String)> = report
+            .redundant_pairs
+            .into_iter()
+            .map(|(first, second, _)| (first, second))
+            .collect();
+        let removed = self.remove_active_kerning_pairs(&pairs, "compress redundant kerning");
+        let updated = runebender::analysis::kerning_audit::audit_kerning(
+            &self.font.project,
+            self.font.active(),
+        );
+        let noun = if removed == 1 { "pair" } else { "pairs" };
+        let note = format!("Compressed {removed} redundant kerning {noun}");
+        self.inspector.kerning_audit_note = Some(format!("{note} · {}", updated.summary_line()));
+        self.note = note;
+    }
+
+    /// Delete zero-valued kerning pairs that do not override a non-zero group pair.
+    pub(crate) fn command_purge_zero_kerning(&mut self) {
+        let report = runebender::analysis::kerning_audit::audit_kerning(
+            &self.font.project,
+            self.font.active(),
+        );
+        if report.zero_pairs.is_empty() {
+            self.inspector.kerning_audit_note = Some(report.summary_line());
+            self.note = "No safe zero kerning pairs to purge".into();
+            return;
+        }
+        let removed = self.remove_active_kerning_pairs(&report.zero_pairs, "purge zero kerning");
+        let updated = runebender::analysis::kerning_audit::audit_kerning(
+            &self.font.project,
+            self.font.active(),
+        );
+        let noun = if removed == 1 { "pair" } else { "pairs" };
+        let note = format!("Purged {removed} zero kerning {noun}");
+        self.inspector.kerning_audit_note = Some(format!("{note} · {}", updated.summary_line()));
+        self.note = note;
+    }
+
+    /// Advance or rewind the curated kerning pair queue modulo its length.
+    pub(crate) fn kerning_queue_step(&mut self, delta: isize) {
+        let queue =
+            runebender::analysis::kerning_audit::default_kerning_pair_queue(&self.font.project);
+        let len = queue.len();
+        if len == 0 {
+            self.inspector.kerning_queue_index = 0;
+            return;
+        }
+        let current = self.inspector.kerning_queue_index % len;
+        let step = delta.unsigned_abs() % len;
+        self.inspector.kerning_queue_index = if delta >= 0 {
+            (current + step) % len
+        } else {
+            (current + len - step) % len
+        };
+    }
+
+    /// Open the active kerning queue pair in Editor mode with its spacing context in `Tool::Text`.
+    pub(crate) fn kerning_queue_open_in_text(&mut self) {
+        let queue =
+            runebender::analysis::kerning_audit::default_kerning_pair_queue(&self.font.project);
+        if queue.is_empty() {
+            self.note = "No kerning queue pairs available in this font".into();
+            return;
+        }
+        let index = self.inspector.kerning_queue_index % queue.len();
+        self.inspector.kerning_queue_index = index;
+        let pair = &queue[index];
+        let Some(glyph_index) = self.font.index_of(&pair.first) else {
+            self.note = format!("Glyph {} is unavailable in the active master", pair.first);
+            return;
+        };
+        let label = format!("{} · {}", pair.first, pair.second);
+        let context = pair.context.clone();
+        self.open_glyph(glyph_index);
+        self.set_editor_text(context);
+        self.select_tool(Tool::Text);
+        self.note = format!("Kerning {label}");
+    }
+
+    fn remove_active_kerning_pairs(
+        &mut self,
+        pairs: &[(String, String)],
+        history_label: &str,
+    ) -> usize {
+        use runebender::font::canonical_metadata::{
+            FIRST_KERN_GROUP_PREFIX, KerningParticipant, KerningSide, SECOND_KERN_GROUP_PREFIX,
+        };
+
+        if pairs.is_empty() {
+            return 0;
+        }
+        let Some(source) = self.font.project.source_id(self.font.active()) else {
+            return 0;
+        };
+        let Some(mut metadata) = self.font.project.document_font_metadata(source).cloned() else {
+            return 0;
+        };
+        let parse = |raw: &str, side: KerningSide| -> Option<KerningParticipant> {
+            let opposite_prefix = match side {
+                KerningSide::First => SECOND_KERN_GROUP_PREFIX,
+                KerningSide::Second => FIRST_KERN_GROUP_PREFIX,
+            };
+            if raw.starts_with(side.prefix()) {
+                KerningParticipant::group(side, raw).ok()
+            } else if raw.starts_with(opposite_prefix) {
+                Some(KerningParticipant::Preserved(raw.to_owned()))
+            } else {
+                KerningParticipant::glyph(raw).ok()
+            }
+        };
+        let mut removed = 0_usize;
+        for (first, second) in pairs {
+            let (Some(left), Some(right)) = (
+                parse(first, KerningSide::First),
+                parse(second, KerningSide::Second),
+            ) else {
+                continue;
+            };
+            if metadata.set_kerning_pair(left, right, None) == Ok(true) {
+                removed += 1;
+            }
+        }
+        if removed == 0 {
+            return 0;
+        }
+        let history = self.font.project.begin_document_source_metadata_history();
+        if !matches!(
+            self.font
+                .project
+                .edit_document_source_metadata(source, |draft| {
+                    draft.set_font_metadata(metadata);
+                    Ok(())
+                }),
+            Ok(runebender::font::project::DocumentEditOutcome::Changed { .. })
+        ) {
+            return 0;
+        }
+        self.modified = true;
+        if self
+            .font
+            .project
+            .record_document_source_metadata_history(history)
+        {
+            self.font
+                .project
+                .name_latest_document_history_group(history_label);
+        }
+        removed
+    }
+
     pub(crate) fn apply_op(&mut self, f: impl FnOnce(&mut Session) -> bool) {
         if !matches!(self.mode, Mode::Editor(_)) || !self.on_active_master() {
             return;
@@ -3195,6 +3367,170 @@ mod tests {
         assert!(!app.can_editor_history_step(true));
         app.dispatch(crate::application::command::AppAction::Redo);
         assert_eq!(app.font.project.document_snapshot(), before_redo);
+    }
+
+    #[test]
+    fn kerning_hygiene_commands_compress_redundant_and_purge_safe_zeros_with_undo() {
+        use runebender::font::canonical_metadata::{KerningParticipant, KerningSide};
+
+        let mut app = Workspace::untitled().expect("untitled workspace opens");
+        let source = app
+            .font
+            .project
+            .source_id(app.font.active())
+            .expect("active source exists");
+        let mut metadata = app
+            .font
+            .project
+            .document_font_metadata(source)
+            .cloned()
+            .expect("active source has metadata");
+        metadata
+            .set_kerning_group("A", KerningSide::First, Some("A"))
+            .expect("set A kern1 group");
+        metadata
+            .set_kerning_group("Aacute", KerningSide::First, Some("A"))
+            .expect("set Aacute kern1 group");
+        metadata
+            .set_kerning_group("V", KerningSide::Second, Some("V"))
+            .expect("set V kern2 group");
+        metadata
+            .set_kerning_group("W", KerningSide::Second, Some("V"))
+            .expect("set W kern2 group");
+
+        let g_a = KerningParticipant::group(KerningSide::First, "A").expect("group A");
+        let g_v = KerningParticipant::group(KerningSide::Second, "V").expect("group V");
+        let a = KerningParticipant::glyph("A").expect("glyph A");
+        let aacute = KerningParticipant::glyph("Aacute").expect("glyph Aacute");
+        let v = KerningParticipant::glyph("V").expect("glyph V");
+        let w = KerningParticipant::glyph("W").expect("glyph W");
+        let t = KerningParticipant::glyph("T").expect("glyph T");
+        let o = KerningParticipant::glyph("o").expect("glyph o");
+
+        metadata
+            .set_kerning_pair(g_a, g_v, Some(-60.0))
+            .expect("insert group pair");
+        metadata
+            .set_kerning_pair(a.clone(), v.clone(), Some(-60.0))
+            .expect("insert redundant glyph pair");
+        metadata
+            .set_kerning_pair(aacute, v, Some(-35.0))
+            .expect("insert genuine exception pair");
+        metadata
+            .set_kerning_pair(a, w, Some(0.0))
+            .expect("insert explicit zero exception pair");
+        metadata
+            .set_kerning_pair(t, o, Some(0.0))
+            .expect("insert ungrouped zero pair");
+
+        app.font
+            .project
+            .edit_document_source_metadata(source, |draft| {
+                draft.set_font_metadata(metadata);
+                Ok(())
+            })
+            .expect("install test kerning metadata");
+
+        app.command_audit_kerning();
+        let audit_note = app
+            .inspector
+            .kerning_audit_note
+            .as_deref()
+            .expect("audit sets inspector note");
+        assert!(
+            audit_note.contains("1 redundant") && audit_note.contains("1 zero"),
+            "unexpected audit summary: {audit_note}"
+        );
+
+        app.command_compress_redundant_kerning();
+        let raw = app.font.font_metadata().raw_kerning();
+        assert!(
+            !raw.get("A").is_some_and(|row| row.contains_key("V")),
+            "redundant glyph pair (A, V) should be removed"
+        );
+        assert_eq!(
+            raw.get("Aacute").and_then(|row| row.get("V")).copied(),
+            Some(-35.0),
+            "genuine exception (Aacute, V) must be preserved"
+        );
+        assert_eq!(
+            app.font.font_metadata().resolved_kerning("A", "V"),
+            Some(-60.0),
+            "effective kerning for (A, V) must stay unchanged after compression"
+        );
+
+        app.undo_active_edit(false);
+        assert_eq!(
+            app.font
+                .font_metadata()
+                .raw_kerning()
+                .get("A")
+                .and_then(|row| row.get("V"))
+                .copied(),
+            Some(-60.0),
+            "undo must restore the compressed redundant pair"
+        );
+
+        app.command_purge_zero_kerning();
+        let raw = app.font.font_metadata().raw_kerning();
+        assert!(
+            !raw.get("T").is_some_and(|row| row.contains_key("o")),
+            "ungrouped zero pair (T, o) should be purged"
+        );
+        assert_eq!(
+            raw.get("A").and_then(|row| row.get("W")).copied(),
+            Some(0.0),
+            "zero exception (A, W) overriding a non-zero group pair must be preserved"
+        );
+
+        app.undo_active_edit(false);
+        assert_eq!(
+            app.font
+                .font_metadata()
+                .raw_kerning()
+                .get("T")
+                .and_then(|row| row.get("o"))
+                .copied(),
+            Some(0.0),
+            "undo must restore the purged ungrouped zero pair"
+        );
+
+        let queue_len =
+            runebender::analysis::kerning_audit::default_kerning_pair_queue(&app.font.project)
+                .len();
+        assert!(
+            queue_len > 1,
+            "untitled workspace should produce multiple queue pairs"
+        );
+        app.kerning_queue_step(-1);
+        assert_eq!(
+            app.inspector.kerning_queue_index,
+            queue_len - 1,
+            "stepping backward from 0 should wrap to the last pair"
+        );
+        app.kerning_queue_step(1);
+        assert_eq!(
+            app.inspector.kerning_queue_index, 0,
+            "stepping forward from the last pair should wrap to 0"
+        );
+        app.kerning_queue_open_in_text();
+        assert!(
+            matches!(app.mode, Mode::Editor(_)),
+            "opening a queue pair should enter Editor mode"
+        );
+        assert_eq!(
+            app.tool,
+            Tool::Text,
+            "opening a queue pair should select Tool::Text"
+        );
+        assert_eq!(
+            app.session.glyph_name, "A",
+            "opening the first queue pair should open glyph A"
+        );
+        assert_eq!(
+            app.initial_text, "HHAVHH",
+            "opening the first queue pair should populate its spacing context"
+        );
     }
 }
 

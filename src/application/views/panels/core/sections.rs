@@ -860,6 +860,7 @@ fn shaping_font_options(
 /// The editor commands in keyboard and reading order, with their inspector icons.
 pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use crate::application::command::AppAction as A;
+    use runebender::font::AlignAxis;
 
     let commands = super::super::menu_command_grid(
         app,
@@ -876,11 +877,67 @@ pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Worksp
             (A::BooleanExclude, "exclude"),
         ],
     );
+    let can_edit = app.can_edit_at_current_location();
+    let align_row = Row::Chips {
+        items: vec![
+            "L".into(),
+            "CX".into(),
+            "R".into(),
+            "T".into(),
+            "CY".into(),
+            "B".into(),
+            "Dist H".into(),
+            "Dist V".into(),
+        ],
+        chosen: None,
+        on_pick: Arc::new(|app, index| match index {
+            0 => app.command_align_selected(AlignAxis::Left),
+            1 => app.command_align_selected(AlignAxis::CenterX),
+            2 => app.command_align_selected(AlignAxis::Right),
+            3 => app.command_align_selected(AlignAxis::Top),
+            4 => app.command_align_selected(AlignAxis::CenterY),
+            5 => app.command_align_selected(AlignAxis::Bottom),
+            6 => app.command_distribute_selected(true),
+            7 => app.command_distribute_selected(false),
+            _ => {}
+        }),
+    }
+    .enabled(can_edit);
+    let transform_row = Row::FieldRow {
+        caption: "",
+        fields: [
+            TextField::new(
+                "Rotate °",
+                "0",
+                app.inspector.rotate_deg_buf.clone(),
+                |app, value| app.inspector.rotate_deg_buf = value,
+            )
+            .on_enter(|app, value| {
+                app.inspector.rotate_deg_buf = value;
+                app.command_rotate_selected_buf();
+            }),
+            TextField::new(
+                "Scale %",
+                "100",
+                app.inspector.scale_pct_buf.clone(),
+                |app, value| app.inspector.scale_pct_buf = value,
+            )
+            .on_enter(|app, value| {
+                app.inspector.scale_pct_buf = value;
+                app.command_scale_selected_buf();
+            }),
+        ],
+        third: None,
+    }
+    .enabled(can_edit);
     section_of(
         app,
         "Transformations",
         "Transformations",
-        vec![Group::new("", vec![commands])],
+        vec![
+            Group::new("", vec![commands]),
+            Group::new("Align & Distribute", vec![align_row, transform_row]),
+        ],
     )
     .mount()
 }
@@ -1264,11 +1321,18 @@ pub(crate) fn measure_section(app: &Workspace) -> impl WidgetView<Workspace> + u
     section_of(app, "Measure", "Measure", vec![Group::new("", rows)]).mount()
 }
 
-/// The UFO's background layer and a reference glyph to trace against.
+/// The UFO's background layer, local guidelines, and a reference glyph to trace against.
 pub(crate) fn background_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    let editing_bg = app.editing_background_layer();
+    let can_edit = app.can_edit_at_current_location();
     let rows = vec![
         toggle_row("Background", app.show_background, |app, checked| {
             app.show_background = checked;
+        }),
+        toggle_row("Edit Background", editing_bg, |app, checked| {
+            if app.editing_background_layer() != checked {
+                app.command_toggle_edit_background();
+            }
         }),
         toggle_row("Mark Cloud", app.show_mark_cloud, |app, checked| {
             app.show_mark_cloud = checked;
@@ -1276,9 +1340,10 @@ pub(crate) fn background_section(app: &Workspace) -> impl WidgetView<Workspace> 
         Row::Secondary {
             text: "Send to Background".into(),
             on_click: click(Workspace::send_to_background),
-        },
+        }
+        .enabled(!editing_bg),
         Row::ButtonRow([
-            RowButton::new("Swap", Workspace::swap_background),
+            RowButton::new("Swap", Workspace::swap_background).enabled(!editing_bg),
             RowButton::new("Clear", Workspace::clear_background),
         ]),
         Row::InlineField(
@@ -1291,7 +1356,63 @@ pub(crate) fn background_section(app: &Workspace) -> impl WidgetView<Workspace> 
             .on_enter(|app, value| app.inspector.reference_buf = value),
         ),
     ];
-    section_of(app, "Background", "Background", vec![Group::new("", rows)]).mount()
+    let mut guide_rows = vec![
+        Row::ButtonRow([
+            RowButton::new("Add H Guide", |app| {
+                app.command_add_local_guideline(true);
+            }),
+            RowButton::new("Add V Guide", |app| {
+                app.command_add_local_guideline(false);
+            }),
+        ])
+        .enabled(can_edit),
+    ];
+    let local_guides = app
+        .session
+        .canonical_address()
+        .and_then(|address| {
+            app.font
+                .project
+                .document_layer(&address.glyph, &address.layer)
+        })
+        .map(runebender::font::LayerView::guidelines)
+        .unwrap_or_default();
+    if !local_guides.is_empty() {
+        let items = local_guides
+            .iter()
+            .enumerate()
+            .map(|(index, guide)| {
+                let (default_name, detail) = match (guide.x, guide.y) {
+                    (None, Some(y)) => ("H Guide".to_owned(), format!("y={y:.0}")),
+                    (Some(x), None) => ("V Guide".to_owned(), format!("x={x:.0}")),
+                    (Some(x), Some(y)) => (
+                        "Angle Guide".to_owned(),
+                        format!("{x:.0}, {y:.0} · {:.0}°", guide.angle),
+                    ),
+                    (None, None) => ("Guide".to_owned(), String::new()),
+                };
+                ActionItem {
+                    name: guide.name.clone().unwrap_or(default_name),
+                    detail,
+                    selected: false,
+                    on_click: click(|_| {}),
+                    action: Some(ActionIcon {
+                        icon: "close",
+                        label: "Remove Guideline".into(),
+                        on_click: click(move |app| app.command_remove_local_guideline(index)),
+                    }),
+                }
+            })
+            .collect();
+        guide_rows.push(Row::ActionList(items));
+    }
+    section_of(
+        app,
+        "Background",
+        "Background",
+        vec![Group::new("", rows), Group::new("Guidelines", guide_rows)],
+    )
+    .mount()
 }
 
 fn toggle_row(caption: &str, checked: bool, on_toggle: fn(&mut Workspace, bool)) -> Row {
@@ -1523,7 +1644,7 @@ pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Wor
     Some(section_of(app, "Designspace", "Designspace", groups).mount())
 }
 
-/// Editable names and design metrics for the active master.
+/// Editable names, legal metadata, and design metrics for the active master.
 pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use crate::application::state::workspace::FontInfoField as F;
     let info = &app.inspector.font_info;
@@ -1539,12 +1660,20 @@ pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> +
             )
             .on_enter(|app, v| app.commit_font_info_field(F::FamilyName, v)),
         ),
-        Row::field(
-            TextField::new("Style", "Style name", info.style_name.clone(), |app, v| {
-                app.inspector.font_info.style_name = v;
-            })
-            .on_enter(|app, v| app.commit_font_info_field(F::StyleName, v)),
-        ),
+        Row::FieldRow {
+            caption: "",
+            fields: [
+                TextField::new("Style", "Style name", info.style_name.clone(), |app, v| {
+                    app.inspector.font_info.style_name = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::StyleName, v)),
+                TextField::new("Version", "1.0", info.version.clone(), |app, v| {
+                    app.inspector.font_info.version = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::Version, v)),
+            ],
+            third: None,
+        },
         Row::FieldRow {
             caption: "",
             fields: [
@@ -1588,11 +1717,70 @@ pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> +
             third: None,
         },
     ];
+    let legal_rows = vec![
+        Row::Field {
+            caption: "Copyright",
+            placeholder: "Copyright notice",
+            value: info.copyright.clone(),
+            on_change: Arc::new(|app, v| app.inspector.font_info.copyright = v),
+            on_enter: Arc::new(|app, v| app.commit_font_info_field(F::Copyright, v)),
+        },
+        Row::FieldRow {
+            caption: "",
+            fields: [
+                TextField::new("Designer", "Designer", info.designer.clone(), |app, v| {
+                    app.inspector.font_info.designer = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::Designer, v)),
+                TextField::new(
+                    "Manufacturer",
+                    "Foundry",
+                    info.manufacturer.clone(),
+                    |app, v| {
+                        app.inspector.font_info.manufacturer = v;
+                    },
+                )
+                .on_enter(|app, v| app.commit_font_info_field(F::Manufacturer, v)),
+            ],
+            third: None,
+        },
+        Row::Field {
+            caption: "Designer URL",
+            placeholder: "https://",
+            value: info.designer_url.clone(),
+            on_change: Arc::new(|app, v| app.inspector.font_info.designer_url = v),
+            on_enter: Arc::new(|app, v| app.commit_font_info_field(F::DesignerUrl, v)),
+        },
+        Row::Field {
+            caption: "License",
+            placeholder: "OFL-1.1",
+            value: info.license.clone(),
+            on_change: Arc::new(|app, v| app.inspector.font_info.license = v),
+            on_enter: Arc::new(|app, v| app.commit_font_info_field(F::License, v)),
+        },
+        Row::Field {
+            caption: "License URL",
+            placeholder: "https://",
+            value: info.license_url.clone(),
+            on_change: Arc::new(|app, v| app.inspector.font_info.license_url = v),
+            on_enter: Arc::new(|app, v| app.commit_font_info_field(F::LicenseUrl, v)),
+        },
+        Row::Field {
+            caption: "Description",
+            placeholder: "Font description",
+            value: info.description.clone(),
+            on_change: Arc::new(|app, v| app.inspector.font_info.description = v),
+            on_enter: Arc::new(|app, v| app.commit_font_info_field(F::Description, v)),
+        },
+    ];
     section_of_with_header_height(
         app,
         "Font info",
         "Font Info",
-        vec![Group::new("", rows)],
+        vec![
+            Group::new("", rows),
+            Group::new("Names & Legal", legal_rows),
+        ],
         if matches!(app.mode, Mode::Graph) && app.collapsed.contains("Font info") {
             design::node_section_header(&app.palette)
         } else {
@@ -1602,10 +1790,36 @@ pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> +
     .mount()
 }
 
-/// Editable typo, hhea, and win vertical metrics for the active master.
+/// Editable OS/2 flags, typo, hhea, win vertical metrics, and hinting zones for the active master.
 pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use crate::application::state::workspace::FontInfoField as F;
     let info = &app.inspector.font_info;
+    let os2_rows = vec![
+        Row::FieldRow {
+            caption: "OS/2 (Weight · Width · Vendor)",
+            fields: [
+                TextField::new("Weight", "400", info.weight_class.clone(), |app, v| {
+                    app.inspector.font_info.weight_class = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::WeightClass, v)),
+                TextField::new("Width", "5", info.width_class.clone(), |app, v| {
+                    app.inspector.font_info.width_class = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::WidthClass, v)),
+            ],
+            third: Some(
+                TextField::new("Vendor", "NONE", info.vendor_id.clone(), |app, v| {
+                    app.inspector.font_info.vendor_id = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::VendorId, v)),
+            ),
+        },
+        Row::Toggle {
+            caption: "Use Typo Metrics (fsSelection bit 7)".into(),
+            checked: info.use_typo_metrics,
+            on_toggle: Arc::new(Workspace::set_font_info_use_typo_metrics),
+        },
+    ];
     let rows = vec![
         Row::FieldRow {
             caption: "OS/2 Typo",
@@ -1701,7 +1915,16 @@ pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspac
             third: None,
         },
     ];
-    section_of(app, "Advanced", "Advanced", vec![Group::new("", rows)]).mount()
+    section_of(
+        app,
+        "Advanced",
+        "Advanced",
+        vec![
+            Group::new("OS/2", os2_rows),
+            Group::new("Metrics & Hinting", rows),
+        ],
+    )
+    .mount()
 }
 
 #[cfg(test)]
