@@ -102,15 +102,32 @@ sha2 = "0.10"
 skrifa = "0.49.0"
 toml = "0.8"
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
-# The desktop's neural proof strip and its tracer are pure Rust and compile for the browser.
-neuraltype-core = { git = "https://github.com/eliheuer/post-opentype", rev = "572c905cde57fa65a3e0d5754f6c62699109029c" }
-img2bez = { git = "https://github.com/eliheuer/img2bez", rev = "80bdb2e6d0226449a5e9bf05a49b3339276020c8", default-features = false }
 kurbo = "0.13"
 linesweeper = "0.4"
 tokio = { version = "1", features = ["rt", "time"] }
 imaging_vello_cpu = "0.0.1"
 image = { version = "0.25", default-features = false, features = ["png"] }
 [profile.release]
-opt-level = 2
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
+strip = "symbols"
+
+# Keep per-frame rendering, shaping, and geometry crates at full speed.
+[profile.release.package]
+color.opt-level = 3
+fearless_simd.opt-level = 3
+fontique.opt-level = 3
+harfrust.opt-level = 3
+imaging.opt-level = 3
+imaging_vello_cpu.opt-level = 3
+imaging_vello_hybrid.opt-level = 3
+kurbo.opt-level = 3
+parley.opt-level = 3
+peniko.opt-level = 3
+png.opt-level = 3
+read-fonts.opt-level = 3
+skrifa.opt-level = 3
+vello_common.opt-level = 3
+vello_cpu.opt-level = 3
+vello_hybrid.opt-level = 3

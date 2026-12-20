@@ -929,7 +929,7 @@ impl AppState {
                 self.open_path(&path);
             }
             "json" | "jsonl"
-                if runebender_core::formats::foreign::ForeignFormat::of(&path).is_some() =>
+                if runebender::formats::foreign::ForeignFormat::of(&path).is_some() =>
             {
                 self.open_path(&path);
             }

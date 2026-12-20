@@ -2060,6 +2060,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "lilufo"
+version = "0.1.0-alpha.1"
+source = "git+https://github.com/fontgarden/lilufo?rev=2c9964f424af61fee20655e6f9bf27c283ba2dc4#2c9964f424af61fee20655e6f9bf27c283ba2dc4"
+dependencies = [
+ "harfrust",
+ "kurbo 0.13.1",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "skrifa 0.49.0",
+]
+
+[[package]]
 name = "linesweeper"
 version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3276,6 +3290,7 @@ dependencies = [
  "img2bez",
  "kurbo 0.13.1",
  "kurbo 0.9.5",
+ "lilufo",
  "linesweeper",
  "nix",
  "norad",

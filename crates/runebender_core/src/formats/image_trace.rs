@@ -148,13 +148,7 @@ pub fn trace_image_calibrated(
         calibration,
         invert,
         tracer: "img2bez/wild".into(),
-        cargo_lock_sha256: format!(
-            "sha256:{:x}",
-            Sha256::digest(include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../Cargo.lock"
-            )))
-        ),
+        cargo_lock_sha256: env!("RUNEBENDER_CARGO_LOCK_SHA256").into(),
         contours,
     })
 }

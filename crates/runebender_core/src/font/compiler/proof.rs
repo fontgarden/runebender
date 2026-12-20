@@ -389,9 +389,7 @@ pub struct CompilerIdentity {
 
 impl CompilerIdentity {
     fn current() -> Self {
-        let lock_sha256 = sha256(
-            include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock")).as_bytes(),
-        );
+        let lock_sha256 = env!("RUNEBENDER_CARGO_LOCK_SHA256");
         let label = format!(
             "runebender={};cargo-lock={lock_sha256}",
             env!("CARGO_PKG_VERSION"),
@@ -1655,6 +1653,22 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn build_time_cargo_lock_sha256_matches_sha2_digest() {
+        let lock = fs::read(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("Cargo.lock"),
+        )
+        .expect("read workspace Cargo.lock");
+        assert_eq!(
+            env!("RUNEBENDER_CARGO_LOCK_SHA256"),
+            sha256(&lock),
+            "build.rs SHA-256 must match sha2::Sha256"
+        );
+    }
 
     fn project() -> Project {
         Project::load(&crate::testing::fonts::designspace()).expect("fixture designspace loads")

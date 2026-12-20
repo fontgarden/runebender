@@ -11,12 +11,21 @@
 //! between the two viewers.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Mutex;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
 
-use kurbo::{Affine, BezPath, Point};
+#[cfg(not(target_arch = "wasm32"))]
+use kurbo::Affine;
+use kurbo::{BezPath, Point};
+#[cfg(not(target_arch = "wasm32"))]
 use neuraltype_core::field_model::FieldFont;
+#[cfg(not(target_arch = "wasm32"))]
 use neuraltype_core::{field_line, field_text};
 
 /// What the worker is asked to draw.
@@ -52,9 +61,11 @@ pub(crate) struct ModelRender {
 }
 
 /// The worker's newest drawing, or why it has none.
+#[cfg(not(target_arch = "wasm32"))]
 type Latest = Arc<Mutex<Option<Result<Arc<ModelRender>, String>>>>;
 
 /// The worker that owns one loaded font.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct ModelJob {
     /// The font file the worker loaded.
     pub font: PathBuf,
@@ -67,6 +78,7 @@ pub(crate) struct ModelJob {
 /// The model view's state.
 #[derive(Default)]
 pub(crate) struct ModelState {
+    #[cfg(not(target_arch = "wasm32"))]
     pub job: Option<ModelJob>,
     /// The last drawing that arrived.
     pub render: Option<Arc<ModelRender>>,
@@ -84,6 +96,7 @@ pub(crate) struct ModelState {
     pub text: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl ModelJob {
     /// Load `font` on a new thread.
     pub(crate) fn start(font: &Path, notify: impl Fn() + Send + 'static) -> Self {
@@ -117,6 +130,7 @@ impl ModelJob {
 
 /// Load the font, then draw every request that arrives, skipping to the newest when several
 /// are waiting.
+#[cfg(not(target_arch = "wasm32"))]
 fn worker(
     path: &Path,
     receiver: &Receiver<ModelRequest>,
@@ -149,6 +163,7 @@ fn worker(
 /// A word's outline traced with img2bez's type-quality fitter, as the web demo traces its
 /// finished words: the field itself, sampled finely, fit tightly with smooth joins. In the
 /// word's field pixels, y down. None when the tracer fails; the caller draws the fast trace.
+#[cfg(not(target_arch = "wasm32"))]
 fn trace_smooth(field: &field_text::WordField) -> Option<BezPath> {
     if field.w == 0 || field.h == 0 {
         return None;
@@ -176,6 +191,7 @@ fn trace_smooth(field: &field_text::WordField) -> Option<BezPath> {
 
 /// Draw one request: the line laid out by the engine's shared layout (the same code the web
 /// demo runs), each word traced, all in font units, y up.
+#[cfg(not(target_arch = "wasm32"))]
 fn draw(
     font: &FieldFont,
     request: ModelRequest,
@@ -280,6 +296,7 @@ impl crate::application::state::workspace::Workspace {
     }
 
     /// Keep the worker on the right font and ask it for the current text and pulls.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn refresh_model(&mut self) {
         let Some(font) = self.model_font() else {
             self.model.job = None;
@@ -329,6 +346,7 @@ impl crate::application::state::workspace::Workspace {
     }
 
     /// Take the worker's newest drawing.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn model_pump(&mut self) {
         let Some(result) = self.model.job.as_ref().and_then(ModelJob::take) else {
             return;
@@ -344,6 +362,17 @@ impl crate::application::state::workspace::Workspace {
             }
         }
     }
+
+    /// Neural font rendering relies on local model files and a worker thread on desktop.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn refresh_model(&mut self) {
+        self.model.render = None;
+        self.model.error = Some("Neural font previews require the desktop app".into());
+    }
+
+    /// No-op in the browser host, where local neural model threads are unavailable.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn model_pump(&mut self) {}
 
     /// Put the preview back as it starts: the open sample's own text, no pulls, the caret one
     /// letter in. Nothing here was ever saved; the source file is untouched either way.

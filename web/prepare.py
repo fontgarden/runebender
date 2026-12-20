@@ -7,6 +7,7 @@ Tokio runtime, which cannot compile for WebAssembly. Its Rust source is unchange
 """
 import argparse
 import copy
+import io
 import json
 import pathlib
 import re
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import tomllib
+import zipfile
 from textwrap import indent
 
 
@@ -83,7 +85,7 @@ def prepare_styles(root):
 
 
 def prepare_demo(root):
-    """Pack the pinned source tree in the same format as an opened browser folder."""
+    """Pack and deflate the pinned source tree into a single solid archive for the browser demo."""
     source = root
     for part in ('assets', 'font-sources', 'variable-fonts', 'VirtuaGrotesk'):
         source /= part
@@ -101,8 +103,16 @@ def prepare_demo(root):
         entries.append([relative.as_posix(), len(payload), len(content)])
         payload.extend(content)
     manifest = json.dumps(entries, separators=(',', ':')).encode()
-    bundle = len(manifest).to_bytes(4, 'little') + manifest + payload
+    raw_bundle = len(manifest).to_bytes(4, 'little') + manifest + payload
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
+        info = zipfile.ZipInfo('demo.bundle', date_time=(1980, 1, 1, 0, 0, 0))
+        info.compress_type = zipfile.ZIP_DEFLATED
+        info.external_attr = 0o644 << 16
+        archive.writestr(info, raw_bundle, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
+    bundle = buffer.getvalue()
     target = root / 'web/target/demo.bundle'
+    target.parent.mkdir(parents=True, exist_ok=True)
     if not target.exists() or target.read_bytes() != bundle:
         target.write_bytes(bundle)
 

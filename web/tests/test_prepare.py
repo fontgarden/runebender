@@ -7,6 +7,7 @@ import pathlib
 import tempfile
 import tomllib
 import unittest
+import zipfile
 
 from prepare import check_browser_pins, prepare_demo, prepare_styles, prepare_test_site, stage_adapter
 
@@ -202,6 +203,24 @@ class BrowserDemoTest(unittest.TestCase):
         self.source.symlink_to(self.root / 'fixture', target_is_directory=True)
         with self.assertRaisesRegex(ValueError, 'Demo source contains a symlink: .*/VirtuaGrotesk'):
             prepare_demo(self.root)
+
+    def test_demo_bundle_is_deterministic_deflated_zip(self):
+        nested = self.source / 'Font.ufo'
+        nested.mkdir()
+        (nested / 'fontinfo.plist').write_bytes(b'<plist>' * 200)
+        (self.source / '.DS_Store').write_bytes(b'ignored')
+        prepare_demo(self.root)
+        first = self.target.read_bytes()
+        prepare_demo(self.root)
+        self.assertEqual(self.target.read_bytes(), first)
+        with zipfile.ZipFile(self.target) as archive:
+            self.assertEqual(archive.namelist(), ['demo.bundle'])
+            info = archive.getinfo('demo.bundle')
+            self.assertEqual(info.compress_type, zipfile.ZIP_DEFLATED)
+            raw = archive.read(info)
+        manifest_len = int.from_bytes(raw[:4], 'little')
+        self.assertIn(b'Font.ufo/fontinfo.plist', raw[4:4 + manifest_len])
+        self.assertEqual(raw[4 + manifest_len:], b'<plist>' * 200)
 
 
 class BrowserTestSiteTest(unittest.TestCase):

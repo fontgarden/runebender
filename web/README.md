@@ -101,6 +101,7 @@ Browser checks and test-site hooks live in `tests/`.
 
 Install Python 3.11 or later, the Rust `wasm32-unknown-unknown` target, and wasm-bindgen-cli 0.2.127, then run `./web/build.sh` from the repository root.
 `RUNEBENDER_WASM_BINDGEN` can select a matching executable without replacing the system installation.
+When `wasm-opt` (from Binaryen) is installed on `PATH`, `./web/build.sh` optimizes both Wasm binaries with `-Oz`; set `RUNEBENDER_WASM_OPT` to choose an executable or `none` to skip optimization.
 Normal preparation and builds validate the browser's Xilem pins and never rewrite tracked Cargo manifests.
 Serve `web/` over HTTP and open `index.html`.
 The page uses a same-origin Content Security Policy, with permission to compile WebAssembly and load the generated stylesheet in `pkg/`.

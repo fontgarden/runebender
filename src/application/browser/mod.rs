@@ -122,7 +122,7 @@ fn start_preview(snapshot: Vec<u8>, job: runebender::font::compiler::PreviewJob)
 }
 
 fn demo_state() -> Result<(AppState, MemoryBookkeeping), String> {
-    let files = parse_bundle(include_bytes!("../../../web/target/demo.bundle"))
+    let files = parse_demo_bundle(include_bytes!("../../../web/target/demo.bundle"))
         .map_err(|error| format!("could not read the bundled Virtua Grotesk files: {error}"))?;
     let opened = open_memory_project(None, &files)
         .map_err(|error| format!("could not open the bundled Virtua Grotesk: {error}"))?;
@@ -172,6 +172,21 @@ trait BrowserApp {
     fn recovery_delta(&self, since: u64) -> Result<Option<Vec<u8>>, String>;
     fn restore_draft(&mut self, master: usize, features: Option<String>);
     fn host_result(&mut self, kind: &str, ok: bool, message: &str);
+}
+
+/// Unpack the deflated solid demo archive embedded for the browser opening demo.
+fn parse_demo_bundle(bundle: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    use std::io::Read as _;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bundle))
+        .map_err(|error| format!("demo archive: {error}"))?;
+    let mut entry = archive
+        .by_name("demo.bundle")
+        .map_err(|error| format!("demo archive entry: {error}"))?;
+    let mut raw = Vec::with_capacity(usize::try_from(entry.size()).unwrap_or(0));
+    entry
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("demo archive read: {error}"))?;
+    parse_bundle(&raw)
 }
 
 /// Split a host bundle: a little-endian length, a JSON manifest of `[path, offset, length]`
