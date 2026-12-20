@@ -111,11 +111,23 @@ pub struct Finding {
 
 impl Finding {
     pub(super) fn new(id: &str, severity: Severity, message: impl Into<String>) -> Self {
-        let operation = match id {
+        let short_id = id.rsplit('/').next().unwrap_or(id);
+        let operation = match short_id {
             "outline_missing_extrema" | "outline_extrema" => Some("add_extrema"),
-            "outline_direction" => Some("correct_contour_direction"),
+            "outline_direction" | "contour_order" => Some("correct_contour_direction"),
             "overlapping_path_segments" => Some("remove_overlaps"),
             "interpolation" | "interpolation_issues" => Some("fix_compatibility"),
+            "interpolation_kinks" | "kink" | "kinks" => Some("fix_interpolation_kinks"),
+            "outline_short_segments"
+            | "outline_collinear_vectors"
+            | "redundant_points"
+            | "zero_length_segments" => Some("tidy_contours"),
+            "fractional_coordinates"
+            | "coordinates_not_integers"
+            | "non_integer_coordinates"
+            | "integer_ppem_if_hinted" => Some("round_coordinates"),
+            "vertical_metrics" | "hhea_metrics" | "os2_metrics" => Some("sync_vertical_metrics"),
+            "whitespace_widths" | "nbsp_width" | "space_nbsp_width" => Some("sync_nbsp_width"),
             _ => None,
         };
         Self {

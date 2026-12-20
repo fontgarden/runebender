@@ -207,6 +207,118 @@ pub fn layer_compatibility(first: LayerView<'_>, second: LayerView<'_>) -> Resul
     Ok(())
 }
 
+/// One smooth on-curve node whose handle ratio diverges across two compatible masters
+/// enough to bend midpoint interpolation out of collinearity.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InterpolationKink {
+    /// Index of the contour containing the smooth node.
+    pub contour_index: usize,
+    /// Index of the smooth node inside that contour.
+    pub point_index: usize,
+    /// Position of the node in the reference layer.
+    pub position: kurbo::Point,
+    /// Perpendicular deviation of the midpoint node from its interpolated handle chord, in font units.
+    pub deviation: f64,
+    /// Incoming handle ratio `d_in / (d_in + d_out)` in the reference layer.
+    pub reference_ratio: f64,
+    /// Incoming handle ratio `d_in / (d_in + d_out)` in the other layer.
+    pub other_ratio: f64,
+}
+
+/// Detect smooth on-curve nodes whose handle proportions diverge across two compatible layers,
+/// causing a visible kink at intermediate variable-font coordinates.
+pub fn contour_interpolation_kinks(
+    reference: LayerView<'_>,
+    other: LayerView<'_>,
+) -> Vec<InterpolationKink> {
+    const MIN_LEN: f64 = 1e-3;
+    const MAX_SINGLE_MASTER_ANGLE_RAD: f64 = 5.0 * std::f64::consts::PI / 180.0;
+    const MIN_ROTATION_SIN: f64 = 0.005;
+    const MIN_DEVIATION_UNITS: f64 = 0.5;
+
+    if layer_compatibility(reference, other).is_err() {
+        return Vec::new();
+    }
+    let mut kinks = Vec::new();
+    for (contour_index, (a, b)) in reference.contours().zip(other.contours()).enumerate() {
+        if a.is_hyper() || b.is_hyper() {
+            continue;
+        }
+        let pts_a: Vec<_> = a.points().collect();
+        let pts_b: Vec<_> = b.points().collect();
+        let n = pts_a.len();
+        if n < 3 {
+            continue;
+        }
+        let closed = a.is_closed();
+        for i in 0..n {
+            if !closed && (i == 0 || i + 1 == n) {
+                continue;
+            }
+            if pts_a[i].point_type() == LayerPointType::OffCurve {
+                continue;
+            }
+            if !pts_a[i].is_smooth() && !pts_b[i].is_smooth() {
+                continue;
+            }
+            let prev = (i + n - 1) % n;
+            let next = (i + 1) % n;
+            if pts_a[prev].point_type() != LayerPointType::OffCurve
+                && pts_a[next].point_type() != LayerPointType::OffCurve
+            {
+                continue;
+            }
+            let (p0, in0, out0) = (
+                pts_a[i].position(),
+                pts_a[prev].position(),
+                pts_a[next].position(),
+            );
+            let (p1, in1, out1) = (
+                pts_b[i].position(),
+                pts_b[prev].position(),
+                pts_b[next].position(),
+            );
+            let u0 = p0 - in0;
+            let v0 = out0 - p0;
+            let u1 = p1 - in1;
+            let v1 = out1 - p1;
+            let (lu0, lv0, lu1, lv1) = (u0.hypot(), v0.hypot(), u1.hypot(), v1.hypot());
+            if lu0 < MIN_LEN || lv0 < MIN_LEN || lu1 < MIN_LEN || lv1 < MIN_LEN {
+                continue;
+            }
+            let angle0 = u0.cross(v0).abs().atan2(u0.dot(v0));
+            let angle1 = u1.cross(v1).abs().atan2(u1.dot(v1));
+            if angle0 > MAX_SINGLE_MASTER_ANGLE_RAD || angle1 > MAX_SINGLE_MASTER_ANGLE_RAD {
+                continue;
+            }
+            let rot_sin = (u0.cross(u1).abs() / (lu0 * lu1)).max(v0.cross(v1).abs() / (lv0 * lv1));
+            if rot_sin < MIN_ROTATION_SIN {
+                continue;
+            }
+            let pm = p0.midpoint(p1);
+            let am = in0.midpoint(in1);
+            let bm = out0.midpoint(out1);
+            let chord = bm - am;
+            let chord_len = chord.hypot();
+            if chord_len < MIN_LEN {
+                continue;
+            }
+            let deviation = chord.cross(pm - am).abs() / chord_len;
+            if deviation > MIN_DEVIATION_UNITS {
+                kinks.push(InterpolationKink {
+                    contour_index,
+                    point_index: i,
+                    position: p0,
+                    deviation,
+                    reference_ratio: lu0 / (lu0 + lv0),
+                    other_ratio: lu1 / (lu1 + lv1),
+                });
+            }
+        }
+    }
+    kinks
+}
+
 /// Return the indices of closed contours whose signed winding direction disagrees between two
 /// structurally aligned layers (a common source of bow-tie artifacts during variable interpolation).
 pub fn contour_winding_mismatches(first: LayerView<'_>, second: LayerView<'_>) -> Vec<usize> {

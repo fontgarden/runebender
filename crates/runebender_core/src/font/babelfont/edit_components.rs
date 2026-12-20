@@ -238,6 +238,72 @@ impl LayerEditDraft {
         true
     }
 
+    /// Replace or clear the attached corner and cap components stored on this layer.
+    pub fn set_corner_components(
+        &mut self,
+        items: &[crate::font::model::corner_components::CornerComponent],
+    ) -> bool {
+        use crate::font::model::corner_components::CornerComponent;
+
+        let current = CornerComponent::from_lib(&self.preserved.lib);
+        if current == items {
+            return false;
+        }
+        CornerComponent::write_to_lib(items, &mut self.preserved.lib);
+        true
+    }
+
+    /// Bake all attached corner and cap components into canonical contours and clear their lib entries.
+    ///
+    /// Returns the number of corner/cap components decomposed.
+    pub fn decompose_corner_components<'a>(
+        &mut self,
+        resolve: impl Fn(&str) -> Option<LayerView<'a>>,
+    ) -> Result<usize, DocumentEditError> {
+        use crate::font::model::corner_components::{
+            CornerComponent, evaluate_corner_component_transform,
+        };
+
+        let items = CornerComponent::from_lib(&self.preserved.lib);
+        if items.is_empty() {
+            return Ok(0);
+        }
+        let mut baked = Vec::new();
+        let mut decomposed = 0_usize;
+        let host = self.view();
+        for item in &items {
+            let Some(base) = resolve(&item.name) else {
+                continue;
+            };
+            let Some(affine) = evaluate_corner_component_transform(host, item, base) else {
+                continue;
+            };
+            let flipped = affine.determinant() < 0.0;
+            let mut contours = base.copy_contours(&[])?;
+            for contour in &mut contours {
+                for node in &mut contour.path.nodes {
+                    let pt = affine * kurbo::Point::new(node.x, node.y);
+                    ensure_finite(&[pt.x, pt.y])?;
+                    node.x = pt.x;
+                    node.y = pt.y;
+                }
+                if flipped {
+                    reverse_contour(&mut contour.path, &mut contour.preserved);
+                }
+            }
+            if !contours.is_empty() {
+                baked.extend(contours);
+                decomposed += 1;
+            }
+        }
+        if decomposed == 0 {
+            return Ok(0);
+        }
+        self.paste_contours(&baked)?;
+        CornerComponent::write_to_lib(&[], &mut self.preserved.lib);
+        Ok(decomposed)
+    }
+
     /// Remove one component by stable identity.
     pub fn remove_component(&mut self, id: ComponentId) -> Result<bool, DocumentEditError> {
         let shape_index = self

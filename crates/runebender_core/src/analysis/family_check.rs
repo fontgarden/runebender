@@ -273,6 +273,187 @@ pub fn check_family_projects(
     }
 }
 
+/// Generate and write a Google Fonts-compatible `stat:` block (and `axisOrder`) into
+/// `family.path`, preserving all existing keys in `config.yaml`.
+///
+/// Returns the number of font entries written under `stat:`.
+pub fn write_paired_stat_to_config(
+    family: &FamilyBuild,
+    open: Option<(&Path, &Project)>,
+) -> Result<usize, String> {
+    use serde_yaml_ng::{Mapping, Value};
+
+    let report = match open {
+        Some((open_path, open_project)) => {
+            check_family_build_with_open(family, open_path, open_project)?
+        }
+        None => check_family_build(family)?,
+    };
+    if report.sources.is_empty() {
+        return Err("config.yaml lists no sources".into());
+    }
+    let has_upright = report.sources.iter().any(|s| !s.is_italic);
+    let has_italic = report.sources.iter().any(|s| s.is_italic);
+    let paired = has_upright && has_italic;
+
+    let raw = std::fs::read_to_string(&family.path)
+        .map_err(|error| format!("read {}: {error}", family.path.display()))?;
+    let mut doc: Value = serde_yaml_ng::from_str(&raw)
+        .map_err(|error| format!("parse {}: {error}", family.path.display()))?;
+    let Some(root) = doc.as_mapping_mut() else {
+        return Err("config.yaml root must be a YAML mapping".into());
+    };
+
+    let mut axis_tags: Vec<String> = Vec::new();
+    for source in &report.sources {
+        for axis in &source.axes {
+            if !axis_tags.contains(&axis.tag) {
+                axis_tags.push(axis.tag.clone());
+            }
+        }
+    }
+    if paired && !axis_tags.iter().any(|tag| tag == "ital") {
+        axis_tags.push("ital".into());
+    }
+    if !axis_tags.is_empty() {
+        root.insert(
+            Value::String("axisOrder".into()),
+            Value::Sequence(axis_tags.iter().cloned().map(Value::String).collect()),
+        );
+    }
+
+    let mut stat_map = Mapping::new();
+    for source in &report.sources {
+        let stem = source
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Font");
+        let font_key = if source.axes.is_empty() {
+            format!("{stem}.ttf")
+        } else {
+            let mut tags: Vec<&str> = source.axes.iter().map(|a| a.tag.as_str()).collect();
+            tags.sort_unstable();
+            format!("{stem}[{}].ttf", tags.join(","))
+        };
+
+        let mut axes_seq = Vec::new();
+        for axis in &source.axes {
+            let mut entry = Mapping::new();
+            entry.insert(
+                Value::String("name".into()),
+                Value::String(axis.name.clone()),
+            );
+            entry.insert(Value::String("tag".into()), Value::String(axis.tag.clone()));
+            entry.insert(
+                Value::String("values".into()),
+                Value::Sequence(stat_values_for_axis(axis)),
+            );
+            axes_seq.push(Value::Mapping(entry));
+        }
+        if paired {
+            let mut ital_entry = Mapping::new();
+            ital_entry.insert(Value::String("name".into()), Value::String("Italic".into()));
+            ital_entry.insert(Value::String("tag".into()), Value::String("ital".into()));
+            let mut val = Mapping::new();
+            if source.is_italic {
+                val.insert(Value::String("name".into()), Value::String("Italic".into()));
+                val.insert(Value::String("value".into()), Value::Number(1.into()));
+            } else {
+                val.insert(Value::String("name".into()), Value::String("Roman".into()));
+                val.insert(Value::String("value".into()), Value::Number(0.into()));
+                val.insert(Value::String("linkedValue".into()), Value::Number(1.into()));
+                val.insert(Value::String("flags".into()), Value::Number(2.into()));
+            }
+            ital_entry.insert(
+                Value::String("values".into()),
+                Value::Sequence(vec![Value::Mapping(val)]),
+            );
+            axes_seq.push(Value::Mapping(ital_entry));
+        }
+        stat_map.insert(Value::String(font_key), Value::Sequence(axes_seq));
+    }
+
+    let written = stat_map.len();
+    root.insert(Value::String("stat".into()), Value::Mapping(stat_map));
+    let serialized = serde_yaml_ng::to_string(&doc)
+        .map_err(|error| format!("serialize {}: {error}", family.path.display()))?;
+    std::fs::write(&family.path, serialized)
+        .map_err(|error| format!("write {}: {error}", family.path.display()))?;
+    Ok(written)
+}
+
+fn stat_values_for_axis(axis: &FamilyAxisSummary) -> Vec<serde_yaml_ng::Value> {
+    use serde_yaml_ng::{Mapping, Value};
+
+    let make_val = |name: &str, coord: f64, linked: Option<f64>, elidable: bool| -> Value {
+        let mut m = Mapping::new();
+        m.insert(Value::String("name".into()), Value::String(name.into()));
+        m.insert(Value::String("value".into()), yaml_coord(coord));
+        if let Some(link) = linked {
+            m.insert(Value::String("linkedValue".into()), yaml_coord(link));
+        }
+        if elidable {
+            m.insert(Value::String("flags".into()), Value::Number(2.into()));
+        }
+        Value::Mapping(m)
+    };
+
+    if axis.tag == "wght" {
+        const STOPS: &[(f64, &str)] = &[
+            (100.0, "Thin"),
+            (200.0, "ExtraLight"),
+            (300.0, "Light"),
+            (400.0, "Regular"),
+            (500.0, "Medium"),
+            (600.0, "SemiBold"),
+            (700.0, "Bold"),
+            (800.0, "ExtraBold"),
+            (900.0, "Black"),
+        ];
+        let has_bold = axis.min <= 700.0 + 1e-6 && axis.max >= 700.0 - 1e-6;
+        let mut out = Vec::new();
+        for &(coord, label) in STOPS {
+            if coord >= axis.min - 1e-6 && coord <= axis.max + 1e-6 {
+                let is_regular = (coord - 400.0).abs() < 1e-6;
+                let linked = (is_regular && has_bold).then_some(700.0);
+                out.push(make_val(label, coord, linked, is_regular));
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    let mut coords = vec![axis.min, axis.default, axis.max];
+    coords.sort_by(f64::total_cmp);
+    coords.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    coords
+        .into_iter()
+        .map(|coord| {
+            let is_default = (coord - axis.default).abs() < 1e-6;
+            let name = if is_default {
+                "Regular".to_owned()
+            } else {
+                format!("{coord:.0}")
+            };
+            make_val(&name, coord, None, is_default)
+        })
+        .collect()
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "axis user coordinates are bounded designspace numbers"
+)]
+fn yaml_coord(value: f64) -> serde_yaml_ng::Value {
+    if (value - value.round()).abs() < 1e-6 {
+        serde_yaml_ng::Value::Number((value.round() as i64).into())
+    } else {
+        serde_yaml_ng::Value::Number(serde_yaml_ng::Number::from(value))
+    }
+}
+
 fn check_units_per_em(sources: &[FamilySourceSummary], issues: &mut Vec<FamilyIssue>) {
     let Some(first) = sources.first() else {
         return;
@@ -751,5 +932,51 @@ stat:
         assert!(codes.contains("axis-range-mismatch"), "{:?}", report.issues);
         assert!(codes.contains("stat-missing-ital"), "{:?}", report.issues);
         assert!(codes.contains("glyph-set-mismatch"), "{:?}", report.issues);
+    }
+
+    #[test]
+    fn write_paired_stat_fixes_missing_stat_and_axis_order() {
+        let dir = tempfile::tempdir().unwrap();
+        write_var_designspace(
+            dir.path(),
+            "Demo.designspace",
+            "Demo",
+            "Regular",
+            None,
+            1000.0,
+            700.0,
+            &[".notdef", "A", "B"],
+        );
+        write_var_designspace(
+            dir.path(),
+            "Demo-Italic.designspace",
+            "Demo",
+            "Italic",
+            Some(-10.0),
+            1000.0,
+            700.0,
+            &[".notdef", "A", "B"],
+        );
+        let config_path = dir.path().join("config.yaml");
+        fs::write(
+            &config_path,
+            "sources:\n  - Demo.designspace\n  - Demo-Italic.designspace\nfamilyName: Demo\n",
+        )
+        .unwrap();
+
+        let family = FamilyBuild::read(&config_path).unwrap();
+        let before = check_family_build(&family).unwrap();
+        assert!(
+            before.issues.iter().any(|i| i.code == "stat-missing"),
+            "{:?}",
+            before.issues
+        );
+
+        let written = write_paired_stat_to_config(&family, None).unwrap();
+        assert_eq!(written, 2);
+
+        let reloaded = FamilyBuild::read(&config_path).unwrap();
+        let after = check_family_build(&reloaded).unwrap();
+        assert!(after.issues.is_empty(), "{:?}", after.issues);
     }
 }

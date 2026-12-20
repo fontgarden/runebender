@@ -180,6 +180,11 @@ impl<'a> LayerView<'a> {
         self.preserved.smart_component_pole.as_ref()
     }
 
+    /// Corner and cap components attached to contours on this layer.
+    pub fn corner_components(self) -> Vec<crate::font::model::corner_components::CornerComponent> {
+        crate::font::model::corner_components::CornerComponent::from_lib(&self.preserved.lib)
+    }
+
     /// Unicode scalar values attached to this glyph layer.
     pub fn codepoints(self) -> impl Iterator<Item = char> + 'a {
         self.preserved.codepoints.iter().copied()

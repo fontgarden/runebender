@@ -1213,6 +1213,7 @@ fn layer_to_norad_named(
     }
 
     let mut smart_values = SmartComponentValues::default();
+    let mut path_closed = Vec::new();
     for shape in &layer.shapes {
         match shape {
             Shape::Image(_) | Shape::ShapeGroup(_) => continue,
@@ -1222,6 +1223,7 @@ fn layer_to_norad_named(
                 if nodes.is_empty() {
                     continue;
                 }
+                path_closed.push(path.closed);
                 if path.closed {
                     // Glyphs stores a closed contour's start node at the
                     // END of the node list; UFO wants it first.
@@ -1363,6 +1365,7 @@ fn layer_to_norad_named(
             .write_to_lib(&mut out.lib, &component_order)
             .map_err(|error| error.to_string())?;
     }
+    import_corner_hints(layer, &path_closed, &mut out);
     for (lib_key, value) in [
         (
             crate::font::model::glyph_metadata::LEFT_METRICS_KEY,
@@ -1393,6 +1396,104 @@ fn layer_to_norad_named(
     }
 
     Ok(out)
+}
+
+/// Mirror Glyphs `Corner` and `Cap` hints into `com.runebender.cornerComponents` so imported
+/// `.glyphs` serif and display fonts render and edit their live corner/cap attachments.
+fn import_corner_hints(layer: &Layer, path_closed: &[bool], out: &mut norad::Glyph) {
+    use crate::font::model::corner_components::{
+        CornerAlignment, CornerComponent, CornerComponentKind,
+    };
+
+    if layer.hints.is_empty() {
+        return;
+    }
+    let mut corners = Vec::new();
+    for hint in &layer.hints {
+        let Ok(val) = serde_json::to_value(hint) else {
+            continue;
+        };
+        let Some(kind_str) = val
+            .get("type")
+            .or_else(|| val.get("hint_type"))
+            .and_then(serde_json::Value::as_str)
+        else {
+            continue;
+        };
+        let kind = match kind_str {
+            "Corner" => CornerComponentKind::Corner,
+            "Cap" => CornerComponentKind::Cap,
+            _ => continue,
+        };
+        let Some(name) = val
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        else {
+            continue;
+        };
+        let origin = val
+            .get("origin")
+            .or_else(|| val.get("originNode"))
+            .and_then(serde_json::Value::as_array);
+        let (Some(ci), Some(raw_pi)) = (
+            origin
+                .and_then(|arr| arr.first())
+                .and_then(serde_json::Value::as_u64)
+                .map(|v| v as usize),
+            origin
+                .and_then(|arr| arr.get(1))
+                .and_then(serde_json::Value::as_u64)
+                .map(|v| v as usize),
+        ) else {
+            continue;
+        };
+        let Some(contour) = out.contours.get(ci) else {
+            continue;
+        };
+        let n = contour.points.len();
+        if n == 0 || raw_pi >= n {
+            continue;
+        }
+        // Closed contours were rotated right by 1 during Glyphs -> UFO conversion.
+        let point_index = if path_closed.get(ci).copied().unwrap_or(false) {
+            (raw_pi + 1) % n
+        } else {
+            raw_pi
+        };
+        let scale_arr = val.get("scale").and_then(serde_json::Value::as_array);
+        let sx = scale_arr
+            .and_then(|arr| arr.first())
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(1.0);
+        let sy = scale_arr
+            .and_then(|arr| arr.get(1))
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(1.0);
+        let alignment = match val
+            .get("options")
+            .and_then(serde_json::Value::as_i64)
+            .unwrap_or(0)
+            & 3
+        {
+            1 => CornerAlignment::Right,
+            2 => CornerAlignment::Center,
+            3 => CornerAlignment::Unaligned,
+            _ => CornerAlignment::Left,
+        };
+        corners.push(CornerComponent {
+            name: name.to_owned(),
+            kind,
+            contour_index: ci,
+            point_index,
+            scale: (sx, sy),
+            alignment,
+        });
+    }
+    if !corners.is_empty() {
+        CornerComponent::write_to_lib(&corners, &mut out.lib);
+    }
 }
 
 fn point_type(node_type: NodeType) -> Result<norad::PointType, String> {
@@ -2749,5 +2850,67 @@ glyphs = ("#,
             ds.text
                 .contains("minimum=\"400\" maximum=\"700\" default=\"400\"")
         );
+    }
+
+    #[test]
+    fn corner_and_cap_hints_import_into_corner_components_lib() {
+        let text = r#"{
+.formatVersion = 3;
+familyName = SerifDemo;
+fontMaster = (
+{ id = m01; name = Regular; }
+);
+glyphs = (
+{
+glyphname = _corner.serif;
+layers = (
+{
+layerId = m01;
+shapes = (
+{ closed = 1; nodes = ( (0,0,l), (40,0,l), (0,60,l) ); }
+);
+width = 100;
+}
+);
+},
+{
+glyphname = I;
+layers = (
+{
+layerId = m01;
+hints = (
+{ name = _corner.serif; origin = (0, 3); scale = (-1, 1); type = Corner; }
+);
+shapes = (
+{ closed = 1; nodes = ( (50,0,l), (150,0,l), (150,700,l), (50,700,l) ); }
+);
+width = 200;
+}
+);
+unicode = 73;
+}
+);
+unitsPerEm = 1000;
+}"#;
+        let result = glyphs_to_ufo_files(text).expect("import glyphs with corner hint");
+        let glif = result
+            .files
+            .iter()
+            .find(|f| f.path.ends_with("/I_.glif"))
+            .expect("I_.glif");
+        assert!(
+            glif.text.contains("com.runebender.cornerComponents"),
+            "{}",
+            glif.text
+        );
+        assert!(glif.text.contains("_corner.serif"), "{}", glif.text);
+        let parsed = norad::Glyph::parse_raw(glif.text.as_bytes()).unwrap();
+        let corners = crate::font::model::corner_components::CornerComponent::from_lib(&parsed.lib);
+        assert_eq!(corners.len(), 1);
+        assert_eq!(corners[0].name, "_corner.serif");
+        // Glyphs closed contour origin (0, 3) rotates right by 1 into UFO point index 0.
+        assert_eq!(corners[0].contour_index, 0);
+        assert_eq!(corners[0].point_index, 0);
+        assert_eq!(corners[0].scale, (-1.0, 1.0));
     }
 }

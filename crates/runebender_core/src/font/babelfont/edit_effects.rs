@@ -170,6 +170,298 @@ impl LayerEditDraft {
         Ok(selected.len())
     }
 
+    /// Reorder the layer's path shapes according to `order`, where `order[new] = old`.
+    ///
+    /// Component slots keep their positions and every contour/point retains its stable identity
+    /// and preserved metadata. Returns whether the contour order changed.
+    pub fn reorder_contours(&mut self, order: &[usize]) -> Result<bool, DocumentEditError> {
+        let path_slots: Vec<usize> = self
+            .layer
+            .shapes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, shape)| matches!(shape, Shape::Path(_)).then_some(index))
+            .collect();
+        let count = path_slots.len();
+        if order.len() != count {
+            return Ok(false);
+        }
+        let mut seen = vec![false; count];
+        for &old_index in order {
+            if old_index >= count || seen[old_index] {
+                return Ok(false);
+            }
+            seen[old_index] = true;
+        }
+        if order
+            .iter()
+            .enumerate()
+            .all(|(new_i, &old_i)| new_i == old_i)
+        {
+            return Ok(false);
+        }
+        let old_paths: Vec<Shape> = path_slots
+            .iter()
+            .map(|&slot| self.layer.shapes[slot].clone())
+            .collect();
+        for (&slot, &old_index) in path_slots.iter().zip(order) {
+            self.layer.shapes[slot] = old_paths[old_index].clone();
+        }
+        let ordered_ids: Vec<ContourId> = self
+            .layer
+            .shapes
+            .iter()
+            .filter_map(Shape::as_path)
+            .filter_map(|path| read_id(&path.format_specific).map(ContourId))
+            .collect();
+        let mut preserved = std::mem::take(&mut self.preserved.contours);
+        let mut reordered = Vec::with_capacity(preserved.len());
+        for id in ordered_ids {
+            if let Some(pos) = preserved.iter().position(|entry| entry.id == id) {
+                reordered.push(preserved.remove(pos));
+            }
+        }
+        reordered.extend(preserved);
+        self.preserved.contours = reordered;
+        Ok(true)
+    }
+
+    /// Align this layer's contour order, closed-contour winding directions, and closed start points
+    /// to best match `reference`, preserving all object identities and source metadata.
+    ///
+    /// Returns the number of structural adjustments made (reorders, reversals, and start rotations).
+    pub fn match_contour_structure_to(
+        &mut self,
+        reference: LayerView<'_>,
+    ) -> Result<usize, DocumentEditError> {
+        use kurbo::Shape as _;
+
+        let ref_contours: Vec<_> = reference.contours().collect();
+        let cur_contours: Vec<_> = self.view().contours().collect();
+        let count = ref_contours.len();
+        if count == 0 || count != cur_contours.len() {
+            return Ok(0);
+        }
+
+        let metrics = |contour: ContourView<'_>| {
+            let pts: Vec<_> = contour.points().map(|p| p.position()).collect();
+            let n = pts.len().max(1) as f64;
+            let cx = pts.iter().map(|p| p.x).sum::<f64>() / n;
+            let cy = pts.iter().map(|p| p.y).sum::<f64>() / n;
+            let (mut min_x, mut max_x) = (f64::INFINITY, f64::NEG_INFINITY);
+            let (mut min_y, mut max_y) = (f64::INFINITY, f64::NEG_INFINITY);
+            for p in &pts {
+                min_x = min_x.min(p.x);
+                max_x = max_x.max(p.x);
+                min_y = min_y.min(p.y);
+                max_y = max_y.max(p.y);
+            }
+            let width = if pts.is_empty() { 0.0 } else { max_x - min_x };
+            let height = if pts.is_empty() { 0.0 } else { max_y - min_y };
+            (
+                (contour.is_closed(), contour.is_hyper(), pts.len()),
+                kurbo::Point::new(cx, cy),
+                width,
+                height,
+            )
+        };
+        let ref_meta: Vec<_> = ref_contours.iter().copied().map(metrics).collect();
+        let cur_meta: Vec<_> = cur_contours.iter().copied().map(metrics).collect();
+
+        let pair_cost = |r: usize, c: usize| -> Option<f64> {
+            if ref_meta[r].0 != cur_meta[c].0 {
+                return None;
+            }
+            let dc = ref_meta[r].1 - cur_meta[c].1;
+            let dw = ref_meta[r].2 - cur_meta[c].2;
+            let dh = ref_meta[r].3 - cur_meta[c].3;
+            Some(dc.hypot2() + dw * dw + dh * dh)
+        };
+
+        let mut changes = 0_usize;
+        if let Some(order) = best_contour_assignment(count, &pair_cost)
+            && self.reorder_contours(&order)?
+        {
+            changes += 1;
+        }
+
+        for (index, &ref_contour) in ref_contours.iter().enumerate() {
+            if !ref_contour.is_closed() || ref_contour.is_hyper() {
+                continue;
+            }
+            let area_ref =
+                crate::outline::glyph_paths::ordinary_contour_to_bezpath(ref_contour).area();
+            let needs_reverse = {
+                let Some(cur_contour) = self.view().contours().nth(index) else {
+                    continue;
+                };
+                if !cur_contour.is_closed() || cur_contour.is_hyper() {
+                    continue;
+                }
+                let area_cur =
+                    crate::outline::glyph_paths::ordinary_contour_to_bezpath(cur_contour).area();
+                if area_ref.abs() >= 1e-3
+                    && area_cur.abs() >= 1e-3
+                    && (area_ref > 0.0) != (area_cur > 0.0)
+                {
+                    cur_contour.points().next().map(|point| point.id())
+                } else {
+                    None
+                }
+            };
+            if let Some(first_id) = needs_reverse {
+                self.reverse_contours(&[first_id])?;
+                changes += 1;
+            }
+
+            let best_start = {
+                let Some(cur_contour) = self.view().contours().nth(index) else {
+                    continue;
+                };
+                let ref_pts: Vec<_> = ref_contour
+                    .points()
+                    .map(|p| (p.position(), p.point_type()))
+                    .collect();
+                let cur_pts: Vec<_> = cur_contour
+                    .points()
+                    .map(|p| (p.id(), p.position(), p.point_type()))
+                    .collect();
+                let m = ref_pts.len();
+                if m == 0 || cur_pts.len() != m {
+                    None
+                } else {
+                    let centroid = |iter: &[(kurbo::Point, LayerPointType)]| {
+                        let sum = iter
+                            .iter()
+                            .fold(kurbo::Vec2::ZERO, |acc, (p, _)| acc + p.to_vec2());
+                        (sum / m as f64).to_point()
+                    };
+                    let c_ref = centroid(&ref_pts);
+                    let c_cur = (cur_pts
+                        .iter()
+                        .fold(kurbo::Vec2::ZERO, |acc, (_, p, _)| acc + p.to_vec2())
+                        / m as f64)
+                        .to_point();
+                    let mut best: Option<(usize, f64)> = None;
+                    for shift in 0..m {
+                        if cur_pts[shift].2 == LayerPointType::OffCurve {
+                            continue;
+                        }
+                        if (0..m).any(|k| cur_pts[(shift + k) % m].2 != ref_pts[k].1) {
+                            continue;
+                        }
+                        let score: f64 = (0..m)
+                            .map(|k| {
+                                let a = cur_pts[(shift + k) % m].1 - c_cur;
+                                let b = ref_pts[k].0 - c_ref;
+                                (a - b).hypot2()
+                            })
+                            .sum();
+                        if best.is_none_or(|(_, best_score)| score < best_score - 1e-6) {
+                            best = Some((shift, score));
+                        }
+                    }
+                    best.and_then(|(shift, _)| (shift != 0).then_some(cur_pts[shift].0))
+                }
+            };
+            if let Some(start_id) = best_start
+                && self.set_contour_start(start_id)?
+            {
+                changes += 1;
+            }
+        }
+        Ok(changes)
+    }
+
+    /// Harmonize smooth-node handle proportions on this layer to match `reference`, eliminating
+    /// cross-master interpolation kinks without moving any on-curve points.
+    ///
+    /// Returns the number of kinks harmonized.
+    pub fn harmonize_interpolation_kinks(
+        &mut self,
+        reference: LayerView<'_>,
+    ) -> Result<usize, DocumentEditError> {
+        let kinks = crate::font::contour_interpolation_kinks(reference, self.view());
+        if kinks.is_empty() {
+            return Ok(0);
+        }
+        let mut replacements: HashMap<u64, kurbo::Point> = HashMap::new();
+        let mut fixed = 0_usize;
+        let contours: Vec<_> = self.view().contours().collect();
+        for kink in kinks {
+            let Some(&contour) = contours.get(kink.contour_index) else {
+                continue;
+            };
+            let pts: Vec<_> = contour.points().collect();
+            let n = pts.len();
+            if n < 3 || kink.point_index >= n {
+                continue;
+            }
+            let prev = (kink.point_index + n - 1) % n;
+            let next = (kink.point_index + 1) % n;
+            let p = pts[kink.point_index].position();
+            let p_in = pts[prev].position();
+            let p_out = pts[next].position();
+            let prev_off = pts[prev].point_type() == LayerPointType::OffCurve;
+            let next_off = pts[next].point_type() == LayerPointType::OffCurve;
+            let d_in = (p - p_in).hypot();
+            let d_out = (p_out - p).hypot();
+            let span = d_in + d_out;
+            let r = kink.reference_ratio.clamp(0.05, 0.95);
+            if span < 1e-3 {
+                continue;
+            }
+            let tangent = p_out - p_in;
+            let t_len = tangent.hypot();
+            if t_len < 1e-6 {
+                continue;
+            }
+            let dir = tangent / t_len;
+            match (prev_off, next_off) {
+                (true, true) => {
+                    let new_in = p - dir * (span * r);
+                    let new_out = p + dir * (span * (1.0 - r));
+                    ensure_finite(&[new_in.x, new_in.y, new_out.x, new_out.y])?;
+                    replacements.insert(pts[prev].id().0, new_in);
+                    replacements.insert(pts[next].id().0, new_out);
+                    fixed += 1;
+                }
+                (false, true) => {
+                    let target_out = (d_in * (1.0 - r) / r).clamp(d_out * 0.1, d_out * 10.0);
+                    let new_out = p + dir * target_out;
+                    ensure_finite(&[new_out.x, new_out.y])?;
+                    replacements.insert(pts[next].id().0, new_out);
+                    fixed += 1;
+                }
+                (true, false) => {
+                    let target_in = (d_out * r / (1.0 - r)).clamp(d_in * 0.1, d_in * 10.0);
+                    let new_in = p - dir * target_in;
+                    ensure_finite(&[new_in.x, new_in.y])?;
+                    replacements.insert(pts[prev].id().0, new_in);
+                    fixed += 1;
+                }
+                (false, false) => {}
+            }
+        }
+        if replacements.is_empty() {
+            return Ok(0);
+        }
+        for node in self
+            .layer
+            .shapes
+            .iter_mut()
+            .filter_map(Shape::as_path_mut)
+            .flat_map(|path| &mut path.nodes)
+        {
+            let id = read_id(&node.format_specific).expect("canonical point identity");
+            if let Some(position) = replacements.get(&id) {
+                node.x = position.x;
+                node.y = position.y;
+            }
+        }
+        Ok(fixed)
+    }
+
     /// Scale selected cubic handles to a fraction of their tangent-intersection maximum.
     ///
     /// An empty selection fits every cubic segment. Existing point identities and source metadata
@@ -872,8 +1164,76 @@ impl LayerEditDraft {
     }
 }
 
+/// Find a low-cost permutation mapping `ref_index -> cur_index` among compatible contour pairs.
+fn best_contour_assignment(
+    count: usize,
+    pair_cost: &dyn Fn(usize, usize) -> Option<f64>,
+) -> Option<Vec<usize>> {
+    if count <= 8 {
+        fn search(
+            r: usize,
+            count: usize,
+            pair_cost: &dyn Fn(usize, usize) -> Option<f64>,
+            used: &mut [bool],
+            current: &mut Vec<usize>,
+            acc: f64,
+            best: &mut Option<(f64, Vec<usize>)>,
+        ) {
+            if let Some((best_cost, _)) = best
+                && acc >= *best_cost
+            {
+                return;
+            }
+            if r == count {
+                *best = Some((acc, current.clone()));
+                return;
+            }
+            for c in 0..count {
+                if used[c] {
+                    continue;
+                }
+                let Some(cost) = pair_cost(r, c) else {
+                    continue;
+                };
+                used[c] = true;
+                current.push(c);
+                search(r + 1, count, pair_cost, used, current, acc + cost, best);
+                current.pop();
+                used[c] = false;
+            }
+        }
+        let mut used = vec![false; count];
+        let mut current = Vec::with_capacity(count);
+        let mut best = None;
+        search(0, count, pair_cost, &mut used, &mut current, 0.0, &mut best);
+        best.map(|(_, order)| order)
+    } else {
+        let mut used = vec![false; count];
+        let mut order = Vec::with_capacity(count);
+        for r in 0..count {
+            let mut best: Option<(usize, f64)> = None;
+            for (c, &is_used) in used.iter().enumerate() {
+                if is_used {
+                    continue;
+                }
+                let Some(cost) = pair_cost(r, c) else {
+                    continue;
+                };
+                if best.is_none_or(|(_, best_cost)| cost < best_cost) {
+                    best = Some((c, cost));
+                }
+            }
+            let (chosen, _) = best?;
+            used[chosen] = true;
+            order.push(chosen);
+        }
+        Some(order)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1165,5 +1525,236 @@ mod tests {
             project.document_layer_history_depth(&address, HistoryDirection::Undo),
             0
         );
+    }
+
+    #[test]
+    fn match_contour_structure_reorders_rewinds_and_rotates_start_preserving_ids() {
+        let mut ref_font = norad::Font::new();
+        let mut ref_o = norad::Glyph::new("O");
+        ref_o.width = 620.0;
+        // Outer CCW starting at bottom-left, inner CW starting at bottom-left.
+        ref_o.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(60.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(560.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(560.0, 700.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(60.0, 700.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        ref_o.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(160.0, 100.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(160.0, 600.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(460.0, 600.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(460.0, 100.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        ref_font.default_layer_mut().insert_glyph(ref_o);
+
+        // Second master: inner FIRST (rotated by 2), outer SECOND (reversed CW + rotated by 1).
+        let mut bold_font = norad::Font::new();
+        let mut bold_o = norad::Glyph::new("O");
+        bold_o.width = 660.0;
+        bold_o.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(470.0, 590.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(470.0, 110.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(190.0, 110.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(190.0, 590.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        bold_o.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(40.0, 700.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(620.0, 700.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(620.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(40.0, 0.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        bold_font.default_layer_mut().insert_glyph(bold_o);
+
+        let ref_project =
+            Project::from_source(SourceInput::from_font(ref_font, "Light.ufo".into())).unwrap();
+        let ref_layer_id = ref_project
+            .document_source(ref_project.source_id(0).unwrap())
+            .unwrap()
+            .default_layer();
+        let ref_view = ref_project.document_layer("O", &ref_layer_id).unwrap();
+
+        let mut bold_project =
+            Project::from_source(SourceInput::from_font(bold_font, "Bold.ufo".into())).unwrap();
+        let bold_layer_id = bold_project
+            .document_source(bold_project.source_id(0).unwrap())
+            .unwrap()
+            .default_layer();
+        let bold_address = GlyphLayerAddress {
+            glyph: "O".into(),
+            layer: bold_layer_id.clone(),
+        };
+        let ids_before: HashSet<_> = bold_project
+            .document_layer("O", &bold_layer_id)
+            .unwrap()
+            .contours()
+            .flat_map(|c| c.points().map(|p| p.id()))
+            .collect();
+
+        let mut tx = bold_project
+            .begin_document_layer_transaction(&bold_address)
+            .unwrap();
+        let changes = tx.draft_mut().match_contour_structure_to(ref_view).unwrap();
+        assert!(
+            changes >= 3,
+            "expected reorder + rewind + start rotations, got {changes}"
+        );
+        bold_project.commit_document_layer_transaction(tx).unwrap();
+
+        let matched = bold_project.document_layer("O", &bold_layer_id).unwrap();
+        assert!(crate::font::layer_compatibility(ref_view, matched).is_ok());
+        assert!(crate::font::contour_winding_mismatches(ref_view, matched).is_empty());
+        let first_outer = matched
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .next()
+            .unwrap()
+            .position();
+        assert_eq!(first_outer, kurbo::Point::new(40.0, 0.0));
+        let ids_after: HashSet<_> = matched
+            .contours()
+            .flat_map(|c| c.points().map(|p| p.id()))
+            .collect();
+        assert_eq!(ids_before, ids_after);
+    }
+
+    #[test]
+    fn interpolation_kinks_are_detected_and_harmonized_without_moving_on_curve() {
+        // Master 0: horizontal tangent at (200, 300), ratio 0.25 (in=50, out=150).
+        // Master 1: 45-degree rotated tangent at (200, 300), ratio 0.75 (in=150, out=50).
+        let build_glyph = |in_pt: (f64, f64), out_pt: (f64, f64)| {
+            let mut font = norad::Font::new();
+            let mut glyph = norad::Glyph::new("S");
+            glyph.width = 500.0;
+            glyph.contours.push(norad::Contour::new(
+                vec![
+                    norad::ContourPoint::new(0.0, 0.0, norad::PointType::Line, false, None, None),
+                    norad::ContourPoint::new(
+                        50.0,
+                        100.0,
+                        norad::PointType::OffCurve,
+                        false,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        in_pt.0,
+                        in_pt.1,
+                        norad::PointType::OffCurve,
+                        false,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        200.0,
+                        300.0,
+                        norad::PointType::Curve,
+                        true,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        out_pt.0,
+                        out_pt.1,
+                        norad::PointType::OffCurve,
+                        false,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        450.0,
+                        500.0,
+                        norad::PointType::OffCurve,
+                        false,
+                        None,
+                        None,
+                    ),
+                    norad::ContourPoint::new(
+                        400.0,
+                        600.0,
+                        norad::PointType::Curve,
+                        false,
+                        None,
+                        None,
+                    ),
+                ],
+                None,
+            ));
+            font.default_layer_mut().insert_glyph(glyph);
+            font
+        };
+        let d = std::f64::consts::FRAC_1_SQRT_2;
+        let light_font = build_glyph((150.0, 300.0), (350.0, 300.0));
+        let bold_font = build_glyph(
+            (200.0 - 150.0 * d, 300.0 - 150.0 * d),
+            (200.0 + 50.0 * d, 300.0 + 50.0 * d),
+        );
+
+        let light_project =
+            Project::from_source(SourceInput::from_font(light_font, "Light.ufo".into())).unwrap();
+        let light_layer_id = light_project
+            .document_source(light_project.source_id(0).unwrap())
+            .unwrap()
+            .default_layer();
+        let light_view = light_project.document_layer("S", &light_layer_id).unwrap();
+
+        let mut bold_project =
+            Project::from_source(SourceInput::from_font(bold_font, "Bold.ufo".into())).unwrap();
+        let bold_layer_id = bold_project
+            .document_source(bold_project.source_id(0).unwrap())
+            .unwrap()
+            .default_layer();
+        let bold_address = GlyphLayerAddress {
+            glyph: "S".into(),
+            layer: bold_layer_id.clone(),
+        };
+
+        let kinks = crate::font::contour_interpolation_kinks(
+            light_view,
+            bold_project.document_layer("S", &bold_layer_id).unwrap(),
+        );
+        assert_eq!(kinks.len(), 1);
+        assert_eq!(kinks[0].point_index, 3);
+        assert!(
+            kinks[0].deviation > 10.0,
+            "expected large kink, got {}",
+            kinks[0].deviation
+        );
+
+        let mut tx = bold_project
+            .begin_document_layer_transaction(&bold_address)
+            .unwrap();
+        let fixed = tx
+            .draft_mut()
+            .harmonize_interpolation_kinks(light_view)
+            .unwrap();
+        assert_eq!(fixed, 1);
+        bold_project.commit_document_layer_transaction(tx).unwrap();
+
+        let bold_after = bold_project.document_layer("S", &bold_layer_id).unwrap();
+        assert!(crate::font::contour_interpolation_kinks(light_view, bold_after).is_empty());
+        // On-curve smooth point stayed completely stationary.
+        let smooth_pt = bold_after
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .nth(3)
+            .unwrap()
+            .position();
+        assert_eq!(smooth_pt, kurbo::Point::new(200.0, 300.0));
     }
 }
