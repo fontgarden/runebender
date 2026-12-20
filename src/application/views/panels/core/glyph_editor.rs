@@ -57,7 +57,10 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
         .reference_outlines(&app.session.glyph_name, &app.reference_layers);
     ghosts.extend(app.visible_layer_outlines());
     let ghosts = Arc::new(ghosts);
-    let interp = if app.interpolation_is_active() || app.on_active_brace_layer() {
+    let interp = if app.interpolation_is_active()
+        || app.on_active_brace_layer()
+        || app.off_master_editable()
+    {
         None
     } else {
         app.interp_preview()
@@ -129,8 +132,18 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
             modes::glyph_editor::EditorEvent::AiShapeKept { ghost } => {
                 app.shapes_accept(&ghost);
             }
-            modes::glyph_editor::EditorEvent::Undo => app.undo_open_glyph(false),
-            modes::glyph_editor::EditorEvent::Redo => app.undo_open_glyph(true),
+            modes::glyph_editor::EditorEvent::Undo => {
+                app.undo_open_glyph(false);
+                if app.off_master_editable() {
+                    app.sync_off_master_session();
+                }
+            }
+            modes::glyph_editor::EditorEvent::Redo => {
+                app.undo_open_glyph(true);
+                if app.off_master_editable() {
+                    app.sync_off_master_session();
+                }
+            }
             modes::glyph_editor::EditorEvent::KernGroup(first, group) => {
                 app.set_kern_group(first, group);
             }
@@ -184,7 +197,11 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
             }
         },
     )
-    .read_only_instance(!app.can_edit_at_current_location() && !app.interpolation_is_active())
+    .read_only_instance(
+        !app.can_edit_at_current_location()
+            && !app.off_master_editable()
+            && !app.interpolation_is_active(),
+    )
     .preview_hold(app.font.project.preview_hold())
     .interpolation(if app.interpolation_is_active() {
         app.interpolation_canvas().ok()

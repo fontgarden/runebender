@@ -6,6 +6,7 @@
 use crate::application::controller::features::interpolation::InterpolationEvent;
 use crate::application::design::recipes::rows::{Group, Row, RowButton, click, section_of};
 use crate::application::state::workspace::{Tool, Workspace};
+use runebender::font::hoi::HoiCurvePreset;
 use runebender::font::model::hoi_trajectories::HoiEasing;
 use std::sync::Arc;
 use xilem::WidgetView;
@@ -113,31 +114,48 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         canvas.connections.len()
                     )
                 };
-                groups.push(Group::new(
-                    "Trajectories",
-                    vec![
-                        Row::meta(summary),
-                        Row::Chips {
-                            items: vec![
-                                "Linear".into(),
-                                "Ease In".into(),
-                                "Ease Out".into(),
-                                "Ease In/Out".into(),
-                            ],
-                            chosen,
-                            on_pick: Arc::new(move |app, index| {
-                                app.ease_interpolation(easings[index]);
-                            }),
-                        },
-                        Row::ButtonRow([
-                            RowButton::new("Select Curved", |app| {
-                                app.interpolation_event(InterpolationEvent::SelectCurved);
-                            }),
-                            RowButton::new("Reset", |app| {
-                                app.interpolation_event(InterpolationEvent::Reset);
-                            }),
-                        ]),
+                let total = app.font_hoi_trajectory_count();
+                let mut trajectory_rows = vec![Row::meta(summary)];
+                if total > curved_count {
+                    trajectory_rows.push(Row::meta(format!(
+                        "{curved_count} curved here · {total} in font"
+                    )));
+                }
+                trajectory_rows.push(Row::Chips {
+                    items: vec![
+                        "Linear".into(),
+                        "Ease In".into(),
+                        "Ease Out".into(),
+                        "Ease In/Out".into(),
                     ],
+                    chosen,
+                    on_pick: Arc::new(move |app, index| {
+                        app.ease_interpolation(easings[index]);
+                    }),
+                });
+                trajectory_rows.push(Row::ButtonRow([
+                    RowButton::new("Select Curved", |app| {
+                        app.interpolation_event(InterpolationEvent::SelectCurved);
+                    }),
+                    RowButton::new("Reset", |app| {
+                        app.interpolation_event(InterpolationEvent::Reset);
+                    }),
+                ]));
+                groups.push(Group::new("Trajectories", trajectory_rows));
+
+                let presets = HoiCurvePreset::ALL;
+                groups.push(Group::new(
+                    "Shape Presets",
+                    vec![Row::Chips {
+                        items: presets
+                            .iter()
+                            .map(|preset| preset.label().to_owned())
+                            .collect(),
+                        chosen: None,
+                        on_pick: Arc::new(move |app, index| {
+                            app.apply_hoi_curve_preset(presets[index]);
+                        }),
+                    }],
                 ));
             }
         }

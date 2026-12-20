@@ -551,12 +551,48 @@ pub(crate) fn axes_section(app: &Workspace) -> Option<impl WidgetView<Workspace>
                 ],
             ));
         } else {
+            use crate::application::state::workspace::OffMasterEditMode;
+            const OFF_MASTER_MODES: [(&str, OffMasterEditMode); 3] = [
+                ("Preview", OffMasterEditMode::ReadOnly),
+                ("Auto-Brace", OffMasterEditMode::AutoBrace),
+                ("Distribute", OffMasterEditMode::DistributeToMasters),
+            ];
+            let chosen_mode = OFF_MASTER_MODES
+                .iter()
+                .position(|(_, mode)| *mode == app.off_master_edit_mode);
+            let status = match app.off_master_edit_mode {
+                OffMasterEditMode::ReadOnly => {
+                    format!("Previewing {coords} · read-only until you add a brace layer or master")
+                }
+                OffMasterEditMode::AutoBrace => {
+                    if app.off_master_editable() {
+                        "Drag any point to auto-create a brace layer".into()
+                    } else {
+                        format!("Previewing {coords} · glyph is not interpolatable here")
+                    }
+                }
+                OffMasterEditMode::DistributeToMasters => {
+                    if app.off_master_editable() {
+                        app.off_master_distribution_summary()
+                            .unwrap_or_else(|| format!("Distributing edits at {coords}"))
+                    } else {
+                        format!("Previewing {coords} · glyph is not interpolatable here")
+                    }
+                }
+            };
             groups.push(Group::new(
                 "Off-Master Location",
                 vec![
-                    Row::meta(format!(
-                        "Previewing {coords} · read-only until you add a brace layer or master"
-                    )),
+                    Row::Chips {
+                        items: OFF_MASTER_MODES.map(|(caption, _)| caption.into()).into(),
+                        chosen: chosen_mode,
+                        on_pick: Arc::new(|app, index| {
+                            if let Some(&(_, mode)) = OFF_MASTER_MODES.get(index) {
+                                app.set_off_master_edit_mode(mode);
+                            }
+                        }),
+                    },
+                    Row::meta(status),
                     Row::Primary {
                         text: "Edit Here (Add Brace Layer)".into(),
                         on_click: click(Workspace::add_brace_layer_at_current_location),
@@ -1581,6 +1617,79 @@ pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Wor
                 },
             ],
         ));
+
+        if ds.axes().len() >= 2 || !ds.cross_axis_mappings().is_empty() {
+            let mut cross_rows = Vec::new();
+            let cross_items: Vec<ActionItem> = ds
+                .cross_axis_mappings()
+                .iter()
+                .enumerate()
+                .map(|(index, mapping)| {
+                    let input = crate::application::controller::sources::format_canonical_location(
+                        &mapping.input,
+                        ds.axes(),
+                    );
+                    let output = crate::application::controller::sources::format_canonical_location(
+                        &mapping.output,
+                        ds.axes(),
+                    );
+                    let (name, detail) = match mapping
+                        .description
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        Some(description) => {
+                            (description.to_owned(), format!("{input} → {output}"))
+                        }
+                        None => (format!("{input} → {output}"), String::new()),
+                    };
+                    ActionItem {
+                        name,
+                        detail,
+                        selected: false,
+                        on_click: click(|_| {}),
+                        action: Some(ActionIcon {
+                            icon: "close",
+                            label: "Remove cross-axis mapping".into(),
+                            on_click: click(move |app| app.remove_cross_axis_mapping(index)),
+                        }),
+                    }
+                })
+                .collect();
+            if !cross_items.is_empty() {
+                cross_rows.push(Row::ActionList(cross_items));
+            }
+            cross_rows.push(Row::field(
+                TextField::new(
+                    "Input",
+                    "wght=700, wdth=75",
+                    app.inspector.designspace.cross_axis_input_buf.clone(),
+                    |app, value| app.inspector.designspace.cross_axis_input_buf = value,
+                )
+                .on_enter(|app, value| {
+                    app.inspector.designspace.cross_axis_input_buf = value;
+                    app.add_cross_axis_mapping_from_bufs();
+                }),
+            ));
+            cross_rows.push(Row::field(
+                TextField::new(
+                    "Output",
+                    "wght=600",
+                    app.inspector.designspace.cross_axis_output_buf.clone(),
+                    |app, value| app.inspector.designspace.cross_axis_output_buf = value,
+                )
+                .on_enter(|app, value| {
+                    app.inspector.designspace.cross_axis_output_buf = value;
+                    app.add_cross_axis_mapping_from_bufs();
+                }),
+            ));
+            cross_rows.push(Row::Secondary {
+                text: "Add Cross-Axis Mapping".into(),
+                on_click: click(Workspace::add_cross_axis_mapping_from_bufs),
+            });
+            groups.push(Group::new("Cross-Axis (avar2)", cross_rows));
+        }
 
         let mut rule_rows = Vec::new();
         let rule_items: Vec<ActionItem> = ds

@@ -504,6 +504,7 @@ impl Workspace {
             visible_layers: std::collections::BTreeSet::new(),
             show_all_masters: false,
             edit_all_masters: false,
+            off_master_edit_mode: crate::application::state::workspace::OffMasterEditMode::ReadOnly,
             live_instance_strip: false,
             sample_index: 0,
             graph: graph::GraphState::default(),

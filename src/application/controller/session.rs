@@ -14,8 +14,9 @@ use crate::application::controller::features::label;
 use crate::application::controller::features::metaballs;
 use crate::application::services::host;
 use crate::application::state::font_model::FontModel;
-use crate::application::state::workspace::InstanceGeometry;
-use crate::application::state::workspace::{Mode, Tab, TextContext, Tool, Workspace};
+use crate::application::state::workspace::{
+    InstanceGeometry, Mode, OffMasterEditMode, Tab, TextContext, Tool, Workspace,
+};
 use crate::application::views::modes::glyph_grid::cells_of;
 use crate::application::views::panels::sections::metric_bufs;
 use std::borrow::Cow;
@@ -157,6 +158,10 @@ pub(crate) struct Session {
     component_cache: Vec<runebender::outline::component_ops::ResolvedDocumentComponent>,
     /// Fresh no-op transaction used to start one owned canonical edit.
     canonical_base: Option<CanonicalLayerTransaction>,
+    /// Pre-edit interpolated geometry captured when editing off-master.
+    off_master_baseline: Option<OffMasterBaseline>,
+    /// Keep the latest off-master status note across `finish_open_glyph_refresh`.
+    preserve_note: bool,
     /// Completed canonical edit waiting for the workspace Project to commit it.
     pub(crate) pending_canonical: Option<CanonicalLayerTransaction>,
     pending_canonical_label: Option<&'static str>,
@@ -194,6 +199,14 @@ pub(crate) struct Session {
     pub(crate) parts: Arc<Vec<Part>>,
     /// How the root composite's components align, when the open glyph is one of them.
     pub(crate) host_alignment: Option<Arc<component_host::HostAlignment>>,
+}
+
+#[derive(Clone, Debug)]
+struct OffMasterBaseline {
+    location: runebender::font::var_model::Location,
+    points: Vec<Vec<Point>>,
+    anchors: Vec<(String, Point)>,
+    width: f64,
 }
 
 #[derive(Clone)]
@@ -257,6 +270,8 @@ impl Session {
             components: BezPath::new(),
             component_cache: Vec::new(),
             canonical_base: None,
+            off_master_baseline: None,
+            preserve_note: false,
             pending_canonical: None,
             pending_canonical_label: None,
             sync_rejected: false,
@@ -325,6 +340,8 @@ impl Session {
             components,
             component_cache,
             canonical_base,
+            off_master_baseline: None,
+            preserve_note: false,
             pending_canonical: None,
             pending_canonical_label: None,
             sync_rejected: false,
@@ -1120,6 +1137,10 @@ impl Session {
         project: &runebender::font::project::Project,
         address: &runebender::font::variable::GlyphLayerAddress,
     ) -> bool {
+        let preserved_off_master = self
+            .off_master_baseline
+            .as_ref()
+            .map(|baseline| baseline.location.clone());
         if project
             .document_layer(&address.glyph, &address.layer)
             .is_none()
@@ -1133,6 +1154,166 @@ impl Session {
         self.alignment_bases = Arc::new(alignment_bases(project, address));
         self.reload_parts(component_cache, canonical_base);
         self.refresh_placement(project, &address.layer);
+        if let Some(location) = preserved_off_master
+            && runebender::font::var_model::locations_match(&location, project.preview_location())
+        {
+            let _ = self.apply_interpolated_state_for_off_master(project, &location);
+        }
+        true
+    }
+
+    pub(crate) fn clear_off_master_baseline(&mut self) {
+        self.off_master_baseline = None;
+    }
+
+    pub(crate) fn is_off_master_seeded(&self) -> bool {
+        self.off_master_baseline.is_some()
+    }
+
+    /// Seed `canonical_base` with the interpolated outline, anchors, component transforms, and
+    /// width at `location`, capturing the pre-edit baseline for proportional distribution or
+    /// auto-brace conversion.
+    pub(crate) fn apply_interpolated_state_for_off_master(
+        &mut self,
+        project: &runebender::font::project::Project,
+        location: &runebender::font::var_model::Location,
+    ) -> bool {
+        let Some(base_tx) = self.canonical_base.as_ref() else {
+            return false;
+        };
+        let base_view = base_tx.draft().view();
+        let Ok(sources) = project.glyph_sources(&self.glyph_name) else {
+            return false;
+        };
+        if sources.len() < 2 {
+            return false;
+        }
+        let mut layers = Vec::with_capacity(sources.len());
+        let mut locations = Vec::with_capacity(sources.len());
+        for source in &sources {
+            let Some(layer) = project.document_layer(&self.glyph_name, &source.layer) else {
+                return false;
+            };
+            if runebender::font::layer_compatibility(base_view, layer).is_err() {
+                return false;
+            }
+            layers.push(layer);
+            locations.push(source.location.clone());
+        }
+        let Ok(model) = runebender::font::var_model::VariationModel::new(&locations) else {
+            return false;
+        };
+        let Ok(weights) = model.weights(location) else {
+            return false;
+        };
+        let Ok(contours) = project.interpolated_contours_at(&self.glyph_name, location) else {
+            return false;
+        };
+
+        let base_contours: Vec<_> = base_view.contours().collect();
+        if base_contours.len() != contours.len()
+            || base_contours
+                .iter()
+                .zip(&contours)
+                .any(|(contour, target)| contour.points().count() != target.len())
+        {
+            return false;
+        }
+        let mut point_updates = Vec::new();
+        let mut baseline_points = Vec::with_capacity(contours.len());
+        for (contour, target) in base_contours.into_iter().zip(&contours) {
+            let mut row = Vec::with_capacity(target.len());
+            for (point, target_pt) in contour.points().zip(target) {
+                if !target_pt.position.x.is_finite() || !target_pt.position.y.is_finite() {
+                    return false;
+                }
+                point_updates.push((point.id(), target_pt.position));
+                row.push(target_pt.position);
+            }
+            baseline_points.push(row);
+        }
+
+        let mut anchor_updates = Vec::new();
+        let mut baseline_anchors = Vec::new();
+        for anchor in base_view.anchors() {
+            let mut x = 0.0;
+            let mut y = 0.0;
+            for (layer, &weight) in layers.iter().zip(&weights) {
+                let Some(src_anchor) = layer
+                    .anchors()
+                    .find(|candidate| candidate.name() == anchor.name())
+                else {
+                    return false;
+                };
+                x += weight * src_anchor.position().x;
+                y += weight * src_anchor.position().y;
+            }
+            if !x.is_finite() || !y.is_finite() {
+                return false;
+            }
+            let pos = Point::new(x, y);
+            anchor_updates.push((anchor.id(), pos));
+            baseline_anchors.push((anchor.name().to_owned(), pos));
+        }
+
+        let width: f64 = layers
+            .iter()
+            .zip(&weights)
+            .map(|(layer, &weight)| weight * layer.width())
+            .sum();
+        if !width.is_finite() {
+            return false;
+        }
+        let width = width.max(0.0);
+
+        let mut component_updates = Vec::new();
+        for (comp_index, component) in base_view.components().enumerate() {
+            let mut coeffs = [0.0_f64; 6];
+            for (layer, &weight) in layers.iter().zip(&weights) {
+                let Some(src_comp) = layer.components().nth(comp_index) else {
+                    return false;
+                };
+                let src_coeffs = src_comp.transform().as_coeffs();
+                for (acc, val) in coeffs.iter_mut().zip(src_coeffs) {
+                    *acc += weight * val;
+                }
+            }
+            if coeffs.iter().any(|value| !value.is_finite()) {
+                return false;
+            }
+            component_updates.push((component.id(), kurbo::Affine::new(coeffs)));
+        }
+
+        let Some(base_tx) = self.canonical_base.as_mut() else {
+            return false;
+        };
+        let draft = base_tx.draft_mut();
+        for (id, pos) in point_updates {
+            if draft.set_point_position(id, pos).is_err() {
+                return false;
+            }
+        }
+        for (id, pos) in anchor_updates {
+            if draft.set_anchor_position(id, pos).is_err() {
+                return false;
+            }
+        }
+        for (id, transform) in component_updates {
+            if draft.set_component_transform(id, transform).is_err() {
+                return false;
+            }
+        }
+        if draft.set_width(width).is_err() {
+            return false;
+        }
+
+        self.off_master_baseline = Some(OffMasterBaseline {
+            location: location.clone(),
+            points: baseline_points,
+            anchors: baseline_anchors,
+            width,
+        });
+        self.refresh_metaball_preview();
         true
     }
 
@@ -1150,6 +1331,8 @@ impl Session {
                 .any(|component| component.id == *selected)
         });
         self.canonical_base = canonical_base;
+        self.off_master_baseline = None;
+        self.preserve_note = false;
         self.pending_canonical = None;
         self.pending_canonical_label = None;
         self.sync_rejected = false;
@@ -3300,6 +3483,7 @@ impl Workspace {
         if context_changed {
             self.shapes_context_changed();
         }
+        self.sync_off_master_session();
     }
 
     /// A second tab on the glyph that is open, with its own session.
@@ -3407,9 +3591,497 @@ impl Workspace {
             if context_changed {
                 self.shapes_context_changed();
             }
+            self.sync_off_master_session();
             return true;
         }
         false
+    }
+
+    /// Whether the open glyph interpolates cleanly at the current preview location.
+    fn session_glyph_interpolates_at_preview(&self) -> bool {
+        if self.font.axes.is_empty() || self.session.glyph_name.is_empty() {
+            return false;
+        }
+        let location = self.normalized_preview_location();
+        self.font
+            .project
+            .interpolated_contours_at(&self.session.glyph_name, &location)
+            .is_ok()
+    }
+
+    /// Whether the open glyph supports live off-master editing at the current preview location.
+    pub(crate) fn off_master_editable(&self) -> bool {
+        !self.on_active_master()
+            && !self.on_active_brace_layer()
+            && !self.editing_backup_layer()
+            && self.off_master_edit_mode != OffMasterEditMode::ReadOnly
+            && self.font.master_count() >= 2
+            && self.session_glyph_interpolates_at_preview()
+    }
+
+    /// Switch the off-master editing behavior and re-sync the open glyph session cleanly.
+    pub(crate) fn set_off_master_edit_mode(&mut self, mode: OffMasterEditMode) {
+        if self.off_master_edit_mode == mode {
+            return;
+        }
+        self.off_master_edit_mode = mode;
+        self.sync_off_master_session();
+    }
+
+    /// Keep the open glyph session synchronized with the active off-master editing state.
+    pub(crate) fn sync_off_master_session(&mut self) {
+        if !matches!(self.mode, Mode::Editor(_)) {
+            return;
+        }
+        let editable = self.off_master_editable();
+        if !editable && !self.session.is_off_master_seeded() {
+            return;
+        }
+        let Some(address) = self.font.active_layer_address(&self.session.glyph_name) else {
+            return;
+        };
+        let mut session = (*self.session).clone();
+        session.clear_off_master_baseline();
+        if !session.reload_from_project(&self.font.project, &address) {
+            return;
+        }
+        if editable {
+            let location = self.normalized_preview_location();
+            let _ = session.apply_interpolated_state_for_off_master(&self.font.project, &location);
+        }
+        self.session = Arc::new(session);
+        if let Some(tab) = self.tabs.get_mut(self.active_tab)
+            && tab.session.glyph_name == self.session.glyph_name
+        {
+            tab.session = self.session.clone();
+        }
+        self.refresh_metric_bufs();
+        self.refresh_coord_bufs();
+    }
+
+    /// Concise summary of master weights while distributing off-master edits.
+    pub(crate) fn off_master_distribution_summary(&self) -> Option<String> {
+        if self.on_active_master()
+            || self.on_active_brace_layer()
+            || self.off_master_edit_mode != OffMasterEditMode::DistributeToMasters
+            || self.font.master_count() < 2
+        {
+            return None;
+        }
+        let locations = self.font.project.master_locations();
+        if locations.len() < 2 {
+            return None;
+        }
+        let model = runebender::font::var_model::VariationModel::new(locations).ok()?;
+        let weights = model.weights(&self.normalized_preview_location()).ok()?;
+        let names = self.font.short_master_names();
+        let parts: Vec<String> = names
+            .into_iter()
+            .zip(weights)
+            .filter(|(_, weight)| weight.abs() >= 0.01)
+            .map(|(name, weight)| {
+                let pct = (weight * 100.0).round_ties_even();
+                let clean = if pct == 0.0 { 0.0 } else { pct };
+                format!("{name} ({clean:.0}%)")
+            })
+            .collect();
+        (!parts.is_empty()).then(|| format!("Distributing to {}", parts.join(" · ")))
+    }
+
+    fn commit_off_master_auto_brace(
+        &mut self,
+        session: &mut Session,
+        transaction: CanonicalLayerTransaction,
+        baseline: OffMasterBaseline,
+    ) -> SessionSyncOutcome {
+        let address = transaction.address().clone();
+        let edited = transaction.draft().view();
+        let selected_point_indices: Vec<(usize, usize)> = edited
+            .contours()
+            .enumerate()
+            .flat_map(|(ci, contour)| {
+                contour
+                    .points()
+                    .enumerate()
+                    .filter(|(_, point)| session.selection.contains(&point.id()))
+                    .map(move |(pi, _)| (ci, pi))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let selected_anchor_names: Vec<String> = edited
+            .anchors()
+            .filter(|anchor| session.selected_anchors.contains(&anchor.id()))
+            .map(|anchor| anchor.name().to_owned())
+            .collect();
+        let payload = crate::application::controller::sources::BraceSeedPayload {
+            contours: edited
+                .contours()
+                .map(|contour| {
+                    contour
+                        .points()
+                        .map(|point| runebender::font::PreviewPoint {
+                            position: point.position(),
+                            point_type: point.point_type(),
+                            smooth: point.is_smooth(),
+                        })
+                        .collect()
+                })
+                .collect(),
+            anchors: edited
+                .anchors()
+                .map(|anchor| (anchor.name().to_owned(), anchor.position()))
+                .collect(),
+            width: edited.width(),
+            component_transforms: edited
+                .components()
+                .map(|component| component.transform())
+                .collect(),
+        };
+        let saved_axis_values = self.axis_values.clone();
+        match self.create_brace_layer_with_payload(
+            &address.glyph,
+            &baseline.location,
+            &saved_axis_values,
+            payload,
+            "auto-brace edit",
+        ) {
+            Ok(layer_id) => {
+                let new_address = runebender::font::variable::GlyphLayerAddress {
+                    glyph: address.glyph,
+                    layer: layer_id.clone(),
+                };
+                session.clear_off_master_baseline();
+                if !session.reload_from_project(&self.font.project, &new_address) {
+                    self.note = "The created brace layer could not be reloaded".into();
+                    session.sync_rejected = true;
+                    return SessionSyncOutcome::Rejected;
+                }
+                let restored = session.current_layer().map(|layer| {
+                    let contours: Vec<_> = layer.contours().collect();
+                    let points: HashSet<PointId> = selected_point_indices
+                        .iter()
+                        .filter_map(|&(ci, pi)| Some(contours.get(ci)?.points().nth(pi)?.id()))
+                        .collect();
+                    let anchors: HashSet<AnchorId> = layer
+                        .anchors()
+                        .filter(|anchor| {
+                            selected_anchor_names
+                                .iter()
+                                .any(|name| name == anchor.name())
+                        })
+                        .map(|anchor| anchor.id())
+                        .collect();
+                    (points, anchors)
+                });
+                if let Some((points, anchors)) = restored {
+                    session.selection = points;
+                    session.selected_anchors = anchors;
+                }
+                session.preserve_note = true;
+                self.note = format!("Created brace layer {}", layer_id.name);
+                self.session = Arc::new(session.clone());
+                if let Some(tab) = self.tabs.get_mut(self.active_tab)
+                    && tab.session.glyph_name == self.session.glyph_name
+                {
+                    tab.session = self.session.clone();
+                }
+                self.refresh_metric_bufs();
+                SessionSyncOutcome::Changed
+            }
+            Err(error) => {
+                self.note = format!("Auto-brace failed: {error}");
+                let _ = session.reload_from_project(&self.font.project, &address);
+                if !session.is_off_master_seeded() {
+                    let _ = session.apply_interpolated_state_for_off_master(
+                        &self.font.project,
+                        &baseline.location,
+                    );
+                }
+                self.session = Arc::new(session.clone());
+                self.refresh_metric_bufs();
+                SessionSyncOutcome::Rejected
+            }
+        }
+    }
+
+    fn commit_off_master_distribute(
+        &mut self,
+        session: &mut Session,
+        transaction: CanonicalLayerTransaction,
+        label: &'static str,
+        baseline: OffMasterBaseline,
+    ) -> SessionSyncOutcome {
+        let address = transaction.address().clone();
+        let after = transaction.draft().view();
+        let after_contours: Vec<_> = after.contours().collect();
+        let topology_matches = after_contours.len() == baseline.points.len()
+            && after_contours
+                .iter()
+                .zip(&baseline.points)
+                .all(|(contour, base_pts)| contour.points().count() == base_pts.len());
+        if !topology_matches {
+            self.note = "Topology edits require a master or Auto-Brace mode".into();
+            let _ = session.reload_from_project(&self.font.project, &address);
+            if !session.is_off_master_seeded() {
+                let _ = session.apply_interpolated_state_for_off_master(
+                    &self.font.project,
+                    &baseline.location,
+                );
+            }
+            self.session = Arc::new(session.clone());
+            self.refresh_metric_bufs();
+            return SessionSyncOutcome::Rejected;
+        }
+
+        let mut point_deltas: Vec<(usize, usize, kurbo::Vec2)> = Vec::new();
+        for (ci, (base_pts, after_contour)) in
+            baseline.points.iter().zip(&after_contours).enumerate()
+        {
+            for (pi, (&bp, ap)) in base_pts.iter().zip(after_contour.points()).enumerate() {
+                let delta = ap.position() - bp;
+                if delta.hypot2() > 1e-12 {
+                    point_deltas.push((ci, pi, delta));
+                }
+            }
+        }
+        let mut anchor_deltas: Vec<(String, kurbo::Vec2)> = Vec::new();
+        for (name, bp) in &baseline.anchors {
+            if let Some(aa) = after.anchors().find(|anchor| anchor.name() == name) {
+                let delta = aa.position() - *bp;
+                if delta.hypot2() > 1e-12 {
+                    anchor_deltas.push((name.clone(), delta));
+                }
+            }
+        }
+        let width_delta = after.width() - baseline.width;
+        if point_deltas.is_empty() && anchor_deltas.is_empty() && width_delta.abs() <= 1e-12 {
+            let _ = session.reload_from_project(&self.font.project, &address);
+            if !session.is_off_master_seeded() {
+                let _ = session.apply_interpolated_state_for_off_master(
+                    &self.font.project,
+                    &baseline.location,
+                );
+            }
+            self.session = Arc::new(session.clone());
+            self.refresh_metric_bufs();
+            return SessionSyncOutcome::Unchanged;
+        }
+
+        let distribution = (|| -> Result<Vec<CanonicalLayerTransaction>, String> {
+            let active_source = self
+                .font
+                .project
+                .source_id(self.font.active())
+                .ok_or_else(|| "missing active source".to_owned())?;
+            let active_default = self
+                .font
+                .project
+                .document_source(active_source)
+                .map(|source| source.default_layer())
+                .ok_or_else(|| "missing active default layer".to_owned())?;
+            let base_layer = self
+                .font
+                .project
+                .document_layer(&address.glyph, &active_default)
+                .ok_or_else(|| "missing glyph on active master".to_owned())?;
+
+            let mut target_sources = Vec::new();
+            for source in self.font.project.document_sources() {
+                let layer_id = source.default_layer();
+                let Some(layer_view) = self.font.project.document_layer(&address.glyph, &layer_id)
+                else {
+                    continue;
+                };
+                if runebender::font::layer_compatibility(base_layer, layer_view).is_err() {
+                    continue;
+                }
+                target_sources.push((layer_id, source.location().clone()));
+            }
+            if target_sources.len() < 2 {
+                return Err("glyph requires at least two compatible masters".into());
+            }
+            let locations: Vec<_> = target_sources.iter().map(|(_, loc)| loc.clone()).collect();
+            let model = runebender::font::var_model::VariationModel::new(&locations)?;
+            let factors = model.distribution_factors(&baseline.location)?;
+
+            let mut master_txs = Vec::new();
+            for ((layer_id, _), factor) in target_sources.into_iter().zip(factors) {
+                if factor.abs() <= 1e-6 {
+                    continue;
+                }
+                let target_address = runebender::font::variable::GlyphLayerAddress {
+                    glyph: address.glyph.clone(),
+                    layer: layer_id,
+                };
+                let mut master_tx = self
+                    .font
+                    .project
+                    .begin_document_layer_transaction(&target_address)
+                    .map_err(|error| error.to_string())?;
+                let point_targets: Vec<(PointId, Point)> = {
+                    let contours: Vec<_> = master_tx.draft().view().contours().collect();
+                    point_deltas
+                        .iter()
+                        .filter_map(|&(ci, pi, delta)| {
+                            let point = contours.get(ci)?.points().nth(pi)?;
+                            Some((point.id(), point.position() + delta * factor))
+                        })
+                        .collect()
+                };
+                let anchor_targets: Vec<(AnchorId, Point)> = {
+                    let view = master_tx.draft().view();
+                    anchor_deltas
+                        .iter()
+                        .filter_map(|(name, delta)| {
+                            let anchor = view.anchors().find(|a| a.name() == name)?;
+                            Some((anchor.id(), anchor.position() + *delta * factor))
+                        })
+                        .collect()
+                };
+                let mut changed = false;
+                for (id, pos) in point_targets {
+                    if master_tx
+                        .draft_mut()
+                        .set_point_position(id, pos)
+                        .map_err(|error| error.to_string())?
+                    {
+                        changed = true;
+                    }
+                }
+                for (id, pos) in anchor_targets {
+                    if master_tx
+                        .draft_mut()
+                        .set_anchor_position(id, pos)
+                        .map_err(|error| error.to_string())?
+                    {
+                        changed = true;
+                    }
+                }
+                if width_delta.abs() > 1e-12 {
+                    let next_width =
+                        (master_tx.draft().view().width() + width_delta * factor).max(0.0);
+                    if master_tx
+                        .draft_mut()
+                        .set_width(next_width)
+                        .map_err(|error| error.to_string())?
+                    {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    master_txs.push(master_tx);
+                }
+            }
+            Ok(master_txs)
+        })();
+
+        let master_txs = match distribution {
+            Ok(txs) => txs,
+            Err(error) => {
+                self.note = format!("Distribute edit failed: {error}");
+                let _ = session.reload_from_project(&self.font.project, &address);
+                if !session.is_off_master_seeded() {
+                    let _ = session.apply_interpolated_state_for_off_master(
+                        &self.font.project,
+                        &baseline.location,
+                    );
+                }
+                self.session = Arc::new(session.clone());
+                self.refresh_metric_bufs();
+                return SessionSyncOutcome::Rejected;
+            }
+        };
+        let master_count = master_txs.len();
+        if master_count == 0 {
+            let _ = session.reload_from_project(&self.font.project, &address);
+            if !session.is_off_master_seeded() {
+                let _ = session.apply_interpolated_state_for_off_master(
+                    &self.font.project,
+                    &baseline.location,
+                );
+            }
+            self.session = Arc::new(session.clone());
+            self.refresh_metric_bufs();
+            return SessionSyncOutcome::Unchanged;
+        }
+        match self
+            .font
+            .project
+            .commit_document_layer_group(label, master_txs)
+        {
+            Ok(Some((group, change))) => {
+                self.record_document_group(
+                    group,
+                    &change,
+                    crate::application::state::workspace::DocumentGroupScope::Document,
+                );
+                if !session.reload_from_project(&self.font.project, &address) {
+                    self.note = "The distributed glyph layer could not be reloaded".into();
+                    session.sync_rejected = true;
+                    return SessionSyncOutcome::Rejected;
+                }
+                if !session.is_off_master_seeded() {
+                    let _ = session.apply_interpolated_state_for_off_master(
+                        &self.font.project,
+                        &baseline.location,
+                    );
+                }
+                if let Some(index) = self.font.index_of(&address.glyph)
+                    && let Ok(path) = self
+                        .font
+                        .project
+                        .interpolated_outline_at(&address.glyph, &baseline.location)
+                    && index < self.cells.len()
+                {
+                    Arc::make_mut(&mut self.cells)[index].outline = Arc::new(path);
+                }
+                session.preserve_note = true;
+                self.note = format!(
+                    "Distributed edit across {master_count} {}",
+                    if master_count == 1 {
+                        "master"
+                    } else {
+                        "masters"
+                    }
+                );
+                self.session = Arc::new(session.clone());
+                if let Some(tab) = self.tabs.get_mut(self.active_tab)
+                    && tab.session.glyph_name == self.session.glyph_name
+                {
+                    tab.session = self.session.clone();
+                }
+                self.refresh_metric_bufs();
+                SessionSyncOutcome::Changed
+            }
+            Ok(None) => {
+                let _ = session.reload_from_project(&self.font.project, &address);
+                if !session.is_off_master_seeded() {
+                    let _ = session.apply_interpolated_state_for_off_master(
+                        &self.font.project,
+                        &baseline.location,
+                    );
+                }
+                self.session = Arc::new(session.clone());
+                self.refresh_metric_bufs();
+                SessionSyncOutcome::Unchanged
+            }
+            Err(error) => {
+                self.note = format!("The active glyph layer changed before distribute: {error}");
+                if !session.reload_from_project(&self.font.project, &address) {
+                    session.sync_rejected = true;
+                } else {
+                    if !session.is_off_master_seeded() {
+                        let _ = session.apply_interpolated_state_for_off_master(
+                            &self.font.project,
+                            &baseline.location,
+                        );
+                    }
+                    self.session = Arc::new(session.clone());
+                    self.refresh_metric_bufs();
+                }
+                SessionSyncOutcome::Rejected
+            }
+        }
     }
 
     /// When `edit_all_masters` is active and the pending edit preserves topology on the active
@@ -3567,6 +4239,28 @@ impl Workspace {
                 .pending_canonical_label
                 .take()
                 .unwrap_or("canonical editor edit");
+            if let Some(baseline) = session.off_master_baseline.clone() {
+                return match self.off_master_edit_mode {
+                    OffMasterEditMode::AutoBrace => {
+                        self.commit_off_master_auto_brace(session, transaction, baseline)
+                    }
+                    OffMasterEditMode::DistributeToMasters => {
+                        self.commit_off_master_distribute(session, transaction, label, baseline)
+                    }
+                    OffMasterEditMode::ReadOnly => {
+                        let address = transaction.address().clone();
+                        session.clear_off_master_baseline();
+                        if !session.reload_from_project(&self.font.project, &address) {
+                            session.sync_rejected = true;
+                        } else {
+                            self.session = Arc::new(session.clone());
+                            self.refresh_metric_bufs();
+                        }
+                        self.note = "Off-master preview is read-only".into();
+                        SessionSyncOutcome::Rejected
+                    }
+                };
+            }
             let address = transaction.address().clone();
             let mirror_transactions = self.mirror_compatible_masters(&address, &transaction);
             let commit = if !mirror_transactions.is_empty() {
@@ -3724,6 +4418,7 @@ impl Workspace {
                 self.font.project.snap_location_to_master(index);
                 self.axis_preview.reset();
                 self.cells = Arc::new(cells_of(&self.font, &self.palette));
+                self.sync_off_master_session();
             }
             return;
         }
@@ -3964,8 +4659,10 @@ impl Workspace {
         if self.on_active_master() {
             self.axis_preview.reset();
             self.cells = Arc::new(cells_of(&self.font, &self.palette));
+            self.sync_off_master_session();
             return;
         }
+        self.sync_off_master_session();
         const COALESCE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
         let now = web_time::Instant::now();
         if !commit
@@ -4097,7 +4794,9 @@ impl Workspace {
         }
         self.refresh_cells_if_reshaped();
         self.modified = true;
-        self.note.clear();
+        if !self.session.preserve_note {
+            self.note.clear();
+        }
     }
 
     pub(crate) fn back_to_overview(&mut self) {
@@ -4866,5 +5565,343 @@ mod tests {
         assert!(!session.finish_label_freehand(&line, true, 12.0));
         assert!(session.label.error.is_some());
         std::fs::remove_dir_all(&path).ok();
+    }
+
+    #[test]
+    fn off_master_distribute_moves_masters_proportionally_and_undoes_atomically() {
+        use crate::application::command::AppAction;
+
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core.designspace");
+        let mut app = Workspace::open(&fixture).expect("core designspace opens");
+        app.open_glyph(app.font.index_of("A").expect("glyph A exists"));
+
+        let master_point = |app: &Workspace, source_index: usize| {
+            let source_id = app.font.project.source_id(source_index).expect("source");
+            let layer = app
+                .font
+                .project
+                .document_source(source_id)
+                .expect("source view")
+                .default_layer();
+            app.font
+                .project
+                .document_layer("A", &layer)
+                .expect("glyph layer")
+                .contours()
+                .next()
+                .expect("contour")
+                .points()
+                .next()
+                .expect("point 0")
+                .position()
+        };
+        let regular_before = master_point(&app, 0);
+        let bold_before = master_point(&app, 1);
+
+        // Midpoint wght=550 (50/50 weights -> factors [1.0, 1.0]).
+        app.set_axis(0, 550.0);
+        assert!(!app.on_active_master(), "scrubbed off active master");
+        assert!(
+            !app.off_master_editable(),
+            "read-only mode blocks off-master editing"
+        );
+
+        app.set_off_master_edit_mode(OffMasterEditMode::DistributeToMasters);
+        assert!(
+            app.off_master_editable(),
+            "distribute mode enables off-master editing"
+        );
+        let summary = app
+            .off_master_distribution_summary()
+            .expect("distribution summary");
+        assert!(
+            summary.contains("Regular (50%)") && summary.contains("Bold (50%)"),
+            "unexpected summary: {summary}"
+        );
+
+        let loc_550 = app.normalized_preview_location();
+        let interp_before = app
+            .font
+            .project
+            .interpolated_contours_at("A", &loc_550)
+            .expect("interpolates")[0][0]
+            .position;
+        let session_before = app
+            .session
+            .current_layer()
+            .expect("seeded session layer")
+            .contours()
+            .next()
+            .expect("contour")
+            .points()
+            .next()
+            .expect("point 0")
+            .position();
+        assert!(
+            (session_before.x - interp_before.x).abs() < 1e-6,
+            "seeded session x matches interpolated midpoint"
+        );
+        assert!(
+            (session_before.y - interp_before.y).abs() < 1e-6,
+            "seeded session y matches interpolated midpoint"
+        );
+
+        let mut session = (*app.session).clone();
+        let p0 = session.point_id_at(0, 0).expect("point 0 id");
+        session.selection = HashSet::from([p0]);
+        session.begin_point_drag();
+        assert!(
+            session.drag_points_to((20.0, -10.0), false),
+            "dragging point 0 mutates draft"
+        );
+        session.end_point_drag();
+        assert_eq!(
+            app.sync_session_from(&mut session),
+            SessionSyncOutcome::Changed,
+            "distributed edit commits cleanly"
+        );
+        app.finish_open_glyph_refresh();
+        assert!(
+            app.note.contains("Distributed edit across 2 masters"),
+            "unexpected note: {}",
+            app.note
+        );
+
+        let regular_after = master_point(&app, 0);
+        let bold_after = master_point(&app, 1);
+        assert!(
+            ((regular_after.x - regular_before.x) - 20.0).abs() < 1e-6,
+            "regular x shifts by 20 at midpoint"
+        );
+        assert!(
+            ((regular_after.y - regular_before.y) + 10.0).abs() < 1e-6,
+            "regular y shifts by -10 at midpoint"
+        );
+        assert!(
+            ((bold_after.x - bold_before.x) - 20.0).abs() < 1e-6,
+            "bold x shifts by 20 at midpoint"
+        );
+        assert!(
+            ((bold_after.y - bold_before.y) + 10.0).abs() < 1e-6,
+            "bold y shifts by -10 at midpoint"
+        );
+
+        let interp_after = app
+            .font
+            .project
+            .interpolated_contours_at("A", &loc_550)
+            .expect("interpolates")[0][0]
+            .position;
+        assert!(
+            ((interp_after.x - interp_before.x) - 20.0).abs() < 1e-6,
+            "interpolated x shifts by exact 20"
+        );
+        assert!(
+            ((interp_after.y - interp_before.y) + 10.0).abs() < 1e-6,
+            "interpolated y shifts by exact -10"
+        );
+
+        // Single Undo restores both masters and re-seeds the off-master session.
+        app.dispatch(AppAction::Undo);
+        assert!(
+            (master_point(&app, 0).x - regular_before.x).abs() < 1e-6,
+            "undo restores regular x"
+        );
+        assert!(
+            (master_point(&app, 0).y - regular_before.y).abs() < 1e-6,
+            "undo restores regular y"
+        );
+        assert!(
+            (master_point(&app, 1).x - bold_before.x).abs() < 1e-6,
+            "undo restores bold x"
+        );
+        assert!(
+            (master_point(&app, 1).y - bold_before.y).abs() < 1e-6,
+            "undo restores bold y"
+        );
+        let session_reverted = app
+            .session
+            .current_layer()
+            .expect("reverted off-master session")
+            .contours()
+            .next()
+            .expect("contour")
+            .points()
+            .next()
+            .expect("point 0")
+            .position();
+        assert!(
+            (session_reverted.x - interp_before.x).abs() < 1e-6,
+            "undo re-seeds session x to pre-edit midpoint"
+        );
+        assert!(
+            (session_reverted.y - interp_before.y).abs() < 1e-6,
+            "undo re-seeds session y to pre-edit midpoint"
+        );
+
+        // Asymmetric wght=475 (75/25 weights -> factors [1.2, 0.4]).
+        app.set_axis(0, 475.0);
+        let loc_475 = app.normalized_preview_location();
+        let interp_475_before = app
+            .font
+            .project
+            .interpolated_contours_at("A", &loc_475)
+            .expect("interpolates")[0][0]
+            .position;
+        let mut session = (*app.session).clone();
+        let p0 = session.point_id_at(0, 0).expect("point 0 id");
+        session.selection = HashSet::from([p0]);
+        session.begin_point_drag();
+        assert!(
+            session.drag_points_to((20.0, -10.0), false),
+            "dragging point 0 at wght=475 mutates draft"
+        );
+        session.end_point_drag();
+        assert_eq!(
+            app.sync_session_from(&mut session),
+            SessionSyncOutcome::Changed,
+            "asymmetric distributed edit commits cleanly"
+        );
+        assert!(
+            ((master_point(&app, 0).x - regular_before.x) - 24.0).abs() < 1e-6,
+            "regular x shifts by 20 * 1.2 = 24"
+        );
+        assert!(
+            ((master_point(&app, 0).y - regular_before.y) + 12.0).abs() < 1e-6,
+            "regular y shifts by -10 * 1.2 = -12"
+        );
+        assert!(
+            ((master_point(&app, 1).x - bold_before.x) - 8.0).abs() < 1e-6,
+            "bold x shifts by 20 * 0.4 = 8"
+        );
+        assert!(
+            ((master_point(&app, 1).y - bold_before.y) + 4.0).abs() < 1e-6,
+            "bold y shifts by -10 * 0.4 = -4"
+        );
+        let interp_475_after = app
+            .font
+            .project
+            .interpolated_contours_at("A", &loc_475)
+            .expect("interpolates")[0][0]
+            .position;
+        assert!(
+            ((interp_475_after.x - interp_475_before.x) - 20.0).abs() < 1e-6,
+            "asymmetric interpolated x shifts by exact 20"
+        );
+        assert!(
+            ((interp_475_after.y - interp_475_before.y) + 10.0).abs() < 1e-6,
+            "asymmetric interpolated y shifts by exact -10"
+        );
+
+        app.dispatch(AppAction::Undo);
+        assert!(
+            (master_point(&app, 0).x - regular_before.x).abs() < 1e-6,
+            "asymmetric undo restores regular"
+        );
+        assert!(
+            (master_point(&app, 1).x - bold_before.x).abs() < 1e-6,
+            "asymmetric undo restores bold"
+        );
+    }
+
+    #[test]
+    fn off_master_auto_brace_creates_brace_layer_with_edit_on_drag() {
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core.designspace");
+        let mut app = Workspace::open(&fixture).expect("core designspace opens");
+        app.open_glyph(app.font.index_of("A").expect("glyph A exists"));
+
+        let master_point = |app: &Workspace, source_index: usize| {
+            let source_id = app.font.project.source_id(source_index).expect("source");
+            let layer = app
+                .font
+                .project
+                .document_source(source_id)
+                .expect("source view")
+                .default_layer();
+            app.font
+                .project
+                .document_layer("A", &layer)
+                .expect("glyph layer")
+                .contours()
+                .next()
+                .expect("contour")
+                .points()
+                .next()
+                .expect("point 0")
+                .position()
+        };
+        let regular_before = master_point(&app, 0);
+        let bold_before = master_point(&app, 1);
+
+        app.set_axis(0, 550.0);
+        app.set_off_master_edit_mode(OffMasterEditMode::AutoBrace);
+        assert!(
+            app.off_master_editable(),
+            "auto-brace mode enables off-master editing"
+        );
+        assert!(
+            app.glyph_brace_layers().is_empty(),
+            "no brace layers exist before dragging"
+        );
+
+        let mut session = (*app.session).clone();
+        let p0 = session.point_id_at(0, 0).expect("point 0 id");
+        session.selection = HashSet::from([p0]);
+        session.begin_point_drag();
+        assert!(
+            session.drag_points_to((20.0, -10.0), false),
+            "dragging point 0 in auto-brace mutates draft"
+        );
+        session.end_point_drag();
+        assert_eq!(
+            app.sync_session_from(&mut session),
+            SessionSyncOutcome::Changed,
+            "auto-brace edit commits cleanly"
+        );
+        app.finish_open_glyph_refresh();
+
+        assert!(app.on_active_brace_layer(), "note: {}", app.note);
+        assert_eq!(
+            app.glyph_brace_layers().len(),
+            1,
+            "auto-brace registers one brace layer"
+        );
+        let address = app
+            .session
+            .canonical_address()
+            .expect("brace address")
+            .clone();
+        assert_eq!(
+            address.layer.name, "{wght=550}",
+            "auto-brace names layer from preview coordinates"
+        );
+        assert!(
+            app.note.contains("Created brace layer {wght=550}"),
+            "unexpected note: {}",
+            app.note
+        );
+        let brace_point = app
+            .session
+            .current_layer()
+            .expect("brace layer")
+            .contours()
+            .next()
+            .expect("contour")
+            .points()
+            .next()
+            .expect("point 0")
+            .position();
+        assert!((brace_point.x - 68.0).abs() < 1e-6, "got {brace_point:?}");
+        assert!((brace_point.y + 10.0).abs() < 1e-6, "got {brace_point:?}");
+        assert!(
+            (master_point(&app, 0).x - regular_before.x).abs() < 1e-6,
+            "auto-brace leaves regular master untouched"
+        );
+        assert!(
+            (master_point(&app, 1).x - bold_before.x).abs() < 1e-6,
+            "auto-brace leaves bold master untouched"
+        );
     }
 }

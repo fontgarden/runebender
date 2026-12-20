@@ -289,6 +289,18 @@ pub(crate) struct SmartAxisDrafts {
     pub(crate) max_buf: String,
 }
 
+/// How canvas edits behave when axis sliders sit between masters without a brace layer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum OffMasterEditMode {
+    /// Preview the interpolated outline as read-only until a brace layer or master is added.
+    #[default]
+    ReadOnly,
+    /// Create a brace layer at the preview coordinate on the first off-master edit.
+    AutoBrace,
+    /// Distribute off-master edits proportionally across all contributing masters.
+    DistributeToMasters,
+}
+
 /// Uncommitted drafts for the Designspace authoring inspector section.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct DesignspaceDrafts {
@@ -296,6 +308,8 @@ pub(crate) struct DesignspaceDrafts {
     pub(crate) instance_name_buf: String,
     pub(crate) axis_map_axis: usize,
     pub(crate) axis_map_buf: String,
+    pub(crate) cross_axis_input_buf: String,
+    pub(crate) cross_axis_output_buf: String,
     pub(crate) rule_from_buf: String,
     pub(crate) rule_to_buf: String,
     pub(crate) rule_min_buf: String,
@@ -766,6 +780,8 @@ pub(crate) struct Workspace {
     /// When enabled, compatible point, anchor, and width edits on the active master mirror across
     /// all structurally compatible masters in one undoable edit.
     pub(crate) edit_all_masters: bool,
+    /// How canvas edits behave when the sliders sit off-master without an active brace layer.
+    pub(crate) off_master_edit_mode: OffMasterEditMode,
     /// Show a realtime 7-step interpolated progression strip across the primary axis in the bottom
     /// preview strip during ordinary drawing.
     pub(crate) live_instance_strip: bool,

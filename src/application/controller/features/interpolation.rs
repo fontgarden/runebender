@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use kurbo::{BezPath, CubicBez, Point, Rect, Shape, Vec2};
-use runebender::font::hoi::HoiInterval;
+use runebender::font::hoi::{HoiCurvePreset, HoiInterval, apply_hoi_curve_preset};
 use runebender::font::model::hoi_trajectories::{HoiEasing, HoiTrajectory};
 use runebender::font::variable::GlyphLayerAddress;
 
@@ -578,6 +578,72 @@ impl Workspace {
         Ok(())
     }
 
+    /// Total persisted HOI trajectories across the open project.
+    pub(crate) fn font_hoi_trajectory_count(&self) -> usize {
+        self.font
+            .project
+            .hoi_trajectories()
+            .map_or(0, |records| records.len())
+    }
+
+    /// Apply a geometric shape preset to selected trajectories, or all trajectories in the active interval.
+    pub(crate) fn apply_hoi_curve_preset(&mut self, preset: HoiCurvePreset) {
+        self.ensure_interpolation();
+        if self.interpolation.preview_only {
+            return;
+        }
+        self.interpolation.draft = None;
+        let result = (|| -> Result<usize, String> {
+            let canvas = self.interpolation_canvas()?;
+            let targets: Vec<usize> = if self.interpolation.selected.is_empty() {
+                (0..canvas.connections.len()).collect()
+            } else {
+                self.interpolation.selected.iter().copied().collect()
+            };
+            let mut records = self.font.project.hoi_trajectories()?;
+            let mut applied = 0_usize;
+            for index in targets {
+                let Some(connection) = canvas.connections.get(index) else {
+                    continue;
+                };
+                let [p0, _, _, p1] = connection.points;
+                let p0 = [p0.x, p0.y];
+                let p1 = [p1.x, p1.y];
+                let controls = apply_hoi_curve_preset(p0, p1, connection.record.controls, preset);
+                let linear = apply_hoi_curve_preset(p0, p1, controls, HoiCurvePreset::Linear);
+                let mut record = connection.record.clone();
+                record.controls = controls;
+                record.validate()?;
+                let is_default = record.easing == HoiEasing::Linear
+                    && controls_approx_eq(record.controls, linear);
+                if is_default {
+                    records.retain(|old| !old.same_scope(&record));
+                } else if let Some(existing) =
+                    records.iter_mut().find(|old| old.same_scope(&record))
+                {
+                    *existing = record;
+                } else {
+                    records.push(record);
+                }
+                applied += 1;
+            }
+            self.install_interpolation(&records)?;
+            Ok(applied)
+        })();
+        match result {
+            Ok(applied) if applied > 0 => {
+                let noun = if applied == 1 {
+                    "trajectory"
+                } else {
+                    "trajectories"
+                };
+                self.note = format!("Applied {} to {applied} {noun}", preset.label());
+            }
+            Ok(_) => {}
+            Err(error) => self.note = error,
+        }
+    }
+
     pub(crate) fn ease_interpolation(&mut self, easing: HoiEasing) {
         self.ensure_interpolation();
         if self.interpolation.preview_only {
@@ -756,6 +822,13 @@ impl Workspace {
     pub(crate) fn interpolation_is_active(&self) -> bool {
         self.persistent_tool() == Tool::Interpolation
     }
+}
+
+fn controls_approx_eq(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
+    a.iter()
+        .flatten()
+        .zip(b.iter().flatten())
+        .all(|(left, right)| (left - right).abs() <= 1e-6)
 }
 
 /// Outline-changing commands are unavailable while the endpoint drawings are locked.
@@ -1024,5 +1097,136 @@ mod tests {
         assert_eq!(reopened.font.project.hoi_trajectories().unwrap(), expected);
         assert_eq!(reopened.interpolation_canvas().unwrap().preview, preview);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn hoi_curve_presets_apply_and_undo_redo_cleanly() {
+        let mut app = shapes();
+        let original = app.interpolation_canvas().unwrap();
+        assert_eq!(
+            app.font_hoi_trajectory_count(),
+            0,
+            "fresh fixture has no HOI trajectories"
+        );
+
+        app.apply_hoi_curve_preset(HoiCurvePreset::ArcCw);
+        let curved = app.interpolation_canvas().unwrap();
+        assert_eq!(
+            app.font_hoi_trajectory_count(),
+            4,
+            "empty selection applies ArcCw to all four connections"
+        );
+        assert!(
+            curved.connections.iter().all(Connection::is_curved),
+            "every connection is curved after ArcCw"
+        );
+        assert_ne!(
+            curved.preview, original.preview,
+            "ArcCw changes the interpolated outline"
+        );
+        assert_eq!(
+            app.history_step_count(false),
+            1,
+            "ArcCw commits as one atomic undo step"
+        );
+        assert_eq!(
+            app.note, "Applied Arc CW to 4 trajectories",
+            "ArcCw sets an informative status note"
+        );
+
+        app.undo_open_glyph(false);
+        assert_eq!(
+            app.font_hoi_trajectory_count(),
+            0,
+            "Undo removes all trajectories applied by ArcCw"
+        );
+        assert_eq!(
+            app.interpolation_canvas().unwrap().preview,
+            original.preview,
+            "Undo restores the straight linear preview"
+        );
+
+        app.undo_open_glyph(true);
+        assert_eq!(
+            app.font_hoi_trajectory_count(),
+            4,
+            "Redo restores the ArcCw trajectories"
+        );
+        assert_eq!(
+            app.interpolation_canvas().unwrap().preview,
+            curved.preview,
+            "Redo restores the ArcCw preview"
+        );
+
+        app.interpolation_event(InterpolationEvent::Select(vec![0]));
+        app.apply_hoi_curve_preset(HoiCurvePreset::Linear);
+        assert_eq!(
+            app.font_hoi_trajectory_count(),
+            3,
+            "Linear removes the selected default-easing record"
+        );
+        assert!(
+            !app.interpolation_canvas().unwrap().connections[0].is_curved(),
+            "selected connection is reset to linear"
+        );
+        assert_eq!(
+            app.note, "Applied Linear to 1 trajectory",
+            "singular note reports one trajectory"
+        );
+
+        // Drag only the first control handle to create an asymmetric curve, then symmetrize it.
+        let canvas = app.interpolation_canvas().unwrap();
+        let mut asymmetric = canvas.connections[0].record.controls;
+        asymmetric[0][0] -= 25.0;
+        asymmetric[0][1] += 70.0;
+        app.interpolation_event(InterpolationEvent::Begin(vec![0]));
+        app.interpolation_event(InterpolationEvent::Controls(vec![(0, asymmetric)]));
+        app.interpolation_event(InterpolationEvent::Finish);
+        let before_sym = app.interpolation_canvas().unwrap();
+        let [p0, _, _, p1] = before_sym.connections[0].points;
+        let expected_sym = apply_hoi_curve_preset(
+            [p0.x, p0.y],
+            [p1.x, p1.y],
+            asymmetric,
+            HoiCurvePreset::Symmetrize,
+        );
+
+        app.apply_hoi_curve_preset(HoiCurvePreset::Symmetrize);
+        let after_sym = app.interpolation_canvas().unwrap();
+        assert_eq!(
+            after_sym.connections[0].record.controls, expected_sym,
+            "Symmetrize mirrors c1 across the chord midpoint"
+        );
+        assert_eq!(
+            app.note, "Applied Symmetrize to 1 trajectory",
+            "Symmetrize sets the status note"
+        );
+
+        app.undo_open_glyph(false);
+        assert_eq!(
+            app.interpolation_canvas().unwrap().connections[0]
+                .record
+                .controls,
+            asymmetric,
+            "Undo restores asymmetric handles before Symmetrize"
+        );
+        app.undo_open_glyph(true);
+        assert_eq!(
+            app.interpolation_canvas().unwrap().connections[0]
+                .record
+                .controls,
+            expected_sym,
+            "Redo restores symmetrized handles"
+        );
+
+        // Preview-only mode ignores preset triggers.
+        let frozen = app.font.project.hoi_trajectories().unwrap();
+        app.set_interpolation_preview(1);
+        app.apply_hoi_curve_preset(HoiCurvePreset::SCurve);
+        assert_eq!(
+            app.font.project.hoi_trajectories().unwrap(),
+            frozen,
+            "preview-only mode does not mutate trajectories"
+        );
     }
 }

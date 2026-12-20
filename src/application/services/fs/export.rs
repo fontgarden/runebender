@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 #[cfg(not(target_arch = "wasm32"))]
-use runebender::font::compiler::{CompiledFont, ExportCompileOptions};
+use runebender::font::compiler::{CompiledFont, ExportCompileOptions, HoiBakeOptions};
 #[cfg(not(target_arch = "wasm32"))]
 use runebender::font::project::Project;
 #[cfg(not(target_arch = "wasm32"))]
@@ -73,16 +73,37 @@ impl ExportFormat {
 
 /// The options captured by one native export.
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct ExportSettings {
     pub(crate) format: ExportFormat,
     pub(crate) compile: ExportCompileOptions,
     pub(crate) instance: Option<String>,
     pub(crate) check_google_fonts: bool,
+    pub(crate) hoi_tolerance: f64,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for ExportSettings {
+    fn default() -> Self {
+        Self {
+            format: ExportFormat::default(),
+            compile: ExportCompileOptions::default(),
+            instance: None,
+            check_google_fonts: false,
+            hoi_tolerance: HoiBakeOptions::default().source_tolerance,
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ExportSettings {
+    pub(crate) fn hoi_bake_options(&self) -> HoiBakeOptions {
+        HoiBakeOptions {
+            source_tolerance: self.hoi_tolerance,
+            ..HoiBakeOptions::default()
+        }
+    }
+
     fn compile_options(&self) -> ExportCompileOptions {
         ExportCompileOptions {
             produce_varc_table: self.instance.is_none() && self.compile.produce_varc_table,
@@ -134,12 +155,20 @@ fn export_native(
     } else {
         None
     };
-    let font = if let Some(name) = &settings.instance {
-        snapshot
-            .named_instance_snapshot(name)
-            .map_err(String::from)?
+    let (font, hoi_report) = if let Some(name) = &settings.instance {
+        (
+            snapshot
+                .named_instance_snapshot(name)
+                .map_err(String::from)?,
+            None,
+        )
+    } else if !snapshot.hoi_trajectories().unwrap_or_default().is_empty() {
+        let (font, report) = snapshot
+            .babelfont_snapshot_with_hoi(settings.hoi_bake_options())
+            .map_err(String::from)?;
+        (font, Some(report))
     } else {
-        snapshot.babelfont_snapshot()?
+        (snapshot.babelfont_snapshot().map_err(String::from)?, None)
     };
     let compiled = CompiledFont::export(font, settings.compile_options()).map_err(String::from)?;
     let woff2;
@@ -165,6 +194,17 @@ fn export_native(
     )
     .map_err(|error| format!("{}: {error:?}", path.display()))?;
     let mut message = format!("Exported {}", path.display());
+    if let Some(report) = hoi_report {
+        let noun = if report.generated_layers == 1 {
+            "layer"
+        } else {
+            "layers"
+        };
+        message.push_str(&format!(
+            " · baked {} HOI {noun} (≤ {:.2} u)",
+            report.generated_layers, report.source_error_bound
+        ));
+    }
     if settings.check_google_fonts {
         use runebender::analysis::fontspector;
         use runebender::analysis::google_fonts::{QaProfile, Severity};
@@ -394,6 +434,7 @@ mod tests {
                 production_names: false,
                 produce_varc_table: true,
             },
+            ..ExportSettings::default()
         };
         assert!(!settings.compile_options().produce_varc_table);
         assert!(!settings.compile_options().production_names);
@@ -420,5 +461,86 @@ mod tests {
         assert_eq!(workspace.export.result, Some(Err(message.into())));
         assert_eq!(workspace.note, "Export failed. See Export diagnostics.");
         assert!(workspace.jobs.export_job.is_none());
+    }
+
+    #[test]
+    fn native_variable_export_respects_hoi_tolerance_and_reports_baked_layers() {
+        let default_settings = ExportSettings::default();
+        assert!(
+            (default_settings.hoi_tolerance - 0.25).abs() <= 1e-12,
+            "default export HOI tolerance is 0.25 font units"
+        );
+        assert!(
+            (default_settings.hoi_bake_options().source_tolerance - 0.25).abs() <= 1e-12,
+            "hoi_bake_options forwards hoi_tolerance"
+        );
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("assets/font-sources/variable-fonts/HOIShapes/HOIShapes.designspace");
+        let mut project = Project::load(&source).expect("load HOIShapes fixture");
+        let interval = project
+            .hoi_intervals("box")
+            .expect("box intervals")
+            .remove(0);
+        let mut record = project
+            .hoi_connections("box", &interval)
+            .expect("box connections")
+            .remove(0);
+        let [p0, _, _, p1] = project
+            .hoi_trajectory_geometry(&record)
+            .expect("trajectory geometry");
+        record.controls = runebender::font::hoi::apply_hoi_curve_preset(
+            [p0.x, p0.y],
+            [p1.x, p1.y],
+            record.controls,
+            runebender::font::hoi::HoiCurvePreset::ArcCw,
+        );
+        project
+            .set_hoi_trajectories(&[record])
+            .expect("install curved HOI trajectory");
+
+        let compact_settings = ExportSettings {
+            hoi_tolerance: 0.5,
+            ..ExportSettings::default()
+        };
+        let fine_settings = ExportSettings {
+            hoi_tolerance: 0.1,
+            ..ExportSettings::default()
+        };
+        let (_, compact_report) = project
+            .babelfont_snapshot_with_hoi(compact_settings.hoi_bake_options())
+            .expect("compact HOI bake");
+        let (_, fine_report) = project
+            .babelfont_snapshot_with_hoi(fine_settings.hoi_bake_options())
+            .expect("fine HOI bake");
+        assert!(
+            fine_report.generated_layers > compact_report.generated_layers,
+            "tighter HOI tolerance must bake more glyph-local layers"
+        );
+        assert!(
+            fine_report.source_error_bound <= 0.1,
+            "fine HOI bake respects 0.1 u bound"
+        );
+
+        let dir = tempfile::tempdir().expect("temp export directory");
+        let output = dir.path().join("HOIShapes-fine.ttf");
+        let summary = export_native(
+            project.snapshot_for_worker(),
+            output.clone(),
+            fine_settings,
+            false,
+        )
+        .expect("native variable HOI export");
+        assert!(
+            output.is_file(),
+            "native variable export writes the compiled binary"
+        );
+        assert!(
+            summary.contains(&format!(
+                " · baked {} HOI layers (≤ {:.2} u)",
+                fine_report.generated_layers, fine_report.source_error_bound
+            )),
+            "export summary reports baked HOI layer count and error bound: {summary}"
+        );
     }
 }

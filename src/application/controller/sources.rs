@@ -641,6 +641,152 @@ impl Workspace {
         self.note = format!("Editing brace layer {} for {glyph}", layer_id.name);
     }
 
+    /// Create or update a glyph-local brace layer with explicit contour, anchor, component,
+    /// and advance geometry, switching the editor onto that brace layer.
+    pub(crate) fn create_brace_layer_with_payload(
+        &mut self,
+        glyph: &str,
+        location: &runebender::font::var_model::Location,
+        saved_axis_values: &[f64],
+        payload: BraceSeedPayload,
+        history_label: &str,
+    ) -> Result<LayerId, String> {
+        if self.font.project.document_designspace().is_none() || self.font.axes.is_empty() {
+            return Err("Brace layers require a variable Designspace".into());
+        }
+        if self.font.index_of(glyph).is_none() {
+            return Err(format!("Glyph '{glyph}' does not exist"));
+        }
+        if self.font.at_master_location(saved_axis_values) {
+            return Err("Move an axis slider between masters to add a brace layer".into());
+        }
+
+        let existing_sparse = self.font.project.document_designspace().and_then(|ds| {
+            ds.sparse_sources()
+                .iter()
+                .find(|sparse| {
+                    sparse
+                        .location
+                        .to_normalized(ds.axes())
+                        .ok()
+                        .is_some_and(|loc| {
+                            self.font.axes.iter().all(|axis| {
+                                let a = location.get(&axis.name).copied().unwrap_or(0.0);
+                                let b = loc.get(&axis.name).copied().unwrap_or(0.0);
+                                (a - b).abs() < 1e-6
+                            })
+                        })
+                })
+                .map(|sparse| sparse.layer.clone())
+        });
+
+        let layer_id = if let Some(layer) = existing_sparse.as_ref()
+            && self.font.project.document_layer(glyph, layer).is_some()
+        {
+            self.park();
+            let address = GlyphLayerAddress {
+                glyph: glyph.to_owned(),
+                layer: layer.clone(),
+            };
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            apply_brace_seed_payload(tx.draft_mut(), &payload)
+                .map_err(|error| error.to_string())?;
+            let _ = self
+                .font
+                .project
+                .commit_document_layer_transaction(tx)
+                .map_err(|error| error.to_string())?;
+            self.font
+                .project
+                .name_latest_document_history_group(history_label);
+            layer.clone()
+        } else {
+            let owner_source = existing_sparse
+                .as_ref()
+                .map(|layer| layer.source)
+                .or_else(|| self.font.project.source_id(self.font.active()))
+                .ok_or_else(|| "No active source for brace layer".to_owned())?;
+            let default_layer = self
+                .font
+                .project
+                .document_source(owner_source)
+                .map(|source| source.default_layer())
+                .ok_or_else(|| "Missing default layer for brace layer".to_owned())?;
+
+            let (layer_name, needs_register) = match existing_sparse {
+                Some(layer) => (layer.name, false),
+                None => {
+                    let base = format!("{{{}}}", self.format_axis_values_label(saved_axis_values));
+                    let mut candidate = base.clone();
+                    let mut suffix = 2_usize;
+                    while self
+                        .font
+                        .project
+                        .document_source_layer_names(owner_source)
+                        .is_some_and(|names| names.contains(&candidate.as_str()))
+                    {
+                        candidate = format!("{base} ({suffix})");
+                        suffix += 1;
+                    }
+                    (candidate, true)
+                }
+            };
+
+            self.park();
+            let layer_id = self
+                .font
+                .project
+                .add_glyph_layer(glyph, &default_layer, &layer_name)?;
+            if needs_register
+                && let Err(error) = self.font.project.add_sparse_source(&layer_id, location)
+            {
+                let _ = self.font.project.delete_glyph_layer(glyph, &layer_id);
+                return Err(error);
+            }
+
+            let address = GlyphLayerAddress {
+                glyph: glyph.to_owned(),
+                layer: layer_id.clone(),
+            };
+            let mut tx = self
+                .font
+                .project
+                .begin_document_layer_transaction(&address)
+                .map_err(|error| error.to_string())?;
+            apply_brace_seed_payload(tx.draft_mut(), &payload)
+                .map_err(|error| error.to_string())?;
+            let _ = self
+                .font
+                .project
+                .commit_document_layer_transaction(tx)
+                .map_err(|error| error.to_string())?;
+            self.font
+                .project
+                .name_latest_document_history_group(history_label);
+            layer_id
+        };
+
+        if let Some(owner_index) = self.font.project.source_index(layer_id.source)
+            && owner_index != self.font.active()
+        {
+            self.font.set_active(owner_index);
+        }
+        self.font
+            .edit_layers
+            .insert(glyph.to_owned(), layer_id.clone());
+        self.inspector.layer_name_buf.clone_from(&layer_id.name);
+        self.refresh_source_views();
+        self.axis_values = saved_axis_values.to_vec();
+        self.font.project.set_preview_location(location.clone());
+        self.axis_preview.reset();
+        self.modified = true;
+        Ok(layer_id)
+    }
+
     /// Remove the active brace (sparse) layer from the open glyph and return to the master.
     pub(crate) fn remove_active_brace_layer(&mut self) {
         let glyph = self.session.glyph_name.clone();
@@ -1043,7 +1189,7 @@ impl Workspace {
     }
 
     /// Current preview location normalized to Designspace axes (`-1.0..=1.0`).
-    fn normalized_preview_location(&self) -> std::collections::HashMap<String, f64> {
+    pub(crate) fn normalized_preview_location(&self) -> std::collections::HashMap<String, f64> {
         let mut loc = std::collections::HashMap::new();
         for (index, axis) in self.font.axes.iter().enumerate() {
             let value = self.axis_values.get(index).copied().unwrap_or(axis.default);
@@ -1352,6 +1498,237 @@ impl Workspace {
             Err(error) => self.note = format!("Remove rule failed: {error}"),
         }
     }
+
+    /// Parse the Designspace cross-axis (`avar2`) input/output buffers and append a mapping with undo.
+    pub(crate) fn add_cross_axis_mapping_from_bufs(&mut self) {
+        let Some(axes) = self
+            .font
+            .project
+            .document_designspace()
+            .map(|ds| ds.axes().to_vec())
+        else {
+            self.note = "Cross-axis mappings require a Designspace".into();
+            return;
+        };
+        let input =
+            match parse_sparse_location(&self.inspector.designspace.cross_axis_input_buf, &axes) {
+                Ok(location) => location,
+                Err(error) => {
+                    self.note = format!("Cross-axis input: {error}");
+                    return;
+                }
+            };
+        let output =
+            match parse_sparse_location(&self.inspector.designspace.cross_axis_output_buf, &axes) {
+                Ok(location) => location,
+                Err(error) => {
+                    self.note = format!("Cross-axis output: {error}");
+                    return;
+                }
+            };
+        let input_label = format_canonical_location(&input, &axes);
+        let output_label = format_canonical_location(&output, &axes);
+        match self
+            .font
+            .project
+            .add_cross_axis_mapping(None, input, output)
+        {
+            Ok(_) => {
+                self.inspector.designspace.cross_axis_input_buf.clear();
+                self.inspector.designspace.cross_axis_output_buf.clear();
+                self.font
+                    .project
+                    .name_latest_document_history_group("add cross-axis mapping");
+                self.modified = true;
+                self.apply_axis_values(true, false);
+                self.note = format!("Added cross-axis mapping {input_label} → {output_label}");
+            }
+            Err(error) => self.note = format!("Add cross-axis mapping failed: {error}"),
+        }
+    }
+
+    /// Remove one cross-axis (`avar2`) mapping by index with full undo.
+    pub(crate) fn remove_cross_axis_mapping(&mut self, index: usize) {
+        match self.font.project.remove_cross_axis_mapping(index) {
+            Ok(true) => {
+                self.font
+                    .project
+                    .name_latest_document_history_group("remove cross-axis mapping");
+                self.modified = true;
+                self.apply_axis_values(true, false);
+                self.note = "Removed cross-axis mapping".into();
+            }
+            Ok(false) => {}
+            Err(error) => self.note = format!("Remove cross-axis mapping failed: {error}"),
+        }
+    }
+}
+
+/// Geometry, anchors, components, and advance width copied into a newly created brace layer.
+pub(crate) struct BraceSeedPayload {
+    pub(crate) contours: Vec<runebender::font::PreviewContour>,
+    pub(crate) anchors: Vec<(String, kurbo::Point)>,
+    pub(crate) width: f64,
+    pub(crate) component_transforms: Vec<kurbo::Affine>,
+}
+
+/// Apply contours, smoothness, anchors, component transforms, and advance width to a brace draft.
+fn apply_brace_seed_payload(
+    draft: &mut runebender::font::LayerEditDraft,
+    payload: &BraceSeedPayload,
+) -> Result<(), runebender::font::DocumentEditError> {
+    seed_brace_layer_draft(draft, Some(&payload.contours), Some(payload.width))?;
+    let smooth_updates: Vec<(runebender::font::PointId, bool)> = {
+        let view = draft.view();
+        let existing: Vec<_> = view.contours().collect();
+        if existing.len() == payload.contours.len()
+            && existing
+                .iter()
+                .zip(&payload.contours)
+                .all(|(contour, target)| contour.points().count() == target.len())
+        {
+            existing
+                .into_iter()
+                .zip(&payload.contours)
+                .flat_map(|(contour, target)| {
+                    contour
+                        .points()
+                        .zip(target)
+                        .filter(|(point, target_pt)| {
+                            point.point_type() != runebender::font::LayerPointType::OffCurve
+                                && point.is_smooth() != target_pt.smooth
+                        })
+                        .map(|(point, target_pt)| (point.id(), target_pt.smooth))
+                        .collect::<Vec<_>>()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        }
+    };
+    for (point_id, smooth) in smooth_updates {
+        let _ = draft.set_point_smooth(point_id, smooth)?;
+    }
+
+    let existing_anchors: Vec<(runebender::font::AnchorId, String)> = draft
+        .view()
+        .anchors()
+        .map(|anchor| (anchor.id(), anchor.name().to_owned()))
+        .collect();
+    for (id, name) in &existing_anchors {
+        if !payload.anchors.iter().any(|(target, _)| target == name) {
+            let _ = draft.remove_anchor(*id)?;
+        }
+    }
+    for (name, position) in &payload.anchors {
+        if let Some((id, _)) = existing_anchors
+            .iter()
+            .find(|(_, existing)| existing == name)
+        {
+            let _ = draft.set_anchor_position(*id, *position)?;
+        } else {
+            let _ = draft.add_anchor(name.clone(), *position)?;
+        }
+    }
+
+    let component_ids: Vec<runebender::font::ComponentId> = draft
+        .view()
+        .components()
+        .map(|component| component.id())
+        .collect();
+    if component_ids.len() == payload.component_transforms.len() {
+        for (id, transform) in component_ids.into_iter().zip(&payload.component_transforms) {
+            let _ = draft.set_component_transform(id, *transform)?;
+        }
+    }
+    Ok(())
+}
+
+/// Parse `"wght=700, wdth=75"` into a sparse `CanonicalLocation` in design coordinates.
+pub(crate) fn parse_sparse_location(
+    raw: &str,
+    axes: &[runebender::font::model::designspace::CanonicalAxis],
+) -> Result<runebender::font::model::designspace::CanonicalLocation, String> {
+    use runebender::font::model::designspace::{CanonicalLocation, CoordinateValue};
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Enter at least one axis=value coordinate".into());
+    }
+    let mut coordinates = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in trimmed.split(',') {
+        let part = entry.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let Some((axis_key, value_str)) = part.split_once('=') else {
+            return Err(format!("Expected axis=value pair, got '{part}'"));
+        };
+        let axis_key = axis_key.trim();
+        let Some(axis) = axes.iter().find(|candidate| {
+            candidate.coordinates.tag.eq_ignore_ascii_case(axis_key)
+                || candidate.coordinates.name.eq_ignore_ascii_case(axis_key)
+        }) else {
+            return Err(format!("Unknown axis '{axis_key}'"));
+        };
+        if !seen.insert(axis.id()) {
+            return Err(format!("Duplicate axis '{axis_key}'"));
+        }
+        let user_value = value_str
+            .trim()
+            .parse::<f64>()
+            .map_err(|_| format!("Invalid coordinate '{value_str}'"))?;
+        if !user_value.is_finite() {
+            return Err("Location coordinates must be finite".into());
+        }
+        let design_value = axis.coordinates.user_to_design(user_value);
+        if !design_value.is_finite() {
+            return Err(format!("Non-finite design value for '{axis_key}'"));
+        }
+        coordinates.push((axis.id(), CoordinateValue::Design(design_value)));
+    }
+    if coordinates.is_empty() {
+        return Err("Enter at least one axis=value coordinate".into());
+    }
+    Ok(CanonicalLocation::from_coordinates(coordinates))
+}
+
+/// Format a `CanonicalLocation` as compact user-space `"wght=700, wdth=75"`.
+pub(crate) fn format_canonical_location(
+    loc: &runebender::font::model::designspace::CanonicalLocation,
+    axes: &[runebender::font::model::designspace::CanonicalAxis],
+) -> String {
+    use runebender::font::model::designspace::CoordinateValue;
+
+    let format_number = |value: f64| {
+        let rounded = value.round_ties_even();
+        if (value - rounded).abs() < 1e-6 {
+            let clean = if rounded == 0.0 { 0.0 } else { rounded };
+            format!("{clean:.0}")
+        } else {
+            let text = format!("{value:.2}");
+            text.trim_end_matches('0').trim_end_matches('.').to_owned()
+        }
+    };
+    loc.coordinates()
+        .iter()
+        .map(|(axis_id, coord)| {
+            if let Some(axis) = axes.iter().find(|candidate| candidate.id() == *axis_id) {
+                let user = match *coord {
+                    CoordinateValue::User(value) => value,
+                    CoordinateValue::Design(value) => axis.coordinates.design_to_user(value),
+                };
+                format!("{}={}", axis.coordinates.tag, format_number(user))
+            } else {
+                let raw = match *coord {
+                    CoordinateValue::User(value) | CoordinateValue::Design(value) => value,
+                };
+                format!("axis{}={}", axis_id.get(), format_number(raw))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Seed a newly created brace layer draft with interpolated contours and advance width.
@@ -2264,6 +2641,119 @@ mod layer_tests {
             axis_map(&app),
             expected_maps[1],
             "second undo restores the ease_out map"
+        );
+    }
+
+    #[test]
+    fn cross_axis_mapping_parses_adds_and_removes_with_undo() {
+        use crate::application::command::AppAction;
+        use runebender::font::persistence::memory::designspace_from_str;
+        use runebender::font::project::SourceInput;
+
+        let raw = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/variable/TwoAxes.designspace"),
+        )
+        .expect("two-axis designspace fixture exists");
+        let doc = designspace_from_str(&raw).expect("two-axis designspace parses");
+        let project = Project::from_designspace(doc, |filename| {
+            let x = match filename {
+                "Regular.ufo" => 0.0,
+                "Heavy.ufo" => 100.0,
+                "Wide.ufo" => 50.0,
+                _ => 200.0,
+            };
+            let mut font = norad::Font::new();
+            font.font_info.style_name = Some(filename.trim_end_matches(".ufo").into());
+            let mut glyph = norad::Glyph::new("A");
+            glyph.width = 500.0 + x;
+            font.default_layer_mut().insert_glyph(glyph.clone());
+            if filename == "Regular.ufo" {
+                font.layers
+                    .new_layer("intermediate")
+                    .unwrap()
+                    .insert_glyph(glyph);
+            }
+            Ok(SourceInput::from_font(
+                font,
+                std::path::PathBuf::from(filename),
+            ))
+        })
+        .expect("two-axis project builds");
+        let mut app = Workspace::from_model(FontModel::from_project(project)).unwrap();
+
+        app.inspector.designspace.cross_axis_input_buf = "opsz=12".into();
+        app.inspector.designspace.cross_axis_output_buf = "wght=600".into();
+        app.add_cross_axis_mapping_from_bufs();
+        assert!(
+            app.font
+                .project
+                .document_designspace()
+                .expect("designspace")
+                .cross_axis_mappings()
+                .is_empty(),
+            "unknown axis is rejected"
+        );
+        assert_eq!(
+            app.inspector.designspace.cross_axis_input_buf, "opsz=12",
+            "rejected input preserves the draft buffer"
+        );
+
+        app.inspector.designspace.cross_axis_input_buf = "wght=700, wdth=75".into();
+        app.inspector.designspace.cross_axis_output_buf = "wght=600".into();
+        app.add_cross_axis_mapping_from_bufs();
+
+        assert!(
+            app.inspector.designspace.cross_axis_input_buf.is_empty()
+                && app.inspector.designspace.cross_axis_output_buf.is_empty(),
+            "adding a cross-axis mapping clears both buffers: {}",
+            app.note
+        );
+        let ds = app
+            .font
+            .project
+            .document_designspace()
+            .expect("designspace");
+        assert_eq!(
+            ds.cross_axis_mappings().len(),
+            1,
+            "one cross-axis mapping is recorded"
+        );
+        let mapping = &ds.cross_axis_mappings()[0];
+        assert_eq!(
+            super::format_canonical_location(&mapping.input, ds.axes()),
+            "wght=700, wdth=75",
+            "input location formats back to user coordinates"
+        );
+        assert_eq!(
+            super::format_canonical_location(&mapping.output, ds.axes()),
+            "wght=600",
+            "output location formats back to user coordinates"
+        );
+
+        app.remove_cross_axis_mapping(0);
+        assert!(
+            app.font
+                .project
+                .document_designspace()
+                .expect("designspace")
+                .cross_axis_mappings()
+                .is_empty(),
+            "remove deletes the cross-axis mapping: {}",
+            app.note
+        );
+
+        app.dispatch(AppAction::Undo);
+        assert_eq!(
+            app.font
+                .project
+                .document_designspace()
+                .expect("designspace")
+                .cross_axis_mappings()
+                .len(),
+            1,
+            "undo restores the removed cross-axis mapping: {}",
+            app.note
         );
     }
 }

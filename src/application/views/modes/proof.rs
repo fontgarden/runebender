@@ -324,6 +324,83 @@ fn mode_bar(app: &Workspace, pal: &Palette) -> impl WidgetView<Workspace> + use<
 mod reading;
 pub(crate) mod references;
 
+fn project_specimens(
+    project: &runebender::font::project::Project,
+) -> Vec<runebender::formats::lilufo::BridgedSpecimen> {
+    if let Some(lib) = project.document_designspace_lib() {
+        let specimens = runebender::formats::lilufo::read_specimens_from_lib(&lib);
+        if !specimens.is_empty() {
+            return specimens;
+        }
+    }
+    project
+        .source_id(project.default_source_index())
+        .or_else(|| project.source_id(0))
+        .and_then(|source| project.document_source_lib(source))
+        .map(|lib| runebender::formats::lilufo::read_specimens_from_lib(&lib))
+        .unwrap_or_default()
+}
+
+fn format_specimen_size(size: f64) -> String {
+    let rounded = (size * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 1e-6 {
+        format!("{:.0}", rounded.round())
+    } else {
+        format!("{rounded:.1}")
+    }
+}
+
+fn apply_project_specimen(
+    app: &mut Workspace,
+    specimen: &runebender::formats::lilufo::BridgedSpecimen,
+) {
+    use crate::application::controller::features::review_reading::Sample;
+
+    app.review.reading.custom = specimen.text.clone();
+    app.review.reading.sample = Sample::Custom;
+    app.review.reading.sample_menu_open = false;
+    if specimen.size.is_finite() && specimen.size > 0.0 {
+        let clamped = specimen.size.clamp(8.0, 160.0);
+        app.review.reading.size = clamped;
+        app.review.reading.size_buf = format_specimen_size(clamped);
+    }
+}
+
+fn specimen_picker(app: &Workspace, pal: &Palette) -> Option<impl WidgetView<Workspace> + use<>> {
+    use crate::application::controller::features::review_reading::Sample;
+
+    if !matches!(app.review.mode, ReviewMode::Waterfall | ReviewMode::Text) {
+        return None;
+    }
+    let specimens = project_specimens(&app.font.project);
+    if specimens.is_empty() {
+        return None;
+    }
+    let choices: Vec<_> = specimens
+        .into_iter()
+        .map(|spec| {
+            let active = app.review.reading.sample == Sample::Custom
+                && app.review.reading.custom == spec.text;
+            let title = format!("Specimen · {}", spec.name);
+            page::action(pal, title, active, false, move |app| {
+                apply_project_specimen(app, &spec);
+            })
+        })
+        .collect();
+    Some(page::band(
+        column(
+            Region::List,
+            (
+                label("Specimens")
+                    .text_size(pal.typography.body_size)
+                    .color(pal.text),
+                column(Region::List, choices).gap(Length::px(design::COMPACT_GAP)),
+            ),
+        )
+        .gap(Length::px(design::COMPACT_GAP)),
+    ))
+}
+
 fn comparison_picker(app: &Workspace, pal: &Palette) -> Option<impl WidgetView<Workspace> + use<>> {
     let selected = app.ai_tools.ai.preview_task.clone();
     let tasks: Vec<_> = app
@@ -336,7 +413,7 @@ fn comparison_picker(app: &Workspace, pal: &Palette) -> Option<impl WidgetView<W
         .collect();
     // A comparison source is not a revision switch. Keep sources visible and omit
     // the redundant chooser entirely when only Before / Working is available.
-    (!tasks.is_empty()).then(|| {
+    let comparisons = (!tasks.is_empty()).then(|| {
         let choices: Vec<_> = std::iter::once(None)
             .chain(tasks.into_iter().map(Some))
             .map(|task| {
@@ -362,7 +439,10 @@ fn comparison_picker(app: &Workspace, pal: &Palette) -> Option<impl WidgetView<W
             )
             .gap(Length::px(design::COMPACT_GAP)),
         )
-    })
+    });
+    let specimens = specimen_picker(app, pal);
+    (comparisons.is_some() || specimens.is_some())
+        .then(|| column(Region::List, (comparisons, specimens)).gap(Space::None))
 }
 
 /// Draw both sides in one field, so layout cannot give them different fit constraints.
@@ -627,6 +707,166 @@ mod tests {
                 && bounds.x1.is_finite()
                 && bounds.y1.is_finite(),
             "hinted preview outline bounds must be finite"
+        );
+    }
+
+    #[test]
+    fn project_specimens_extract_from_lilufo_and_apply_in_reading_proof() {
+        use crate::application::controller::features::review_reading::Sample;
+        use crate::application::state::workspace::AppState;
+
+        let untitled = Workspace::untitled().expect("untitled workspace opens");
+        assert!(
+            project_specimens(&untitled.font.project).is_empty(),
+            "untitled font has no project specimens"
+        );
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("SpecimensProof.lilufo.json");
+        std::fs::write(
+            &path,
+            r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Specimen Proof Test",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"},
+    "assets": {
+      "sheet_scan": {
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "size": 64,
+        "media_type": "image/png",
+        "uri": "assets/sheet.png"
+      }
+    }
+  },
+  "axes": {
+    "axes": [{"tag": "wght", "name": "Weight", "min": 400, "default": 400, "max": 700}],
+    "bookmarks": {
+      "regular": {"at": {"wght": 400}},
+      "bold": {"at": {"wght": 700}}
+    }
+  },
+  "specimens": {
+    "sheets": {
+      "revival": {
+        "asset": "sheet_scan",
+        "provenance": "public_domain_scan",
+        "width_px": 1600,
+        "height_px": 600,
+        "lines": [
+          {
+            "id": "headline",
+            "text": "Hamburgefonstiv",
+            "at": {"opsz": 64},
+            "baseline_px": [[0, 300], [1500, 300]],
+            "px_per_upm": 0.064
+          }
+        ]
+      }
+    }
+  },
+  "style": {
+    "name": "Upright",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {
+    "I": {
+      "unicodes": ["U+0049"],
+      "origin": {
+        "at": "@regular",
+        "width": 260,
+        "contours": [
+          {
+            "id": "stem",
+            "segments": [
+              ["M", "bl", [80, 0]],
+              ["L", "br", [180, 0]],
+              ["L", "tr", [180, 700]],
+              ["L", "tl", [80, 700]],
+              ["Z"]
+            ]
+          }
+        ]
+      },
+      "samples": [
+        {
+          "id": "bold",
+          "at": "@bold",
+          "width": 320,
+          "contours": {
+            "stem": {
+              "bl": [[60, 0]],
+              "br": [[260, 0]],
+              "tr": [[260, 700]],
+              "tl": [[60, 700]]
+            }
+          }
+        }
+      ]
+    }
+  }
+}"#,
+        )
+        .expect("write lilufo specimen fixture");
+
+        let mut app_state = AppState::open(Some(&path));
+        let app = app_state
+            .workspace
+            .as_mut()
+            .expect("lilufo workspace opens");
+        let specimens = project_specimens(&app.font.project);
+        assert_eq!(specimens.len(), 1, "expected 1 calibrated specimen entry");
+        assert_eq!(
+            specimens[0].name, "revival · headline",
+            "specimen display name matches sheet and line id"
+        );
+        assert_eq!(
+            specimens[0].text, "Hamburgefonstiv",
+            "specimen text extracted"
+        );
+        assert!(
+            (specimens[0].size - 64.0).abs() < 1e-6,
+            "specimen opsz size extracted"
+        );
+
+        app.review.mode = ReviewMode::Text;
+        {
+            let appearance = app.palette.proof_page(app.review.dark);
+            assert!(
+                specimen_picker(app, appearance.as_ref()).is_some(),
+                "specimen picker shows in Reading Proof mode"
+            );
+        }
+        apply_project_specimen(app, &specimens[0]);
+        assert_eq!(
+            app.review.reading.sample,
+            Sample::Custom,
+            "applying a specimen switches reading sample to Custom"
+        );
+        assert_eq!(
+            app.review_sample_text(),
+            "Hamburgefonstiv",
+            "reading sample text updates to specimen text"
+        );
+        assert!(
+            (app.review.reading.size - 64.0).abs() < 1e-6,
+            "reading proof size updates to specimen size"
+        );
+        assert_eq!(
+            app.review.reading.size_buf, "64",
+            "reading proof size input buffer updates"
         );
     }
 }

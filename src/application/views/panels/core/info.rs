@@ -243,12 +243,117 @@ fn family_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>>
     Some(recipes::section_of(app, "Family", "Family", vec![Group::new("", rows)]).mount())
 }
 
+fn project_bookmarks(
+    project: &runebender::font::project::Project,
+) -> Vec<runebender::formats::lilufo::BridgedBookmark> {
+    if let Some(lib) = project.document_designspace_lib() {
+        let bookmarks = runebender::formats::lilufo::read_bookmarks_from_lib(&lib);
+        if !bookmarks.is_empty() {
+            return bookmarks;
+        }
+    }
+    project
+        .source_id(project.default_source_index())
+        .or_else(|| project.source_id(0))
+        .and_then(|source| project.document_source_lib(source))
+        .map(|lib| runebender::formats::lilufo::read_bookmarks_from_lib(&lib))
+        .unwrap_or_default()
+}
+
+fn bookmark_axis_values(
+    axes: &[crate::application::state::font_model::Axis],
+    bookmark: &runebender::formats::lilufo::BridgedBookmark,
+) -> Vec<f64> {
+    axes.iter()
+        .map(|axis| {
+            bookmark
+                .location
+                .get(&axis.tag)
+                .copied()
+                .filter(|value| value.is_finite())
+                .unwrap_or(axis.default)
+                .clamp(axis.min, axis.max)
+        })
+        .collect()
+}
+
+fn active_bookmark_index(
+    axes: &[crate::application::state::font_model::Axis],
+    current: &[f64],
+    bookmarks: &[runebender::formats::lilufo::BridgedBookmark],
+) -> Option<usize> {
+    if axes.is_empty() || current.len() != axes.len() {
+        return None;
+    }
+    bookmarks.iter().position(|bookmark| {
+        bookmark_axis_values(axes, bookmark)
+            .iter()
+            .zip(current)
+            .all(|(target, actual)| (target - actual).abs() <= 1e-3)
+    })
+}
+
+fn project_glyph_status(
+    project: &runebender::font::project::Project,
+    glyph_name: &str,
+) -> Option<String> {
+    if let Some(source) = project
+        .source_id(project.default_source_index())
+        .or_else(|| project.source_id(0))
+        && let Some(lib) = project.document_source_lib(source)
+        && let Some(status) =
+            runebender::formats::lilufo::read_glyph_statuses_from_lib(&lib).remove(glyph_name)
+    {
+        return Some(status);
+    }
+    project.document_designspace_lib().and_then(|lib| {
+        runebender::formats::lilufo::read_glyph_statuses_from_lib(&lib).remove(glyph_name)
+    })
+}
+
+/// Named designspace pole jump chips read from `com.runebender.bookmarks`.
+fn bookmarks_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    if app.font.axes.is_empty() {
+        return None;
+    }
+    let bookmarks = project_bookmarks(&app.font.project);
+    if bookmarks.is_empty() {
+        return None;
+    }
+    let chosen = active_bookmark_index(&app.font.axes, &app.axis_values, &bookmarks);
+    let items: Vec<String> = bookmarks.iter().map(|bm| bm.name.clone()).collect();
+    let jump_targets: Vec<Vec<f64>> = bookmarks
+        .iter()
+        .map(|bm| bookmark_axis_values(&app.font.axes, bm))
+        .collect();
+    let chips = Row::Chips {
+        items,
+        chosen,
+        on_pick: std::sync::Arc::new(move |app, index| {
+            if let Some(coords) = jump_targets.get(index) {
+                app.axis_values = coords.clone();
+                app.apply_axis_values(true, true);
+            }
+        }),
+    };
+    Some(
+        recipes::section_of(
+            app,
+            "Bookmarks",
+            "Bookmarks",
+            vec![Group::new("", vec![chips])],
+        )
+        .mount(),
+    )
+}
+
 pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let editing = matches!(app.mode, Mode::Editor(_));
     recipes::panel_stack((
         family_section(app),
         (!editing).then(|| axes_section(app)).flatten(),
         masters_section(app),
+        bookmarks_section(app),
         editing.then(|| axes_section(app)).flatten(),
         inspector_sections(app),
     ))
@@ -418,6 +523,9 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 .map(|glyph| glyph.name.clone())
         };
         if !neural && let Some(glyph_name) = target_glyph {
+            if let Some(status) = project_glyph_status(&app.font.project, &glyph_name) {
+                fields.push(Row::meta(format!("Status: {status}")));
+            }
             let exported = app.font.glyph_is_exported(&glyph_name);
             let revision = app.font.project.document_revision();
             let prod_value = app
@@ -471,7 +579,7 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
             groups.push(Group::new(
                 "Sort",
                 vec![Row::Choice {
-                    options: vec!["Name".into(), "Unicode".into(), "Glyph Order".into()],
+                    options: vec!["Name".into(), "Unicode".into(), "Order".into()],
                     chosen: match app.filters.sort {
                         Sort::Name => 0,
                         Sort::Unicode => 1,
@@ -639,5 +747,133 @@ mod tests {
             );
             assert_eq!(active.get_prop::<BorderWidth>().width, width);
         }
+    }
+
+    #[test]
+    fn bookmarks_parse_jump_coordinates_and_glyph_status_extract_from_lilufo() {
+        use crate::application::state::workspace::AppState;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("BookmarksStatus.lilufo.json");
+        std::fs::write(
+            &path,
+            r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Bookmarks Info Test",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "axes": {
+    "axes": [{"tag": "wght", "name": "Weight", "min": 400, "default": 400, "max": 700}],
+    "bookmarks": {
+      "regular": {"at": {"wght": 400}, "coverage": "full"},
+      "medium": {"at": {"wght": 550}, "coverage": "sparse"},
+      "bold": {"at": {"wght": 700}, "coverage": "full"}
+    }
+  },
+  "style": {
+    "name": "Upright",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {
+    "I": {
+      "unicodes": ["U+0049"],
+      "status": "needs_review",
+      "origin": {
+        "at": "@regular",
+        "width": 260,
+        "contours": [
+          {
+            "id": "stem",
+            "segments": [
+              ["M", "bl", [80, 0]],
+              ["L", "br", [180, 0]],
+              ["L", "tr", [180, 700]],
+              ["L", "tl", [80, 700]],
+              ["Z"]
+            ]
+          }
+        ]
+      },
+      "samples": [
+        {
+          "id": "bold",
+          "at": "@bold",
+          "width": 320,
+          "contours": {
+            "stem": {
+              "bl": [[60, 0]],
+              "br": [[260, 0]],
+              "tr": [[260, 700]],
+              "tl": [[60, 700]]
+            }
+          }
+        }
+      ]
+    }
+  }
+}"#,
+        )
+        .expect("write lilufo fixture");
+
+        let mut app_state = AppState::open(Some(&path));
+        let app = app_state
+            .workspace
+            .as_mut()
+            .expect("lilufo workspace opens");
+        let bookmarks = project_bookmarks(&app.font.project);
+        assert_eq!(bookmarks.len(), 3, "expected 3 bridged bookmarks");
+        assert!(
+            bookmarks_section(app).is_some(),
+            "Bookmarks section must appear when com.runebender.bookmarks is present"
+        );
+
+        let medium_index = bookmarks
+            .iter()
+            .position(|bm| bm.name == "medium")
+            .expect("medium bookmark present");
+        let coords = bookmark_axis_values(&app.font.axes, &bookmarks[medium_index]);
+        assert_eq!(
+            coords,
+            vec![550.0],
+            "medium jump coordinates match wght=550"
+        );
+        app.axis_values = coords;
+        app.apply_axis_values(true, true);
+        assert_eq!(
+            active_bookmark_index(&app.font.axes, &app.axis_values, &bookmarks),
+            Some(medium_index),
+            "active bookmark chip matches jumped axis values"
+        );
+
+        assert_eq!(
+            project_glyph_status(&app.font.project, "I").as_deref(),
+            Some("needs_review"),
+            "glyph status extracted from com.runebender.glyphStatus"
+        );
+
+        // Untitled UFO fonts have neither bookmarks nor glyphStatus metadata.
+        let untitled = workspace_for_layout();
+        assert!(
+            project_bookmarks(&untitled.font.project).is_empty(),
+            "untitled font should have no bookmarks"
+        );
+        assert_eq!(
+            project_glyph_status(&untitled.font.project, "A"),
+            None,
+            "untitled font should have no glyph status metadata"
+        );
     }
 }
