@@ -69,13 +69,7 @@ impl Connection {
     }
 }
 
-/// One step rendered in the realtime HOI progression preview strip.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ProgressionStep {
-    pub progress: f64,
-    pub user_value: f64,
-    pub outline: Arc<BezPath>,
-}
+pub(crate) use crate::application::widgets::font::progression_strip::ProgressionStep;
 
 /// Immutable drawing inputs; the widget never receives a mutable font.
 #[derive(Clone, Debug, PartialEq)]

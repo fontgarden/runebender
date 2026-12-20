@@ -72,7 +72,7 @@ pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 ],
                 on_toggle: Arc::new(|app, index| match index {
                     0 => {
-                        app.set_interpolation_preview(usize::from(!app.interpolation.preview_only))
+                        app.set_interpolation_preview(usize::from(!app.interpolation.preview_only));
                     }
                     1 => app.interpolation.show_linear_ghost = !app.interpolation.show_linear_ghost,
                     2 => app.interpolation.show_steps = !app.interpolation.show_steps,

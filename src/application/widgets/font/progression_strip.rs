@@ -11,16 +11,22 @@ use masonry::core::{
     PointerButtonEvent, PointerEvent, PointerUpdate, PropertiesMut, PropertiesRef, RegisterCtx,
     Widget,
 };
-use masonry::kurbo::{Affine, Axis, Line, Point, Rect, Size, Stroke};
+use masonry::kurbo::{Affine, Axis, BezPath, Line, Point, Rect, Size, Stroke};
 use masonry::layout::{LenReq, Length};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Color, Pod, ViewCtx};
 
-use crate::application::controller::features::interpolation::ProgressionStep;
 use crate::application::design::{FOOTER_HEIGHT, Space};
-use crate::application::state::workspace::Workspace;
 use crate::application::widgets::font::preview_blur;
 use crate::application::widgets::primitives::text_label::{self, Anchor};
+
+/// One step rendered in the realtime HOI progression preview strip.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ProgressionStep {
+    pub(crate) progress: f64,
+    pub(crate) user_value: f64,
+    pub(crate) outline: Arc<BezPath>,
+}
 
 /// Snapshot of the progression strip's steps and resolved theme colors.
 #[derive(Clone, PartialEq)]
@@ -37,12 +43,12 @@ pub(crate) struct ProgressionStripModel {
     pub(crate) stroke_emphasis: f64,
 }
 
-type ProgressionScrub = Arc<dyn Fn(&mut Workspace, f64) + Send + Sync>;
+type ProgressionScrub<State> = Arc<dyn Fn(&mut State, f64) + Send + Sync>;
 
-pub(crate) fn progression_strip(
+pub(crate) fn progression_strip<State: 'static>(
     model: ProgressionStripModel,
-    on_scrub: impl Fn(&mut Workspace, f64) + Send + Sync + 'static,
-) -> ProgressionStripView {
+    on_scrub: impl Fn(&mut State, f64) + Send + Sync + 'static,
+) -> ProgressionStripView<State> {
     ProgressionStripView {
         model,
         on_scrub: Arc::new(on_scrub),
@@ -74,7 +80,8 @@ impl ProgressionStripWidget {
         let (start_x, slot_w, total_w) = self.layout_columns(size);
         if snap_step {
             let idx = (((x - start_x) / slot_w).floor() as isize)
-                .clamp(0, count.saturating_sub(1) as isize) as usize;
+                .clamp(0, count.saturating_sub(1).cast_signed())
+                .cast_unsigned();
             return self.model.steps[idx].progress;
         }
         let first_center = start_x + slot_w * 0.5;
@@ -263,18 +270,18 @@ impl Widget for ProgressionStripWidget {
     }
 }
 
-pub(crate) struct ProgressionStripView {
+pub(crate) struct ProgressionStripView<State> {
     model: ProgressionStripModel,
-    on_scrub: ProgressionScrub,
+    on_scrub: ProgressionScrub<State>,
 }
 
-impl ViewMarker for ProgressionStripView {}
+impl<State> ViewMarker for ProgressionStripView<State> {}
 
-impl View<Workspace, (), ViewCtx> for ProgressionStripView {
+impl<State: 'static> View<State, (), ViewCtx> for ProgressionStripView<State> {
     type Element = Pod<ProgressionStripWidget>;
     type ViewState = ();
 
-    fn build(&self, ctx: &mut ViewCtx, _app: &mut Workspace) -> (Self::Element, Self::ViewState) {
+    fn build(&self, ctx: &mut ViewCtx, _app: &mut State) -> (Self::Element, Self::ViewState) {
         let pod = ctx.with_action_widget(|ctx| {
             ctx.create_pod(ProgressionStripWidget {
                 model: self.model.clone(),
@@ -290,7 +297,7 @@ impl View<Workspace, (), ViewCtx> for ProgressionStripView {
         (): &mut Self::ViewState,
         _ctx: &mut ViewCtx,
         mut element: Mut<'_, Self::Element>,
-        _app: &mut Workspace,
+        _app: &mut State,
     ) {
         if element.widget.model != self.model {
             element.widget.model = self.model.clone();
@@ -311,7 +318,7 @@ impl View<Workspace, (), ViewCtx> for ProgressionStripView {
         (): &mut Self::ViewState,
         message: &mut MessageCtx,
         _element: Mut<'_, Self::Element>,
-        app: &mut Workspace,
+        app: &mut State,
     ) -> MessageResult<()> {
         match message.take_message::<f64>() {
             Some(progress) => {

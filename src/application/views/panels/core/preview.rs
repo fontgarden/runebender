@@ -63,7 +63,7 @@ fn hoi_progression_strip(
         label_size: (pal.typography.body_size * 0.85).max(10.0),
         stroke_emphasis: pal.stroke_emphasis,
     };
-    progression_strip(model, |app, progress| {
+    progression_strip(model, |app: &mut Workspace, progress| {
         app.scrub_interpolation(progress * 100.0);
     })
 }
