@@ -33,12 +33,14 @@ pub(crate) fn layers_section(app: &Workspace) -> impl WidgetView<Workspace> + us
                 format!(
                     "{} · {}",
                     row.name,
-                    if app.on_active_master() {
+                    if app.can_edit_at_current_location() {
                         "Editing"
                     } else {
                         "Source"
                     }
                 )
+            } else if row.brace {
+                format!("{} · Brace", row.name)
             } else {
                 row.name
             };
@@ -53,7 +55,8 @@ pub(crate) fn layers_section(app: &Workspace) -> impl WidgetView<Workspace> + us
         .collect();
     let mut rows = vec![Row::ActionList(items)];
     let backup = app.editing_backup_layer();
-    if backup {
+    let brace = app.editing_brace_layer();
+    if backup && !brace {
         rows.push(Row::field(
             TextField::new(
                 "",
@@ -77,13 +80,47 @@ pub(crate) fn layers_section(app: &Workspace) -> impl WidgetView<Workspace> + us
         ));
     }
     rows.push(Row::CommandGrid(commands));
-    if backup {
+    if backup && !brace {
         rows.push(Row::Secondary {
             text: "Use as Master".into(),
             on_click: click(Workspace::use_glyph_layer_as_master),
         });
     }
     let mut groups = vec![Group::new("", rows)];
+    let brace_layers = app.glyph_brace_layers();
+    if !brace_layers.is_empty() {
+        let brace_items = brace_layers
+            .into_iter()
+            .map(|row| {
+                let edit_layer = row.layer.clone();
+                let remove_layer = row.layer;
+                let detail = if row.name == format!("{{{}}}", row.coords) {
+                    "Brace".into()
+                } else {
+                    row.coords
+                };
+                ActionItem {
+                    name: row.name,
+                    detail,
+                    selected: row.editing,
+                    on_click: click(move |app| app.edit_glyph_layer(&edit_layer)),
+                    action: Some(ActionIcon {
+                        icon: "close",
+                        label: "Remove Brace Layer".into(),
+                        on_click: click(move |app| app.remove_brace_layer(&remove_layer)),
+                    }),
+                }
+            })
+            .collect();
+        let mut brace_rows = vec![Row::ActionList(brace_items)];
+        if brace {
+            brace_rows.push(Row::Secondary {
+                text: "Remove Active Brace Layer".into(),
+                on_click: click(Workspace::remove_active_brace_layer),
+            });
+        }
+        groups.push(Group::new("Brace Layers", brace_rows));
+    }
     let glyph = &app.session.glyph_name;
     if let Some(default_address) = app.font.default_layer_address(glyph) {
         let declared_axes = app
@@ -497,6 +534,41 @@ pub(crate) fn axes_section(app: &Workspace) -> Option<impl WidgetView<Workspace>
         .then(|| app.font.interpolation_kink_detail(&app.session.glyph_name))
         .flatten();
     let mut groups = vec![Group::new("", rows)];
+    if in_editor && !app.on_active_master() && !app.interpolation_is_active() {
+        let coords = app.current_axis_coordinates_label();
+        if app.on_active_brace_layer() {
+            let name = app
+                .active_brace_layer_name()
+                .unwrap_or_else(|| format!("{{{coords}}}"));
+            groups.push(Group::new(
+                "Brace Layer",
+                vec![
+                    Row::meta(format!("Editing brace layer {name} ({coords})")),
+                    Row::Secondary {
+                        text: "Remove Brace Layer".into(),
+                        on_click: click(Workspace::remove_active_brace_layer),
+                    },
+                ],
+            ));
+        } else {
+            groups.push(Group::new(
+                "Off-Master Location",
+                vec![
+                    Row::meta(format!(
+                        "Previewing {coords} · read-only until you add a brace layer or master"
+                    )),
+                    Row::Primary {
+                        text: "Edit Here (Add Brace Layer)".into(),
+                        on_click: click(Workspace::add_brace_layer_at_current_location),
+                    },
+                    Row::Secondary {
+                        text: "Add Full Master Here".into(),
+                        on_click: click(Workspace::add_master_at_preview),
+                    },
+                ],
+            ));
+        }
+    }
     if in_editor && app.font.master_count() > 1 {
         groups.push(Group::new(
             "Multi-Master",
@@ -836,6 +908,11 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
             text: "Snap to Grid".into(),
             on_click: click(|app| app.apply_op(Session::snap_to_dot_grid)),
         },
+        Row::Secondary {
+            text: "Open / Close Contour".into(),
+            on_click: click(Workspace::command_toggle_contour_open),
+        }
+        .enabled(app.selected_on_curve_location().is_some()),
         Row::InlineField(
             TextField::new(
                 "Slant °",
@@ -898,6 +975,23 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
         ),
     ];
     let mut groups = vec![Group::new("", rows)];
+    const FIT_CURVE_PRESETS: [(&str, f64); 4] =
+        [("55%", 0.55), ("65%", 0.65), ("75%", 0.75), ("85%", 0.85)];
+    groups.push(Group::new(
+        "Fit Curve",
+        vec![
+            Row::Chips {
+                items: FIT_CURVE_PRESETS.map(|(label, _)| label.into()).into(),
+                chosen: None,
+                on_pick: Arc::new(|app, index| {
+                    if let Some(&(_, fraction)) = FIT_CURVE_PRESETS.get(index) {
+                        app.command_fit_curve(fraction);
+                    }
+                }),
+            }
+            .enabled(app.can_edit_at_current_location()),
+        ],
+    ));
     let available_corners: Vec<String> = app
         .font
         .glyphs
@@ -913,16 +1007,33 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
         .map(|layer| layer.corner_components())
         .unwrap_or_default();
     if !available_corners.is_empty() || !attached_corners.is_empty() {
+        use runebender::font::model::corner_components::{CornerAlignment, CornerComponentKind};
+
         let mut corner_rows = Vec::new();
         if !attached_corners.is_empty() {
+            let align_short = |alignment: CornerAlignment| match alignment {
+                CornerAlignment::Left => "L",
+                CornerAlignment::Right => "R",
+                CornerAlignment::Center => "C",
+                CornerAlignment::Unaligned => "U",
+            };
             let items = attached_corners
                 .iter()
                 .enumerate()
                 .map(|(index, item)| {
+                    let align = match item.kind {
+                        CornerComponentKind::Corner => {
+                            format!(" · {}", align_short(item.alignment))
+                        }
+                        CornerComponentKind::Cap => String::new(),
+                    };
                     let flipped = if item.scale.0 < 0.0 { " · flip" } else { "" };
                     ActionItem {
                         name: item.name.clone(),
-                        detail: format!("c{} p{}{flipped}", item.contour_index, item.point_index),
+                        detail: format!(
+                            "c{} p{}{align}{flipped}",
+                            item.contour_index, item.point_index
+                        ),
                         selected: false,
                         on_click: click(move |app| app.flip_corner_component(index)),
                         action: Some(ActionIcon {
@@ -934,6 +1045,57 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
                 })
                 .collect();
             corner_rows.push(Row::ActionList(items));
+
+            let corner_entries: Vec<(usize, String)> = attached_corners
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| item.kind == CornerComponentKind::Corner)
+                .map(|(index, item)| {
+                    (
+                        index,
+                        format!(
+                            "c{} p{} · {}",
+                            item.contour_index,
+                            item.point_index,
+                            align_short(item.alignment)
+                        ),
+                    )
+                })
+                .collect();
+            match corner_entries.as_slice() {
+                [] => {}
+                [(index, _)] => {
+                    let index = *index;
+                    let align_name = match attached_corners[index].alignment {
+                        CornerAlignment::Left => "Left",
+                        CornerAlignment::Right => "Right",
+                        CornerAlignment::Center => "Center",
+                        CornerAlignment::Unaligned => "Unaligned",
+                    };
+                    corner_rows.push(Row::ButtonRow([
+                        RowButton::new("Flip Corner", move |app| app.flip_corner_component(index)),
+                        RowButton::new(format!("Align · {align_name}"), move |app| {
+                            app.cycle_corner_component_alignment(index);
+                        }),
+                    ]));
+                }
+                _ => {
+                    let indices: Vec<usize> =
+                        corner_entries.iter().map(|(index, _)| *index).collect();
+                    let labels: Vec<String> =
+                        corner_entries.into_iter().map(|(_, text)| text).collect();
+                    corner_rows.push(Row::meta("Cycle Alignment".into()));
+                    corner_rows.push(Row::Chips {
+                        items: labels,
+                        chosen: None,
+                        on_pick: Arc::new(move |app, picked| {
+                            if let Some(&index) = indices.get(picked) {
+                                app.cycle_corner_component_alignment(index);
+                            }
+                        }),
+                    });
+                }
+            }
         }
         if !available_corners.is_empty() && app.selected_on_curve_location().is_some() {
             let choices = available_corners.clone();

@@ -44,8 +44,32 @@ fn component_group(app: &Workspace) -> Option<Group> {
     let component = layer.components().find(|item| item.id() == component_id)?;
     let base_glyph = component.reference().to_owned();
     let auto_aligned = !component.alignment_disabled();
+    let coeffs = component.transform().as_coeffs();
+    let clean = |value: f64| if value.abs() < 1e-6 { 0.0 } else { value };
+    let fmt_scale = |value: f64| {
+        let value = clean(value);
+        if (value - value.round()).abs() < 1e-3 {
+            format!("{:.0}", value.round())
+        } else {
+            format!("{value:.2}")
+        }
+    };
+    let transform_readout = format!(
+        "{:.0}, {:.0} · {}×{}",
+        clean(coeffs[4]),
+        clean(coeffs[5]),
+        fmt_scale(coeffs[0]),
+        fmt_scale(coeffs[3]),
+    );
+    let is_identity = (coeffs[0] - 1.0).abs() < 1e-6
+        && coeffs[1].abs() < 1e-6
+        && coeffs[2].abs() < 1e-6
+        && (coeffs[3] - 1.0).abs() < 1e-6
+        && coeffs[4].abs() < 1e-6
+        && coeffs[5].abs() < 1e-6;
     let mut rows = vec![
         Row::meta(format!("Base · {base_glyph}")),
+        Row::meta(transform_readout),
         Row::Toggle {
             caption: "Auto-Align".into(),
             checked: auto_aligned,
@@ -55,6 +79,19 @@ fn component_group(app: &Workspace) -> Option<Group> {
                 }
             }),
         },
+        Row::ButtonRow([
+            RowButton::new("Flip H", |app| {
+                app.nudge_selected_component_scale(-1.0, 1.0);
+            }),
+            RowButton::new("Flip V", |app| {
+                app.nudge_selected_component_scale(1.0, -1.0);
+            }),
+        ]),
+        Row::Secondary {
+            text: "Reset Transform".into(),
+            on_click: click(Workspace::reset_selected_component_transform),
+        }
+        .enabled(!is_identity),
         Row::ButtonRow([
             RowButton::new("Open Base", Workspace::open_selected_component_base),
             RowButton::new("Realign All", Workspace::command_realign_all_components),

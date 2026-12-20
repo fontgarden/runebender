@@ -57,7 +57,7 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
         .reference_outlines(&app.session.glyph_name, &app.reference_layers);
     ghosts.extend(app.visible_layer_outlines());
     let ghosts = Arc::new(ghosts);
-    let interp = if app.interpolation_is_active() {
+    let interp = if app.interpolation_is_active() || app.on_active_brace_layer() {
         None
     } else {
         app.interp_preview()
@@ -184,7 +184,7 @@ pub(crate) fn editor_pane(app: &Workspace) -> impl WidgetView<Workspace> + use<>
             }
         },
     )
-    .read_only_instance(!app.on_active_master() && !app.interpolation_is_active())
+    .read_only_instance(!app.can_edit_at_current_location() && !app.interpolation_is_active())
     .preview_hold(app.font.project.preview_hold())
     .interpolation(if app.interpolation_is_active() {
         app.interpolation_canvas().ok()
