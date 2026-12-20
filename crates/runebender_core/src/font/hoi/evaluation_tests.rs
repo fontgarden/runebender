@@ -451,7 +451,7 @@ fn stale_endpoint_replay_is_atomic_and_does_not_consume_redo() {
         .begin_document_layer_transaction(&address)
         .unwrap();
     edit.draft_mut()
-        .set_point_position(bound.lower_point, (401.0, 281.0).into())
+        .reverse_contours(&[bound.lower_point])
         .unwrap();
     memory
         .project
@@ -483,7 +483,7 @@ fn stale_endpoint_replay_is_atomic_and_does_not_consume_redo() {
         .begin_document_layer_transaction(&address)
         .unwrap();
     edit.draft_mut()
-        .set_point_position(bound.lower_point, (401.0, 281.0).into())
+        .reverse_contours(&[bound.lower_point])
         .unwrap();
     memory
         .project

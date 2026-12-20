@@ -309,8 +309,135 @@ fn local_cost(q: &[Point], on: &[bool], n: usize, h: usize) -> f64 {
     cost
 }
 
+/// Reshape a cubic Bézier segment by dragging its curve point at parameter `t` by `delta`.
+///
+/// The endpoints `p0` and `p3` stay fixed while `c1` and `c2` shift using the exact
+/// minimum-norm least-squares distribution weighted by the cubic Bernstein basis polynomials
+/// `3(1 - t)^2 t` and `3(1 - t) t^2`.
+/// For any `t` in `0.05..=0.95`, the reshaped curve passes through `eval(t) + delta`.
+/// Parameters outside `0.05..=0.95` are clamped to keep handle motion bounded, and non-finite
+/// inputs return `(c1, c2)` unchanged.
+pub fn reshape_cubic_segment(
+    p0: Point,
+    c1: Point,
+    c2: Point,
+    p3: Point,
+    t: f64,
+    delta: Vec2,
+) -> (Point, Point) {
+    if !t.is_finite()
+        || !p0.x.is_finite()
+        || !p0.y.is_finite()
+        || !c1.x.is_finite()
+        || !c1.y.is_finite()
+        || !c2.x.is_finite()
+        || !c2.y.is_finite()
+        || !p3.x.is_finite()
+        || !p3.y.is_finite()
+        || !delta.x.is_finite()
+        || !delta.y.is_finite()
+    {
+        return (c1, c2);
+    }
+    let t = t.clamp(0.05, 0.95);
+    let u = 1.0 - t;
+    let b1 = 3.0 * u * u * t;
+    let b2 = 3.0 * u * t * t;
+    let denom = b1 * b1 + b2 * b2;
+    (c1 + delta * (b1 / denom), c2 + delta * (b2 / denom))
+}
+
+/// Adjust both off-curve handles of a cubic segment by dragging its Tunni line (`c2 - c1`).
+///
+/// Both handles slide proportionally along their existing tangent rays (`c1 - p0` and `c2 - p3`)
+/// according to the projection of `delta` perpendicular to the Tunni line.
+/// Each handle length is clamped to `[0.01 * max_len, 1.5 * max_len]` so handles never invert
+/// past their on-curve anchors.
+/// Degenerate, S-curve, or non-finite inputs return `(c1, c2)` unchanged.
+pub fn drag_tunni_line(p0: Point, c1: Point, c2: Point, p3: Point, delta: Vec2) -> (Point, Point) {
+    if !p0.x.is_finite()
+        || !p0.y.is_finite()
+        || !c1.x.is_finite()
+        || !c1.y.is_finite()
+        || !c2.x.is_finite()
+        || !c2.y.is_finite()
+        || !p3.x.is_finite()
+        || !p3.y.is_finite()
+        || !delta.x.is_finite()
+        || !delta.y.is_finite()
+    {
+        return (c1, c2);
+    }
+    let v1 = c1 - p0;
+    let v2 = c2 - p3;
+    let len1 = v1.hypot();
+    let len2 = v2.hypot();
+    if len1 < 1e-9 || len2 < 1e-9 {
+        return (c1, c2);
+    }
+    let u1 = v1 / len1;
+    let u2 = v2 / len2;
+
+    let tunni = c2 - c1;
+    let tunni_len = tunni.hypot();
+    if tunni_len < 1e-9 {
+        return (c1, c2);
+    }
+    let mut normal = Vec2::new(-tunni.y, tunni.x) / tunni_len;
+
+    if let Some(apex) = line_intersect(p0, c1, p3, c2)
+        && (apex - p0).dot(u1) > 1e-9
+        && (apex - p3).dot(u2) > 1e-9
+    {
+        let r1 = apex - p0;
+        let r2 = apex - p3;
+        let max1 = r1.hypot();
+        let max2 = r2.hypot();
+        let outward = r1 + r2;
+        if outward.dot(normal) < 0.0 {
+            normal = -normal;
+        }
+        let h = 0.5 * outward.dot(normal);
+        if h <= 1e-6 {
+            return (c1, c2);
+        }
+        let perp = delta.dot(normal);
+        if perp.abs() < 1e-12 {
+            return (c1, c2);
+        }
+        let df = perp / h;
+        let new_len1 = (len1 + df * max1).clamp(0.01 * max1, 1.5 * max1);
+        let new_len2 = (len2 + df * max2).clamp(0.01 * max2, 1.5 * max2);
+        return (p0 + u1 * new_len1, p3 + u2 * new_len2);
+    }
+
+    // Parallel or diverging handles have no forward apex: use chord-bounded handle travel.
+    let outward = u1 + u2;
+    if outward.hypot() < 1e-6 {
+        return (c1, c2);
+    }
+    if outward.dot(normal) < 0.0 {
+        normal = -normal;
+    }
+    let avg_proj = 0.5 * outward.dot(normal);
+    if avg_proj <= 1e-6 {
+        return (c1, c2);
+    }
+    let perp = delta.dot(normal);
+    if perp.abs() < 1e-12 {
+        return (c1, c2);
+    }
+    let max_len = (p3 - p0).hypot().max(len1).max(len2);
+    let d_len = perp / avg_proj;
+    let new_len1 = (len1 + d_len).clamp(0.01 * max_len, 1.5 * max_len);
+    let new_len2 = (len2 + d_len).clamp(0.01 * max_len, 1.5 * max_len);
+    (p0 + u1 * new_len1, p3 + u2 * new_len2)
+}
+
 #[cfg(test)]
 mod tests {
+    use kurbo::{CubicBez, ParamCurve as _};
+
     use super::*;
 
     #[test]
@@ -320,5 +447,82 @@ mod tests {
         assert_eq!(popcount(139), 4);
         let r = round_even(Point::new(103.2, 137.6));
         assert_eq!(r, Point::new(104.0, 138.0));
+    }
+
+    #[test]
+    fn reshape_cubic_segment_moves_evaluated_point_by_exact_delta() {
+        let p0 = Point::new(0.0, 0.0);
+        let c1 = Point::new(40.0, 180.0);
+        let c2 = Point::new(220.0, 260.0);
+        let p3 = Point::new(300.0, 60.0);
+        let original = CubicBez::new(p0, c1, c2, p3);
+        let delta = Vec2::new(25.5, -18.25);
+
+        for t in [0.05, 0.2, 0.5, 0.75, 0.95] {
+            let (nc1, nc2) = reshape_cubic_segment(p0, c1, c2, p3, t, delta);
+            let reshaped = CubicBez::new(p0, nc1, nc2, p3);
+            let actual = reshaped.eval(t) - original.eval(t);
+            let err = (actual - delta).hypot();
+            assert!(
+                err < 1e-6,
+                "t={t}: expected exact delta {delta:?}, got {actual:?} (err={err})"
+            );
+        }
+
+        // Midpoint drag moves both handles equally; near-start drag favors c1.
+        let (mid1, mid2) = reshape_cubic_segment(p0, c1, c2, p3, 0.5, delta);
+        assert!(((mid1 - c1) - (mid2 - c2)).hypot() < 1e-9);
+        let (near1, near2) = reshape_cubic_segment(p0, c1, c2, p3, 0.2, delta);
+        assert!((near1 - c1).hypot() > (near2 - c2).hypot());
+    }
+
+    #[test]
+    fn drag_tunni_line_preserves_tangents_and_adjusts_tension_symmetrically() {
+        // Asymmetric ellipse quadrant with max handle lengths 200 and 100.
+        let p0 = Point::new(0.0, 100.0);
+        let c1 = Point::new(110.0, 100.0);
+        let c2 = Point::new(200.0, 55.0);
+        let p3 = Point::new(200.0, 0.0);
+        let angle = |v: Vec2| v.y.atan2(v.x);
+        let angle1 = angle(c1 - p0);
+        let angle2 = angle(c2 - p3);
+
+        // Drag outward along the Tunni normal: both handle fractions increase identically.
+        let (nc1, nc2) = drag_tunni_line(p0, c1, c2, p3, Vec2::new(10.0, 20.0));
+        assert!((angle(nc1 - p0) - angle1).abs() < 1e-12);
+        assert!((angle(nc2 - p3) - angle2).abs() < 1e-12);
+        let f1 = (nc1 - p0).hypot() / 200.0;
+        let f2 = (nc2 - p3).hypot() / 100.0;
+        assert!((f1 - 0.8).abs() < 1e-9, "expected f1=0.8, got {f1}");
+        assert!((f2 - 0.8).abs() < 1e-9, "expected f2=0.8, got {f2}");
+
+        // Reversing winding direction produces the exact same outward handles.
+        let (rev_c2, rev_c1) = drag_tunni_line(p3, c2, c1, p0, Vec2::new(10.0, 20.0));
+        assert!((rev_c1 - nc1).hypot() < 1e-9);
+        assert!((rev_c2 - nc2).hypot() < 1e-9);
+
+        // Dragging parallel to the Tunni line leaves handles unchanged.
+        let (same1, same2) = drag_tunni_line(p0, c1, c2, p3, Vec2::new(90.0, -45.0));
+        assert_eq!((same1, same2), (c1, c2));
+
+        // Extreme inward and outward drags clamp safely to [0.01 * max_len, 1.5 * max_len].
+        let (min1, min2) = drag_tunni_line(p0, c1, c2, p3, Vec2::new(-500.0, -500.0));
+        assert!(((min1 - p0).hypot() - 2.0).abs() < 1e-9);
+        assert!(((min2 - p3).hypot() - 1.0).abs() < 1e-9);
+        assert!((min1 - p0).dot(c1 - p0) > 0.0);
+        assert!((min2 - p3).dot(c2 - p3) > 0.0);
+
+        let (max1, max2) = drag_tunni_line(p0, c1, c2, p3, Vec2::new(500.0, 500.0));
+        assert!(((max1 - p0).hypot() - 300.0).abs() < 1e-9);
+        assert!(((max2 - p3).hypot() - 150.0).abs() < 1e-9);
+
+        // Parallel handles (arch) also preserve tangents and shift symmetrically.
+        let ap0 = Point::new(0.0, 0.0);
+        let ac1 = Point::new(0.0, 100.0);
+        let ac2 = Point::new(200.0, 100.0);
+        let ap3 = Point::new(200.0, 0.0);
+        let (na1, na2) = drag_tunni_line(ap0, ac1, ac2, ap3, Vec2::new(0.0, 25.0));
+        assert!((na1 - Point::new(0.0, 125.0)).hypot() < 1e-9);
+        assert!((na2 - Point::new(200.0, 125.0)).hypot() < 1e-9);
     }
 }

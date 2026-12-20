@@ -4,6 +4,30 @@
 //! Cleanup, fitting, path effects, and contour replacement commands.
 
 use super::*;
+use crate::font::model::font_info::CanonicalGuideline;
+
+/// Target edge or center line for [`LayerEditDraft::align_selected`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlignAxis {
+    /// Align to the minimum x-coordinate of the selection bounding box.
+    Left,
+    /// Align to the horizontal center of the selection bounding box.
+    CenterX,
+    /// Align to the maximum x-coordinate of the selection bounding box.
+    Right,
+    /// Align to the maximum y-coordinate of the selection bounding box.
+    Top,
+    /// Align to the vertical center of the selection bounding box.
+    CenterY,
+    /// Align to the minimum y-coordinate of the selection bounding box.
+    Bottom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SelectedTarget {
+    Point(u64),
+    Anchor(u64),
+}
 
 impl LayerEditDraft {
     /// Remove duplicate zero-length line endpoints while retaining every surviving object.
@@ -1162,6 +1186,481 @@ impl LayerEditDraft {
         self.preserved.contours = preserved;
         Ok(true)
     }
+
+    /// Align selected points and anchors to an edge or center of their combined bounding box.
+    ///
+    /// When a selected on-curve point moves, adjacent unselected off-curve handles shift by the
+    /// same delta so smooth tangents and curve shapes stay intact.
+    /// Selections with fewer than two distinct targets are unchanged.
+    /// All point and anchor identities and source metadata remain attached.
+    /// Returns whether any coordinate changed.
+    pub fn align_selected(
+        &mut self,
+        points: &[PointId],
+        anchors: &[AnchorId],
+        axis: AlignAxis,
+    ) -> Result<bool, DocumentEditError> {
+        self.validate_selection(points, anchors)?;
+        let selected_points: HashSet<u64> = points.iter().map(|id| id.0).collect();
+        let selected_anchors: HashSet<u64> = anchors.iter().map(|id| id.0).collect();
+        if selected_points.len() + selected_anchors.len() < 2 {
+            return Ok(false);
+        }
+
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for node in self.layer.paths().flat_map(|path| &path.nodes) {
+            let id = read_id(&node.format_specific).expect("canonical point identity");
+            if selected_points.contains(&id) {
+                min_x = min_x.min(node.x);
+                max_x = max_x.max(node.x);
+                min_y = min_y.min(node.y);
+                max_y = max_y.max(node.y);
+            }
+        }
+        for anchor in &self.layer.anchors {
+            let id = read_id(&anchor.format_specific).expect("canonical anchor identity");
+            if selected_anchors.contains(&id) {
+                min_x = min_x.min(anchor.x);
+                max_x = max_x.max(anchor.x);
+                min_y = min_y.min(anchor.y);
+                max_y = max_y.max(anchor.y);
+            }
+        }
+        if !min_x.is_finite() {
+            return Ok(false);
+        }
+
+        let (align_x, target) = match axis {
+            AlignAxis::Left => (true, min_x),
+            AlignAxis::CenterX => (true, min_x * 0.5 + max_x * 0.5),
+            AlignAxis::Right => (true, max_x),
+            AlignAxis::Top => (false, max_y),
+            AlignAxis::CenterY => (false, min_y * 0.5 + max_y * 0.5),
+            AlignAxis::Bottom => (false, min_y),
+        };
+        ensure_finite(&[target])?;
+
+        let mut point_deltas = HashMap::with_capacity(selected_points.len());
+        for node in self.layer.paths().flat_map(|path| &path.nodes) {
+            let id = read_id(&node.format_specific).expect("canonical point identity");
+            if selected_points.contains(&id) {
+                let delta = if align_x {
+                    kurbo::Vec2::new(target - node.x, 0.0)
+                } else {
+                    kurbo::Vec2::new(0.0, target - node.y)
+                };
+                point_deltas.insert(id, delta);
+            }
+        }
+        let mut anchor_deltas = HashMap::with_capacity(selected_anchors.len());
+        for anchor in &self.layer.anchors {
+            let id = read_id(&anchor.format_specific).expect("canonical anchor identity");
+            if selected_anchors.contains(&id) {
+                let delta = if align_x {
+                    kurbo::Vec2::new(target - anchor.x, 0.0)
+                } else {
+                    kurbo::Vec2::new(0.0, target - anchor.y)
+                };
+                anchor_deltas.insert(id, delta);
+            }
+        }
+        self.apply_selected_deltas(&point_deltas, &anchor_deltas)
+    }
+
+    /// Distribute three or more selected points and anchors evenly along the horizontal or
+    /// vertical axis between their outer extremes.
+    ///
+    /// Adjacent unselected off-curve handles shift with their selected on-curve parent so smooth
+    /// tangents stay intact.
+    /// Selections with fewer than three distinct targets are unchanged.
+    /// All point and anchor identities and source metadata remain attached.
+    /// Returns whether any coordinate changed.
+    pub fn distribute_selected(
+        &mut self,
+        points: &[PointId],
+        anchors: &[AnchorId],
+        horizontal: bool,
+    ) -> Result<bool, DocumentEditError> {
+        self.validate_selection(points, anchors)?;
+        let selected_points: HashSet<u64> = points.iter().map(|id| id.0).collect();
+        let selected_anchors: HashSet<u64> = anchors.iter().map(|id| id.0).collect();
+        let total = selected_points.len() + selected_anchors.len();
+        if total < 3 {
+            return Ok(false);
+        }
+
+        let mut items: Vec<(SelectedTarget, f64, f64)> = Vec::with_capacity(total);
+        for node in self.layer.paths().flat_map(|path| &path.nodes) {
+            let id = read_id(&node.format_specific).expect("canonical point identity");
+            if selected_points.contains(&id) {
+                let (primary, secondary) = if horizontal {
+                    (node.x, node.y)
+                } else {
+                    (node.y, node.x)
+                };
+                items.push((SelectedTarget::Point(id), primary, secondary));
+            }
+        }
+        for anchor in &self.layer.anchors {
+            let id = read_id(&anchor.format_specific).expect("canonical anchor identity");
+            if selected_anchors.contains(&id) {
+                let (primary, secondary) = if horizontal {
+                    (anchor.x, anchor.y)
+                } else {
+                    (anchor.y, anchor.x)
+                };
+                items.push((SelectedTarget::Anchor(id), primary, secondary));
+            }
+        }
+        if items.len() < 3 {
+            return Ok(false);
+        }
+        items.sort_by(|a, b| {
+            a.1.total_cmp(&b.1)
+                .then_with(|| a.2.total_cmp(&b.2))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+
+        let first = items[0].1;
+        let last = items[items.len() - 1].1;
+        let span = last - first;
+        let steps = (items.len() - 1) as f64;
+        ensure_finite(&[first, last, span])?;
+
+        let mut point_deltas = HashMap::with_capacity(selected_points.len());
+        let mut anchor_deltas = HashMap::with_capacity(selected_anchors.len());
+        for (index, &(kind, coord, _)) in items.iter().enumerate() {
+            let target = if index == 0 {
+                first
+            } else if index + 1 == items.len() {
+                last
+            } else {
+                first + (span * index as f64) / steps
+            };
+            ensure_finite(&[target])?;
+            let shift = target - coord;
+            let delta = if horizontal {
+                kurbo::Vec2::new(shift, 0.0)
+            } else {
+                kurbo::Vec2::new(0.0, shift)
+            };
+            match kind {
+                SelectedTarget::Point(id) => {
+                    point_deltas.insert(id, delta);
+                }
+                SelectedTarget::Anchor(id) => {
+                    anchor_deltas.insert(id, delta);
+                }
+            }
+        }
+        self.apply_selected_deltas(&point_deltas, &anchor_deltas)
+    }
+
+    /// Rotate selected points and anchors counter-clockwise by `degrees` about `center`, or about
+    /// the center of their combined bounding box when `center` is `None`.
+    ///
+    /// When both `points` and `anchors` are empty, every point and anchor on the layer rotates.
+    /// All point and anchor identities and source metadata remain attached.
+    /// Returns whether any coordinate changed.
+    pub fn rotate_selected(
+        &mut self,
+        points: &[PointId],
+        anchors: &[AnchorId],
+        degrees: f64,
+        center: Option<kurbo::Point>,
+    ) -> Result<bool, DocumentEditError> {
+        ensure_finite(&[degrees])?;
+        if let Some(pivot) = center {
+            ensure_finite(&[pivot.x, pivot.y])?;
+        }
+        self.validate_selection(points, anchors)?;
+        let normalized = degrees.rem_euclid(360.0);
+        let (sin, cos) = if normalized == 0.0 {
+            return Ok(false);
+        } else if normalized == 90.0 {
+            (1.0, 0.0)
+        } else if normalized == 180.0 {
+            (0.0, -1.0)
+        } else if normalized == 270.0 {
+            (-1.0, 0.0)
+        } else {
+            degrees.to_radians().sin_cos()
+        };
+        let linear = kurbo::Affine::new([cos, sin, -sin, cos, 0.0, 0.0]);
+        self.apply_affine_to_selected(points, anchors, linear, center)
+    }
+
+    /// Scale selected points and anchors by `(sx, sy)` about `center`, or about the center of
+    /// their combined bounding box when `center` is `None`.
+    ///
+    /// Scale factors are dimensionless ratios (`1.0` leaves coordinates unchanged).
+    /// When both `points` and `anchors` are empty, every point and anchor on the layer scales.
+    /// All point and anchor identities and source metadata remain attached.
+    /// Returns whether any coordinate changed.
+    pub fn scale_selected(
+        &mut self,
+        points: &[PointId],
+        anchors: &[AnchorId],
+        sx: f64,
+        sy: f64,
+        center: Option<kurbo::Point>,
+    ) -> Result<bool, DocumentEditError> {
+        ensure_finite(&[sx, sy])?;
+        if let Some(pivot) = center {
+            ensure_finite(&[pivot.x, pivot.y])?;
+        }
+        self.validate_selection(points, anchors)?;
+        if sx == 1.0 && sy == 1.0 {
+            return Ok(false);
+        }
+        let linear = kurbo::Affine::scale_non_uniform(sx, sy);
+        self.apply_affine_to_selected(points, anchors, linear, center)
+    }
+
+    /// Append a glyph-local guideline to this layer.
+    ///
+    /// At least one coordinate (`x` or `y`) must be present, all supplied coordinates and `angle`
+    /// must be finite, and any non-empty name must be a valid UFO name.
+    /// Returns whether the guideline was added.
+    pub fn add_guideline(&mut self, guideline: CanonicalGuideline) -> bool {
+        let Some(ufo) = guideline.to_norad() else {
+            return false;
+        };
+        self.preserved.guidelines.push(ufo);
+        true
+    }
+
+    /// Move or rotate an existing glyph-local guideline by index.
+    ///
+    /// Supplied `x`, `y`, and `angle` values update the guideline in place while preserving its
+    /// name, color, identifier, and library.
+    /// Returns `false` when `index` is out of bounds, an input is non-finite, or nothing changed.
+    pub fn move_guideline(
+        &mut self,
+        index: usize,
+        x: Option<f64>,
+        y: Option<f64>,
+        angle: Option<f64>,
+    ) -> bool {
+        let Some(guideline) = self.preserved.guidelines.get_mut(index) else {
+            return false;
+        };
+        CanonicalGuideline::update_norad_line(guideline, x, y, angle)
+    }
+
+    /// Remove a glyph-local guideline by index.
+    ///
+    /// Returns `false` when `index` is out of bounds.
+    pub fn remove_guideline(&mut self, index: usize) -> bool {
+        if index >= self.preserved.guidelines.len() {
+            return false;
+        }
+        self.preserved.guidelines.remove(index);
+        true
+    }
+
+    fn validate_selection(
+        &self,
+        points: &[PointId],
+        anchors: &[AnchorId],
+    ) -> Result<(), DocumentEditError> {
+        let present_points: HashSet<u64> = self
+            .layer
+            .paths()
+            .flat_map(|path| &path.nodes)
+            .filter_map(|node| read_id(&node.format_specific))
+            .collect();
+        for id in points {
+            if !present_points.contains(&id.0) {
+                return Err(DocumentEditError::MissingPoint(*id));
+            }
+        }
+        let present_anchors: HashSet<u64> = self
+            .layer
+            .anchors
+            .iter()
+            .filter_map(|anchor| read_id(&anchor.format_specific))
+            .collect();
+        for id in anchors {
+            if !present_anchors.contains(&id.0) {
+                return Err(DocumentEditError::MissingAnchor(*id));
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_selected_deltas(
+        &mut self,
+        point_deltas: &HashMap<u64, kurbo::Vec2>,
+        anchor_deltas: &HashMap<u64, kurbo::Vec2>,
+    ) -> Result<bool, DocumentEditError> {
+        let mut point_replacements = HashMap::new();
+        for path in self.layer.paths() {
+            let len = path.nodes.len();
+            let ids: Vec<u64> = path
+                .nodes
+                .iter()
+                .map(|node| read_id(&node.format_specific).expect("canonical point identity"))
+                .collect();
+            let mut carried: HashMap<usize, (kurbo::Vec2, usize)> = HashMap::new();
+            for (index, node) in path.nodes.iter().enumerate() {
+                let id = ids[index];
+                let Some(&delta) = point_deltas.get(&id) else {
+                    continue;
+                };
+                let pos = kurbo::Point::new(node.x + delta.x, node.y + delta.y);
+                ensure_finite(&[pos.x, pos.y])?;
+                if pos != kurbo::Point::new(node.x, node.y) {
+                    point_replacements.insert(id, pos);
+                }
+                if node.nodetype != NodeType::OffCurve {
+                    for direction in [-1_isize, 1] {
+                        if let Some(neighbor) = crate::outline::point_ops::step_index(
+                            index,
+                            len,
+                            path.closed,
+                            direction,
+                        ) && path.nodes[neighbor].nodetype == NodeType::OffCurve
+                            && !point_deltas.contains_key(&ids[neighbor])
+                        {
+                            let entry = carried.entry(neighbor).or_insert((kurbo::Vec2::ZERO, 0));
+                            entry.0 += delta;
+                            entry.1 += 1;
+                        }
+                    }
+                }
+            }
+            for (neighbor, (sum, count)) in carried {
+                let avg = sum / count as f64;
+                let node = &path.nodes[neighbor];
+                let pos = kurbo::Point::new(node.x + avg.x, node.y + avg.y);
+                ensure_finite(&[pos.x, pos.y])?;
+                if pos != kurbo::Point::new(node.x, node.y) {
+                    point_replacements.insert(ids[neighbor], pos);
+                }
+            }
+        }
+        let mut anchor_replacements = HashMap::new();
+        for anchor in &self.layer.anchors {
+            let id = read_id(&anchor.format_specific).expect("canonical anchor identity");
+            let Some(&delta) = anchor_deltas.get(&id) else {
+                continue;
+            };
+            let pos = kurbo::Point::new(anchor.x + delta.x, anchor.y + delta.y);
+            ensure_finite(&[pos.x, pos.y])?;
+            if pos != kurbo::Point::new(anchor.x, anchor.y) {
+                anchor_replacements.insert(id, pos);
+            }
+        }
+        if point_replacements.is_empty() && anchor_replacements.is_empty() {
+            return Ok(false);
+        }
+        self.apply_point_replacements(&point_replacements)?;
+        for anchor in &mut self.layer.anchors {
+            let id = read_id(&anchor.format_specific).expect("canonical anchor identity");
+            if let Some(pos) = anchor_replacements.get(&id) {
+                anchor.x = pos.x;
+                anchor.y = pos.y;
+            }
+        }
+        Ok(true)
+    }
+
+    fn apply_affine_to_selected(
+        &mut self,
+        points: &[PointId],
+        anchors: &[AnchorId],
+        linear: kurbo::Affine,
+        center: Option<kurbo::Point>,
+    ) -> Result<bool, DocumentEditError> {
+        let transform_all = points.is_empty() && anchors.is_empty();
+        let selected_points: HashSet<u64> = points.iter().map(|id| id.0).collect();
+        let selected_anchors: HashSet<u64> = anchors.iter().map(|id| id.0).collect();
+        let target_point = |node: &Node| {
+            transform_all
+                || read_id(&node.format_specific).is_some_and(|id| selected_points.contains(&id))
+        };
+        let target_anchor = |anchor: &Anchor| {
+            transform_all
+                || read_id(&anchor.format_specific).is_some_and(|id| selected_anchors.contains(&id))
+        };
+
+        let mut min_x = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for node in self.layer.paths().flat_map(|path| &path.nodes) {
+            if target_point(node) {
+                min_x = min_x.min(node.x);
+                max_x = max_x.max(node.x);
+                min_y = min_y.min(node.y);
+                max_y = max_y.max(node.y);
+            }
+        }
+        for anchor in &self.layer.anchors {
+            if target_anchor(anchor) {
+                min_x = min_x.min(anchor.x);
+                max_x = max_x.max(anchor.x);
+                min_y = min_y.min(anchor.y);
+                max_y = max_y.max(anchor.y);
+            }
+        }
+        if !min_x.is_finite() {
+            return Ok(false);
+        }
+        let pivot = center.unwrap_or_else(|| {
+            kurbo::Point::new(min_x * 0.5 + max_x * 0.5, min_y * 0.5 + max_y * 0.5)
+        });
+        ensure_finite(&[pivot.x, pivot.y])?;
+        let transform = kurbo::Affine::translate((pivot.x, pivot.y))
+            * linear
+            * kurbo::Affine::translate((-pivot.x, -pivot.y));
+        ensure_finite(&transform.as_coeffs())?;
+
+        let mut point_replacements = HashMap::new();
+        for node in self.layer.paths().flat_map(|path| &path.nodes) {
+            if !target_point(node) {
+                continue;
+            }
+            let pos = transform * kurbo::Point::new(node.x, node.y);
+            ensure_finite(&[pos.x, pos.y])?;
+            if pos != kurbo::Point::new(node.x, node.y) {
+                point_replacements.insert(
+                    read_id(&node.format_specific).expect("canonical point identity"),
+                    pos,
+                );
+            }
+        }
+        let mut anchor_replacements = HashMap::new();
+        for anchor in &self.layer.anchors {
+            if !target_anchor(anchor) {
+                continue;
+            }
+            let pos = transform * kurbo::Point::new(anchor.x, anchor.y);
+            ensure_finite(&[pos.x, pos.y])?;
+            if pos != kurbo::Point::new(anchor.x, anchor.y) {
+                anchor_replacements.insert(
+                    read_id(&anchor.format_specific).expect("canonical anchor identity"),
+                    pos,
+                );
+            }
+        }
+        if point_replacements.is_empty() && anchor_replacements.is_empty() {
+            return Ok(false);
+        }
+        self.apply_point_replacements(&point_replacements)?;
+        for anchor in &mut self.layer.anchors {
+            let id = read_id(&anchor.format_specific).expect("canonical anchor identity");
+            if let Some(pos) = anchor_replacements.get(&id) {
+                anchor.x = pos.x;
+                anchor.y = pos.y;
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// Find a low-cost permutation mapping `ref_index -> cur_index` among compatible contour pairs.
@@ -1237,7 +1736,10 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use super::AlignAxis;
+    use crate::font::DocumentEditError;
     use crate::font::history::HistoryDirection;
+    use crate::font::model::font_info::CanonicalGuideline;
     use crate::font::model::smart_components::{
         SMART_COMPONENT_AXES_KEY, SMART_COMPONENT_POLE_KEY, SMART_COMPONENT_VALUES_KEY,
     };
@@ -1756,5 +2258,410 @@ mod tests {
             .unwrap()
             .position();
         assert_eq!(smooth_pt, kurbo::Point::new(200.0, 300.0));
+    }
+
+    fn drawing_ergonomics_project() -> (Project, GlyphLayerAddress) {
+        let mut font = norad::Font::new();
+        let mut glyph = norad::Glyph::new("A");
+        glyph.width = 600.0;
+        glyph.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(
+                    0.0,
+                    0.0,
+                    norad::PointType::Line,
+                    false,
+                    Some(norad::Name::new("origin").unwrap()),
+                    Some(norad::Identifier::new("pt-origin").unwrap()),
+                ),
+                norad::ContourPoint::new(0.0, 100.0, norad::PointType::OffCurve, false, None, None),
+                norad::ContourPoint::new(
+                    50.0,
+                    300.0,
+                    norad::PointType::OffCurve,
+                    false,
+                    None,
+                    None,
+                ),
+                norad::ContourPoint::new(
+                    100.0,
+                    300.0,
+                    norad::PointType::Curve,
+                    true,
+                    Some(norad::Name::new("apex").unwrap()),
+                    Some(norad::Identifier::new("pt-apex").unwrap()),
+                ),
+                norad::ContourPoint::new(
+                    150.0,
+                    300.0,
+                    norad::PointType::OffCurve,
+                    false,
+                    None,
+                    None,
+                ),
+                norad::ContourPoint::new(
+                    200.0,
+                    100.0,
+                    norad::PointType::OffCurve,
+                    false,
+                    None,
+                    None,
+                ),
+                norad::ContourPoint::new(200.0, 100.0, norad::PointType::Curve, false, None, None),
+            ],
+            None,
+        ));
+        glyph.anchors.push(norad::Anchor::new(
+            300.0,
+            500.0,
+            Some(norad::Name::new("top").unwrap()),
+            None,
+            Some(norad::Identifier::new("anchor-top").unwrap()),
+        ));
+        font.default_layer_mut().insert_glyph(glyph);
+        let project =
+            Project::from_source(SourceInput::from_font(font, "Ergonomics.ufo".into())).unwrap();
+        let layer_id = project
+            .document_source(project.source_id(0).unwrap())
+            .unwrap()
+            .default_layer();
+        let address = GlyphLayerAddress {
+            glyph: "A".into(),
+            layer: layer_id,
+        };
+        (project, address)
+    }
+
+    #[test]
+    fn align_selected_aligns_points_and_anchors_while_carrying_smooth_handles() {
+        let (mut project, address) = drawing_ergonomics_project();
+        let layer = project.document_layer("A", &address.layer).unwrap();
+        let pts: Vec<_> = layer.contours().next().unwrap().points().collect();
+        let ids: Vec<_> = pts.iter().map(|p| p.id()).collect();
+        let anchor_id = layer.anchors().next().unwrap().id();
+
+        // Fewer than two targets is a no-op.
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        assert!(
+            !tx.draft_mut()
+                .align_selected(&[ids[0]], &[], AlignAxis::Left)
+                .unwrap()
+        );
+        // Align origin (0, 0), smooth apex (100, 300), and anchor (300, 500) to Top (y = 500).
+        assert!(
+            tx.draft_mut()
+                .align_selected(&[ids[0], ids[3]], &[anchor_id], AlignAxis::Top)
+                .unwrap()
+        );
+        // Repeating the same alignment is a no-op.
+        assert!(
+            !tx.draft_mut()
+                .align_selected(&[ids[0], ids[3]], &[anchor_id], AlignAxis::Top)
+                .unwrap()
+        );
+        project.commit_document_layer_transaction(tx).unwrap();
+
+        let after = project.document_layer("A", &address.layer).unwrap();
+        let after_pts: Vec<_> = after.contours().next().unwrap().points().collect();
+        assert_eq!(after_pts[0].position(), kurbo::Point::new(0.0, 500.0));
+        // Unselected handle adjacent to origin moved with it by +500.
+        assert_eq!(after_pts[1].position(), kurbo::Point::new(0.0, 600.0));
+        // Smooth apex and both adjacent handles shifted together by +200, keeping collinearity.
+        assert_eq!(after_pts[2].position(), kurbo::Point::new(50.0, 500.0));
+        assert_eq!(after_pts[3].position(), kurbo::Point::new(100.0, 500.0));
+        assert_eq!(after_pts[4].position(), kurbo::Point::new(150.0, 500.0));
+        assert_eq!(
+            after.anchors().next().unwrap().position(),
+            kurbo::Point::new(300.0, 500.0)
+        );
+        // Align CenterX of origin (x=0) and anchor (x=300) -> x=150.
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        assert!(
+            tx.draft_mut()
+                .align_selected(&[ids[0]], &[anchor_id], AlignAxis::CenterX)
+                .unwrap()
+        );
+        project.commit_document_layer_transaction(tx).unwrap();
+        let after = project.document_layer("A", &address.layer).unwrap();
+        assert_eq!(
+            after
+                .contours()
+                .next()
+                .unwrap()
+                .points()
+                .next()
+                .unwrap()
+                .position()
+                .x,
+            150.0
+        );
+        assert_eq!(after.anchors().next().unwrap().position().x, 150.0);
+        // All IDs and metadata survive intact.
+        let ids_after: Vec<_> = after
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .map(|p| p.id())
+            .collect();
+        assert_eq!(ids_after, ids);
+        assert_eq!(after.anchors().next().unwrap().id(), anchor_id);
+        assert_eq!(after.anchors().next().unwrap().name(), "top");
+    }
+
+    #[test]
+    fn distribute_selected_spaces_points_and_anchors_evenly() {
+        let (mut project, address) = drawing_ergonomics_project();
+        let layer = project.document_layer("A", &address.layer).unwrap();
+        let ids: Vec<_> = layer
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .map(|p| p.id())
+            .collect();
+        let anchor_id = layer.anchors().next().unwrap().id();
+
+        // Fewer than three items is a no-op.
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        assert!(
+            !tx.draft_mut()
+                .distribute_selected(&[ids[0], ids[3]], &[], true)
+                .unwrap()
+        );
+        // Move apex to x=20 first so horizontal distribution over (0, 20, 200, 300) is uneven.
+        tx.draft_mut()
+            .set_point_position(ids[3], kurbo::Point::new(20.0, 300.0))
+            .unwrap();
+        tx.draft_mut()
+            .set_point_position(ids[2], kurbo::Point::new(-30.0, 300.0))
+            .unwrap();
+        tx.draft_mut()
+            .set_point_position(ids[4], kurbo::Point::new(70.0, 300.0))
+            .unwrap();
+        // Distribute 4 items horizontally: 0, 20, 200, 300 -> 0, 100, 200, 300.
+        assert!(
+            tx.draft_mut()
+                .distribute_selected(&[ids[0], ids[3], ids[6]], &[anchor_id], true)
+                .unwrap()
+        );
+        // Already evenly spaced -> no-op.
+        assert!(
+            !tx.draft_mut()
+                .distribute_selected(&[ids[0], ids[3], ids[6]], &[anchor_id], true)
+                .unwrap()
+        );
+        project.commit_document_layer_transaction(tx).unwrap();
+
+        let after = project.document_layer("A", &address.layer).unwrap();
+        let after_pts: Vec<_> = after.contours().next().unwrap().points().collect();
+        assert_eq!(after_pts[0].position().x, 0.0);
+        assert_eq!(after_pts[3].position().x, 100.0);
+        // Smooth handles adjacent to apex shifted by +80 as well.
+        assert_eq!(after_pts[2].position().x, 50.0);
+        assert_eq!(after_pts[4].position().x, 150.0);
+        assert_eq!(after_pts[6].position().x, 200.0);
+        assert_eq!(after.anchors().next().unwrap().position().x, 300.0);
+
+        // Vertical distribution across origin (y=0), p6 (y=100), apex (y=300), anchor (y=500):
+        // expect 0, 500/3, 1000/3, 500.
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        assert!(
+            tx.draft_mut()
+                .distribute_selected(&[ids[0], ids[3], ids[6]], &[anchor_id], false)
+                .unwrap()
+        );
+        project.commit_document_layer_transaction(tx).unwrap();
+        let after = project.document_layer("A", &address.layer).unwrap();
+        let after_pts: Vec<_> = after.contours().next().unwrap().points().collect();
+        assert!((after_pts[6].position().y - 500.0 / 3.0).abs() < 1e-9);
+        assert!((after_pts[3].position().y - 1000.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rotate_and_scale_selected_preserve_ids_and_metadata() {
+        let (mut project, address) = drawing_ergonomics_project();
+        let layer = project.document_layer("A", &address.layer).unwrap();
+        let ids: Vec<_> = layer
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .map(|p| p.id())
+            .collect();
+        let anchor_id = layer.anchors().next().unwrap().id();
+
+        // Rotate whole layer 90° CCW about (100, 100): (0, 0) -> (200, 0), (300, 500) -> (-300, 300).
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        assert!(!tx.draft_mut().rotate_selected(&[], &[], 0.0, None).unwrap());
+        assert_eq!(
+            tx.draft_mut().rotate_selected(&[], &[], f64::NAN, None),
+            Err(DocumentEditError::NonFinite)
+        );
+        assert!(
+            tx.draft_mut()
+                .rotate_selected(&[], &[], 90.0, Some(kurbo::Point::new(100.0, 100.0)))
+                .unwrap()
+        );
+        project.commit_document_layer_transaction(tx).unwrap();
+
+        let rotated = project.document_layer("A", &address.layer).unwrap();
+        let rotated_pts: Vec<_> = rotated.contours().next().unwrap().points().collect();
+        assert_eq!(rotated_pts[0].position(), kurbo::Point::new(200.0, 0.0));
+        assert_eq!(rotated_pts[0].name(), Some("origin"));
+        assert_eq!(rotated_pts[0].source_identifier(), Some("pt-origin"));
+        assert_eq!(
+            rotated.anchors().next().unwrap().position(),
+            kurbo::Point::new(-300.0, 300.0)
+        );
+
+        // Scale only origin (200, 0) and anchor (-300, 300) about their selection center (-50, 150)
+        // by (2.0, 0.5) -> origin moves to (450, 75), anchor moves to (-550, 225); apex stays put.
+        let apex_before = rotated_pts[3].position();
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        assert!(
+            !tx.draft_mut()
+                .scale_selected(&[], &[], 1.0, 1.0, None)
+                .unwrap()
+        );
+        assert!(
+            tx.draft_mut()
+                .scale_selected(&[ids[0]], &[anchor_id], 2.0, 0.5, None)
+                .unwrap()
+        );
+        project.commit_document_layer_transaction(tx).unwrap();
+
+        let scaled = project.document_layer("A", &address.layer).unwrap();
+        let scaled_pts: Vec<_> = scaled.contours().next().unwrap().points().collect();
+        assert_eq!(scaled_pts[0].position(), kurbo::Point::new(450.0, 75.0));
+        assert_eq!(scaled_pts[3].position(), apex_before);
+        assert_eq!(
+            scaled.anchors().next().unwrap().position(),
+            kurbo::Point::new(-550.0, 225.0)
+        );
+        let ids_after: Vec<_> = scaled_pts.iter().map(|p| p.id()).collect();
+        assert_eq!(ids_after, ids);
+        assert_eq!(scaled.anchors().next().unwrap().id(), anchor_id);
+        assert_eq!(scaled.anchors().next().unwrap().name(), "top");
+    }
+
+    #[test]
+    fn guideline_add_move_and_remove_round_trip() {
+        let (mut project, address) = drawing_ergonomics_project();
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        // Rejects missing coordinates or non-finite values.
+        assert!(!tx.draft_mut().add_guideline(CanonicalGuideline {
+            x: None,
+            y: None,
+            angle: 0.0,
+            name: None,
+            is_global: false,
+        }));
+        assert!(!tx.draft_mut().add_guideline(CanonicalGuideline {
+            x: Some(f64::NAN),
+            y: None,
+            angle: 90.0,
+            name: None,
+            is_global: false,
+        }));
+
+        assert!(tx.draft_mut().add_guideline(CanonicalGuideline {
+            x: None,
+            y: Some(500.0),
+            angle: 0.0,
+            name: Some("x-ref".to_owned()),
+            is_global: false,
+        }));
+        assert!(tx.draft_mut().add_guideline(CanonicalGuideline {
+            x: Some(120.0),
+            y: None,
+            angle: 90.0,
+            name: None,
+            is_global: false,
+        }));
+        assert!(tx.draft_mut().add_guideline(CanonicalGuideline {
+            x: Some(50.0),
+            y: Some(100.0),
+            angle: 15.0,
+            name: Some("italic".to_owned()),
+            is_global: false,
+        }));
+        assert!(matches!(
+            project.commit_document_layer_transaction(tx).unwrap(),
+            DocumentEditOutcome::Changed { .. }
+        ));
+
+        let guides = project
+            .document_layer("A", &address.layer)
+            .unwrap()
+            .guidelines();
+        assert_eq!(guides.len(), 3);
+        assert_eq!(guides[0].x, None);
+        assert_eq!(guides[0].y, Some(500.0));
+        assert_eq!(guides[0].name.as_deref(), Some("x-ref"));
+        assert_eq!(guides[1].x, Some(120.0));
+        assert_eq!(guides[1].y, None);
+        assert_eq!(guides[2].angle, 15.0);
+
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        // Move horizontal guide vertically, then rotate it; move vertical and angled guides.
+        assert!(tx.draft_mut().move_guideline(0, None, Some(520.0), None));
+        assert!(!tx.draft_mut().move_guideline(0, None, Some(520.0), None));
+        assert!(tx.draft_mut().move_guideline(0, None, None, Some(30.0)));
+        assert!(tx.draft_mut().move_guideline(1, Some(140.0), None, None));
+        assert!(
+            tx.draft_mut()
+                .move_guideline(2, Some(60.0), Some(110.0), Some(-10.0))
+        );
+        assert!(!tx.draft_mut().move_guideline(9, Some(10.0), None, None));
+        project.commit_document_layer_transaction(tx).unwrap();
+
+        let guides = project
+            .document_layer("A", &address.layer)
+            .unwrap()
+            .guidelines();
+        assert_eq!(guides[0].x, Some(0.0));
+        assert_eq!(guides[0].y, Some(520.0));
+        assert_eq!(guides[0].angle, 30.0);
+        assert_eq!(guides[0].name.as_deref(), Some("x-ref"));
+        assert_eq!(guides[1].x, Some(140.0));
+        assert_eq!(guides[1].y, None);
+        assert_eq!(guides[1].angle, 90.0);
+        assert_eq!(guides[2].x, Some(60.0));
+        assert_eq!(guides[2].y, Some(110.0));
+        assert_eq!(guides[2].angle, 350.0);
+
+        // Remove the middle guideline and verify UFO projection and undo history.
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+        assert!(!tx.draft_mut().remove_guideline(5));
+        assert!(tx.draft_mut().remove_guideline(1));
+        project.commit_document_layer_transaction(tx).unwrap();
+        let after_remove = project
+            .document_layer("A", &address.layer)
+            .unwrap()
+            .guidelines();
+        assert_eq!(after_remove.len(), 2);
+        assert_eq!(after_remove[0].name.as_deref(), Some("x-ref"));
+        assert_eq!(after_remove[1].name.as_deref(), Some("italic"));
+        assert_eq!(
+            project
+                .encode_ufo_layer("A", &address.layer)
+                .unwrap()
+                .guidelines
+                .len(),
+            2
+        );
+
+        project
+            .replay_document_layer_history(&address, HistoryDirection::Undo)
+            .unwrap();
+        assert_eq!(
+            project
+                .document_layer("A", &address.layer)
+                .unwrap()
+                .guidelines()
+                .len(),
+            3
+        );
     }
 }

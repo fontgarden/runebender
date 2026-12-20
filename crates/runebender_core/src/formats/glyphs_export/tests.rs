@@ -1713,3 +1713,215 @@ unitsPerEm = 1000;
     assert_eq!(i_glyph.layers[0].metric_right.as_deref(), Some("=H+10"));
     assert_eq!(i_glyph.layers[0].metric_width, None);
 }
+
+#[test]
+fn glyphs_corner_and_cap_components_import_edit_attach_and_round_trip() {
+    let source = r#"{
+.formatVersion = 3;
+familyName = CornerExportDemo;
+fontMaster = ({ id = m01; name = Regular; });
+glyphs = (
+{
+export = 0;
+glyphname = _corner.serif;
+layers = ({ layerId = m01; shapes = ({ closed = 1; nodes = ((0,0,l),(40,0,l),(0,60,l)); }); width = 100; });
+},
+{
+export = 0;
+glyphname = _cap.flat;
+layers = ({ layerId = m01; shapes = ({ closed = 1; nodes = ((0,0,l),(100,0,l),(50,30,l)); }); width = 100; });
+},
+{
+glyphname = I;
+layers = (
+{
+hints = (
+{ type = Stem; },
+{ name = _corner.serif; origin = (0, 3); scale = (-1, 1); type = Corner; }
+);
+layerId = m01;
+shapes = ({ closed = 1; nodes = ((50,0,l),(150,0,l),(150,700,l),(50,700,l)); });
+width = 200;
+}
+);
+unicode = 73;
+},
+{
+glyphname = H;
+layers = (
+{
+hints = (
+{ name = _corner.serif; origin = (0, 3); type = Corner; }
+);
+layerId = m01;
+shapes = ({ closed = 1; nodes = ((50,0,l),(150,0,l),(150,700,l),(50,700,l)); });
+width = 200;
+}
+);
+unicode = 72;
+}
+);
+unitsPerEm = 1000;
+}"#;
+    let scratch = crate::helper_process::TemporaryDirectory::new("rb-glyphs-corners").unwrap();
+    let path = scratch.path().join("CornerExportDemo.glyphs");
+    std::fs::write(&path, source).unwrap();
+
+    let mut project = crate::font::project::Project::load(&path).unwrap();
+    let source_id = project.source_id(0).unwrap();
+    let layer = project.document_source(source_id).unwrap().default_layer();
+
+    let imported_i = project
+        .document_layer("I", &layer)
+        .unwrap()
+        .corner_components();
+    assert_eq!(
+        imported_i,
+        vec![CornerComponent {
+            name: "_corner.serif".into(),
+            kind: CornerComponentKind::Corner,
+            contour_index: 0,
+            point_index: 0,
+            scale: (-1.0, 1.0),
+            alignment: CornerAlignment::Left,
+        }]
+    );
+
+    let expected_i = vec![
+        CornerComponent {
+            name: "_corner.serif".into(),
+            kind: CornerComponentKind::Corner,
+            contour_index: 0,
+            point_index: 0,
+            scale: (1.0, 1.0),
+            alignment: CornerAlignment::Right,
+        },
+        CornerComponent {
+            name: "_cap.flat".into(),
+            kind: CornerComponentKind::Cap,
+            contour_index: 0,
+            point_index: 1,
+            scale: (1.0, 1.5),
+            alignment: CornerAlignment::Center,
+        },
+    ];
+    project
+        .edit_document_layer("I", &layer, |draft| {
+            draft.set_corner_components(&expected_i);
+            Ok(())
+        })
+        .unwrap();
+
+    // Rotate the start point of H, whose only hint is a Corner hint.
+    let h_points: Vec<_> = project
+        .document_layer("H", &layer)
+        .unwrap()
+        .contours()
+        .next()
+        .unwrap()
+        .points()
+        .map(|point| point.id())
+        .collect();
+    project
+        .edit_document_layer("H", &layer, |draft| {
+            draft.set_contour_start(h_points[1])?;
+            Ok(())
+        })
+        .unwrap();
+    project.save().unwrap();
+
+    let saved = GlyphsFont::load(&path).unwrap();
+    let GlyphsFont::Glyphs3(saved) = saved else {
+        panic!("expected Glyphs 3");
+    };
+    let i_hints = &saved
+        .glyphs
+        .iter()
+        .find(|glyph| glyph.name == "I")
+        .unwrap()
+        .layers[0]
+        .hints;
+    assert_eq!(i_hints.len(), 3);
+    assert_eq!(i_hints[0].get("type").and_then(Plist::as_str), Some("Stem"));
+    assert_eq!(
+        i_hints[1].get("type").and_then(Plist::as_str),
+        Some("Corner")
+    );
+    assert_eq!(
+        i_hints[1].get("name").and_then(Plist::as_str),
+        Some("_corner.serif")
+    );
+    assert_eq!(
+        i_hints[1].get("origin"),
+        Some(&Plist::Array(vec![Plist::Integer(0), Plist::Integer(3)]))
+    );
+    assert_eq!(i_hints[1].get("scale"), None);
+    assert_eq!(i_hints[1].get("options").and_then(Plist::as_i64), Some(1));
+    assert_eq!(i_hints[2].get("type").and_then(Plist::as_str), Some("Cap"));
+    assert_eq!(
+        i_hints[2].get("name").and_then(Plist::as_str),
+        Some("_cap.flat")
+    );
+    assert_eq!(
+        i_hints[2].get("origin"),
+        Some(&Plist::Array(vec![Plist::Integer(0), Plist::Integer(0)]))
+    );
+    assert_eq!(
+        i_hints[2].get("scale"),
+        Some(&Plist::Array(vec![Plist::Integer(1), Plist::Float(1.5)]))
+    );
+    assert_eq!(i_hints[2].get("options").and_then(Plist::as_i64), Some(2));
+
+    let h_hints = &saved
+        .glyphs
+        .iter()
+        .find(|glyph| glyph.name == "H")
+        .unwrap()
+        .layers[0]
+        .hints;
+    assert_eq!(h_hints.len(), 1);
+    assert_eq!(
+        h_hints[0].get("type").and_then(Plist::as_str),
+        Some("Corner")
+    );
+
+    let mut reopened = crate::font::project::Project::load(&path).unwrap();
+    let reopened_source = reopened.source_id(0).unwrap();
+    let reopened_layer = reopened
+        .document_source(reopened_source)
+        .unwrap()
+        .default_layer();
+    assert_eq!(
+        reopened
+            .document_layer("I", &reopened_layer)
+            .unwrap()
+            .corner_components(),
+        expected_i
+    );
+
+    // Clearing all corner components preserves existing Stem hints.
+    reopened
+        .edit_document_layer("I", &reopened_layer, |draft| {
+            draft.set_corner_components(&[]);
+            Ok(())
+        })
+        .unwrap();
+    reopened.save().unwrap();
+
+    let saved_after_clear = GlyphsFont::load(&path).unwrap();
+    let GlyphsFont::Glyphs3(saved_after_clear) = saved_after_clear else {
+        panic!("expected Glyphs 3");
+    };
+    let cleared_hints = &saved_after_clear
+        .glyphs
+        .iter()
+        .find(|glyph| glyph.name == "I")
+        .unwrap()
+        .layers[0]
+        .hints;
+    assert_eq!(cleared_hints.len(), 1);
+    assert_eq!(
+        cleared_hints[0].get("type").and_then(Plist::as_str),
+        Some("Stem")
+    );
+}

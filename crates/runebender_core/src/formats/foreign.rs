@@ -460,6 +460,13 @@ fn write_back_revision(
         ForeignFormat::Glyphs => "font.glyphs",
         ForeignFormat::Fontra => "font.fontra",
         ForeignFormat::Lilufo if identity.is_dir() => "font.lilufo",
+        ForeignFormat::Lilufo
+            if identity
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("jsonl")) =>
+        {
+            "font.lilufo.jsonl"
+        }
         ForeignFormat::Lilufo => "font.lilufo.json",
     });
     let result = (|| {
@@ -473,10 +480,7 @@ fn write_back_revision(
                 &stage,
             ),
             ForeignFormat::Fontra => super::fontra::write_back(&identity, &sources, &stage),
-            ForeignFormat::Lilufo => Err(
-                "direct write-back to .lilufo is not implemented yet; use Save As to keep the edited UFO working copy."
-                    .into(),
-            ),
+            ForeignFormat::Lilufo => super::lilufo::write_back_to(&identity, working, &stage),
         }?;
         let revision = source_revision(&stage)?;
         replace_keeping_first_original(&identity, &stage, expected)?;

@@ -18,7 +18,7 @@
 pub mod axis;
 mod babelfont;
 pub use babelfont::{
-    AnchorId, AnchorView, CanonicalLayerSnapshot, ComponentId, ComponentView, ContourId,
+    AlignAxis, AnchorId, AnchorView, CanonicalLayerSnapshot, ComponentId, ComponentView, ContourId,
     ContourView, CopiedContour, DocumentEditError, DocumentSegmentEndpoint, ImportedContours,
     LayerEditDraft, LayerImage, LayerPointType, LayerShapeView, LayerView, PastedContours, PointId,
     PointView, QuadraticSegmentInsertion,

@@ -47,6 +47,7 @@ use super::model::smart_components::{
 };
 use super::variable::LayerId;
 
+pub use edit_effects::AlignAxis;
 pub(super) fn layer_key(id: &LayerId) -> String {
     format!("{}:{}", id.source.0, id.name)
 }

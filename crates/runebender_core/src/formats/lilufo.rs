@@ -8,19 +8,31 @@
 //! `lilufo` `trajectories` directly into Runebender's native `com.runebender.hoiTrajectories`
 //! records so live editing, `Edit Interpolation (I)`, axis scrubbing, Designspace Map inspection,
 //! and `fontc` preview compilation work immediately without cluttering the master list.
+//! Saving merges edited glyph outlines, widths, anchors, components, kerning, and native HOI
+//! trajectories back into the original `lilufo` document while preserving non-outline metadata.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use lilufo::model::SampleInterpolation;
+use lilufo::model::axes::{AxesDocument, Bookmark, BookmarkCoverage, CoordMap, LocationSpec};
+use lilufo::model::glyph::{
+    Contour, ContourRole, Glyph, GlyphStatus, NodeAttrs, OriginSample, Sample, SampleInterpolation,
+    Segment, SmoothKind, VarcComponent, Winding,
+};
 use lilufo::model::hoi::{
-    HandlePolicy, TrajectoryCurve, TrajectoryFrame, TrajectoryTiming, chord_to_world,
+    HandlePolicy, Trajectory, TrajectoryCurve, TrajectoryFrame, TrajectoryTiming, chord_to_world,
     circular_arc_sweep, circular_arc_to_cubic, nonlinear_deviations, quad_to_cubic_controls,
 };
+use lilufo::model::kerning::{KerningDirection, KerningPair, KerningTable};
 
 use super::glyphs_import::{ConversionResult, ConvertedFile};
-use crate::font::LayerPointType;
+use crate::font::canonical_metadata::{FIRST_KERN_GROUP_PREFIX, SECOND_KERN_GROUP_PREFIX};
+use crate::font::model::designspace::{CanonicalDesignspace, CanonicalLocation};
 use crate::font::model::hoi_trajectories::{HoiEasing, HoiTrajectory, write_trajectories};
+use crate::font::persistence::{fresh_sibling, move_to_vacant_path};
 use crate::font::project::Project;
+use crate::font::variable::{LayerId, SourceId};
+use crate::font::{ContourView, LayerPointType, LayerView, PointId, PointView};
 
 /// Convert a `.lilufo/` directory, `.lilufo.json`, or `.lilufo.jsonl` source to UFO files
 /// and, when it defines axes or multiple masters, a `DesignSpace` 5 document with native HOI
@@ -200,7 +212,7 @@ fn bridge_lilufo_trajectories(
                 }
 
                 struct BridgedControl {
-                    point_id: crate::font::PointId,
+                    point_id: PointId,
                     p0: [f64; 2],
                     p1: [f64; 2],
                     c1: [f64; 2],
@@ -471,6 +483,2077 @@ fn collect_text_files(root: &Path) -> Result<Vec<ConvertedFile>, String> {
     Ok(files)
 }
 
+/// Merge edits from a saved UFO or `DesignSpace` working copy back into a `.lilufo/` directory,
+/// `.lilufo.json` single file, or `.lilufo.jsonl` stream, replacing `source` atomically.
+///
+/// Non-outline metadata such as `specimens`, extra styles, `DESIGN.md`, and custom extensions are
+/// preserved from `source` while edited glyph geometry, widths, anchors, components, kerning, and
+/// `com.runebender.hoiTrajectories` records are merged in place.
+pub fn write_back(source: &Path, working_designspace_or_ufo: &Path) -> Result<(), String> {
+    let identity = source
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", source.display()))?;
+    let stage_dir = fresh_sibling(&identity, "lilufo-stage")?;
+    std::fs::create_dir(&stage_dir).map_err(|error| format!("{}: {error}", stage_dir.display()))?;
+    let stage = stage_dir.join(staged_name(&identity));
+    let result = (|| {
+        write_back_to(&identity, working_designspace_or_ufo, &stage)?;
+        let aside = fresh_sibling(&identity, "lilufo-previous")?;
+        move_to_vacant_path(&identity, &aside)?;
+        if let Err(error) = move_to_vacant_path(&stage, &identity) {
+            let _ = move_to_vacant_path(&aside, &identity);
+            return Err(error);
+        }
+        let _ = remove_path(&aside);
+        Ok(())
+    })();
+    let _ = remove_path(&stage_dir);
+    result
+}
+
+/// Write a merged `lilufo` document to `destination`, using `source` as the base document and
+/// format template.
+pub(super) fn write_back_to(
+    source: &Path,
+    working_designspace_or_ufo: &Path,
+    destination: &Path,
+) -> Result<(), String> {
+    let mut doc = lilufo::load_path(source)?;
+    let original_doc = doc.clone();
+    let project = Project::load(working_designspace_or_ufo).map_err(|error| error.to_string())?;
+
+    let style_key: Option<String> = if !doc.styles.is_empty() {
+        doc.styles.keys().next().cloned()
+    } else if doc.style.is_some() {
+        None
+    } else {
+        return Err("lilufo document defines no styles".into());
+    };
+
+    let eval_base_doc = strip_base_variants(&original_doc, style_key.as_deref());
+    let working_masters = collect_working_masters(&project, doc.axes.as_ref())?;
+    let working_glyph_names: BTreeSet<String> = project.glyph_names().map(str::to_owned).collect();
+
+    let (axes_mut, kerning_mut, glyphs_mut, glyph_order_mut) = match style_key.as_deref() {
+        Some(key) => {
+            let style_doc = doc
+                .styles
+                .get_mut(key)
+                .ok_or_else(|| format!("lilufo style {key:?} is missing"))?;
+            (
+                &mut doc.axes,
+                &mut style_doc.kerning,
+                &mut style_doc.glyphs,
+                &mut doc.font.glyph_order,
+            )
+        }
+        None => (
+            &mut doc.axes,
+            &mut doc.kerning,
+            &mut doc.glyphs,
+            &mut doc.font.glyph_order,
+        ),
+    };
+
+    // Synthetic variant alternate glyphs exported to UFO as `<base>.<variant_id>` should not be
+    // treated as newly created root glyphs.
+    let mut variant_aliases: BTreeSet<String> = BTreeSet::new();
+    for (base_name, glyph) in glyphs_mut.iter() {
+        for variant in &glyph.variants {
+            let alt_name = format!("{base_name}.{}", variant.id);
+            if !glyphs_mut.contains_key(&alt_name) {
+                variant_aliases.insert(alt_name);
+            }
+        }
+    }
+
+    let removed: Vec<String> = glyphs_mut
+        .keys()
+        .filter(|name| !working_glyph_names.contains(*name))
+        .cloned()
+        .collect();
+    for name in &removed {
+        glyphs_mut.remove(name);
+    }
+    if !removed.is_empty() {
+        glyph_order_mut.retain(|name| !removed.contains(name));
+    }
+
+    for (glyph_name, glyph) in glyphs_mut.iter_mut() {
+        merge_glyph_from_project(
+            &eval_base_doc,
+            style_key.as_deref(),
+            axes_mut.as_ref(),
+            &project,
+            &working_masters,
+            glyph_name,
+            glyph,
+        )?;
+    }
+
+    for glyph_name in &working_glyph_names {
+        if glyphs_mut.contains_key(glyph_name) || variant_aliases.contains(glyph_name) {
+            continue;
+        }
+        let new_glyph = build_new_glyph_from_project(
+            axes_mut.as_ref(),
+            &project,
+            &working_masters,
+            glyph_name,
+        )?;
+        glyphs_mut.insert(glyph_name.clone(), new_glyph);
+        if !glyph_order_mut.is_empty() && !glyph_order_mut.iter().any(|name| name == glyph_name) {
+            glyph_order_mut.push(glyph_name.clone());
+        }
+    }
+
+    merge_kerning_from_project(
+        &original_doc,
+        style_key.as_deref(),
+        axes_mut,
+        kerning_mut,
+        &project,
+        &working_masters,
+    )?;
+
+    merge_hoi_trajectories_from_project(
+        &eval_base_doc,
+        &original_doc,
+        style_key.as_deref(),
+        axes_mut.as_ref(),
+        glyphs_mut,
+        &project,
+    )?;
+
+    lilufo::stamp_hashes(&mut doc)?;
+    save_document_matching_format(&doc, source, destination)
+}
+
+struct WorkingMaster {
+    source_id: SourceId,
+    layer_id: LayerId,
+    user_loc: CoordMap,
+    label: String,
+}
+
+fn staged_name(source: &Path) -> &'static str {
+    if source.is_dir() {
+        "font.lilufo"
+    } else if source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+    {
+        "font.lilufo.jsonl"
+    } else {
+        "font.lilufo.json"
+    }
+}
+
+fn remove_path(path: &Path) -> Result<(), String> {
+    let result = match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
+    result.map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn save_document_matching_format(
+    doc: &lilufo::Document,
+    source: &Path,
+    destination: &Path,
+) -> Result<(), String> {
+    if source.is_dir() {
+        lilufo::save_dir(doc, destination)
+    } else if source
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("jsonl"))
+    {
+        lilufo::save_jsonl(doc, destination)
+    } else {
+        lilufo::save_single_file(doc, destination)
+    }
+}
+
+fn strip_base_variants(doc: &lilufo::Document, style_key: Option<&str>) -> lilufo::Document {
+    let mut copy = doc.clone();
+    match style_key {
+        Some(key) => {
+            if let Some(style_doc) = copy.styles.get_mut(key) {
+                for glyph in style_doc.glyphs.values_mut() {
+                    glyph.variants.clear();
+                }
+            }
+        }
+        None => {
+            for glyph in copy.glyphs.values_mut() {
+                glyph.variants.clear();
+            }
+        }
+    }
+    copy
+}
+
+fn collect_working_masters(
+    project: &Project,
+    axes_doc: Option<&AxesDocument>,
+) -> Result<Vec<WorkingMaster>, String> {
+    let mut masters = Vec::new();
+    if let Some(ds) = project.document_designspace() {
+        for source in ds.sources() {
+            let user_loc = canonical_location_to_user_map(&source.location, ds, axes_doc);
+            masters.push(WorkingMaster {
+                source_id: source.id(),
+                layer_id: source.default_layer.clone(),
+                user_loc,
+                label: source.display_name().to_owned(),
+            });
+        }
+    } else {
+        let source = project
+            .document_sources()
+            .next()
+            .ok_or("working copy has no UFO sources")?;
+        let user_loc = axes_doc
+            .map(AxesDocument::default_location)
+            .unwrap_or_default();
+        masters.push(WorkingMaster {
+            source_id: source.id(),
+            layer_id: source.default_layer(),
+            user_loc,
+            label: source.name().to_owned(),
+        });
+    }
+    Ok(masters)
+}
+
+fn canonical_location_to_user_map(
+    location: &CanonicalLocation,
+    ds: &CanonicalDesignspace,
+    axes_doc: Option<&AxesDocument>,
+) -> CoordMap {
+    let mut user_loc = axes_doc
+        .map(AxesDocument::default_location)
+        .unwrap_or_default();
+    for axis in ds.axes() {
+        let design_val = location.design(axis);
+        let user_val = axis.coordinates.design_to_user(design_val);
+        user_loc.insert(axis.coordinates.tag.clone(), clean_f64(user_val));
+    }
+    user_loc
+}
+
+fn fill_defaults(axes: Option<&AxesDocument>, loc: &CoordMap) -> CoordMap {
+    let mut out = axes.map(AxesDocument::default_location).unwrap_or_default();
+    for (tag, value) in loc {
+        out.insert(tag.clone(), *value);
+    }
+    out
+}
+
+fn coord_key(loc: &CoordMap) -> Vec<(String, i64)> {
+    loc.iter()
+        .map(|(tag, value)| (tag.clone(), (value * 10_000.0).round() as i64))
+        .collect()
+}
+
+fn clean_f64(value: f64) -> f64 {
+    let rounded = (value * 10_000.0).round() / 10_000.0;
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+fn clean_pt(point: [f64; 2]) -> [f64; 2] {
+    [clean_f64(point[0]), clean_f64(point[1])]
+}
+
+fn pt_xy(point: PointView<'_>) -> [f64; 2] {
+    let position = point.position();
+    [clean_f64(position.x), clean_f64(position.y)]
+}
+
+fn close_f64(left: f64, right: f64, tolerance: f64) -> bool {
+    (left - right).abs() <= tolerance
+}
+
+fn location_spec_for(user_loc: &CoordMap, axes: Option<&AxesDocument>) -> LocationSpec {
+    if let Some(axes_doc) = axes {
+        let target_key = coord_key(&fill_defaults(Some(axes_doc), user_loc));
+        for (name, bookmark) in &axes_doc.bookmarks {
+            let bookmark_key = coord_key(&fill_defaults(Some(axes_doc), &bookmark.at));
+            if bookmark_key == target_key {
+                return LocationSpec::Bookmark(format!("@{name}"));
+            }
+        }
+    }
+    LocationSpec::Coords(
+        user_loc
+            .iter()
+            .map(|(tag, value)| (tag.clone(), clean_f64(*value)))
+            .collect(),
+    )
+}
+
+fn sanitize_identifier(raw: &str, fallback: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch.to_ascii_lowercase()
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('_');
+    if trimmed.is_empty() {
+        fallback.to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn anchors_from_layer(layer: LayerView<'_>) -> BTreeMap<String, [f64; 2]> {
+    let mut anchors = BTreeMap::new();
+    for anchor in layer.anchors() {
+        if anchor.name().is_empty() {
+            continue;
+        }
+        let pos = anchor.position();
+        anchors.insert(
+            anchor.name().to_owned(),
+            [clean_f64(pos.x), clean_f64(pos.y)],
+        );
+    }
+    anchors
+}
+
+fn anchors_close(left: &BTreeMap<String, [f64; 2]>, right: &BTreeMap<String, [f64; 2]>) -> bool {
+    left.len() == right.len()
+        && left.iter().all(|(name, pos)| {
+            right.get(name).is_some_and(|other| {
+                close_f64(pos[0], other[0], 1e-4) && close_f64(pos[1], other[1], 1e-4)
+            })
+        })
+}
+
+fn components_close(layer: LayerView<'_>, expected: &[VarcComponent]) -> bool {
+    let actual: Vec<_> = layer.components().collect();
+    if actual.len() != expected.len() {
+        return false;
+    }
+    actual.iter().zip(expected).all(|(comp, orig)| {
+        let a = comp.transform().as_coeffs();
+        let b = orig.to_affine();
+        comp.reference() == orig.base
+            && a.iter().zip(b.iter()).all(|(x, y)| close_f64(*x, *y, 1e-5))
+    })
+}
+
+fn varc_component_from_coeffs(
+    id: String,
+    base: String,
+    coeffs: [f64; 6],
+    location: CoordMap,
+) -> VarcComponent {
+    let cleaned = [
+        clean_f64(coeffs[0]),
+        clean_f64(coeffs[1]),
+        clean_f64(coeffs[2]),
+        clean_f64(coeffs[3]),
+        clean_f64(coeffs[4]),
+        clean_f64(coeffs[5]),
+    ];
+    let is_pure_translate = close_f64(cleaned[0], 1.0, 1e-6)
+        && close_f64(cleaned[1], 0.0, 1e-6)
+        && close_f64(cleaned[2], 0.0, 1e-6)
+        && close_f64(cleaned[3], 1.0, 1e-6);
+    VarcComponent {
+        id,
+        base,
+        translate: [cleaned[4], cleaned[5]],
+        rotate: 0.0,
+        scale: [1.0, 1.0],
+        skew: [0.0, 0.0],
+        center: [0.0, 0.0],
+        affine: (!is_pure_translate).then_some(cleaned),
+        location,
+    }
+}
+
+fn update_origin_components(
+    layer: LayerView<'_>,
+    existing: &[VarcComponent],
+) -> Vec<VarcComponent> {
+    let mut used_ids = BTreeSet::new();
+    layer
+        .components()
+        .enumerate()
+        .map(|(idx, comp)| {
+            let matched = existing
+                .get(idx)
+                .filter(|orig| orig.base == comp.reference());
+            let base_id = matched.map_or_else(|| format!("comp{idx}"), |orig| orig.id.clone());
+            let mut id = base_id.clone();
+            let mut counter = 1_usize;
+            while !used_ids.insert(id.clone()) {
+                id = format!("{base_id}_{counter}");
+                counter += 1;
+            }
+            let location = matched.map_or_else(BTreeMap::new, |orig| orig.location.clone());
+            varc_component_from_coeffs(
+                id,
+                comp.reference().to_owned(),
+                comp.transform().as_coeffs(),
+                location,
+            )
+        })
+        .collect()
+}
+
+fn sample_components_from_layer(
+    layer: LayerView<'_>,
+    origin_components: &[VarcComponent],
+) -> BTreeMap<String, VarcComponent> {
+    let mut overrides = BTreeMap::new();
+    for (comp_view, orig) in layer.components().zip(origin_components) {
+        if comp_view.reference() != orig.base {
+            continue;
+        }
+        let coeffs = comp_view.transform().as_coeffs();
+        let orig_coeffs = orig.to_affine();
+        if coeffs
+            .iter()
+            .zip(orig_coeffs.iter())
+            .any(|(left, right)| !close_f64(*left, *right, 1e-5))
+        {
+            overrides.insert(
+                orig.id.clone(),
+                varc_component_from_coeffs(
+                    orig.id.clone(),
+                    orig.base.clone(),
+                    coeffs,
+                    orig.location.clone(),
+                ),
+            );
+        }
+    }
+    overrides
+}
+
+type ExpectedUfoPoints = (bool, Vec<([f64; 2], LayerPointType, bool)>);
+
+fn expected_ufo_points_for_contour(
+    contour: &Contour,
+    rows: &BTreeMap<String, Vec<[f64; 2]>>,
+) -> Option<ExpectedUfoPoints> {
+    if contour.segments.is_empty() {
+        return Some((true, Vec::new()));
+    }
+    let has_quad = contour
+        .segments
+        .iter()
+        .any(|seg| matches!(seg, Segment::Quad { .. } | Segment::QuadRing { .. }));
+    let is_closed = matches!(
+        contour.segments.last(),
+        Some(Segment::Close { .. } | Segment::QuadRing { .. })
+    );
+    let close_type = match contour.segments.last() {
+        Some(Segment::Close { controls }) if controls.is_empty() => LayerPointType::Line,
+        Some(Segment::Close { controls }) if controls.len() == 2 && !has_quad => {
+            LayerPointType::Curve
+        }
+        Some(Segment::Close { .. }) => LayerPointType::QCurve,
+        _ => LayerPointType::Move,
+    };
+
+    let mut points = Vec::new();
+    for seg in &contour.segments {
+        let smooth = seg
+            .attrs()
+            .and_then(|attrs| attrs.smooth)
+            .is_some_and(|kind| matches!(kind, SmoothKind::G1 | SmoothKind::G2));
+        match seg {
+            Segment::Move { id, .. } => {
+                let pt = *rows.get(id)?.first()?;
+                points.push((pt, close_type, smooth));
+            }
+            Segment::Line { id, .. } | Segment::Hyper { id, .. } => {
+                let pt = *rows.get(id)?.first()?;
+                points.push((pt, LayerPointType::Line, smooth));
+            }
+            Segment::Cubic { id, .. } => {
+                let pts = rows.get(id)?;
+                if pts.len() != 3 {
+                    return None;
+                }
+                points.push((pts[0], LayerPointType::OffCurve, false));
+                points.push((pts[1], LayerPointType::OffCurve, false));
+                points.push((pts[2], LayerPointType::Curve, smooth));
+            }
+            Segment::Quad { id, .. } => {
+                let pts = rows.get(id)?;
+                let (&end, controls) = pts.split_last()?;
+                for &ctrl in controls {
+                    points.push((ctrl, LayerPointType::OffCurve, false));
+                }
+                points.push((end, LayerPointType::QCurve, smooth));
+            }
+            Segment::Close { controls } => {
+                if !controls.is_empty()
+                    && let Some(pts) = rows.get("Z")
+                {
+                    for &ctrl in pts {
+                        points.push((ctrl, LayerPointType::OffCurve, false));
+                    }
+                }
+            }
+            Segment::QuadRing { id, .. } => {
+                for &ctrl in rows.get(id)? {
+                    points.push((ctrl, LayerPointType::OffCurve, false));
+                }
+            }
+        }
+    }
+    Some((is_closed, points))
+}
+
+fn contours_match_evaluated(
+    layer: LayerView<'_>,
+    origin_contours: &[Contour],
+    eval: &lilufo::EvaluatedGlyph,
+) -> bool {
+    let actual_contours: Vec<_> = layer.contours().collect();
+    if actual_contours.len() != origin_contours.len() {
+        return false;
+    }
+    for (actual, orig) in actual_contours.iter().zip(origin_contours) {
+        let Some(rows) = eval.contour_rows.get(&orig.id) else {
+            return false;
+        };
+        let Some((expected_closed, expected_points)) = expected_ufo_points_for_contour(orig, rows)
+        else {
+            return false;
+        };
+        if actual.is_closed() != expected_closed {
+            return false;
+        }
+        let actual_points: Vec<_> = actual.points().collect();
+        if actual_points.len() != expected_points.len() {
+            return false;
+        }
+        for (pt, (exp_xy, exp_type, exp_smooth)) in actual_points.iter().zip(&expected_points) {
+            let pos = pt.position();
+            if !close_f64(pos.x, exp_xy[0], 1e-4)
+                || !close_f64(pos.y, exp_xy[1], 1e-4)
+                || pt.point_type() != *exp_type
+            {
+                return false;
+            }
+            if *exp_type != LayerPointType::OffCurve && pt.is_smooth() != *exp_smooth {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn layer_matches_evaluated(
+    layer: LayerView<'_>,
+    origin_contours: &[Contour],
+    eval: &lilufo::EvaluatedGlyph,
+) -> bool {
+    close_f64(layer.width(), eval.width, 1e-5)
+        && anchors_close(&anchors_from_layer(layer), &eval.anchors)
+        && components_close(layer, &eval.components)
+        && contours_match_evaluated(layer, origin_contours, eval)
+}
+
+fn inferred_winding(contour: ContourView<'_>) -> Winding {
+    if !contour.is_closed() {
+        return Winding::Open;
+    }
+    let pts: Vec<_> = contour.points().map(|pt| pt.position()).collect();
+    if pts.len() < 3 {
+        return Winding::Ccw;
+    }
+    let mut area2 = 0.0_f64;
+    for index in 0..pts.len() {
+        let a = pts[index];
+        let b = pts[(index + 1) % pts.len()];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    if area2 < -1e-6 {
+        Winding::Cw
+    } else {
+        Winding::Ccw
+    }
+}
+
+fn segments_from_contour(
+    ufo_contour: ContourView<'_>,
+    contour_id: &str,
+    matched_existing: Option<&Contour>,
+) -> Vec<Segment> {
+    let mut pts: Vec<PointView<'_>> = ufo_contour.points().collect();
+    if pts.is_empty() {
+        return Vec::new();
+    }
+    if pts
+        .iter()
+        .all(|pt| pt.point_type() == LayerPointType::OffCurve)
+    {
+        let ring_id = matched_existing
+            .and_then(|orig| orig.segments.first())
+            .and_then(|seg| match seg {
+                Segment::QuadRing { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .unwrap_or_else(|| "ring0".to_owned());
+        return vec![Segment::QuadRing {
+            id: ring_id,
+            controls: pts.iter().map(|pt| pt_xy(*pt)).collect(),
+        }];
+    }
+
+    if ufo_contour.is_closed() {
+        let first_on = pts
+            .iter()
+            .position(|pt| pt.point_type() != LayerPointType::OffCurve)
+            .unwrap_or(0);
+        pts.rotate_left(first_on);
+    }
+
+    let orig_on_curve: Vec<&Segment> = matched_existing
+        .map(|orig| {
+            orig.segments
+                .iter()
+                .filter(|seg| seg.on_curve().is_some())
+                .collect()
+        })
+        .unwrap_or_default();
+    let prefix = format!("{contour_id}.");
+    let mut used_ids = BTreeSet::new();
+
+    let mut resolve_node = |pt: PointView<'_>, rank: usize| -> (String, Option<NodeAttrs>, bool) {
+        let raw_id = pt
+            .source_identifier()
+            .and_then(|ident| {
+                ident
+                    .strip_prefix(&prefix)
+                    .or_else(|| ident.rsplit_once('.').map(|(_, suffix)| suffix))
+                    .or(Some(ident))
+            })
+            .filter(|candidate| !candidate.is_empty() && *candidate != "Z")
+            .map(str::to_owned)
+            .or_else(|| {
+                orig_on_curve
+                    .get(rank)
+                    .and_then(|seg| seg.on_curve())
+                    .map(|(id, _)| id.to_owned())
+            })
+            .unwrap_or_else(|| format!("p{rank}"));
+
+        let mut node_id = raw_id.clone();
+        let mut suffix = 1_usize;
+        while node_id == "Z" || !used_ids.insert(node_id.clone()) {
+            node_id = format!("{raw_id}_{suffix}");
+            suffix += 1;
+        }
+
+        let orig_seg = matched_existing.and_then(|orig| {
+            orig.segments
+                .iter()
+                .find(|seg| seg.on_curve().is_some_and(|(id, _)| id == node_id))
+        });
+        let was_hyper = matches!(orig_seg, Some(Segment::Hyper { .. }));
+        let orig_attrs = orig_seg.and_then(Segment::attrs);
+        let smooth = if pt.is_smooth() {
+            Some(
+                orig_attrs
+                    .and_then(|attrs| attrs.smooth)
+                    .filter(|kind| matches!(kind, SmoothKind::G1 | SmoothKind::G2))
+                    .unwrap_or(SmoothKind::G1),
+            )
+        } else {
+            None
+        };
+        let tangent = orig_attrs.and_then(|attrs| attrs.tangent);
+        let attrs =
+            (smooth.is_some() || tangent.is_some()).then_some(NodeAttrs { smooth, tangent });
+        (node_id, attrs, was_hyper)
+    };
+
+    let mut segments = Vec::new();
+    let (first_id, first_attrs, _) = resolve_node(pts[0], 0);
+    segments.push(Segment::Move {
+        id: first_id,
+        to: pt_xy(pts[0]),
+        attrs: first_attrs,
+    });
+
+    let mut on_curve_rank = 1_usize;
+    let mut pending_off: Vec<[f64; 2]> = Vec::new();
+    for &pt in &pts[1..] {
+        if pt.point_type() == LayerPointType::OffCurve {
+            pending_off.push(pt_xy(pt));
+            continue;
+        }
+        let (node_id, attrs, was_hyper) = resolve_node(pt, on_curve_rank);
+        on_curve_rank += 1;
+        let to = pt_xy(pt);
+        match pt.point_type() {
+            LayerPointType::Line | LayerPointType::Move => {
+                pending_off.clear();
+                if ufo_contour.is_hyper() || was_hyper {
+                    segments.push(Segment::Hyper {
+                        id: node_id,
+                        to,
+                        attrs,
+                    });
+                } else {
+                    segments.push(Segment::Line {
+                        id: node_id,
+                        to,
+                        attrs,
+                    });
+                }
+            }
+            LayerPointType::Curve => {
+                if pending_off.len() == 2 {
+                    segments.push(Segment::Cubic {
+                        id: node_id,
+                        c1: pending_off[0],
+                        c2: pending_off[1],
+                        to,
+                        attrs,
+                    });
+                } else if pending_off.is_empty() {
+                    segments.push(Segment::Line {
+                        id: node_id,
+                        to,
+                        attrs,
+                    });
+                } else {
+                    segments.push(Segment::Quad {
+                        id: node_id,
+                        controls: std::mem::take(&mut pending_off),
+                        to,
+                        attrs,
+                    });
+                }
+                pending_off.clear();
+            }
+            LayerPointType::QCurve => {
+                if pending_off.is_empty() {
+                    segments.push(Segment::Line {
+                        id: node_id,
+                        to,
+                        attrs,
+                    });
+                } else {
+                    segments.push(Segment::Quad {
+                        id: node_id,
+                        controls: std::mem::take(&mut pending_off),
+                        to,
+                        attrs,
+                    });
+                }
+                pending_off.clear();
+            }
+            LayerPointType::OffCurve => {}
+        }
+    }
+
+    if ufo_contour.is_closed() {
+        segments.push(Segment::Close {
+            controls: pending_off,
+        });
+    }
+    segments
+}
+
+fn contours_from_layer(layer: LayerView<'_>, existing: &[Contour]) -> Vec<Contour> {
+    let mut used_ids = BTreeSet::new();
+    layer
+        .contours()
+        .enumerate()
+        .map(|(c_idx, ufo_contour)| {
+            let matched = ufo_contour
+                .source_identifier()
+                .and_then(|ident| existing.iter().find(|orig| orig.id == ident))
+                .or_else(|| existing.get(c_idx));
+            let base_id = matched
+                .map(|orig| orig.id.as_str())
+                .or_else(|| ufo_contour.source_identifier())
+                .filter(|candidate| !candidate.is_empty())
+                .map_or_else(|| format!("c{c_idx}"), str::to_owned);
+            let mut contour_id = base_id.clone();
+            let mut suffix = 1_usize;
+            while !used_ids.insert(contour_id.clone()) {
+                contour_id = format!("{base_id}_{suffix}");
+                suffix += 1;
+            }
+            let segments = segments_from_contour(ufo_contour, &contour_id, matched);
+            let winding = inferred_winding(ufo_contour);
+            let (role, parent) = match matched {
+                Some(orig) if ufo_contour.is_closed() == (orig.role != ContourRole::Open) => {
+                    (orig.role, orig.parent.clone())
+                }
+                _ if ufo_contour.is_closed() => (ContourRole::Outer, None),
+                _ => (ContourRole::Open, None),
+            };
+            Contour {
+                id: contour_id,
+                role,
+                parent,
+                winding,
+                segments,
+            }
+        })
+        .collect()
+}
+
+type SampleContourRows = BTreeMap<String, BTreeMap<String, Vec<[f64; 2]>>>;
+type ContourTopologySignature = Vec<(String, Vec<(Option<String>, usize)>)>;
+
+fn extract_sample_contour_rows(
+    glyph_name: &str,
+    layer: LayerView<'_>,
+    origin_contours: &[Contour],
+) -> Result<SampleContourRows, String> {
+    let ufo_contours: Vec<_> = layer.contours().collect();
+    if ufo_contours.len() != origin_contours.len() {
+        return Err(format!(
+            "glyph {glyph_name:?} has {} contour(s) in variation master, expected {}",
+            ufo_contours.len(),
+            origin_contours.len()
+        ));
+    }
+    let mut result = BTreeMap::new();
+    for (orig_contour, ufo_contour) in origin_contours.iter().zip(ufo_contours) {
+        let sample_segments =
+            segments_from_contour(ufo_contour, &orig_contour.id, Some(orig_contour));
+        if sample_segments.len() != orig_contour.segments.len() {
+            return Err(format!(
+                "glyph {glyph_name:?} contour {:?} has incompatible segment count ({} vs {})",
+                orig_contour.id,
+                sample_segments.len(),
+                orig_contour.segments.len()
+            ));
+        }
+        let mut rows = BTreeMap::new();
+        for (orig_seg, sample_seg) in orig_contour.segments.iter().zip(&sample_segments) {
+            let Some(key) = orig_seg.sample_key() else {
+                continue;
+            };
+            let coords = sample_seg.coords();
+            if coords.len() != orig_seg.sample_arity() {
+                return Err(format!(
+                    "glyph {glyph_name:?} contour {:?} segment {key:?} has {} coordinate(s), expected {}",
+                    orig_contour.id,
+                    coords.len(),
+                    orig_seg.sample_arity()
+                ));
+            }
+            rows.insert(key.to_owned(), coords);
+        }
+        result.insert(orig_contour.id.clone(), rows);
+    }
+    Ok(result)
+}
+
+fn contour_topology_signature(contours: &[Contour]) -> ContourTopologySignature {
+    contours
+        .iter()
+        .map(|contour| {
+            let segs = contour
+                .segments
+                .iter()
+                .map(|seg| (seg.sample_key().map(str::to_owned), seg.sample_arity()))
+                .collect();
+            (contour.id.clone(), segs)
+        })
+        .collect()
+}
+
+fn update_glyph_unicodes(layer: LayerView<'_>, existing: &mut Vec<String>) {
+    let working_cps: Vec<u32> = layer.codepoints().map(u32::from).collect();
+    let existing_cps: Vec<u32> = existing
+        .iter()
+        .filter_map(|text| {
+            let hex = text
+                .trim()
+                .strip_prefix("U+")
+                .or_else(|| text.trim().strip_prefix("u+"))
+                .unwrap_or(text.trim());
+            u32::from_str_radix(hex, 16).ok()
+        })
+        .collect();
+    if working_cps != existing_cps {
+        *existing = working_cps
+            .into_iter()
+            .map(|cp| format!("U+{cp:04X}"))
+            .collect();
+    }
+}
+
+fn merge_glyph_from_project(
+    eval_base_doc: &lilufo::Document,
+    style_key: Option<&str>,
+    axes_doc: Option<&AxesDocument>,
+    project: &Project,
+    working_masters: &[WorkingMaster],
+    glyph_name: &str,
+    glyph: &mut Glyph,
+) -> Result<(), String> {
+    let origin_loc = fill_defaults(axes_doc, &glyph.origin.at.resolve(axes_doc)?);
+    let origin_key = coord_key(&origin_loc);
+    let orig_contours_before = glyph.origin.contours.clone();
+    let old_topology = contour_topology_signature(&orig_contours_before);
+    let mut origin_topology_changed = false;
+
+    if let Some(origin_master) = working_masters
+        .iter()
+        .find(|master| coord_key(&master.user_loc) == origin_key)
+        && let Some(layer) = project.document_layer(glyph_name, &origin_master.layer_id)
+    {
+        update_glyph_unicodes(layer, &mut glyph.unicodes);
+        let orig_eval = lilufo::evaluate_glyph(eval_base_doc, style_key, glyph_name, &origin_loc);
+        let needs_update = match &orig_eval {
+            Ok(eval) => !layer_matches_evaluated(layer, &orig_contours_before, eval),
+            Err(_) => true,
+        };
+        if needs_update {
+            if !close_f64(layer.width(), glyph.origin.width, 1e-6) {
+                glyph.origin.width = clean_f64(layer.width());
+            }
+            let new_anchors = anchors_from_layer(layer);
+            if !anchors_close(&new_anchors, &glyph.origin.anchors) {
+                glyph.origin.anchors = new_anchors;
+            }
+            if !components_close(layer, &glyph.origin.components) {
+                glyph.origin.components = update_origin_components(layer, &glyph.origin.components);
+            }
+            let contours_changed = match &orig_eval {
+                Ok(eval) => !contours_match_evaluated(layer, &orig_contours_before, eval),
+                Err(_) => true,
+            };
+            if contours_changed {
+                let updated_contours = contours_from_layer(layer, &orig_contours_before);
+                origin_topology_changed =
+                    contour_topology_signature(&updated_contours) != old_topology;
+                glyph.origin.contours = updated_contours;
+            }
+        }
+    }
+
+    for master in working_masters {
+        let master_key = coord_key(&master.user_loc);
+        if master_key == origin_key {
+            continue;
+        }
+        let Some(layer) = project.document_layer(glyph_name, &master.layer_id) else {
+            continue;
+        };
+        let orig_eval =
+            lilufo::evaluate_glyph(eval_base_doc, style_key, glyph_name, &master.user_loc);
+        let layer_changed = match &orig_eval {
+            Ok(eval) => !layer_matches_evaluated(layer, &orig_contours_before, eval),
+            Err(_) => true,
+        };
+
+        let matching_idx = glyph.samples.iter().position(|sample| {
+            sample
+                .at
+                .resolve(axes_doc)
+                .map(|loc| coord_key(&fill_defaults(axes_doc, &loc)) == master_key)
+                .unwrap_or(false)
+        });
+
+        if let Some(sample_idx) = matching_idx {
+            if !layer_changed && !origin_topology_changed {
+                continue;
+            }
+            let sample = &mut glyph.samples[sample_idx];
+            let is_sparse_only = sample.deltas.is_some()
+                && sample.contours.is_empty()
+                && sample.width.is_none()
+                && sample.anchors.is_empty()
+                && sample.components.is_empty();
+            if is_sparse_only {
+                sample.deltas = None;
+            }
+            if is_sparse_only
+                || !orig_eval
+                    .as_ref()
+                    .is_ok_and(|eval| close_f64(layer.width(), eval.width, 1e-6))
+            {
+                sample.width = Some(clean_f64(layer.width()));
+            }
+            let new_anchors = anchors_from_layer(layer);
+            if is_sparse_only
+                || !orig_eval
+                    .as_ref()
+                    .is_ok_and(|eval| anchors_close(&new_anchors, &eval.anchors))
+            {
+                sample.anchors = new_anchors;
+            }
+            if is_sparse_only
+                || !orig_eval
+                    .as_ref()
+                    .is_ok_and(|eval| components_close(layer, &eval.components))
+            {
+                sample.components = sample_components_from_layer(layer, &glyph.origin.components);
+            }
+            if is_sparse_only
+                || origin_topology_changed
+                || !orig_eval
+                    .as_ref()
+                    .is_ok_and(|eval| contours_match_evaluated(layer, &orig_contours_before, eval))
+            {
+                sample.contours =
+                    extract_sample_contour_rows(glyph_name, layer, &glyph.origin.contours)?;
+            }
+        } else if layer_changed {
+            let base_id = sanitize_identifier(&master.label, "sample");
+            let mut sample_id = base_id.clone();
+            let mut suffix = 1_usize;
+            while glyph.samples.iter().any(|sample| sample.id == sample_id) {
+                sample_id = format!("{base_id}_{suffix}");
+                suffix += 1;
+            }
+            let contours = extract_sample_contour_rows(glyph_name, layer, &glyph.origin.contours)?;
+            glyph.samples.push(Sample {
+                id: sample_id,
+                at: location_spec_for(&master.user_loc, axes_doc),
+                sha256: None,
+                interpolation: SampleInterpolation::LinearPeak,
+                support: BTreeMap::new(),
+                width: Some(clean_f64(layer.width())),
+                v_advance: None,
+                anchors: anchors_from_layer(layer),
+                components: sample_components_from_layer(layer, &glyph.origin.components),
+                contours,
+                deltas: None,
+                extensions: BTreeMap::new(),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn build_new_glyph_from_project(
+    axes_doc: Option<&AxesDocument>,
+    project: &Project,
+    working_masters: &[WorkingMaster],
+    glyph_name: &str,
+) -> Result<Glyph, String> {
+    let default_loc = axes_doc
+        .map(AxesDocument::default_location)
+        .unwrap_or_default();
+    let default_key = coord_key(&default_loc);
+    let origin_master = working_masters
+        .iter()
+        .find(|master| coord_key(&master.user_loc) == default_key)
+        .or_else(|| working_masters.first())
+        .ok_or_else(|| format!("no source layer available for new glyph {glyph_name:?}"))?;
+    let origin_layer = project
+        .document_layer(glyph_name, &origin_master.layer_id)
+        .ok_or_else(|| format!("missing origin layer for new glyph {glyph_name:?}"))?;
+
+    let unicodes: Vec<String> = origin_layer
+        .codepoints()
+        .map(|ch| format!("U+{:04X}", u32::from(ch)))
+        .collect();
+    let origin_contours = contours_from_layer(origin_layer, &[]);
+    let origin_components = update_origin_components(origin_layer, &[]);
+    let origin = OriginSample {
+        at: location_spec_for(&origin_master.user_loc, axes_doc),
+        sha256: None,
+        width: clean_f64(origin_layer.width()),
+        lsb_expr: None,
+        rsb_expr: None,
+        v_advance: None,
+        v_origin: None,
+        tsb_expr: None,
+        bsb_expr: None,
+        anchors: anchors_from_layer(origin_layer),
+        components: origin_components,
+        construction: None,
+        contours: origin_contours,
+        extensions: BTreeMap::new(),
+    };
+
+    let mut samples = Vec::new();
+    let origin_key = coord_key(&origin_master.user_loc);
+    for master in working_masters {
+        if coord_key(&master.user_loc) == origin_key {
+            continue;
+        }
+        let Some(layer) = project.document_layer(glyph_name, &master.layer_id) else {
+            continue;
+        };
+        let contours = extract_sample_contour_rows(glyph_name, layer, &origin.contours)?;
+        let base_id = sanitize_identifier(&master.label, "sample");
+        let mut sample_id = base_id.clone();
+        let mut suffix = 1_usize;
+        while samples.iter().any(|sample: &Sample| sample.id == sample_id) {
+            sample_id = format!("{base_id}_{suffix}");
+            suffix += 1;
+        }
+        samples.push(Sample {
+            id: sample_id,
+            at: location_spec_for(&master.user_loc, axes_doc),
+            sha256: None,
+            interpolation: SampleInterpolation::LinearPeak,
+            support: BTreeMap::new(),
+            width: Some(clean_f64(layer.width())),
+            v_advance: None,
+            anchors: anchors_from_layer(layer),
+            components: sample_components_from_layer(layer, &origin.components),
+            contours,
+            deltas: None,
+            extensions: BTreeMap::new(),
+        });
+    }
+
+    Ok(Glyph {
+        unicodes,
+        production_name: None,
+        script: None,
+        category: None,
+        export: true,
+        sort_key: None,
+        status: GlyphStatus::Draft,
+        mark_color: None,
+        note: None,
+        local_axes: Vec::new(),
+        origin,
+        samples,
+        trajectories: Vec::new(),
+        variants: Vec::new(),
+        evidence: Vec::new(),
+        proposals: BTreeMap::new(),
+        extensions: BTreeMap::new(),
+    })
+}
+
+fn normalize_ufo_kern_key(raw: &str, side: u8) -> String {
+    if let Some(stripped) = raw.strip_prefix('@') {
+        if stripped.starts_with("public.kern") {
+            stripped.to_owned()
+        } else {
+            format!("public.kern{side}.{stripped}")
+        }
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn ufo_participant_to_lilufo(raw: &str) -> String {
+    if let Some(group) = raw.strip_prefix(FIRST_KERN_GROUP_PREFIX) {
+        format!("@{group}")
+    } else if let Some(group) = raw.strip_prefix(SECOND_KERN_GROUP_PREFIX) {
+        format!("@{group}")
+    } else {
+        raw.to_owned()
+    }
+}
+
+fn merge_original_kerning_tables(tables: &BTreeMap<String, KerningTable>) -> KerningTable {
+    let mut out = KerningTable::default();
+    for table in tables.values() {
+        for (group, members) in &table.groups_first {
+            out.groups_first.insert(group.clone(), members.clone());
+        }
+        for (group, members) in &table.groups_second {
+            out.groups_second.insert(group.clone(), members.clone());
+        }
+        out.pairs.extend(table.pairs.iter().cloned());
+    }
+    out
+}
+
+fn ensure_bookmark_for_kerning(
+    axes_mut: &mut Option<AxesDocument>,
+    user_loc: &CoordMap,
+    fallback_label: &str,
+) -> String {
+    let axes = axes_mut.get_or_insert_with(AxesDocument::default);
+    let target_key = coord_key(&fill_defaults(Some(axes), user_loc));
+    for (name, bookmark) in &axes.bookmarks {
+        let bm_key = coord_key(&fill_defaults(Some(axes), &bookmark.at));
+        if bm_key == target_key {
+            return format!("@{name}");
+        }
+    }
+    let base = sanitize_identifier(fallback_label, "master");
+    let mut candidate = base.clone();
+    let mut counter = 1_usize;
+    while axes.bookmarks.contains_key(&candidate) {
+        candidate = format!("{base}_{counter}");
+        counter += 1;
+    }
+    axes.bookmarks.insert(
+        candidate.clone(),
+        Bookmark {
+            at: user_loc.clone(),
+            coverage: BookmarkCoverage::Full,
+        },
+    );
+    format!("@{candidate}")
+}
+
+fn merge_kerning_from_project(
+    original_doc: &lilufo::Document,
+    style_key: Option<&str>,
+    axes_mut: &mut Option<AxesDocument>,
+    kerning_mut: &mut BTreeMap<String, KerningTable>,
+    project: &Project,
+    working_masters: &[WorkingMaster],
+) -> Result<(), String> {
+    let orig_tables = match style_key {
+        Some(key) => original_doc.styles.get(key).map(|style| &style.kerning),
+        None => Some(&original_doc.kerning),
+    };
+    let orig_merged = orig_tables
+        .map(merge_original_kerning_tables)
+        .unwrap_or_default();
+
+    let mut orig_ufo_groups: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (group, members) in &orig_merged.groups_first {
+        let key = if group.starts_with(FIRST_KERN_GROUP_PREFIX) {
+            group.clone()
+        } else {
+            format!("{FIRST_KERN_GROUP_PREFIX}{}", group.trim_start_matches('@'))
+        };
+        orig_ufo_groups.insert(key, members.clone());
+    }
+    for (group, members) in &orig_merged.groups_second {
+        let key = if group.starts_with(SECOND_KERN_GROUP_PREFIX) {
+            group.clone()
+        } else {
+            format!(
+                "{SECOND_KERN_GROUP_PREFIX}{}",
+                group.trim_start_matches('@')
+            )
+        };
+        orig_ufo_groups.insert(key, members.clone());
+    }
+
+    let mut changed = false;
+    for master in working_masters {
+        let Some(metadata) = project.document_font_metadata(master.source_id) else {
+            continue;
+        };
+        let working_kern_groups: BTreeMap<String, Vec<String>> = metadata
+            .groups()
+            .iter()
+            .filter(|(name, _)| {
+                name.starts_with(FIRST_KERN_GROUP_PREFIX)
+                    || name.starts_with(SECOND_KERN_GROUP_PREFIX)
+            })
+            .map(|(name, members)| (name.clone(), members.clone()))
+            .collect();
+        if working_kern_groups != orig_ufo_groups {
+            changed = true;
+            break;
+        }
+        let orig_eval = lilufo::evaluate::evaluate_kerning(
+            original_doc.axes.as_ref(),
+            &orig_merged,
+            &master.user_loc,
+        )?;
+        let orig_pairs: BTreeMap<(String, String), f64> = orig_eval
+            .into_iter()
+            .filter(|(_, val)| val.abs() > 1e-6)
+            .map(|((first, second), val)| {
+                (
+                    (
+                        normalize_ufo_kern_key(&first, 1),
+                        normalize_ufo_kern_key(&second, 2),
+                    ),
+                    val,
+                )
+            })
+            .collect();
+        let working_pairs: BTreeMap<(String, String), f64> = metadata
+            .kerning_pairs()
+            .filter(|(_, _, val)| val.abs() > 1e-6)
+            .map(|(left, right, val)| {
+                (
+                    (
+                        left.as_raw_name().to_owned(),
+                        right.as_raw_name().to_owned(),
+                    ),
+                    val,
+                )
+            })
+            .collect();
+        if working_pairs.len() != orig_pairs.len()
+            || working_pairs.iter().any(|(pair, val)| {
+                orig_pairs
+                    .get(pair)
+                    .is_none_or(|orig_val| !close_f64(*val, *orig_val, 1e-4))
+            })
+        {
+            changed = true;
+            break;
+        }
+    }
+
+    if !changed {
+        return Ok(());
+    }
+
+    let table_key = kerning_mut
+        .iter()
+        .find(|(_, table)| table.direction == KerningDirection::Ltr)
+        .map(|(name, _)| name.clone())
+        .unwrap_or_else(|| "ltr".to_owned());
+
+    let mut groups_first = BTreeMap::new();
+    let mut groups_second = BTreeMap::new();
+    if let Some(default_master) = working_masters.first()
+        && let Some(metadata) = project.document_font_metadata(default_master.source_id)
+    {
+        for (name, members) in metadata.groups() {
+            if let Some(group) = name.strip_prefix(FIRST_KERN_GROUP_PREFIX) {
+                groups_first.insert(group.to_owned(), members.clone());
+            } else if let Some(group) = name.strip_prefix(SECOND_KERN_GROUP_PREFIX) {
+                groups_second.insert(group.to_owned(), members.clone());
+            }
+        }
+    }
+
+    let mut by_pair: BTreeMap<(String, String), BTreeMap<String, f64>> = BTreeMap::new();
+    for master in working_masters {
+        let Some(metadata) = project.document_font_metadata(master.source_id) else {
+            continue;
+        };
+        let mut has_nonzero = false;
+        let mut master_pairs = Vec::new();
+        for (left, right, value) in metadata.kerning_pairs() {
+            if value.abs() > 1e-6 {
+                has_nonzero = true;
+                master_pairs.push((
+                    ufo_participant_to_lilufo(left.as_raw_name()),
+                    ufo_participant_to_lilufo(right.as_raw_name()),
+                    clean_f64(value),
+                ));
+            }
+        }
+        if !has_nonzero {
+            continue;
+        }
+        let bookmark = ensure_bookmark_for_kerning(axes_mut, &master.user_loc, &master.label);
+        for (first, second, value) in master_pairs {
+            by_pair
+                .entry((first, second))
+                .or_default()
+                .insert(bookmark.clone(), value);
+        }
+    }
+
+    let pairs: Vec<KerningPair> = by_pair
+        .into_iter()
+        .map(|((first, second), values)| KerningPair(first, second, values))
+        .collect();
+
+    // Clear secondary LTR tables so overwritten pairs do not duplicate across tables.
+    let secondary_ltr: Vec<String> = kerning_mut
+        .iter()
+        .filter(|(name, table)| **name != table_key && table.direction == KerningDirection::Ltr)
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in secondary_ltr {
+        kerning_mut.remove(&name);
+    }
+
+    if groups_first.is_empty() && groups_second.is_empty() && pairs.is_empty() {
+        kerning_mut.remove(&table_key);
+    } else {
+        kerning_mut.insert(
+            table_key,
+            KerningTable {
+                direction: KerningDirection::Ltr,
+                groups_first,
+                groups_second,
+                pairs,
+            },
+        );
+    }
+    Ok(())
+}
+
+struct ExpectedBridgedHoi {
+    axis_tag: String,
+    lower_source: String,
+    lower_layer: String,
+    upper_source: String,
+    upper_layer: String,
+    node_ident: String,
+    controls: [[f64; 2]; 2],
+    easing: HoiEasing,
+}
+
+fn world_to_chord(p0: [f64; 2], p1: [f64; 2], world: [f64; 2]) -> [f64; 2] {
+    let dx = p1[0] - p0[0];
+    let dy = p1[1] - p0[1];
+    let len = dx.hypot(dy);
+    let vx = world[0] - p0[0];
+    let vy = world[1] - p0[1];
+    if len < 1e-9 {
+        return [0.0, vy];
+    }
+    let along = (vx * dx + vy * dy) / (len * len);
+    let perp = (-vx * dy + vy * dx) / len;
+    [along, perp]
+}
+
+fn unmap_timing(easing: HoiEasing) -> TrajectoryTiming {
+    match easing {
+        HoiEasing::Linear => TrajectoryTiming::Preset("linear".to_owned()),
+        HoiEasing::EaseIn => TrajectoryTiming::Preset("ease_in".to_owned()),
+        HoiEasing::EaseOut => TrajectoryTiming::Preset("ease_out".to_owned()),
+        HoiEasing::EaseInOut => TrajectoryTiming::Preset("ease_in_out".to_owned()),
+    }
+}
+
+fn resolve_node_address(
+    glyph: &Glyph,
+    layer: LayerView<'_>,
+    contour_idx: usize,
+    point_idx: usize,
+) -> Option<String> {
+    let orig_contour = glyph.origin.contours.get(contour_idx)?;
+    let ufo_contour = layer.contours().nth(contour_idx)?;
+    let pts: Vec<PointView<'_>> = ufo_contour.points().collect();
+    let target_pt = *pts.get(point_idx)?;
+    if let Some(ident) = target_pt.source_identifier()
+        && let Some(node_id) = ident.strip_prefix(&format!("{}.", orig_contour.id))
+        && orig_contour
+            .segments
+            .iter()
+            .any(|seg| seg.on_curve().is_some_and(|(id, _)| id == node_id))
+    {
+        return Some(ident.to_owned());
+    }
+    let first_on = if ufo_contour.is_closed() {
+        pts.iter()
+            .position(|pt| pt.point_type() != LayerPointType::OffCurve)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let rotated_idx = (point_idx + pts.len() - first_on) % pts.len();
+    let mut rank = 0_usize;
+    for step in 0..rotated_idx {
+        let idx = (first_on + step) % pts.len();
+        if pts[idx].point_type() != LayerPointType::OffCurve {
+            rank += 1;
+        }
+    }
+    let (node_id, _) = orig_contour
+        .segments
+        .iter()
+        .filter_map(Segment::on_curve)
+        .nth(rank)?;
+    Some(format!("{}.{node_id}", orig_contour.id))
+}
+
+fn layer_canonical_location<'a>(
+    ds: &'a CanonicalDesignspace,
+    layer: &LayerId,
+) -> Option<&'a CanonicalLocation> {
+    ds.sparse_sources()
+        .iter()
+        .find(|sparse| sparse.layer == *layer)
+        .map(|sparse| &sparse.location)
+        .or_else(|| {
+            ds.sources()
+                .iter()
+                .find(|source| source.default_layer == *layer)
+                .map(|source| &source.location)
+        })
+}
+
+fn expected_bridged_hoi_for_glyph(
+    eval_base_doc: &lilufo::Document,
+    style_key: Option<&str>,
+    glyph_name: &str,
+    orig_glyph: &Glyph,
+    axes_doc: Option<&AxesDocument>,
+    ds: &CanonicalDesignspace,
+    project: &Project,
+) -> Result<(Vec<ExpectedBridgedHoi>, Vec<usize>), String> {
+    let mut expected: Vec<ExpectedBridgedHoi> = Vec::new();
+    let mut non_bridged: Vec<usize> = Vec::new();
+    let Ok(intervals) = project.hoi_intervals(glyph_name) else {
+        return Ok((expected, (0..orig_glyph.trajectories.len()).collect()));
+    };
+
+    for (traj_idx, traj) in orig_glyph.trajectories.iter().enumerate() {
+        if traj.suspended.is_some() {
+            non_bridged.push(traj_idx);
+            continue;
+        }
+        let Some(ds_axis) = ds
+            .axes()
+            .iter()
+            .find(|axis| axis.coordinates.tag == traj.axis)
+        else {
+            non_bridged.push(traj_idx);
+            continue;
+        };
+        let l0 = traj.span[0].resolve(axes_doc)?;
+        let l1 = traj.span[1].resolve(axes_doc)?;
+        let u0 = l0
+            .get(&traj.axis)
+            .copied()
+            .unwrap_or(ds_axis.coordinates.default);
+        let u1 = l1
+            .get(&traj.axis)
+            .copied()
+            .unwrap_or(ds_axis.coordinates.default);
+        let d0 = ds_axis.coordinates.user_to_design(u0);
+        let d1 = ds_axis.coordinates.user_to_design(u1);
+        if (d1 - d0).abs() < 1e-6 {
+            non_bridged.push(traj_idx);
+            continue;
+        }
+        let (lo_d, hi_d, reversed) = if d0 <= d1 {
+            (d0, d1, false)
+        } else {
+            (d1, d0, true)
+        };
+        let mut ignored_cubic = 0_usize;
+        let easing = map_timing(&traj.timing, reversed, &mut ignored_cubic);
+
+        let matching_intervals: Vec<_> = intervals
+            .iter()
+            .filter(|interval| {
+                interval.axis == ds_axis.id()
+                    && (interval.lower_location - lo_d).abs() <= 1e-4
+                    && (interval.upper_location - hi_d).abs() <= 1e-4
+            })
+            .collect();
+        if matching_intervals.is_empty() {
+            non_bridged.push(traj_idx);
+            continue;
+        }
+
+        let mut contributed = false;
+        for interval in matching_intervals {
+            let orth_coords = project.hoi_interval_orthogonal_user_coords(interval)?;
+            let mut s_perp = 1.0;
+            for (orth_tag, &[min, peak, max]) in &traj.support {
+                if let Some((_, val)) = orth_coords.iter().find(|(tag, _)| tag == orth_tag) {
+                    s_perp *= tent_scalar(min, peak, max, *val);
+                }
+            }
+            if s_perp <= 1e-6 {
+                continue;
+            }
+            let (Some(lower_src), Some(upper_src)) = (
+                ds.sources()
+                    .iter()
+                    .find(|src| src.id() == interval.lower.source),
+                ds.sources()
+                    .iter()
+                    .find(|src| src.id() == interval.upper.source),
+            ) else {
+                continue;
+            };
+            let (Some(lower_loc), Some(upper_loc)) = (
+                layer_canonical_location(ds, &interval.lower),
+                layer_canonical_location(ds, &interval.upper),
+            ) else {
+                continue;
+            };
+            let lower_user = canonical_location_to_user_map(lower_loc, ds, axes_doc);
+            let upper_user = canonical_location_to_user_map(upper_loc, ds, axes_doc);
+            let e0 = lilufo::evaluate_glyph(eval_base_doc, style_key, glyph_name, &lower_user)?;
+            let e1 = lilufo::evaluate_glyph(eval_base_doc, style_key, glyph_name, &upper_user)?;
+
+            let mut nodes = Vec::new();
+            for (c0, c1) in e0.contours.iter().zip(&e1.contours) {
+                for (nid, &p0) in &c0.nodes {
+                    if let Some(&p1) = c1.nodes.get(nid) {
+                        nodes.push((format!("{}.{nid}", c0.id), p0, p1));
+                    }
+                }
+            }
+
+            type TrajectoryTarget = (String, [f64; 2], [f64; 2], [f64; 2], [f64; 2]);
+            let mut targets: Vec<TrajectoryTarget> = Vec::new();
+            match &traj.curve {
+                TrajectoryCurve::CubicBezier { controls } => {
+                    for (pattern, [ctrl1, ctrl2]) in controls {
+                        for (ident, p0, p1) in &nodes {
+                            if !matches_pattern(ident, pattern) {
+                                continue;
+                            }
+                            let (p_start, p_end) = if reversed { (*p1, *p0) } else { (*p0, *p1) };
+                            let (c1_src, c2_src) = match traj.frame {
+                                TrajectoryFrame::World => (*ctrl1, *ctrl2),
+                                TrajectoryFrame::Chord => (
+                                    chord_to_world(p_start, p_end, *ctrl1),
+                                    chord_to_world(p_start, p_end, *ctrl2),
+                                ),
+                            };
+                            let (c1_w, c2_w) = if reversed {
+                                (c2_src, c1_src)
+                            } else {
+                                (c1_src, c2_src)
+                            };
+                            targets.push((ident.clone(), *p0, *p1, c1_w, c2_w));
+                        }
+                    }
+                }
+                TrajectoryCurve::QuadraticBezier { controls } => {
+                    for (pattern, ctrl) in controls {
+                        for (ident, p0, p1) in &nodes {
+                            if !matches_pattern(ident, pattern) {
+                                continue;
+                            }
+                            let (p_start, p_end) = if reversed { (*p1, *p0) } else { (*p0, *p1) };
+                            let q_w = match traj.frame {
+                                TrajectoryFrame::World => *ctrl,
+                                TrajectoryFrame::Chord => chord_to_world(p_start, p_end, *ctrl),
+                            };
+                            let (c1_src, c2_src) = quad_to_cubic_controls(p_start, q_w, p_end);
+                            let (c1_w, c2_w) = if reversed {
+                                (c2_src, c1_src)
+                            } else {
+                                (c1_src, c2_src)
+                            };
+                            targets.push((ident.clone(), *p0, *p1, c1_w, c2_w));
+                        }
+                    }
+                }
+                TrajectoryCurve::CircularArc {
+                    center,
+                    direction,
+                    sweep_deg,
+                } => {
+                    let cw = direction == "cw";
+                    for (ident, p0, p1) in &nodes {
+                        if !traj.targets.iter().any(|pat| matches_pattern(ident, pat)) {
+                            continue;
+                        }
+                        let (p_start, p_end) = if reversed { (*p1, *p0) } else { (*p0, *p1) };
+                        let sweep = circular_arc_sweep(p_start, p_end, *center, cw, *sweep_deg);
+                        if sweep.abs() > std::f64::consts::FRAC_PI_2 + 1e-3
+                            || sweep_deg.is_some_and(|deg| deg.abs() > 90.5)
+                        {
+                            continue;
+                        }
+                        let (c1_src, c2_src, _) =
+                            circular_arc_to_cubic(p_start, p_end, *center, cw);
+                        let (c1_w, c2_w) = if reversed {
+                            (c2_src, c1_src)
+                        } else {
+                            (c1_src, c2_src)
+                        };
+                        targets.push((ident.clone(), *p0, *p1, c1_w, c2_w));
+                    }
+                }
+            }
+
+            for (ident, p0, p1, c1_w, c2_w) in targets {
+                contributed = true;
+                let (dc1, dc2) = nonlinear_deviations(p0, c1_w, c2_w, p1);
+                let t1 = [
+                    (2.0 / 3.0) * p0[0] + (1.0 / 3.0) * p1[0],
+                    (2.0 / 3.0) * p0[1] + (1.0 / 3.0) * p1[1],
+                ];
+                let t2 = [
+                    (1.0 / 3.0) * p0[0] + (2.0 / 3.0) * p1[0],
+                    (1.0 / 3.0) * p0[1] + (2.0 / 3.0) * p1[1],
+                ];
+                let c1 = [t1[0] + s_perp * dc1[0], t1[1] + s_perp * dc1[1]];
+                let c2 = [t2[0] + s_perp * dc2[0], t2[1] + s_perp * dc2[1]];
+                if let Some(existing) = expected.iter_mut().find(|old| {
+                    old.axis_tag == traj.axis
+                        && old.lower_source == lower_src.filename
+                        && old.lower_layer == interval.lower.name
+                        && old.upper_source == upper_src.filename
+                        && old.upper_layer == interval.upper.name
+                        && old.node_ident == ident
+                }) {
+                    existing.controls[0][0] += s_perp * dc1[0];
+                    existing.controls[0][1] += s_perp * dc1[1];
+                    existing.controls[1][0] += s_perp * dc2[0];
+                    existing.controls[1][1] += s_perp * dc2[1];
+                } else {
+                    expected.push(ExpectedBridgedHoi {
+                        axis_tag: traj.axis.clone(),
+                        lower_source: lower_src.filename.clone(),
+                        lower_layer: interval.lower.name.clone(),
+                        upper_source: upper_src.filename.clone(),
+                        upper_layer: interval.upper.name.clone(),
+                        node_ident: ident,
+                        controls: [c1, c2],
+                        easing,
+                    });
+                }
+            }
+        }
+        if !contributed {
+            non_bridged.push(traj_idx);
+        }
+    }
+
+    Ok((expected, non_bridged))
+}
+
+fn working_hoi_matches_expected(
+    working: &[&HoiTrajectory],
+    expected: &[ExpectedBridgedHoi],
+    glyph: &Glyph,
+    ds: &CanonicalDesignspace,
+    project: &Project,
+) -> bool {
+    if working.len() != expected.len() {
+        return false;
+    }
+    let mut matched = vec![false; expected.len()];
+    for rec in working {
+        let Some(lower_src) = ds
+            .sources()
+            .iter()
+            .find(|src| src.filename == rec.lower.source)
+        else {
+            return false;
+        };
+        let lower_layer_id = LayerId {
+            source: lower_src.id(),
+            name: rec.lower.layer.clone(),
+        };
+        let Some(lower_layer) = project.document_layer(&rec.glyph, &lower_layer_id) else {
+            return false;
+        };
+        let Some(node_ident) =
+            resolve_node_address(glyph, lower_layer, rec.lower.contour, rec.lower.point)
+        else {
+            return false;
+        };
+        let Some(index) = expected.iter().enumerate().position(|(idx, exp)| {
+            !matched[idx]
+                && exp.axis_tag == rec.axis.tag
+                && exp.lower_source == rec.lower.source
+                && exp.lower_layer == rec.lower.layer
+                && exp.upper_source == rec.upper.source
+                && exp.upper_layer == rec.upper.layer
+                && exp.node_ident == node_ident
+                && exp.easing == rec.easing
+                && close_f64(exp.controls[0][0], rec.controls[0][0], 1e-3)
+                && close_f64(exp.controls[0][1], rec.controls[0][1], 1e-3)
+                && close_f64(exp.controls[1][0], rec.controls[1][0], 1e-3)
+                && close_f64(exp.controls[1][1], rec.controls[1][1], 1e-3)
+        }) else {
+            return false;
+        };
+        matched[index] = true;
+    }
+    true
+}
+
+fn merge_hoi_trajectories_from_project(
+    eval_base_doc: &lilufo::Document,
+    original_doc: &lilufo::Document,
+    style_key: Option<&str>,
+    axes_doc: Option<&AxesDocument>,
+    glyphs_mut: &mut BTreeMap<String, Glyph>,
+    project: &Project,
+) -> Result<(), String> {
+    let Some(ds) = project.document_designspace() else {
+        return Ok(());
+    };
+    let working_records = project.hoi_trajectories()?;
+    let mut working_by_glyph: BTreeMap<&str, Vec<&HoiTrajectory>> = BTreeMap::new();
+    for record in &working_records {
+        working_by_glyph
+            .entry(record.glyph.as_str())
+            .or_default()
+            .push(record);
+    }
+
+    for (glyph_name, glyph) in glyphs_mut.iter_mut() {
+        let working_for_glyph = working_by_glyph
+            .get(glyph_name.as_str())
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let orig_glyph = original_doc.glyph(style_key, glyph_name);
+        if working_for_glyph.is_empty()
+            && orig_glyph.is_none_or(|orig| {
+                orig.trajectories
+                    .iter()
+                    .all(|traj| traj.suspended.is_some())
+            })
+        {
+            continue;
+        }
+
+        let (expected, non_bridged) = match orig_glyph {
+            Some(orig) => expected_bridged_hoi_for_glyph(
+                eval_base_doc,
+                style_key,
+                glyph_name,
+                orig,
+                axes_doc,
+                ds,
+                project,
+            )?,
+            None => (Vec::new(), Vec::new()),
+        };
+
+        if working_hoi_matches_expected(working_for_glyph, &expected, glyph, ds, project) {
+            continue;
+        }
+
+        let mut new_trajectories: Vec<Trajectory> = Vec::new();
+        let mut used_ids: BTreeSet<String> = BTreeSet::new();
+        if let Some(orig) = orig_glyph {
+            for idx in non_bridged {
+                let retained = orig.trajectories[idx].clone();
+                used_ids.insert(retained.id.clone());
+                new_trajectories.push(retained);
+            }
+        }
+
+        let glyph_sources = project
+            .glyph_sources(glyph_name)
+            .map_err(|error| error.to_string())?;
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        struct GroupKey {
+            axis_tag: String,
+            lower_key: Vec<(String, i64)>,
+            upper_key: Vec<(String, i64)>,
+            support_key: Vec<(String, [i64; 3])>,
+            chord_frame: bool,
+            easing: u8,
+        }
+
+        struct GroupPayload {
+            axis_tag: String,
+            span: [LocationSpec; 2],
+            support: BTreeMap<String, [f64; 3]>,
+            frame: TrajectoryFrame,
+            easing: HoiEasing,
+            controls: BTreeMap<String, [[f64; 2]; 2]>,
+        }
+
+        let mut grouped: BTreeMap<GroupKey, GroupPayload> = BTreeMap::new();
+
+        for rec in working_for_glyph {
+            let Some(ds_axis) = ds
+                .axes()
+                .iter()
+                .find(|axis| axis.coordinates.tag == rec.axis.tag)
+            else {
+                continue;
+            };
+            let (Some(lower_src), Some(upper_src)) = (
+                ds.sources()
+                    .iter()
+                    .find(|src| src.filename == rec.lower.source),
+                ds.sources()
+                    .iter()
+                    .find(|src| src.filename == rec.upper.source),
+            ) else {
+                continue;
+            };
+            let lower_layer_id = LayerId {
+                source: lower_src.id(),
+                name: rec.lower.layer.clone(),
+            };
+            let upper_layer_id = LayerId {
+                source: upper_src.id(),
+                name: rec.upper.layer.clone(),
+            };
+            let (Some(lower_layer), Some(upper_layer)) = (
+                project.document_layer(glyph_name, &lower_layer_id),
+                project.document_layer(glyph_name, &upper_layer_id),
+            ) else {
+                continue;
+            };
+            let (Some(lower_pt), Some(upper_pt)) = (
+                lower_layer
+                    .contours()
+                    .nth(rec.lower.contour)
+                    .and_then(|contour| contour.points().nth(rec.lower.point)),
+                upper_layer
+                    .contours()
+                    .nth(rec.upper.contour)
+                    .and_then(|contour| contour.points().nth(rec.upper.point)),
+            ) else {
+                continue;
+            };
+            let Some(node_ident) =
+                resolve_node_address(glyph, lower_layer, rec.lower.contour, rec.lower.point)
+            else {
+                continue;
+            };
+
+            let lower_loc =
+                layer_canonical_location(ds, &lower_layer_id).unwrap_or(&lower_src.location);
+            let upper_loc =
+                layer_canonical_location(ds, &upper_layer_id).unwrap_or(&upper_src.location);
+            let mut lower_user = canonical_location_to_user_map(lower_loc, ds, axes_doc);
+            let mut upper_user = canonical_location_to_user_map(upper_loc, ds, axes_doc);
+            lower_user.insert(
+                rec.axis.tag.clone(),
+                clean_f64(ds_axis.coordinates.design_to_user(rec.lower.location)),
+            );
+            upper_user.insert(
+                rec.axis.tag.clone(),
+                clean_f64(ds_axis.coordinates.design_to_user(rec.upper.location)),
+            );
+
+            let mut support: BTreeMap<String, [f64; 3]> = BTreeMap::new();
+            for other_axis in ds.axes() {
+                if other_axis.id() == ds_axis.id() {
+                    continue;
+                }
+                let mut distinct: Vec<f64> = Vec::new();
+                for gs in &glyph_sources {
+                    if let Some(loc) = layer_canonical_location(ds, &gs.layer) {
+                        let val = clean_f64(
+                            other_axis
+                                .coordinates
+                                .design_to_user(loc.design(other_axis)),
+                        );
+                        if !distinct.iter().any(|&d| (d - val).abs() <= 1e-4) {
+                            distinct.push(val);
+                        }
+                    }
+                }
+                distinct.sort_by(f64::total_cmp);
+                if distinct.len() <= 1 {
+                    continue;
+                }
+                let slice_val = clean_f64(
+                    other_axis
+                        .coordinates
+                        .design_to_user(lower_loc.design(other_axis)),
+                );
+                let min_val = distinct
+                    .iter()
+                    .copied()
+                    .rfind(|&val| val < slice_val - 1e-4)
+                    .unwrap_or(slice_val);
+                let max_val = distinct
+                    .iter()
+                    .copied()
+                    .find(|&val| val > slice_val + 1e-4)
+                    .unwrap_or(slice_val);
+                support.insert(
+                    other_axis.coordinates.tag.clone(),
+                    [clean_f64(min_val), slice_val, clean_f64(max_val)],
+                );
+            }
+
+            let p0 = [lower_pt.position().x, lower_pt.position().y];
+            let p1 = [upper_pt.position().x, upper_pt.position().y];
+            let chord_len = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+            let (frame, controls_pair) = if chord_len >= 1e-6 {
+                (
+                    TrajectoryFrame::Chord,
+                    [
+                        clean_pt(world_to_chord(p0, p1, rec.controls[0])),
+                        clean_pt(world_to_chord(p0, p1, rec.controls[1])),
+                    ],
+                )
+            } else {
+                (
+                    TrajectoryFrame::World,
+                    [clean_pt(rec.controls[0]), clean_pt(rec.controls[1])],
+                )
+            };
+
+            let support_key: Vec<(String, [i64; 3])> = support
+                .iter()
+                .map(|(tag, vals)| {
+                    (
+                        tag.clone(),
+                        [
+                            (vals[0] * 10_000.0).round() as i64,
+                            (vals[1] * 10_000.0).round() as i64,
+                            (vals[2] * 10_000.0).round() as i64,
+                        ],
+                    )
+                })
+                .collect();
+            let easing_disc = match rec.easing {
+                HoiEasing::Linear => 0_u8,
+                HoiEasing::EaseIn => 1_u8,
+                HoiEasing::EaseOut => 2_u8,
+                HoiEasing::EaseInOut => 3_u8,
+            };
+            let group_key = GroupKey {
+                axis_tag: rec.axis.tag.clone(),
+                lower_key: coord_key(&lower_user),
+                upper_key: coord_key(&upper_user),
+                support_key,
+                chord_frame: frame == TrajectoryFrame::Chord,
+                easing: easing_disc,
+            };
+
+            let entry = grouped.entry(group_key).or_insert_with(|| GroupPayload {
+                axis_tag: rec.axis.tag.clone(),
+                span: [
+                    location_spec_for(&lower_user, axes_doc),
+                    location_spec_for(&upper_user, axes_doc),
+                ],
+                support,
+                frame,
+                easing: rec.easing,
+                controls: BTreeMap::new(),
+            });
+            entry.controls.insert(node_ident, controls_pair);
+        }
+
+        for (index, payload) in grouped.into_values().enumerate() {
+            let base_id = format!(
+                "hoi_{}_{}",
+                sanitize_identifier(&payload.axis_tag, "axis"),
+                index
+            );
+            let mut traj_id = base_id.clone();
+            let mut suffix = 1_usize;
+            while !used_ids.insert(traj_id.clone()) {
+                traj_id = format!("{base_id}_{suffix}");
+                suffix += 1;
+            }
+            new_trajectories.push(Trajectory {
+                id: traj_id,
+                axis: payload.axis_tag,
+                span: payload.span,
+                support: payload.support,
+                targets: Vec::new(),
+                frame: payload.frame,
+                handle_policy: HandlePolicy::FollowNode,
+                curve: TrajectoryCurve::CubicBezier {
+                    controls: payload.controls,
+                },
+                timing: unmap_timing(payload.easing),
+                join_lower: None,
+                join_upper: None,
+                suspended: None,
+            });
+        }
+
+        glyph.trajectories = new_trajectories;
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::font::compiler::HoiBakeOptions;
@@ -728,5 +2811,252 @@ mod tests {
         assert!(report.generated_layers > 0);
         let compiled = project.compile().expect("compile multi-axis HOI font");
         assert_eq!(compiled.axis_tags, ["wght", "opsz"]);
+    }
+
+    #[test]
+    fn roundtrip_write_back_lilufo_json_edits_outline_width_and_preserves_hoi_and_metadata() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("HoiMeta.lilufo.json");
+        let mut initial_doc: lilufo::Document =
+            serde_json::from_str(multi_axis_hoi_lilufo_json()).expect("parse multi-axis fixture");
+        initial_doc.design_md = Some("# Preserved Design Notes\n".into());
+        initial_doc
+            .font
+            .extensions
+            .insert("com.example.custom".into(), serde_json::json!("keep-me"));
+        initial_doc.glyphs.get_mut("a").expect("glyph a").note = Some("keep glyph note".into());
+        lilufo::save_single_file(&initial_doc, &path).expect("write initial .lilufo.json");
+
+        let mut project = Project::load(&path).expect("load .lilufo.json");
+        let regular_layer = project
+            .document_sources()
+            .next()
+            .expect("default source")
+            .default_layer();
+        let tl_id = project
+            .document_layer("a", &regular_layer)
+            .expect("regular layer of a")
+            .contours()
+            .next()
+            .expect("outer contour")
+            .points()
+            .nth(3)
+            .expect("tl point")
+            .id();
+
+        project
+            .edit_document_layer("a", &regular_layer, |draft| {
+                draft.set_width(545.0)?;
+                draft.set_point_position(tl_id, kurbo::Point::new(115.0, 510.0))?;
+                Ok(())
+            })
+            .expect("edit glyph a");
+        project.save().expect("save .lilufo.json via write-back");
+
+        let saved_doc = lilufo::load_path(&path).expect("reload saved .lilufo.json");
+        let validation = lilufo::validate(&saved_doc);
+        assert!(
+            validation.ok,
+            "saved .lilufo.json must validate cleanly: {:?}",
+            validation.diagnostics
+        );
+        assert_eq!(
+            saved_doc.design_md.as_deref(),
+            Some("# Preserved Design Notes\n"),
+            "non-outline DESIGN.md must survive write-back"
+        );
+        assert_eq!(
+            saved_doc.font.extensions.get("com.example.custom"),
+            Some(&serde_json::json!("keep-me")),
+            "custom font extensions must survive write-back"
+        );
+        let saved_a = saved_doc.glyphs.get("a").expect("saved glyph a");
+        assert_eq!(
+            saved_a.note.as_deref(),
+            Some("keep glyph note"),
+            "glyph note must survive write-back"
+        );
+        assert!(
+            (saved_a.origin.width - 545.0).abs() < 1e-6,
+            "edited origin width must persist: got {}",
+            saved_a.origin.width
+        );
+        assert_eq!(
+            saved_a.trajectories, initial_doc.glyphs["a"].trajectories,
+            "untouched HOI trajectory must be preserved losslessly"
+        );
+
+        let reopened = Project::load(&path).expect("reopen saved .lilufo.json");
+        let reopened_layer = reopened
+            .document_sources()
+            .next()
+            .expect("reopened source")
+            .default_layer();
+        let reopened_a = reopened
+            .document_layer("a", &reopened_layer)
+            .expect("reopened glyph a");
+        assert!(
+            (reopened_a.width() - 545.0).abs() < 1e-6,
+            "reopened width must match saved width"
+        );
+        let reopened_tl = reopened_a
+            .contours()
+            .next()
+            .expect("reopened outer contour")
+            .points()
+            .nth(3)
+            .expect("reopened tl point")
+            .position();
+        assert!(
+            (reopened_tl.x - 115.0).abs() < 1e-4 && (reopened_tl.y - 510.0).abs() < 1e-4,
+            "edited contour point must round-trip: got {reopened_tl:?}"
+        );
+        let reopened_hoi = reopened
+            .hoi_trajectories()
+            .expect("reopened HOI trajectories");
+        assert_eq!(
+            reopened_hoi.len(),
+            2,
+            "reopened multi-axis HOI must keep both opsz slices"
+        );
+    }
+
+    #[test]
+    fn roundtrip_write_back_lilufo_directory_updates_outline_width_kerning_and_hoi() {
+        use crate::font::canonical_metadata::KerningParticipant;
+        use crate::font::model::hoi_trajectories::HoiEasing;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().join("HoiDir.lilufo");
+        let initial_doc: lilufo::Document =
+            serde_json::from_str(multi_axis_hoi_lilufo_json()).expect("parse fixture");
+        lilufo::save_dir(&initial_doc, &dir).expect("save initial .lilufo directory");
+
+        let mut project = Project::load(&dir).expect("load .lilufo directory");
+        let regular_source = project.document_sources().next().expect("regular source");
+        let regular_source_id = regular_source.id();
+        let regular_layer = regular_source.default_layer();
+        let bl_id = project
+            .document_layer("a", &regular_layer)
+            .expect("regular layer")
+            .contours()
+            .next()
+            .expect("outer contour")
+            .points()
+            .next()
+            .expect("bl point")
+            .id();
+
+        project
+            .edit_document_layer("a", &regular_layer, |draft| {
+                draft.set_width(530.0)?;
+                draft.set_point_position(bl_id, kurbo::Point::new(90.0, 12.0))?;
+                Ok(())
+            })
+            .expect("edit outline and width");
+
+        project
+            .edit_document_source_metadata(regular_source_id, |draft| {
+                let mut metadata = draft.font_metadata().clone();
+                metadata
+                    .set_kerning_pair(
+                        KerningParticipant::glyph("a").expect("left glyph"),
+                        KerningParticipant::glyph("a").expect("right glyph"),
+                        Some(-24.0),
+                    )
+                    .expect("set kerning pair");
+                draft.set_font_metadata(metadata);
+                Ok(())
+            })
+            .expect("edit kerning");
+
+        let mut records = project.hoi_trajectories().expect("read bridged HOI");
+        assert_eq!(records.len(), 2, "expected 2 bridged HOI records");
+        records[0].controls[0][1] = 140.0;
+        records[0].controls[1][1] = 140.0;
+        records[0].easing = HoiEasing::EaseInOut;
+        project
+            .set_hoi_trajectories(&records)
+            .expect("install edited HOI");
+
+        project
+            .save()
+            .expect("save .lilufo directory via write-back");
+
+        let saved_doc = lilufo::load_path(&dir).expect("reload saved .lilufo directory");
+        let validation = lilufo::validate(&saved_doc);
+        assert!(
+            validation.ok,
+            "saved .lilufo directory must validate cleanly: {:?}",
+            validation.diagnostics
+        );
+        let saved_a = saved_doc.glyphs.get("a").expect("saved glyph a");
+        assert!(
+            (saved_a.origin.width - 530.0).abs() < 1e-6,
+            "saved directory width must be 530"
+        );
+        assert!(
+            saved_a.trajectories.iter().any(|traj| {
+                traj.frame == lilufo::model::hoi::TrajectoryFrame::Chord
+                    && traj.timing
+                        == lilufo::model::hoi::TrajectoryTiming::Preset("ease_in_out".into())
+            }),
+            "edited HOI trajectory must round-trip as Chord frame with ease_in_out timing: {:?}",
+            saved_a.trajectories
+        );
+        assert!(
+            saved_doc.kerning.values().any(|table| {
+                table
+                    .pairs
+                    .iter()
+                    .any(|pair| pair.0 == "a" && pair.1 == "a")
+            }),
+            "edited kerning pair must persist into .lilufo directory"
+        );
+
+        let reopened = Project::load(&dir).expect("reopen saved .lilufo directory");
+        let reopened_source = reopened.document_sources().next().expect("reopened source");
+        let reopened_a = reopened
+            .document_layer("a", &reopened_source.default_layer())
+            .expect("reopened glyph a");
+        assert!(
+            (reopened_a.width() - 530.0).abs() < 1e-6,
+            "reopened directory width must match"
+        );
+        let reopened_bl = reopened_a
+            .contours()
+            .next()
+            .expect("contour")
+            .points()
+            .next()
+            .expect("bl point")
+            .position();
+        assert!(
+            (reopened_bl.x - 90.0).abs() < 1e-4 && (reopened_bl.y - 12.0).abs() < 1e-4,
+            "reopened directory point must match: got {reopened_bl:?}"
+        );
+        let reopened_records = reopened.hoi_trajectories().expect("reopened directory HOI");
+        assert!(
+            reopened_records.iter().any(|rec| {
+                rec.easing == HoiEasing::EaseInOut
+                    && (rec.controls[0][1] - 140.0).abs() < 1e-2
+                    && (rec.controls[1][1] - 140.0).abs() < 1e-2
+            }),
+            "edited HOI controls and easing must survive directory round-trip: {reopened_records:?}"
+        );
+
+        // Also exercise the direct `write_back(source, working)` API on a `.lilufo/` directory.
+        let direct_dir = temp.path().join("Direct.lilufo");
+        lilufo::save_dir(&initial_doc, &direct_dir).expect("save direct target dir");
+        let working_dir = temp.path().join("working");
+        let report = lilufo::export_designspace_masters_only(&saved_doc, None, &working_dir)
+            .expect("export working copy");
+        super::write_back(&direct_dir, &report.designspace_path)
+            .expect("direct write_back to .lilufo directory");
+        let direct_reloaded = lilufo::load_path(&direct_dir).expect("reload direct target dir");
+        assert!(
+            (direct_reloaded.glyphs["a"].origin.width - 530.0).abs() < 1e-6,
+            "direct write_back must persist edited width"
+        );
     }
 }

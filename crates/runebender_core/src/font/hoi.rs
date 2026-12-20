@@ -19,7 +19,7 @@ use super::model::designspace::{AxisId, CanonicalAxis};
 use super::model::hoi_trajectories::{HoiAxis, HoiEasing, HoiEndpoint, HoiTrajectory};
 use super::project::Project;
 use super::variable::LayerId;
-use super::{LayerPointType, LayerView, PointId};
+use super::{ContourView, LayerPointType, LayerView, PointId};
 
 /// One orthogonal axis slice `(orthogonal_coords, sorted_axis_sources)` for a glyph.
 pub(in crate::font) type HoiSlice = (Vec<(AxisId, f64)>, Vec<(LayerId, f64)>);
@@ -94,7 +94,49 @@ fn topology(layer: LayerView<'_>) -> Result<Vec<Vec<char>>, String> {
     Ok(contours)
 }
 
+fn contour_winding_sign(contour: ContourView<'_>) -> i8 {
+    let points: Vec<_> = contour.points().map(|point| point.position()).collect();
+    if points.len() < 3 {
+        return 0;
+    }
+    let mut area2 = 0.0_f64;
+    for index in 0..points.len() {
+        let a = points[index];
+        let b = points[(index + 1) % points.len()];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    if area2 > 1e-6 {
+        1
+    } else if area2 < -1e-6 {
+        -1
+    } else {
+        0
+    }
+}
+
+/// Hash contour topology, winding direction, point roles, and source identifiers without raw coordinates.
 fn outline_fingerprint(layer: LayerView<'_>) -> Result<String, String> {
+    let outline: Vec<_> = layer
+        .contours()
+        .map(|contour| {
+            (
+                contour.source_identifier(),
+                contour.is_closed(),
+                contour.is_hyper(),
+                contour_winding_sign(contour),
+                contour
+                    .points()
+                    .map(|point| (point.source_identifier(), role(point.point_type())))
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    let bytes = serde_json::to_vec(&outline).map_err(|error| error.to_string())?;
+    Ok(format!("{:x}", Sha256::digest(bytes)))
+}
+
+/// Legacy v1 coordinate-inclusive fingerprint kept so previously saved records still bind on load.
+fn legacy_outline_fingerprint(layer: LayerView<'_>) -> Result<String, String> {
     let outline: Vec<_> = layer
         .contours()
         .map(|contour| {
@@ -354,8 +396,10 @@ impl Project {
 
     /// Resolve a record to this session's identities, refusing stale or ambiguous correspondence.
     ///
-    /// Version 1 conservatively invalidates a record after any endpoint outline or axis change.
-    /// Reordering never retargets a stored point index to a different node.
+    /// Point coordinate nudges that preserve contour topology, winding, and node identities keep
+    /// the trajectory active and re-anchored to the updated master positions.
+    /// Topology breaks, contour reversals, identity changes, or axis/location changes suspend the
+    /// record rather than retargeting a stored point index to a different node.
     pub fn bind_hoi_trajectory(
         &self,
         record: &HoiTrajectory,
@@ -389,26 +433,40 @@ impl Project {
         let lower = layer_id(&record.lower)?;
         let upper = layer_id(&record.upper)?;
         let (lo, hi) = self.hoi_interval(&record.glyph, axis, &lower, &upper)?;
-        let resolve = |endpoint: &HoiEndpoint,
-                       layer: &LayerId,
-                       location|
-         -> Result<PointId, String> {
-            let current = self.capture_hoi_endpoint(
-                &record.glyph,
-                layer,
-                location,
-                endpoint.contour,
-                endpoint.point,
-            )?;
-            if current != *endpoint {
-                return Err("HOI endpoint drawing, topology, identity, or location changed; record suspended".into());
-            }
-            self.document_layer(&record.glyph, layer)
-                .and_then(|layer| layer.contours().nth(endpoint.contour))
-                .and_then(|contour| contour.points().nth(endpoint.point))
-                .map(|point| point.id())
-                .ok_or_else(|| "HOI point is missing".into())
-        };
+        let resolve =
+            |endpoint: &HoiEndpoint, layer: &LayerId, location| -> Result<PointId, String> {
+                let current = self.capture_hoi_endpoint(
+                    &record.glyph,
+                    layer,
+                    location,
+                    endpoint.contour,
+                    endpoint.point,
+                )?;
+                let layer_view = self
+                    .document_layer(&record.glyph, layer)
+                    .ok_or_else(|| "HOI glyph layer is missing".to_owned())?;
+                let same_address = current.source == endpoint.source
+                    && current.layer == endpoint.layer
+                    && current.location == endpoint.location
+                    && current.contour == endpoint.contour
+                    && current.point == endpoint.point
+                    && current.contour_identifier == endpoint.contour_identifier
+                    && current.point_identifier == endpoint.point_identifier;
+                let same_topology = current.outline_sha256 == endpoint.outline_sha256
+                    || legacy_outline_fingerprint(layer_view)? == endpoint.outline_sha256;
+                if !same_address || !same_topology {
+                    return Err(
+                        "HOI endpoint topology, identity, or location changed; record suspended"
+                            .into(),
+                    );
+                }
+                layer_view
+                    .contours()
+                    .nth(endpoint.contour)
+                    .and_then(|contour| contour.points().nth(endpoint.point))
+                    .map(|point| point.id())
+                    .ok_or_else(|| "HOI point is missing".into())
+            };
         Ok(BoundHoiTrajectory {
             axis: axis.id(),
             lower_point: resolve(&record.lower, &lower, lo)?,
@@ -506,3 +564,130 @@ mod tests;
 #[cfg(test)]
 #[path = "hoi/evaluation_tests.rs"]
 mod evaluation_tests;
+
+#[cfg(test)]
+mod resilience_tests {
+    use super::tests::{fixture, record};
+    use crate::font::var_model::Location;
+    use crate::font::variable::GlyphLayerAddress;
+
+    #[test]
+    fn point_nudge_keeps_hoi_trajectory_active_and_reanchored() {
+        let mut memory = fixture();
+        let mut curve = record(&memory.project, "box", 1, 2, 0);
+        curve.controls[0][1] += 120.0;
+        curve.controls[1][1] += 80.0;
+        let bound = memory
+            .project
+            .bind_hoi_trajectory(&curve)
+            .expect("initial HOI binding");
+        memory
+            .project
+            .set_hoi_trajectories(std::slice::from_ref(&curve))
+            .expect("install HOI curve");
+
+        let other_point = memory
+            .project
+            .document_layer("box", &bound.lower_layer)
+            .expect("lower layer")
+            .contours()
+            .next()
+            .expect("contour")
+            .points()
+            .nth(1)
+            .expect("second point")
+            .id();
+
+        let address = GlyphLayerAddress {
+            glyph: "box".into(),
+            layer: bound.lower_layer,
+        };
+        let mut edit = memory
+            .project
+            .begin_document_layer_transaction(&address)
+            .expect("begin edit");
+        edit.draft_mut()
+            .set_point_position(bound.lower_point, kurbo::Point::new(405.0, 290.0))
+            .expect("nudge tracked point");
+        edit.draft_mut()
+            .set_point_position(other_point, kurbo::Point::new(395.0, 425.0))
+            .expect("nudge sibling point");
+        memory
+            .project
+            .commit_document_layer_transaction(edit)
+            .expect("commit nudge");
+
+        assert!(
+            memory.project.bind_hoi_trajectory(&curve).is_ok(),
+            "coordinate nudges preserving topology must keep HOI active"
+        );
+        let geom = memory
+            .project
+            .hoi_curve_points(&curve)
+            .expect("re-anchored HOI curve points");
+        assert_eq!(
+            geom[0],
+            kurbo::Point::new(405.0, 290.0),
+            "HOI curve start must re-anchor to nudged master position"
+        );
+
+        let mid = Location::from([("Weight".into(), 0.37)]);
+        assert!(
+            memory
+                .project
+                .try_interpolated_layer_at("box", &mid)
+                .is_ok(),
+            "interpolated preview must remain evaluable after point nudge"
+        );
+        assert!(
+            memory.project.babelfont_snapshot().is_ok(),
+            "variable export snapshot must remain evaluable after point nudge"
+        );
+    }
+
+    #[test]
+    fn topology_break_still_suspends_hoi_trajectory() {
+        let mut memory = fixture();
+        let curve = record(&memory.project, "box", 1, 2, 0);
+        let bound = memory
+            .project
+            .bind_hoi_trajectory(&curve)
+            .expect("initial box binding");
+        memory
+            .project
+            .set_hoi_trajectories(std::slice::from_ref(&curve))
+            .expect("install box curve");
+
+        let last_point = memory
+            .project
+            .document_layer("box", &bound.lower_layer)
+            .expect("box lower layer")
+            .contours()
+            .next()
+            .expect("box contour")
+            .points()
+            .nth(3)
+            .expect("fourth box point")
+            .id();
+        let address = GlyphLayerAddress {
+            glyph: "box".into(),
+            layer: bound.lower_layer,
+        };
+        let mut edit = memory
+            .project
+            .begin_document_layer_transaction(&address)
+            .expect("begin delete edit");
+        edit.draft_mut()
+            .delete_points(&[last_point])
+            .expect("delete point");
+        memory
+            .project
+            .commit_document_layer_transaction(edit)
+            .expect("commit delete");
+
+        assert!(
+            memory.project.bind_hoi_trajectory(&curve).is_err(),
+            "deleting a point must suspend the HOI trajectory"
+        );
+    }
+}

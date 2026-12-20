@@ -529,6 +529,7 @@ impl CompiledFont {
         } else if smart_components {
             varc::flatten_components(&mut font)?;
         }
+        source::decompose_corner_components(&mut font)?;
         let features = std::mem::take(&mut font.features);
         let names = font
             .glyphs
@@ -767,6 +768,7 @@ impl Project {
         let mut font = self.source_snapshot_with_features(feature_text, true)?;
         self.propagate_component_anchors(&mut font);
         self.bake_hoi_snapshot(&mut font, HoiBakeOptions::default())?;
+        source::decompose_corner_components(&mut font)?;
         Ok(font)
     }
 
@@ -996,6 +998,13 @@ impl Project {
         let glyph_data = format
             .filter(|source| source.has_glyphs_metadata_projection())
             .map(|_| glyphs_reader::glyphdata::GlyphData::default());
+        let mut corner_components: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<
+                String,
+                Vec<super::model::corner_components::CornerComponent>,
+            >,
+        > = std::collections::BTreeMap::new();
         for glyph in &mut font.glyphs.0 {
             if let Some(name) = format.and_then(|source| source.production_name(&glyph.name)) {
                 glyph.production_name = Some(name.into());
@@ -1007,6 +1016,7 @@ impl Project {
                 .glyphs
                 .get(glyph.name.as_str())
                 .ok_or_else(|| format!("unknown glyph {}", glyph.name))?;
+            let glyph_name = glyph.name.to_string();
             let mut has_source = false;
             for (id, key, sparse) in &source_layers {
                 let Some(preserved) = records.layers.get(id) else {
@@ -1015,7 +1025,16 @@ impl Project {
                 has_source = true;
                 if let Some(layer) = glyph.get_layer_mut(key) {
                     let view = super::LayerView::new(layer, preserved);
-                    vertical::set_layer_metrics(layer, view.height(), view.vertical_origin())?;
+                    let height = view.height();
+                    let vertical_origin = view.vertical_origin();
+                    let corners = view.corner_components();
+                    vertical::set_layer_metrics(layer, height, vertical_origin)?;
+                    if !corners.is_empty() {
+                        corner_components
+                            .entry(glyph_name.clone())
+                            .or_default()
+                            .insert(key.clone(), corners);
+                    }
                     if let Some(location) = sparse {
                         layer.location = Some(location.clone());
                     }
@@ -1053,6 +1072,7 @@ impl Project {
                 )?;
             }
         }
+        source::attach_corner_components(&mut font, &corner_components)?;
         if self.variable.glyphs.values().any(|glyph| {
             glyph
                 .layers

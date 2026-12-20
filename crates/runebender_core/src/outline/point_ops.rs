@@ -367,6 +367,147 @@ pub(crate) fn interpolated_nudge_positions(
         .collect()
 }
 
+/// Constrain a drag `delta` to horizontal or vertical motion, or to 45-degree multiples when
+/// `allow_diagonal` is `true`.
+///
+/// Non-finite inputs are returned unchanged.
+pub fn constrain_delta_axis(delta: kurbo::Vec2, allow_diagonal: bool) -> kurbo::Vec2 {
+    if !delta.x.is_finite() || !delta.y.is_finite() {
+        return delta;
+    }
+    let ax = delta.x.abs();
+    let ay = delta.y.abs();
+    if !allow_diagonal {
+        return if ax >= ay {
+            kurbo::Vec2::new(delta.x, 0.0)
+        } else {
+            kurbo::Vec2::new(0.0, delta.y)
+        };
+    }
+    // `tan(22.5°) = sqrt(2) - 1` splits each quadrant into horizontal, 45°, and vertical sectors.
+    let tan_22_5 = std::f64::consts::SQRT_2 - 1.0;
+    if ay <= ax * tan_22_5 {
+        kurbo::Vec2::new(delta.x, 0.0)
+    } else if ax <= ay * tan_22_5 {
+        kurbo::Vec2::new(0.0, delta.y)
+    } else {
+        let diag = 0.5 * (ax + ay);
+        kurbo::Vec2::new(diag.copysign(delta.x), diag.copysign(delta.y))
+    }
+}
+
+/// One active visual alignment guide triggered during a smart-snap drag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SnapGuide {
+    /// `true` for a horizontal guide (`y = coord`); `false` for a vertical guide (`x = coord`).
+    pub horizontal: bool,
+    /// Design-space coordinate of the guide along its snapped axis.
+    pub coord: f64,
+    /// Optional label describing the snapped metric or guide.
+    pub label: Option<String>,
+}
+
+/// Optional design-space alignment targets consulted by [`smart_snap_delta`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SmartSnapTargets {
+    /// Named horizontal metric lines (`(y, label)`), such as baseline, x-height, cap height,
+    /// ascender, descender, or alignment zones.
+    pub horizontal_metrics: Vec<(f64, String)>,
+    /// Vertical guideline x-coordinates in design units.
+    pub guide_xs: Vec<f64>,
+    /// Horizontal guideline y-coordinates in design units.
+    pub guide_ys: Vec<f64>,
+    /// Unselected on-curve points whose x or y coordinates act as alignment targets.
+    pub align_points: Vec<kurbo::Point>,
+}
+
+/// Snap `anchor + raw_delta` independently on x and y to the nearest target within `tolerance`
+/// design units.
+///
+/// Returns the adjusted drag delta and every triggered [`SnapGuide`] for canvas overlay drawing.
+/// When two targets tie in distance on the horizontal axis, named metrics take precedence over
+/// guidelines and unselected points.
+/// Non-finite inputs or a non-positive `tolerance` return `raw_delta` unchanged with no guides.
+pub fn smart_snap_delta(
+    anchor: kurbo::Point,
+    raw_delta: kurbo::Vec2,
+    targets: &SmartSnapTargets,
+    tolerance: f64,
+) -> (kurbo::Vec2, Vec<SnapGuide>) {
+    if !anchor.x.is_finite()
+        || !anchor.y.is_finite()
+        || !raw_delta.x.is_finite()
+        || !raw_delta.y.is_finite()
+        || !tolerance.is_finite()
+        || tolerance <= 0.0
+    {
+        return (raw_delta, Vec::new());
+    }
+
+    let candidate = anchor + raw_delta;
+    let mut best_x: Option<(f64, f64)> = None;
+    let mut consider_x = |coord: f64| {
+        if !coord.is_finite() {
+            return;
+        }
+        let dist = (coord - candidate.x).abs();
+        if dist <= tolerance && best_x.is_none_or(|(best_dist, _)| dist < best_dist) {
+            best_x = Some((dist, coord));
+        }
+    };
+    for &x in &targets.guide_xs {
+        consider_x(x);
+    }
+    for point in &targets.align_points {
+        consider_x(point.x);
+    }
+
+    let mut best_y: Option<(f64, f64, Option<String>)> = None;
+    let mut consider_y = |coord: f64, label: Option<&str>| {
+        if !coord.is_finite() {
+            return;
+        }
+        let dist = (coord - candidate.y).abs();
+        if dist <= tolerance
+            && best_y
+                .as_ref()
+                .is_none_or(|(best_dist, _, _)| dist < *best_dist)
+        {
+            let label = label.filter(|text| !text.is_empty()).map(str::to_owned);
+            best_y = Some((dist, coord, label));
+        }
+    };
+    for (y, label) in &targets.horizontal_metrics {
+        consider_y(*y, Some(label.as_str()));
+    }
+    for &y in &targets.guide_ys {
+        consider_y(y, None);
+    }
+    for point in &targets.align_points {
+        consider_y(point.y, None);
+    }
+
+    let mut delta = raw_delta;
+    let mut guides = Vec::new();
+    if let Some((_, snap_x)) = best_x {
+        delta.x = snap_x - anchor.x;
+        guides.push(SnapGuide {
+            horizontal: false,
+            coord: snap_x,
+            label: None,
+        });
+    }
+    if let Some((_, snap_y, label)) = best_y {
+        delta.y = snap_y - anchor.y;
+        guides.push(SnapGuide {
+            horizontal: true,
+            coord: snap_y,
+            label,
+        });
+    }
+    (delta, guides)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -592,5 +733,139 @@ mod tests {
             false,
         );
         assert_eq!(at(&multiple_result, 2), at(&primary_result, 2));
+    }
+
+    #[test]
+    fn constrain_delta_axis_locks_orthogonal_and_diagonal_sectors() {
+        assert_eq!(
+            constrain_delta_axis(kurbo::Vec2::new(12.0, 5.0), false),
+            kurbo::Vec2::new(12.0, 0.0)
+        );
+        assert_eq!(
+            constrain_delta_axis(kurbo::Vec2::new(-3.0, -14.0), false),
+            kurbo::Vec2::new(0.0, -14.0)
+        );
+        assert_eq!(
+            constrain_delta_axis(kurbo::Vec2::new(5.0, 5.0), false),
+            kurbo::Vec2::new(5.0, 0.0)
+        );
+        assert_eq!(
+            constrain_delta_axis(kurbo::Vec2::ZERO, true),
+            kurbo::Vec2::ZERO
+        );
+        // Shallow angle stays horizontal, steep angle stays vertical, mid-quadrant snaps to 45°.
+        assert_eq!(
+            constrain_delta_axis(kurbo::Vec2::new(10.0, 3.0), true),
+            kurbo::Vec2::new(10.0, 0.0)
+        );
+        assert_eq!(
+            constrain_delta_axis(kurbo::Vec2::new(2.0, -10.0), true),
+            kurbo::Vec2::new(0.0, -10.0)
+        );
+        assert_eq!(
+            constrain_delta_axis(kurbo::Vec2::new(10.0, 8.0), true),
+            kurbo::Vec2::new(9.0, 9.0)
+        );
+        assert_eq!(
+            constrain_delta_axis(kurbo::Vec2::new(-10.0, 6.0), true),
+            kurbo::Vec2::new(-8.0, 8.0)
+        );
+        assert_eq!(
+            constrain_delta_axis(kurbo::Vec2::new(7.0, -7.0), true),
+            kurbo::Vec2::new(7.0, -7.0)
+        );
+    }
+
+    #[test]
+    fn smart_snap_delta_snaps_axes_independently_with_guides() {
+        let targets = SmartSnapTargets {
+            horizontal_metrics: vec![
+                (0.0, "baseline".to_owned()),
+                (500.0, "x-height".to_owned()),
+                (700.0, "cap-height".to_owned()),
+            ],
+            guide_xs: vec![120.0],
+            guide_ys: vec![250.0],
+            align_points: vec![
+                kurbo::Point::new(300.0, 700.0),
+                kurbo::Point::new(300.0, 502.0),
+            ],
+        };
+
+        // Snaps y to x-height while leaving x unsnapped.
+        let anchor = kurbo::Point::new(40.0, 480.0);
+        let (delta, guides) = smart_snap_delta(anchor, kurbo::Vec2::new(15.0, 18.0), &targets, 5.0);
+        assert_eq!(delta, kurbo::Vec2::new(15.0, 20.0));
+        assert_eq!(
+            guides,
+            vec![SnapGuide {
+                horizontal: true,
+                coord: 500.0,
+                label: Some("x-height".to_owned()),
+            }]
+        );
+
+        // Snaps both x (vertical guide) and y (named metric on an exact tie with an align point).
+        let (delta, guides) = smart_snap_delta(
+            kurbo::Point::new(100.0, 680.0),
+            kurbo::Vec2::new(17.5, 22.0),
+            &targets,
+            4.0,
+        );
+        assert_eq!(delta, kurbo::Vec2::new(20.0, 20.0));
+        assert_eq!(
+            guides,
+            vec![
+                SnapGuide {
+                    horizontal: false,
+                    coord: 120.0,
+                    label: None,
+                },
+                SnapGuide {
+                    horizontal: true,
+                    coord: 700.0,
+                    label: Some("cap-height".to_owned()),
+                },
+            ]
+        );
+
+        // Closer unselected point wins over a farther horizontal metric within tolerance.
+        let (delta, guides) = smart_snap_delta(
+            kurbo::Point::new(290.0, 490.0),
+            kurbo::Vec2::new(8.0, 11.5),
+            &targets,
+            5.0,
+        );
+        assert_eq!(delta, kurbo::Vec2::new(10.0, 12.0));
+        assert_eq!(
+            guides,
+            vec![
+                SnapGuide {
+                    horizontal: false,
+                    coord: 300.0,
+                    label: None,
+                },
+                SnapGuide {
+                    horizontal: true,
+                    coord: 502.0,
+                    label: None,
+                },
+            ]
+        );
+
+        // Out of tolerance or non-positive tolerance returns raw_delta with no guides.
+        let raw = kurbo::Vec2::new(10.0, 10.0);
+        let (unsnapped, empty) =
+            smart_snap_delta(kurbo::Point::new(50.0, 50.0), raw, &targets, 5.0);
+        assert_eq!(unsnapped, raw);
+        assert!(empty.is_empty());
+        let (disabled, empty) = smart_snap_delta(
+            kurbo::Point::new(119.0, 499.0),
+            kurbo::Vec2::ZERO,
+            &targets,
+            0.0,
+        );
+        assert_eq!(disabled, kurbo::Vec2::ZERO);
+        assert!(empty.is_empty());
     }
 }

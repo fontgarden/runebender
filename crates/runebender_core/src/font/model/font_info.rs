@@ -40,6 +40,88 @@ impl CanonicalGuideline {
             is_global,
         }
     }
+
+    /// Convert a canonical guideline back to a Norad UFO guideline at the format boundary.
+    pub(in crate::font) fn to_norad(&self) -> Option<norad::Guideline> {
+        if self.x.is_some_and(|v| !v.is_finite())
+            || self.y.is_some_and(|v| !v.is_finite())
+            || !self.angle.is_finite()
+        {
+            return None;
+        }
+        let line = match (self.x, self.y) {
+            (None, Some(y)) => norad::Line::Horizontal(y),
+            (Some(x), None) => norad::Line::Vertical(x),
+            (Some(x), Some(y)) => norad::Line::Angle {
+                x,
+                y,
+                degrees: self.angle.rem_euclid(360.0),
+            },
+            (None, None) => return None,
+        };
+        let name = match self.name.as_deref() {
+            Some(text) if !text.is_empty() => Some(norad::Name::new(text).ok()?),
+            Some(_) | None => None,
+        };
+        Some(norad::Guideline::new(line, name, None, None))
+    }
+
+    /// Update a Norad UFO guideline's geometry in place, returning whether it changed.
+    pub(in crate::font) fn update_norad_line(
+        guideline: &mut norad::Guideline,
+        x: Option<f64>,
+        y: Option<f64>,
+        angle: Option<f64>,
+    ) -> bool {
+        if x.is_some_and(|v| !v.is_finite())
+            || y.is_some_and(|v| !v.is_finite())
+            || angle.is_some_and(|v| !v.is_finite())
+        {
+            return false;
+        }
+        let next_line = match guideline.line {
+            norad::Line::Horizontal(old_y) => {
+                let new_y = y.unwrap_or(old_y);
+                let new_angle = angle.map(|deg| deg.rem_euclid(360.0));
+                if x.is_none() && new_angle.is_none_or(|deg| deg == 0.0) {
+                    norad::Line::Horizontal(new_y)
+                } else {
+                    norad::Line::Angle {
+                        x: x.unwrap_or(0.0),
+                        y: new_y,
+                        degrees: new_angle.unwrap_or(0.0),
+                    }
+                }
+            }
+            norad::Line::Vertical(old_x) => {
+                let new_x = x.unwrap_or(old_x);
+                let new_angle = angle.map(|deg| deg.rem_euclid(360.0));
+                if y.is_none() && new_angle.is_none_or(|deg| deg == 90.0) {
+                    norad::Line::Vertical(new_x)
+                } else {
+                    norad::Line::Angle {
+                        x: new_x,
+                        y: y.unwrap_or(0.0),
+                        degrees: new_angle.unwrap_or(90.0),
+                    }
+                }
+            }
+            norad::Line::Angle {
+                x: old_x,
+                y: old_y,
+                degrees: old_degrees,
+            } => norad::Line::Angle {
+                x: x.unwrap_or(old_x),
+                y: y.unwrap_or(old_y),
+                degrees: angle.map_or(old_degrees, |deg| deg.rem_euclid(360.0)),
+            },
+        };
+        if guideline.line == next_line {
+            return false;
+        }
+        guideline.line = next_line;
+        true
+    }
 }
 
 /// Human-readable and OpenType name strings used by the current compiler.

@@ -3,10 +3,13 @@
 
 //! Complete the Babelfont IR source with UFO classes, instance names and Designspace substitutions.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc;
 
 use super::metadata::{FONT_INFO_OVERRIDES_KEY, FontInfoOverrides};
+use crate::font::model::corner_components::{
+    CornerAlignment, CornerComponent, CornerComponentKind,
+};
 use babelfont::convertors::fontir::{BabelfontIrSource, CompilationOptions};
 use fontdrasil::{coords::NormalizedLocation, orchestration::Work, types::GlyphName};
 use fontir::{
@@ -15,6 +18,7 @@ use fontir::{
     orchestration::{Context, Flags, IrWork, WorkId},
     source::Source,
 };
+use kurbo::{Affine, Point, Vec2};
 use write_fonts::{
     tables::{gdef::GlyphClassDef, os2::SelectionFlags},
     types::NameId,
@@ -61,6 +65,361 @@ pub(super) fn global_metrics_at(
 pub(super) const VARIATIONS_KEY: &str = "com.runebender.compiler.featureVariations";
 pub(super) const STATIC_RULES_KEY: &str = "com.runebender.compiler.staticRules";
 pub(super) const INSTANCE_STYLE_KEY: &str = "com.runebender.compiler.instanceStyle";
+pub(super) const CORNER_COMPONENTS_KEY: &str = "com.runebender.compiler.cornerComponents";
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+enum CompilerCornerKind {
+    Corner,
+    Cap,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+enum CompilerCornerAlignment {
+    Left,
+    Right,
+    Center,
+    Unaligned,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+struct CompilerCornerComponent {
+    name: String,
+    kind: CompilerCornerKind,
+    contour_index: usize,
+    point_index: usize,
+    scale: (f64, f64),
+    alignment: CompilerCornerAlignment,
+}
+
+impl From<&CornerComponent> for CompilerCornerComponent {
+    fn from(item: &CornerComponent) -> Self {
+        Self {
+            name: item.name.clone(),
+            kind: match item.kind {
+                CornerComponentKind::Corner => CompilerCornerKind::Corner,
+                CornerComponentKind::Cap => CompilerCornerKind::Cap,
+            },
+            contour_index: item.contour_index,
+            point_index: item.point_index,
+            scale: item.scale,
+            alignment: match item.alignment {
+                CornerAlignment::Left => CompilerCornerAlignment::Left,
+                CornerAlignment::Right => CompilerCornerAlignment::Right,
+                CornerAlignment::Center => CompilerCornerAlignment::Center,
+                CornerAlignment::Unaligned => CompilerCornerAlignment::Unaligned,
+            },
+        }
+    }
+}
+
+type CornerComponentMap = BTreeMap<String, BTreeMap<String, Vec<CompilerCornerComponent>>>;
+
+/// Attach serialized corner and cap component metadata to a compiler snapshot.
+pub(super) fn attach_corner_components(
+    font: &mut babelfont::Font,
+    attachments: &BTreeMap<String, BTreeMap<String, Vec<CornerComponent>>>,
+) -> Result<(), String> {
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    let encoded: CornerComponentMap = attachments
+        .iter()
+        .map(|(glyph, layers)| {
+            let layer_map = layers
+                .iter()
+                .map(|(layer_key, items)| {
+                    (
+                        layer_key.clone(),
+                        items.iter().map(CompilerCornerComponent::from).collect(),
+                    )
+                })
+                .collect();
+            (glyph.clone(), layer_map)
+        })
+        .collect();
+    font.format_specific.insert(
+        CORNER_COMPONENTS_KEY.into(),
+        serde_json::to_value(encoded).map_err(|error| error.to_string())?,
+    );
+    Ok(())
+}
+
+/// Auto-decompose attached corner and cap components into each layer's paths for compilation.
+///
+/// This runs before unexported `_corner.*` and `_cap.*` base glyphs are stripped from `font`.
+/// Each master evaluates its own matching base layer so variable fonts interpolate smoothly.
+pub(super) fn decompose_corner_components(font: &mut babelfont::Font) -> Result<(), String> {
+    let Some(raw) = font.format_specific.remove(CORNER_COMPONENTS_KEY) else {
+        return Ok(());
+    };
+    let attachments: CornerComponentMap =
+        serde_json::from_value(raw).map_err(|error| error.to_string())?;
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    let default_master_id = font.default_master().map(|master| master.id.clone());
+    let mut additions: Vec<(usize, usize, Vec<babelfont::Path>)> = Vec::new();
+    for (glyph_index, glyph) in font.glyphs.iter().enumerate() {
+        let Some(layer_map) = attachments.get(glyph.name.as_str()) else {
+            continue;
+        };
+        let default_layer_items = default_master_id.as_deref().and_then(|master_id| {
+            glyph
+                .layers
+                .iter()
+                .find(|layer| {
+                    !layer.is_background
+                        && matches!(
+                            &layer.master,
+                            babelfont::LayerType::DefaultForMaster(id) if id == master_id
+                        )
+                })
+                .and_then(|layer| layer.id.as_deref())
+                .and_then(|id| layer_map.get(id))
+        });
+        for (layer_index, host_layer) in glyph.layers.iter().enumerate() {
+            if host_layer.is_background {
+                continue;
+            }
+            let items = host_layer
+                .id
+                .as_deref()
+                .and_then(|id| layer_map.get(id))
+                .or_else(|| {
+                    host_layer
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("runebender-hoi-sample-"))
+                        .then_some(default_layer_items)
+                        .flatten()
+                });
+            let Some(items) = items else {
+                continue;
+            };
+            let mut baked = Vec::new();
+            for item in items {
+                let Some(base_glyph) = font.glyphs.get(item.name.as_str()) else {
+                    continue;
+                };
+                let Some(base_layer) =
+                    resolve_corner_base_layer(base_glyph, host_layer, default_master_id.as_deref())
+                else {
+                    continue;
+                };
+                let Some(affine) =
+                    evaluate_babelfont_corner_transform(host_layer, item, base_layer)
+                else {
+                    continue;
+                };
+                let mut source_paths: Vec<babelfont::Path> = base_layer.paths().cloned().collect();
+                if base_layer.has_components() {
+                    source_paths.extend(base_layer.decomposed_components(font));
+                }
+                for path in &source_paths {
+                    baked.push(transform_babelfont_path(path, affine)?);
+                }
+            }
+            if !baked.is_empty() {
+                additions.push((glyph_index, layer_index, baked));
+            }
+        }
+    }
+    for (glyph_index, layer_index, paths) in additions {
+        font.glyphs.0[glyph_index].layers[layer_index]
+            .shapes
+            .extend(paths.into_iter().map(babelfont::Shape::Path));
+    }
+    Ok(())
+}
+
+fn resolve_corner_base_layer<'a>(
+    base_glyph: &'a babelfont::Glyph,
+    host_layer: &babelfont::Layer,
+    default_master_id: Option<&str>,
+) -> Option<&'a babelfont::Layer> {
+    if let Some(id) = host_layer.id.as_deref()
+        && let Some(layer) = base_glyph
+            .layers
+            .iter()
+            .find(|layer| !layer.is_background && layer.id.as_deref() == Some(id))
+    {
+        return Some(layer);
+    }
+    if let babelfont::LayerType::DefaultForMaster(master_id) = &host_layer.master
+        && let Some(layer) = base_glyph.layers.iter().find(|layer| {
+            !layer.is_background
+                && matches!(
+                    &layer.master,
+                    babelfont::LayerType::DefaultForMaster(id) if id == master_id
+                )
+        })
+    {
+        return Some(layer);
+    }
+    if let Some(location) = &host_layer.location
+        && let Some(layer) = base_glyph
+            .layers
+            .iter()
+            .find(|layer| !layer.is_background && layer.location.as_ref() == Some(location))
+    {
+        return Some(layer);
+    }
+    if let babelfont::LayerType::AssociatedWithMaster(master_id) = &host_layer.master
+        && let Some(layer) = base_glyph.layers.iter().find(|layer| {
+            !layer.is_background
+                && matches!(
+                    &layer.master,
+                    babelfont::LayerType::DefaultForMaster(id) if id == master_id
+                )
+        })
+    {
+        return Some(layer);
+    }
+    if host_layer
+        .id
+        .as_deref()
+        .is_some_and(|id| id.starts_with("runebender-hoi-sample-"))
+        && let Some(master_id) = default_master_id
+    {
+        return base_glyph.layers.iter().find(|layer| {
+            !layer.is_background
+                && matches!(
+                    &layer.master,
+                    babelfont::LayerType::DefaultForMaster(id) if id == master_id
+                )
+        });
+    }
+    None
+}
+
+fn evaluate_babelfont_corner_transform(
+    host: &babelfont::Layer,
+    item: &CompilerCornerComponent,
+    base: &babelfont::Layer,
+) -> Option<Affine> {
+    let contour = host.paths().nth(item.contour_index)?;
+    let pts = &contour.nodes;
+    let n = pts.len();
+    if n < 2 || item.point_index >= n {
+        return None;
+    }
+    if pts[item.point_index].nodetype == babelfont::NodeType::OffCurve {
+        return None;
+    }
+    let origin_anchor = base
+        .anchors
+        .iter()
+        .find(|anchor| anchor.name == "origin")
+        .map_or(Point::ZERO, |anchor| Point::new(anchor.x, anchor.y));
+    let host_pt = Point::new(pts[item.point_index].x, pts[item.point_index].y);
+
+    match item.kind {
+        CompilerCornerKind::Corner => {
+            let prev = (item.point_index + n - 1) % n;
+            let next = (item.point_index + 1) % n;
+            let back_in = Point::new(pts[prev].x, pts[prev].y) - host_pt;
+            let fwd_out = Point::new(pts[next].x, pts[next].y) - host_pt;
+            let d_in = normalize_or_default(back_in, Vec2::new(0.0, 1.0));
+            let d_out = normalize_or_default(fwd_out, Vec2::new(1.0, 0.0));
+            let (mut u, mut v) = match item.alignment {
+                CompilerCornerAlignment::Left => (d_out, d_in),
+                CompilerCornerAlignment::Right => (d_in, d_out),
+                CompilerCornerAlignment::Center => (d_out, Vec2::new(-d_out.y, d_out.x)),
+                CompilerCornerAlignment::Unaligned => (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0)),
+            };
+            // Avoid a degenerate transform when incoming and outgoing edges are collinear.
+            if u.cross(v).abs() < 0.05 {
+                v = Vec2::new(-u.y, u.x);
+            }
+            u *= item.scale.0;
+            v *= item.scale.1;
+            let basis = Affine::new([u.x, u.y, v.x, v.y, host_pt.x, host_pt.y]);
+            Some(basis * Affine::translate(-origin_anchor.to_vec2()))
+        }
+        CompilerCornerKind::Cap => {
+            let next_on = (1..n)
+                .map(|step| (item.point_index + step) % n)
+                .find(|&idx| pts[idx].nodetype != babelfont::NodeType::OffCurve)?;
+            let host_end = Point::new(pts[next_on].x, pts[next_on].y);
+            let span = host_end - host_pt;
+            let span_len = span.hypot();
+            if span_len < 1e-3 {
+                return None;
+            }
+            let right_anchor = base
+                .anchors
+                .iter()
+                .find(|anchor| anchor.name == "right")
+                .map_or_else(
+                    || Point::new(f64::from(base.width).max(1.0), 0.0),
+                    |anchor| Point::new(anchor.x, anchor.y),
+                );
+            let local_span = (right_anchor - origin_anchor).hypot().max(1.0);
+            let u = (span / local_span) * item.scale.0;
+            let unit_dir = span / span_len;
+            let v = Vec2::new(-unit_dir.y, unit_dir.x) * item.scale.1;
+            let basis = Affine::new([u.x, u.y, v.x, v.y, host_pt.x, host_pt.y]);
+            Some(basis * Affine::translate(-origin_anchor.to_vec2()))
+        }
+    }
+}
+
+fn normalize_or_default(v: Vec2, fallback: Vec2) -> Vec2 {
+    let len = v.hypot();
+    if len > 1e-6 { v / len } else { fallback }
+}
+
+fn transform_babelfont_path(
+    path: &babelfont::Path,
+    affine: Affine,
+) -> Result<babelfont::Path, String> {
+    let mut out = path.clone();
+    for node in &mut out.nodes {
+        let pt = affine * Point::new(node.x, node.y);
+        if !pt.x.is_finite() || !pt.y.is_finite() {
+            return Err("corner component transform produced non-finite coordinates".into());
+        }
+        node.x = pt.x;
+        node.y = pt.y;
+    }
+    if affine.determinant() < 0.0 {
+        reverse_babelfont_path(&mut out);
+    }
+    Ok(out)
+}
+
+fn reverse_babelfont_path(path: &mut babelfont::Path) {
+    if path.nodes.is_empty() {
+        return;
+    }
+    path.nodes.reverse();
+    if path.closed {
+        path.nodes.rotate_right(1);
+    }
+    let on_curve: Vec<usize> = path
+        .nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| {
+            (node.nodetype != babelfont::NodeType::OffCurve).then_some(index)
+        })
+        .collect();
+    if on_curve.is_empty() {
+        return;
+    }
+    let old_types: Vec<babelfont::NodeType> = on_curve
+        .iter()
+        .map(|&index| path.nodes[index].nodetype)
+        .collect();
+    let count = old_types.len();
+    for (position, index) in on_curve.into_iter().enumerate() {
+        path.nodes[index].nodetype = if !path.closed && position == 0 {
+            babelfont::NodeType::Move
+        } else {
+            old_types[(position + count - 1) % count]
+        };
+    }
+}
 
 pub(super) fn materialize_static_rules(bytes: &[u8]) -> Result<Vec<u8>, String> {
     use skrifa::raw::{FontRef, TableProvider as _};
@@ -147,6 +506,7 @@ impl CompilerSource {
         mut font: babelfont::Font,
         options: CompilationOptions,
     ) -> Result<Self, String> {
+        decompose_corner_components(&mut font)?;
         let configured_family =
             font.format_specific
                 .remove(CONFIGURED_FAMILY_KEY)
@@ -437,5 +797,279 @@ impl Source for CompilerSource {
     }
     fn compilation_flags(&self) -> Flags {
         self.inner.compilation_flags()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kurbo::Shape as _;
+
+    use crate::font::{
+        model::corner_components::{CornerAlignment, CornerComponent, CornerComponentKind},
+        project::{Project, SourceInput},
+        var_model::Location,
+    };
+
+    #[test]
+    fn corner_component_auto_decomposes_into_compiled_ttf() {
+        let mut font = norad::Font::new();
+        font.font_info.family_name = Some("CornerCompile".into());
+        font.font_info.style_name = Some("Regular".into());
+        font.font_info.units_per_em = Some(1000_u32.into());
+        font.font_info.ascender = Some(800.0);
+        font.font_info.descender = Some(-200.0);
+
+        let mut notdef = norad::Glyph::new(".notdef");
+        notdef.width = 500.0;
+        font.default_layer_mut().insert_glyph(notdef);
+
+        let mut host = norad::Glyph::new("I");
+        host.width = 200.0;
+        host.codepoints = ['I'].into_iter().collect();
+        host.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(50.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(150.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(150.0, 700.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(50.0, 700.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        font.default_layer_mut().insert_glyph(host);
+
+        let mut corner = norad::Glyph::new("_corner.serif");
+        corner.width = 100.0;
+        corner.contours.push(norad::Contour::new(
+            vec![
+                norad::ContourPoint::new(0.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(60.0, 0.0, norad::PointType::Line, false, None, None),
+                norad::ContourPoint::new(0.0, 80.0, norad::PointType::Line, false, None, None),
+            ],
+            None,
+        ));
+        font.default_layer_mut().insert_glyph(corner);
+
+        let mut project =
+            Project::from_source(SourceInput::from_font(font, "CornerCompile.ufo".into())).unwrap();
+        let layer_id = project
+            .document_source(project.source_id(0).unwrap())
+            .unwrap()
+            .default_layer();
+
+        let without_corner = project.compile().unwrap();
+        let base_bounds = without_corner
+            .outline("I", &[])
+            .unwrap()
+            .expect("compiled glyph I without corner")
+            .bounding_box();
+        assert!(
+            (base_bounds.x0 - 50.0).abs() < 1.0 && (base_bounds.x1 - 150.0).abs() < 1.0,
+            "unexpected base glyph bounds: {base_bounds:?}"
+        );
+
+        let attached = CornerComponent {
+            name: "_corner.serif".into(),
+            kind: CornerComponentKind::Corner,
+            contour_index: 0,
+            point_index: 0,
+            scale: (-1.0, 1.0),
+            alignment: CornerAlignment::Left,
+        };
+        project
+            .edit_document_layer("I", &layer_id, |draft| {
+                draft.set_corner_components(&[attached.clone()]);
+                Ok(())
+            })
+            .unwrap();
+
+        for compiled in [
+            project.compile().unwrap(),
+            project.compile_static(&Location::new()).unwrap(),
+        ] {
+            let outline = compiled
+                .outline("I", &[])
+                .unwrap()
+                .expect("compiled glyph I with corner");
+            let bounds = outline.bounding_box();
+            assert!(
+                !outline.elements().is_empty(),
+                "compiled outline with corner must be non-empty"
+            );
+            assert!(
+                bounds.x0 < base_bounds.x0 - 40.0,
+                "expected serif to extend left past base stem: base={base_bounds:?}, got={bounds:?}"
+            );
+            assert!(
+                bounds.width() > base_bounds.width() + 40.0,
+                "expected larger bounding box than I alone: base={base_bounds:?}, got={bounds:?}"
+            );
+        }
+
+        let source_layer = project.document_layer("I", &layer_id).unwrap();
+        assert_eq!(source_layer.contours().count(), 1);
+        assert_eq!(source_layer.corner_components(), vec![attached]);
+    }
+
+    #[test]
+    fn variable_font_interpolates_corner_components_across_masters() {
+        let source = r#"{
+.appVersion = "3260";
+.formatVersion = 3;
+axes = (
+{
+name = Weight;
+tag = wght;
+}
+);
+familyName = "CornerVar";
+fontMaster = (
+{
+axesValues = (
+400
+);
+id = m01;
+name = Regular;
+},
+{
+axesValues = (
+700
+);
+id = m02;
+name = Bold;
+}
+);
+glyphs = (
+{
+export = 0;
+glyphname = _corner.serif;
+layers = (
+{
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(0,0,l),
+(40,0,l),
+(0,60,l)
+);
+}
+);
+width = 100;
+},
+{
+layerId = m02;
+shapes = (
+{
+closed = 1;
+nodes = (
+(0,0,l),
+(100,0,l),
+(0,90,l)
+);
+}
+);
+width = 100;
+}
+);
+},
+{
+glyphname = I;
+layers = (
+{
+hints = (
+{
+name = _corner.serif;
+origin = (0,0);
+scale = (-1,1);
+type = Corner;
+}
+);
+layerId = m01;
+shapes = (
+{
+closed = 1;
+nodes = (
+(50,0,l),
+(150,0,l),
+(150,700,l),
+(50,700,l)
+);
+}
+);
+width = 200;
+},
+{
+hints = (
+{
+name = _corner.serif;
+origin = (0,0);
+scale = (-1,1);
+type = Corner;
+}
+);
+layerId = m02;
+shapes = (
+{
+closed = 1;
+nodes = (
+(50,0,l),
+(150,0,l),
+(150,700,l),
+(50,700,l)
+);
+}
+);
+width = 200;
+}
+);
+unicode = 73;
+}
+);
+unitsPerEm = 1000;
+}
+"#;
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("CornerVar.glyphs");
+        std::fs::write(&path, source).unwrap();
+
+        let project = Project::load(&path).unwrap();
+        let compiled = project.compile().unwrap();
+        assert_eq!(compiled.axis_tags, ["wght"]);
+        assert!(
+            !compiled
+                .glyph_order
+                .iter()
+                .any(|name| name == "_corner.serif"),
+            "non-exporting corner glyph should not be emitted into the compiled font"
+        );
+
+        let regular = compiled
+            .outline("I", &[0.0])
+            .unwrap()
+            .unwrap()
+            .bounding_box();
+        let mid = compiled
+            .outline("I", &[0.5])
+            .unwrap()
+            .unwrap()
+            .bounding_box();
+        let bold = compiled
+            .outline("I", &[1.0])
+            .unwrap()
+            .unwrap()
+            .bounding_box();
+        assert!(
+            (regular.x0 - 10.0).abs() < 1.0,
+            "expected Regular serif x0 near 10.0, got {regular:?}"
+        );
+        assert!(
+            (mid.x0 - (-20.0)).abs() < 1.0,
+            "expected interpolated midpoint serif x0 near -20.0, got {mid:?}"
+        );
+        assert!(
+            (bold.x0 - (-50.0)).abs() < 1.0,
+            "expected Bold serif x0 near -50.0, got {bold:?}"
+        );
     }
 }

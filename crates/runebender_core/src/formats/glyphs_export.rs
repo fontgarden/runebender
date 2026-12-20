@@ -56,6 +56,9 @@ use glyphslib::glyphs3::{
 };
 use glyphslib::{Font as GlyphsFont, Plist};
 
+use crate::font::model::corner_components::{
+    CORNER_COMPONENTS_KEY, CornerAlignment, CornerComponent, CornerComponentKind,
+};
 use crate::font::model::smart_components::{SMART_COMPONENT_VALUES_KEY, SmartComponentValues};
 
 use super::foreign::{WorkingSource, same_anchors, same_shapes};
@@ -1704,6 +1707,7 @@ fn apply_bracket_layer(
             && same_anchors(imported, edited)
             && imported.lib.get(SMART_COMPONENT_VALUES_KEY)
                 == edited.lib.get(SMART_COMPONENT_VALUES_KEY)
+            && imported.lib.get(CORNER_COMPONENTS_KEY) == edited.lib.get(CORNER_COMPONENTS_KEY)
     }) {
         return Ok(());
     }
@@ -1804,6 +1808,7 @@ fn sync_background_layer(
             if super::foreign::same_drawing(&imported, edited)
                 && imported.lib.get(SMART_COMPONENT_VALUES_KEY)
                     == edited.lib.get(SMART_COMPONENT_VALUES_KEY)
+                && imported.lib.get(CORNER_COMPONENTS_KEY) == edited.lib.get(CORNER_COMPONENTS_KEY)
                 && imported
                     .contours
                     .iter()
@@ -2046,7 +2051,7 @@ fn reconcile_paths(
     glyph: &norad::Glyph,
     imported: Option<&norad::Glyph>,
 ) -> Result<Vec<Shape>, String> {
-    let hinted = !layer.hints.is_empty();
+    let hinted = layer.hints.iter().any(|hint| !is_corner_or_cap_hint(hint));
     if hinted
         && imported.is_none_or(|old| {
             old.contours.len() != glyph.contours.len()
@@ -2224,7 +2229,19 @@ fn apply(
             })
             .collect();
     }
-    if imported.is_some_and(|old| {
+    let edited_corners = CornerComponent::from_lib(&glyph.lib);
+    let imported_corners = imported
+        .map(|old| CornerComponent::from_lib(&old.lib))
+        .unwrap_or_default();
+    let corners_changed = imported_corners != edited_corners;
+    let contour_indexing_changed =
+        imported.is_none_or(|old| {
+            old.contours.len() != glyph.contours.len()
+                || old.contours.iter().zip(&glyph.contours).any(|(a, b)| {
+                    a.points.len() != b.points.len() || a.is_closed() != b.is_closed()
+                })
+        });
+    let shapes_unchanged = imported.is_some_and(|old| {
         same_shapes(old, glyph)
             && old.lib.get(SMART_COMPONENT_VALUES_KEY) == glyph.lib.get(SMART_COMPONENT_VALUES_KEY)
             && old
@@ -2232,99 +2249,183 @@ fn apply(
                 .iter()
                 .zip(&glyph.contours)
                 .all(|(before, after)| before.identifier().is_none() || before == after)
-    }) {
-        return Ok(());
-    }
-    let paths = reconcile_paths(layer, glyph, imported)
-        .map_err(|error| format!("glyph {}, layer {}: {error}", glyph.name(), layer.layer_id))?;
-    let previous = std::mem::take(&mut layer.shapes);
-    let mut original_components: Vec<_> = previous
-        .iter()
-        .filter_map(|shape| {
-            if let Shape::Component(component) = shape {
-                Some(component)
-            } else {
-                None
-            }
-        })
-        .enumerate()
-        .collect();
-    let component_order: Vec<_> = (0..glyph.components.len()).collect();
-    let values = glyph
-        .lib
-        .get(SMART_COMPONENT_VALUES_KEY)
-        .and_then(|values| SmartComponentValues::from_plist(values, &component_order).ok());
-    let components = glyph
-        .components
-        .iter()
-        .enumerate()
-        .map(|(ordinal, component)| {
-            let original = original_components
-                .iter()
-                .position(|(_, old)| old.component_glyph == component.base.as_str())
-                .map(|index| original_components.remove(index));
-            let mut record =
-                original.map_or_else(Component::default, |(_, original)| original.clone());
-            record.component_glyph = component.base.to_string();
-            let preserve_transform = original
-                .and_then(|(index, _)| imported?.components.get(index))
-                .is_some_and(|before| before.transform == component.transform);
-            if values.is_some()
-                || imported.is_some_and(|old| old.lib.contains_key(SMART_COMPONENT_VALUES_KEY))
-            {
-                record.smart_component_location = values
-                    .as_ref()
-                    .and_then(|v| v.get(ordinal))
-                    .into_iter()
-                    .flat_map(|values| {
-                        values.source().keys().filter_map(|axis| {
-                            values
-                                .value(axis)
-                                .map(|value| (axis.clone(), narrow(value)))
+    });
+    if !shapes_unchanged {
+        let paths = reconcile_paths(layer, glyph, imported).map_err(|error| {
+            format!("glyph {}, layer {}: {error}", glyph.name(), layer.layer_id)
+        })?;
+        let previous = std::mem::take(&mut layer.shapes);
+        let mut original_components: Vec<_> = previous
+            .iter()
+            .filter_map(|shape| {
+                if let Shape::Component(component) = shape {
+                    Some(component)
+                } else {
+                    None
+                }
+            })
+            .enumerate()
+            .collect();
+        let component_order: Vec<_> = (0..glyph.components.len()).collect();
+        let values = glyph
+            .lib
+            .get(SMART_COMPONENT_VALUES_KEY)
+            .and_then(|values| SmartComponentValues::from_plist(values, &component_order).ok());
+        let components = glyph
+            .components
+            .iter()
+            .enumerate()
+            .map(|(ordinal, component)| {
+                let original = original_components
+                    .iter()
+                    .position(|(_, old)| old.component_glyph == component.base.as_str())
+                    .map(|index| original_components.remove(index));
+                let mut record =
+                    original.map_or_else(Component::default, |(_, original)| original.clone());
+                record.component_glyph = component.base.to_string();
+                let preserve_transform = original
+                    .and_then(|(index, _)| imported?.components.get(index))
+                    .is_some_and(|before| before.transform == component.transform);
+                if values.is_some()
+                    || imported.is_some_and(|old| old.lib.contains_key(SMART_COMPONENT_VALUES_KEY))
+                {
+                    record.smart_component_location = values
+                        .as_ref()
+                        .and_then(|v| v.get(ordinal))
+                        .into_iter()
+                        .flat_map(|values| {
+                            values.source().keys().filter_map(|axis| {
+                                values
+                                    .value(axis)
+                                    .map(|value| (axis.clone(), narrow(value)))
+                            })
                         })
-                    })
-                    .collect();
+                        .collect();
+                }
+                if preserve_transform {
+                    return Shape::Component(record);
+                }
+                let t = component.transform;
+                let (angle, scale, slant) = if t.xy_scale == 0.0 && t.yx_scale == 0.0 {
+                    (0.0, (t.x_scale, t.y_scale), 0.0)
+                } else {
+                    // The import composes rotate, then scale, then slant; undo it in that order.
+                    let angle = t.xy_scale.atan2(t.x_scale);
+                    let (sin, cos) = angle.sin_cos();
+                    let scale_x = t.x_scale.hypot(t.xy_scale);
+                    let scale_y = cos * t.y_scale - sin * t.yx_scale;
+                    let shear = (cos * t.yx_scale + sin * t.y_scale) / scale_x;
+                    (
+                        angle.to_degrees(),
+                        (scale_x, scale_y),
+                        shear.atan().to_degrees(),
+                    )
+                };
+                record.position = (narrow(t.x_offset), narrow(t.y_offset));
+                record.angle = narrow(angle);
+                record.scale = (narrow(scale.0), narrow(scale.1));
+                record.slant = (narrow(slant), 0.0);
+                Shape::Component(record)
+            });
+        let mut paths = paths.into_iter();
+        let mut components = components;
+        let mut shapes = Vec::new();
+        for original in &previous {
+            match original {
+                Shape::Path(path) if path.nodes.is_empty() => shapes.push(original.clone()),
+                Shape::Path(_) => shapes.extend(paths.next()),
+                Shape::Component(_) => shapes.extend(components.next()),
+                Shape::Image(_) | Shape::ShapeGroup(_) => shapes.push(original.clone()),
             }
-            if preserve_transform {
-                return Shape::Component(record);
-            }
-            let t = component.transform;
-            let (angle, scale, slant) = if t.xy_scale == 0.0 && t.yx_scale == 0.0 {
-                (0.0, (t.x_scale, t.y_scale), 0.0)
-            } else {
-                // The import composes rotate, then scale, then slant; undo it in that order.
-                let angle = t.xy_scale.atan2(t.x_scale);
-                let (sin, cos) = angle.sin_cos();
-                let scale_x = t.x_scale.hypot(t.xy_scale);
-                let scale_y = cos * t.y_scale - sin * t.yx_scale;
-                let shear = (cos * t.yx_scale + sin * t.y_scale) / scale_x;
-                (
-                    angle.to_degrees(),
-                    (scale_x, scale_y),
-                    shear.atan().to_degrees(),
-                )
-            };
-            record.position = (narrow(t.x_offset), narrow(t.y_offset));
-            record.angle = narrow(angle);
-            record.scale = (narrow(scale.0), narrow(scale.1));
-            record.slant = (narrow(slant), 0.0);
-            Shape::Component(record)
-        });
-    let mut paths = paths.into_iter();
-    let mut components = components;
-    let mut shapes = Vec::new();
-    for original in &previous {
-        match original {
-            Shape::Path(path) if path.nodes.is_empty() => shapes.push(original.clone()),
-            Shape::Path(_) => shapes.extend(paths.next()),
-            Shape::Component(_) => shapes.extend(components.next()),
-            Shape::Image(_) | Shape::ShapeGroup(_) => shapes.push(original.clone()),
+        }
+        shapes.extend(paths);
+        shapes.extend(components);
+        layer.shapes = shapes;
+    }
+    if corners_changed || (!edited_corners.is_empty() && contour_indexing_changed) {
+        sync_corner_hints(layer, glyph, &edited_corners);
+    }
+    Ok(())
+}
+
+fn is_corner_or_cap_hint<K>(hint: &BTreeMap<K, Plist>) -> bool
+where
+    K: std::borrow::Borrow<str> + Ord,
+{
+    matches!(
+        hint.get("type")
+            .or_else(|| hint.get("hint_type"))
+            .and_then(Plist::as_str),
+        Some("Corner" | "Cap")
+    )
+}
+
+fn sync_corner_hints(layer: &mut Layer, glyph: &norad::Glyph, items: &[CornerComponent]) {
+    layer.hints.retain(|hint| !is_corner_or_cap_hint(hint));
+    for item in items {
+        if let Some(hint) = corner_component_to_hint(item, glyph) {
+            layer.hints.push(hint);
         }
     }
-    shapes.extend(paths);
-    shapes.extend(components);
-    layer.shapes = shapes;
-    Ok(())
+}
+
+fn corner_component_to_hint<K>(
+    item: &CornerComponent,
+    glyph: &norad::Glyph,
+) -> Option<BTreeMap<K, Plist>>
+where
+    K: From<&'static str> + Ord,
+{
+    let contour = glyph.contours.get(item.contour_index)?;
+    let n = contour.points.len();
+    if n == 0 || item.point_index >= n {
+        return None;
+    }
+    // Closed contours rotated right by 1 on import; undo that shift for Glyphs indexing.
+    let raw_pi = if contour.is_closed() {
+        (item.point_index + n - 1) % n
+    } else {
+        item.point_index
+    };
+    let ci = i64::try_from(item.contour_index).ok()?;
+    let pi = i64::try_from(raw_pi).ok()?;
+    let mut dict = BTreeMap::new();
+    dict.insert("name".into(), Plist::String(item.name.clone()));
+    dict.insert(
+        "origin".into(),
+        Plist::Array(vec![Plist::Integer(ci), Plist::Integer(pi)]),
+    );
+    let (sx, sy) = item.scale;
+    if (sx - 1.0).abs() > 1e-9 || (sy - 1.0).abs() > 1e-9 {
+        dict.insert(
+            "scale".into(),
+            Plist::Array(vec![plist_scale_number(sx), plist_scale_number(sy)]),
+        );
+    }
+    let options: i64 = match item.alignment {
+        CornerAlignment::Left => 0,
+        CornerAlignment::Right => 1,
+        CornerAlignment::Center => 2,
+        CornerAlignment::Unaligned => 3,
+    };
+    if options != 0 {
+        dict.insert("options".into(), Plist::Integer(options));
+    }
+    let kind = match item.kind {
+        CornerComponentKind::Corner => "Corner",
+        CornerComponentKind::Cap => "Cap",
+    };
+    dict.insert("type".into(), Plist::String(kind.into()));
+    Some(dict)
+}
+
+fn plist_scale_number(value: f64) -> Plist {
+    const MAX_EXACT_F64_INT: f64 = 9_007_199_254_740_992.0;
+    if (value - value.round()).abs() < 1e-9 && value.abs() <= MAX_EXACT_F64_INT {
+        Plist::Integer(value.round() as i64)
+    } else {
+        Plist::Float(value)
+    }
 }
 
 /// A coordinate in the single precision the Glyphs format stores.
