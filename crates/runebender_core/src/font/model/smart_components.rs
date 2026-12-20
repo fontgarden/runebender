@@ -139,6 +139,47 @@ pub struct SmartComponentAxis {
 }
 
 impl SmartComponentAxis {
+    /// Construct a validated smart-component axis declaration.
+    pub fn new(
+        name: impl Into<String>,
+        bottom: f64,
+        top: f64,
+        default: Option<f64>,
+    ) -> Result<Self, SmartComponentMetadataError> {
+        let name = name.into();
+        if name.trim().is_empty() {
+            return Err(SmartComponentMetadataError::InvalidAxisName { index: 0 });
+        }
+        if !bottom.is_finite() {
+            return Err(SmartComponentMetadataError::NonFiniteNumber {
+                key: SMART_COMPONENT_AXES_KEY,
+                field: AXIS_BOTTOM_KEY.to_owned(),
+            });
+        }
+        if !top.is_finite() {
+            return Err(SmartComponentMetadataError::NonFiniteNumber {
+                key: SMART_COMPONENT_AXES_KEY,
+                field: AXIS_TOP_KEY.to_owned(),
+            });
+        }
+        let mut source = plist::Dictionary::new();
+        source.insert(AXIS_NAME_KEY.into(), plist::Value::String(name));
+        source.insert(AXIS_BOTTOM_KEY.into(), plist_number(bottom));
+        source.insert(AXIS_TOP_KEY.into(), plist_number(top));
+        if let Some(default) = default {
+            if !default.is_finite() {
+                return Err(SmartComponentMetadataError::NonFiniteNumber {
+                    key: SMART_COMPONENT_AXES_KEY,
+                    field: AXIS_DEFAULT_KEY.to_owned(),
+                });
+            }
+            if (default - bottom).abs() >= 1e-9 {
+                source.insert(AXIS_DEFAULT_KEY.into(), plist_number(default));
+            }
+        }
+        Ok(Self { source })
+    }
+
     /// The axis name used by component values and pole selections.
     pub fn name(&self) -> &str {
         self.source
@@ -261,6 +302,31 @@ impl SmartComponentAxes {
     /// The declarations in their source order.
     pub fn axes(&self) -> &[SmartComponentAxis] {
         &self.axes
+    }
+
+    /// Whether no local axes are declared.
+    pub fn is_empty(&self) -> bool {
+        self.axes.is_empty()
+    }
+
+    /// Add a new local axis or update an existing one with the same name.
+    pub fn upsert_axis(&mut self, axis: SmartComponentAxis) -> bool {
+        if let Some(existing) = self.axes.iter_mut().find(|item| item.name() == axis.name()) {
+            if *existing == axis {
+                return false;
+            }
+            *existing = axis;
+            return true;
+        }
+        self.axes.push(axis);
+        true
+    }
+
+    /// Remove a local axis by name, returning whether one existed.
+    pub fn remove_axis(&mut self, name: &str) -> bool {
+        let before = self.axes.len();
+        self.axes.retain(|axis| axis.name() != name);
+        self.axes.len() != before
     }
 
     /// Interpolate point-compatible contours at a local component placement.
@@ -450,6 +516,11 @@ impl<Id: Copy + Ord> SmartComponentValues<Id> {
         self.entries.remove(&component).is_some()
     }
 
+    /// Whether no component value entries are retained.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Encode entries in the current component order.
     ///
     /// Empty dictionaries fill gaps before the last component with a retained entry.
@@ -578,6 +649,54 @@ impl SmartComponentPole {
         self.selection(axis) == Some(2)
     }
 
+    /// Whether no axis pole assignments are stored on this layer.
+    pub fn is_empty(&self) -> bool {
+        self.source.is_empty()
+    }
+
+    /// Set or clear this layer's pole coordinate for `axis`.
+    ///
+    /// Coordinates matching `axis.default_value()` clear the assignment.
+    /// Coordinates matching `bottom_value()` or `top_value()` use the standard Glyphs `1`/`2`
+    /// pole selections; intermediate coordinates store a Fontra-compatible `coordinate` dictionary.
+    pub fn set_coordinate(
+        &mut self,
+        axis: &SmartComponentAxis,
+        value: Option<f64>,
+    ) -> Result<bool, SmartComponentMetadataError> {
+        let key = axis.name();
+        let next = match value {
+            None => None,
+            Some(coord) => {
+                if !coord.is_finite() {
+                    return Err(SmartComponentMetadataError::NonFiniteNumber {
+                        key: SMART_COMPONENT_POLE_KEY,
+                        field: key.to_owned(),
+                    });
+                }
+                if (coord - axis.default_value()).abs() < 1e-9 {
+                    None
+                } else if (coord - axis.bottom_value()).abs() < 1e-9 {
+                    Some(plist::Value::Integer(1_i64.into()))
+                } else if (coord - axis.top_value()).abs() < 1e-9 {
+                    Some(plist::Value::Integer(2_i64.into()))
+                } else {
+                    let mut entry = plist::Dictionary::new();
+                    entry.insert("coordinate".into(), plist_number(coord));
+                    Some(plist::Value::Dictionary(entry))
+                }
+            }
+        };
+        match next {
+            None => Ok(self.source.remove(key).is_some()),
+            Some(value) if self.source.get(key) == Some(&value) => Ok(false),
+            Some(value) => {
+                self.source.insert(key.to_owned(), value);
+                Ok(true)
+            }
+        }
+    }
+
     /// The exact source dictionary, including fields Runebender does not interpret.
     pub fn source(&self) -> &plist::Dictionary {
         &self.source
@@ -598,6 +717,18 @@ fn number(value: &plist::Value) -> Option<f64> {
     value
         .as_real()
         .or_else(|| value.as_signed_integer().map(|value| value as f64))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "guarded to exact integers within the safe f64 integer range"
+)]
+fn plist_number(value: f64) -> plist::Value {
+    if value.fract() == 0.0 && value.abs() < 1e15 {
+        plist::Value::Integer((value as i64).into())
+    } else {
+        plist::Value::Real(value)
+    }
 }
 
 fn validate_optional_number(

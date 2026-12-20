@@ -189,6 +189,55 @@ impl LayerEditDraft {
             .map_err(|_| DocumentEditError::InvalidLayerMetadata)
     }
 
+    /// Clear all smart-axis overrides on one component so it returns to its defaults.
+    pub fn clear_smart_component_values(
+        &mut self,
+        id: ComponentId,
+    ) -> Result<bool, DocumentEditError> {
+        if !self
+            .preserved
+            .components
+            .iter()
+            .any(|component| component.id == id)
+        {
+            return Err(DocumentEditError::MissingComponent(id));
+        }
+        let changed = self
+            .preserved
+            .smart_component_values
+            .as_mut()
+            .is_some_and(|values| values.remove_component(id));
+        if self
+            .preserved
+            .smart_component_values
+            .as_ref()
+            .is_some_and(SmartComponentValues::is_empty)
+        {
+            self.preserved.smart_component_values = None;
+        }
+        Ok(changed)
+    }
+
+    /// Replace or clear the local smart-component axes declared on this layer.
+    pub fn set_smart_component_axes(&mut self, axes: Option<SmartComponentAxes>) -> bool {
+        let next = axes.filter(|axes| !axes.is_empty());
+        if self.preserved.smart_component_axes == next {
+            return false;
+        }
+        self.preserved.smart_component_axes = next;
+        true
+    }
+
+    /// Replace or clear the smart-component pole assignment stored on this layer.
+    pub fn set_smart_component_pole(&mut self, pole: Option<SmartComponentPole>) -> bool {
+        let next = pole.filter(|pole| !pole.is_empty());
+        if self.preserved.smart_component_pole == next {
+            return false;
+        }
+        self.preserved.smart_component_pole = next;
+        true
+    }
+
     /// Remove one component by stable identity.
     pub fn remove_component(&mut self, id: ComponentId) -> Result<bool, DocumentEditError> {
         let shape_index = self

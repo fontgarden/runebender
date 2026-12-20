@@ -207,6 +207,34 @@ pub fn layer_compatibility(first: LayerView<'_>, second: LayerView<'_>) -> Resul
     Ok(())
 }
 
+/// Return the indices of closed contours whose signed winding direction disagrees between two
+/// structurally aligned layers (a common source of bow-tie artifacts during variable interpolation).
+pub fn contour_winding_mismatches(first: LayerView<'_>, second: LayerView<'_>) -> Vec<usize> {
+    use kurbo::Shape as _;
+
+    let first_contours = first.contours().collect::<Vec<_>>();
+    let second_contours = second.contours().collect::<Vec<_>>();
+    if first_contours.len() != second_contours.len() {
+        return Vec::new();
+    }
+    first_contours
+        .iter()
+        .zip(&second_contours)
+        .enumerate()
+        .filter_map(|(index, (a, b))| {
+            if !a.is_closed() || !b.is_closed() {
+                return None;
+            }
+            let area_a = crate::outline::glyph_paths::ordinary_contour_to_bezpath(*a).area();
+            let area_b = crate::outline::glyph_paths::ordinary_contour_to_bezpath(*b).area();
+            if area_a.abs() < 1e-3 || area_b.abs() < 1e-3 {
+                return None;
+            }
+            ((area_a > 0.0) != (area_b > 0.0)).then_some(index)
+        })
+        .collect()
+}
+
 fn layer_values(layer: LayerView<'_>, base: LayerView<'_>) -> Vec<f64> {
     let mut values = vec![layer.width(), layer.height()];
     for shape in layer.shapes() {
