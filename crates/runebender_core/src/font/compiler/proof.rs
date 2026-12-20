@@ -1081,6 +1081,166 @@ fn shape_spans(
     Ok((glyphs, line_ends))
 }
 
+/// Whether `skrifa` selects the embedded hinting interpreter rather than its automatic hinter.
+///
+/// TrueType binaries with non-empty `fpgm` or `prep` tables and CFF binaries return `true`.
+/// Invalid font bytes return `false`.
+pub fn font_prefers_hinting_interpreter(bytes: &[u8]) -> bool {
+    use skrifa::MetadataProvider as _;
+
+    skrifa::FontRef::new(bytes).is_ok_and(|font| font.outline_glyphs().prefer_interpreter())
+}
+
+/// Draw one glyph's hinted outline in pixel coordinates at `pixels_per_em`.
+///
+/// Uses `skrifa` smooth hinting with linear metrics preserved so horizontal advances match
+/// unhinted shaping while contours snap to the pixel grid.
+pub fn hinted_outline_for_glyph(
+    bytes: &[u8],
+    glyph_id: u32,
+    pixels_per_em: f64,
+    normalized_location: &[f64],
+) -> Result<kurbo::BezPath, ProofError> {
+    use skrifa::MetadataProvider as _;
+
+    validate_hinted_inputs(pixels_per_em, normalized_location)?;
+    let font = skrifa::FontRef::new(bytes).map_err(|error| {
+        ProofError::CompiledFont(super::CompileError::InvalidBinary(error.to_string()))
+    })?;
+    let outlines = font.outline_glyphs();
+    let coords = normalized_coords(normalized_location);
+    let hinting = smooth_hinting_instance(&outlines, pixels_per_em, &coords)?;
+    draw_hinted_glyph(&outlines, &hinting, glyph_id)
+}
+
+/// Extract hinted outlines in pixel coordinates for every glyph in `snapshot` at `pixels_per_em`.
+///
+/// Uses `skrifa` smooth hinting with linear metrics preserved, running embedded instructions
+/// when present or falling back to `skrifa`'s automatic hinter otherwise.
+pub fn hinted_outlines(
+    snapshot: &CompiledProofSnapshot,
+    pixels_per_em: f64,
+    normalized_location: &[f64],
+) -> Result<Vec<Arc<kurbo::BezPath>>, ProofError> {
+    use skrifa::MetadataProvider as _;
+
+    validate_hinted_inputs(pixels_per_em, normalized_location)?;
+    if normalized_location.len() != snapshot.font.axis_tags.len() {
+        return Err(ProofError::AxisCount {
+            coordinates: normalized_location.len(),
+            axes: snapshot.font.axis_tags.len(),
+        });
+    }
+    let font = skrifa::FontRef::new(&snapshot.font.bytes).map_err(|error| {
+        ProofError::CompiledFont(super::CompileError::InvalidBinary(error.to_string()))
+    })?;
+    let outlines = font.outline_glyphs();
+    let coords = normalized_coords(normalized_location);
+    let hinting = smooth_hinting_instance(&outlines, pixels_per_em, &coords)?;
+    (0..snapshot.font.glyph_order.len())
+        .map(|index| {
+            let glyph_id = u32::try_from(index).map_err(|_| {
+                ProofError::CompiledFont(super::CompileError::InvalidBinary(
+                    "glyph id overflow".into(),
+                ))
+            })?;
+            draw_hinted_glyph(&outlines, &hinting, glyph_id).map(Arc::new)
+        })
+        .collect()
+}
+
+fn validate_hinted_inputs(
+    pixels_per_em: f64,
+    normalized_location: &[f64],
+) -> Result<(), ProofError> {
+    if !pixels_per_em.is_finite() || pixels_per_em <= 0.0 {
+        return Err(ProofError::InvalidRendering(
+            "proof pixels per em must be finite and positive",
+        ));
+    }
+    if !normalized_location.iter().copied().all(f64::is_finite) {
+        return Err(ProofError::InvalidRecipe(
+            "proof location must contain finite normalized values",
+        ));
+    }
+    Ok(())
+}
+
+fn normalized_coords(normalized: &[f64]) -> Vec<skrifa::instance::NormalizedCoord> {
+    normalized
+        .iter()
+        .map(|value| skrifa::instance::NormalizedCoord::from_f32(*value as f32))
+        .collect()
+}
+
+fn smooth_hinting_instance(
+    outlines: &skrifa::outline::OutlineGlyphCollection<'_>,
+    pixels_per_em: f64,
+    coords: &[skrifa::instance::NormalizedCoord],
+) -> Result<skrifa::outline::HintingInstance, ProofError> {
+    let size = skrifa::instance::Size::new(pixels_per_em as f32);
+    let location = skrifa::instance::LocationRef::new(coords);
+    skrifa::outline::HintingInstance::new(
+        outlines,
+        size,
+        location,
+        skrifa::outline::HintingMode::Smooth {
+            lcd_subpixel: None,
+            preserve_linear_metrics: true,
+        },
+    )
+    .map_err(|error| {
+        ProofError::CompiledFont(super::CompileError::InvalidBinary(error.to_string()))
+    })
+}
+
+fn draw_hinted_glyph(
+    outlines: &skrifa::outline::OutlineGlyphCollection<'_>,
+    hinting: &skrifa::outline::HintingInstance,
+    glyph_id: u32,
+) -> Result<kurbo::BezPath, ProofError> {
+    #[derive(Default)]
+    struct Pen(kurbo::BezPath);
+
+    impl skrifa::outline::OutlinePen for Pen {
+        fn move_to(&mut self, x: f32, y: f32) {
+            self.0.move_to((f64::from(x), f64::from(y)));
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            self.0.line_to((f64::from(x), f64::from(y)));
+        }
+        fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+            self.0.quad_to(
+                (f64::from(cx0), f64::from(cy0)),
+                (f64::from(x), f64::from(y)),
+            );
+        }
+        fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+            self.0.curve_to(
+                (f64::from(cx0), f64::from(cy0)),
+                (f64::from(cx1), f64::from(cy1)),
+                (f64::from(x), f64::from(y)),
+            );
+        }
+        fn close(&mut self) {
+            self.0.close_path();
+        }
+    }
+
+    let mut pen = Pen::default();
+    if let Some(glyph) = outlines.get(skrifa::GlyphId::new(glyph_id)) {
+        glyph
+            .draw(
+                skrifa::outline::DrawSettings::hinted(hinting, false),
+                &mut pen,
+            )
+            .map_err(|error| {
+                ProofError::CompiledFont(super::CompileError::InvalidBinary(error.to_string()))
+            })?;
+    }
+    Ok(pen.0)
+}
+
 /// Shape and render a bounded PNG using only one immutable compiled snapshot.
 ///
 /// This operation is intentionally independent of [`Project`].
@@ -1089,6 +1249,25 @@ fn shape_spans(
 pub fn prove(
     snapshot: &CompiledProofSnapshot,
     recipe: CompiledProofRecipe,
+) -> Result<CompiledProof, ProofError> {
+    prove_with_hinting(snapshot, recipe, false)
+}
+
+/// Shape and render a bounded PNG using hinted `skrifa` outlines from one immutable snapshot.
+///
+/// This mirrors [`prove`] while grid-fitting outlines at each run's `pixels_per_em`
+/// with smooth hinting and linear metrics preserved.
+pub fn render_proof_hinted(
+    snapshot: &CompiledProofSnapshot,
+    recipe: CompiledProofRecipe,
+) -> Result<CompiledProof, ProofError> {
+    prove_with_hinting(snapshot, recipe, true)
+}
+
+fn prove_with_hinting(
+    snapshot: &CompiledProofSnapshot,
+    recipe: CompiledProofRecipe,
+    hinted: bool,
 ) -> Result<CompiledProof, ProofError> {
     recipe.validate()?;
     if let Some(script) = &recipe.specimen_script {
@@ -1113,36 +1292,92 @@ pub fn prove(
             return Err(ProofError::ChangedOccurrence);
         }
     }
-    let outlines = snapshot
-        .font
-        .outlines(&recipe.normalized_location)
-        .map_err(ProofError::CompiledFont)?
-        .into_iter()
-        .map(|(_, outline)| outline)
-        .collect::<Vec<_>>();
+    let unhinted_outlines = if hinted {
+        None
+    } else {
+        Some(
+            snapshot
+                .font
+                .outlines(&recipe.normalized_location)
+                .map_err(ProofError::CompiledFont)?
+                .into_iter()
+                .map(|(_, outline)| outline)
+                .collect::<Vec<_>>(),
+        )
+    };
     let units_per_em = units_per_em(&snapshot.font.bytes)?;
     let direction = recipe.direction();
     let scene = if direction == CompiledProofDirection::TopToBottom {
-        vertical_scene(
+        if hinted {
+            let outlines = hinted_outlines(
+                snapshot,
+                recipe.rendering.pixels_per_em,
+                &recipe.normalized_location,
+            )?;
+            vertical_scene_with_scale(
+                &glyphs,
+                &line_ends,
+                &outlines,
+                units_per_em,
+                &recipe.rendering,
+                true,
+            )?
+        } else {
+            let outlines = unhinted_outlines
+                .as_deref()
+                .expect("unhinted proof extracts outlines");
+            vertical_scene(
+                &glyphs,
+                &line_ends,
+                outlines,
+                units_per_em,
+                &recipe.rendering,
+            )?
+        }
+    } else if recipe.rendering.lines.is_empty() {
+        if hinted {
+            let outlines = hinted_outlines(
+                snapshot,
+                recipe.rendering.pixels_per_em,
+                &recipe.normalized_location,
+            )?;
+            scene_with_scale(
+                &glyphs,
+                &outlines,
+                units_per_em,
+                direction == CompiledProofDirection::RightToLeft,
+                &recipe.rendering,
+                true,
+            )?
+        } else {
+            let outlines = unhinted_outlines
+                .as_deref()
+                .expect("unhinted proof extracts outlines");
+            scene(
+                &glyphs,
+                outlines,
+                units_per_em,
+                direction == CompiledProofDirection::RightToLeft,
+                &recipe.rendering,
+            )?
+        }
+    } else if hinted {
+        hinted_page_scene(
             &glyphs,
             &line_ends,
-            &outlines,
+            snapshot,
+            &recipe.normalized_location,
             units_per_em,
-            &recipe.rendering,
-        )?
-    } else if recipe.rendering.lines.is_empty() {
-        scene(
-            &glyphs,
-            &outlines,
-            units_per_em,
-            direction == CompiledProofDirection::RightToLeft,
             &recipe.rendering,
         )?
     } else {
+        let outlines = unhinted_outlines
+            .as_deref()
+            .expect("unhinted proof extracts outlines");
         page_scene(
             &glyphs,
             &line_ends,
-            &outlines,
+            outlines,
             units_per_em,
             &recipe.rendering,
         )?
@@ -1179,7 +1414,7 @@ pub fn prove(
             let rendering = CompiledProofRendering {
                 width_px: dimension("width")?,
                 height_px: dimension("height")?,
-                ..Default::default()
+                ..CompiledProofRendering::default()
             };
             Ok((rendering, image.bytes))
         })
@@ -1204,14 +1439,34 @@ pub fn prove(
                     ink_rgb: recipe.rendering.ink_rgb,
                     lines: Vec::new(),
                 };
-                let (detail_scene, crop) = detail_scene(
-                    &glyphs,
-                    &outlines,
-                    units_per_em,
-                    index,
-                    reference_pen_x,
-                    &rendering,
-                )?;
+                let (detail_scene, crop) = if hinted {
+                    let outlines = hinted_outlines(
+                        snapshot,
+                        rendering.pixels_per_em,
+                        &recipe.normalized_location,
+                    )?;
+                    detail_scene_with_scale(
+                        &glyphs,
+                        &outlines,
+                        units_per_em,
+                        index,
+                        reference_pen_x,
+                        &rendering,
+                        true,
+                    )?
+                } else {
+                    let outlines = unhinted_outlines
+                        .as_deref()
+                        .expect("unhinted proof extracts outlines");
+                    detail_scene(
+                        &glyphs,
+                        outlines,
+                        units_per_em,
+                        index,
+                        reference_pen_x,
+                        &rendering,
+                    )?
+                };
                 let detail =
                     render_with_identity(&detail_scene, false).map_err(ProofError::Renderer)?;
                 if detail.renderer != rendered.renderer {
@@ -1278,6 +1533,24 @@ fn scene(
     right_to_left: bool,
     rendering: &CompiledProofRendering,
 ) -> Result<serde_json::Value, ProofError> {
+    scene_with_scale(
+        glyphs,
+        outlines,
+        units_per_em,
+        right_to_left,
+        rendering,
+        false,
+    )
+}
+
+fn scene_with_scale(
+    glyphs: &[CompiledProofGlyph],
+    outlines: &[Arc<kurbo::BezPath>],
+    units_per_em: f64,
+    right_to_left: bool,
+    rendering: &CompiledProofRendering,
+    outlines_in_pixels: bool,
+) -> Result<serde_json::Value, ProofError> {
     let scale = proof_scale(units_per_em, rendering)?;
     // HarfRust returns RTL glyphs in visual order with positive advances. Start their pen at
     // the left edge of the right-anchored run, then move forward through that exact order.
@@ -1331,7 +1604,14 @@ fn scene(
         positions.push((x, baseline));
         x += advance;
     }
-    bounded_scene(glyphs, outlines, scale, &positions, rendering)
+    bounded_scene(
+        glyphs,
+        outlines,
+        scale,
+        &positions,
+        rendering,
+        outlines_in_pixels,
+    )
 }
 
 /// Set vertical runs top to bottom, wrapping at cluster boundaries into columns to the left.
@@ -1341,6 +1621,24 @@ fn vertical_scene(
     outlines: &[Arc<kurbo::BezPath>],
     units_per_em: f64,
     rendering: &CompiledProofRendering,
+) -> Result<serde_json::Value, ProofError> {
+    vertical_scene_with_scale(
+        glyphs,
+        column_ends,
+        outlines,
+        units_per_em,
+        rendering,
+        false,
+    )
+}
+
+fn vertical_scene_with_scale(
+    glyphs: &[CompiledProofGlyph],
+    column_ends: &[usize],
+    outlines: &[Arc<kurbo::BezPath>],
+    units_per_em: f64,
+    rendering: &CompiledProofRendering,
+    outlines_in_pixels: bool,
 ) -> Result<serde_json::Value, ProofError> {
     let scale = proof_scale(units_per_em, rendering)?;
     let inset = rendering.margin_px;
@@ -1380,7 +1678,14 @@ fn vertical_scene(
         start = end;
         x -= rendering.line_height_px;
     }
-    bounded_scene(glyphs, outlines, scale, &positions, rendering)
+    bounded_scene(
+        glyphs,
+        outlines,
+        scale,
+        &positions,
+        rendering,
+        outlines_in_pixels,
+    )
 }
 
 fn proof_scale(units_per_em: f64, rendering: &CompiledProofRendering) -> Result<f64, ProofError> {
@@ -1401,6 +1706,7 @@ fn bounded_scene(
     scale: f64,
     positions: &[(f64, f64)],
     rendering: &CompiledProofRendering,
+    outlines_in_pixels: bool,
 ) -> Result<serde_json::Value, ProofError> {
     use kurbo::{Affine, Shape as _};
     use serde_json::json;
@@ -1420,10 +1726,12 @@ fn bounded_scene(
         if !glyph.x_offset.is_finite() || !glyph.y_offset.is_finite() {
             return Err(ProofError::InvalidGlyphPosition);
         }
-        let translated =
-            Affine::translate((x + glyph.x_offset * scale, y + glyph.y_offset * scale))
-                * Affine::scale(scale)
-                * path.as_ref();
+        let translate = Affine::translate((x + glyph.x_offset * scale, y + glyph.y_offset * scale));
+        let translated = if outlines_in_pixels {
+            translate * path.as_ref()
+        } else {
+            translate * Affine::scale(scale) * path.as_ref()
+        };
         let bounds = translated.bounding_box();
         if !translated.is_empty()
             && (bounds.x0 < 0.0
@@ -1517,6 +1825,78 @@ fn page_scene(
     }))
 }
 
+/// Set each line of a page using hinted `skrifa` outlines grid-fitted at that line's size.
+fn hinted_page_scene(
+    glyphs: &[CompiledProofGlyph],
+    line_ends: &[usize],
+    snapshot: &CompiledProofSnapshot,
+    normalized_location: &[f64],
+    units_per_em: f64,
+    rendering: &CompiledProofRendering,
+) -> Result<serde_json::Value, ProofError> {
+    use kurbo::Affine;
+    use serde_json::json;
+    use skrifa::MetadataProvider as _;
+
+    if !units_per_em.is_finite() || units_per_em <= 0.0 {
+        return Err(ProofError::InvalidUnitsPerEm);
+    }
+    rendering.validate()?;
+    let font = skrifa::FontRef::new(&snapshot.font.bytes).map_err(|error| {
+        ProofError::CompiledFont(super::CompileError::InvalidBinary(error.to_string()))
+    })?;
+    let outlines = font.outline_glyphs();
+    let coords = normalized_coords(normalized_location);
+    let glyph_count = snapshot.font.glyph_order.len();
+    let mut paths = vec![json!({
+        "d": format!("M0 0H{}V{}H0Z", rendering.width_px, rendering.height_px),
+        "color": rendering.background_rgb,
+    })];
+    let mut start = 0;
+    for (line, &end) in rendering.lines.iter().zip(line_ends) {
+        let run = &glyphs[start..end];
+        start = end;
+        let scale = line.pixels_per_em / units_per_em;
+        let mut advance = 0.0;
+        for glyph in run {
+            if !glyph.x_advance.is_finite()
+                || !glyph.x_offset.is_finite()
+                || !glyph.y_offset.is_finite()
+            {
+                return Err(ProofError::InvalidGlyphPosition);
+            }
+            advance += glyph.x_advance.max(0.0) * scale;
+        }
+        let mut x = match line.align {
+            CompiledProofAlign::Start => rendering.margin_px,
+            CompiledProofAlign::Center => (f64::from(rendering.width_px) - advance) / 2.0,
+        };
+        let hinting = smooth_hinting_instance(&outlines, line.pixels_per_em, &coords)?;
+        for glyph in run {
+            if usize::from(glyph.glyph_id) >= glyph_count {
+                return Err(ProofError::MissingOutline(glyph.glyph_id));
+            }
+            let path = draw_hinted_glyph(&outlines, &hinting, u32::from(glyph.glyph_id))?;
+            let translated = Affine::translate((
+                x + glyph.x_offset * scale,
+                line.baseline_px + glyph.y_offset * scale,
+            )) * &path;
+            x += glyph.x_advance.max(0.0) * scale;
+            if translated.is_empty() {
+                continue;
+            }
+            paths.push(json!({"d": translated.to_svg(), "color": rendering.ink_rgb}));
+        }
+    }
+    Ok(json!({
+        "version": 1,
+        "width": rendering.width_px,
+        "height": rendering.height_px,
+        "paths": paths,
+        "labels": [],
+    }))
+}
+
 /// Crop the unchanged shaped run around a frozen selected pen at a larger scale.
 /// Neighboring glyphs may cross the crop edge; selected ink, when present, must fit completely.
 fn detail_scene(
@@ -1526,6 +1906,26 @@ fn detail_scene(
     target: usize,
     reference_pen_x: f64,
     rendering: &CompiledProofRendering,
+) -> Result<(serde_json::Value, ProofDetailCrop), ProofError> {
+    detail_scene_with_scale(
+        glyphs,
+        outlines,
+        units_per_em,
+        target,
+        reference_pen_x,
+        rendering,
+        false,
+    )
+}
+
+fn detail_scene_with_scale(
+    glyphs: &[CompiledProofGlyph],
+    outlines: &[Arc<kurbo::BezPath>],
+    units_per_em: f64,
+    target: usize,
+    reference_pen_x: f64,
+    rendering: &CompiledProofRendering,
+    outlines_in_pixels: bool,
 ) -> Result<(serde_json::Value, ProofDetailCrop), ProofError> {
     use kurbo::{Affine, Shape as _};
     use serde_json::json;
@@ -1592,11 +1992,15 @@ fn detail_scene(
         if path.is_empty() {
             continue;
         }
-        let translated = Affine::translate((
+        let translate = Affine::translate((
             origin_x + (positions[index] + glyph.x_offset) * scale,
             origin_y + glyph.y_offset * scale,
-        )) * Affine::scale(scale)
-            * path.as_ref();
+        ));
+        let translated = if outlines_in_pixels {
+            translate * path.as_ref()
+        } else {
+            translate * Affine::scale(scale) * path.as_ref()
+        };
         let bounds = translated.bounding_box();
         if !bounds.x0.is_finite()
             || !bounds.y0.is_finite()
@@ -2606,6 +3010,89 @@ mod tests {
             "Empty.ufo".into(),
         ))
         .expect("valid source fixture");
-        assert!(compile(capture(&project).unwrap()).is_err());
+        assert!(
+            compile(capture(&project).unwrap()).is_err(),
+            "empty font must fail compilation"
+        );
+    }
+
+    #[test]
+    fn hinted_outlines_extract_pixel_scale_paths_from_compiled_ttf() {
+        use kurbo::Shape as _;
+
+        let snapshot = compile(capture(&project()).unwrap()).unwrap();
+        let outlines = hinted_outlines(&snapshot, 32.0, &[0.0]).unwrap();
+        assert_eq!(
+            outlines.len(),
+            snapshot.glyph_order().len(),
+            "hinted outlines should match compiled glyph order length"
+        );
+        let gid = snapshot
+            .compiled_font()
+            .glyph_ids
+            .get("n")
+            .copied()
+            .expect("core fixture contains glyph n");
+        let n_from_all = &outlines[usize::try_from(gid).unwrap()];
+        let n_single =
+            hinted_outline_for_glyph(&snapshot.compiled_font().bytes, gid, 32.0, &[0.0]).unwrap();
+        assert_eq!(
+            n_single.elements(),
+            n_from_all.elements(),
+            "single-glyph hinted outline should match snapshot batch extraction"
+        );
+        let bounds = n_single.bounding_box();
+        assert!(
+            !n_single.is_empty() && bounds.width() > 1.0 && bounds.width() < 64.0,
+            "hinted glyph outline at 32 ppem should have pixel-scale bounds, got {bounds:?}"
+        );
+        assert!(
+            !font_prefers_hinting_interpreter(&snapshot.compiled_font().bytes),
+            "uninstructed compiled TrueType fixture should fall back to automatic hinting"
+        );
+        assert!(
+            hinted_outline_for_glyph(&snapshot.compiled_font().bytes, gid, 0.0, &[0.0]).is_err(),
+            "zero pixels per em must be rejected"
+        );
+    }
+
+    #[test]
+    fn render_proof_hinted_succeeds_on_compiled_ttf() {
+        let snapshot = compile(capture(&project()).unwrap()).unwrap();
+        let mut small = recipe("n", 0.0, false, Some("latn"));
+        small.rendering.pixels_per_em = 32.0;
+        let proof = render_proof_hinted(&snapshot, small).unwrap();
+        assert!(
+            proof.png.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "hinted proof renderer must return valid PNG bytes"
+        );
+        assert_eq!(
+            proof.font_sha256,
+            snapshot.font_sha256(),
+            "hinted proof should record the compiled snapshot digest"
+        );
+        assert!(
+            !proof.glyphs.is_empty(),
+            "hinted proof should preserve shaped glyph records"
+        );
+
+        let mut page = recipe("n\nA", 0.0, false, Some("latn"));
+        page.rendering.lines = vec![
+            CompiledProofLine {
+                pixels_per_em: 48.0,
+                baseline_px: 200.0,
+                align: CompiledProofAlign::Start,
+            },
+            CompiledProofLine {
+                pixels_per_em: 24.0,
+                baseline_px: 100.0,
+                align: CompiledProofAlign::Center,
+            },
+        ];
+        let page_proof = render_proof_hinted(&snapshot, page).unwrap();
+        assert!(
+            page_proof.png.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "hinted multi-line page proof must return valid PNG bytes"
+        );
     }
 }

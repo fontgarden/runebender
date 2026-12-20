@@ -265,6 +265,166 @@ pub(in crate::cli) fn proof(args: &ProofArgs) -> CommandResult {
     ))
 }
 
+/// Arguments of `diff-fonts`.
+#[derive(clap::Args)]
+pub(in crate::cli) struct DiffFontsArgs {
+    /// Baseline compiled OpenType or TrueType font binary.
+    pub(in crate::cli) before: PathBuf,
+    /// Candidate compiled OpenType or TrueType font binary.
+    pub(in crate::cli) after: PathBuf,
+    /// User-space variation axis coordinate (`TAG=VAL`, repeatable or comma-separated).
+    #[arg(long = "axis", value_name = "TAG=VAL", value_delimiter = ',')]
+    pub(in crate::cli) axis: Vec<String>,
+    /// Format human-readable output as Markdown.
+    #[arg(long)]
+    pub(in crate::cli) markdown: bool,
+}
+
+fn parse_diff_axis_coords(raw: &[String]) -> Result<Vec<(String, f32)>, CliError> {
+    let mut coords = Vec::with_capacity(raw.len());
+    let mut seen = std::collections::HashSet::with_capacity(raw.len());
+    for spec in raw {
+        let (tag, value_text) = spec
+            .split_once('=')
+            .ok_or_else(|| CliError::usage(format!("--axis expects TAG=VAL, got {spec:?}")))?;
+        let tag = tag.trim();
+        if tag.is_empty() || tag.len() > 4 || !tag.is_ascii() {
+            return Err(CliError::usage(format!(
+                "invalid OpenType axis tag {tag:?} in --axis {spec:?}"
+            )));
+        }
+        let value = value_text
+            .trim()
+            .parse::<f32>()
+            .ok()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| {
+                CliError::usage(format!("invalid axis coordinate in --axis {spec:?}"))
+            })?;
+        if !seen.insert(tag.to_owned()) {
+            return Err(CliError::usage(format!("duplicate --axis tag {tag:?}")));
+        }
+        coords.push((tag.to_owned(), value));
+    }
+    Ok(coords)
+}
+
+/// Compare two compiled OpenType or TrueType font binaries.
+pub(in crate::cli) fn diff_fonts(args: &DiffFontsArgs) -> CommandResult {
+    let axis_coords = parse_diff_axis_coords(&args.axis)?;
+    for path in [&args.before, &args.after] {
+        if !path.exists() {
+            return Err(CliError::usage(format!(
+                "{}: font file does not exist",
+                path.display()
+            )));
+        }
+    }
+    let report =
+        runebender::analysis::binary_diff::diff_font_files(&args.before, &args.after, &axis_coords)
+            .map_err(CliError::failed)?;
+
+    let mut value = serde_json::to_value(&report).map_err(CliError::failed)?;
+    if let Some(object) = value.as_object_mut() {
+        object.insert("ok".into(), json!(true));
+        object.insert("before".into(), json!(args.before));
+        object.insert("after".into(), json!(args.after));
+        object.insert("identical".into(), json!(report.is_identical()));
+        object.insert("summary".into(), json!(report.summary_line()));
+    }
+
+    let text = if args.markdown {
+        report.to_markdown()
+    } else {
+        format_diff_text(&report)
+    };
+    Ok(CommandOutput::new(value, text))
+}
+
+fn format_diff_text(report: &runebender::analysis::binary_diff::BinaryDiffReport) -> String {
+    let mut text = String::new();
+    push_line!(text, "{}", report.summary_line());
+    if report.is_identical() {
+        return text;
+    }
+    if !report.added_glyphs.is_empty() {
+        push_line!(
+            text,
+            "added glyphs ({}): {}",
+            report.added_glyphs.len(),
+            report.added_glyphs.join(", ")
+        );
+    }
+    if !report.removed_glyphs.is_empty() {
+        push_line!(
+            text,
+            "removed glyphs ({}): {}",
+            report.removed_glyphs.len(),
+            report.removed_glyphs.join(", ")
+        );
+    }
+    if !report.added_codepoints.is_empty() {
+        let cps = report
+            .added_codepoints
+            .iter()
+            .map(|cp| format!("U+{cp:04X}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        push_line!(
+            text,
+            "added codepoints ({}): {cps}",
+            report.added_codepoints.len()
+        );
+    }
+    if !report.removed_codepoints.is_empty() {
+        let cps = report
+            .removed_codepoints
+            .iter()
+            .map(|cp| format!("U+{cp:04X}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        push_line!(
+            text,
+            "removed codepoints ({}): {cps}",
+            report.removed_codepoints.len()
+        );
+    }
+    if !report.metric_diffs.is_empty() {
+        push_line!(text, "metrics ({}):", report.metric_diffs.len());
+        for diff in &report.metric_diffs {
+            push_line!(text, "  {}: {} -> {}", diff.field, diff.before, diff.after);
+        }
+    }
+    if !report.width_diffs.is_empty() {
+        push_line!(text, "widths ({}):", report.width_diffs.len());
+        for diff in &report.width_diffs {
+            push_line!(
+                text,
+                "  {:<24} {:>7.2} -> {:>7.2} ({:+.2})",
+                diff.glyph,
+                diff.before,
+                diff.after,
+                diff.delta
+            );
+        }
+    }
+    if !report.outline_diffs.is_empty() {
+        push_line!(text, "outlines ({}):", report.outline_diffs.len());
+        for diff in &report.outline_diffs {
+            push_line!(
+                text,
+                "  {:<24} bbox {:>7.2}  area {:>+10.2}  elements {}->{}",
+                diff.glyph,
+                diff.bbox_delta,
+                diff.area_delta,
+                diff.element_count_before,
+                diff.element_count_after
+            );
+        }
+    }
+    text
+}
+
 /// Metadata and compatibility content derived from the same proof result.
 /// Image bytes are emitted once, outside the JSON metadata.
 pub(in crate::cli) struct ProofContent {

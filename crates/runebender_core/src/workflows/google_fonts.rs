@@ -110,9 +110,118 @@ pub struct FamilyExport {
     pub files: Vec<PathBuf>,
     /// Embedded Google Fonts report when the caller requested QA.
     pub qa: Option<QaReport>,
+    /// Post-processing notes recorded during export.
+    pub notes: Vec<String>,
+}
+
+struct TempFileGuard(Option<PathBuf>);
+
+impl TempFileGuard {
+    fn defuse(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ttfautohint_executable() -> Option<PathBuf> {
+    executable("ttfautohint").ok()
+}
+
+/// Run `ttfautohint --no-info` on `ttf_path` via a temporary sibling file and atomic rename.
+///
+/// Returns an actionable error when `ttfautohint` is not installed on `PATH` or fails to exit cleanly.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn run_ttfautohint(ttf_path: &Path) -> Result<(), String> {
+    let program = ttfautohint_executable().ok_or_else(|| {
+        "ttfautohint was not found on PATH; install ttfautohint or set autohintTTF: false"
+            .to_owned()
+    })?;
+    run_ttfautohint_with(&program, ttf_path)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_ttfautohint_with(program: &Path, ttf_path: &Path) -> Result<(), String> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_AUTOHINT_ID: AtomicU64 = AtomicU64::new(1);
+
+    let parent = ttf_path
+        .parent()
+        .ok_or_else(|| format!("{}: missing parent directory", ttf_path.display()))?;
+    let file_name = ttf_path
+        .file_name()
+        .ok_or_else(|| format!("{}: missing filename", ttf_path.display()))?;
+    let sequence = NEXT_AUTOHINT_ID.fetch_add(1, Ordering::Relaxed);
+    let temp_output = parent.join(format!(
+        ".runebender-ttfautohint-{}-{sequence}-{}",
+        std::process::id(),
+        file_name.to_string_lossy()
+    ));
+    let mut guard = TempFileGuard(Some(temp_output.clone()));
+
+    let mut command = helper_process::command(program, &[]);
+    command.arg("--no-info").arg(ttf_path).arg(&temp_output);
+    let output = process::run(
+        &mut command,
+        &[],
+        ProcessLimits {
+            deadline: Duration::from_secs(2 * 60),
+            ..ProcessLimits::default()
+        },
+        &ProcessCancellation::default(),
+        |_, _| {},
+    );
+    match output.outcome {
+        ProcessOutcome::Exited { success: true, .. } => {}
+        outcome => {
+            return Err(format!(
+                "ttfautohint failed for {} ({outcome:?}): {}",
+                ttf_path.display(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+    }
+    let file = fs::File::open(&temp_output).map_err(|error| {
+        format!(
+            "ttfautohint did not produce {}: {error}",
+            temp_output.display()
+        )
+    })?;
+    let metadata = file.metadata().map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(format!(
+            "ttfautohint produced an empty output for {}",
+            ttf_path.display()
+        ));
+    }
+    file.sync_all().map_err(|error| error.to_string())?;
+    drop(file);
+    fs::rename(&temp_output, ttf_path).map_err(|error| {
+        format!(
+            "could not replace {} with autohinted font: {error}",
+            ttf_path.display()
+        )
+    })?;
+    guard.defuse();
+    Ok(())
 }
 
 fn unsupported_export_options(config: &crate::formats::gftools_config::BuildConfig) -> Vec<&str> {
+    unsupported_export_options_with_hinter(config, ttfautohint_executable().is_some())
+}
+
+fn unsupported_export_options_with_hinter(
+    config: &crate::formats::gftools_config::BuildConfig,
+    has_ttfautohint: bool,
+) -> Vec<&str> {
     let build_static = config.build_static.unwrap_or(true);
     let build_ttf = build_static && config.build_ttf.unwrap_or(true);
     let build_webfont = config.build_webfont.unwrap_or(build_static);
@@ -123,7 +232,7 @@ fn unsupported_export_options(config: &crate::formats::gftools_config::BuildConf
         ),
         (build_webfont && !cfg!(feature = "woff2"), "WOFF2 webfonts"),
         (
-            build_ttf && config.autohint_ttf.unwrap_or(true),
+            build_ttf && config.autohint_ttf.unwrap_or(true) && !has_ttfautohint,
             "TrueType autohinting",
         ),
         (
@@ -345,6 +454,15 @@ pub fn export_family_with_report(
     output: &Path,
     run_qa: bool,
 ) -> Result<FamilyExport, FamilyExportError> {
+    export_family_with_hinter(family, output, run_qa, ttfautohint_executable())
+}
+
+fn export_family_with_hinter(
+    family: &FamilyBuild,
+    output: &Path,
+    run_qa: bool,
+    ttfautohint: Option<PathBuf>,
+) -> Result<FamilyExport, FamilyExportError> {
     use FamilyExportError::{Failed, Invalid, Unsupported};
 
     let config = &family.config;
@@ -353,13 +471,20 @@ pub fn export_family_with_report(
     let build_ttf = build_static && config.build_ttf.unwrap_or(true);
     #[cfg(feature = "woff2")]
     let build_webfont = config.build_webfont.unwrap_or(build_static);
-    let unsupported = unsupported_export_options(config);
+    let autohint_ttf = build_ttf && config.autohint_ttf.unwrap_or(true);
+    let unsupported = unsupported_export_options_with_hinter(config, ttfautohint.is_some());
     if !unsupported.is_empty() {
+        let guidance = if unsupported.contains(&"TrueType autohinting") {
+            "Install ttfautohint on PATH, set autohintTTF: false, or use runebender gf-build with the project builder"
+        } else {
+            "Use runebender gf-build with the project builder"
+        };
         return Err(Unsupported(format!(
-            "native family export does not support {}. Use runebender gf-build with the project builder",
+            "native family export does not support {}. {guidance}",
             unsupported.join(", ")
         )));
     }
+    let autohint_program = if autohint_ttf { ttfautohint } else { None };
 
     let output = std::path::absolute(output).map_err(|error| Invalid(error.to_string()))?;
     let name = output
@@ -382,6 +507,7 @@ pub fn export_family_with_report(
     fs::create_dir(&payload).map_err(|error| Failed(error.to_string()))?;
     let mut files = Vec::new();
     let mut names = HashSet::new();
+    let mut autohinted_any = false;
     let mut publish = |compiled: &crate::font::compiler::CompiledFont, variable| {
         let font =
             skrifa::FontRef::new(&compiled.bytes).map_err(|error| Failed(error.to_string()))?;
@@ -410,6 +536,10 @@ pub fn export_family_with_report(
             FileMode::Normal,
         )
         .map_err(|error| Failed(format!("{}: {error:?}", path.display())))?;
+        if !variable && let Some(program) = autohint_program.as_deref() {
+            run_ttfautohint_with(program, &destination).map_err(Failed)?;
+            autohinted_any = true;
+        }
         #[cfg(feature = "woff2")]
         if build_webfont {
             let web = Path::new("webfonts").join(
@@ -425,9 +555,19 @@ pub fn export_family_with_report(
             }
             let directory = payload.join("webfonts");
             fs::create_dir_all(&directory).map_err(|error| Failed(error.to_string()))?;
-            let bytes = compiled
-                .woff2_bytes()
-                .map_err(|error| Failed(error.to_string()))?;
+            let bytes = if !variable && autohint_program.is_some() {
+                let (hinted, _) = guarded_file::read_regular(
+                    &destination,
+                    crate::analysis::fontspector::MAX_FAMILY_BYTES,
+                )
+                .map_err(|error| Failed(format!("{}: {error:?}", path.display())))?;
+                ttf2woff2::encode_no_transform(&hinted, ttf2woff2::BrotliQuality::default())
+                    .map_err(|error| Failed(format!("WOFF2 encoding: {error}")))?
+            } else {
+                compiled
+                    .woff2_bytes()
+                    .map_err(|error| Failed(error.to_string()))?
+            };
             guarded_file::write_guarded(
                 &directory,
                 &payload.join(&web),
@@ -550,9 +690,14 @@ pub fn export_family_with_report(
     move_to_vacant_path(&payload, &output).map_err(Failed)?;
     guarded_file::sync_directory(&parent)
         .map_err(|error| Failed(format!("could not sync {}: {error:?}", parent.display())))?;
+    let mut notes = Vec::new();
+    if autohinted_any {
+        notes.push("autohinted with ttfautohint".to_owned());
+    }
     Ok(FamilyExport {
         files: files.into_iter().map(|file| output.join(file)).collect(),
         qa,
+        notes,
     })
 }
 
@@ -849,5 +994,155 @@ stat:
         let italic_path = out.join("variable").join("StatPair-Italic[wght].ttf");
         assert_eq!(read_ital(&roman_path), (vec![(0.0, 2, Some(1.0))], 0.0));
         assert_eq!(read_ital(&italic_path), (vec![(1.0, 0, None)], -10.0));
+        assert!(
+            exported.notes.is_empty(),
+            "variable-only export should not record ttfautohint notes"
+        );
+    }
+
+    #[test]
+    fn missing_ttfautohint_reports_actionable_error_without_creating_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("Example.ufo")).unwrap();
+        let path = root.join("config.yaml");
+        fs::write(
+            &path,
+            "sources: [Example.ufo]\nbuildVariable: false\nbuildOTF: false\nbuildWebfont: false\nautohintTTF: true\n",
+        )
+        .unwrap();
+        let family = FamilyBuild::read(&path).unwrap();
+        let out = root.join("out");
+        let error = export_family_with_hinter(&family, &out, false, None)
+            .expect_err("missing ttfautohint must reject autohintTTF: true");
+        assert!(
+            matches!(
+                &error,
+                FamilyExportError::Unsupported(reason)
+                    if reason.contains("TrueType autohinting") && reason.contains("ttfautohint")
+            ),
+            "unexpected error for missing ttfautohint: {error}"
+        );
+        assert!(
+            !out.exists(),
+            "rejected export must not create the output directory"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ttfautohint_hook_runs_on_exported_static_ttf_and_records_note() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let sources = temp.path().join("sources");
+        fs::create_dir_all(&sources).unwrap();
+        fs::write(
+            sources.join("Hinted.glyphs"),
+            r#"{
+.formatVersion = 3;
+axes = ({ name = Weight; tag = wght; });
+familyName = Hinted;
+fontMaster = (
+{ axesValues = (400); id = m0; metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; }, { pos = 0; }); name = "Regular"; },
+{ axesValues = (700); id = m1; metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; }, { pos = 0; }); name = "Bold"; }
+);
+glyphs = (
+{ glyphname = A; layers = ({ layerId = m0; width = 600; }, { layerId = m1; width = 660; }); unicode = 65; }
+);
+instances = (
+{ axesValues = (400); name = "Regular"; weightClass = 400; }
+);
+metrics = ({ type = ascender; }, { type = "cap height"; }, { type = "x-height"; }, { type = baseline; }, { type = descender; }, { type = "italic angle"; });
+unitsPerEm = 1000;
+}"#,
+        )
+        .unwrap();
+        let config_path = sources.join("config.yaml");
+        fs::write(
+            &config_path,
+            "sources: [Hinted.glyphs]\nfamilyName: Hinted\nbuildVariable: false\nbuildOTF: false\nbuildWebfont: false\nautohintTTF: true\n",
+        )
+        .unwrap();
+
+        let log_path = temp.path().join("ttfautohint.log");
+        let script_path = temp.path().join("mock-ttfautohint");
+        fs::write(
+            &script_path,
+            format!(
+                "#!/bin/sh\nset -eu\nprintf '%s\\n' \"$1\" >> \"{}\"\ncp \"$2\" \"$3\"\n",
+                log_path.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let family = FamilyBuild::read(&config_path).unwrap();
+        let out = temp.path().join("out");
+        let exported = export_family_with_hinter(&family, &out, false, Some(script_path)).unwrap();
+        assert_eq!(
+            exported.files.len(),
+            1,
+            "static export should publish one TrueType file"
+        );
+        assert_eq!(
+            exported.notes,
+            vec!["autohinted with ttfautohint".to_owned()],
+            "autohinted export should record the ttfautohint note"
+        );
+        assert_eq!(
+            fs::read_to_string(&log_path).unwrap().trim(),
+            "--no-info",
+            "ttfautohint hook should pass --no-info"
+        );
+        let ttf_dir = out.join("ttf");
+        let entries: Vec<_> = fs::read_dir(&ttf_dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            entries
+                .iter()
+                .all(|name| !name.starts_with(".runebender-ttfautohint-")),
+            "atomic rename must leave no temporary autohint files: {entries:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failing_ttfautohint_preserves_original_ttf_and_cleans_temp_file() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let font_path = temp.path().join("Sample.ttf");
+        let original = b"original-ttf-bytes";
+        fs::write(&font_path, original).unwrap();
+        let script_path = temp.path().join("fail-ttfautohint");
+        fs::write(
+            &script_path,
+            "#!/bin/sh\nprintf 'partial' > \"$3\"\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            run_ttfautohint_with(&script_path, &font_path).is_err(),
+            "non-zero ttfautohint exit must return an error"
+        );
+        assert_eq!(
+            fs::read(&font_path).unwrap(),
+            original,
+            "failed ttfautohint must leave the original font untouched"
+        );
+        let entries: Vec<_> = fs::read_dir(temp.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            entries
+                .iter()
+                .all(|name| !name.starts_with(".runebender-ttfautohint-")),
+            "failed ttfautohint must clean up its temporary output file: {entries:?}"
+        );
     }
 }

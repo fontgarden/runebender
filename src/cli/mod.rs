@@ -25,9 +25,9 @@ mod theme;
 
 use agent::{AgentAction, agent_command};
 use font::{
-    BoldenArgs, CollapseMetaballsArgs, CompileArgs, ComposeArgs, FeaturesArgs, InfoArgs, ProofArgs,
-    ProposalAction, ProposeArgs, TraceArgs, bolden, collapse_metaballs, compile, compose, features,
-    info, proof, proposal_command, propose, trace,
+    BoldenArgs, CollapseMetaballsArgs, CompileArgs, ComposeArgs, DiffFontsArgs, FeaturesArgs,
+    InfoArgs, ProofArgs, ProposalAction, ProposeArgs, TraceArgs, bolden, collapse_metaballs,
+    compile, compose, diff_fonts, features, info, proof, proposal_command, propose, trace,
 };
 use graph::{GraphAction, graph_command};
 use hook::{HookAction, hook_command};
@@ -85,6 +85,8 @@ enum Command {
     /// What a font is: names, metrics, counts, and any proposals
     /// waiting in it.
     Info(InfoArgs),
+    /// Compare two compiled OpenType or TrueType font binaries.
+    DiffFonts(DiffFontsArgs),
     /// Report Google Fonts preparation checks on a source, binary, or builder family.
     Qa(font::qa::QaArgs),
     /// Read or write a gftools builder configuration without running it.
@@ -298,6 +300,7 @@ pub(crate) fn run() -> Startup {
         Command::CollapseMetaballs(args) => emit(json, collapse_metaballs(args)),
         Command::Sessions => emit(true, sessions()),
         Command::Info(args) => emit(json, info(args)),
+        Command::DiffFonts(args) => emit(json, diff_fonts(args)),
         Command::Qa(args) => emit(json, font::qa::qa(args)),
         Command::GfConfig(args) => emit(json, font::qa::config(args)),
         Command::GfBuild(args) => emit(json, font::qa::build(args)),
@@ -407,5 +410,33 @@ mod startup_tests {
         assert!(info.json);
         assert!(parse_args(["runebender", "info"]).is_err());
         assert!(parse_args(["runebender", "Font.ufo", "info", "Other.ufo"]).is_err());
+        let diff = parse_args([
+            "runebender",
+            "diff-fonts",
+            "before.ttf",
+            "after.ttf",
+            "--axis",
+            "wght=700",
+            "--axis",
+            "slnt=-12",
+            "--markdown",
+            "--json",
+        ])
+        .unwrap();
+        assert!(
+            diff.json,
+            "global --json flag should parse after diff-fonts"
+        );
+        let Some(Command::DiffFonts(args)) = diff.command else {
+            panic!("expected DiffFonts subcommand");
+        };
+        assert_eq!(args.before, Path::new("before.ttf"), "baseline path");
+        assert_eq!(args.after, Path::new("after.ttf"), "candidate path");
+        assert_eq!(
+            args.axis,
+            vec!["wght=700".to_owned(), "slnt=-12".to_owned()],
+            "repeatable --axis values"
+        );
+        assert!(args.markdown, "--markdown flag should be set");
     }
 }

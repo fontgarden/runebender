@@ -6,6 +6,7 @@
 //! Measurement, curvature, Unicode categories, and collisions in a shaped line.
 //! Nothing here changes a font.
 
+pub mod binary_diff;
 pub mod category;
 pub mod collisions;
 pub mod curve;

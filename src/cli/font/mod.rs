@@ -12,7 +12,9 @@ mod proposals;
 pub(super) mod qa;
 
 pub(super) use features::{ComposeArgs, FeaturesArgs, compose, features};
-pub(super) use inspection::{InfoArgs, PROOF_COLUMNS, ProofArgs, info, proof, proof_content};
+pub(super) use inspection::{
+    DiffFontsArgs, InfoArgs, PROOF_COLUMNS, ProofArgs, diff_fonts, info, proof, proof_content,
+};
 pub(super) use outlines::{
     BoldenArgs, CollapseMetaballsArgs, TraceArgs, bolden, collapse_metaballs, trace,
 };
