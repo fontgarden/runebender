@@ -120,15 +120,19 @@ impl Project {
         // A Designspace can share feature files among its UFOs.
         // A foreign source (Glyphs or Fontra) keeps its working copy in a cache directory,
         // so relative includes resolve from the original source's directory.
-        let root = if let Some(foreign) = self.foreign_source() {
+        // A `lilufo` source materializes its bundled `features/generated` and `features/includes`
+        // files directly into the converted UFO working copy, so includes resolve there.
+        let external_foreign = self
+            .foreign_source()
+            .filter(|foreign| foreign.format != crate::formats::foreign::ForeignFormat::Lilufo);
+        let root = if let Some(foreign) = external_foreign {
             foreign.path.parent()
         } else if self.document_designspace().is_some() {
             self.export_source.as_deref().unwrap_or(source).parent()
         } else {
             Some(source)
         };
-        let include_source = self
-            .foreign_source()
+        let include_source = external_foreign
             .map(|foreign| foreign.path.as_path())
             .unwrap_or(source);
         (root.unwrap_or(include_source), include_source)

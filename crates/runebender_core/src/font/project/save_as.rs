@@ -649,6 +649,7 @@ fn project_to_lilufo_document(project: &Project) -> Result<lilufo::Document, Str
             main_fea: Some(text.to_owned()),
             recipes: Vec::new(),
             generated: BTreeMap::new(),
+            includes: BTreeMap::new(),
         });
 
     let mut glyphs = BTreeMap::new();
@@ -754,6 +755,10 @@ fn build_lilufo_axes_and_masters(
             let user_loc = canonical_location_to_user_map(&instance.location, ds, Some(&axes_doc));
             axes_doc.instances.push(NamedInstance {
                 name: instance.display_name().to_owned(),
+                family_name: instance
+                    .family_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty()),
                 at: location_spec_for(&user_loc, Some(&axes_doc)),
                 glyph_swaps: BTreeMap::new(),
             });
@@ -816,6 +821,7 @@ fn build_lilufo_font_info(
         .filter(|value| !value.trim().is_empty());
     let extra_names = font_info.and_then(|fi| {
         let extra = ExtraNames {
+            trademark: fi.names.trademark.clone().filter(|s| !s.trim().is_empty()),
             designer: fi.names.designer.clone().filter(|s| !s.trim().is_empty()),
             designer_url: fi
                 .names
@@ -862,6 +868,12 @@ fn build_lilufo_font_info(
             spdx: infer_spdx_license(font_info),
             reserved_names: Vec::new(),
             copyright,
+            text: font_info
+                .and_then(|fi| fi.names.license.clone())
+                .filter(|s| !s.trim().is_empty()),
+            url: font_info
+                .and_then(|fi| fi.names.license_url.clone())
+                .filter(|s| !s.trim().is_empty()),
         },
         lineage: None,
         names: extra_names,
@@ -967,12 +979,18 @@ fn build_lilufo_style_info(font_info: Option<&CanonicalFontInfo>) -> StyleInfo {
         .and_then(|fi| fi.open_type.panose)
         .map(|panose| panose.map(|value| value.min(u32::from(u8::MAX)) as u8));
 
+    let os2_selection = font_info
+        .and_then(|fi| fi.open_type.fs_selection.as_ref())
+        .map(|bits| bits.iter().map(|&bit| u16::from(bit)).collect())
+        .unwrap_or_default();
+
     StyleInfo {
         name: style_name,
         italic_angle: font_info
             .and_then(|fi| fi.metrics.italic_angle)
             .unwrap_or(0.0),
         axis_pins: BTreeMap::new(),
+        axes: None,
         vertical_metrics: VerticalMetrics {
             locked: true,
             use_typo_metrics,
@@ -1005,6 +1023,7 @@ fn build_lilufo_style_info(font_info: Option<&CanonicalFontInfo>) -> StyleInfo {
             .and_then(|fi| fi.open_type_metrics.hhea_caret_offset)
             .map(to_i16_i32),
         os2_fs_type,
+        os2_selection,
         os2_weight_class: font_info
             .and_then(|fi| fi.open_type.weight_class)
             .map(to_u16_u32),
@@ -1016,6 +1035,7 @@ fn build_lilufo_style_info(font_info: Option<&CanonicalFontInfo>) -> StyleInfo {
             .and_then(|fi| fi.open_type.is_fixed_pitch)
             .unwrap_or(false),
         metric_samples: Vec::new(),
+        hinting: None,
         extensions: BTreeMap::new(),
     }
 }
@@ -1045,7 +1065,13 @@ fn build_lilufo_kerning(
         };
         let master_pairs: Vec<(String, String, f64)> = metadata
             .kerning_pairs()
-            .filter(|(_, _, value)| value.abs() > 1e-6)
+            .filter(|(left, right, value)| {
+                let first = left.as_raw_name();
+                let second = right.as_raw_name();
+                let is_exception = !(first.starts_with(FIRST_KERN_GROUP_PREFIX)
+                    && second.starts_with(SECOND_KERN_GROUP_PREFIX));
+                value.abs() > 1e-6 || is_exception
+            })
             .map(|(left, right, value)| {
                 (
                     ufo_participant_to_lilufo(left.as_raw_name()),
@@ -1187,11 +1213,22 @@ fn build_lilufo_glyph(
         });
     }
 
+    let opentype_category = project
+        .document_source_glyph_metadata(default_source_id, glyph_name)
+        .and_then(|metadata| metadata.category())
+        .map(|category| category.as_source().to_owned());
+    let variation_sequences = project
+        .document_source_lib(default_source_id)
+        .map(|lib| variation_sequences_for_glyph(&lib, glyph_name))
+        .unwrap_or_default();
+
     Ok(Glyph {
         unicodes,
+        variation_sequences,
         production_name,
         script: None,
         category: None,
+        opentype_category,
         export,
         sort_key: None,
         status,
@@ -1619,6 +1656,7 @@ fn varc_component_from_coeffs(id: String, base: String, coeffs: [f64; 6]) -> Var
         center: [0.0, 0.0],
         affine: (!is_pure_translate).then_some(cleaned),
         location: BTreeMap::new(),
+        glyf_flags: Vec::new(),
     }
 }
 
@@ -1715,12 +1753,12 @@ fn segments_from_contour(ufo_contour: ContourView<'_>, contour_id: &str) -> Vec<
                     .or_else(|| ident.rsplit_once('.').map(|(_, suffix)| suffix))
                     .or(Some(ident))
             })
-            .filter(|candidate| !candidate.is_empty() && *candidate != "Z")
+            .filter(|candidate| !candidate.is_empty() && !matches!(*candidate, "Z" | "ZC" | "ZQ"))
             .map(str::to_owned)
             .unwrap_or_else(|| format!("p{rank}"));
         let mut node_id = raw_id.clone();
         let mut suffix = 1_usize;
-        while node_id == "Z" || !used_ids.insert(node_id.clone()) {
+        while matches!(node_id.as_str(), "Z" | "ZC" | "ZQ") || !used_ids.insert(node_id.clone()) {
             node_id = format!("{raw_id}_{suffix}");
             suffix += 1;
         }
@@ -1812,11 +1850,51 @@ fn segments_from_contour(ufo_contour: ContourView<'_>, contour_id: &str) -> Vec<
         }
     }
     if ufo_contour.is_closed() {
-        segments.push(Segment::Close {
-            controls: pending_off,
-        });
+        let close = if pending_off.is_empty() {
+            Segment::Close
+        } else if pts[0].point_type() == LayerPointType::Curve && pending_off.len() == 2 {
+            Segment::CloseCubic {
+                c1: pending_off[0],
+                c2: pending_off[1],
+            }
+        } else {
+            Segment::CloseQuad {
+                controls: pending_off,
+            }
+        };
+        segments.push(close);
     }
     segments
+}
+
+fn variation_sequences_for_glyph(lib: &plist::Dictionary, glyph_name: &str) -> Vec<[String; 2]> {
+    let Some(uvs) = lib
+        .get("public.unicodeVariationSequences")
+        .and_then(plist::Value::as_dictionary)
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (selector_hex, bases) in uvs {
+        let Some(base_dict) = bases.as_dictionary() else {
+            continue;
+        };
+        for (base_hex, target) in base_dict {
+            if target.as_string() == Some(glyph_name) {
+                let format_cp = |raw: &str| {
+                    let trimmed = raw.trim();
+                    let hex = trimmed
+                        .strip_prefix("U+")
+                        .or_else(|| trimmed.strip_prefix("u+"))
+                        .unwrap_or(trimmed);
+                    format!("U+{}", hex.to_ascii_uppercase())
+                };
+                out.push([format_cp(base_hex), format_cp(selector_hex)]);
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 fn contours_from_layer(layer: LayerView<'_>) -> Vec<Contour> {

@@ -119,6 +119,29 @@ pub(crate) enum InterpolationEvent {
 }
 
 impl Workspace {
+    fn preferred_interpolation_interval(&self, intervals: &[HoiInterval]) -> usize {
+        let source = self.font.project.source_id(self.font.active());
+        if let Ok(records) = self.font.project.hoi_trajectories() {
+            let glyph = &self.session.glyph_name;
+            let has_curved = |interval: &HoiInterval| {
+                interval_has_curved_trajectory(&self.font.project, glyph, interval, &records)
+            };
+            if let Some(index) = intervals
+                .iter()
+                .position(|span| Some(span.lower.source) == source && has_curved(span))
+            {
+                return index;
+            }
+            if let Some(index) = intervals.iter().position(has_curved) {
+                return index;
+            }
+        }
+        intervals
+            .iter()
+            .position(|span| Some(span.lower.source) == source)
+            .unwrap_or_else(|| intervals.len().saturating_sub(1))
+    }
+
     fn ensure_interpolation(&mut self) {
         if self.interpolation.glyph != self.session.glyph_name {
             let intervals = self
@@ -126,11 +149,7 @@ impl Workspace {
                 .project
                 .hoi_intervals(&self.session.glyph_name)
                 .unwrap_or_default();
-            let source = self.font.project.source_id(self.font.active());
-            let interval = intervals
-                .iter()
-                .position(|span| Some(span.lower.source) == source)
-                .unwrap_or_else(|| intervals.len().saturating_sub(1));
+            let interval = self.preferred_interpolation_interval(&intervals);
             self.interpolation = InterpolationState {
                 glyph: self.session.glyph_name.clone(),
                 interval,
@@ -383,11 +402,7 @@ impl Workspace {
                 .interval
                 .min(intervals.len().saturating_sub(1))
         } else {
-            let source = self.font.project.source_id(self.font.active());
-            intervals
-                .iter()
-                .position(|span| Some(span.lower.source) == source)
-                .unwrap_or_else(|| intervals.len().saturating_sub(1))
+            self.preferred_interpolation_interval(intervals)
         }
     }
 
@@ -824,6 +839,51 @@ impl Workspace {
     }
 }
 
+fn interval_has_curved_trajectory(
+    project: &runebender::font::project::Project,
+    glyph: &str,
+    interval: &HoiInterval,
+    records: &[HoiTrajectory],
+) -> bool {
+    let Some(ds) = project.document_designspace() else {
+        return false;
+    };
+    let Some(axis) = ds.axes().iter().find(|axis| axis.id() == interval.axis) else {
+        return false;
+    };
+    let (Some(lower_src), Some(upper_src)) = (
+        ds.sources()
+            .iter()
+            .find(|src| src.id() == interval.lower.source),
+        ds.sources()
+            .iter()
+            .find(|src| src.id() == interval.upper.source),
+    ) else {
+        return false;
+    };
+    records.iter().any(|rec| {
+        if rec.glyph != glyph
+            || rec.axis.tag != axis.coordinates.tag
+            || rec.lower.source != lower_src.filename
+            || rec.lower.layer != interval.lower.name
+            || rec.upper.source != upper_src.filename
+            || rec.upper.layer != interval.upper.name
+        {
+            return false;
+        }
+        project
+            .hoi_trajectory_geometry(rec)
+            .ok()
+            .is_some_and(|points| {
+                Connection {
+                    record: rec.clone(),
+                    points,
+                }
+                .is_curved()
+            })
+    })
+}
+
 fn controls_approx_eq(a: [[f64; 2]; 2], b: [[f64; 2]; 2]) -> bool {
     a.iter()
         .flatten()
@@ -1228,5 +1288,190 @@ mod tests {
             frozen,
             "preview-only mode does not mutate trajectories"
         );
+    }
+
+    #[test]
+    fn begin_interpolation_prefers_first_curved_interval_for_active_glyph() {
+        let dir = std::env::temp_dir().join(format!(
+            "runebender-hoi-pick-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).expect("create tempdir");
+        let path = dir.join("PickCurved.lilufo.json");
+        std::fs::write(
+            &path,
+            r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Pick Curved Demo",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "axes": {
+    "axes": [
+      {"tag": "wght", "name": "Weight", "min": 100, "default": 400, "max": 900},
+      {"tag": "ROT1", "name": "Rotation", "min": 0, "default": 0, "max": 90}
+    ],
+    "bookmarks": {
+      "thin": {"at": {"wght": 100, "ROT1": 0}, "coverage": "full"},
+      "regular": {"at": {"wght": 400, "ROT1": 0}, "coverage": "full"},
+      "black": {"at": {"wght": 900, "ROT1": 0}, "coverage": "full"},
+      "rotated": {"at": {"wght": 400, "ROT1": 90}, "coverage": "sparse"}
+    }
+  },
+  "style": {
+    "name": "Upright",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {
+    "plus": {
+      "unicodes": ["U+002B"],
+      "origin": {
+        "at": "@regular",
+        "width": 640,
+        "contours": [{
+          "id": "bar",
+          "segments": [
+            ["M", "bl", [280, 80]],
+            ["L", "br", [360, 80]],
+            ["L", "tr", [360, 560]],
+            ["L", "tl", [280, 560]],
+            ["Z"]
+          ]
+        }]
+      },
+      "samples": [
+        {
+          "id": "thin",
+          "at": "@thin",
+          "width": 640,
+          "contours": {"bar": {"bl": [[290, 80]], "br": [[350, 80]], "tr": [[350, 560]], "tl": [[290, 560]]}}
+        },
+        {
+          "id": "black",
+          "at": "@black",
+          "width": 640,
+          "contours": {"bar": {"bl": [[260, 80]], "br": [[380, 80]], "tr": [[380, 560]], "tl": [[260, 560]]}}
+        },
+        {
+          "id": "rotated",
+          "at": "@rotated",
+          "width": 640,
+          "contours": {"bar": {"bl": [[560, 280]], "br": [[560, 360]], "tr": [[80, 360]], "tl": [[80, 280]]}}
+        }
+      ],
+      "trajectories": [{
+        "id": "bar_arc",
+        "axis": "ROT1",
+        "span": ["@regular", "@rotated"],
+        "targets": ["bar.*"],
+        "frame": "world",
+        "handle_policy": "rotate_with_tangent",
+        "curve": {"kind": "circular_arc", "center": [320, 320], "direction": "ccw"},
+        "timing": "linear"
+      }]
+    },
+    "a": {
+      "unicodes": ["U+0061"],
+      "origin": {
+        "at": "@regular",
+        "width": 500,
+        "contours": [{
+          "id": "outer",
+          "segments": [
+            ["M", "bl", [100, 0]],
+            ["L", "br", [300, 0]],
+            ["L", "tr", [300, 500]],
+            ["L", "tl", [100, 500]],
+            ["Z"]
+          ]
+        }]
+      },
+      "samples": [
+        {
+          "id": "thin",
+          "at": "@thin",
+          "width": 460,
+          "contours": {"outer": {"bl": [[110, 0]], "br": [[250, 0]], "tr": [[250, 500]], "tl": [[110, 500]]}}
+        },
+        {
+          "id": "black",
+          "at": "@black",
+          "width": 600,
+          "contours": {"outer": {"bl": [[60, 0]], "br": [[480, 0]], "tr": [[480, 500]], "tl": [[60, 500]]}}
+        }
+      ],
+      "trajectories": [
+        {
+          "id": "thin_to_reg",
+          "axis": "wght",
+          "span": ["@thin", "@regular"],
+          "frame": "chord",
+          "handle_policy": "follow_node",
+          "curve": {"kind": "cubic_bezier", "controls": {"outer.br": [[0.2, 20], [0.5, 20]]}},
+          "timing": "linear"
+        },
+        {
+          "id": "reg_to_black",
+          "axis": "wght",
+          "span": ["@regular", "@black"],
+          "frame": "chord",
+          "handle_policy": "follow_node",
+          "curve": {"kind": "cubic_bezier", "controls": {"outer.br": [[0.2, 60], [0.5, 60]]}},
+          "timing": "linear"
+        }
+      ]
+    }
+  }
+}"#,
+        )
+        .expect("write fixture");
+
+        let mut app = Workspace::open(&path).expect("open lilufo workspace");
+        // Pressing I on `plus` should jump straight to the curved ROT1 interval.
+        app.open_glyph(app.font.index_of("plus").expect("plus glyph"));
+        app.select_tool(Tool::Interpolation);
+        let plus_canvas = app.interpolation_canvas().expect("plus HOI canvas");
+        assert_eq!(
+            plus_canvas.interval.axis_name, "Rotation",
+            "plus should pick its curved ROT1 interval"
+        );
+        assert!(
+            plus_canvas.connections.iter().any(Connection::is_curved),
+            "selected plus interval should have curved connections"
+        );
+
+        // Pressing I on `a` (with Regular active) should land on Regular -> Black (400..900).
+        app.open_glyph(app.font.index_of("a").expect("a glyph"));
+        app.select_tool(Tool::Interpolation);
+        let a_canvas = app.interpolation_canvas().expect("a HOI canvas");
+        assert_eq!(
+            a_canvas.interval.axis_name, "Weight",
+            "a should pick Weight interval"
+        );
+        assert!(
+            (a_canvas.interval.lower_location - 400.0).abs() < 1e-3
+                && (a_canvas.interval.upper_location - 900.0).abs() < 1e-3,
+            "a should prefer the Regular -> Black curved interval, got {}..{}",
+            a_canvas.interval.lower_location,
+            a_canvas.interval.upper_location
+        );
+
+        std::fs::remove_dir_all(dir).expect("cleanup tempdir");
     }
 }

@@ -3838,7 +3838,7 @@ dependencies = [
 [[package]]
 name = "lilufo"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/fontgarden/lilufo?rev=2c9964f424af61fee20655e6f9bf27c283ba2dc4#2c9964f424af61fee20655e6f9bf27c283ba2dc4"
+source = "git+https://github.com/fontgarden/lilufo?rev=dc1627cdc60aaeff284d07816ee0c6882e547bc7#dc1627cdc60aaeff284d07816ee0c6882e547bc7"
 dependencies = [
  "harfrust",
  "kurbo 0.13.1",

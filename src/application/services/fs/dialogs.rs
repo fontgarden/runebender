@@ -19,6 +19,8 @@ pub(crate) fn font(directory: &Path) -> Option<PathBuf> {
             "glyphspackage",
             "fontra",
             "lilufo",
+            "json",
+            "jsonl",
             "babelfont",
             "ufo",
             "nufo",

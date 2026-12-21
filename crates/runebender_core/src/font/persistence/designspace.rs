@@ -186,8 +186,9 @@ pub(crate) fn parse_checked(xml: &str) -> Result<CheckedDesignspace, String> {
                     }
                     let attributes: &[&str] = match (parent, name.as_str()) {
                         ("", "designspace") => &["format"],
-                        ("designspace", "axes" | "sources" | "instances" | "lib")
-                        | ("source" | "instance", "location")
+                        ("designspace", "axes") => &["elidedfallbackname"],
+                        ("designspace", "sources" | "instances" | "labels" | "lib")
+                        | ("source" | "instance" | "label", "location")
                         | ("instance", "lib")
                         | ("rule", "conditionset") => &[],
                         ("axes", "axis") => &[
@@ -197,6 +198,19 @@ pub(crate) fn parse_checked(xml: &str) -> Result<CheckedDesignspace, String> {
                         ("mapping", "input" | "output") => &[],
                         ("input" | "output", "dimension") => &["name", "xvalue"],
                         ("axis", "map") => &["input", "output"],
+                        ("axis", "labels") => &["ordering"],
+                        ("labels", "label") => &[
+                            "name",
+                            "uservalue",
+                            "userminimum",
+                            "usermaximum",
+                            "linkeduservalue",
+                            "elidable",
+                            "oldersibling",
+                            "oldersiblingfontattribute",
+                        ],
+                        ("label", "labelname" | "name") => &["xml:lang"],
+                        ("label", "dimension") => &["name", "xvalue", "yvalue", "uservalue"],
                         ("axis", "labelname") => &["xml:lang"],
                         ("axes", "labelname") => {
                             return Err("misplaced Designspace labelname under axes: move each labelname inside its intended axis element".into());
@@ -341,6 +355,65 @@ mod tests {
             parse_checked(xml)
                 .unwrap_err()
                 .contains("inside its intended axis")
+        );
+    }
+
+    #[test]
+    fn accepts_designspace_5_stat_axis_and_location_labels() {
+        let xml = r#"<designspace format="5.0">
+            <axes elidedfallbackname="Regular">
+                <axis tag="wght" name="Weight" minimum="400" default="400" maximum="700">
+                    <labels ordering="0">
+                        <label name="Regular" uservalue="400" linkeduservalue="700" elidable="true">
+                            <labelname xml:lang="en">Regular</labelname>
+                        </label>
+                        <label name="Bold" uservalue="700" userminimum="650" usermaximum="750" oldersiblingfontattribute="true"/>
+                    </labels>
+                </axis>
+                <axis tag="ital" name="Italic" minimum="0" default="0" maximum="1">
+                    <labels>
+                        <label name="Roman" uservalue="0" linkeduservalue="1" elidable="true"/>
+                        <label name="Italic" uservalue="1" oldersibling="true"/>
+                    </labels>
+                </axis>
+            </axes>
+            <sources>
+                <source filename="Regular.ufo" familyname="Demo" stylename="Regular">
+                    <location>
+                        <dimension name="Weight" xvalue="400"/>
+                        <dimension name="Italic" xvalue="0"/>
+                    </location>
+                </source>
+            </sources>
+            <labels>
+                <label name="Bold Italic" elidable="false" oldersiblingfontattribute="true">
+                    <dimension name="Weight" uservalue="700"/>
+                    <dimension name="Italic" uservalue="1"/>
+                </label>
+                <label name="Regular Roman" elidable="true">
+                    <labelname xml:lang="fr">Romain</labelname>
+                    <location>
+                        <dimension name="Weight" uservalue="400"/>
+                        <dimension name="Italic" uservalue="0"/>
+                    </location>
+                </label>
+            </labels>
+        </designspace>"#;
+        let checked = parse_checked(xml).expect("DesignSpace 5 STAT labels should parse");
+        assert_eq!(
+            checked.document.elided_fallback_name.as_deref(),
+            Some("Regular"),
+            "elidedfallbackname attribute on axes should deserialize"
+        );
+        assert_eq!(
+            checked.document.axes[0].axis_labels.len(),
+            2,
+            "per-axis STAT labels should deserialize"
+        );
+        assert_eq!(
+            checked.document.location_labels.len(),
+            2,
+            "top-level Format 4 location labels should deserialize"
         );
     }
 
