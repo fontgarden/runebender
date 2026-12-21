@@ -31,7 +31,9 @@ use self::marks::{
     grid_index, horizontal_rule_rect, paint_metric_crosses, point_grid_marks, point_marker_shape,
     text_sort_metric_ys, vertical_rule_rect,
 };
-use crate::application::controller::features::interpolation::InterpolationCanvas;
+use crate::application::controller::features::interpolation::{
+    InterpolationCanvas, InterpolationEvent,
+};
 use crate::application::state::workspace::InstanceGeometry;
 
 use std::sync::Arc;
@@ -108,7 +110,7 @@ pub(crate) enum EditorEvent {
     PreviewKern(Option<(usize, f64)>),
     KernPair(String, String, f64),
     RemoveKernPair(String, String),
-    Interpolation(crate::application::controller::features::interpolation::InterpolationEvent),
+    Interpolation(InterpolationEvent),
     /// The glyph changed; the app should refresh its cached preview.
     Edited,
     /// The selection changed.
@@ -657,6 +659,17 @@ impl Widget for EditorWidget {
         _props: &mut PropertiesMut<'_>,
         interval: u64,
     ) {
+        if self.tool == Tool::Interpolation && self.hoi.as_ref().is_some_and(|data| data.playing) {
+            // Cap per-frame delta so window switches or slow frames never jump.
+            let dt_secs = (interval as f64 / 1_000_000_000.0).min(0.05);
+            if dt_secs > 0.0 {
+                ctx.submit_action::<EditorEvent>(EditorEvent::Interpolation(
+                    InterpolationEvent::AdvancePlayback(dt_secs),
+                ));
+            }
+            ctx.request_anim_frame();
+            return;
+        }
         if self.tool != Tool::Text || self.text.is_none() {
             return;
         }

@@ -592,6 +592,73 @@ fn hoi_pointer_drag_control_cancel_and_undo_preserve_the_master() {
 }
 
 #[test]
+fn hoi_shape_first_sculpt_at_asymmetric_t_tracks_cursor_exactly() {
+    use kurbo::{CubicBez, ParamCurve, Vec2};
+
+    let mut app = Workspace::open(std::path::Path::new(
+        "assets/font-sources/variable-fonts/HOIShapes/HOIShapes.designspace",
+    ))
+    .unwrap();
+    app.open_glyph(app.font.index_of("box").unwrap());
+    app.select_tool(Tool::Interpolation);
+    app.set_interpolation_interval(0);
+    app.scrub_interpolation(25.0);
+    let original = app.session.projected_glyph().unwrap();
+    let mut editor = widget();
+    editor.session = (*app.session).clone();
+    editor.tool = Tool::Interpolation;
+    editor.hoi = Some(app.interpolation_canvas().unwrap());
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (1000, 700));
+    let dispatch = |harness: &mut TestHarness<EditorWidget>, app: &mut Workspace| {
+        while let Some((event, _)) = harness.pop_action::<EditorEvent>() {
+            harness.edit_root_widget(|root| {
+                dispatch_editor_event(app, &mut root.widget.session, event, |app, event| {
+                    if let EditorEvent::Interpolation(event) = event {
+                        app.interpolation_event(event);
+                    }
+                });
+                root.widget.hoi = Some(app.interpolation_canvas().unwrap());
+            });
+        }
+    };
+
+    let (before_design, screen_start, design_delta) = harness.edit_root_widget(|root| {
+        let p = root.widget.hoi.as_ref().unwrap().connections[0].points;
+        let before = CubicBez::new(p[0], p[1], p[2], p[3]).eval(0.25);
+        let affine = root.widget.session.viewport.affine();
+        let start = affine * before;
+        let end = start + Vec2::new(24.0, -18.0);
+        let delta = affine.inverse() * end - before;
+        (before, start, delta)
+    });
+
+    harness.mouse_move(screen_start);
+    harness.mouse_button_press(Some(PointerButton::Primary));
+    dispatch(&mut harness, &mut app);
+    harness.mouse_move(screen_start + Vec2::new(24.0, -18.0));
+    dispatch(&mut harness, &mut app);
+    harness.mouse_button_release(Some(PointerButton::Primary));
+    dispatch(&mut harness, &mut app);
+
+    let after_design = harness.edit_root_widget(|root| {
+        let p = root.widget.hoi.as_ref().unwrap().connections[0].points;
+        CubicBez::new(p[0], p[1], p[2], p[3]).eval(0.25)
+    });
+    let actual_delta = after_design - before_design;
+    assert!(
+        (actual_delta.x - design_delta.x).abs() < 1e-4
+            && (actual_delta.y - design_delta.y).abs() < 1e-4,
+        "sculpting node at t=0.25 should track cursor 1:1: expected {design_delta:?}, got {actual_delta:?}"
+    );
+    assert_eq!(
+        app.session.projected_glyph().unwrap(),
+        original,
+        "endpoint masters must remain locked during Shape-First HOI sculpting"
+    );
+}
+
+#[test]
 fn pen_shift_press_constrains_to_0_45_and_90_degrees() {
     use crate::application::state::workspace::AppState;
     use masonry::core::keyboard::Modifiers;

@@ -475,8 +475,10 @@ impl Widget for DesignspaceMapWidget {
         // Plain dark recessed card matching text fields and previews.
         painter.fill(card, bg).draw();
 
-        // Keep the full-width guides inside the same rounded plot as the lattice.
+        // Keep the full-width guides and plot markers strictly inside the plot region above the
+        // readout divider so no stroke cap can ever peek below the divider line.
         painter.push_fill_clip(card);
+        painter.push_fill_clip(Rect::new(0.0, 0.0, size.width, plot_bottom));
         // Opaque neutral lines keep their tone even where edges overlap.
         let line_stroke = Stroke::new(SLIDER_TRACK_THICKNESS);
         if !has_y {
@@ -572,6 +574,7 @@ impl Widget for DesignspaceMapWidget {
             };
             painter.fill(Circle::new(probe, 4.0), dot_color).draw();
         }
+        painter.pop_clip();
         painter.pop_clip();
 
         // Draw the outer frame and readout divider on top of the plot.

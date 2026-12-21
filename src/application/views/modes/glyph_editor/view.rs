@@ -304,12 +304,17 @@ impl<F: Fn(&mut Workspace, EditorEvent) + 'static> View<Workspace, (), ViewCtx> 
                 (Some(a), Some(b)) => a.revision != b.revision || a.preview_only != b.preview_only,
                 _ => true,
             };
+            let started_playing = self.hoi.as_ref().is_some_and(|data| data.playing)
+                && !prev.hoi.as_ref().is_some_and(|data| data.playing);
             element.widget.hoi = self.hoi.clone();
             if reframe || obsolete {
                 element.widget.hoi_drag = None;
             }
             if reframe {
                 element.widget.fit_interpolation();
+            }
+            if started_playing {
+                element.ctx.request_anim_frame();
             }
             dirty = true;
         }

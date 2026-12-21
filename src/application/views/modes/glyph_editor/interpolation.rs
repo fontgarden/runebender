@@ -16,6 +16,17 @@ pub(super) struct Hit {
     t: f64,
 }
 
+/// Minimum-norm control handle deltas `(dc1, dc2)` that move a cubic Bézier's point at `t` by
+/// exactly `delta` while keeping both endpoints locked.
+fn bernstein_sculpt_deltas(delta: kurbo::Vec2, t: f64) -> (kurbo::Vec2, kurbo::Vec2) {
+    let s = t.clamp(0.10, 0.90);
+    let one_minus_s = 1.0 - s;
+    let b1 = 3.0 * one_minus_s * one_minus_s * s;
+    let b2 = 3.0 * one_minus_s * s * s;
+    let energy = b1 * b1 + b2 * b2;
+    (delta * (b1 / energy), delta * (b2 / energy))
+}
+
 pub(super) struct InterpolationDrag {
     start: Point,
     hit: Hit,
@@ -96,13 +107,13 @@ impl EditorWidget {
             return;
         }
 
-        // Semantic master outlines: lower master in cool blue (`pointSmooth`), upper in violet (`component`).
+        // Semantic master outlines: lower master in dashed cool blue, upper in solid violet.
         let lower_color = pal.role("pointSmooth");
         let upper_color = pal.role("component");
         painter
             .stroke(
                 &(affine * &*data.endpoints[0]),
-                &Stroke::new(pal.stroke),
+                &Stroke::new(pal.stroke).with_dashes(0.0, [5.0, 4.0]),
                 lower_color.with_alpha(pal.opacity.disabled),
             )
             .draw();
@@ -161,36 +172,61 @@ impl EditorWidget {
                 .draw();
         }
 
-        // Pass 1: quiet untouched linear trajectories (dashed + subtle midpoint pull-knob).
+        // Pass 1: quiet trails and live sculptable node beads directly on the current outline.
         let linear_stroke = Stroke::new(pal.stroke).with_dashes(0.0, [3.0, 3.0]);
         for (index, connection) in data.connections.iter().enumerate() {
             let selected = data.selected.contains(&index);
             let hovered = self.hoi_hover.is_some_and(|hit| hit.index == index);
-            if selected || hovered || connection.is_curved() {
+            if selected || hovered {
                 continue;
             }
             let points = connection.points.map(|point| affine * point);
             let curve = cubic(points);
-            painter
-                .stroke(curve, &linear_stroke, pal.role("reference"))
-                .draw();
-            let mid = curve.eval(0.5);
-            painter.fill(Circle::new(mid, 2.5), pal.canvas).draw();
+            let curved = connection.is_curved();
+            if curved {
+                let trail_color = if data.show_all_paths {
+                    pal.role("selection")
+                } else {
+                    pal.role("selection").with_alpha(pal.opacity.disabled)
+                };
+                painter
+                    .stroke(curve, &Stroke::new(pal.stroke), trail_color)
+                    .draw();
+            } else if data.show_all_paths {
+                painter
+                    .stroke(curve, &linear_stroke, pal.role("reference"))
+                    .draw();
+            }
+
+            // Sculptable node bead sitting directly on the live interpolated outline.
+            let s = eased_progress(connection.record.easing, data.progress);
+            let bead = curve.eval(s);
+            let bead_r = if curved { 3.2 } else { 2.4 };
+            let bead_fill = if curved {
+                pal.role("selection")
+            } else {
+                pal.canvas
+            };
+            let bead_stroke = if curved {
+                pal.canvas
+            } else {
+                pal.text_muted.with_alpha(pal.opacity.disabled)
+            };
+            painter.fill(Circle::new(bead, bead_r), bead_fill).draw();
             painter
                 .stroke(
-                    Circle::new(mid, 2.5),
+                    Circle::new(bead, bead_r),
                     &Stroke::new(pal.stroke),
-                    pal.text_muted.with_alpha(pal.opacity.disabled),
+                    bead_stroke,
                 )
                 .draw();
         }
 
-        // Pass 2: curved, hovered, and selected HOI trajectories on top.
+        // Pass 2: spotlight hovered and selected trajectories with Rive-style timing dots and handles.
         for (index, connection) in data.connections.iter().enumerate() {
             let selected = data.selected.contains(&index);
             let hovered = self.hoi_hover.is_some_and(|hit| hit.index == index);
-            let curved = connection.is_curved();
-            if !selected && !hovered && !curved {
+            if !selected && !hovered {
                 continue;
             }
             let points = connection.points.map(|point| affine * point);
@@ -200,28 +236,41 @@ impl EditorWidget {
             } else {
                 pal.role("selection")
             };
-            let rail_width = if selected || hovered {
-                pal.stroke_emphasis
-            } else {
-                pal.stroke * 1.25
-            };
             painter
-                .stroke(curve, &Stroke::new(rail_width), rail_color)
+                .stroke(curve, &Stroke::new(pal.stroke_emphasis), rail_color)
                 .draw();
 
-            // Color-coded lower (blue) and upper (purple) endpoint markers.
-            for (endpoint, color) in [(points[0], lower_color), (points[3], upper_color)] {
-                let r = POINT_CURVE_RADIUS * 0.85;
-                painter.fill(Circle::new(endpoint, r), pal.canvas).draw();
-                painter
-                    .stroke(Circle::new(endpoint, r), &Stroke::new(pal.stroke), color)
-                    .draw();
+            // Evenly spaced timing dots along the axis (clustering visualizes easing/velocity).
+            for step in 1..8 {
+                let t = f64::from(step) / 8.0;
+                let eased = eased_progress(connection.record.easing, t);
+                let dot = curve.eval(eased);
+                painter.fill(Circle::new(dot, 2.0), rail_color).draw();
             }
 
-            // Live progress bead showing where the node currently sits along its trajectory.
+            // Color-coded start (lower, hollow blue) and end (upper, filled violet) endpoint markers.
+            let r = POINT_CURVE_RADIUS * 0.85;
+            painter.fill(Circle::new(points[0], r), pal.canvas).draw();
+            painter
+                .stroke(
+                    Circle::new(points[0], r),
+                    &Stroke::new(pal.stroke),
+                    lower_color,
+                )
+                .draw();
+            painter.fill(Circle::new(points[3], r), upper_color).draw();
+            painter
+                .stroke(
+                    Circle::new(points[3], r),
+                    &Stroke::new(pal.stroke),
+                    pal.canvas,
+                )
+                .draw();
+
+            // Prominent live node bead where the node sits on the active outline.
             let s = eased_progress(connection.record.easing, data.progress);
             let bead = curve.eval(s);
-            let bead_r = if selected || hovered { 4.0 } else { 3.0 };
+            let bead_r = 4.5;
             let bead_fill = if selected {
                 pal.role("pointSelected")
             } else {
@@ -231,23 +280,10 @@ impl EditorWidget {
             painter
                 .stroke(
                     Circle::new(bead, bead_r),
-                    &Stroke::new(pal.stroke),
+                    &Stroke::new(pal.stroke_emphasis),
                     pal.canvas,
                 )
                 .draw();
-
-            // Midpoint pull-knob on hover when not yet selected.
-            if hovered && !selected {
-                let mid = curve.eval(0.5);
-                painter.fill(Circle::new(mid, 4.0), pal.canvas).draw();
-                painter
-                    .stroke(
-                        Circle::new(mid, 4.0),
-                        &Stroke::new(pal.stroke_emphasis),
-                        pal.role("selection"),
-                    )
-                    .draw();
-            }
 
             // Independent cubic Bézier handles for selected trajectories.
             if selected {
@@ -312,10 +348,40 @@ impl EditorWidget {
                 }
             }
         }
-        // Check midpoint pull-knobs and trajectory curves.
+        // Priority 2: live node beads directly on the active interpolated outline (Shape-First!).
+        let node_hit = data
+            .connections
+            .iter()
+            .enumerate()
+            .filter_map(|(index, connection)| {
+                let curve = cubic(connection.points.map(|point| affine * point));
+                let s = eased_progress(connection.record.easing, data.progress);
+                let dist_sq = curve.eval(s).distance_squared(at);
+                (dist_sq <= HIT_RADIUS_PX * HIT_RADIUS_PX).then_some((
+                    dist_sq,
+                    Hit {
+                        index,
+                        control: None,
+                        t: s,
+                    },
+                ))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, hit)| hit);
+        if node_hit.is_some() {
+            return node_hit;
+        }
+
+        // Priority 3: visible trajectory curves (curved/selected/hovered, or all when All Paths is on).
         data.connections
             .iter()
             .enumerate()
+            .filter(|(index, connection)| {
+                data.show_all_paths
+                    || connection.is_curved()
+                    || data.selected.contains(index)
+                    || self.hoi_hover.is_some_and(|hit| hit.index == *index)
+            })
             .filter_map(|(index, connection)| {
                 let curve = cubic(connection.points.map(|point| affine * point));
                 let nearest = curve.nearest(at, 0.1);
@@ -445,23 +511,22 @@ impl EditorWidget {
                             delta.x = 0.0;
                         }
                     }
-                    // Translating both controls moves the picked path point by 3t(1-t) times that delta.
-                    if drag.hit.control.is_none() {
-                        let t = if !(0.05..=0.95).contains(&drag.hit.t) {
-                            0.5
-                        } else {
-                            drag.hit.t.clamp(0.15, 0.85)
-                        };
-                        delta /= 3.0 * t * (1.0 - t);
-                    }
+                    // Minimum-norm Bernstein handle shift moves the picked curve/outline point by
+                    // exact `delta` while locking both master endpoints.
+                    let (dc1, dc2) = if drag.hit.control.is_none() {
+                        bernstein_sculpt_deltas(delta, drag.hit.t)
+                    } else {
+                        (delta, delta)
+                    };
                     let updates = drag
                         .controls
                         .iter()
                         .map(|&(index, mut controls)| {
                             for (i, control) in controls.iter_mut().enumerate() {
                                 if drag.hit.control.is_none_or(|picked| picked == i) {
-                                    control[0] += delta.x;
-                                    control[1] += delta.y;
+                                    let shift = if i == 0 { dc1 } else { dc2 };
+                                    control[0] += shift.x;
+                                    control[1] += shift.y;
                                 }
                             }
                             (index, controls)
@@ -503,13 +568,18 @@ impl EditorWidget {
                         };
                         for (index, connection) in data.connections.iter().enumerate() {
                             let curve = cubic(connection.points.map(|point| affine * point));
-                            let inside = [0.0, 0.25, 0.5, 0.75, 1.0]
-                                .into_iter()
-                                .any(|t| rect.contains(curve.eval(t)))
-                                || rect.intersect(curve.bounding_box()).area() > 0.0
-                                    && [0.1, 0.3, 0.5, 0.7, 0.9]
-                                        .into_iter()
-                                        .any(|t| rect.contains(curve.eval(t)));
+                            let s = eased_progress(connection.record.easing, data.progress);
+                            let inside = if data.show_all_paths {
+                                [0.0, 0.25, 0.5, 0.75, 1.0]
+                                    .into_iter()
+                                    .any(|t| rect.contains(curve.eval(t)))
+                                    || rect.intersect(curve.bounding_box()).area() > 0.0
+                                        && [0.1, 0.3, 0.5, 0.7, 0.9]
+                                            .into_iter()
+                                            .any(|t| rect.contains(curve.eval(t)))
+                            } else {
+                                rect.contains(curve.eval(s))
+                            };
                             if inside {
                                 selected.insert(index);
                             }

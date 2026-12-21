@@ -21,8 +21,11 @@ pub(crate) struct InterpolationState {
     pub progress: f64,
     pub compare: bool,
     pub preview_only: bool,
+    pub show_all_paths: bool,
     pub show_linear_ghost: bool,
     pub show_steps: bool,
+    pub playing: bool,
+    playback_direction: f64,
     draft: Option<Draft>,
 }
 
@@ -35,8 +38,11 @@ impl Default for InterpolationState {
             progress: 0.5,
             compare: false,
             preview_only: false,
+            show_all_paths: false,
             show_linear_ghost: true,
             show_steps: false,
+            playing: false,
+            playback_direction: 1.0,
             draft: None,
         }
     }
@@ -88,6 +94,8 @@ pub(crate) struct InterpolationCanvas {
     pub compiled: Option<Arc<BezPath>>,
     pub comparison_status: String,
     pub preview_only: bool,
+    pub show_all_paths: bool,
+    pub playing: bool,
 }
 
 impl InterpolationCanvas {
@@ -116,6 +124,7 @@ pub(crate) enum InterpolationEvent {
     ResetIndex(usize),
     SelectAll,
     SelectCurved,
+    AdvancePlayback(f64),
 }
 
 impl Workspace {
@@ -161,11 +170,16 @@ impl Workspace {
     pub(crate) fn begin_interpolation(&mut self) {
         self.ensure_interpolation();
         self.interpolation.draft = None;
+        self.interpolation.playing = false;
         self.has_text_session = false;
         self.right_collapsed = false;
         self.sync_axes_from_interpolation();
         if let Err(error) = self.interpolation_canvas() {
             self.note = error;
+        } else {
+            self.note =
+                "Drag any node on the outline to sculpt HOI · Double-click to reset · Esc to finish"
+                    .into();
         }
     }
 
@@ -194,6 +208,7 @@ impl Workspace {
 
     /// Restore axis sliders to the active master when leaving HOI mode for outline editing.
     pub(crate) fn restore_axes_to_active_master(&mut self) {
+        self.interpolation.playing = false;
         let values = self.font.master_axis_values(self.font.active());
         if values.len() == self.axis_values.len() {
             self.axis_values = values;
@@ -204,6 +219,7 @@ impl Workspace {
     /// Follow `axis_values` (from the Designspace Map or Axes sliders) while in HOI mode.
     pub(crate) fn sync_interpolation_from_axes(&mut self, changed_axis: Option<usize>) {
         self.ensure_interpolation();
+        self.interpolation.playing = false;
         let Ok(intervals) = self.interpolation_intervals() else {
             return;
         };
@@ -298,6 +314,7 @@ impl Workspace {
     /// Click a master node on the Designspace Map while in HOI mode without exiting HOI.
     pub(crate) fn select_interpolation_master(&mut self, master_index: usize) {
         self.ensure_interpolation();
+        self.interpolation.playing = false;
         let Some(source_id) = self.font.project.source_id(master_index) else {
             return;
         };
@@ -561,6 +578,8 @@ impl Workspace {
             compiled,
             comparison_status,
             preview_only: self.interpolation.preview_only,
+            show_all_paths: self.interpolation.show_all_paths,
+            playing: self.interpolation.playing,
         }))
     }
 
@@ -581,8 +600,22 @@ impl Workspace {
 
     pub(crate) fn scrub_interpolation(&mut self, value: f64) {
         self.ensure_interpolation();
+        self.interpolation.playing = false;
         self.interpolation.progress = (value / 100.0).clamp(0.0, 1.0);
         self.sync_axes_from_interpolation();
+    }
+
+    /// Toggle smooth looping ping-pong playback along the active HOI interval.
+    pub(crate) fn toggle_interpolation_playback(&mut self) {
+        self.ensure_interpolation();
+        self.interpolation.playing = !self.interpolation.playing;
+        if self.interpolation.playing {
+            if self.interpolation.progress >= 1.0 - f64::EPSILON {
+                self.interpolation.playback_direction = -1.0;
+            } else if self.interpolation.progress <= f64::EPSILON {
+                self.interpolation.playback_direction = 1.0;
+            }
+        }
     }
 
     fn install_interpolation(&mut self, records: &[HoiTrajectory]) -> Result<(), String> {
@@ -689,7 +722,12 @@ impl Workspace {
 
     pub(crate) fn interpolation_event(&mut self, event: InterpolationEvent) {
         self.ensure_interpolation();
-        if self.interpolation.preview_only && !matches!(event, InterpolationEvent::Cancel) {
+        if self.interpolation.preview_only
+            && !matches!(
+                event,
+                InterpolationEvent::Cancel | InterpolationEvent::AdvancePlayback(_)
+            )
+        {
             return;
         }
         let result = self.apply_interpolation_event(event);
@@ -728,6 +766,7 @@ impl Workspace {
                 }
             }
             InterpolationEvent::Begin(selected) => {
+                self.interpolation.playing = false;
                 self.interpolation.selected = selected.into_iter().collect();
                 self.interpolation.draft = Some(Draft {
                     revision: self.font.project.document_revision(),
@@ -791,7 +830,30 @@ impl Workspace {
             }
             InterpolationEvent::Cancel => {
                 self.interpolation.draft = None;
+                self.interpolation.playing = false;
                 self.note.clear();
+            }
+            InterpolationEvent::AdvancePlayback(dt_secs) => {
+                if !self.interpolation.playing
+                    || self.interpolation.draft.is_some()
+                    || !dt_secs.is_finite()
+                    || dt_secs <= 0.0
+                {
+                    return Ok(());
+                }
+                // Traverse one full interval in 1.4 seconds (2.8 seconds per ping-pong loop).
+                const HALF_CYCLE_SECS: f64 = 1.4;
+                let mut next = self.interpolation.progress
+                    + self.interpolation.playback_direction * (dt_secs / HALF_CYCLE_SECS);
+                if next >= 1.0 {
+                    next = (2.0 - next).clamp(0.0, 1.0);
+                    self.interpolation.playback_direction = -1.0;
+                } else if next <= 0.0 {
+                    next = (-next).clamp(0.0, 1.0);
+                    self.interpolation.playback_direction = 1.0;
+                }
+                self.interpolation.progress = next;
+                self.sync_axes_from_interpolation();
             }
             InterpolationEvent::Reset => {
                 self.interpolation.draft = None;
@@ -1473,5 +1535,55 @@ mod tests {
         );
 
         std::fs::remove_dir_all(dir).expect("cleanup tempdir");
+    }
+
+    #[test]
+    fn hoi_playback_ping_pongs_smoothly_and_pauses_on_user_interaction() {
+        let mut app = shapes();
+        app.interpolation.progress = 0.5;
+        assert!(!app.interpolation.playing);
+
+        app.toggle_interpolation_playback();
+        assert!(app.interpolation.playing);
+
+        // Advance forward across the 1.0 boundary and verify smooth reflection.
+        app.interpolation_event(InterpolationEvent::AdvancePlayback(0.7));
+        assert!(
+            (app.interpolation.progress - 1.0).abs() < 1e-6,
+            "0.5 + 0.7/1.4 should reach 1.0, got {}",
+            app.interpolation.progress
+        );
+        app.interpolation_event(InterpolationEvent::AdvancePlayback(0.7));
+        assert!(
+            (app.interpolation.progress - 0.5).abs() < 1e-6,
+            "reflecting back 0.7/1.4 should reach 0.5, got {}",
+            app.interpolation.progress
+        );
+
+        // Playback continues to work in Fill (`preview_only`) mode.
+        app.set_interpolation_preview(1);
+        app.interpolation_event(InterpolationEvent::AdvancePlayback(0.7));
+        assert!(
+            app.interpolation.progress.abs() < 1e-6,
+            "should continue toward 0.0 in Fill mode, got {}",
+            app.interpolation.progress
+        );
+        app.interpolation_event(InterpolationEvent::AdvancePlayback(0.35));
+        assert!(
+            (app.interpolation.progress - 0.25).abs() < 1e-6,
+            "should reflect back forward from 0.0, got {}",
+            app.interpolation.progress
+        );
+
+        // Scrubbing pauses playback.
+        app.scrub_interpolation(60.0);
+        assert!(!app.interpolation.playing);
+        assert!((app.interpolation.progress - 0.6).abs() < 1e-6);
+
+        // Leaving HOI mode pauses playback.
+        app.toggle_interpolation_playback();
+        assert!(app.interpolation.playing);
+        app.restore_axes_to_active_master();
+        assert!(!app.interpolation.playing);
     }
 }

@@ -220,7 +220,11 @@ fn document_readout(app: &Workspace, note: String) -> impl WidgetView<Workspace>
     } else {
         note
     };
-    let source = app.font.source();
+    let source = app
+        .font
+        .project
+        .foreign_source()
+        .map_or_else(|| app.font.source(), |foreign| foreign.path.as_path());
     // The path as opened may be relative to wherever the app was started,
     // and may climb through `..`; show it from the root with those folded.
     let path = if app.untitled {
