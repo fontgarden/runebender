@@ -7,8 +7,7 @@
 //! through `icu_properties`, the crate that the kerning writer of fontc reads the same data
 //! from, so the text line and the exported font agree on which characters are Arabic.
 
-use icu_properties::CodePointMapData;
-use icu_properties::props::{JoiningType, Script};
+use icu_properties::props::Script;
 use icu_properties::script::ScriptWithExtensions;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -158,14 +157,7 @@ pub fn is_arabic(char: char) -> bool {
 /// Returns the Unicode `Joining_Type` of a character; characters without one are
 /// `NonJoining`, and marks of every script are `Transparent`.
 pub fn arabic_joining_type(char: char) -> ArabicJoiningType {
-    match CodePointMapData::<JoiningType>::new().get(char) {
-        JoiningType::DualJoining => ArabicJoiningType::Dual,
-        JoiningType::RightJoining => ArabicJoiningType::Right,
-        JoiningType::LeftJoining => ArabicJoiningType::Left,
-        JoiningType::JoinCausing => ArabicJoiningType::JoinCausing,
-        JoiningType::Transparent => ArabicJoiningType::Transparent,
-        _ => ArabicJoiningType::NonJoining,
-    }
+    super::joining_data::joining_type(char)
 }
 
 #[cfg(test)]
@@ -212,6 +204,7 @@ mod tests {
     /// Every assigned character of the Arabic blocks is Arabic.
     #[test]
     fn is_arabic_covers_every_assigned_character_of_the_arabic_blocks() {
+        use icu_properties::CodePointMapData;
         use icu_properties::props::GeneralCategory;
         let category = CodePointMapData::<GeneralCategory>::new();
         let mut checked = 0;
@@ -276,5 +269,71 @@ mod tests {
         assert_eq!(arabic_positional_form(&chars, 0), PositionalForm::Initial);
         assert_eq!(arabic_positional_form(&chars, 1), PositionalForm::Medial);
         assert_eq!(arabic_positional_form(&chars, 2), PositionalForm::Final);
+    }
+
+    #[test]
+    fn joining_type_agrees_with_joining_data_across_arabic_blocks() {
+        for range in [
+            0x0600..=0x06FF,
+            0x0750..=0x077F,
+            0x0870..=0x089F,
+            0x08A0..=0x08FF,
+        ] {
+            for cp in range {
+                let c = char::from_u32(cp).unwrap();
+                assert_eq!(
+                    arabic_joining_type(c),
+                    super::super::joining_data::joining_type(c),
+                    "U+{cp:04X}"
+                );
+            }
+        }
+        for c in ['\u{200C}', '\u{200D}'] {
+            assert_eq!(
+                arabic_joining_type(c),
+                super::super::joining_data::joining_type(c),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+    }
+
+    #[test]
+    fn persian_and_urdu_letters_and_marks_shape_consistently() {
+        // Persian dual-joining letters join on both sides.
+        for letter in ['\u{067E}', '\u{0686}', '\u{06AF}', '\u{06A9}', '\u{06CC}'] {
+            let word = ['\u{0628}', letter, '\u{0628}'];
+            assert_eq!(arabic_positional_form(&word, 1), PositionalForm::Medial);
+        }
+        // Persian right-joining letter jeh connects only to the preceding letter.
+        let jeh_word = ['\u{0628}', '\u{0698}', '\u{0628}'];
+        assert_eq!(arabic_positional_form(&jeh_word, 1), PositionalForm::Final);
+        assert_eq!(
+            arabic_positional_form(&jeh_word, 2),
+            PositionalForm::Isolated
+        );
+
+        // Urdu dual-joining letters join on both sides.
+        for letter in ['\u{0679}', '\u{06C1}', '\u{06C2}', '\u{06BE}', '\u{06BA}'] {
+            let word = ['\u{0628}', letter, '\u{0628}'];
+            assert_eq!(arabic_positional_form(&word, 1), PositionalForm::Medial);
+        }
+        // Urdu right-joining letters connect only to the preceding letter.
+        for letter in ['\u{0688}', '\u{0691}', '\u{06D2}', '\u{06D3}'] {
+            let word = ['\u{0628}', letter, '\u{0628}'];
+            assert_eq!(arabic_positional_form(&word, 1), PositionalForm::Final);
+            assert_eq!(arabic_positional_form(&word, 2), PositionalForm::Isolated);
+        }
+
+        // Transparent marks do not interrupt joining in shaping.
+        for mark in [
+            '\u{064E}', '\u{0650}', '\u{0651}', '\u{0670}', '\u{06E1}', '\u{0897}', '\u{08F0}',
+        ] {
+            assert_eq!(arabic_joining_type(mark), ArabicJoiningType::Transparent);
+            let word = ['\u{0628}', mark, '\u{0646}'];
+            assert_eq!(arabic_positional_form(&word, 0), PositionalForm::Initial);
+            assert_eq!(arabic_positional_form(&word, 1), PositionalForm::Isolated);
+            assert_eq!(arabic_positional_form(&word, 2), PositionalForm::Final);
+        }
     }
 }

@@ -1030,10 +1030,11 @@ impl LayerEditDraft {
     /// Mask indices are decoded only at this explicit UFO-key boundary. Successful replacement
     /// clears the key and assigns fresh identities and empty source metadata to the result.
     pub fn bake_masks(&mut self) -> Result<bool, DocumentEditError> {
+        let masks_key = crate::formats::metadata::lib_keys::MASKS_KEY;
         let Some(values) = self
             .preserved
             .lib
-            .get(crate::formats::metadata::lib_keys::MASKS_KEY)
+            .get(masks_key)
             .and_then(plist::Value::as_array)
         else {
             return Ok(false);
@@ -1073,9 +1074,7 @@ impl LayerEditDraft {
             .collect::<Vec<_>>();
         let changed = self.replace_contours_with_paths(&paths)?;
         if changed {
-            self.preserved
-                .lib
-                .remove(crate::formats::metadata::lib_keys::MASKS_KEY);
+            self.preserved.lib.remove(masks_key);
         }
         Ok(changed)
     }

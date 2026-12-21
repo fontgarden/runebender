@@ -11,7 +11,6 @@ The final section records substantial questions that still need a reproducer or 
 
 ## Text, drawing, and accessibility
 
-- Reconcile the joining-context generator with the Unicode data used by shaping. [Context samples] still use a handwritten table, so preserve intentional sample choices and test the supported Arabic, Persian, and Urdu forms when sharing Unicode properties.
 - Verify selecting and opening a glyph with VoiceOver in a native window.
   [The grid] exposes its visible cells and selection through AccessKit.
 
@@ -34,5 +33,4 @@ The final section records substantial questions that still need a reproducer or 
 - Recheck the [audit’s local tooling and file-handling findings](archive/AUDIT-2026-11-09.md#3-security) against the current code before treating individual reports as open defects.
 
 [Publication]: ../crates/runebender_core/src/font/persistence/mod.rs
-[Context samples]: ../crates/runebender_core/src/text/contexts.rs
 [The grid]: ../src/application/views/modes/glyph_grid.rs

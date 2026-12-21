@@ -319,4 +319,90 @@ mod tests {
             assert_eq!(joining_forms(letter).len(), 4);
         }
     }
+
+    #[test]
+    fn persian_letters_produce_expected_joining_forms_and_context_text() {
+        use PositionalForm::{Final, Initial, Isolated, Medial};
+
+        for letter in ['\u{067E}', '\u{0686}', '\u{06AF}', '\u{06A9}', '\u{06CC}'] {
+            assert_eq!(
+                joining_forms(letter),
+                &[Isolated, Initial, Medial, Final],
+                "U+{:04X}",
+                u32::from(letter)
+            );
+            let text = context_text(letter, NOON, &[]);
+            assert_eq!(
+                text,
+                format!("{letter} {letter}{NOON} {NOON}{letter}{NOON} {NOON}{letter}")
+            );
+            assert_eq!(forms_of(&text, letter), [Isolated, Initial, Medial, Final]);
+        }
+
+        let jeh = '\u{0698}';
+        assert_eq!(joining_forms(jeh), &[Isolated, Final]);
+        let jeh_text = context_text(jeh, NOON, &[]);
+        assert_eq!(jeh_text, format!("{jeh} {NOON}{jeh}"));
+        assert_eq!(forms_of(&jeh_text, jeh), [Isolated, Final]);
+    }
+
+    #[test]
+    fn urdu_letters_produce_expected_joining_forms_and_context_text() {
+        use PositionalForm::{Final, Initial, Isolated, Medial};
+
+        for letter in ['\u{0679}', '\u{06C1}', '\u{06C2}', '\u{06BE}', '\u{06BA}'] {
+            assert_eq!(
+                joining_forms(letter),
+                &[Isolated, Initial, Medial, Final],
+                "U+{:04X}",
+                u32::from(letter)
+            );
+            let text = context_text(letter, NOON, &[]);
+            assert_eq!(
+                text,
+                format!("{letter} {letter}{NOON} {NOON}{letter}{NOON} {NOON}{letter}")
+            );
+            assert_eq!(forms_of(&text, letter), [Isolated, Initial, Medial, Final]);
+        }
+
+        for letter in ['\u{0688}', '\u{0691}', '\u{06D2}', '\u{06D3}'] {
+            assert_eq!(
+                joining_forms(letter),
+                &[Isolated, Final],
+                "U+{:04X}",
+                u32::from(letter)
+            );
+            let text = context_text(letter, NOON, &[]);
+            assert_eq!(text, format!("{letter} {NOON}{letter}"));
+            assert_eq!(forms_of(&text, letter), [Isolated, Final]);
+        }
+    }
+
+    #[test]
+    fn transparent_marks_stay_transparent_in_shaping_and_contexts() {
+        use crate::text::joining::arabic_joining_type;
+
+        for mark in [
+            FATHA, KASRA, SHADDA, '\u{0670}', '\u{06E1}', '\u{0897}', '\u{08F0}',
+        ] {
+            assert!(
+                is_arabic_mark(mark),
+                "U+{:04X} is an Arabic mark",
+                u32::from(mark)
+            );
+            assert!(joining_forms(mark).is_empty());
+            assert_eq!(arabic_joining_type(mark), ArabicJoiningType::Transparent);
+            assert_eq!(
+                joining_data::joining_type(mark),
+                ArabicJoiningType::Transparent
+            );
+            let text = context_text(mark, NOON, &[]);
+            assert_eq!(
+                text,
+                format!(
+                    "{NOON}{mark} {NOON}{mark}{NOON} {NOON}{NOON}{mark}{NOON} {NOON}{NOON}{mark}"
+                )
+            );
+        }
+    }
 }
