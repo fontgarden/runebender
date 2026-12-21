@@ -760,6 +760,14 @@ impl Project {
             .map_err(CompileError::Input)
     }
 
+    /// Build an unbaked, editable [`babelfont::Font`] document for direct `.babelfont` JSON save.
+    pub fn export_babelfont(&self) -> Result<babelfont::Font, String> {
+        let mut font = self.source_snapshot_with_features(None, true)?;
+        font.format_specific.remove(stat::STAT_PLAN_KEY);
+        font.format_specific.remove(FLATTEN_COMPONENTS_KEY);
+        Ok(font)
+    }
+
     /// Check a feature draft with all live masters, axes and Designspace rules.
     /// This does not apply the draft or change the cached preview revision.
     pub fn check_features(&self, features: &str) -> Result<(), CompileError> {

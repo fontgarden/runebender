@@ -14,7 +14,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use lilufo::model::axes::{AxesDocument, Bookmark, BookmarkCoverage, CoordMap, LocationSpec};
+use lilufo::model::axes::{
+    AxesDocument, Axis as LilufoAxis, AxisKind, Bookmark, BookmarkCoverage, CoordMap, LocationSpec,
+    NamedInstance,
+};
+use lilufo::model::features::FeaturesDocument;
+use lilufo::model::font::{
+    ExtraNames, FORMAT_NAME, FORMAT_VERSION, FontInfo, LicenseInfo, LocalizedText,
+};
 use lilufo::model::glyph::{
     Contour, ContourRole, Glyph, GlyphStatus, NodeAttrs, OriginSample, Sample, SampleInterpolation,
     Segment, SmoothKind, VarcComponent, Winding,
@@ -25,12 +32,14 @@ use lilufo::model::hoi::{
     nonlinear_deviations, quad_to_cubic_controls,
 };
 use lilufo::model::kerning::{KerningDirection, KerningPair, KerningTable};
+use lilufo::model::style::{StyleInfo, VerticalMetrics};
 
-use super::glyphs_import::{ConversionResult, ConvertedFile};
+use super::glyphs_import::ConvertedFile;
 use crate::font::canonical_metadata::{FIRST_KERN_GROUP_PREFIX, SECOND_KERN_GROUP_PREFIX};
 use crate::font::hoi::HoiInterval;
 use crate::font::model::designspace::{AxisId, CanonicalDesignspace, CanonicalLocation};
-use crate::font::model::hoi_trajectories::{HoiEasing, HoiTrajectory, write_trajectories};
+use crate::font::model::font_info::{CanonicalFontInfo, CanonicalFontMetrics};
+use crate::font::model::hoi_trajectories::{HoiEasing, HoiTrajectory};
 use crate::font::persistence::{fresh_sibling, move_to_vacant_path};
 use crate::font::project::Project;
 use crate::font::var_model::normalize_value;
@@ -578,7 +587,7 @@ pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String
         .sources
         .first()
         .map(|source| scratch.join(&source.filename));
-    let open_target = if !has_axes && report.master_count <= 1 {
+    let mut project = if !has_axes && report.master_count <= 1 {
         let _ = std::fs::remove_file(&report.designspace_path);
         if let Some(ufo_dir) = &default_ufo
             && (!bookmarks.is_empty() || !glyph_statuses.is_empty() || !specimens.is_empty())
@@ -595,15 +604,11 @@ pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String
                 }
             })?;
         }
-        default_ufo
+        let target = default_ufo
             .clone()
-            .ok_or("lilufo source exported no master UFO")?
+            .ok_or("lilufo source exported no master UFO")?;
+        Project::load(&target).map_err(|error| error.to_string())?
     } else {
-        if strip_designspace_mappings_file(&report.designspace_path)? {
-            warnings.push(
-                "Source defines axes.avar2 cross-axis mappings; stripped from the temporary editor working copy and preserved untouched on save.".into(),
-            );
-        }
         if !bookmarks.is_empty() || !specimens.is_empty() {
             edit_designspace_lib(&report.designspace_path, |lib| {
                 if !bookmarks.is_empty() {
@@ -621,10 +626,22 @@ pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String
                 write_glyph_statuses_to_lib(lib, &glyph_statuses);
             })?;
         }
-        report.designspace_path.clone()
+        // Prefer loading DesignSpace 5.1 `<mappings>` (axes.avar2) natively into `Project`;
+        // fall back to stripping only when an unsupported mapping form fails validation.
+        match Project::load(&report.designspace_path) {
+            Ok(project) => project,
+            Err(first_error) => {
+                if strip_designspace_mappings_file(&report.designspace_path)? {
+                    warnings.push(
+                        "Source defines axes.avar2 cross-axis mappings; stripped from the temporary editor view and preserved untouched on save.".into(),
+                    );
+                    Project::load(&report.designspace_path).map_err(|error| error.to_string())?
+                } else {
+                    return Err(first_error.to_string());
+                }
+            }
+        }
     };
-
-    let mut project = Project::load(&open_target).map_err(|error| error.to_string())?;
     let bundled_features = collect_bundled_features(&doc, scratch);
     project.set_bundled_feature_includes(bundled_features);
 
@@ -680,96 +697,6 @@ fn collect_bundled_features(
         }
     }
     out
-}
-
-/// Convert a `.lilufo/` directory, `.lilufo.json`, or `.lilufo.jsonl` source to UFO files
-/// and, when it defines axes or multiple masters, a `DesignSpace` 5 document with native HOI
-/// trajectories bridged from `lilufo`.
-pub fn to_ufo_files(path: &Path) -> Result<ConversionResult, String> {
-    let doc = lilufo::load_path(path)?;
-    let family_name = doc.font.family_name.primary().to_owned();
-    let style_key = preferred_style_key(&doc);
-    let active_axes = active_axes_for_style(&doc, style_key);
-    let has_axes = active_axes.is_some_and(|axes| !axes.axes.is_empty());
-
-    let temporary = crate::helper_process::TemporaryDirectory::new("runebender-lilufo")
-        .map_err(|error| error.to_string())?;
-    let scratch = temporary.path();
-
-    let report = lilufo::export_designspace_masters_only(&doc, style_key, scratch)?;
-    let bookmarks = collect_doc_bookmarks(active_axes);
-    let glyph_statuses = collect_doc_glyph_statuses(&doc);
-    let specimens = collect_doc_specimens(&doc);
-
-    let mut warnings = Vec::new();
-    let default_ufo = report
-        .sources
-        .first()
-        .map(|source| scratch.join(&source.filename));
-    // Single-master static fonts open directly as one UFO without a DesignSpace wrapper.
-    if !has_axes && report.master_count <= 1 {
-        let _ = std::fs::remove_file(&report.designspace_path);
-        if let Some(ufo_dir) = &default_ufo
-            && (!bookmarks.is_empty() || !glyph_statuses.is_empty() || !specimens.is_empty())
-        {
-            edit_ufo_lib(ufo_dir, |lib| {
-                if !bookmarks.is_empty() {
-                    write_bookmarks_to_lib(lib, &bookmarks);
-                }
-                if !glyph_statuses.is_empty() {
-                    write_glyph_statuses_to_lib(lib, &glyph_statuses);
-                }
-                if !specimens.is_empty() {
-                    write_specimens_to_lib(lib, &specimens);
-                }
-            })?;
-        }
-    } else {
-        if strip_designspace_mappings_file(&report.designspace_path)? {
-            warnings.push(
-                "Source defines axes.avar2 cross-axis mappings; stripped from the temporary editor working copy and preserved untouched on save.".into(),
-            );
-        }
-        let bridged = bridge_lilufo_trajectories(&doc, &report.designspace_path, &mut warnings)?;
-        if bridged > 0 {
-            warnings.push(format!(
-                "Loaded {bridged} native Higher-Order Interpolation (HOI) node trajectories (press I in the glyph editor to inspect and edit)."
-            ));
-        }
-        if !bookmarks.is_empty() || !specimens.is_empty() {
-            edit_designspace_lib(&report.designspace_path, |lib| {
-                if !bookmarks.is_empty() {
-                    write_bookmarks_to_lib(lib, &bookmarks);
-                }
-                if !specimens.is_empty() {
-                    write_specimens_to_lib(lib, &specimens);
-                }
-            })?;
-        }
-        if let Some(ufo_dir) = &default_ufo
-            && !glyph_statuses.is_empty()
-        {
-            edit_ufo_lib(ufo_dir, |lib| {
-                write_glyph_statuses_to_lib(lib, &glyph_statuses);
-            })?;
-        }
-    }
-
-    if let Some(specimens) = &doc.specimens
-        && !specimens.sheets.is_empty()
-    {
-        warnings.push(format!(
-            "Source includes {} calibrated specimen sheet(s) in specimens.json.",
-            specimens.sheets.len()
-        ));
-    }
-
-    let files = collect_text_files(scratch)?;
-    Ok(ConversionResult {
-        family_name,
-        files,
-        warnings,
-    })
 }
 
 fn pass_through_location_keys(
@@ -838,27 +765,6 @@ fn group_interval_chains<'a>(
         }
     }
     Ok(chains)
-}
-
-fn bridge_lilufo_trajectories(
-    doc: &lilufo::Document,
-    designspace_path: &Path,
-    warnings: &mut Vec<String>,
-) -> Result<usize, String> {
-    let mut project = Project::load(designspace_path).map_err(|error| error.to_string())?;
-    let records = collect_bridged_lilufo_trajectories(doc, &project, warnings)?;
-    if !records.is_empty() {
-        let xml = std::fs::read_to_string(designspace_path)
-            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-        let mut checked = crate::font::persistence::designspace::parse_checked(&xml)
-            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-        write_trajectories(&mut checked.document.lib, &records)?;
-        let updated_xml = checked.to_xml()?;
-        std::fs::write(designspace_path, updated_xml)
-            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-    }
-    let _ = &mut project;
-    Ok(records.len())
 }
 
 fn bridge_lilufo_trajectories_into_project(
@@ -1417,7 +1323,9 @@ pub fn write_back(source: &Path, working_designspace_or_ufo: &Path) -> Result<()
     std::fs::create_dir(&stage_dir).map_err(|error| format!("{}: {error}", stage_dir.display()))?;
     let stage = stage_dir.join(staged_name(&identity));
     let result = (|| {
-        write_back_to(&identity, working_designspace_or_ufo, &stage)?;
+        let project =
+            Project::load(working_designspace_or_ufo).map_err(|error| error.to_string())?;
+        write_back_project(&identity, &project, &stage)?;
         let aside = fresh_sibling(&identity, "lilufo-previous")?;
         move_to_vacant_path(&identity, &aside)?;
         if let Err(error) = move_to_vacant_path(&stage, &identity) {
@@ -1429,17 +1337,6 @@ pub fn write_back(source: &Path, working_designspace_or_ufo: &Path) -> Result<()
     })();
     let _ = remove_path(&stage_dir);
     result
-}
-
-/// Write a merged `lilufo` document to `destination`, using `source` as the base document and
-/// format template.
-pub(super) fn write_back_to(
-    source: &Path,
-    working_designspace_or_ufo: &Path,
-    destination: &Path,
-) -> Result<(), String> {
-    let project = Project::load(working_designspace_or_ufo).map_err(|error| error.to_string())?;
-    write_back_project(source, &project, destination)
 }
 
 /// Write a merged `lilufo` document to `destination` directly from an in-memory [`Project`].
@@ -4220,6 +4117,997 @@ fn merge_hoi_trajectories_from_project(
     Ok(())
 }
 
+/// Export an in-memory [`Project`] to a brand-new `.lilufo/`, `.lilufo.json`, or `.lilufo.jsonl`
+/// destination atomically without touching any existing path.
+pub(super) fn save_project_as(project: &Project, destination: &Path) -> Result<(), String> {
+    if let Some(parent) = destination.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.is_dir()
+    {
+        return Err(format!(
+            "Save As parent directory does not exist: {}",
+            parent.display()
+        ));
+    }
+    if crate::font::persistence::path_entry_exists(destination)? {
+        return Err(format!(
+            "Save As destination already exists: {}",
+            destination.display()
+        ));
+    }
+    let mut doc = project_to_lilufo_document(project)?;
+    lilufo::stamp_hashes(&mut doc)?;
+    let report = lilufo::validate(&doc);
+    if !report.ok {
+        let detail = report
+            .diagnostics
+            .iter()
+            .filter(|diag| diag.severity == lilufo::Severity::Error)
+            .map(|diag| format!("{} ({}): {}", diag.path, diag.code, diag.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(format!(
+            "exported lilufo document failed validation: {detail}"
+        ));
+    }
+
+    let stage = fresh_sibling(destination, "lilufo-save-as")?;
+    let name_lower = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
+    let write_result = if name_lower.ends_with(".lilufo.json") {
+        lilufo::save_single_file(&doc, &stage)
+    } else if name_lower.ends_with(".lilufo.jsonl") {
+        lilufo::save_jsonl(&doc, &stage)
+    } else {
+        lilufo::save_dir(&doc, &stage)
+    };
+    if let Err(error) = write_result {
+        let _ = remove_path(&stage);
+        return Err(error);
+    }
+    if crate::font::persistence::path_entry_exists(destination)? {
+        let _ = remove_path(&stage);
+        return Err(format!(
+            "Save As destination already exists: {}",
+            destination.display()
+        ));
+    }
+    if let Err(error) = move_to_vacant_path(&stage, destination) {
+        let _ = remove_path(&stage);
+        return Err(error);
+    }
+    Ok(())
+}
+
+struct ExportMaster {
+    source_id: SourceId,
+    layer_id: LayerId,
+    user_loc: CoordMap,
+    label: String,
+    full: bool,
+}
+
+fn project_to_lilufo_document(project: &Project) -> Result<lilufo::Document, String> {
+    let default_source_id = project
+        .source_id(project.default_source_index())
+        .or_else(|| project.source_id(0))
+        .ok_or("project has no sources")?;
+    let font_info = project.document_font_info(default_source_id);
+
+    let (mut axes_doc, masters) = build_export_axes_and_masters(project, default_source_id)?;
+    let kerning = build_export_kerning(project, default_source_id, &mut axes_doc, &masters);
+    let glyph_statuses = read_project_glyph_statuses(project);
+    let features = project
+        .document_feature_text(default_source_id)
+        .filter(|text| !text.trim().is_empty())
+        .map(|text| FeaturesDocument {
+            main_fea: Some(text.to_owned()),
+            recipes: Vec::new(),
+            generated: BTreeMap::new(),
+            includes: BTreeMap::new(),
+        });
+
+    let mut glyphs = BTreeMap::new();
+    for glyph_name in project.glyph_names() {
+        let status = glyph_statuses
+            .get(glyph_name)
+            .and_then(|raw| parse_glyph_status(raw))
+            .unwrap_or(GlyphStatus::Draft);
+        let glyph = build_export_glyph(
+            project,
+            default_source_id,
+            axes_doc.as_ref(),
+            &masters,
+            glyph_name,
+            status,
+        )?;
+        glyphs.insert(glyph_name.to_owned(), glyph);
+    }
+
+    if let Some(ds) = project.document_designspace() {
+        attach_export_hoi_trajectories(project, ds, axes_doc.as_ref(), &mut glyphs)?;
+    }
+
+    let font = build_export_font_info(project, default_source_id, font_info);
+    let style_info = build_export_style_info(font_info);
+
+    Ok(lilufo::Document {
+        font,
+        axes: axes_doc,
+        design: None,
+        design_md: None,
+        specimens: None,
+        color: None,
+        features,
+        proofs: None,
+        styles: BTreeMap::new(),
+        style: Some(style_info),
+        kerning,
+        glyphs,
+    })
+}
+
+fn ensure_export_bookmark(
+    axes: &mut AxesDocument,
+    user_loc: &CoordMap,
+    preferred_name: &str,
+    coverage: BookmarkCoverage,
+) -> String {
+    let target = coord_key(&fill_defaults(Some(axes), user_loc));
+    if let Some((name, _)) = axes
+        .bookmarks
+        .iter()
+        .find(|(_, bm)| coord_key(&fill_defaults(Some(axes), &bm.at)) == target)
+    {
+        return name.clone();
+    }
+    let base = sanitize_identifier(preferred_name, "master");
+    let mut name = base.clone();
+    let mut suffix = 1_usize;
+    while axes.bookmarks.contains_key(&name) {
+        name = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    axes.bookmarks.insert(
+        name.clone(),
+        Bookmark {
+            at: user_loc
+                .iter()
+                .map(|(tag, &val)| (tag.clone(), clean_f64(val)))
+                .collect(),
+            coverage,
+        },
+    );
+    name
+}
+
+fn build_export_axes_and_masters(
+    project: &Project,
+    default_source_id: SourceId,
+) -> Result<(Option<AxesDocument>, Vec<ExportMaster>), String> {
+    let stored_bookmarks: BTreeMap<String, Bookmark> = read_project_bookmarks(project)
+        .into_iter()
+        .map(|bookmark| {
+            (
+                bookmark.name,
+                Bookmark {
+                    at: bookmark.location,
+                    coverage: parse_bookmark_coverage(&bookmark.coverage),
+                },
+            )
+        })
+        .collect();
+    if let Some(ds) = project.document_designspace()
+        && !ds.axes().is_empty()
+    {
+        let axes = ds
+            .axes()
+            .iter()
+            .map(|axis| LilufoAxis {
+                tag: axis.coordinates.tag.clone(),
+                name: axis.coordinates.name.clone(),
+                kind: AxisKind::Continuous,
+                hidden: axis.hidden,
+                min: clean_f64(axis.coordinates.min),
+                default: clean_f64(axis.coordinates.default),
+                max: clean_f64(axis.coordinates.max),
+                values: Vec::new(),
+                map: axis
+                    .coordinates
+                    .map
+                    .iter()
+                    .map(|&(user, design)| [clean_f64(user), clean_f64(design)])
+                    .collect(),
+            })
+            .collect();
+        let mut axes_doc = AxesDocument {
+            axes,
+            avar2: Vec::new(),
+            bookmarks: stored_bookmarks,
+            instances: Vec::new(),
+        };
+        let mut masters = Vec::new();
+        for source in ds.sources() {
+            let user_loc = canonical_location_to_user_map(&source.location, ds, Some(&axes_doc));
+            let label = source.display_name().to_owned();
+            ensure_export_bookmark(&mut axes_doc, &user_loc, &label, BookmarkCoverage::Full);
+            masters.push(ExportMaster {
+                source_id: source.id(),
+                layer_id: source.default_layer.clone(),
+                user_loc,
+                label,
+                full: true,
+            });
+        }
+        for sparse in ds.sparse_sources() {
+            let user_loc = canonical_location_to_user_map(&sparse.location, ds, Some(&axes_doc));
+            let label = sparse.layer.name.clone();
+            ensure_export_bookmark(&mut axes_doc, &user_loc, &label, BookmarkCoverage::Sparse);
+            masters.push(ExportMaster {
+                source_id: sparse.layer.source,
+                layer_id: sparse.layer.clone(),
+                user_loc,
+                label,
+                full: false,
+            });
+        }
+        for instance in ds.instances() {
+            let user_loc = canonical_location_to_user_map(&instance.location, ds, Some(&axes_doc));
+            axes_doc.instances.push(NamedInstance {
+                name: instance.display_name().to_owned(),
+                family_name: instance
+                    .family_name
+                    .clone()
+                    .filter(|name| !name.trim().is_empty()),
+                at: location_spec_for(&user_loc, Some(&axes_doc)),
+                glyph_swaps: BTreeMap::new(),
+            });
+        }
+        return Ok((Some(axes_doc), masters));
+    }
+
+    let source = project
+        .document_source(default_source_id)
+        .ok_or("missing default source")?;
+    let axes_doc = (!stored_bookmarks.is_empty()).then_some(AxesDocument {
+        axes: Vec::new(),
+        avar2: Vec::new(),
+        bookmarks: stored_bookmarks,
+        instances: Vec::new(),
+    });
+    Ok((
+        axes_doc,
+        vec![ExportMaster {
+            source_id: source.id(),
+            layer_id: source.default_layer(),
+            user_loc: BTreeMap::new(),
+            label: source.name().to_owned(),
+            full: true,
+        }],
+    ))
+}
+
+fn build_export_font_info(
+    project: &Project,
+    default_source_id: SourceId,
+    font_info: Option<&CanonicalFontInfo>,
+) -> FontInfo {
+    let family_name = font_info
+        .and_then(|fi| fi.names.family_name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Untitled")
+        .to_owned();
+    let upm_f64 = font_info
+        .and_then(|fi| fi.metrics.units_per_em)
+        .unwrap_or(1000.0);
+    let upm = (upm_f64.round() as i64).clamp(1, i64::from(u16::MAX)) as u16;
+    let version_major = font_info
+        .and_then(|fi| fi.version_major)
+        .unwrap_or(1)
+        .clamp(0, i32::from(u16::MAX)) as u16;
+    let version_minor = font_info
+        .and_then(|fi| fi.version_minor)
+        .unwrap_or(0)
+        .min(u32::from(u16::MAX)) as u16;
+    let vendor_id = font_info
+        .and_then(|fi| fi.open_type.vendor_id.clone())
+        .filter(|value| !value.trim().is_empty());
+    let created = font_info
+        .and_then(|fi| fi.open_type_head_created.clone())
+        .filter(|value| !value.trim().is_empty());
+    let copyright = font_info
+        .and_then(|fi| fi.names.copyright.clone())
+        .filter(|value| !value.trim().is_empty());
+    let extra_names = font_info.and_then(|fi| {
+        let extra = ExtraNames {
+            trademark: fi.names.trademark.clone().filter(|s| !s.trim().is_empty()),
+            designer: fi.names.designer.clone().filter(|s| !s.trim().is_empty()),
+            designer_url: fi
+                .names
+                .designer_url
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            manufacturer: fi
+                .names
+                .manufacturer
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            manufacturer_url: fi
+                .names
+                .manufacturer_url
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            description: fi
+                .names
+                .description
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+            sample_text: fi
+                .names
+                .sample_text
+                .clone()
+                .filter(|s| !s.trim().is_empty()),
+        };
+        (extra != ExtraNames::default()).then_some(extra)
+    });
+    let glyph_order = project
+        .document_glyph_order(default_source_id)
+        .filter(|order| !order.is_empty())
+        .unwrap_or_else(|| project.glyph_names().map(str::to_owned).collect());
+
+    FontInfo {
+        format: FORMAT_NAME.to_owned(),
+        format_version: FORMAT_VERSION.to_owned(),
+        family_name: LocalizedText::Plain(family_name),
+        upm,
+        version: [version_major, version_minor],
+        vendor_id,
+        created,
+        license: LicenseInfo {
+            spdx: infer_spdx_license(font_info),
+            reserved_names: Vec::new(),
+            copyright,
+            text: font_info
+                .and_then(|fi| fi.names.license.clone())
+                .filter(|s| !s.trim().is_empty()),
+            url: font_info
+                .and_then(|fi| fi.names.license_url.clone())
+                .filter(|s| !s.trim().is_empty()),
+        },
+        lineage: None,
+        names: extra_names,
+        meta_languages: BTreeMap::new(),
+        glyph_order,
+        sharding: None,
+        stat: None,
+        compile_policy: None,
+        assets: BTreeMap::new(),
+        migrated_vendor_data: BTreeMap::new(),
+        extensions: BTreeMap::new(),
+    }
+}
+
+fn infer_spdx_license(font_info: Option<&CanonicalFontInfo>) -> String {
+    let Some(raw) = font_info
+        .and_then(|fi| fi.names.license.as_deref())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+    else {
+        return "NOASSERTION".to_owned();
+    };
+    if !raw.contains('\n') && raw.len() <= 64 {
+        raw.to_owned()
+    } else if raw.contains("SIL Open Font License") || raw.contains("OFL") {
+        "OFL-1.1".to_owned()
+    } else {
+        "NOASSERTION".to_owned()
+    }
+}
+
+fn build_export_style_info(font_info: Option<&CanonicalFontInfo>) -> StyleInfo {
+    let resolved = font_info.map_or_else(
+        || CanonicalFontMetrics::default().resolved(),
+        |fi| fi.metrics.resolved(),
+    );
+    let to_i16 = |value: f64| -> i16 {
+        (value.round() as i64).clamp(i64::from(i16::MIN), i64::from(i16::MAX)) as i16
+    };
+    let to_i16_i32 =
+        |value: i32| -> i16 { value.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16 };
+    let to_u16_u32 = |value: u32| -> u16 { value.min(u32::from(u16::MAX)) as u16 };
+
+    let mut typo_ascender = font_info
+        .and_then(|fi| fi.open_type_metrics.typo_ascender)
+        .map(to_i16_i32)
+        .unwrap_or_else(|| to_i16(resolved.ascender));
+    let typo_descender = font_info
+        .and_then(|fi| fi.open_type_metrics.typo_descender)
+        .map(to_i16_i32)
+        .unwrap_or_else(|| to_i16(resolved.descender));
+    if typo_ascender <= typo_descender {
+        typo_ascender = typo_descender.saturating_add(1);
+    }
+    let typo_line_gap = font_info
+        .and_then(|fi| fi.open_type_metrics.typo_line_gap)
+        .map(to_i16_i32)
+        .unwrap_or(0);
+    let win_ascent = font_info
+        .and_then(|fi| fi.open_type_metrics.win_ascent)
+        .map(to_u16_u32)
+        .unwrap_or_else(|| typo_ascender.max(0) as u16);
+    let win_descent = font_info
+        .and_then(|fi| fi.open_type_metrics.win_descent)
+        .map(to_u16_u32)
+        .unwrap_or_else(|| typo_descender.unsigned_abs());
+    let mut hhea_ascender = font_info
+        .and_then(|fi| fi.open_type_metrics.hhea_ascender)
+        .map(to_i16_i32)
+        .unwrap_or(typo_ascender);
+    let hhea_descender = font_info
+        .and_then(|fi| fi.open_type_metrics.hhea_descender)
+        .map(to_i16_i32)
+        .unwrap_or(typo_descender);
+    if hhea_ascender <= hhea_descender {
+        hhea_ascender = hhea_descender.saturating_add(1);
+    }
+    let hhea_line_gap = font_info
+        .and_then(|fi| fi.open_type_metrics.hhea_line_gap)
+        .map(to_i16_i32)
+        .unwrap_or(typo_line_gap);
+    let use_typo_metrics = font_info
+        .and_then(|fi| fi.open_type.fs_selection.as_ref())
+        .is_none_or(|bits| bits.contains(&7));
+
+    let style_name = font_info
+        .and_then(|fi| fi.names.style_name.as_deref())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Regular")
+        .to_owned();
+    let os2_fs_type = font_info
+        .and_then(|fi| fi.open_type.fs_type.as_ref())
+        .map(|bits| {
+            bits.iter().fold(
+                0_u16,
+                |acc, &bit| {
+                    if bit < 16 { acc | (1_u16 << bit) } else { acc }
+                },
+            )
+        });
+    let os2_panose = font_info
+        .and_then(|fi| fi.open_type.panose)
+        .map(|panose| panose.map(|value| value.min(u32::from(u8::MAX)) as u8));
+
+    let os2_selection = font_info
+        .and_then(|fi| fi.open_type.fs_selection.as_ref())
+        .map(|bits| bits.iter().map(|&bit| u16::from(bit)).collect())
+        .unwrap_or_default();
+
+    StyleInfo {
+        name: style_name,
+        italic_angle: font_info
+            .and_then(|fi| fi.metrics.italic_angle)
+            .unwrap_or(0.0),
+        axis_pins: BTreeMap::new(),
+        axes: None,
+        vertical_metrics: VerticalMetrics {
+            locked: true,
+            use_typo_metrics,
+            typo_ascender,
+            typo_descender,
+            typo_line_gap,
+            win_ascent,
+            win_descent,
+            hhea_ascender,
+            hhea_descender,
+            hhea_line_gap,
+        },
+        ascender: font_info.and_then(|fi| fi.metrics.ascender).map(to_i16),
+        descender: font_info.and_then(|fi| fi.metrics.descender).map(to_i16),
+        cap_height: font_info.and_then(|fi| fi.metrics.cap_height).map(to_i16),
+        x_height: font_info.and_then(|fi| fi.metrics.x_height).map(to_i16),
+        underline_position: font_info
+            .and_then(|fi| fi.metrics.underline_position)
+            .map(to_i16),
+        underline_thickness: font_info
+            .and_then(|fi| fi.metrics.underline_thickness)
+            .map(to_i16),
+        strikeout_position: font_info
+            .and_then(|fi| fi.open_type_metrics.strikeout_position)
+            .map(to_i16_i32),
+        strikeout_size: font_info
+            .and_then(|fi| fi.open_type_metrics.strikeout_size)
+            .map(to_i16_i32),
+        caret_offset: font_info
+            .and_then(|fi| fi.open_type_metrics.hhea_caret_offset)
+            .map(to_i16_i32),
+        os2_fs_type,
+        os2_selection,
+        os2_weight_class: font_info
+            .and_then(|fi| fi.open_type.weight_class)
+            .map(to_u16_u32),
+        os2_width_class: font_info
+            .and_then(|fi| fi.open_type.width_class)
+            .map(|width| u16::from(width as u8)),
+        os2_panose,
+        is_fixed_pitch: font_info
+            .and_then(|fi| fi.open_type.is_fixed_pitch)
+            .unwrap_or(false),
+        metric_samples: Vec::new(),
+        hinting: None,
+        extensions: BTreeMap::new(),
+    }
+}
+
+fn build_export_kerning(
+    project: &Project,
+    default_source_id: SourceId,
+    axes_doc: &mut Option<AxesDocument>,
+    masters: &[ExportMaster],
+) -> BTreeMap<String, KerningTable> {
+    let mut groups_first = BTreeMap::new();
+    let mut groups_second = BTreeMap::new();
+    if let Some(metadata) = project.document_font_metadata(default_source_id) {
+        for (name, members) in metadata.groups() {
+            if let Some(group) = name.strip_prefix(FIRST_KERN_GROUP_PREFIX) {
+                groups_first.insert(group.to_owned(), members.clone());
+            } else if let Some(group) = name.strip_prefix(SECOND_KERN_GROUP_PREFIX) {
+                groups_second.insert(group.to_owned(), members.clone());
+            }
+        }
+    }
+
+    let mut by_pair: BTreeMap<(String, String), BTreeMap<String, f64>> = BTreeMap::new();
+    for master in masters.iter().filter(|master| master.full) {
+        let Some(metadata) = project.document_font_metadata(master.source_id) else {
+            continue;
+        };
+        let master_pairs: Vec<(String, String, f64)> = metadata
+            .kerning_pairs()
+            .filter(|(left, right, value)| {
+                let first = left.as_raw_name();
+                let second = right.as_raw_name();
+                let is_exception = !(first.starts_with(FIRST_KERN_GROUP_PREFIX)
+                    && second.starts_with(SECOND_KERN_GROUP_PREFIX));
+                value.abs() > 1e-6 || is_exception
+            })
+            .map(|(left, right, value)| {
+                (
+                    ufo_participant_to_lilufo(left.as_raw_name()),
+                    ufo_participant_to_lilufo(right.as_raw_name()),
+                    clean_f64(value),
+                )
+            })
+            .collect();
+        if master_pairs.is_empty() {
+            continue;
+        }
+        let axes = axes_doc.get_or_insert_with(AxesDocument::default);
+        let bookmark = ensure_export_bookmark(
+            axes,
+            &master.user_loc,
+            &master.label,
+            BookmarkCoverage::Full,
+        );
+        for (first, second, value) in master_pairs {
+            by_pair
+                .entry((first, second))
+                .or_default()
+                .insert(bookmark.clone(), value);
+        }
+    }
+
+    let pairs: Vec<KerningPair> = by_pair
+        .into_iter()
+        .map(|((first, second), values)| KerningPair(first, second, values))
+        .collect();
+    let mut tables = BTreeMap::new();
+    if !groups_first.is_empty() || !groups_second.is_empty() || !pairs.is_empty() {
+        tables.insert(
+            "ltr".to_owned(),
+            KerningTable {
+                direction: KerningDirection::Ltr,
+                groups_first,
+                groups_second,
+                pairs,
+            },
+        );
+    }
+    tables
+}
+
+fn build_export_glyph(
+    project: &Project,
+    default_source_id: SourceId,
+    axes_doc: Option<&AxesDocument>,
+    masters: &[ExportMaster],
+    glyph_name: &str,
+    status: GlyphStatus,
+) -> Result<Glyph, String> {
+    let default_loc = axes_doc
+        .map(AxesDocument::default_location)
+        .unwrap_or_default();
+    let default_key = coord_key(&default_loc);
+    let origin_master = masters
+        .iter()
+        .find(|master| {
+            master.full
+                && coord_key(&fill_defaults(axes_doc, &master.user_loc)) == default_key
+                && project
+                    .document_layer(glyph_name, &master.layer_id)
+                    .is_some()
+        })
+        .or_else(|| {
+            masters.iter().find(|master| {
+                project
+                    .document_layer(glyph_name, &master.layer_id)
+                    .is_some()
+            })
+        })
+        .ok_or_else(|| format!("no source layer available for glyph {glyph_name:?}"))?;
+    let origin_layer = project
+        .document_layer(glyph_name, &origin_master.layer_id)
+        .ok_or_else(|| format!("missing origin layer for glyph {glyph_name:?}"))?;
+
+    let unicodes: Vec<String> = origin_layer
+        .codepoints()
+        .map(|ch| format!("U+{:04X}", u32::from(ch)))
+        .collect();
+    let production_name = project
+        .document_glyph_production_name(default_source_id, glyph_name)
+        .map(str::to_owned);
+    let export = project
+        .document_source_glyph_metadata(default_source_id, glyph_name)
+        .is_none_or(|metadata| metadata.exported());
+
+    let origin_contours = contours_from_layer(origin_layer, &[]);
+    let origin_components: Vec<VarcComponent> = origin_layer
+        .components()
+        .enumerate()
+        .map(|(index, component)| {
+            varc_component_from_coeffs(
+                format!("comp{index}"),
+                component.reference().to_owned(),
+                component.transform().as_coeffs(),
+                BTreeMap::new(),
+                Vec::new(),
+            )
+        })
+        .collect();
+    let origin = OriginSample {
+        at: location_spec_for(&origin_master.user_loc, axes_doc),
+        sha256: None,
+        width: clean_f64(origin_layer.width()),
+        lsb_expr: None,
+        rsb_expr: None,
+        v_advance: None,
+        v_origin: None,
+        tsb_expr: None,
+        bsb_expr: None,
+        anchors: anchors_from_layer(origin_layer),
+        components: origin_components,
+        construction: None,
+        contours: origin_contours,
+        extensions: BTreeMap::new(),
+    };
+
+    let mut samples: Vec<Sample> = Vec::new();
+    let origin_key = coord_key(&fill_defaults(axes_doc, &origin_master.user_loc));
+    for master in masters {
+        if coord_key(&fill_defaults(axes_doc, &master.user_loc)) == origin_key {
+            continue;
+        }
+        let Some(layer) = project.document_layer(glyph_name, &master.layer_id) else {
+            continue;
+        };
+        let contours = extract_sample_contour_rows(glyph_name, layer, &origin.contours, None)?;
+        let base_id = sanitize_identifier(&master.label, "sample");
+        let mut sample_id = base_id.clone();
+        let mut suffix = 1_usize;
+        while samples.iter().any(|sample| sample.id == sample_id) {
+            sample_id = format!("{base_id}_{suffix}");
+            suffix += 1;
+        }
+        samples.push(Sample {
+            id: sample_id,
+            at: location_spec_for(&master.user_loc, axes_doc),
+            sha256: None,
+            interpolation: SampleInterpolation::LinearPeak,
+            support: BTreeMap::new(),
+            width: Some(clean_f64(layer.width())),
+            v_advance: None,
+            anchors: anchors_from_layer(layer),
+            components: sample_components_from_layer(layer, &origin.components, None),
+            contours,
+            deltas: None,
+            extensions: BTreeMap::new(),
+        });
+    }
+
+    let opentype_category = project
+        .document_source_glyph_metadata(default_source_id, glyph_name)
+        .and_then(|metadata| metadata.category())
+        .map(|category| category.as_source().to_owned());
+    let variation_sequences = project
+        .document_source_lib(default_source_id)
+        .map(|lib| variation_sequences_for_glyph(&lib, glyph_name))
+        .unwrap_or_default();
+
+    Ok(Glyph {
+        unicodes,
+        variation_sequences,
+        production_name,
+        script: None,
+        category: None,
+        opentype_category,
+        export,
+        sort_key: None,
+        status,
+        mark_color: None,
+        note: None,
+        local_axes: Vec::new(),
+        origin,
+        samples,
+        trajectories: Vec::new(),
+        variants: Vec::new(),
+        evidence: Vec::new(),
+        proposals: BTreeMap::new(),
+        extensions: BTreeMap::new(),
+    })
+}
+
+fn attach_export_hoi_trajectories(
+    project: &Project,
+    ds: &CanonicalDesignspace,
+    axes_doc: Option<&AxesDocument>,
+    glyphs: &mut BTreeMap<String, Glyph>,
+) -> Result<(), String> {
+    let records = project.hoi_trajectories()?;
+    if records.is_empty() {
+        return Ok(());
+    }
+    let mut by_glyph: BTreeMap<&str, Vec<&HoiTrajectory>> = BTreeMap::new();
+    for record in &records {
+        by_glyph
+            .entry(record.glyph.as_str())
+            .or_default()
+            .push(record);
+    }
+
+    for (glyph_name, glyph_records) in by_glyph {
+        let Some(glyph) = glyphs.get_mut(glyph_name) else {
+            continue;
+        };
+        let glyph_sources = project
+            .glyph_sources(glyph_name)
+            .map_err(|error| error.to_string())?;
+
+        #[derive(PartialEq, Eq, PartialOrd, Ord)]
+        struct GroupKey {
+            axis_tag: String,
+            lower_key: Vec<(String, i64)>,
+            upper_key: Vec<(String, i64)>,
+            support_key: Vec<(String, [i64; 3])>,
+            chord_frame: bool,
+            easing: u8,
+        }
+
+        struct GroupPayload {
+            axis_tag: String,
+            span: [LocationSpec; 2],
+            support: BTreeMap<String, [f64; 3]>,
+            frame: TrajectoryFrame,
+            easing: HoiEasing,
+            controls: BTreeMap<String, [[f64; 2]; 2]>,
+        }
+
+        let mut grouped: BTreeMap<GroupKey, GroupPayload> = BTreeMap::new();
+        for rec in glyph_records {
+            let Some(ds_axis) = ds
+                .axes()
+                .iter()
+                .find(|axis| axis.coordinates.tag == rec.axis.tag)
+            else {
+                continue;
+            };
+            let (Some(lower_src), Some(upper_src)) = (
+                ds.sources()
+                    .iter()
+                    .find(|src| src.filename == rec.lower.source),
+                ds.sources()
+                    .iter()
+                    .find(|src| src.filename == rec.upper.source),
+            ) else {
+                continue;
+            };
+            let lower_layer_id = LayerId {
+                source: lower_src.id(),
+                name: rec.lower.layer.clone(),
+            };
+            let upper_layer_id = LayerId {
+                source: upper_src.id(),
+                name: rec.upper.layer.clone(),
+            };
+            let (Some(lower_layer), Some(upper_layer)) = (
+                project.document_layer(glyph_name, &lower_layer_id),
+                project.document_layer(glyph_name, &upper_layer_id),
+            ) else {
+                continue;
+            };
+            let (Some(lower_pt), Some(upper_pt)) = (
+                lower_layer
+                    .contours()
+                    .nth(rec.lower.contour)
+                    .and_then(|contour| contour.points().nth(rec.lower.point)),
+                upper_layer
+                    .contours()
+                    .nth(rec.upper.contour)
+                    .and_then(|contour| contour.points().nth(rec.upper.point)),
+            ) else {
+                continue;
+            };
+            let Some(node_ident) =
+                resolve_node_address(glyph, lower_layer, rec.lower.contour, rec.lower.point)
+            else {
+                continue;
+            };
+
+            let lower_loc =
+                layer_canonical_location(ds, &lower_layer_id).unwrap_or(&lower_src.location);
+            let upper_loc =
+                layer_canonical_location(ds, &upper_layer_id).unwrap_or(&upper_src.location);
+            let mut lower_user = canonical_location_to_user_map(lower_loc, ds, axes_doc);
+            let mut upper_user = canonical_location_to_user_map(upper_loc, ds, axes_doc);
+            lower_user.insert(
+                rec.axis.tag.clone(),
+                clean_f64(ds_axis.coordinates.design_to_user(rec.lower.location)),
+            );
+            upper_user.insert(
+                rec.axis.tag.clone(),
+                clean_f64(ds_axis.coordinates.design_to_user(rec.upper.location)),
+            );
+
+            let mut support: BTreeMap<String, [f64; 3]> = BTreeMap::new();
+            for other_axis in ds.axes() {
+                if other_axis.id() == ds_axis.id() {
+                    continue;
+                }
+                let mut distinct: Vec<f64> = Vec::new();
+                for gs in &glyph_sources {
+                    if let Some(loc) = layer_canonical_location(ds, &gs.layer) {
+                        let val = clean_f64(
+                            other_axis
+                                .coordinates
+                                .design_to_user(loc.design(other_axis)),
+                        );
+                        if !distinct.iter().any(|&d| (d - val).abs() <= 1e-4) {
+                            distinct.push(val);
+                        }
+                    }
+                }
+                distinct.sort_by(f64::total_cmp);
+                if distinct.len() <= 1 {
+                    continue;
+                }
+                let slice_val = clean_f64(
+                    other_axis
+                        .coordinates
+                        .design_to_user(lower_loc.design(other_axis)),
+                );
+                let min_val = distinct
+                    .iter()
+                    .copied()
+                    .rfind(|&val| val < slice_val - 1e-4)
+                    .unwrap_or(slice_val);
+                let max_val = distinct
+                    .iter()
+                    .copied()
+                    .find(|&val| val > slice_val + 1e-4)
+                    .unwrap_or(slice_val);
+                support.insert(
+                    other_axis.coordinates.tag.clone(),
+                    [clean_f64(min_val), slice_val, clean_f64(max_val)],
+                );
+            }
+
+            let p0 = [lower_pt.position().x, lower_pt.position().y];
+            let p1 = [upper_pt.position().x, upper_pt.position().y];
+            let chord_len = (p1[0] - p0[0]).hypot(p1[1] - p0[1]);
+            let (frame, controls_pair) = if chord_len >= 1e-6 {
+                (
+                    TrajectoryFrame::Chord,
+                    [
+                        clean_pt(world_to_chord(p0, p1, rec.controls[0])),
+                        clean_pt(world_to_chord(p0, p1, rec.controls[1])),
+                    ],
+                )
+            } else {
+                (
+                    TrajectoryFrame::World,
+                    [clean_pt(rec.controls[0]), clean_pt(rec.controls[1])],
+                )
+            };
+
+            let support_key: Vec<(String, [i64; 3])> = support
+                .iter()
+                .map(|(tag, vals)| {
+                    (
+                        tag.clone(),
+                        [
+                            (vals[0] * 10_000.0).round() as i64,
+                            (vals[1] * 10_000.0).round() as i64,
+                            (vals[2] * 10_000.0).round() as i64,
+                        ],
+                    )
+                })
+                .collect();
+            let easing_disc = match rec.easing {
+                HoiEasing::Linear => 0_u8,
+                HoiEasing::EaseIn => 1_u8,
+                HoiEasing::EaseOut => 2_u8,
+                HoiEasing::EaseInOut => 3_u8,
+            };
+            let group_key = GroupKey {
+                axis_tag: rec.axis.tag.clone(),
+                lower_key: coord_key(&lower_user),
+                upper_key: coord_key(&upper_user),
+                support_key,
+                chord_frame: frame == TrajectoryFrame::Chord,
+                easing: easing_disc,
+            };
+
+            let entry = grouped.entry(group_key).or_insert_with(|| GroupPayload {
+                axis_tag: rec.axis.tag.clone(),
+                span: [
+                    location_spec_for(&lower_user, axes_doc),
+                    location_spec_for(&upper_user, axes_doc),
+                ],
+                support,
+                frame,
+                easing: rec.easing,
+                controls: BTreeMap::new(),
+            });
+            entry.controls.insert(node_ident, controls_pair);
+        }
+
+        let mut used_ids: BTreeSet<String> = BTreeSet::new();
+        for (index, payload) in grouped.into_values().enumerate() {
+            let base_id = format!(
+                "hoi_{}_{}",
+                sanitize_identifier(&payload.axis_tag, "axis"),
+                index
+            );
+            let mut traj_id = base_id.clone();
+            let mut suffix = 1_usize;
+            while !used_ids.insert(traj_id.clone()) {
+                traj_id = format!("{base_id}_{suffix}");
+                suffix += 1;
+            }
+            glyph.trajectories.push(Trajectory {
+                id: traj_id,
+                axis: payload.axis_tag,
+                span: payload.span,
+                support: payload.support,
+                targets: Vec::new(),
+                frame: payload.frame,
+                handle_policy: HandlePolicy::FollowNode,
+                curve: TrajectoryCurve::CubicBezier {
+                    controls: payload.controls,
+                },
+                timing: unmap_timing(payload.easing),
+                join_lower: None,
+                join_upper: None,
+                suspended: None,
+            });
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::font::compiler::HoiBakeOptions;
@@ -4820,22 +5708,18 @@ mod tests {
         std::fs::write(&path, three_master_pass_through_lilufo_json())
             .expect("write pass-through lilufo");
 
-        let converted = super::to_ufo_files(&path).expect("convert pass-through lilufo");
+        let (_, warnings) = super::open_project(&path).expect("open pass-through lilufo");
         assert!(
-            converted
-                .warnings
+            warnings
                 .iter()
                 .any(|warning| warning.contains("Bridged") && warning.contains("hoi_pass_through")),
-            "expected informative Catmull-Rom bridge message, got {:?}",
-            converted.warnings
+            "expected informative Catmull-Rom bridge message, got {warnings:?}"
         );
         assert!(
-            !converted
-                .warnings
+            !warnings
                 .iter()
                 .any(|warning| warning.contains("linear knot interpolation")),
-            "old fallback warning must be replaced: {:?}",
-            converted.warnings
+            "old fallback warning must be replaced: {warnings:?}"
         );
 
         let mut project = Project::load(&path).expect("load pass-through project");
@@ -5994,17 +6878,19 @@ mod tests {
         )
         .expect("write kern+avar2 fixture");
 
-        let converted = super::to_ufo_files(&path).expect("convert kern+avar2 lilufo");
-        assert!(
-            converted
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("axes.avar2")),
-            "expected non-fatal avar2 working-copy warning, got {:?}",
-            converted.warnings
-        );
-
         let mut project = Project::load(&path).expect("load kern+avar2 lilufo");
+        let ds = project
+            .document_designspace()
+            .expect("kern+avar2 lilufo keeps its Designspace");
+        assert!(
+            !ds.cross_axis_mappings().is_empty()
+                || project
+                    .import_warnings()
+                    .iter()
+                    .any(|warning| warning.contains("axes.avar2")),
+            "expected either native avar2 cross-axis mappings or fallback warning, got {:?}",
+            project.import_warnings()
+        );
         let regular_source_id = project
             .document_sources()
             .next()

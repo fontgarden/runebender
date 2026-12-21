@@ -105,6 +105,8 @@ pub enum ForeignFormat {
     Fontra,
     /// A `.lilufo` folder, `.lilufo.json` single-file source, or `.lilufo.jsonl` stream.
     Lilufo,
+    /// A Rust `babelfont-rs` `.babelfont` JSON file.
+    Babelfont,
 }
 
 impl ForeignFormat {
@@ -124,6 +126,7 @@ impl ForeignFormat {
             "glyphs" | "glyphspackage" => Some(Self::Glyphs),
             "fontra" => Some(Self::Fontra),
             "lilufo" => Some(Self::Lilufo),
+            "babelfont" if !path.is_dir() => Some(Self::Babelfont),
             _ => None,
         }
     }
@@ -169,6 +172,11 @@ impl ForeignDocument {
             let revision = SourceRevision::from_file_bytes(&bytes);
             let (project, warnings) = super::lilufo::open_project(path)?;
             (project, warnings, revision)
+        } else if format == ForeignFormat::Babelfont {
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let revision = SourceRevision::from_file_bytes(&bytes);
+            let (project, warnings) = super::babelfont_import::open_babelfont_json(path)?;
+            (project, warnings, revision)
         } else {
             let revision = source_revision(path)?;
             let (project, warnings) = match format {
@@ -187,6 +195,9 @@ impl ForeignDocument {
                         .canonicalize()
                         .map_err(|error| format!("{}: {error}", path.display()))?;
                     super::lilufo::open_project(&root)?
+                }
+                ForeignFormat::Babelfont => {
+                    return Err("babelfont directory packages open through babelfont_import".into());
                 }
             };
             check_revision(path, &revision)?;
@@ -226,6 +237,40 @@ impl ForeignDocument {
             pending: false,
         };
         Ok((source, document))
+    }
+
+    /// Save a [`crate::font::project::Project`] directly to a new non-UFO destination (such as
+    /// `.lilufo`) and establish its direct binding, or return `Ok(None)` for UFO directory targets.
+    pub(crate) fn save_as_direct(
+        project: &crate::font::project::Project,
+        destination: &Path,
+    ) -> Result<Option<(ForeignSource, Self)>, String> {
+        let Some(format) = ForeignFormat::of(destination) else {
+            return Ok(None);
+        };
+        match format {
+            ForeignFormat::Lilufo => {
+                super::lilufo::save_project_as(project, destination)?;
+                match Self::bind_direct(destination) {
+                    Ok(bound) => Ok(Some(bound)),
+                    Err(error) => {
+                        let _ = remove_any(destination);
+                        Err(error)
+                    }
+                }
+            }
+            ForeignFormat::Babelfont => {
+                super::babelfont_import::save_babelfont_json_as(project, destination)?;
+                match Self::bind_direct(destination) {
+                    Ok(bound) => Ok(Some(bound)),
+                    Err(error) => {
+                        let _ = remove_any(destination);
+                        Err(error)
+                    }
+                }
+            }
+            ForeignFormat::Glyphs | ForeignFormat::Fontra => Ok(None),
+        }
     }
 
     pub(crate) fn needs_write_back(&self) -> bool {
@@ -489,6 +534,7 @@ fn write_back_revision(
             "font.lilufo.jsonl"
         }
         ForeignFormat::Lilufo => "font.lilufo.json",
+        ForeignFormat::Babelfont => "font.babelfont",
     });
     let result = (|| {
         match foreign.format {
@@ -501,7 +547,16 @@ fn write_back_revision(
                 &stage,
             ),
             ForeignFormat::Fontra => super::fontra::write_back(&identity, &sources, &stage),
-            ForeignFormat::Lilufo => super::lilufo::write_back_to(&identity, working, &stage),
+            ForeignFormat::Lilufo => {
+                let project = crate::font::project::Project::load(working)
+                    .map_err(|error| error.to_string())?;
+                super::lilufo::write_back_project(&identity, &project, &stage)
+            }
+            ForeignFormat::Babelfont => {
+                let project = crate::font::project::Project::load(working)
+                    .map_err(|error| error.to_string())?;
+                super::babelfont_import::save_babelfont_json(&project, &stage)
+            }
         }?;
         let revision = source_revision(&stage)?;
         replace_keeping_first_original(&identity, &stage, expected)?;
@@ -552,6 +607,7 @@ fn write_back_project_revision(
             "font.lilufo.jsonl"
         }
         ForeignFormat::Lilufo => "font.lilufo.json",
+        ForeignFormat::Babelfont => "font.babelfont",
     });
     let result = (|| {
         match foreign.format {
@@ -569,6 +625,9 @@ fn write_back_project_revision(
                 super::fontra::write_back(&identity, &sources, &stage)
             }
             ForeignFormat::Lilufo => super::lilufo::write_back_project(&identity, project, &stage),
+            ForeignFormat::Babelfont => {
+                super::babelfont_import::save_babelfont_json(project, &stage)
+            }
         }?;
         let revision = source_revision(&stage)?;
         replace_keeping_first_original(&identity, &stage, expected)?;

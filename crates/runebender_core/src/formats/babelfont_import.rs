@@ -578,6 +578,410 @@ fn point(node: &Value) -> Result<ContourPoint, String> {
     ))
 }
 
+/// Open a Rust `babelfont-rs` `.babelfont` JSON file directly into an in-memory
+/// [`crate::font::project::Project`] with no UFO working copy on disk.
+pub(crate) fn open_babelfont_json(
+    path: &Path,
+) -> Result<(crate::font::project::Project, Vec<String>), String> {
+    use crate::font::project::Project;
+    use norad::designspace::{Axis, AxisMapping, DesignSpaceDocument, Dimension, Instance, Source};
+
+    let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let bf: babelfont::Font = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("{}: invalid babelfont JSON: {error}", path.display()))?;
+    if bf.masters.is_empty() {
+        return Err("babelfont document defines no masters".into());
+    }
+
+    let mut axis_tag_to_name: BTreeMap<String, String> = BTreeMap::new();
+    let mut doc = DesignSpaceDocument {
+        format: 5.0,
+        ..Default::default()
+    };
+    for axis in &bf.axes {
+        let tag = axis.tag.to_string();
+        let name = axis
+            .name
+            .get_default()
+            .filter(|text| !text.is_empty())
+            .cloned()
+            .unwrap_or_else(|| tag.clone());
+        axis_tag_to_name.insert(tag.clone(), name.clone());
+        let map = axis
+            .map
+            .as_ref()
+            .map(|pairs| {
+                pairs
+                    .iter()
+                    .map(|(user, design)| AxisMapping {
+                        input: user.to_f64(),
+                        output: design.to_f64(),
+                    })
+                    .collect()
+            })
+            .filter(|pairs: &Vec<AxisMapping>| !pairs.is_empty());
+        doc.axes.push(Axis {
+            name,
+            tag,
+            minimum: axis.min.map(|v| v.to_f64()),
+            default: axis.default.map_or(0.0, |v| v.to_f64()),
+            maximum: axis.max.map(|v| v.to_f64()),
+            hidden: axis.hidden,
+            map,
+            ..Default::default()
+        });
+    }
+
+    let design_dimensions = |location: &fontdrasil::coords::DesignLocation| -> Vec<Dimension> {
+        bf.axes
+            .iter()
+            .filter_map(|axis| {
+                let tag = axis.tag.to_string();
+                let name = axis_tag_to_name.get(&tag)?;
+                let value = location.get(axis.tag).map(|coord| coord.to_f64())?;
+                Some(Dimension {
+                    name: name.clone(),
+                    xvalue: Some(value),
+                    ..Default::default()
+                })
+            })
+            .collect()
+    };
+
+    let features_text = bf.features.to_fea();
+    let mut master_id_to_index: BTreeMap<String, usize> = BTreeMap::new();
+    let mut sources: Vec<(String, Font, std::path::PathBuf)> = Vec::with_capacity(bf.masters.len());
+    let mut sparse_layers_seen: HashSet<(usize, String)> = HashSet::new();
+
+    for (index, master) in bf.masters.iter().enumerate() {
+        master_id_to_index.insert(master.id.clone(), index);
+        let style_name = master
+            .name
+            .get_default()
+            .filter(|text| !text.is_empty())
+            .cloned()
+            .unwrap_or_else(|| format!("Master{index}"));
+        let mut ufo = Font::default();
+        ufo.font_info.family_name = bf.names.family_name.get_default().cloned();
+        ufo.font_info.style_name = Some(style_name.clone());
+        ufo.font_info.units_per_em = Some(u32::from(bf.upm).into());
+        ufo.font_info.version_major = Some(i32::from(bf.version.0));
+        ufo.font_info.version_minor = Some(u32::from(bf.version.1));
+        ufo.font_info.copyright = bf.names.copyright.get_default().cloned();
+        ufo.font_info.trademark = bf.names.trademark.get_default().cloned();
+        ufo.font_info.open_type_name_designer = bf.names.designer.get_default().cloned();
+        ufo.font_info.open_type_name_designer_url = bf.names.designer_url.get_default().cloned();
+        ufo.font_info.open_type_name_manufacturer = bf.names.manufacturer.get_default().cloned();
+        ufo.font_info.open_type_name_manufacturer_url =
+            bf.names.manufacturer_url.get_default().cloned();
+        ufo.font_info.open_type_name_license = bf.names.license.get_default().cloned();
+        ufo.font_info.open_type_name_license_url = bf.names.license_url.get_default().cloned();
+        ufo.font_info.open_type_name_description = bf.names.description.get_default().cloned();
+        ufo.font_info.open_type_name_sample_text = bf.names.sample_text.get_default().cloned();
+
+        for (metric_type, &val) in &master.metrics {
+            let fval = f64::from(val);
+            match metric_type {
+                babelfont::MetricType::Ascender => ufo.font_info.ascender = Some(fval),
+                babelfont::MetricType::Descender => ufo.font_info.descender = Some(fval),
+                babelfont::MetricType::XHeight => ufo.font_info.x_height = Some(fval),
+                babelfont::MetricType::CapHeight => ufo.font_info.cap_height = Some(fval),
+                babelfont::MetricType::ItalicAngle => ufo.font_info.italic_angle = Some(fval),
+                babelfont::MetricType::HheaAscender => {
+                    ufo.font_info.open_type_hhea_ascender = Some(val);
+                }
+                babelfont::MetricType::HheaDescender => {
+                    ufo.font_info.open_type_hhea_descender = Some(val);
+                }
+                babelfont::MetricType::HheaLineGap => {
+                    ufo.font_info.open_type_hhea_line_gap = Some(val);
+                }
+                babelfont::MetricType::TypoAscender => {
+                    ufo.font_info.open_type_os2_typo_ascender = Some(val);
+                }
+                babelfont::MetricType::TypoDescender => {
+                    ufo.font_info.open_type_os2_typo_descender = Some(val);
+                }
+                babelfont::MetricType::TypoLineGap => {
+                    ufo.font_info.open_type_os2_typo_line_gap = Some(val);
+                }
+                babelfont::MetricType::WinAscent => {
+                    if let Ok(v) = u32::try_from(val) {
+                        ufo.font_info.open_type_os2_win_ascent = Some(v);
+                    }
+                }
+                babelfont::MetricType::WinDescent => {
+                    if let Ok(v) = u32::try_from(val) {
+                        ufo.font_info.open_type_os2_win_descent = Some(v);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if index == 0 && !features_text.is_empty() {
+            ufo.features = features_text.clone();
+        }
+        for (group, members) in &bf.first_kern_groups {
+            let group_name = if group.starts_with("public.kern1.") {
+                group.to_string()
+            } else {
+                format!("public.kern1.{}", group.trim_start_matches('@'))
+            };
+            if let Ok(name) = Name::new(&group_name) {
+                let members = members
+                    .iter()
+                    .filter_map(|member| Name::new(member.as_str()).ok())
+                    .collect();
+                ufo.groups.insert(name, members);
+            }
+        }
+        for (group, members) in &bf.second_kern_groups {
+            let group_name = if group.starts_with("public.kern2.") {
+                group.to_string()
+            } else {
+                format!("public.kern2.{}", group.trim_start_matches('@'))
+            };
+            if let Ok(name) = Name::new(&group_name) {
+                let members = members
+                    .iter()
+                    .filter_map(|member| Name::new(member.as_str()).ok())
+                    .collect();
+                ufo.groups.insert(name, members);
+            }
+        }
+        for ((left, right), &value) in &master.kerning {
+            let left_name = babelfont_kern_participant(left.as_str(), "public.kern1.");
+            let right_name = babelfont_kern_participant(right.as_str(), "public.kern2.");
+            if let (Ok(l), Ok(r)) = (Name::new(&left_name), Name::new(&right_name)) {
+                ufo.kerning
+                    .entry(l)
+                    .or_default()
+                    .insert(r, f64::from(value));
+            }
+        }
+
+        let filename = format!("source-{index}.ufo");
+        doc.sources.push(Source {
+            filename: filename.clone(),
+            name: Some(master.id.clone()),
+            familyname: bf.names.family_name.get_default().cloned(),
+            stylename: Some(style_name),
+            location: design_dimensions(&master.location),
+            ..Default::default()
+        });
+        sources.push((
+            filename,
+            ufo,
+            std::path::PathBuf::from(format!("source-{index}.ufo")),
+        ));
+    }
+
+    for bf_glyph in &bf.glyphs.0 {
+        let glyph_name = Name::new(bf_glyph.name.as_str())
+            .map_err(|error| format!("invalid glyph name {:?}: {error}", bf_glyph.name))?;
+        let codepoints: Vec<char> = bf_glyph
+            .codepoints
+            .iter()
+            .filter_map(|&cp| char::from_u32(cp))
+            .collect();
+        for bf_layer in &bf_glyph.layers {
+            let (master_idx, is_default, layer_name) = match &bf_layer.master {
+                babelfont::LayerType::DefaultForMaster(id) => {
+                    let Some(&idx) = master_id_to_index.get(id) else {
+                        continue;
+                    };
+                    (idx, true, None)
+                }
+                babelfont::LayerType::AssociatedWithMaster(id) => {
+                    let Some(&idx) = master_id_to_index.get(id) else {
+                        continue;
+                    };
+                    let name = bf_layer
+                        .name
+                        .clone()
+                        .or_else(|| bf_layer.id.clone())
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or_else(|| "layer".to_owned());
+                    (idx, false, Some(name))
+                }
+                babelfont::LayerType::FreeFloating => continue,
+            };
+
+            let mut ufo_glyph = Glyph::new(glyph_name.as_str());
+            ufo_glyph.width = f64::from(bf_layer.width);
+            if is_default {
+                ufo_glyph.codepoints = codepoints.iter().copied().collect();
+            }
+            for shape in &bf_layer.shapes {
+                match shape {
+                    babelfont::Shape::Path(bf_path) => {
+                        let mut points = Vec::with_capacity(bf_path.nodes.len());
+                        for node in &bf_path.nodes {
+                            let typ = match node.nodetype {
+                                babelfont::NodeType::Move => PointType::Move,
+                                babelfont::NodeType::Line => PointType::Line,
+                                babelfont::NodeType::OffCurve => PointType::OffCurve,
+                                babelfont::NodeType::Curve => PointType::Curve,
+                                babelfont::NodeType::QCurve => PointType::QCurve,
+                                other => {
+                                    return Err(format!(
+                                        "glyph {}: unsupported babelfont node type {other:?}",
+                                        bf_glyph.name
+                                    ));
+                                }
+                            };
+                            points.push(ContourPoint::new(
+                                node.x,
+                                node.y,
+                                typ,
+                                node.smooth,
+                                None,
+                                None,
+                            ));
+                        }
+                        ufo_glyph.contours.push(Contour::new(points, None));
+                    }
+                    babelfont::Shape::Component(bf_comp) => {
+                        if let Ok(base) = Name::new(bf_comp.reference.as_str()) {
+                            let coeffs = kurbo::Affine::from(bf_comp.transform).as_coeffs();
+                            let transform = norad::AffineTransform {
+                                x_scale: coeffs[0],
+                                xy_scale: coeffs[1],
+                                yx_scale: coeffs[2],
+                                y_scale: coeffs[3],
+                                x_offset: coeffs[4],
+                                y_offset: coeffs[5],
+                            };
+                            ufo_glyph
+                                .components
+                                .push(Component::new(base, transform, None));
+                        }
+                    }
+                    babelfont::Shape::FormatSpecific(_) => {}
+                }
+            }
+            for bf_anchor in &bf_layer.anchors {
+                ufo_glyph.anchors.push(Anchor::new(
+                    bf_anchor.x,
+                    bf_anchor.y,
+                    Some(
+                        Name::new(&bf_anchor.name).unwrap_or_else(|_| Name::new("anchor").unwrap()),
+                    ),
+                    None,
+                    None,
+                ));
+            }
+
+            let ufo = &mut sources[master_idx].1;
+            if is_default {
+                ufo.default_layer_mut().insert_glyph(ufo_glyph);
+            } else if let Some(name) = layer_name {
+                if ufo.layers.get(&name).is_none() {
+                    let _ = ufo.layers.new_layer(&name);
+                }
+                if let Some(layer) = ufo.layers.get_mut(&name) {
+                    layer.insert_glyph(ufo_glyph);
+                }
+                if let Some(sparse_loc) = &bf_layer.location
+                    && sparse_layers_seen.insert((master_idx, name.clone()))
+                {
+                    doc.sources.push(Source {
+                        filename: sources[master_idx].0.clone(),
+                        layer: Some(name),
+                        location: design_dimensions(sparse_loc),
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+
+    for instance in &bf.instances {
+        doc.instances.push(Instance {
+            familyname: bf.names.family_name.get_default().cloned(),
+            stylename: instance.name.get_default().cloned(),
+            location: design_dimensions(&instance.location),
+            ..Default::default()
+        });
+    }
+
+    let single = sources.len() == 1
+        && doc.axes.is_empty()
+        && doc.sources.len() == 1
+        && doc.instances.is_empty();
+    let project = if single {
+        let (_, font, source_path) = sources.remove(0);
+        Project::from_imported_ufo_boundary(source_path, &font)?
+    } else {
+        Project::from_imported_designspace_boundary(doc, sources)?
+    };
+    Ok((project, Vec::new()))
+}
+
+fn babelfont_kern_participant(raw: &str, prefix: &str) -> String {
+    if let Some(stripped) = raw.strip_prefix('@') {
+        if stripped.starts_with("public.kern") {
+            stripped.to_owned()
+        } else {
+            format!("{prefix}{stripped}")
+        }
+    } else {
+        raw.to_owned()
+    }
+}
+
+/// Write an in-memory [`crate::font::project::Project`] directly as a Rust `babelfont-rs` JSON file.
+pub(crate) fn save_babelfont_json(
+    project: &crate::font::project::Project,
+    destination: &Path,
+) -> Result<(), String> {
+    let font = project.export_babelfont()?;
+    let json = serde_json::to_string_pretty(&font)
+        .map_err(|error| format!("serialize babelfont JSON: {error}"))?;
+    std::fs::write(destination, json).map_err(|error| format!("{}: {error}", destination.display()))
+}
+
+/// Export an in-memory [`crate::font::project::Project`] to a brand-new `.babelfont` JSON path
+/// atomically without touching any existing path.
+pub(crate) fn save_babelfont_json_as(
+    project: &crate::font::project::Project,
+    destination: &Path,
+) -> Result<(), String> {
+    if let Some(parent) = destination.parent()
+        && !parent.as_os_str().is_empty()
+        && !parent.is_dir()
+    {
+        return Err(format!(
+            "Save As parent directory does not exist: {}",
+            parent.display()
+        ));
+    }
+    if crate::font::persistence::path_entry_exists(destination)? {
+        return Err(format!(
+            "Save As destination already exists: {}",
+            destination.display()
+        ));
+    }
+    let stage = crate::font::persistence::fresh_sibling(destination, "babelfont-save-as")?;
+    if let Err(error) = save_babelfont_json(project, &stage) {
+        let _ = std::fs::remove_file(&stage);
+        return Err(error);
+    }
+    if crate::font::persistence::path_entry_exists(destination)? {
+        let _ = std::fs::remove_file(&stage);
+        return Err(format!(
+            "Save As destination already exists: {}",
+            destination.display()
+        ));
+    }
+    if let Err(error) = crate::font::persistence::move_to_vacant_path(&stage, destination) {
+        let _ = std::fs::remove_file(&stage);
+        return Err(error);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -853,5 +1257,60 @@ mod tests {
                 .unwrap_err()
                 .contains("invalid component")
         );
+    }
+
+    #[test]
+    fn rust_babelfont_json_save_as_load_edit_save_and_compile_roundtrip() {
+        use crate::font::project::Project;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let source_ds = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets/font-sources/variable-fonts/HOIShapes/HOIShapes.designspace");
+        let mut project = Project::load(&source_ds).expect("load variable designspace fixture");
+        let target = temp.path().join("HOIShapes.babelfont");
+
+        project
+            .save_as(&target)
+            .expect("Save As Rust .babelfont JSON");
+        assert!(target.is_file(), "saved target must be a regular JSON file");
+        assert_eq!(project.export_source(), Some(target.as_path()));
+        assert_eq!(
+            project.foreign_source().map(|src| src.format),
+            Some(super::super::foreign::ForeignFormat::Babelfont)
+        );
+
+        // Verify valid babelfont-rs JSON directly.
+        let parsed: babelfont::Font =
+            serde_json::from_slice(&std::fs::read(&target).expect("read babelfont"))
+                .expect("parse babelfont-rs JSON");
+        assert!(!parsed.axes.is_empty(), "axes preserved");
+        assert!(parsed.masters.len() >= 2, "masters preserved");
+        assert!(
+            parsed.glyphs.0.iter().any(|g| g.name == "box"),
+            "box glyph preserved"
+        );
+
+        // Reopen directly, edit width, save in place, reopen, and compile.
+        let mut reopened = Project::load(&target).expect("reopen Rust .babelfont JSON");
+        let layer = reopened.document_sources().next().unwrap().default_layer();
+        reopened
+            .edit_document_layer("box", &layer, |draft| {
+                draft.set_width(777.0)?;
+                Ok(())
+            })
+            .expect("edit box width");
+        reopened.save().expect("save directly back to .babelfont");
+        assert!(!reopened.is_modified());
+
+        let reloaded = Project::load(&target).expect("reload saved .babelfont");
+        let layer = reloaded.document_sources().next().unwrap().default_layer();
+        assert_eq!(
+            reloaded.document_layer("box", &layer).unwrap().width(),
+            777.0
+        );
+        let compiled = reloaded
+            .compile()
+            .expect("compile reopened .babelfont variable font");
+        assert!(!compiled.bytes.is_empty());
     }
 }
