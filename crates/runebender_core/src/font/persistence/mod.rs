@@ -25,12 +25,9 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-
-use sha2::{Digest as _, Sha256};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::project::{SourceError, SourceInput};
-use crate::formats::glyphs_import::ConversionResult;
 
 const MAX_PRESERVED_FILE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_PRESERVED_UFO_BYTES: u64 = 128 * 1024 * 1024;
@@ -714,245 +711,6 @@ impl ExportPlan {
     }
 }
 
-/// Owns the lifetime of a converted foreign-format UFO working copy in the managed cache.
-///
-/// Dropping the last clone cleans up the working copy unless [`Self::retain`] was called (for
-/// example after a failed foreign write-back, where the saved UFO working copy must remain on
-/// disk for recovery).
-#[derive(Debug)]
-pub(crate) struct WorkingCopyLease {
-    directory: PathBuf,
-    retained: AtomicBool,
-}
-
-impl WorkingCopyLease {
-    fn new(directory: PathBuf) -> Self {
-        Self {
-            directory,
-            retained: AtomicBool::new(false),
-        }
-    }
-
-    /// Keep the cached working copy on disk after drop so the user can recover unsynced edits.
-    pub(crate) fn retain(&self) {
-        self.retained.store(true, Ordering::Release);
-    }
-
-    /// Allow the cached working copy to be cleaned up on drop after a successful write-back.
-    pub(crate) fn release(&self) {
-        self.retained.store(false, Ordering::Release);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn directory(&self) -> &Path {
-        &self.directory
-    }
-}
-
-impl Drop for WorkingCopyLease {
-    fn drop(&mut self) {
-        if self.retained.load(Ordering::Acquire) {
-            return;
-        }
-        let _ = fs::remove_dir_all(&self.directory);
-        if let Some(bucket) = self.directory.parent() {
-            let _ = fs::remove_dir(bucket);
-        }
-    }
-}
-
-/// The entry point and cache lease of a published foreign-format UFO working copy.
-#[derive(Debug)]
-pub(crate) struct PublishedImport {
-    pub(crate) open_path: PathBuf,
-    pub(crate) lease: WorkingCopyLease,
-}
-
-fn verify_owned_cache_dir(path: &Path) -> Result<(), String> {
-    let metadata =
-        fs::symlink_metadata(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if !metadata.is_dir() {
-        return Err(format!(
-            "working copy cache {} must be a real directory, not a symbolic link or file",
-            path.display()
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt as _;
-        if metadata.uid() != rustix::process::geteuid().as_raw() {
-            return Err(format!(
-                "working copy cache {} must be owned by the current user",
-                path.display()
-            ));
-        }
-        if metadata.mode() & 0o077 != 0 {
-            return Err(format!(
-                "working copy cache {} must be private to the current user",
-                path.display()
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn ensure_private_cache_dir(path: &Path) -> Result<PathBuf, String> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-    }
-    match crate::helper_process::create_private_directory(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    }
-    verify_owned_cache_dir(path)?;
-    Ok(path.to_path_buf())
-}
-
-fn user_working_copy_cache_root() -> Option<PathBuf> {
-    #[cfg(unix)]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").filter(|value| !value.is_empty()) {
-            return Some(PathBuf::from(xdg).join("runebender").join("working-copies"));
-        }
-        let home = std::env::var_os("HOME").filter(|value| !value.is_empty())?;
-        let base = if cfg!(target_os = "macos") {
-            PathBuf::from(home).join("Library/Caches")
-        } else {
-            PathBuf::from(home).join(".cache")
-        };
-        Some(base.join("runebender").join("working-copies"))
-    }
-    #[cfg(windows)]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
-            return Some(
-                PathBuf::from(local)
-                    .join("runebender")
-                    .join("working-copies"),
-            );
-        }
-        let profile = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty())?;
-        Some(
-            PathBuf::from(profile)
-                .join("AppData")
-                .join("Local")
-                .join("runebender")
-                .join("working-copies"),
-        )
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        None
-    }
-}
-
-fn temp_working_copy_cache_root() -> PathBuf {
-    #[cfg(unix)]
-    {
-        let uid = rustix::process::geteuid().as_raw();
-        std::env::temp_dir().join(format!("runebender-working-copies-{uid}"))
-    }
-    #[cfg(not(unix))]
-    {
-        std::env::temp_dir().join("runebender-working-copies")
-    }
-}
-
-fn working_copy_cache_root() -> Result<PathBuf, String> {
-    if let Some(override_dir) =
-        std::env::var_os("RUNEBENDER_WORKING_COPY_DIR").filter(|value| !value.is_empty())
-    {
-        return ensure_private_cache_dir(&PathBuf::from(override_dir));
-    }
-    if let Some(user_dir) = user_working_copy_cache_root()
-        && let Ok(ready) = ensure_private_cache_dir(&user_dir)
-    {
-        return Ok(ready);
-    }
-    ensure_private_cache_dir(&temp_working_copy_cache_root())
-}
-
-fn working_copy_bucket_name(source: &Path, stem: &str) -> String {
-    let key_path = source
-        .canonicalize()
-        .or_else(|_| std::path::absolute(source))
-        .unwrap_or_else(|_| source.to_path_buf());
-    let digest = Sha256::digest(key_path.as_os_str().as_encoded_bytes());
-    let mut hash_hex = String::with_capacity(16);
-    for byte in &digest[..8] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hash_hex, "{byte:02x}");
-    }
-    let clean_stem: String = stem
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .take(48)
-        .collect();
-    let clean_stem = clean_stem.trim_matches('_');
-    let label = if clean_stem.is_empty() {
-        "font"
-    } else {
-        clean_stem
-    };
-    format!("{label}-{hash_hex}")
-}
-
-/// Stage, validate and publish one converted Glyphs or Fontra file set into a managed cache
-/// directory without creating sibling files beside the original source.
-///
-/// Conversion warnings do not stop publication; the caller reports them.
-pub(crate) fn publish_converted_import(
-    source: &Path,
-    result: ConversionResult,
-) -> Result<PublishedImport, String> {
-    let stem = source
-        .file_stem()
-        .filter(|stem| !stem.is_empty())
-        .ok_or_else(|| format!("invalid import source path {}", source.display()))?
-        .to_string_lossy();
-    let cache_root = working_copy_cache_root()?;
-    let bucket =
-        ensure_private_cache_dir(&cache_root.join(working_copy_bucket_name(source, &stem)))?;
-    let preferred = bucket.join("ufo");
-    let destination = unused_import_destination(&preferred)?;
-    let stage = fresh_sibling(&destination, "import")?;
-    let staged = StagedArtifact {
-        destination: destination.clone(),
-        stage,
-        created_parents: Vec::new(),
-        retained: false,
-    };
-    let open_relative = stage_generated_files(&staged.stage, result)?;
-    ImportPlan::read(&staged.stage.join(&open_relative))
-        .map_err(|error| format!("staged conversion is invalid: {error}"))?;
-    if path_entry_exists(&staged.destination)? {
-        return Err(format!(
-            "generated import destination appeared while staging: {}",
-            staged.destination.display()
-        ));
-    }
-    move_to_vacant_path(&staged.stage, &staged.destination).map_err(|error| {
-        format!(
-            "could not publish generated import {}: {error}",
-            staged.destination.display()
-        )
-    })?;
-    let open_path = staged.destination.join(open_relative);
-    Ok(PublishedImport {
-        open_path,
-        lease: WorkingCopyLease::new(destination),
-    })
-}
-
 /// Choose a sibling destination for an imported source without replacing an existing path.
 pub(crate) fn unused_import_destination(preferred: &Path) -> Result<PathBuf, String> {
     if !path_entry_exists(preferred)? {
@@ -982,53 +740,6 @@ pub(crate) fn unused_import_destination(preferred: &Path) -> Result<PathBuf, Str
         "could not choose an unused import destination beside {}",
         preferred.display()
     ))
-}
-
-fn stage_generated_files(root: &Path, result: ConversionResult) -> Result<PathBuf, String> {
-    fs::create_dir_all(root).map_err(|error| format!("{}: {error}", root.display()))?;
-    let mut paths = HashSet::new();
-    let mut designspaces = Vec::new();
-    let mut ufo_roots = Vec::new();
-    for file in result.files {
-        let relative = PathBuf::from(file.path);
-        validate_relative_path(&relative, "generated import")?;
-        if !paths.insert(relative.clone()) {
-            return Err(format!(
-                "generated import contains duplicate path {}",
-                relative.display()
-            ));
-        }
-        if relative
-            .extension()
-            .is_some_and(|extension| extension == "designspace")
-        {
-            designspaces.push(relative.clone());
-        } else if relative
-            .file_name()
-            .is_some_and(|name| name == "fontinfo.plist")
-            && relative
-                .parent()
-                .and_then(Path::extension)
-                .is_some_and(|extension| extension == "ufo")
-        {
-            ufo_roots.push(relative.parent().unwrap().to_path_buf());
-        }
-        let destination = root.join(&relative);
-        let parent = destination
-            .parent()
-            .ok_or_else(|| format!("invalid generated path {}", relative.display()))?;
-        fs::create_dir_all(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
-        fs::write(&destination, file.text)
-            .map_err(|error| format!("{}: {error}", destination.display()))?;
-    }
-    match (designspaces.as_slice(), ufo_roots.as_slice()) {
-        ([designspace], [_first, ..]) => Ok(designspace.clone()),
-        ([], [ufo]) => Ok(ufo.clone()),
-        ([], []) => Err("conversion produced no UFO".into()),
-        ([], _) => Err("conversion produced multiple UFOs without a Designspace".into()),
-        ([_], []) => Err("conversion produced a Designspace without a UFO".into()),
-        (_, _) => Err("conversion produced multiple Designspace files".into()),
-    }
 }
 
 fn stage_ufo(source: &mut SourceExport, stage: &Path) -> Result<(), String> {
@@ -1635,7 +1346,6 @@ mod tests {
     use super::*;
     use crate::font::project::{DocumentEditOutcome, Project};
     use crate::font::variable::SourceId;
-    use crate::formats::glyphs_import::{ConversionResult, ConvertedFile};
 
     struct Scratch(PathBuf);
 
@@ -2274,49 +1984,6 @@ mod tests {
         assert!(error.contains("destinations overlap"), "{error}");
     }
 
-    #[test]
-    fn glyphs_output_uses_managed_cache_without_polluting_source_directory() {
-        let scratch = Scratch::new("glyphs-cache");
-        let source = scratch.0.join("Example.glyphs");
-        fs::write(&source, b"placeholder").unwrap();
-
-        let first = publish_converted_import(&source, generated_ufo()).unwrap();
-        let second = publish_converted_import(&source, generated_ufo()).unwrap();
-
-        // Source directory stays completely clean: no sibling Example-ufo folder.
-        let entries: Vec<_> = fs::read_dir(&scratch.0)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(entries, vec![OsString::from("Example.glyphs")]);
-
-        // Two concurrent opens receive distinct, valid working copies in the cache.
-        assert_ne!(first.open_path, second.open_path);
-        assert!(!first.open_path.starts_with(&scratch.0));
-        assert_eq!(
-            norad::Font::load(&first.open_path)
-                .unwrap()
-                .font_info
-                .style_name
-                .as_deref(),
-            Some("Regular")
-        );
-
-        let first_dir = first.lease.directory().to_path_buf();
-        let second_dir = second.lease.directory().to_path_buf();
-        second.lease.retain();
-        drop(first);
-        drop(second);
-
-        // Clean lease removes its cache directory; retained lease preserves it for recovery.
-        assert!(!first_dir.exists());
-        assert!(second_dir.exists());
-        let _ = fs::remove_dir_all(&second_dir);
-        if let Some(bucket) = second_dir.parent() {
-            let _ = fs::remove_dir(bucket);
-        }
-    }
-
     #[cfg(unix)]
     #[test]
     fn imported_output_does_not_replace_a_dangling_symlink() {
@@ -2335,83 +2002,11 @@ mod tests {
         );
     }
 
-    #[test]
-    fn glyphs_output_rejects_unsafe_paths_without_publication() {
-        let scratch = Scratch::new("glyphs-path");
-        let source = scratch.0.join("Example.glyphs");
-        let result = ConversionResult {
-            family_name: "Example".into(),
-            files: vec![ConvertedFile {
-                path: "../outside".into(),
-                text: "payload".into(),
-            }],
-            warnings: Vec::new(),
-        };
-        let error = publish_converted_import(&source, result).unwrap_err();
-        assert!(error.contains("unsafe generated import path"), "{error}");
-        assert!(!scratch.0.join("Example-ufo").exists());
-        assert!(!scratch.0.join("outside").exists());
-    }
-
     fn empty_source(destination: PathBuf) -> SourceExport {
         SourceExport {
             destination,
             font: norad::Font::default(),
             preserved: Arc::default(),
-        }
-    }
-
-    fn generated_ufo() -> ConversionResult {
-        let files = [
-            (
-                "Example-Regular.ufo/metainfo.plist",
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-  <key>creator</key><string>org.runebender.test</string>
-  <key>formatVersion</key><integer>3</integer>
-</dict></plist>
-"#,
-            ),
-            (
-                "Example-Regular.ufo/fontinfo.plist",
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict>
-  <key>familyName</key><string>Example</string>
-  <key>styleName</key><string>Regular</string>
-</dict></plist>
-"#,
-            ),
-            (
-                "Example-Regular.ufo/layercontents.plist",
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><array>
-  <array><string>public.default</string><string>glyphs</string></array>
-</array></plist>
-"#,
-            ),
-            (
-                "Example-Regular.ufo/glyphs/contents.plist",
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>A</key><string>A_.glif</string></dict></plist>
-"#,
-            ),
-            (
-                "Example-Regular.ufo/glyphs/A_.glif",
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<glyph name="A" format="2"><advance width="600"/><unicode hex="0041"/></glyph>
-"#,
-            ),
-        ]
-        .into_iter()
-        .map(|(path, text)| ConvertedFile {
-            path: path.into(),
-            text: text.into(),
-        })
-        .collect();
-        ConversionResult {
-            family_name: "Example".into(),
-            files,
-            warnings: Vec::new(),
         }
     }
 

@@ -174,7 +174,6 @@ impl Project {
         }
         self.foreign_source = None;
         self.foreign_document = ForeignDocument::default();
-        self.working_copy_lease = None;
         self.variable.revision = self.variable.revision.wrapping_add(1);
         self.native_save_revision = Some(self.document_revision());
         Ok(())
@@ -235,57 +234,15 @@ impl Project {
         }
 
         let retarget = (|| -> Result<(), String> {
-            let Some((foreign_source, foreign_document, conversion)) =
-                ForeignDocument::open(destination)?
-            else {
-                return Err(format!(
-                    "saved lilufo target was not recognized as a lilufo source: {}",
-                    destination.display()
-                ));
-            };
-            let published =
-                super::super::persistence::publish_converted_import(destination, conversion)?;
-            let cache_dir = published.open_path.parent().ok_or_else(|| {
-                format!(
-                    "invalid working copy path {}",
-                    published.open_path.display()
-                )
-            })?;
-            let working_dir = cache_dir.join("working");
-            std::fs::create_dir(&working_dir)
-                .map_err(|error| format!("{}: {error}", working_dir.display()))?;
-            let plan = SaveAsPlan::new(self, &working_dir, None)?;
-            let SaveAsPlan {
-                export,
-                source_targets,
-                designspace,
-            } = plan;
-            let mut saved = export.execute()?;
+            let (foreign_source, foreign_document) = ForeignDocument::bind_direct(destination)?;
             self.removed_sources.clear();
-            self.designspace_revision = saved.designspace;
-            for (source, target) in self.sources.iter_mut().zip(source_targets) {
-                source.preserved_files = saved
-                    .sources
-                    .remove(&target)
-                    .expect("each Save As source was staged");
-                source.source_path = target;
-                source.dirty = false;
-            }
-            if let Some((target, _document, canonical)) = designspace {
-                self.variable.install_designspace(canonical);
-                self.export_source = Some(target);
-                self.ds_dirty = false;
-            } else {
-                self.export_source = self
-                    .sources
-                    .first()
-                    .map(|source| source.source_path.clone());
-            }
-            self.foreign_source = Some(foreign_source);
-            self.foreign_document = foreign_document;
-            self.working_copy_lease = Some(Arc::new(published.lease));
+            self.attach_direct_foreign(
+                destination.to_path_buf(),
+                foreign_source,
+                foreign_document,
+                Vec::new(),
+            );
             self.variable.revision = self.variable.revision.wrapping_add(1);
-            self.native_save_revision = None;
             Ok(())
         })();
         if let Err(error) = retarget {
@@ -414,9 +371,24 @@ fn plan_designspace(
         .export_source
         .as_deref()
         .ok_or("Designspace has no source path")?;
-    let name = current
-        .file_name()
-        .unwrap_or_else(|| std::ffi::OsStr::new("Untitled.designspace"));
+    let name = if current
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("designspace"))
+    {
+        current
+            .file_name()
+            .map(std::ffi::OsStr::to_os_string)
+            .unwrap_or_else(|| std::ffi::OsString::from("Untitled.designspace"))
+    } else {
+        let stem = current
+            .file_stem()
+            .filter(|stem| !stem.is_empty())
+            .and_then(|stem| stem.to_str())
+            .map(|stem| stem.strip_suffix(".lilufo").unwrap_or(stem))
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or("Untitled");
+        std::ffi::OsString::from(format!("{stem}.designspace"))
+    };
     Ok(Some((directory.join(name), document, canonical)))
 }
 
@@ -2281,8 +2253,8 @@ glyphs = ({
                 "{error}"
             );
             assert!(second.is_modified());
-            let source = second.document_sources().next().unwrap();
-            assert_eq!(saved_width(source.path()), 650.0);
+            let layer = second.document_sources().next().unwrap().default_layer();
+            assert_eq!(second.document_layer("A", &layer).unwrap().width(), 650.0);
             let reopened = Project::load(&original).unwrap();
             let layer = reopened.document_sources().next().unwrap().default_layer();
             assert_eq!(reopened.document_layer("A", &layer).unwrap().width(), 602.0);
@@ -2297,6 +2269,7 @@ glyphs = ({
             let original = write_foreign_font(&scratch.0, extension);
             let mut project = Project::load(&original).unwrap();
             let source = project.document_sources().next().unwrap().id();
+            let layer = project.document_sources().next().unwrap().default_layer();
             edit_width(&mut project, 610.0);
 
             let aside = scratch.0.join("temporarily-moved");
@@ -2306,20 +2279,17 @@ glyphs = ({
                     .save()
                     .unwrap_err()
                     .to_string()
-                    .contains("working copy saved")
+                    .contains("could not save")
             );
-            assert_eq!(
-                saved_width(project.document_source_path(source).unwrap()),
-                610.0
-            );
-            assert_eq!(project.document_source_is_modified(source), Some(false));
+            assert_eq!(project.document_layer("A", &layer).unwrap().width(), 610.0);
+            assert_eq!(project.document_source_is_modified(source), Some(true));
             assert!(project.is_modified(), "{extension} still needs write-back");
             assert!(
                 project
                     .save()
                     .unwrap_err()
                     .to_string()
-                    .contains("working copy saved")
+                    .contains("could not save")
             );
 
             std::fs::rename(&aside, &original).unwrap();

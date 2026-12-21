@@ -212,7 +212,6 @@ fn guarded_structural_package_save_reopens_compiles_and_runs_fontspector() {
         fontspector,
         google_fonts::{QaProfile, Severity},
     };
-    use crate::formats::foreign::ForeignDocument;
     use norad::designspace::{DesignSpaceDocument, Dimension, Instance, Source};
     let scratch = crate::helper_process::TemporaryDirectory::new("structural-glyphs").unwrap();
     let path = scratch.path().join("TestSans.glyphspackage");
@@ -244,7 +243,8 @@ fn guarded_structural_package_save_reopens_compiles_and_runs_fontspector() {
         raw.replacen('{', "{ opaqueVendorMeta = { nested = 42; };", 1),
     )
     .unwrap();
-    let (foreign, mut opened, conversion) = ForeignDocument::open(&path).unwrap().unwrap();
+    let entries = crate::font::project::read_glyphspackage(&path).unwrap();
+    let conversion = super::super::glyphs_import::open_package(&entries).unwrap();
     for file in conversion.files {
         let file_path = scratch.path().join(file.path);
         std::fs::create_dir_all(file_path.parent().unwrap()).unwrap();
@@ -285,11 +285,14 @@ fn guarded_structural_package_save_reopens_compiles_and_runs_fontspector() {
         ..Default::default()
     });
     ds.save(&ds_path).unwrap();
-    opened.save(Some(&foreign), Some(&ds_path), true).unwrap();
-    let after = crate::font::project::read_glyphspackage(&path).unwrap();
-    opened.save(Some(&foreign), Some(&ds_path), true).unwrap();
+    let sources = super::super::foreign::read_working_copy(&ds_path).unwrap();
+    let stage1 = scratch.path().join("Stage1.glyphspackage");
+    write_back_document(&path, &sources, Some(&ds), &stage1).unwrap();
+    let after = crate::font::project::read_glyphspackage(&stage1).unwrap();
+    let stage2 = scratch.path().join("Stage2.glyphspackage");
+    write_back_document(&stage1, &sources, Some(&ds), &stage2).unwrap();
     assert_eq!(
-        crate::font::project::read_glyphspackage(&path).unwrap(),
+        crate::font::project::read_glyphspackage(&stage2).unwrap(),
         after
     );
     assert!(after["fontinfo.plist"].contains("opaqueVendorMeta"));
@@ -306,7 +309,7 @@ fn guarded_structural_package_save_reopens_compiles_and_runs_fontspector() {
             .any(|layer| layer.associated_master_id.as_deref() == Some("m01")
                 && layer.width == 575.0)
     );
-    let project = crate::font::project::Project::load(&path).unwrap();
+    let project = crate::font::project::Project::load(&stage2).unwrap();
     let compiled = project.compile().unwrap();
     assert_eq!(compiled.axis_tags, ["wght"]);
     let findings = fontspector::inspect(
@@ -330,10 +333,13 @@ fn guarded_structural_package_save_reopens_compiles_and_runs_fontspector() {
     let mut ufo = norad::Font::load(&ufo_path).unwrap();
     ufo.layers.remove("Intermediate");
     ufo.save(&ufo_path).unwrap();
-    opened.save(Some(&foreign), Some(&ds_path), true).unwrap();
-    let native =
-        GlyphsFont::load_package_entries(&crate::font::project::read_glyphspackage(&path).unwrap())
-            .unwrap();
+    let sources = super::super::foreign::read_working_copy(&ds_path).unwrap();
+    let stage3 = scratch.path().join("Stage3.glyphspackage");
+    write_back_document(&stage2, &sources, Some(&ds), &stage3).unwrap();
+    let native = GlyphsFont::load_package_entries(
+        &crate::font::project::read_glyphspackage(&stage3).unwrap(),
+    )
+    .unwrap();
     assert!(native.as_glyphs3().unwrap().instances.is_empty());
     assert!(
         native.as_glyphs3().unwrap().glyphs[0]
@@ -557,7 +563,7 @@ fn unsafe_deletion_saves_the_working_copy_and_leaves_the_original_intact() {
         .unwrap();
     let error = project.save().unwrap_err().to_string();
     for part in [
-        "working copy saved",
+        "could not save",
         "glyph A",
         "layer m01",
         "node userData",
@@ -566,8 +572,18 @@ fn unsafe_deletion_saves_the_working_copy_and_leaves_the_original_intact() {
         assert!(error.contains(part), "{error}");
     }
     assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
-    let working = norad::Font::load(project.document_source_path(source).unwrap()).unwrap();
-    assert_eq!(working.get_glyph("A").unwrap().contours[0].points.len(), 2);
+    assert!(project.is_modified());
+    assert_eq!(
+        project
+            .document_layer("A", &layer)
+            .unwrap()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .count(),
+        2
+    );
 }
 
 #[test]

@@ -825,6 +825,9 @@ impl FontModel {
         if cfg!(target_arch = "wasm32") {
             return true;
         }
+        if let Some(foreign) = self.project.foreign_source() {
+            return save_target_is_writable(&foreign.path);
+        }
         self.project
             .document_sources()
             .all(|source| save_target_is_writable(source.path()))

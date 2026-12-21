@@ -9,7 +9,7 @@
 //! source metadata and retain explicit persistence destinations.
 //! No application or platform state belongs in the document model.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -404,11 +404,12 @@ pub struct Project {
     pub(super) brace: Vec<BraceSource>,
     /// Independent, session-only experimental versions of live masters.
     pub(super) experiments: super::experiments::Experiments,
-    /// The Glyphs file or Fontra folder this project's UFOs were converted from, which Save
-    /// also writes back to.
+    /// The Glyphs file, Fontra folder, or lilufo source this project opened from, which Save
+    /// writes back to directly in memory without any UFO working copy on disk.
     pub(super) foreign_source: Option<ForeignSource>,
     foreign_document: ForeignDocument,
-    working_copy_lease: Option<Arc<super::persistence::WorkingCopyLease>>,
+    /// In-memory relative feature include files bundled inside a non-UFO source (such as lilufo).
+    pub(super) bundled_feature_includes: BTreeMap<PathBuf, Arc<str>>,
     /// What the conversion from a foreign source could not read.
     pub(super) import_warnings: Vec<String>,
 }
@@ -573,9 +574,48 @@ impl Project {
             experiments: super::experiments::Experiments::default(),
             foreign_source: None,
             foreign_document: ForeignDocument::default(),
-            working_copy_lease: None,
+            bundled_feature_includes: BTreeMap::new(),
             import_warnings: Vec::new(),
         }
+    }
+
+    /// Store in-memory feature include files bundled inside a non-UFO document.
+    pub(crate) fn set_bundled_feature_includes(&mut self, includes: BTreeMap<PathBuf, Arc<str>>) {
+        self.bundled_feature_includes = includes;
+    }
+
+    /// Bind this in-memory project directly to a non-UFO document path with no UFO working copy.
+    pub(crate) fn attach_direct_foreign(
+        &mut self,
+        path: PathBuf,
+        source: ForeignSource,
+        document: ForeignDocument,
+        warnings: Vec<String>,
+    ) {
+        let base_dir = if path.is_dir() {
+            path.clone()
+        } else {
+            path.parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."))
+        };
+        for (index, state) in self.sources.iter_mut().enumerate() {
+            let name = state
+                .source_path
+                .file_name()
+                .map(std::ffi::OsStr::to_os_string)
+                .unwrap_or_else(|| std::ffi::OsString::from(format!("source-{index}.ufo")));
+            state.source_path = base_dir.join(name);
+            state.preserved_files = Arc::default();
+            state.dirty = false;
+        }
+        self.ds_dirty = false;
+        self.designspace_revision = None;
+        self.native_save_revision = None;
+        self.export_source = Some(path);
+        self.foreign_source = Some(source);
+        self.foreign_document = document;
+        self.import_warnings = warnings;
     }
 
     /// Assemble a designspace project; `load_master` maps a source
@@ -1577,11 +1617,6 @@ impl Project {
     /// Sparse intermediate sources that contribute to individual glyphs.
     pub fn brace_sources(&self) -> &[BraceSource] {
         &self.brace
-    }
-
-    /// Attach diagnostics from a source adapter that opened this project in memory.
-    pub(crate) fn extend_import_warnings(&mut self, warnings: Vec<String>) {
-        self.import_warnings.extend(warnings);
     }
 
     /// Import warnings produced while reading a foreign file.

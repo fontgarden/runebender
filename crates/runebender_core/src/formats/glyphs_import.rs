@@ -2306,8 +2306,8 @@ mod tests {
                 .all(|name| name != "_part.fixture")
         );
 
-        let mut sources =
-            super::super::foreign::read_working_copy(project.export_source().unwrap()).unwrap();
+        let (mut sources, _) =
+            super::super::foreign::working_document_from_project(&project).unwrap();
         let metadata =
             crate::font::model::glyph_metadata::CanonicalSourceGlyphMetadata::new(false, None);
         for source in &mut sources {
@@ -2492,8 +2492,8 @@ mod tests {
 
         // A kerning edit regenerates fontinfo.plist but must keep the external feature files
         // as the sole source of their records.
-        let mut working =
-            super::super::foreign::read_working_copy(reopened.export_source().unwrap()).unwrap();
+        let (mut working, _) =
+            super::super::foreign::working_document_from_project(&reopened).unwrap();
         let name = norad::Name::new("A").unwrap();
         working[0]
             .font
@@ -2544,15 +2544,14 @@ mod tests {
         project.save().unwrap();
         assert_eq!(read(), original);
 
-        let working = project.export_source().unwrap();
-        let mut document = norad::designspace::DesignSpaceDocument::load(working).unwrap();
+        let (sources, document) =
+            super::super::foreign::working_document_from_project(&project).unwrap();
+        let mut document = document.expect("multi-master Glyphs designspace");
         document.axes[0].hidden = true;
         let instance = &mut document.instances[0];
         instance.stylename = Some("Book".to_owned());
         instance.location[0].xvalue = Some(475.0);
-        document.save(working).unwrap();
         let stage = scratch.path().join("Edited.glyphspackage");
-        let sources = super::super::foreign::read_working_copy(working).unwrap();
         super::super::glyphs_export::write_back_document(&path, &sources, Some(&document), &stage)
             .unwrap();
         let saved = GlyphsFont::load(&stage).unwrap();

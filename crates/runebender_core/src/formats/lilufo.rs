@@ -556,6 +556,132 @@ fn strip_designspace_mappings_file(designspace_path: &Path) -> Result<bool, Stri
     Ok(removed)
 }
 
+/// Open a `.lilufo/` directory, `.lilufo.json`, or `.lilufo.jsonl` source directly into an
+/// in-memory [`Project`] without creating a persistent UFO working copy on disk.
+pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String> {
+    let doc = lilufo::load_path(path)?;
+    let style_key = preferred_style_key(&doc);
+    let active_axes = active_axes_for_style(&doc, style_key);
+    let has_axes = active_axes.is_some_and(|axes| !axes.axes.is_empty());
+
+    let temporary = crate::helper_process::TemporaryDirectory::new("runebender-lilufo")
+        .map_err(|error| error.to_string())?;
+    let scratch = temporary.path();
+
+    let report = lilufo::export_designspace_masters_only(&doc, style_key, scratch)?;
+    let bookmarks = collect_doc_bookmarks(active_axes);
+    let glyph_statuses = collect_doc_glyph_statuses(&doc);
+    let specimens = collect_doc_specimens(&doc);
+
+    let mut warnings = Vec::new();
+    let default_ufo = report
+        .sources
+        .first()
+        .map(|source| scratch.join(&source.filename));
+    let open_target = if !has_axes && report.master_count <= 1 {
+        let _ = std::fs::remove_file(&report.designspace_path);
+        if let Some(ufo_dir) = &default_ufo
+            && (!bookmarks.is_empty() || !glyph_statuses.is_empty() || !specimens.is_empty())
+        {
+            edit_ufo_lib(ufo_dir, |lib| {
+                if !bookmarks.is_empty() {
+                    write_bookmarks_to_lib(lib, &bookmarks);
+                }
+                if !glyph_statuses.is_empty() {
+                    write_glyph_statuses_to_lib(lib, &glyph_statuses);
+                }
+                if !specimens.is_empty() {
+                    write_specimens_to_lib(lib, &specimens);
+                }
+            })?;
+        }
+        default_ufo
+            .clone()
+            .ok_or("lilufo source exported no master UFO")?
+    } else {
+        if strip_designspace_mappings_file(&report.designspace_path)? {
+            warnings.push(
+                "Source defines axes.avar2 cross-axis mappings; stripped from the temporary editor working copy and preserved untouched on save.".into(),
+            );
+        }
+        if !bookmarks.is_empty() || !specimens.is_empty() {
+            edit_designspace_lib(&report.designspace_path, |lib| {
+                if !bookmarks.is_empty() {
+                    write_bookmarks_to_lib(lib, &bookmarks);
+                }
+                if !specimens.is_empty() {
+                    write_specimens_to_lib(lib, &specimens);
+                }
+            })?;
+        }
+        if let Some(ufo_dir) = &default_ufo
+            && !glyph_statuses.is_empty()
+        {
+            edit_ufo_lib(ufo_dir, |lib| {
+                write_glyph_statuses_to_lib(lib, &glyph_statuses);
+            })?;
+        }
+        report.designspace_path.clone()
+    };
+
+    let mut project = Project::load(&open_target).map_err(|error| error.to_string())?;
+    let bundled_features = collect_bundled_features(&doc, scratch);
+    project.set_bundled_feature_includes(bundled_features);
+
+    if has_axes || report.master_count > 1 {
+        let bridged = bridge_lilufo_trajectories_into_project(&doc, &mut project, &mut warnings)?;
+        if bridged > 0 {
+            warnings.push(format!(
+                "Loaded {bridged} native Higher-Order Interpolation (HOI) node trajectories (press I in the glyph editor to inspect and edit)."
+            ));
+        }
+    }
+
+    if let Some(specimens) = &doc.specimens
+        && !specimens.sheets.is_empty()
+    {
+        warnings.push(format!(
+            "Source includes {} calibrated specimen sheet(s) in specimens.json.",
+            specimens.sheets.len()
+        ));
+    }
+
+    Ok((project, warnings))
+}
+
+fn collect_bundled_features(
+    doc: &lilufo::Document,
+    scratch: &Path,
+) -> BTreeMap<std::path::PathBuf, std::sync::Arc<str>> {
+    let mut out: BTreeMap<std::path::PathBuf, std::sync::Arc<str>> = BTreeMap::new();
+    let features_dir = scratch.join("features");
+    if features_dir.is_dir()
+        && let Ok(files) = collect_text_files(&features_dir)
+    {
+        for file in files {
+            let rel = std::path::PathBuf::from(&file.path);
+            let text: std::sync::Arc<str> = file.text.into();
+            out.insert(Path::new("features").join(&rel), text.clone());
+            out.insert(rel, text);
+        }
+    }
+    if let Some(feat) = doc.features.as_ref() {
+        for (name, text) in &feat.generated {
+            let rel = Path::new("generated").join(name);
+            let text: std::sync::Arc<str> = text.as_str().into();
+            out.insert(Path::new("features").join(&rel), text.clone());
+            out.insert(rel, text);
+        }
+        for (name, text) in &feat.includes {
+            let rel = Path::new("includes").join(name);
+            let text: std::sync::Arc<str> = text.as_str().into();
+            out.insert(Path::new("features").join(&rel), text.clone());
+            out.insert(rel, text);
+        }
+    }
+    out
+}
+
 /// Convert a `.lilufo/` directory, `.lilufo.json`, or `.lilufo.jsonl` source to UFO files
 /// and, when it defines axes or multiple masters, a `DesignSpace` 5 document with native HOI
 /// trajectories bridged from `lilufo`.
@@ -719,8 +845,41 @@ fn bridge_lilufo_trajectories(
     designspace_path: &Path,
     warnings: &mut Vec<String>,
 ) -> Result<usize, String> {
+    let mut project = Project::load(designspace_path).map_err(|error| error.to_string())?;
+    let records = collect_bridged_lilufo_trajectories(doc, &project, warnings)?;
+    if !records.is_empty() {
+        let xml = std::fs::read_to_string(designspace_path)
+            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
+        let mut checked = crate::font::persistence::designspace::parse_checked(&xml)
+            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
+        write_trajectories(&mut checked.document.lib, &records)?;
+        let updated_xml = checked.to_xml()?;
+        std::fs::write(designspace_path, updated_xml)
+            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
+    }
+    let _ = &mut project;
+    Ok(records.len())
+}
+
+fn bridge_lilufo_trajectories_into_project(
+    doc: &lilufo::Document,
+    project: &mut Project,
+    warnings: &mut Vec<String>,
+) -> Result<usize, String> {
+    let records = collect_bridged_lilufo_trajectories(doc, project, warnings)?;
+    if !records.is_empty() {
+        project.install_initial_hoi_trajectories(&records)?;
+    }
+    Ok(records.len())
+}
+
+fn collect_bridged_lilufo_trajectories(
+    doc: &lilufo::Document,
+    project: &Project,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<HoiTrajectory>, String> {
     let Some((_, style_info, _, glyphs)) = preferred_style_entry(doc) else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
 
     let has_pass_through = glyphs.values().any(|glyph| {
@@ -733,10 +892,9 @@ fn bridge_lilufo_trajectories(
         .values()
         .any(|glyph| glyph.trajectories.iter().any(|t| t.suspended.is_none()));
     if !has_trajectories && !has_pass_through {
-        return Ok(0);
+        return Ok(Vec::new());
     }
 
-    let project = Project::load(designspace_path).map_err(|error| error.to_string())?;
     let ds = project
         .document_designspace()
         .ok_or("staged lilufo DesignSpace is missing")?;
@@ -994,7 +1152,7 @@ fn bridge_lilufo_trajectories(
         }
 
         if !pt_keys.is_empty() {
-            for (axis_id, chain) in group_interval_chains(&intervals, &project)? {
+            for (axis_id, chain) in group_interval_chains(&intervals, project)? {
                 if chain.len() < 2 {
                     continue;
                 }
@@ -1153,18 +1311,7 @@ fn bridge_lilufo_trajectories(
         ));
     }
 
-    if !records.is_empty() {
-        let xml = std::fs::read_to_string(designspace_path)
-            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-        let mut checked = crate::font::persistence::designspace::parse_checked(&xml)
-            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-        write_trajectories(&mut checked.document.lib, &records)?;
-        let updated_xml = checked.to_xml()?;
-        std::fs::write(designspace_path, updated_xml)
-            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-    }
-
-    Ok(records.len())
+    Ok(records)
 }
 
 fn map_timing(
@@ -1291,9 +1438,18 @@ pub(super) fn write_back_to(
     working_designspace_or_ufo: &Path,
     destination: &Path,
 ) -> Result<(), String> {
+    let project = Project::load(working_designspace_or_ufo).map_err(|error| error.to_string())?;
+    write_back_project(source, &project, destination)
+}
+
+/// Write a merged `lilufo` document to `destination` directly from an in-memory [`Project`].
+pub(super) fn write_back_project(
+    source: &Path,
+    project: &Project,
+    destination: &Path,
+) -> Result<(), String> {
     let mut doc = lilufo::load_path(source)?;
     let original_doc = doc.clone();
-    let project = Project::load(working_designspace_or_ufo).map_err(|error| error.to_string())?;
 
     let style_key: Option<String> = if !doc.styles.is_empty() {
         preferred_style_key(&doc).map(str::to_owned)
@@ -1305,10 +1461,10 @@ pub(super) fn write_back_to(
 
     let eval_base_doc = strip_base_variants(&original_doc, style_key.as_deref());
     let initial_axes = active_axes_for_style(&original_doc, style_key.as_deref());
-    let working_masters = collect_working_masters(&project, initial_axes)?;
+    let working_masters = collect_working_masters(project, initial_axes)?;
     let working_glyph_names: BTreeSet<String> = project.glyph_names().map(str::to_owned).collect();
-    let working_bookmarks = read_project_bookmarks(&project);
-    let working_glyph_statuses = read_project_glyph_statuses(&project);
+    let working_bookmarks = read_project_bookmarks(project);
+    let working_glyph_statuses = read_project_glyph_statuses(project);
 
     let (axes_mut, kerning_mut, glyphs_mut, glyph_order_mut) = match style_key.as_deref() {
         Some(key) => {
@@ -1372,7 +1528,7 @@ pub(super) fn write_back_to(
             &eval_base_doc,
             style_key.as_deref(),
             axes_mut.as_ref(),
-            &project,
+            project,
             &working_masters,
             glyph_name,
             glyph,
@@ -1383,12 +1539,8 @@ pub(super) fn write_back_to(
         if glyphs_mut.contains_key(glyph_name) || variant_aliases.contains(glyph_name) {
             continue;
         }
-        let new_glyph = build_new_glyph_from_project(
-            axes_mut.as_ref(),
-            &project,
-            &working_masters,
-            glyph_name,
-        )?;
+        let new_glyph =
+            build_new_glyph_from_project(axes_mut.as_ref(), project, &working_masters, glyph_name)?;
         glyphs_mut.insert(glyph_name.clone(), new_glyph);
         if !glyph_order_mut.is_empty() && !glyph_order_mut.iter().any(|name| name == glyph_name) {
             glyph_order_mut.push(glyph_name.clone());
@@ -1423,7 +1575,7 @@ pub(super) fn write_back_to(
         style_key.as_deref(),
         axes_mut,
         kerning_mut,
-        &project,
+        project,
         &working_masters,
     )?;
 
@@ -1433,7 +1585,7 @@ pub(super) fn write_back_to(
         style_key.as_deref(),
         axes_mut.as_ref(),
         glyphs_mut,
-        &project,
+        project,
     )?;
 
     lilufo::stamp_hashes(&mut doc)?;

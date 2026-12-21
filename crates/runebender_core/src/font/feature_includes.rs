@@ -55,7 +55,7 @@ pub(crate) fn package_feature_text(root: &Path) -> Result<String, String> {
     file.take(MAX_BYTES as u64 + 1)
         .read_to_string(&mut text)
         .map_err(|error| error.to_string())?;
-    Ok(capture(root, root, &text)?.text)
+    Ok(capture(root, root, &text, &BTreeMap::new())?.text)
 }
 
 impl Project {
@@ -74,7 +74,7 @@ impl Project {
         text: &str,
     ) -> Result<CapturedFeatures, String> {
         let (root, include_source) = self.feature_include_roots(source);
-        capture(root, include_source, text)
+        capture(root, include_source, text, &self.bundled_feature_includes)
     }
 
     /// Parse an in-memory feature draft with project-confined `include(...)` resolution.
@@ -112,34 +112,45 @@ impl Project {
             });
         };
         let (root, include_source) = self.feature_include_roots(source);
-        parse_confined(root, include_source, text, glyph_map)
+        parse_confined(
+            root,
+            include_source,
+            text,
+            glyph_map,
+            &self.bundled_feature_includes,
+        )
     }
 
     fn feature_include_roots<'a>(&'a self, source: &'a Path) -> (&'a Path, &'a Path) {
         // A standalone UFO is its own project root.
         // A Designspace can share feature files among its UFOs.
-        // A foreign source (Glyphs or Fontra) keeps its working copy in a cache directory,
-        // so relative includes resolve from the original source's directory.
-        // A `lilufo` source materializes its bundled `features/generated` and `features/includes`
-        // files directly into the converted UFO working copy, so includes resolve there.
-        let external_foreign = self
-            .foreign_source()
-            .filter(|foreign| foreign.format != crate::formats::foreign::ForeignFormat::Lilufo);
-        let root = if let Some(foreign) = external_foreign {
-            foreign.path.parent()
+        // A foreign source resolves relative includes from its original directory (and any
+        // bundled feature files are resolved first in memory via `bundled_feature_includes`).
+        let foreign = self.foreign_source();
+        let root = if let Some(foreign) = foreign {
+            if foreign.path.is_dir() {
+                Some(foreign.path.as_path())
+            } else {
+                foreign.path.parent()
+            }
         } else if self.document_designspace().is_some() {
             self.export_source.as_deref().unwrap_or(source).parent()
         } else {
             Some(source)
         };
-        let include_source = external_foreign
+        let include_source = foreign
             .map(|foreign| foreign.path.as_path())
             .unwrap_or(source);
         (root.unwrap_or(include_source), include_source)
     }
 }
 
-fn capture(root: &Path, source: &Path, text: &str) -> Result<CapturedFeatures, String> {
+fn capture(
+    root: &Path,
+    source: &Path,
+    text: &str,
+    bundled: &BTreeMap<PathBuf, Arc<str>>,
+) -> Result<CapturedFeatures, String> {
     if text.len() > MAX_BYTES {
         return Err("feature source exceeds the byte limit".into());
     }
@@ -165,6 +176,7 @@ fn capture(root: &Path, source: &Path, text: &str) -> Result<CapturedFeatures, S
     let resolver = ConfinedResolver {
         root: root.to_owned(),
         source: source.to_owned(),
+        bundled: bundled.clone(),
         directories: OnceCell::new(),
         state: state.clone(),
     };
@@ -191,6 +203,7 @@ fn parse_confined(
     source: &Path,
     text: &str,
     glyph_map: Option<&fea_rs::GlyphMap>,
+    bundled: &BTreeMap<PathBuf, Arc<str>>,
 ) -> Result<ParsedFeatureSource, String> {
     let state = Rc::new(RefCell::new(Reads {
         inputs: vec![Input {
@@ -208,6 +221,7 @@ fn parse_confined(
     let resolver = ConfinedResolver {
         root: root.to_owned(),
         source: source.to_owned(),
+        bundled: bundled.clone(),
         directories: OnceCell::new(),
         state: state.clone(),
     };
@@ -247,11 +261,67 @@ struct Reads {
 struct ConfinedResolver {
     root: PathBuf,
     source: PathBuf,
+    bundled: BTreeMap<PathBuf, Arc<str>>,
     directories: OnceCell<Result<Directories, String>>,
     state: Rc<RefCell<Reads>>,
 }
 
+fn normalize_relative_path(base: Option<&Path>, raw: &Path) -> Option<PathBuf> {
+    let mut out = PathBuf::new();
+    if let Some(base) = base {
+        for component in base.components() {
+            if let Component::Normal(part) = component {
+                out.push(part);
+            }
+        }
+    }
+    for component in raw.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(part) => out.push(part),
+            Component::ParentDir => {
+                if !out.pop() {
+                    return None;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!out.as_os_str().is_empty()).then_some(out)
+}
+
 impl ConfinedResolver {
+    fn resolve_bundled(
+        &self,
+        state: &Reads,
+        raw: &Path,
+        parent: usize,
+    ) -> Option<(PathBuf, Arc<str>)> {
+        if self.bundled.is_empty() {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        if let Some(norm) = normalize_relative_path(None, raw) {
+            if let Ok(stripped) = norm.strip_prefix("features") {
+                candidates.push(stripped.to_path_buf());
+            }
+            candidates.push(norm.clone());
+            candidates.push(Path::new("features").join(&norm));
+        }
+        if parent != 0
+            && let Some(parent_dir) = state.inputs[parent].path.parent()
+            && let Some(norm) = normalize_relative_path(Some(parent_dir), raw)
+        {
+            candidates.push(norm);
+        }
+        for candidate in candidates {
+            if let Some(text) = self.bundled.get(&candidate) {
+                return Some((candidate, Arc::clone(text)));
+            }
+        }
+        None
+    }
+
     fn include(&self, state: &mut Reads, raw: &Path, parent: usize) -> Result<usize, String> {
         state.attempts += 1;
         if state.attempts > MAX_INCLUDES || state.inputs.len() > MAX_INCLUDES {
@@ -262,6 +332,32 @@ impl ConfinedResolver {
             || matches!(raw.components().next(), Some(Component::Prefix(_)))
         {
             return Err("expected a relative feature include path".into());
+        }
+        if let Some((path, text)) = self.resolve_bundled(state, raw, parent) {
+            let mut ancestor = Some(parent);
+            let mut depth = 0;
+            while let Some(index) = ancestor {
+                depth += 1;
+                if depth > MAX_DEPTH {
+                    return Err("include depth limit exceeded".into());
+                }
+                if state.inputs[index].path == path {
+                    return Err("cyclical feature include".into());
+                }
+                ancestor = state.inputs[index].parent;
+            }
+            state.remaining = state
+                .remaining
+                .checked_sub(text.len())
+                .ok_or("feature include byte limit exceeded")?;
+            let id = state.inputs.len();
+            state.inputs.push(Input {
+                path,
+                display_name: raw.to_string_lossy().into_owned(),
+                parent: Some(parent),
+                text,
+            });
+            return Ok(id);
         }
         let dirs = self
             .directories

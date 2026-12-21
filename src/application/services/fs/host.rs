@@ -80,11 +80,16 @@ fn reload_path(font: &FontModel) -> &FsPath {
 }
 
 fn project_roots(project: &runebender::font::project::Project) -> Vec<std::path::PathBuf> {
-    let mut roots: Vec<_> = project
-        .document_sources()
-        .map(|source| source.path().to_owned())
-        .collect();
-    roots.extend(project.export_source().map(ToOwned::to_owned));
+    let mut roots: Vec<_> = if let Some(foreign) = project.foreign_source() {
+        vec![foreign.path.clone()]
+    } else {
+        let mut paths: Vec<_> = project
+            .document_sources()
+            .map(|source| source.path().to_owned())
+            .collect();
+        paths.extend(project.export_source().map(ToOwned::to_owned));
+        paths
+    };
     if let Ok(dependencies) = project.feature_dependency_paths() {
         roots.extend(dependencies);
     }

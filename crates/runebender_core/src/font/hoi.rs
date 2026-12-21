@@ -510,6 +510,20 @@ impl Project {
         Ok(true)
     }
 
+    /// Install bridged HOI trajectories during document load without recording undo or dirty state.
+    pub(crate) fn install_initial_hoi_trajectories(
+        &mut self,
+        records: &[HoiTrajectory],
+    ) -> Result<(), String> {
+        let Some(mut designspace) = self.document_designspace().cloned() else {
+            return Ok(());
+        };
+        if designspace.set_hoi_trajectories(records)? {
+            self.variable.install_designspace(designspace);
+        }
+        Ok(())
+    }
+
     /// Replay one guarded authoring transaction without changing any source drawing.
     ///
     /// A Designspace edit makes an older step stale. Restored records must still bind to

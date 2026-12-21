@@ -1,14 +1,15 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Sources edited through a UFO working copy: a Glyphs file or a Fontra folder.
+//! Non-UFO sources edited directly in memory on [`crate::font::project::Project`]:
+//! `.glyphs` / `.glyphspackage`, `.fontra`, and `.lilufo` / `.lilufo.json` / `.lilufo.jsonl`.
 //!
-//! Opening one converts it to UFOs and a designspace inside a managed cache directory, and the
-//! editor works on those without creating sibling folders beside the source file.
-//! Save writes the working copy first, then merges its edits back into the original file.
-//! The merge replaces only glyph drawings, Unicode values, glyph sets and kerning that differ
-//! from the original, so data Runebender does not read survives untouched.
-//! The first write-back moves the original aside as `<name> (before Runebender).<ext>`.
+//! Opening loads the format directly into `Project` (backed by `babelfont::Font`) without writing
+//! any cached UFO working copy to disk.
+//! Saving merges edited glyph drawings, Unicode values, glyph sets, kerning, features, and HOI
+//! trajectories straight from `Project` back into a staged copy of the original file or package,
+//! refusing to overwrite external edits and backing up the first original as
+//! `<name> (before Runebender).<ext>`.
 //!
 //! # Status and known gaps
 //!
@@ -137,7 +138,7 @@ pub struct ForeignSource {
     pub format: ForeignFormat,
 }
 
-/// The source revision observed on open and any unpublished working-copy save.
+/// The source revision observed on open and any unpublished save state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ForeignDocument {
     observed: Option<(ForeignSource, SourceRevision)>,
@@ -145,50 +146,54 @@ pub(crate) struct ForeignDocument {
 }
 
 impl ForeignDocument {
-    /// Read the conversion and the revision from the same source.
-    pub(crate) fn open(
+    /// Open any direct-backend format (`.lilufo`, `.fontra`, `.glyphs`, `.glyphspackage`)
+    /// directly into an in-memory [`crate::font::project::Project`] with no UFO working copy.
+    pub(crate) fn open_project(
         path: &Path,
-    ) -> Result<Option<(ForeignSource, Self, super::glyphs_import::ConversionResult)>, String> {
+    ) -> Result<Option<crate::font::project::Project>, String> {
         let Some(format) = ForeignFormat::of(path) else {
             return Ok(None);
         };
-        let (mut conversion, revision) = if path
+        let (mut project, mut warnings, revision) = if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("glyphs"))
         {
             let text =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let revision = SourceRevision::from_file_bytes(text.as_bytes());
-            (super::glyphs_import::open_glyphs(&text)?, revision)
+            let conversion = super::glyphs_import::open_glyphs(&text)?;
+            let (project, warnings) = open_conversion_in_memory(conversion)?;
+            (project, warnings, revision)
         } else if format == ForeignFormat::Lilufo && path.is_file() {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let revision = SourceRevision::from_file_bytes(&bytes);
-            (super::lilufo::to_ufo_files(path)?, revision)
+            let (project, warnings) = super::lilufo::open_project(path)?;
+            (project, warnings, revision)
         } else {
             let revision = source_revision(path)?;
-            let conversion = match format {
+            let (project, warnings) = match format {
                 ForeignFormat::Glyphs => {
                     let entries = crate::font::project::read_glyphspackage(path)?;
-                    super::glyphs_import::open_package(&entries)?
+                    open_conversion_in_memory(super::glyphs_import::open_package(&entries)?)?
                 }
                 ForeignFormat::Fontra => {
                     let root = path
                         .canonicalize()
                         .map_err(|error| format!("{}: {error}", path.display()))?;
-                    super::fontra::to_ufo_files(&root)?
+                    open_conversion_in_memory(super::fontra::to_ufo_files(&root)?)?
                 }
                 ForeignFormat::Lilufo => {
                     let root = path
                         .canonicalize()
                         .map_err(|error| format!("{}: {error}", path.display()))?;
-                    super::lilufo::to_ufo_files(&root)?
+                    super::lilufo::open_project(&root)?
                 }
             };
             check_revision(path, &revision)?;
-            (conversion, revision)
+            (project, warnings, revision)
         };
         if revision.linked_entries {
-            conversion.warnings.push("The original package contains symbolic links. Save As keeps the edited working copy independent.".into());
+            warnings.push("The original package contains symbolic links. Save As keeps the edited copy independent.".into());
         }
         let source = ForeignSource {
             path: path.to_owned(),
@@ -198,17 +203,40 @@ impl ForeignDocument {
             observed: Some((source.clone(), revision)),
             pending: false,
         };
-        Ok(Some((source, document, conversion)))
+        project.attach_direct_foreign(path.to_owned(), source, document, warnings);
+        Ok(Some(project))
+    }
+
+    /// Establish a direct foreign binding for a newly saved file or directory (such as Save As).
+    pub(crate) fn bind_direct(path: &Path) -> Result<(ForeignSource, Self), String> {
+        let format = ForeignFormat::of(path)
+            .ok_or_else(|| format!("unrecognized direct source format: {}", path.display()))?;
+        let revision = if path.is_file() {
+            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            SourceRevision::from_file_bytes(&bytes)
+        } else {
+            source_revision(path)?
+        };
+        let source = ForeignSource {
+            path: path.to_owned(),
+            format,
+        };
+        let document = Self {
+            observed: Some((source.clone(), revision)),
+            pending: false,
+        };
+        Ok((source, document))
     }
 
     pub(crate) fn needs_write_back(&self) -> bool {
         self.pending
     }
 
-    pub(crate) fn save(
+    /// Save a direct-backend [`crate::font::project::Project`] straight back to its original path.
+    pub(crate) fn save_project(
         &mut self,
         source: Option<&ForeignSource>,
-        working: Option<&Path>,
+        project: &crate::font::project::Project,
         changed: bool,
     ) -> Result<(), String> {
         let Some(source) = source else {
@@ -219,27 +247,20 @@ impl ForeignDocument {
         if !self.pending {
             return Ok(());
         }
-        let working = working.ok_or("missing UFO working copy")?;
-        let save_error = |error: String| {
-            format!(
-                "the UFO working copy saved at {}, but {} did not: {error}",
-                working.display(),
-                source.path.display()
-            )
-        };
+        let save_error =
+            |error: String| format!("could not save {}: {error}", source.path.display());
         let Some((opened, revision)) = &mut self.observed else {
             return Err(save_error(
-                "this original was never opened. Reopen it to establish a write-back revision."
-                    .into(),
+                "this original was never opened. Reopen it to establish a save revision.".into(),
             ));
         };
         if opened != source {
             return Err(save_error(format!(
-                "this working copy was opened from {}. Reopen the new original to establish its write-back revision.",
+                "this document was opened from {}. Reopen the new original to establish its save revision.",
                 opened.path.display()
             )));
         }
-        *revision = write_back_revision(source, working, Some(revision)).map_err(save_error)?;
+        *revision = write_back_project_revision(source, project, revision).map_err(save_error)?;
         self.pending = false;
         Ok(())
     }
@@ -488,6 +509,143 @@ fn write_back_revision(
     })();
     let _ = remove_any(&stage_dir);
     result
+}
+
+/// Stage one direct in-memory project write against the original revision the editor read.
+fn write_back_project_revision(
+    foreign: &ForeignSource,
+    project: &crate::font::project::Project,
+    expected: &SourceRevision,
+) -> Result<SourceRevision, String> {
+    if expected.linked_entries {
+        return Err(
+            "the original package contains symbolic links. Use Save As to save an independent copy."
+                .into(),
+        );
+    }
+    let identity = foreign
+        .path
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", foreign.path.display()))?;
+    let key = Sha256::digest(identity.as_os_str().as_encoded_bytes());
+    let lock = writeback_lock(&format!("{key:x}"))
+        .map_err(|error| format!("cannot open write-back lock: {error}"))?;
+    lock.try_lock().map_err(|error| {
+        format!(
+            "cannot lock {} for write-back: {error}",
+            foreign.path.display()
+        )
+    })?;
+    check_revision(&foreign.path, expected)?;
+    let stage_dir = fresh_sibling(&identity, "foreign")?;
+    std::fs::create_dir(&stage_dir).map_err(|error| format!("{}: {error}", stage_dir.display()))?;
+    let stage = stage_dir.join(match foreign.format {
+        ForeignFormat::Glyphs if identity.is_dir() => "font.glyphspackage",
+        ForeignFormat::Glyphs => "font.glyphs",
+        ForeignFormat::Fontra => "font.fontra",
+        ForeignFormat::Lilufo if identity.is_dir() => "font.lilufo",
+        ForeignFormat::Lilufo
+            if identity
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("jsonl")) =>
+        {
+            "font.lilufo.jsonl"
+        }
+        ForeignFormat::Lilufo => "font.lilufo.json",
+    });
+    let result = (|| {
+        match foreign.format {
+            ForeignFormat::Glyphs => {
+                let (sources, designspace) = working_document_from_project(project)?;
+                super::glyphs_export::write_back_document(
+                    &foreign.path,
+                    &sources,
+                    designspace.as_ref(),
+                    &stage,
+                )
+            }
+            ForeignFormat::Fontra => {
+                let (sources, _) = working_document_from_project(project)?;
+                super::fontra::write_back(&identity, &sources, &stage)
+            }
+            ForeignFormat::Lilufo => super::lilufo::write_back_project(&identity, project, &stage),
+        }?;
+        let revision = source_revision(&stage)?;
+        replace_keeping_first_original(&identity, &stage, expected)?;
+        Ok(revision)
+    })();
+    let _ = remove_any(&stage_dir);
+    result
+}
+
+/// Decode an in-memory format conversion straight into a [`crate::font::project::Project`]
+/// without writing any temporary UFO working copy to disk.
+fn open_conversion_in_memory(
+    conversion: super::glyphs_import::ConversionResult,
+) -> Result<(crate::font::project::Project, Vec<String>), String> {
+    let warnings = conversion.warnings;
+    let files: Vec<(String, Vec<u8>)> = conversion
+        .files
+        .into_iter()
+        .map(|file| (file.path, file.text.into_bytes()))
+        .collect();
+    let loaded = crate::font::persistence::memory::open_memory_project(None, &files)?;
+    Ok((loaded.project, warnings))
+}
+
+/// Materialize transient [`WorkingSource`]s directly in memory from a live [`crate::font::project::Project`].
+pub(super) fn working_document_from_project(
+    project: &crate::font::project::Project,
+) -> Result<(Vec<WorkingSource>, Option<DesignSpaceDocument>), String> {
+    if let Some(ds) = project.document_designspace() {
+        let document = ds.to_norad()?;
+        let sources = document
+            .sources
+            .iter()
+            .filter(|source| source.layer.is_none())
+            .map(|ds_source| {
+                let canonical = ds
+                    .sources()
+                    .iter()
+                    .find(|candidate| candidate.filename == ds_source.filename)
+                    .ok_or_else(|| {
+                        format!(
+                            "Designspace source {} is missing from project",
+                            ds_source.filename
+                        )
+                    })?;
+                let font = project
+                    .encode_ufo_source(canonical.id())
+                    .ok_or_else(|| format!("missing source data for {}", ds_source.filename))?;
+                Ok(WorkingSource {
+                    filename: ds_source.filename.clone(),
+                    name: ds_source.name.clone(),
+                    font,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        return Ok((sources, Some(document)));
+    }
+    let source_id = project
+        .source_id(0)
+        .ok_or("project has no editable source")?;
+    let font = project
+        .encode_ufo_source(source_id)
+        .ok_or("missing source data")?;
+    let filename = project
+        .document_source_path(source_id)
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .unwrap_or("font.ufo")
+        .to_owned();
+    Ok((
+        vec![WorkingSource {
+            filename,
+            name: None,
+            font,
+        }],
+        None,
+    ))
 }
 
 /// Where the first write-back keeps the original: `Font (before Runebender).glyphs`.

@@ -18,24 +18,13 @@ use skrifa::{
 
 use crate::font::compiler::{CompiledFont, ExportCompileOptions};
 use crate::font::project::Project;
-use crate::formats::foreign::ForeignDocument;
 use crate::ui::sidebar::{GfGlyphset, gf_glyphsets};
 
 const EXAMPLE_LIMIT: usize = 12;
 
 /// Read a source for QA without publishing a converted working copy.
 pub fn load_source(path: &Path) -> Result<Project, String> {
-    let Some((_, _, conversion)) = ForeignDocument::open(path)? else {
-        return Project::load(path).map_err(Into::into);
-    };
-    let files = conversion
-        .files
-        .into_iter()
-        .map(|file| (file.path, file.text.into_bytes()))
-        .collect::<Vec<_>>();
-    let mut project = crate::font::persistence::memory::open_memory_project(None, &files)?.project;
-    project.extend_import_warnings(conversion.warnings);
-    Ok(project)
+    Project::load(path).map_err(Into::into)
 }
 
 /// The additional checks to run alongside source and binary preparation checks.

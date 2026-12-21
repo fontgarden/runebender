@@ -38,18 +38,9 @@ impl Project {
 
     /// Loads a project by file type without filling in `export_source` or computing compatibility. Prefer [`Project::load`].
     fn load_inner(path: &Path) -> Result<Self, SourceError> {
-        if let Some((source, foreign, mut conversion)) =
-            ForeignDocument::open(path).map_err(|reason| SourceError::open(path, reason))?
+        if let Some(project) =
+            ForeignDocument::open_project(path).map_err(|reason| SourceError::open(path, reason))?
         {
-            let warnings = std::mem::take(&mut conversion.warnings);
-            let published = super::super::persistence::publish_converted_import(path, conversion)
-                .map_err(|reason| SourceError::open(path, reason))?;
-            let mut project = Self::load_inner(&published.open_path)?;
-            project.export_source = Some(published.open_path);
-            project.foreign_source = Some(source);
-            project.foreign_document = foreign;
-            project.working_copy_lease = Some(Arc::new(published.lease));
-            project.import_warnings = warnings;
             return Ok(project);
         }
         if path
@@ -173,7 +164,7 @@ impl Project {
             experiments: crate::font::experiments::Experiments::default(),
             foreign_source: self.foreign_source.clone(),
             foreign_document: self.foreign_document.clone(),
-            working_copy_lease: self.working_copy_lease.clone(),
+            bundled_feature_includes: self.bundled_feature_includes.clone(),
             import_warnings: self.import_warnings.clone(),
         }
     }
@@ -227,7 +218,7 @@ impl Project {
                 self.export_source = saved.export_source;
                 self.foreign_source = saved.foreign_source;
                 self.foreign_document = saved.foreign_document;
-                self.working_copy_lease = saved.working_copy_lease;
+                self.bundled_feature_includes = saved.bundled_feature_includes;
             }
             for (live, saved) in self.sources.iter_mut().zip(saved.sources) {
                 live.source_path = saved.source_path;
@@ -249,6 +240,13 @@ impl Project {
     /// Capture the native files on disk before asking the user to approve an overwrite.
     pub fn review_disk_changes(&self) -> Result<ReviewedDiskChanges, SourceError> {
         let mut revisions = Revisions::new();
+        if let Some(foreign) = &self.foreign_source {
+            revisions.insert(
+                foreign.path.clone(),
+                disk_revision(&foreign.path).map_err(SourceError::Save)?,
+            );
+            return Ok(ReviewedDiskChanges(revisions));
+        }
         for source in &self.sources {
             let path = &source.source_path;
             revisions.insert(
@@ -276,6 +274,14 @@ impl Project {
     }
 
     fn save_inner(&mut self, reviewed: Option<Revisions>) -> Result<(), String> {
+        if self.foreign_source.is_some() {
+            let changed = self.ds_dirty || self.sources.iter().any(|source| source.dirty);
+            let mut document = self.foreign_document.clone();
+            document.save_project(self.foreign_source.as_ref(), self, changed)?;
+            self.foreign_document = document;
+            self.mark_saved();
+            return Ok(());
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         if reviewed.is_none() && self.try_save_glifs()? {
             return Ok(());
@@ -340,21 +346,6 @@ impl Project {
             }
             self.mark_saved();
             self.native_save_revision = Some(self.document_revision());
-        }
-        if let Err(error) = self.foreign_document.save(
-            self.foreign_source.as_ref(),
-            self.export_source.as_deref(),
-            changed,
-        ) {
-            if let Some(lease) = &self.working_copy_lease {
-                lease.retain();
-            }
-            return Err(error);
-        }
-        if let Some(lease) = &self.working_copy_lease
-            && !self.foreign_document.needs_write_back()
-        {
-            lease.release();
         }
         Ok(())
     }
