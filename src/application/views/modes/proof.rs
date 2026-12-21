@@ -209,6 +209,7 @@ pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                         (
                             agent_vision_button(app, pal),
                             reading::reference_button(app, pal),
+                            reference_binary_button(app, pal),
                             page::tab(pal, "Dark", app.review.dark, false, |app| {
                                 app.review.dark = !app.review.dark;
                             }),
@@ -243,6 +244,7 @@ pub(crate) fn proof_view(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                 actions.map(page::band),
                 qa_badge.map(page::band),
                 hint.map(|text| page::band(recipes::prose(pal, text))),
+                reference_binary_diff_band(app, pal),
                 reading::reference_errors(app, pal).map(page::band),
                 specimens.flex(1.0),
             ),
@@ -278,6 +280,98 @@ fn agent_vision_button(
             app.review.agent_vision = true;
         })
     })
+}
+
+/// Maximum number of changed glyph chips shown in the reference binary diff summary.
+const MAX_DIFF_GLYPH_CHIPS: usize = 8;
+
+/// Collect up to [`MAX_DIFF_GLYPH_CHIPS`] unique changed glyph names, prioritizing outline
+/// changes, then advance-width changes, then newly added glyphs.
+fn changed_glyph_chips(
+    report: &runebender::analysis::binary_diff::BinaryDiffReport,
+) -> Vec<String> {
+    let mut glyphs = Vec::with_capacity(MAX_DIFF_GLYPH_CHIPS);
+    let candidates = report
+        .outline_diffs
+        .iter()
+        .map(|diff| diff.glyph.as_str())
+        .chain(report.width_diffs.iter().map(|diff| diff.glyph.as_str()))
+        .chain(report.added_glyphs.iter().map(String::as_str));
+    for name in candidates {
+        if glyphs.len() == MAX_DIFF_GLYPH_CHIPS {
+            break;
+        }
+        if !glyphs.iter().any(|existing: &String| existing == name) {
+            glyphs.push(name.to_owned());
+        }
+    }
+    glyphs
+}
+
+fn reference_binary_button(app: &Workspace, pal: &Palette) -> impl WidgetView<Workspace> + use<> {
+    let active = app.reference_binary_label().is_some();
+    page::tab(
+        pal,
+        "Diff binary…",
+        active,
+        false,
+        Workspace::choose_reference_binary_diff,
+    )
+}
+
+fn reference_binary_diff_band(
+    app: &Workspace,
+    pal: &Palette,
+) -> Option<impl WidgetView<Workspace> + use<>> {
+    let label_text = app.reference_binary_label()?;
+    let header = row(
+        Region::Inline,
+        (
+            sized_box(recipes::prose(pal, format!("Reference: {label_text}")))
+                .dims(Dimensions::new(Dim::Fixed(Length::ZERO), Dim::Auto))
+                .flex(1.0),
+            page::tab(
+                pal,
+                "Clear",
+                false,
+                false,
+                Workspace::clear_reference_binary_diff,
+            ),
+        ),
+    )
+    .gap(Length::px(design::COMPACT_GAP));
+    let report = app.reference_binary_diff_report();
+    let summary = report
+        .as_ref()
+        .map(|report| recipes::prose(pal, report.summary_line()));
+    let chips = report.as_ref().and_then(|report| {
+        let names = changed_glyph_chips(report);
+        if names.is_empty() {
+            return None;
+        }
+        let current = app.session.glyph_name.as_str();
+        let controls: Vec<_> = names
+            .into_iter()
+            .map(|name| {
+                let active = name == current;
+                let target = name.clone();
+                recipes::rows::chip(pal, name, active, move |app| {
+                    if let Some(index) = app.font.index_of(&target) {
+                        app.open_glyph(index);
+                    } else {
+                        app.open_glyph_tab(&target);
+                    }
+                })
+            })
+            .collect();
+        Some(crate::application::widgets::even_row::flex_wrap(
+            controls,
+            Space::Sm.px(),
+        ))
+    });
+    Some(page::band(
+        column(Region::List, (header, summary, chips)).gap(Length::px(design::COMPACT_GAP)),
+    ))
 }
 
 fn mode_bar(app: &Workspace, pal: &Palette) -> impl WidgetView<Workspace> + use<> {
@@ -867,6 +961,44 @@ mod tests {
         assert_eq!(
             app.review.reading.size_buf, "64",
             "reading proof size input buffer updates"
+        );
+    }
+
+    #[test]
+    fn changed_glyph_chips_prioritizes_outlines_widths_and_added_up_to_limit() {
+        use runebender::analysis::binary_diff::{
+            BinaryDiffReport, GlyphOutlineDiff, GlyphWidthDiff,
+        };
+
+        let outline = |glyph: &str| GlyphOutlineDiff {
+            glyph: glyph.into(),
+            bbox_delta: 10.0,
+            area_delta: 100.0,
+            element_count_before: 4,
+            element_count_after: 4,
+        };
+        let width = |glyph: &str| GlyphWidthDiff {
+            glyph: glyph.into(),
+            before: 500.0,
+            after: 540.0,
+            delta: 40.0,
+        };
+
+        let report = BinaryDiffReport {
+            outline_diffs: vec![outline("A"), outline("B"), outline("C")],
+            width_diffs: vec![width("B"), width("D"), width("E"), width("F")],
+            added_glyphs: vec!["G".into(), "H".into(), "I".into(), "J".into(), "K".into()],
+            ..BinaryDiffReport::default()
+        };
+
+        assert_eq!(
+            changed_glyph_chips(&report),
+            vec!["A", "B", "C", "D", "E", "F", "G", "H"],
+            "chips prioritize unique outline diffs, then width diffs, then added glyphs, capped at 8"
+        );
+        assert!(
+            changed_glyph_chips(&BinaryDiffReport::default()).is_empty(),
+            "identical report yields no changed glyph chips"
         );
     }
 }

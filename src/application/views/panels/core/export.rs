@@ -3,13 +3,19 @@
 
 //! The native font export inspector, including the last compiler report.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use xilem::WidgetView;
 
 use crate::application::design::recipes::{Group, Row, click, section_of};
-use crate::application::services::export::{ExportFormat, ExportSettings};
+use crate::application::services::export::{ExportFormat, ExportScope, ExportSettings};
 use crate::application::state::workspace::Workspace;
+
+const EXPORT_SCOPES: [(ExportScope, &str); 2] = [
+    (ExportScope::SingleBinary, "Single File"),
+    (ExportScope::GoogleFontsFamily, "GF Family"),
+];
 
 const HOI_PRECISION_PRESETS: [(&str, f64); 3] = [
     ("Fine (0.1 u)", 0.1),
@@ -17,9 +23,43 @@ const HOI_PRECISION_PRESETS: [(&str, f64); 3] = [
     ("Compact (0.5 u)", 0.5),
 ];
 
+#[cfg(test)]
 fn settings_rows(app: &Workspace) -> Vec<Row> {
+    settings_rows_for_config(app, app.discovered_family_config())
+}
+
+fn settings_rows_for_config(app: &Workspace, config_path: Option<PathBuf>) -> Vec<Row> {
     let settings = &app.export.settings;
-    let mut rows = vec![Row::Dropdown {
+    let mut rows = Vec::new();
+    if config_path.is_some() {
+        rows.push(Row::Chips {
+            items: EXPORT_SCOPES.map(|(_, caption)| caption.into()).into(),
+            chosen: EXPORT_SCOPES
+                .iter()
+                .position(|(scope, _)| *scope == settings.scope),
+            on_pick: Arc::new(|app, index| {
+                if let Some(&(scope, _)) = EXPORT_SCOPES.get(index) {
+                    app.export.settings.scope = scope;
+                }
+            }),
+        });
+    }
+    if settings.scope == ExportScope::GoogleFontsFamily
+        && let Some(config_path) = config_path
+    {
+        let config_name = config_path.file_name().map_or_else(
+            || "config.yaml".into(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        rows.push(Row::meta(format!("Config: {config_name}")));
+        rows.push(toggle_row(
+            "Google Fonts QA",
+            settings.check_google_fonts,
+            |settings, enabled| settings.check_google_fonts = enabled,
+        ));
+        return rows;
+    }
+    rows.push(Row::Dropdown {
         key: "Export format",
         caption: "Format".into(),
         choices: ExportFormat::ALL
@@ -29,7 +69,7 @@ fn settings_rows(app: &Workspace) -> Vec<Row> {
             .iter()
             .position(|&format| format == settings.format),
         on_pick: Arc::new(|app, index| app.export.settings.format = ExportFormat::ALL[index]),
-    }];
+    });
     rows.extend(instance_row(app));
     rows.push(toggle_row(
         "Production Names",
@@ -149,11 +189,19 @@ fn result_rows(app: &Workspace) -> Option<Group> {
 }
 
 pub(crate) fn panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
-    let mut rows = settings_rows(app);
+    let config_path = app.discovered_family_config();
+    let family_mode =
+        app.export.settings.scope == ExportScope::GoogleFontsFamily && config_path.is_some();
+    let mut rows = settings_rows_for_config(app, config_path);
     if app.jobs.export_job.is_some() {
         rows.push(Row::Status {
             text: "Exporting…".into(),
             fraction: None,
+        });
+    } else if family_mode {
+        rows.push(Row::Primary {
+            text: "Choose Output Folder…".into(),
+            on_click: click(Workspace::choose_family_export_destination),
         });
     } else {
         rows.push(Row::Primary {
@@ -291,5 +339,81 @@ mod tests {
             hoi_precision_rows(workspace).is_empty(),
             "static instance exports hide variable HOI precision chips"
         );
+    }
+
+    #[test]
+    fn native_export_shows_family_scope_chips_when_config_yaml_exists() {
+        let temp = tempfile::tempdir().expect("temp family directory");
+        let sources = temp.path().join("sources");
+        std::fs::create_dir_all(&sources).expect("create sources directory");
+        let glyphs_path = sources.join("FamilyPanel.glyphs");
+        std::fs::write(
+            &glyphs_path,
+            r#"{
+.formatVersion = 3;
+axes = ({ name = Weight; tag = wght; });
+familyName = FamilyPanel;
+fontMaster = (
+{ axesValues = (400); id = m0; metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; }, { pos = 0; }); name = "Regular"; },
+{ axesValues = (700); id = m1; metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; }, { pos = 0; }); name = "Bold"; }
+);
+glyphs = (
+{ glyphname = A; layers = ({ layerId = m0; width = 600; }, { layerId = m1; width = 660; }); unicode = 65; }
+);
+instances = (
+{ axesValues = (400); name = "Regular"; weightClass = 400; },
+{ axesValues = (700); isBold = 1; name = "Bold"; weightClass = 700; }
+);
+metrics = ({ type = ascender; }, { type = "cap height"; }, { type = "x-height"; }, { type = baseline; }, { type = descender; }, { type = "italic angle"; });
+unitsPerEm = 1000;
+}"#,
+        )
+        .expect("write glyphs source");
+        std::fs::write(
+            sources.join("config.yaml"),
+            "sources:\n  - FamilyPanel.glyphs\nfamilyName: FamilyPanel\nbuildStatic: false\n",
+        )
+        .expect("write config.yaml");
+
+        let mut app = AppState::open(Some(&glyphs_path));
+        let workspace = app.workspace.as_mut().expect("opened workspace");
+        assert!(workspace.discovered_family_config().is_some());
+
+        let rows = settings_rows(workspace);
+        let Some(Row::Chips {
+            items,
+            chosen,
+            on_pick,
+        }) = rows.first()
+        else {
+            panic!("expected scope chips at top of export settings");
+        };
+        assert_eq!(items, &["Single File", "GF Family"]);
+        assert_eq!(*chosen, Some(0));
+
+        on_pick(workspace, 1);
+        assert_eq!(
+            workspace.export.settings.scope,
+            ExportScope::GoogleFontsFamily
+        );
+
+        let family_rows = settings_rows(workspace);
+        let [
+            Row::Chips { chosen, .. },
+            Row::Meta { text, .. },
+            Row::Toggle {
+                caption,
+                on_toggle: qa,
+                ..
+            },
+        ] = family_rows.as_slice()
+        else {
+            panic!("expected scope chips, config metadata, and QA toggle in family mode");
+        };
+        assert_eq!(*chosen, Some(1));
+        assert_eq!(text, "Config: config.yaml");
+        assert_eq!(caption, "Google Fonts QA");
+        qa(workspace, true);
+        assert!(workspace.export.settings.check_google_fonts);
     }
 }

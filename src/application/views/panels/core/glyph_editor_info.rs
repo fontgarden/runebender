@@ -50,6 +50,133 @@ const KERN_PAGE_SIZE: usize = 50;
 const GROUP_PAGE_SIZE: usize = 20;
 const GROUP_MEMBER_PREVIEW: usize = 24;
 const MAX_FEATURE_DIAGNOSTICS: usize = 12;
+const KERN_MATRIX_LIMIT: usize = 12;
+const CRITICAL_KERN_PAIRS: [(&str, &str); 12] = [
+    ("A", "V"),
+    ("A", "W"),
+    ("A", "Y"),
+    ("A", "T"),
+    ("V", "A"),
+    ("T", "A"),
+    ("T", "o"),
+    ("T", "r"),
+    ("W", "e"),
+    ("Y", "o"),
+    ("L", "T"),
+    ("P", "A"),
+];
+
+/// Collect up to 12 interactive kerning matrix pairs for the active master.
+///
+/// Prioritizes high-frequency critical pairs present in the font, then fills any remaining slots
+/// with the highest-magnitude authored kerning pairs resolved to representative member glyphs.
+fn kerning_matrix_pairs(app: &Workspace) -> Vec<(String, String, Option<f64>)> {
+    let metadata = app.font.font_metadata();
+    let groups = metadata.groups();
+    let mut pairs = Vec::with_capacity(KERN_MATRIX_LIMIT);
+    let mut seen = std::collections::HashSet::with_capacity(KERN_MATRIX_LIMIT);
+
+    for (first, second) in CRITICAL_KERN_PAIRS {
+        if pairs.len() >= KERN_MATRIX_LIMIT {
+            break;
+        }
+        if app.font.index_of(first).is_some()
+            && app.font.index_of(second).is_some()
+            && seen.insert((first.to_owned(), second.to_owned()))
+        {
+            let value = metadata
+                .resolved_kerning(first, second)
+                .filter(|value| *value != 0.0);
+            pairs.push((first.to_owned(), second.to_owned(), value));
+        }
+    }
+
+    if pairs.len() < KERN_MATRIX_LIMIT {
+        let resolve_member = |raw: &str| -> Option<String> {
+            if let Some(members) = groups.get(raw) {
+                members
+                    .iter()
+                    .find(|member| app.font.index_of(member).is_some())
+                    .cloned()
+            } else if app.font.index_of(raw).is_some() {
+                Some(raw.to_owned())
+            } else {
+                None
+            }
+        };
+        let mut authored: Vec<(String, String, f64)> = metadata
+            .kerning_pairs()
+            .filter_map(|(left, right, value)| {
+                let first = resolve_member(left.as_raw_name())?;
+                let second = resolve_member(right.as_raw_name())?;
+                let effective = metadata.resolved_kerning(&first, &second).unwrap_or(value);
+                Some((first, second, effective))
+            })
+            .collect();
+        authored.sort_by(|a, b| {
+            b.2.abs()
+                .total_cmp(&a.2.abs())
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        for (first, second, value) in authored {
+            if pairs.len() >= KERN_MATRIX_LIMIT {
+                break;
+            }
+            if seen.insert((first.clone(), second.clone())) {
+                let display_value = (value != 0.0).then_some(value);
+                pairs.push((first, second, display_value));
+            }
+        }
+    }
+
+    pairs
+}
+
+fn format_matrix_pair_chip(first: &str, second: &str, value: Option<f64>) -> String {
+    let pair = if first.chars().count() == 1 && second.chars().count() == 1 {
+        format!("{first}{second}")
+    } else {
+        format!("{first} {second}")
+    };
+    match value {
+        Some(val) if val.abs() >= 0.5 => format!("{pair} {val:.0}"),
+        Some(val) if val != 0.0 => format!("{pair} {val:.1}"),
+        _ => pair,
+    }
+}
+
+fn glyph_text_token(app: &Workspace, name: &str) -> String {
+    if let Some(ch) = app.font.glyph_codepoints(name).and_then(|lists| {
+        lists
+            .get(app.font.active())
+            .and_then(|chars| chars.first().copied())
+    }) {
+        return ch.to_string();
+    }
+    if name.chars().count() == 1 {
+        name.to_owned()
+    } else {
+        format!("/{name}")
+    }
+}
+
+fn open_matrix_pair_in_text(app: &mut Workspace, first: &str, second: &str) {
+    let Some(glyph_index) = app.font.index_of(first) else {
+        app.note = format!("Glyph {first} is unavailable in the active master");
+        return;
+    };
+    let context = format!(
+        "{}{}",
+        glyph_text_token(app, first),
+        glyph_text_token(app, second)
+    );
+    let label = format!("{first} · {second}");
+    app.open_glyph(glyph_index);
+    app.set_editor_text(context);
+    app.select_tool(crate::application::state::workspace::Tool::Text);
+    app.note = format!("Kerning {label}");
+}
 
 fn short_kern_name(name: &str) -> String {
     name.strip_prefix("public.kern1.")
@@ -385,13 +512,34 @@ pub(crate) fn kerning_section(app: &Workspace) -> impl WidgetView<Workspace> + u
     ]));
     let hygiene_group = Group::new("Kerning Hygiene", hygiene_rows);
 
-    section_of(
-        app,
-        "Kerning",
-        "Kerning",
-        vec![Group::new("", rows), queue_group, hygiene_group],
-    )
-    .mount()
+    let mut groups = vec![Group::new("", rows)];
+    let matrix_pairs = kerning_matrix_pairs(app);
+    if !matrix_pairs.is_empty() {
+        let chip_items: Vec<String> = matrix_pairs
+            .iter()
+            .map(|(first, second, value)| format_matrix_pair_chip(first, second, *value))
+            .collect();
+        let matrix_targets: Vec<(String, String)> = matrix_pairs
+            .into_iter()
+            .map(|(first, second, _)| (first, second))
+            .collect();
+        groups.push(Group::new(
+            "Pair Matrix",
+            vec![Row::Chips {
+                items: chip_items,
+                chosen: None,
+                on_pick: Arc::new(move |app, index| {
+                    if let Some((first, second)) = matrix_targets.get(index) {
+                        open_matrix_pair_in_text(app, first, second);
+                    }
+                }),
+            }],
+        ));
+    }
+    groups.push(queue_group);
+    groups.push(hygiene_group);
+
+    section_of(app, "Kerning", "Kerning", groups).mount()
 }
 
 /// Groups: a creation field, filter, paginated kerning groups, and expandable members.
@@ -1193,5 +1341,103 @@ feature ss01 {
             "L4:14 · undefined glyph 'missing' · sub A by missing;",
             "combines location, message, and source snippet"
         );
+    }
+
+    #[test]
+    fn kerning_matrix_pairs_resolves_critical_pairs_and_effective_values() {
+        let path = std::env::temp_dir().join(format!(
+            "runebender-kern-matrix-critical-{}-{}.ufo",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock after Unix epoch")
+                .as_nanos(),
+        ));
+        let mut font = norad::Font::new();
+        for (name, ch) in [("A", 'A'), ("V", 'V'), ("T", 'T'), ("o", 'o')] {
+            let mut glyph = norad::Glyph::new(name);
+            glyph.codepoints = norad::Codepoints::new([ch]);
+            font.default_layer_mut().insert_glyph(glyph);
+        }
+        font.groups.insert(
+            norad::Name::new("public.kern1.A").unwrap(),
+            vec![norad::Name::new("A").unwrap()],
+        );
+        font.groups.insert(
+            norad::Name::new("public.kern2.V").unwrap(),
+            vec![norad::Name::new("V").unwrap()],
+        );
+        font.kerning
+            .entry(norad::Name::new("public.kern1.A").unwrap())
+            .or_default()
+            .insert(norad::Name::new("public.kern2.V").unwrap(), -64.0);
+        font.kerning
+            .entry(norad::Name::new("T").unwrap())
+            .or_default()
+            .insert(norad::Name::new("o").unwrap(), -30.0);
+        font.save(&path).expect("fixture saves");
+
+        let mut app = Workspace::open(&path).expect("fixture opens");
+        let pairs = kerning_matrix_pairs(&app);
+        assert_eq!(
+            pairs,
+            vec![
+                ("A".to_owned(), "V".to_owned(), Some(-64.0)),
+                ("A".to_owned(), "T".to_owned(), None),
+                ("V".to_owned(), "A".to_owned(), None),
+                ("T".to_owned(), "A".to_owned(), None),
+                ("T".to_owned(), "o".to_owned(), Some(-30.0)),
+            ]
+        );
+        assert_eq!(format_matrix_pair_chip("A", "V", Some(-64.0)), "AV -64");
+        assert_eq!(format_matrix_pair_chip("V", "A", None), "VA");
+
+        open_matrix_pair_in_text(&mut app, "A", "V");
+        assert_eq!(app.tool, crate::application::state::workspace::Tool::Text);
+        assert_eq!(app.initial_text, "AV");
+
+        std::fs::remove_dir_all(path).expect("fixture removes");
+    }
+
+    #[test]
+    fn kerning_matrix_pairs_falls_back_to_authored_pairs_on_small_fonts() {
+        let path = std::env::temp_dir().join(format!(
+            "runebender-kern-matrix-fallback-{}-{}.ufo",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock after Unix epoch")
+                .as_nanos(),
+        ));
+        let mut font = norad::Font::new();
+        for name in ["B", "D", "E", "F"] {
+            font.default_layer_mut()
+                .insert_glyph(norad::Glyph::new(name));
+        }
+        font.groups.insert(
+            norad::Name::new("public.kern1.B").unwrap(),
+            vec![norad::Name::new("B").unwrap()],
+        );
+        font.kerning
+            .entry(norad::Name::new("public.kern1.B").unwrap())
+            .or_default()
+            .insert(norad::Name::new("D").unwrap(), -45.0);
+        font.kerning
+            .entry(norad::Name::new("E").unwrap())
+            .or_default()
+            .insert(norad::Name::new("F").unwrap(), 20.0);
+        font.save(&path).expect("fixture saves");
+
+        let app = Workspace::open(&path).expect("fixture opens");
+        let pairs = kerning_matrix_pairs(&app);
+        assert_eq!(
+            pairs,
+            vec![
+                ("B".to_owned(), "D".to_owned(), Some(-45.0)),
+                ("E".to_owned(), "F".to_owned(), Some(20.0)),
+            ]
+        );
+
+        std::fs::remove_dir_all(path).expect("fixture removes");
     }
 }

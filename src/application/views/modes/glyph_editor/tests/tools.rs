@@ -590,3 +590,212 @@ fn hoi_pointer_drag_control_cancel_and_undo_preserve_the_master() {
         assert_eq!(root.widget.session.viewport.affine(), viewport);
     });
 }
+
+#[test]
+fn pen_shift_press_constrains_to_0_45_and_90_degrees() {
+    use crate::application::state::workspace::AppState;
+    use masonry::core::keyboard::Modifiers;
+
+    let mut state = AppState::open(None);
+    let app = state.workspace.as_mut().expect("untitled workspace");
+    let index = app.font.index_of("A").expect("glyph A");
+    app.open_glyph(index);
+    app.select_tool(Tool::Pen);
+    let mut editor = widget();
+    editor.session = (*app.session).clone();
+    editor.tool = Tool::Pen;
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (600, 400));
+    let affine = harness.edit_root_widget(|root| root.widget.glyph_affine());
+    let click = |harness: &mut TestHarness<EditorWidget>,
+                 app: &mut Workspace,
+                 design: Point,
+                 modifiers: Modifiers| {
+        let screen = affine * design;
+        harness.mouse_move(screen);
+        harness.process_pointer_event(PointerEvent::Down(PointerButtonEvent {
+            pointer: PRIMARY_MOUSE,
+            button: Some(PointerButton::Primary),
+            state: PointerState {
+                position: PhysicalPosition::new(screen.x, screen.y),
+                modifiers,
+                ..Default::default()
+            },
+        }));
+        harness.mouse_button_release(Some(PointerButton::Primary));
+        while let Some((event, _)) = harness.pop_action::<EditorEvent>() {
+            harness.edit_root_widget(|root| {
+                dispatch_editor_event(app, &mut root.widget.session, event, |_, _| {});
+            });
+        }
+    };
+
+    // Place an initial anchor point far from any metric line.
+    click(
+        &mut harness,
+        app,
+        Point::new(100.0, 200.0),
+        Modifiers::empty(),
+    );
+
+    // Shift-clicking a nearly horizontal point constrains to exact 0 degrees.
+    click(
+        &mut harness,
+        app,
+        Point::new(250.0, 208.0),
+        Modifiers::SHIFT,
+    );
+
+    // Shift-clicking a nearly diagonal point constrains to exact 45 degrees.
+    click(
+        &mut harness,
+        app,
+        Point::new(350.0, 310.0),
+        Modifiers::SHIFT,
+    );
+
+    let after_diag = harness.edit_root_widget(|root| {
+        let glyph = projected_glyph(&root.widget.session);
+        let pts = &glyph.contours[0].points;
+        assert_eq!(pts.len(), 3, "pen should commit all 3 points");
+        let p0 = Point::new(pts[0].x, pts[0].y);
+        let p1 = Point::new(pts[1].x, pts[1].y);
+        let p2 = Point::new(pts[2].x, pts[2].y);
+        assert!(
+            (p0.x - 100.0).abs() < 1e-6 && (p0.y - 200.0).abs() < 1e-6,
+            "first point stays at click position"
+        );
+        assert!(
+            (p1.y - p0.y).abs() < 1e-6 && (p1.x - 250.0).abs() < 1e-6,
+            "horizontal Shift constraint keeps exact y"
+        );
+        let d = p2 - p1;
+        assert!(
+            (d.x - d.y).abs() < 1e-6 && d.x > 0.0,
+            "diagonal Shift constraint produces exact 45-degree delta"
+        );
+        p2
+    });
+
+    // Shift-clicking a nearly vertical point constrains to exact 90 degrees.
+    click(
+        &mut harness,
+        app,
+        Point::new(after_diag.x + 6.0, after_diag.y + 120.0),
+        Modifiers::SHIFT,
+    );
+
+    harness.edit_root_widget(|root| {
+        let glyph = projected_glyph(&root.widget.session);
+        let pts = &glyph.contours[0].points;
+        assert_eq!(pts.len(), 4, "pen should commit the 4th vertical point");
+        let p3 = Point::new(pts[3].x, pts[3].y);
+        assert!(
+            (p3.x - after_diag.x).abs() < 1e-6 && (p3.y - (after_diag.y + 120.0)).abs() < 1e-6,
+            "vertical Shift constraint keeps exact x"
+        );
+    });
+}
+
+#[test]
+fn pen_smart_snaps_to_metrics_populates_guides_and_alt_bypasses() {
+    use crate::application::state::workspace::AppState;
+    use masonry::core::keyboard::Modifiers;
+
+    let mut state = AppState::open(None);
+    let app = state.workspace.as_mut().expect("untitled workspace");
+    let index = app.font.index_of("A").expect("glyph A");
+    app.open_glyph(index);
+    app.select_tool(Tool::Pen);
+    let mut editor = widget();
+    editor.session = (*app.session).clone();
+    editor.session.metrics.cap_height = 700.0;
+    editor.session.metrics.x_height = 500.0;
+    editor.tool = Tool::Pen;
+    let mut harness =
+        TestHarness::create_with_size(default_property_set(), editor.prepare(), (600, 400));
+    let affine = harness.edit_root_widget(|root| root.widget.glyph_affine());
+    let press = |harness: &mut TestHarness<EditorWidget>, design: Point, modifiers: Modifiers| {
+        let screen = affine * design;
+        harness.mouse_move(screen);
+        harness.process_pointer_event(PointerEvent::Down(PointerButtonEvent {
+            pointer: PRIMARY_MOUSE,
+            button: Some(PointerButton::Primary),
+            state: PointerState {
+                position: PhysicalPosition::new(screen.x, screen.y),
+                modifiers,
+                ..Default::default()
+            },
+        }));
+    };
+    let release_and_sync = |harness: &mut TestHarness<EditorWidget>, app: &mut Workspace| {
+        harness.mouse_button_release(Some(PointerButton::Primary));
+        while let Some((event, _)) = harness.pop_action::<EditorEvent>() {
+            harness.edit_root_widget(|root| {
+                dispatch_editor_event(app, &mut root.widget.session, event, |_, _| {});
+            });
+        }
+    };
+
+    // Pressing near cap_height snaps y to 700.0 and populates the cap-height guide.
+    press(&mut harness, Point::new(150.0, 697.0), Modifiers::empty());
+    harness.edit_root_widget(|root| {
+        assert!(
+            root.widget.snap_guides.iter().any(|guide| guide.horizontal
+                && (guide.coord - 700.0).abs() < 1e-6
+                && guide.label.as_deref() == Some("cap-height")),
+            "pressing near cap-height populates its horizontal snap guide"
+        );
+    });
+    release_and_sync(&mut harness, app);
+    harness.edit_root_widget(|root| {
+        assert!(
+            root.widget.snap_guides.is_empty(),
+            "releasing clears pen snap guides"
+        );
+        let glyph = projected_glyph(&root.widget.session);
+        let pt = &glyph.contours[0].points[0];
+        assert!(
+            (pt.y - 700.0).abs() < 1e-6,
+            "point snapped to exact cap-height"
+        );
+    });
+
+    // Pressing near x_height snaps y to 500.0 and populates the x-height guide.
+    press(&mut harness, Point::new(250.0, 503.0), Modifiers::empty());
+    harness.edit_root_widget(|root| {
+        assert!(
+            root.widget.snap_guides.iter().any(|guide| guide.horizontal
+                && (guide.coord - 500.0).abs() < 1e-6
+                && guide.label.as_deref() == Some("x-height")),
+            "pressing near x-height populates its horizontal snap guide"
+        );
+    });
+    release_and_sync(&mut harness, app);
+    harness.edit_root_widget(|root| {
+        let glyph = projected_glyph(&root.widget.session);
+        let pt = &glyph.contours[0].points[1];
+        assert!(
+            (pt.y - 500.0).abs() < 1e-6,
+            "point snapped to exact x-height"
+        );
+    });
+
+    // Holding Alt near baseline bypasses snapping and leaves snap_guides empty.
+    press(&mut harness, Point::new(350.0, 3.0), Modifiers::ALT);
+    harness.edit_root_widget(|root| {
+        assert!(
+            root.widget.snap_guides.is_empty(),
+            "Alt bypasses pen smart snapping"
+        );
+    });
+    release_and_sync(&mut harness, app);
+    harness.edit_root_widget(|root| {
+        let glyph = projected_glyph(&root.widget.session);
+        let pt = &glyph.contours[0].points[2];
+        assert!(
+            (pt.y - 3.0).abs() < 1e-6,
+            "Alt-pressed point keeps its unsnapped y near baseline"
+        );
+    });
+}

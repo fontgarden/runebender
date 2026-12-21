@@ -9,7 +9,9 @@
 use std::sync::{Arc, Mutex};
 
 use masonry::kurbo::BezPath;
+use runebender::analysis::binary_diff::{BinaryDiffReport, diff_compiled_fonts};
 use runebender::analysis::google_fonts::{QaInput, QaProfile, QaReport, Severity};
+use runebender::font::compiler::CompiledFont;
 use runebender::font::project::Project;
 use runebender::font::variable::SourceId;
 
@@ -50,6 +52,53 @@ struct ReviewBaseline {
     font: super::review_reading::CompileJob,
 }
 
+/// Maximum reference binary size loaded from disk (64 MiB).
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_REFERENCE_BINARY_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Cached diff report keyed by `(document_revision, axis_coordinate_bits)`.
+type CachedBinaryDiff = Option<((u64, Vec<u64>), Arc<BinaryDiffReport>)>;
+
+/// Loaded compiled reference binary and its revision-cached diff against the live font.
+#[derive(Debug)]
+pub(crate) struct ReferenceBinaryDiff {
+    pub(crate) label: String,
+    pub(crate) font: Arc<CompiledFont>,
+    cached_report: Mutex<CachedBinaryDiff>,
+}
+
+#[derive(Default)]
+struct ReferencePathPen(BezPath);
+
+impl skrifa::outline::OutlinePen for ReferencePathPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to((f64::from(x), f64::from(y)));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to((f64::from(x), f64::from(y)));
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.0.quad_to(
+            (f64::from(cx0), f64::from(cy0)),
+            (f64::from(x), f64::from(y)),
+        );
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.0.curve_to(
+            (f64::from(cx0), f64::from(cy0)),
+            (f64::from(cx1), f64::from(cy1)),
+            (f64::from(x), f64::from(y)),
+        );
+    }
+
+    fn close(&mut self) {
+        self.0.close_path();
+    }
+}
+
 /// View preferences and one bounded, in-memory Before snapshot.
 #[derive(Debug, Default)]
 pub(crate) struct ReviewState {
@@ -62,6 +111,7 @@ pub(crate) struct ReviewState {
     pub(crate) dark: bool,
     pub(crate) reading: super::review_reading::ReadingState,
     pub(crate) show_before: bool,
+    pub(crate) reference_binary: Option<ReferenceBinaryDiff>,
     baseline: Option<ReviewBaseline>,
     qa: Mutex<Option<(ReviewQaKey, ReviewQaJob)>>,
 }
@@ -233,6 +283,201 @@ impl Workspace {
             .as_ref()
             .filter(|before| before.identity.document == self.document_id)
             .map(|before| &before.font)
+    }
+
+    fn reference_binary_axis_coords(&self) -> Vec<(String, f32)> {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "OpenType user-space axis coordinates are f32"
+        )]
+        self.font
+            .axes
+            .iter()
+            .enumerate()
+            .map(|(index, axis)| {
+                let value = self.axis_values.get(index).copied().unwrap_or(axis.default);
+                (axis.tag.clone(), value as f32)
+            })
+            .collect()
+    }
+
+    /// Load a compiled OpenType or TrueType binary from memory for live Proof diffing.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            dead_code,
+            reason = "browser builds load reference binaries from memory rather than disk"
+        )
+    )]
+    pub(crate) fn load_reference_binary_diff_bytes(
+        &mut self,
+        label: String,
+        bytes: Vec<u8>,
+    ) -> Result<(), String> {
+        let font = CompiledFont::from_bytes(bytes).map_err(|error| error.to_string())?;
+        self.review.reference_binary = Some(ReferenceBinaryDiff {
+            label: label.clone(),
+            font: Arc::new(font),
+            cached_report: Mutex::new(None),
+        });
+        self.review.agent_vision = false;
+        self.note = format!("Comparing against {label}");
+        Ok(())
+    }
+
+    /// Read a compiled OpenType or TrueType font file from disk for live Proof diffing.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn load_reference_binary_diff(
+        &mut self,
+        path: &std::path::Path,
+    ) -> Result<(), String> {
+        let metadata = std::fs::metadata(path)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+        if metadata.len() > MAX_REFERENCE_BINARY_BYTES {
+            return Err(format!(
+                "{} exceeds the {} MiB reference binary limit",
+                path.display(),
+                MAX_REFERENCE_BINARY_BYTES / (1024 * 1024)
+            ));
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("Could not read {}: {error}", path.display()))?;
+        let label = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("reference.ttf")
+            .to_owned();
+        self.load_reference_binary_diff_bytes(label, bytes)
+    }
+
+    /// Open a native file chooser to load a compiled reference binary for Proof diffing.
+    pub(crate) fn choose_reference_binary_diff(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("OpenType / TrueType Font", &["ttf", "otf"])
+                .pick_file()
+            else {
+                return;
+            };
+            if let Err(error) = self.load_reference_binary_diff(&path) {
+                self.note = format!("Could not load reference binary: {error}");
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.note = "Reference binary picker is unavailable in the browser build".into();
+        }
+    }
+
+    /// Clear the active reference binary and return Proof comparison to the pinned baseline.
+    pub(crate) fn clear_reference_binary_diff(&mut self) {
+        self.review.reference_binary = None;
+        self.note = "Cleared reference binary comparison".into();
+    }
+
+    /// Display label of the loaded reference binary, when one is active.
+    pub(crate) fn reference_binary_label(&self) -> Option<&str> {
+        self.review
+            .reference_binary
+            .as_ref()
+            .map(|reference| reference.label.as_str())
+    }
+
+    /// Diff the loaded reference binary against the live compiled working font, cached per
+    /// document revision and axis location.
+    pub(crate) fn reference_binary_diff_report(&self) -> Option<Arc<BinaryDiffReport>> {
+        let reference = self.review.reference_binary.as_ref()?;
+        let working = self.font.preview_font().ok().flatten()?;
+        let document_revision = self.font.project.document_revision();
+        let axis_coords = self.reference_binary_axis_coords();
+        let axis_bits: Vec<u64> = axis_coords
+            .iter()
+            .map(|(_, value)| f64::from(*value).to_bits())
+            .collect();
+        if let Some((cached_key, cached_report)) = reference
+            .cached_report
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            && cached_key.0 == document_revision
+            && cached_key.1 == axis_bits
+        {
+            return Some(cached_report.clone());
+        }
+        let report = Arc::new(
+            diff_compiled_fonts(&reference.font.bytes, &working.bytes, &axis_coords).ok()?,
+        );
+        *reference
+            .cached_report
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) =
+            Some(((document_revision, axis_bits), report.clone()));
+        Some(report)
+    }
+
+    /// Draw one glyph's unhinted outline and advance width from the loaded reference binary at
+    /// the current variation coordinates.
+    pub(crate) fn reference_binary_drawing_for_glyph(
+        &self,
+        glyph_name: &str,
+    ) -> Option<ReviewDrawing> {
+        use skrifa::{
+            FontRef, GlyphId, MetadataProvider as _, Tag,
+            instance::{LocationRef, Size},
+            outline::DrawSettings,
+        };
+
+        let reference = self.review.reference_binary.as_ref()?;
+        let &raw_gid = reference.font.glyph_ids.get(glyph_name)?;
+        let font = FontRef::new(&reference.font.bytes).ok()?;
+        let axis_coords = self.reference_binary_axis_coords();
+        let parsed: Vec<(Tag, f32)> = axis_coords
+            .iter()
+            .filter_map(|(tag, value)| {
+                value
+                    .is_finite()
+                    .then(|| {
+                        tag.parse::<Tag>()
+                            .ok()
+                            .map(|parsed_tag| (parsed_tag, *value))
+                    })
+                    .flatten()
+            })
+            .collect();
+        let location = font.axes().location(parsed);
+        let loc_ref = LocationRef::new(location.coords());
+        let gid = GlyphId::new(raw_gid);
+        let advance = f64::from(
+            font.glyph_metrics(Size::unscaled(), loc_ref)
+                .advance_width(gid)
+                .unwrap_or(0.0),
+        );
+        let mut pen = ReferencePathPen::default();
+        if let Some(outline) = font.outline_glyphs().get(gid) {
+            outline
+                .draw(DrawSettings::unhinted(Size::unscaled(), loc_ref), &mut pen)
+                .ok()?;
+        }
+        Some(ReviewDrawing {
+            outline: Arc::new(pen.0),
+            advance,
+        })
+    }
+
+    /// Drawing shown as Before in Proof Compare and Toggle views.
+    ///
+    /// Uses the loaded reference binary when active; otherwise falls back to the pinned baseline.
+    pub(crate) fn review_before_drawing(&self) -> Option<ReviewDrawing> {
+        if self.review.reference_binary.is_some() {
+            return self.reference_binary_drawing_for_glyph(&self.session.glyph_name);
+        }
+        self.review
+            .baseline
+            .as_ref()
+            .filter(|baseline| Some(&baseline.identity) == self.review_identity().as_ref())
+            .map(|baseline| baseline.drawing.clone())
     }
 
     /// Open review with an initial Before, or return to editing without losing that snapshot.
@@ -548,10 +793,18 @@ impl Workspace {
             }
             return result;
         }
-        if let Some(baseline) = &self.review.baseline
-            && Some(&baseline.identity) == self.review_identity().as_ref()
-        {
-            result.before = Some(baseline.drawing.clone());
+        if let Some(reference) = &self.review.reference_binary {
+            result.left_caption = "Reference";
+            if let Some(drawing) = self.review_before_drawing() {
+                result.before = Some(drawing);
+            } else {
+                result.message = Some(format!(
+                    "{} is not present in {}",
+                    result.glyph, reference.label
+                ));
+            }
+        } else if let Some(drawing) = self.review_before_drawing() {
+            result.before = Some(drawing);
         } else {
             result.message =
                 Some("Return to editing and reopen Proof to capture Before for this glyph".into());
@@ -941,5 +1194,113 @@ mod tests {
             "the last graded glyph stays open"
         );
         assert!(app.note.starts_with("No drafts left"), "{}", app.note);
+    }
+
+    #[test]
+    fn reference_binary_diff_detects_edits_draws_reference_and_clears() {
+        use masonry::kurbo::{Shape as _, Vec2};
+
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core.designspace");
+        let mut app = Workspace::open(&fixture).expect("Core.designspace opens");
+        let compiled = app
+            .font
+            .project
+            .compile()
+            .expect("Core.designspace compiles to TTF");
+        let reference_bytes = compiled.bytes.as_ref().clone();
+
+        app.open_glyph(app.font.index_of("A").expect("Core contains A"));
+        app.pin_review_before();
+        let original_advance = app.session.advance();
+        let original_bbox = app.session.outline_arc().bounding_box();
+
+        app.load_reference_binary_diff_bytes("Core-Ref.ttf".into(), reference_bytes)
+            .expect("reference binary loads");
+        assert_eq!(app.reference_binary_label(), Some("Core-Ref.ttf"));
+
+        let identical = app
+            .reference_binary_diff_report()
+            .expect("diff report available before edits");
+        assert!(
+            identical.is_identical(),
+            "unedited font should match reference binary: {}",
+            identical.summary_line()
+        );
+
+        let address = app
+            .font
+            .active_layer_address("A")
+            .expect("active layer for A");
+        let first_point = app
+            .font
+            .project
+            .document_layer("A", &address.layer)
+            .expect("A layer exists")
+            .contours()
+            .next()
+            .expect("A has a contour")
+            .points()
+            .next()
+            .expect("contour has a point");
+        let (point_id, point_pos) = (first_point.id(), first_point.position());
+
+        app.font
+            .project
+            .edit_document_layer("A", &address.layer, |draft| {
+                draft.set_width(original_advance + 50.0)?;
+                draft.set_point_position(point_id, point_pos + Vec2::new(20.0, 0.0))?;
+                Ok(())
+            })
+            .expect("edit A width and outline");
+        app.after_font_change(&["A".into()]);
+
+        let report = app
+            .reference_binary_diff_report()
+            .expect("diff report updates after edit");
+        assert!(
+            report
+                .width_diffs
+                .iter()
+                .any(|diff| diff.glyph == "A" && (diff.delta - 50.0).abs() < 1e-2),
+            "expected A width diff of +50, got {:?}",
+            report.width_diffs
+        );
+        assert!(
+            report.outline_diffs.iter().any(|diff| diff.glyph == "A"),
+            "expected A in outline_diffs, got {:?}",
+            report.outline_diffs
+        );
+
+        let reference_drawing = app
+            .reference_binary_drawing_for_glyph("A")
+            .expect("reference drawing for A");
+        assert!(
+            (reference_drawing.advance - original_advance).abs() < 1e-2,
+            "reference advance should match original {original_advance}, got {}",
+            reference_drawing.advance
+        );
+        assert!(
+            !reference_drawing.outline.elements().is_empty(),
+            "reference outline should be non-empty"
+        );
+        let ref_bbox = reference_drawing.outline.bounding_box();
+        assert!(
+            (ref_bbox.x0 - original_bbox.x0).abs() < 1.0
+                && (ref_bbox.x1 - original_bbox.x1).abs() < 1.0,
+            "reference outline bounds {ref_bbox:?} should match original {original_bbox:?}"
+        );
+
+        let comparison = app.review_comparison();
+        assert_eq!(comparison.left_caption, "Reference");
+        assert!(
+            (comparison.before.expect("reference before drawing").advance - original_advance).abs()
+                < 1e-2
+        );
+
+        app.clear_reference_binary_diff();
+        assert!(app.reference_binary_label().is_none());
+        assert!(app.reference_binary_diff_report().is_none());
+        assert_eq!(app.review_comparison().left_caption, "Before");
     }
 }

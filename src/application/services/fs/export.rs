@@ -12,7 +12,9 @@ use runebender::font::compiler::{CompiledFont, ExportCompileOptions, HoiBakeOpti
 #[cfg(not(target_arch = "wasm32"))]
 use runebender::font::project::Project;
 #[cfg(not(target_arch = "wasm32"))]
-use runebender::workflows::guarded_file;
+use runebender::formats::gftools_config::FamilyBuild;
+#[cfg(not(target_arch = "wasm32"))]
+use runebender::workflows::{google_fonts, guarded_file};
 
 #[cfg(target_arch = "wasm32")]
 use crate::application::services::font_worker;
@@ -23,6 +25,15 @@ use crate::application::state::workspace::Workspace;
 pub(crate) struct ExportJob {
     /// Filled once by the worker and consumed by the Xilem pump.
     pub(crate) finished: Arc<Mutex<Option<Result<String, String>>>>,
+}
+
+/// Whether the native exporter compiles one font file or a paired Google Fonts family.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExportScope {
+    #[default]
+    SingleBinary,
+    GoogleFontsFamily,
 }
 
 /// Formats the native editor can write.
@@ -75,6 +86,7 @@ impl ExportFormat {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone)]
 pub(crate) struct ExportSettings {
+    pub(crate) scope: ExportScope,
     pub(crate) format: ExportFormat,
     pub(crate) compile: ExportCompileOptions,
     pub(crate) instance: Option<String>,
@@ -86,6 +98,7 @@ pub(crate) struct ExportSettings {
 impl Default for ExportSettings {
     fn default() -> Self {
         Self {
+            scope: ExportScope::default(),
             format: ExportFormat::default(),
             compile: ExportCompileOptions::default(),
             instance: None,
@@ -233,7 +246,118 @@ fn export_native(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn vacant_family_export_dir(out_dir: &Path, family: &FamilyBuild) -> PathBuf {
+    if !std::fs::symlink_metadata(out_dir).is_ok_and(|metadata| metadata.is_dir()) {
+        return out_dir.to_path_buf();
+    }
+    let raw_name = family
+        .config
+        .family_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| {
+            family
+                .path
+                .parent()
+                .and_then(|parent| {
+                    if parent.file_name().is_some_and(|name| name == "sources") {
+                        parent.parent()
+                    } else {
+                        Some(parent)
+                    }
+                })
+                .and_then(Path::file_name)
+                .and_then(std::ffi::OsStr::to_str)
+        })
+        .unwrap_or("family");
+    let slug: String = raw_name
+        .chars()
+        .map(|character| {
+            if character.is_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let base = format!("{slug}-export");
+    let first = out_dir.join(&base);
+    if std::fs::symlink_metadata(&first).is_err() {
+        return first;
+    }
+    for index in 2_u32.. {
+        let candidate = out_dir.join(format!("{base}-{index}"));
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+    }
+    first
+}
+
+/// Compile and publish a paired Google Fonts family from its `config.yaml`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn export_google_fonts_family(
+    config_path: PathBuf,
+    out_dir: PathBuf,
+    check_google_fonts: bool,
+) -> Result<String, String> {
+    let family = FamilyBuild::read(&config_path)?;
+    let destination = vacant_family_export_dir(&out_dir, &family);
+    let exported =
+        google_fonts::export_family_with_report(&family, &destination, check_google_fonts)
+            .map_err(|error| error.to_string())?;
+    let mut message = format!(
+        "Exported {} family file(s) to {}",
+        exported.files.len(),
+        destination.display()
+    );
+    if !exported.notes.is_empty() {
+        message.push_str(&format!(" ({})", exported.notes.join("; ")));
+    }
+    if let Some(report) = exported.qa {
+        use runebender::analysis::google_fonts::Severity;
+
+        let failures = report
+            .findings
+            .iter()
+            .filter(|finding| matches!(finding.severity, Severity::Fail | Severity::Error))
+            .count();
+        let warnings = report
+            .findings
+            .iter()
+            .filter(|finding| finding.severity == Severity::Warn)
+            .count();
+        message.push_str(&format!(
+            "\nGoogle Fonts QA reported {failures} failures or errors and {warnings} warnings."
+        ));
+    }
+    Ok(message)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Workspace {
+    /// Discover the `gftools` `config.yaml` paired with the open document, if any.
+    pub(crate) fn discovered_family_config(&self) -> Option<PathBuf> {
+        if let Some(family) = self.font.family_build.as_ref()
+            && family.path.is_file()
+        {
+            return Some(family.path.clone());
+        }
+        let source = self.font.document_source();
+        let source_dir = source
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())?;
+        let candidates = [
+            Some(source_dir.join("config.yaml")),
+            Some(source_dir.join("sources").join("config.yaml")),
+            source_dir.parent().map(|parent| parent.join("config.yaml")),
+        ];
+        candidates
+            .into_iter()
+            .flatten()
+            .find(|candidate| candidate.is_file() && FamilyBuild::read(candidate).is_ok())
+    }
+
     /// Show the native export settings without changing the active editor or font.
     pub(crate) fn command_export(&mut self) {
         self.export.open.get_or_insert(self.right_collapsed);
@@ -298,6 +422,41 @@ impl Workspace {
         self.jobs.export_job = Some(ExportJob { finished });
         self.export.result = None;
         self.note = "Exporting…".into();
+    }
+
+    /// Select a destination folder, then export the paired Google Fonts family in the background.
+    pub(crate) fn choose_family_export_destination(&mut self) {
+        if self.jobs.export_job.is_some() {
+            return;
+        }
+        let Some(config_path) = self.discovered_family_config() else {
+            self.note = "No gftools config.yaml found for this document.".into();
+            return;
+        };
+        let start_dir = config_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let Some(out_dir) = rfd::FileDialog::new()
+            .set_title("Choose Google Fonts Family Output Folder")
+            .set_directory(start_dir)
+            .pick_folder()
+        else {
+            return;
+        };
+        let check_google_fonts = self.export.settings.check_google_fonts;
+        let finished = Arc::new(Mutex::new(None));
+        let worker = finished.clone();
+        let notifications = self.notifications.clone();
+        std::thread::spawn(move || {
+            let result = export_google_fonts_family(config_path, out_dir, check_google_fonts);
+            *worker.lock().unwrap_or_else(|error| error.into_inner()) = Some(result);
+            notifications
+                .ready(crate::application::state::workspace::notifications::BackgroundJob::Export);
+        });
+        self.jobs.export_job = Some(ExportJob { finished });
+        self.export.result = None;
+        self.note = "Exporting family…".into();
     }
 
     /// Copy the full diagnostic report, including the compiler's line formatting.
@@ -541,6 +700,84 @@ mod tests {
                 fine_report.generated_layers, fine_report.source_error_bound
             )),
             "export summary reports baked HOI layer count and error bound: {summary}"
+        );
+    }
+
+    #[test]
+    fn google_fonts_family_export_writes_artifacts_and_reports_count() {
+        let temp = tempfile::tempdir().expect("temp family directory");
+        let sources = temp.path().join("sources");
+        std::fs::create_dir_all(&sources).expect("create sources directory");
+        let glyphs_path = sources.join("FamilyStudio.glyphs");
+        std::fs::write(
+            &glyphs_path,
+            r#"{
+.formatVersion = 3;
+axes = ({ name = Weight; tag = wght; });
+familyName = FamilyStudio;
+fontMaster = (
+{ axesValues = (400); id = m0; metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; }, { pos = 0; }); name = "Regular"; },
+{ axesValues = (700); id = m1; metricValues = ({ pos = 750; }, { pos = 700; }, { pos = 500; }, { pos = 0; }, { pos = -250; }, { pos = 0; }); name = "Bold"; }
+);
+glyphs = (
+{ glyphname = A; layers = ({ layerId = m0; width = 600; }, { layerId = m1; width = 660; }); unicode = 65; }
+);
+instances = (
+{ axesValues = (400); name = "Regular"; weightClass = 400; },
+{ axesValues = (700); isBold = 1; name = "Bold"; weightClass = 700; }
+);
+metrics = ({ type = ascender; }, { type = "cap height"; }, { type = "x-height"; }, { type = baseline; }, { type = descender; }, { type = "italic angle"; });
+unitsPerEm = 1000;
+}"#,
+        )
+        .expect("write glyphs source");
+        let config_path = sources.join("config.yaml");
+        std::fs::write(
+            &config_path,
+            "sources:\n  - FamilyStudio.glyphs\nfamilyName: FamilyStudio\nbuildStatic: false\n",
+        )
+        .expect("write config.yaml");
+
+        let app = AppState::open(Some(&glyphs_path));
+        let workspace = app.workspace.as_ref().expect("opened workspace");
+        assert_eq!(
+            workspace
+                .discovered_family_config()
+                .and_then(|path| std::fs::canonicalize(path).ok()),
+            std::fs::canonicalize(&config_path).ok(),
+            "opening a source beside config.yaml discovers the family config"
+        );
+
+        let direct_out = temp.path().join("family-out");
+        let summary = export_google_fonts_family(config_path.clone(), direct_out.clone(), false)
+            .expect("export Google Fonts family into a fresh directory");
+        assert!(
+            direct_out
+                .join("variable")
+                .join("FamilyStudio[wght].ttf")
+                .is_file(),
+            "family export writes the compiled variable TTF"
+        );
+        assert!(
+            summary.contains("Exported 1 family file(s) to "),
+            "summary reports exported file count: {summary}"
+        );
+
+        let picked_parent = temp.path().join("picked-folder");
+        std::fs::create_dir_all(&picked_parent).expect("create picked folder");
+        let picked_summary = export_google_fonts_family(config_path, picked_parent.clone(), false)
+            .expect("export Google Fonts family into an existing picked folder");
+        assert!(
+            picked_parent
+                .join("FamilyStudio-export")
+                .join("variable")
+                .join("FamilyStudio[wght].ttf")
+                .is_file(),
+            "picking an existing folder publishes into a fresh family subdirectory"
+        );
+        assert!(
+            picked_summary.contains("Exported 1 family file(s) to "),
+            "picked-folder summary reports exported file count: {picked_summary}"
         );
     }
 }
