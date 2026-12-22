@@ -22,12 +22,12 @@ pub(crate) fn canvas_measure(request: masonry::layout::LenReq) -> Length {
     }
 }
 
-/// One gutter around and between width-fitted palette circles.
-pub(crate) const MARK_SWATCH_GAP: f64 = 6.0;
-/// Place the selection ring inside the face so it does not consume its gutter.
+/// Gap between neighboring mark palette circles.
+pub(crate) const MARK_SWATCH_GAP: f64 = 4.0;
+/// Vertical and minimum horizontal gutter around the mark palette strip.
+pub(crate) const MARK_SWATCH_PAD: f64 = 6.0;
+/// Breathing gap between a mark dot and its outer selection/hover ring.
 pub(crate) const MARK_SELECTED_RING_INSET: f64 = 2.0;
-/// Keep the clear-color cross comfortably inside its ring.
-pub(crate) const MARK_CLEAR_ICON_SIZE: f64 = 8.0;
 
 pub(crate) const INPUT_HORIZONTAL_INSET: f64 = 6.0;
 

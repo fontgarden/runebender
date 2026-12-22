@@ -347,7 +347,6 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
     let document_id = workspace.document_id;
     assert!(matches!(workspace.mode, Mode::Overview));
     for title in [
-        "Categories",
         "Global Scripts",
         "Filters",
         "Editor Layers",
@@ -361,6 +360,7 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
         assert!(workspace.collapsed.contains(title));
     }
     for title in [
+        "Categories",
         "Sidebar Spacing",
         "Axes",
         "Masters",

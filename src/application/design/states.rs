@@ -238,10 +238,16 @@ impl ControlStyle {
                 ink: pal.selected_content_ink(),
             },
             (ControlKind::Disclosure, _) => bare(pal.text_muted),
-            // An opaque ground, so lines drawn under a swatch stop at its edge.
-            (ControlKind::Swatch, _) => Face {
-                fill: ground_fill,
+            // Swatches paint their own crisp circular ring in `ControlWidget::paint` so rest,
+            // hover, press, and selection share one centered circle diameter.
+            (ControlKind::Swatch, false) => Face {
+                fill: none,
                 outline: none,
+                ink: pal.text,
+            },
+            (ControlKind::Swatch, true) => Face {
+                fill: none,
+                outline: pal.text,
                 ink: pal.text,
             },
             (ControlKind::ReferencePoint, _) => Face {
@@ -333,7 +339,31 @@ impl ControlStyle {
                     ..rest
                 },
             )
-        } else if matches!(kind, ControlKind::Swatch | ControlKind::ReferencePoint) {
+        } else if kind == ControlKind::Swatch {
+            if selected {
+                (
+                    Face {
+                        fill: pal.text.with_alpha(pal.opacity.row_hover),
+                        ..rest
+                    },
+                    Face {
+                        fill: pal.text.with_alpha(pal.opacity.row_press),
+                        ..rest
+                    },
+                )
+            } else {
+                (
+                    Face {
+                        outline: pal.text_muted,
+                        ..rest
+                    },
+                    Face {
+                        outline: pal.text,
+                        ..rest
+                    },
+                )
+            }
+        } else if kind == ControlKind::ReferencePoint {
             // The content covers any fill, so the states draw on the edge.
             (
                 Face {
@@ -454,6 +484,11 @@ impl ControlStyle {
         self.stroke
     }
 
+    /// The semantic kind of control this style describes.
+    pub(crate) fn kind(&self) -> ControlKind {
+        self.kind
+    }
+
     /// Whether the control is drawn disabled.
     pub(crate) fn is_disabled(&self) -> bool {
         self.disabled
@@ -474,6 +509,7 @@ impl ControlStyle {
                 | ControlKind::PaperToggle
                 | ControlKind::Chip
                 | ControlKind::Row
+                | ControlKind::Swatch
                 | ControlKind::ReferencePoint
                 | ControlKind::Tool
                 | ControlKind::Tab

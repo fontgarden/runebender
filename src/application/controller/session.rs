@@ -4803,6 +4803,12 @@ impl Workspace {
         self.end_space_pan();
         self.mode = Mode::Overview;
     }
+
+    pub(crate) fn open_font_info(&mut self) {
+        self.end_space_pan();
+        self.sync_font_info_bufs();
+        self.mode = Mode::FontInfo;
+    }
 }
 
 #[cfg(test)]

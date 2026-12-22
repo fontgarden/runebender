@@ -197,7 +197,7 @@ const SIDEBAR_LATIN: &str =
     "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789HANGLOVEShandgloves123";
 const SIDEBAR_HEBREW: &str = "אבגדהוזחטיכלמנסעפצקרשתךםןףץ";
 
-/// One left-aligned, mixed-script proof fitted to the vacant sidebar space.
+/// One justified, mixed-script proof that loops to fill the vacant sidebar space evenly.
 pub(crate) fn sidebar_basic_proof(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let inputs = text_tool::TextInputs::new(&app.font).with_location(&app.font, &app.axis_values);
     let hebrew: String = SIDEBAR_HEBREW
@@ -210,7 +210,7 @@ pub(crate) fn sidebar_basic_proof(app: &Workspace) -> impl WidgetView<Workspace>
         "Latin and Hebrew glyph preview"
     };
     let em = (app.font.ascender() - app.font.descender()).max(1.0);
-    // Give adjacent scripts the equivalent of a thin type space between their ink bounds.
+    // Give adjacent scripts or wrap-around seams a thin type space between ink bounds.
     let script_gap = em / 16.0;
     let body_size = f64::from(app.palette.typography.body_size);
     let inset = app.palette.layout.panel_inset;
@@ -234,19 +234,20 @@ pub(crate) fn sidebar_basic_proof(app: &Workspace) -> impl WidgetView<Workspace>
         if width <= 0.0 || height <= 0.0 {
             return;
         }
-        let (sorts, samples) = sample.get_or_init(|| {
+        let (sorts, stream) = sample.get_or_init(|| {
             let latin: String = SIDEBAR_LATIN
                 .chars()
                 .filter(|c| inputs.covers(*c))
                 .collect();
             let mut sorts = Vec::new();
-            let mut samples = [latin.as_str(), hebrew.as_str()].map(|text| {
+            let mut stream = Vec::new();
+            for (script, text) in [(0_u8, latin.as_str()), (1_u8, hebrew.as_str())] {
                 if text.is_empty() {
-                    return Vec::new();
+                    continue;
                 }
                 let placed = text_tool::TextState::new(&inputs.clone().with_text(text)).placed();
                 let mut start = sorts.len();
-                let clusters = placed
+                let mut raw: Vec<(Range<usize>, Rect)> = placed
                     .chunk_by(|a, b| a.index == b.index)
                     .filter_map(|cluster| {
                         let range = start..start + cluster.len();
@@ -260,40 +261,61 @@ pub(crate) fn sidebar_basic_proof(app: &Workspace) -> impl WidgetView<Workspace>
                     })
                     .collect();
                 sorts.extend(placed);
-                clusters
-            });
-            // Layout supplies visual order. Wrap Hebrew from its first logical letter while
-            // keeping the right-to-left positions of the glyphs on each line.
-            samples[1].reverse();
-            (sorts, samples)
+                // Shaping returns visual left-to-right order. Reverse Hebrew so wrapping
+                // proceeds from the first logical letter, then flip each Hebrew slice back
+                // to visual order when placing a line.
+                if script == 1 {
+                    raw.reverse();
+                }
+                let mut prev_bounds: Option<Rect> = None;
+                for (range, bounds) in raw {
+                    let gap_before = match prev_bounds {
+                        None => script_gap,
+                        Some(prev) if script == 0 => bounds.x0 - prev.x1,
+                        Some(prev) => prev.x0 - bounds.x1,
+                    };
+                    prev_bounds = Some(bounds);
+                    stream.push(SampleCluster {
+                        sorts: range,
+                        bounds,
+                        script,
+                        gap_before,
+                    });
+                }
+            }
+            (sorts, stream)
         });
-        let samples = [samples[0].as_slice(), samples[1].as_slice()];
-        let Some((scale, leading, lines)) =
-            fit_sidebar_sample(&samples, width, height, em, body_size, script_gap)
+        let Some((scale, lines)) =
+            fit_sidebar_sample(stream, width, height, em, body_size, script_gap)
         else {
             return;
         };
-        let first_bounds = lines[0].ink_bounds();
-        let top = if lines.len() == 1 {
-            inset + (height - first_bounds.height() * scale) / 2.0
+        let first_y1 = lines[0].ink_y1;
+        let last_y0 = lines.last().map_or(0.0, |line| line.ink_y0);
+        let first_baseline = if lines.len() == 1 {
+            inset + (height - (first_y1 - last_y0) * scale) / 2.0 + first_y1 * scale
         } else {
-            inset
+            inset + first_y1 * scale
         };
-        let first = top + first_bounds.y1 * scale;
+        let leading_px = if lines.len() == 1 {
+            0.0
+        } else {
+            let last_baseline = inset + height + last_y0 * scale;
+            (last_baseline - first_baseline) / (lines.len() - 1) as f64
+        };
         let mut painter = Painter::new(scene);
         for (index, line) in lines.into_iter().enumerate() {
-            let baseline = first + index as f64 * leading * scale;
-            let mut left = inset;
-            for (range, bounds) in line.runs.into_iter().flatten() {
-                let x = left - bounds.x0 * scale;
+            let baseline = first_baseline + index as f64 * leading_px;
+            for placed in line.placed {
+                let cluster = &stream[placed.cluster_index];
+                let x = inset + (placed.x - cluster.bounds.x0) * scale;
                 let transform = Affine::new([scale, 0.0, 0.0, -scale, x, baseline]);
-                for sort in &sorts[range] {
+                for sort in &sorts[cluster.sorts.clone()] {
                     painter
                         .fill(sort.outline.as_ref(), ink)
                         .transform(transform * Affine::translate(sort.origin.to_vec2()))
                         .draw();
                 }
-                left += (bounds.width() + script_gap) * scale;
             }
         }
     })
@@ -303,118 +325,206 @@ pub(crate) fn sidebar_basic_proof(app: &Workspace) -> impl WidgetView<Workspace>
     .dims(Dimensions::new(Dim::Stretch, Dim::Fixed(Length::ZERO)))
 }
 
-type SampleRun = (Range<usize>, Rect);
-
-#[derive(Debug, Default)]
-struct SampleLine {
-    // Latin and Hebrew keep independent horizontal origins on a shared baseline.
-    runs: [Option<SampleRun>; 2],
+#[derive(Clone, Debug)]
+struct SampleCluster {
+    sorts: Range<usize>,
+    bounds: Rect,
+    script: u8,
+    /// Natural ink gap in font units from the previous logical cluster in the same script.
+    gap_before: f64,
 }
 
-impl SampleLine {
-    fn ink_bounds(&self) -> Rect {
-        self.runs
-            .iter()
-            .flatten()
-            .map(|(_, bounds)| *bounds)
-            .reduce(|a, b| a.union(b))
-            .unwrap_or_default()
+#[derive(Clone, Copy, Debug)]
+struct PlacedSampleCluster {
+    cluster_index: usize,
+    /// Visual left ink position on the line, in font units from the left inset.
+    x: f64,
+}
+
+#[derive(Debug)]
+struct JustifiedSampleLine {
+    placed: Vec<PlacedSampleCluster>,
+    ink_y0: f64,
+    ink_y1: f64,
+}
+
+/// Natural ink gap between two consecutive logical clusters in the cycling stream.
+fn logical_gap(stream: &[SampleCluster], prev_idx: usize, next_idx: usize, script_gap: f64) -> f64 {
+    if next_idx == prev_idx + 1 && stream[next_idx].script == stream[prev_idx].script {
+        stream[next_idx].gap_before
+    } else {
+        script_gap
     }
 }
 
-fn wrap_sidebar_sample(
-    samples: &[&[SampleRun]; 2],
-    width: f64,
+/// Wrap `line_count` full lines from the cycling `stream` and justify each line edge-to-edge.
+fn layout_justified_lines(
+    stream: &[SampleCluster],
+    line_count: usize,
+    line_width: f64,
     script_gap: f64,
-    lines: &mut Vec<SampleLine>,
-) {
-    lines.clear();
-    for (script, clusters) in samples.iter().enumerate() {
-        for (range, bounds) in *clusters {
-            if let Some(line) = lines.last_mut() {
-                let occupied = line.runs[1 - script]
-                    .as_ref()
-                    .map_or(0.0, |(_, bounds)| bounds.width() + script_gap);
-                let run = &mut line.runs[script];
-                let combined = run
-                    .as_ref()
-                    .map_or(*bounds, |(_, previous)| previous.union(*bounds));
-                if occupied + combined.width() <= width {
-                    let range = run.as_ref().map_or_else(
-                        || range.clone(),
-                        |(previous, _)| {
-                            previous.start.min(range.start)..previous.end.max(range.end)
-                        },
-                    );
-                    *run = Some((range, combined));
-                    continue;
-                }
+    max_extra_gap: f64,
+) -> (Vec<JustifiedSampleLine>, usize) {
+    let mut lines = Vec::with_capacity(line_count);
+    let mut cursor = 0_usize;
+    let total = stream.len();
+    for _ in 0..line_count {
+        let mut indices = Vec::new();
+        let mut natural = 0.0;
+        loop {
+            let idx = cursor % total;
+            let cluster = &stream[idx];
+            if indices.is_empty() {
+                indices.push(idx);
+                natural = cluster.bounds.width();
+                cursor += 1;
+                continue;
             }
-            let mut line = SampleLine::default();
-            line.runs[script] = Some((range.clone(), *bounds));
-            lines.push(line);
+            let prev_idx = *indices.last().unwrap();
+            let gap = logical_gap(stream, prev_idx, idx, script_gap);
+            let candidate = natural + gap + cluster.bounds.width();
+            if candidate > line_width {
+                break;
+            }
+            indices.push(idx);
+            natural = candidate;
+            cursor += 1;
         }
+        // Build visual left-to-right order: flip each contiguous RTL (script == 1) slice.
+        let mut visual: Vec<usize> = Vec::with_capacity(indices.len());
+        let mut start = 0;
+        while start < indices.len() {
+            let script = stream[indices[start]].script;
+            let mut end = start + 1;
+            while end < indices.len() && stream[indices[end]].script == script {
+                end += 1;
+            }
+            if script == 1 {
+                visual.extend(indices[start..end].iter().rev().copied());
+            } else {
+                visual.extend_from_slice(&indices[start..end]);
+            }
+            start = end;
+        }
+        // Measure natural gaps in visual order.
+        let mut gaps = Vec::with_capacity(visual.len().saturating_sub(1));
+        let mut visual_natural = 0.0;
+        for (pos, &idx) in visual.iter().enumerate() {
+            visual_natural += stream[idx].bounds.width();
+            if pos + 1 < visual.len() {
+                let next_idx = visual[pos + 1];
+                let gap = if stream[idx].script == 0
+                    && stream[next_idx].script == 0
+                    && next_idx == idx + 1
+                {
+                    stream[next_idx].gap_before
+                } else if stream[idx].script == 1
+                    && stream[next_idx].script == 1
+                    && idx == next_idx + 1
+                {
+                    // In visual LTR order, an RTL pair sits as (later_logical, earlier_logical).
+                    stream[idx].gap_before
+                } else {
+                    script_gap
+                };
+                gaps.push(gap);
+                visual_natural += gap;
+            }
+        }
+        let extra = if gaps.is_empty() {
+            0.0
+        } else {
+            ((line_width - visual_natural).max(0.0) / gaps.len() as f64).min(max_extra_gap)
+        };
+        let mut placed = Vec::with_capacity(visual.len());
+        let mut x = 0.0;
+        let mut ink_y0 = f64::INFINITY;
+        let mut ink_y1 = f64::NEG_INFINITY;
+        for (pos, idx) in visual.into_iter().enumerate() {
+            let bounds = stream[idx].bounds;
+            ink_y0 = ink_y0.min(bounds.y0);
+            ink_y1 = ink_y1.max(bounds.y1);
+            placed.push(PlacedSampleCluster {
+                cluster_index: idx,
+                x,
+            });
+            x += bounds.width();
+            if let Some(&gap) = gaps.get(pos) {
+                x += gap + extra;
+            }
+        }
+        lines.push(JustifiedSampleLine {
+            placed,
+            ink_y0,
+            ink_y1,
+        });
     }
+    (lines, cursor)
 }
 
 fn fit_sidebar_sample(
-    samples: &[&[SampleRun]; 2],
+    stream: &[SampleCluster],
     width: f64,
     height: f64,
     em: f64,
     body_size: f64,
     script_gap: f64,
-) -> Option<(f64, f64, Vec<SampleLine>)> {
-    let mut bounds = samples
-        .iter()
-        .flat_map(|clusters| clusters.iter().map(|(_, bounds)| *bounds));
-    let first = bounds.next()?;
-    let (ink, widest) = bounds.fold((first, first.width().max(1.0)), |(ink, widest), bounds| {
-        (ink.union(bounds), widest.max(bounds.width()))
-    });
-    let leading = ink.height() + em * (LINE - 1.0);
-    let mut low = 0.0;
-    let max_scale = (width / widest).min(height / ink.height().max(1.0));
-    let mut high = max_scale;
-    let mut lines = Vec::new();
-    // Rewrap at each size. Fit the actual ink at the first and last baselines.
-    for _ in 0..16 {
-        let scale = (low + high) / 2.0;
-        wrap_sidebar_sample(samples, width / scale, script_gap, &mut lines);
-        let ink_height = leading * (lines.len() - 1) as f64 + lines[0].ink_bounds().y1
-            - lines.last()?.ink_bounds().y0;
-        if ink_height * scale <= height {
-            low = scale;
-        } else {
-            high = scale;
-        }
-    }
-    if low * em < body_size {
-        // Show a readable prefix at short heights. Each baseline must fit in full.
-        let scale = max_scale.min(2.0 * body_size / em);
-        if scale * em < SMALLEST_EM {
-            return None;
-        }
-        wrap_sidebar_sample(samples, width / scale, script_gap, &mut lines);
-        let top = lines[0].ink_bounds().y1;
-        let visible = lines
+) -> Option<(f64, Vec<JustifiedSampleLine>)> {
+    let first = stream.first()?.bounds;
+    let (ink, widest) =
+        stream
             .iter()
-            .enumerate()
-            .take_while(|(index, line)| {
-                (leading * *index as f64 + top - line.ink_bounds().y0) * scale <= height
-            })
-            .count()
-            .max(1);
-        lines.truncate(visible);
-        return Some((scale, leading, lines));
+            .skip(1)
+            .fold((first, first.width().max(1.0)), |(ink, widest), cluster| {
+                (
+                    ink.union(cluster.bounds),
+                    widest.max(cluster.bounds.width()),
+                )
+            });
+    let ink_height = ink.height().max(1.0);
+    let base_leading = ink_height + em * (LINE - 1.0);
+    let max_scale = (width / widest).min(height / ink_height);
+    if max_scale * em < SMALLEST_EM {
+        return None;
     }
-    wrap_sidebar_sample(samples, width / low, script_gap, &mut lines);
-    // Share leftover height between baselines without stretching the block too loosely.
-    let gaps = (lines.len() - 1).max(1) as f64;
-    let available_leading =
-        (height / low - lines[0].ink_bounds().y1 + lines.last()?.ink_bounds().y0) / gaps;
-    let leading = available_leading.clamp(leading, leading + em * (LINE - 1.0));
-    Some((low, leading, lines))
+    // Keep very small glyph sets at a comfortable optical size instead of giant letters.
+    let comfortable_max_em = (3.5 * body_size).max(36.0);
+    let min_scale = body_size.max(SMALLEST_EM) / em;
+    let mut max_lines = 1_usize;
+    while max_lines < 64 && (base_leading * max_lines as f64 + ink_height) * min_scale <= height {
+        max_lines += 1;
+    }
+    let mut chosen_lines = 1_usize;
+    let mut chosen_scale = max_scale;
+    for line_count in 1..=max_lines {
+        let exact_scale = height / (base_leading * (line_count - 1) as f64 + ink_height);
+        let scale = exact_scale.min(width / widest);
+        if scale * em < SMALLEST_EM {
+            break;
+        }
+        chosen_lines = line_count;
+        chosen_scale = scale;
+        let line_width = width / scale;
+        let (_, covered) =
+            layout_justified_lines(stream, line_count, line_width, script_gap, em * 0.5);
+        if covered >= stream.len() && scale * em <= comfortable_max_em {
+            break;
+        }
+    }
+    // If the width cap kept lines shorter than the available height, add lines to fill vertically.
+    while (base_leading * chosen_lines as f64 + ink_height) * chosen_scale <= height
+        && chosen_lines < 64
+    {
+        chosen_lines += 1;
+    }
+    let (lines, _) = layout_justified_lines(
+        stream,
+        chosen_lines,
+        width / chosen_scale,
+        script_gap,
+        em * 0.5,
+    );
+    Some((chosen_scale, lines))
 }
 
 /// One proof body without a second caption, divider, or scrolling area.
@@ -1065,40 +1175,72 @@ mod tests {
         let clusters: Vec<_> = (0..80)
             .map(|index| {
                 let x = index as f64 * 500.0;
-                (index..index + 1, Rect::new(x, -200.0, x + 450.0, 750.0))
+                SampleCluster {
+                    sorts: index..index + 1,
+                    bounds: Rect::new(x, -200.0, x + 450.0, 750.0),
+                    script: 0,
+                    gap_before: 50.0,
+                }
             })
             .collect();
-        let (scale, _, lines) =
-            fit_sidebar_sample(&[&clusters, &[]], 226.0, 24.0, 1024.0, 13.0, 64.0).unwrap();
+        let (scale, lines) =
+            fit_sidebar_sample(&clusters, 226.0, 24.0, 1024.0, 13.0, 64.0).unwrap();
         let [line] = lines.as_slice() else {
             panic!("the second line should be dropped: {lines:?}");
         };
-        let (range, bounds) = line.runs[0].as_ref().unwrap();
-        assert_eq!(range.start, 0);
-        assert!(range.end < clusters.len());
-        assert!(bounds.height() * scale <= 24.0);
+        assert_eq!(line.placed[0].cluster_index, 0);
+        assert!(line.placed.len() < clusters.len());
+        assert!((line.ink_y1 - line.ink_y0) * scale <= 24.0 + 1e-6);
     }
 
     #[test]
     fn sidebar_fills_the_last_latin_line_with_hebrew_before_wrapping() {
-        let latin = [(0..1, Rect::new(0.0, 0.0, 8.0, 10.0))];
-        let hebrew = [
-            (3..4, Rect::new(20.0, 0.0, 28.0, 10.0)),
-            (2..3, Rect::new(10.0, 0.0, 18.0, 10.0)),
-            (1..2, Rect::new(0.0, 0.0, 8.0, 10.0)),
+        let stream = [
+            SampleCluster {
+                sorts: 0..1,
+                bounds: Rect::new(0.0, 0.0, 8.0, 10.0),
+                script: 0,
+                gap_before: 2.0,
+            },
+            SampleCluster {
+                sorts: 3..4,
+                bounds: Rect::new(20.0, 0.0, 28.0, 10.0),
+                script: 1,
+                gap_before: 2.0,
+            },
+            SampleCluster {
+                sorts: 2..3,
+                bounds: Rect::new(10.0, 0.0, 18.0, 10.0),
+                script: 1,
+                gap_before: 2.0,
+            },
+            SampleCluster {
+                sorts: 1..2,
+                bounds: Rect::new(0.0, 0.0, 8.0, 10.0),
+                script: 1,
+                gap_before: 2.0,
+            },
         ];
-        let mut lines = Vec::new();
-        wrap_sidebar_sample(&[&latin, &hebrew], 19.0, 2.0, &mut lines);
+        let (lines, _) = layout_justified_lines(&stream, 2, 19.0, 2.0, 5.0);
         assert_eq!(lines.len(), 2);
-        assert_eq!(lines[0].runs[0].as_ref().unwrap().0, 0..1);
-        assert_eq!(lines[0].runs[1].as_ref().unwrap().0, 3..4);
-        assert!(lines[1].runs[0].is_none());
-        assert_eq!(lines[1].runs[1].as_ref().unwrap().0, 1..3);
-
-        wrap_sidebar_sample(&[&latin, &hebrew], 17.0, 2.0, &mut lines);
-        assert_eq!(lines.len(), 4);
-        assert!(lines[0].runs[1].is_none());
-        assert_eq!(lines[1].runs[1].as_ref().unwrap().0, 3..4);
+        // Line 0 fits Latin (index 0) and the first logical Hebrew glyph (index 1).
+        assert_eq!(
+            lines[0]
+                .placed
+                .iter()
+                .map(|p| p.cluster_index)
+                .collect::<Vec<_>>(),
+            vec![0, 1]
+        );
+        // Line 1 places logical Hebrew indices [2, 3] in visual RTL order [3, 2].
+        assert_eq!(
+            lines[1]
+                .placed
+                .iter()
+                .map(|p| p.cluster_index)
+                .collect::<Vec<_>>(),
+            vec![3, 2]
+        );
     }
 
     #[test]
@@ -1339,5 +1481,56 @@ mod tests {
         assert_eq!(spacing_strings('5')[0], "00500");
         assert!(spacing_strings('ב')[0].contains('ה'));
         assert!(spacing_strings('ب')[0].contains('\u{0640}'));
+    }
+
+    #[test]
+    fn sidebar_specimen_loops_and_justifies_every_line_flush() {
+        // 20 Latin clusters + 6 Hebrew clusters, simulating a mixed-script font.
+        let mut stream = Vec::new();
+        for i in 0..20 {
+            let x0 = i as f64 * 620.0;
+            stream.push(SampleCluster {
+                sorts: i..i + 1,
+                bounds: Rect::new(x0, -180.0, x0 + 540.0, 740.0),
+                script: 0,
+                gap_before: 80.0,
+            });
+        }
+        for i in 0..6 {
+            let x0 = (5 - i) as f64 * 580.0;
+            stream.push(SampleCluster {
+                sorts: (20 + i)..(21 + i),
+                bounds: Rect::new(x0, -160.0, x0 + 500.0, 700.0),
+                script: 1,
+                gap_before: 80.0,
+            });
+        }
+        let width = 220.0;
+        let height = 300.0;
+        let em = 1000.0;
+        let (scale, lines) =
+            fit_sidebar_sample(&stream, width, height, em, 12.0, em / 16.0).expect("fits");
+        assert!(lines.len() >= 4, "fills vertical box with multiple lines");
+        let total_placed: usize = lines.iter().map(|line| line.placed.len()).sum();
+        assert!(
+            total_placed > stream.len(),
+            "loops past the end of the sample so the final line has no orphan gap"
+        );
+        let line_width = width / scale;
+        for (idx, line) in lines.iter().enumerate() {
+            assert!(line.placed.len() >= 2, "line {idx} has multiple glyphs");
+            let first = line.placed.first().unwrap();
+            let last = line.placed.last().unwrap();
+            let right = last.x + stream[last.cluster_index].bounds.width();
+            assert!(
+                first.x.abs() < 1e-6,
+                "line {idx} starts flush left: {}",
+                first.x
+            );
+            assert!(
+                (right - line_width).abs() < 1e-4,
+                "line {idx} ends flush right: {right} vs {line_width}"
+            );
+        }
     }
 }

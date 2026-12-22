@@ -302,7 +302,7 @@ impl Workspace {
                     .map(|glyph| glyph.name.clone())
                     .collect()
             }
-            Mode::Graph => Vec::new(),
+            Mode::FontInfo | Mode::Graph => Vec::new(),
         };
         glyphs.sort();
         glyphs.dedup();

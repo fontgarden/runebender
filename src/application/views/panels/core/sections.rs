@@ -6,12 +6,10 @@
 use std::sync::Arc;
 
 use crate::application::controller::session::Session;
-use crate::application::design;
 use crate::application::design::recipes::{
     self, Group, Row, click,
     rows::{
-        ActionIcon, ActionItem, AxisPosition, RowButton, SliderOptions, SliderSnap, TextField,
-        Tone, section_of_with_header_height,
+        ActionIcon, ActionItem, AxisPosition, RowButton, SliderOptions, SliderSnap, TextField, Tone,
     },
     section_of,
 };
@@ -1480,12 +1478,9 @@ pub(crate) fn mark_section(app: &Workspace) -> impl WidgetView<Workspace> + use<
     .mount()
 }
 
-/// Editable Designspace structure: masters, named instances, `avar` axis maps, and bracket rules.
-pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
-    let ds = app.font.project.document_designspace()?;
-    let mut groups = Vec::new();
-
-    // 1. Masters: add interpolated master at preview location, reorder, remove.
+/// Editable Designspace master management controls for the Font Info Masters tab.
+pub(crate) fn designspace_masters_group(app: &Workspace) -> Option<Group> {
+    let _ = app.font.project.document_designspace()?;
     let active = app.font.active();
     let count = app.font.master_count();
     let master_rows = vec![
@@ -1516,9 +1511,12 @@ pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Wor
         }
         .enabled(count > 1 && active < count),
     ];
-    groups.push(Group::new("Masters", master_rows));
+    Some(Group::new("Manage Masters", master_rows))
+}
 
-    // 2. Named Instances: jump to location, add at current preview, remove.
+/// Editable Designspace named instances for the Font Info Axes & Instances tab.
+pub(crate) fn designspace_instances_group(app: &Workspace) -> Option<Group> {
+    let ds = app.font.project.document_designspace()?;
     let mut inst_rows = Vec::new();
     let inst_items: Vec<ActionItem> = ds
         .instances()
@@ -1558,9 +1556,13 @@ pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Wor
         text: "Add Instance Here".into(),
         on_click: click(Workspace::add_designspace_instance_here),
     });
-    groups.push(Group::new("Instances", inst_rows));
+    Some(Group::new("Named Instances", inst_rows))
+}
 
-    // 3. Axis avar mapping (`user=design, ...`) and Bracket Rules (`<rules>`).
+/// Editable Designspace axis `avar` mappings, `avar2` cross-axis mappings, and bracket rules.
+pub(crate) fn designspace_axes_groups(app: &Workspace) -> Option<Vec<Group>> {
+    let ds = app.font.project.document_designspace()?;
+    let mut groups = Vec::new();
     if !ds.axes().is_empty() {
         let axis_idx = app
             .inspector
@@ -1730,7 +1732,7 @@ pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Wor
             rule_rows.push(Row::ActionList(rule_items));
         }
         rule_rows.push(Row::FieldRow {
-            caption: "Bracket Rule (From · To)",
+            caption: "From · To",
             fields: [
                 TextField::new(
                     "From",
@@ -1772,14 +1774,14 @@ pub(crate) fn designspace_section(app: &Workspace) -> Option<impl WidgetView<Wor
         groups.push(Group::new("Bracket Rules", rule_rows));
     }
 
-    Some(section_of(app, "Designspace", "Designspace", groups).mount())
+    (!groups.is_empty()).then_some(groups)
 }
 
-/// Editable names, legal metadata, and design metrics for the active master.
-pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+/// Editable font identification and OS/2 metadata for the Font Info Font tab.
+pub(crate) fn font_info_identity_groups(app: &Workspace) -> Vec<Group> {
     use crate::application::state::workspace::FontInfoField as F;
     let info = &app.inspector.font_info;
-    let rows = vec![
+    let identity_rows = vec![
         Row::field(
             TextField::new(
                 "Family",
@@ -1819,35 +1821,43 @@ pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> +
             ],
             third: None,
         },
+    ];
+    let os2_rows = vec![
         Row::FieldRow {
-            caption: "",
+            caption: "Weight · Width · Vendor",
             fields: [
-                TextField::new("Ascender", "800", info.ascender.clone(), |app, v| {
-                    app.inspector.font_info.ascender = v;
+                TextField::new("Weight", "400", info.weight_class.clone(), |app, v| {
+                    app.inspector.font_info.weight_class = v;
                 })
-                .on_enter(|app, v| app.commit_font_info_field(F::Ascender, v)),
-                TextField::new("Descender", "-200", info.descender.clone(), |app, v| {
-                    app.inspector.font_info.descender = v;
+                .on_enter(|app, v| app.commit_font_info_field(F::WeightClass, v)),
+                TextField::new("Width", "5", info.width_class.clone(), |app, v| {
+                    app.inspector.font_info.width_class = v;
                 })
-                .on_enter(|app, v| app.commit_font_info_field(F::Descender, v)),
+                .on_enter(|app, v| app.commit_font_info_field(F::WidthClass, v)),
             ],
-            third: None,
+            third: Some(
+                TextField::new("Vendor", "NONE", info.vendor_id.clone(), |app, v| {
+                    app.inspector.font_info.vendor_id = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::VendorId, v)),
+            ),
         },
-        Row::FieldRow {
-            caption: "",
-            fields: [
-                TextField::new("x-height", "500", info.x_height.clone(), |app, v| {
-                    app.inspector.font_info.x_height = v;
-                })
-                .on_enter(|app, v| app.commit_font_info_field(F::XHeight, v)),
-                TextField::new("Cap", "700", info.cap_height.clone(), |app, v| {
-                    app.inspector.font_info.cap_height = v;
-                })
-                .on_enter(|app, v| app.commit_font_info_field(F::CapHeight, v)),
-            ],
-            third: None,
+        Row::Toggle {
+            caption: "Use Typo Metrics (fsSelection bit 7)".into(),
+            checked: info.use_typo_metrics,
+            on_toggle: Arc::new(Workspace::set_font_info_use_typo_metrics),
         },
     ];
+    vec![
+        Group::new("Identification", identity_rows),
+        Group::new("OS/2", os2_rows),
+    ]
+}
+
+/// Editable copyright, author, foundry, license, and description fields for the Font Info Font tab.
+pub(crate) fn font_info_legal_groups(app: &Workspace) -> Vec<Group> {
+    use crate::application::state::workspace::FontInfoField as F;
+    let info = &app.inspector.font_info;
     let legal_rows = vec![
         Row::Field {
             caption: "Copyright",
@@ -1904,54 +1914,58 @@ pub(crate) fn font_info_section(app: &Workspace) -> impl WidgetView<Workspace> +
             on_enter: Arc::new(|app, v| app.commit_font_info_field(F::Description, v)),
         },
     ];
-    section_of_with_header_height(
-        app,
-        "Font info",
-        "Font Info",
-        vec![
-            Group::new("", rows),
-            Group::new("Names & Legal", legal_rows),
-        ],
-        if matches!(app.mode, Mode::Graph) && app.collapsed.contains("Font info") {
-            design::node_section_header(&app.palette)
-        } else {
-            app.palette.layout.row_height
-        },
-    )
-    .mount()
+    vec![Group::new("Names & Legal", legal_rows)]
 }
 
-/// Editable OS/2 flags, typo, hhea, win vertical metrics, and hinting zones for the active master.
-pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+/// Editable design and OpenType vertical metrics for the active master.
+pub(crate) fn font_master_metrics_groups(app: &Workspace) -> Vec<Group> {
     use crate::application::state::workspace::FontInfoField as F;
     let info = &app.inspector.font_info;
-    let os2_rows = vec![
+    let design_rows = vec![
         Row::FieldRow {
-            caption: "OS/2 (Weight · Width · Vendor)",
+            caption: "",
             fields: [
-                TextField::new("Weight", "400", info.weight_class.clone(), |app, v| {
-                    app.inspector.font_info.weight_class = v;
+                TextField::new("Style", "Style name", info.style_name.clone(), |app, v| {
+                    app.inspector.font_info.style_name = v;
                 })
-                .on_enter(|app, v| app.commit_font_info_field(F::WeightClass, v)),
-                TextField::new("Width", "5", info.width_class.clone(), |app, v| {
-                    app.inspector.font_info.width_class = v;
+                .on_enter(|app, v| app.commit_font_info_field(F::StyleName, v)),
+                TextField::new("Italic", "0", info.italic_angle.clone(), |app, v| {
+                    app.inspector.font_info.italic_angle = v;
                 })
-                .on_enter(|app, v| app.commit_font_info_field(F::WidthClass, v)),
+                .on_enter(|app, v| app.commit_font_info_field(F::ItalicAngle, v)),
             ],
-            third: Some(
-                TextField::new("Vendor", "NONE", info.vendor_id.clone(), |app, v| {
-                    app.inspector.font_info.vendor_id = v;
-                })
-                .on_enter(|app, v| app.commit_font_info_field(F::VendorId, v)),
-            ),
+            third: None,
         },
-        Row::Toggle {
-            caption: "Use Typo Metrics (fsSelection bit 7)".into(),
-            checked: info.use_typo_metrics,
-            on_toggle: Arc::new(Workspace::set_font_info_use_typo_metrics),
+        Row::FieldRow {
+            caption: "",
+            fields: [
+                TextField::new("Ascender", "800", info.ascender.clone(), |app, v| {
+                    app.inspector.font_info.ascender = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::Ascender, v)),
+                TextField::new("Descender", "-200", info.descender.clone(), |app, v| {
+                    app.inspector.font_info.descender = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::Descender, v)),
+            ],
+            third: None,
+        },
+        Row::FieldRow {
+            caption: "",
+            fields: [
+                TextField::new("x-height", "500", info.x_height.clone(), |app, v| {
+                    app.inspector.font_info.x_height = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::XHeight, v)),
+                TextField::new("Cap", "700", info.cap_height.clone(), |app, v| {
+                    app.inspector.font_info.cap_height = v;
+                })
+                .on_enter(|app, v| app.commit_font_info_field(F::CapHeight, v)),
+            ],
+            third: None,
         },
     ];
-    let rows = vec![
+    let vertical_rows = vec![
         Row::FieldRow {
             caption: "OS/2 Typo",
             fields: [
@@ -2013,6 +2027,18 @@ pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspac
                 .on_enter(|app, v| app.commit_font_info_field(F::VheaGap, v)),
             ),
         },
+    ];
+    vec![
+        Group::new("Design Metrics", design_rows),
+        Group::new("Vertical Metrics", vertical_rows),
+    ]
+}
+
+/// Editable PostScript alignment zones and stem snaps for the active master.
+pub(crate) fn font_master_hinting_groups(app: &Workspace) -> Vec<Group> {
+    use crate::application::state::workspace::FontInfoField as F;
+    let info = &app.inspector.font_info;
+    let hinting_rows = vec![
         Row::field(
             TextField::new(
                 "Blue Values",
@@ -2046,16 +2072,7 @@ pub(crate) fn font_advanced_section(app: &Workspace) -> impl WidgetView<Workspac
             third: None,
         },
     ];
-    section_of(
-        app,
-        "Advanced",
-        "Advanced",
-        vec![
-            Group::new("OS/2", os2_rows),
-            Group::new("Metrics & Hinting", rows),
-        ],
-    )
-    .mount()
+    vec![Group::new("PostScript Hinting", hinting_rows)]
 }
 
 #[cfg(test)]

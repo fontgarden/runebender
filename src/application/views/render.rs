@@ -158,7 +158,7 @@ where
 pub(crate) fn left_column(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use xilem::core::one_of::Either;
     let panel = match app.mode {
-        Mode::Overview | Mode::Graph => Either::A(sidebar(app)),
+        Mode::Overview | Mode::FontInfo | Mode::Graph => Either::A(sidebar(app)),
         Mode::Editor(_) => Either::B(editor_nav(app)),
     };
     flex_col((panel.flex(1.0), marks_bar(app)))
@@ -255,9 +255,10 @@ where
 }
 
 pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use<> {
-    use xilem::core::one_of::{Either, OneOf3};
+    use xilem::core::one_of::{Either, OneOf4};
     crate::application::services::frame_times::context(|| match app.mode {
         Mode::Overview => "overview".into(),
+        Mode::FontInfo => "font-info".into(),
         Mode::Editor(_) => format!("editor {} {:?}", app.session.glyph_name, app.tool),
         Mode::Graph => "graph".into(),
     });
@@ -278,14 +279,15 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
     // The header shares the window ground. Each workspace column is an inset
     // panel with its own content and footer.
     let body = match app.mode {
-        Mode::Overview => OneOf3::A(overview(app)),
+        Mode::Overview => OneOf4::A(overview(app)),
+        Mode::FontInfo => OneOf4::B(super::modes::font_info::font_info_view(app)),
         // The proof view takes the canvas's place, and brings its own text,
         // so the strip under it is not shown.
         Mode::Editor(_) if app.preview.proof_view => {
-            OneOf3::B(Either::A(super::modes::proof::proof_view(app)))
+            OneOf4::C(Either::A(super::modes::proof::proof_view(app)))
         }
-        Mode::Editor(_) => OneOf3::B(Either::B(editor_pane(app))),
-        Mode::Graph => OneOf3::C(graph_pane(app)),
+        Mode::Editor(_) => OneOf4::C(Either::B(editor_pane(app))),
+        Mode::Graph => OneOf4::D(graph_pane(app)),
     };
     let body = if matches!(app.mode, Mode::Editor(_))
         && app.preview.preview_visible
@@ -315,10 +317,13 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         bottom_keyline(
             portal(sized_box(info_panel(app)).dims(Dimensions::new(Dim::Stretch, Dim::Auto)))
                 .constrain_horizontal(true)
+                .fit_height(1.0)
+                .height(Dim::FitContent)
                 .boxed(),
             pal.divider,
             pal.stroke,
         )
+        .height(Dim::FitContent)
     };
     // Every mode lets its sections take their natural height. The preview
     // fills only the space left below them and moves out of view as they grow.
@@ -993,20 +998,26 @@ mod panel_resize_tests {
             let row = strip.children()[0];
             let buttons = row.children();
             let gap = super::design::MARK_SWATCH_GAP;
-            let diameter = (super::design::DOCK_WIDTH - 9.0 * gap) / 8.0;
-            assert_eq!(strip.ctx().border_box().height(), diameter + 2.0 * gap);
+            let pad = super::design::MARK_SWATCH_PAD;
+            let diameter = crate::application::widgets::swatch_strip::swatch_diameter(
+                super::design::DOCK_WIDTH,
+                8,
+            );
+            let row_w = 8.0 * diameter + 7.0 * gap;
+            let start_x = ((super::design::DOCK_WIDTH - row_w) * 0.5).max(0.0).round();
+            assert_eq!(strip.ctx().border_box().height(), diameter + 2.0 * pad);
             assert_eq!(buttons.len(), 8);
             for (i, button) in buttons.iter().enumerate() {
                 let rect = button.ctx().border_box();
-                assert!(
-                    (rect.width() - diameter).abs() <= 1.0,
-                    "width {width}: {rect:?}, expected {diameter}"
+                assert_eq!(
+                    rect.width(),
+                    diameter,
+                    "width {width}: {rect:?}, expected exact {diameter}"
                 );
-                assert!((rect.height() - diameter).abs() <= 1.0);
-                // Measure the border box: a swatch's state ring is its border.
+                assert_eq!(rect.height(), diameter);
                 let origin = button.ctx().window_transform() * rect.origin();
-                assert!((origin.x - (gap + i as f64 * (diameter + gap))).abs() <= 1.0);
-                assert!((origin.y - (1.0 + gap)).abs() <= 1.0);
+                assert!((origin.x - (start_x + i as f64 * (diameter + gap))).abs() <= 0.5);
+                assert!((origin.y - (1.0 + pad)).abs() <= 0.5);
             }
         }
     }
@@ -2212,6 +2223,7 @@ mod rail_width_tests {
         }
 
         let mut app = workspace_for_layout();
+        app.collapsed.insert("Categories".into());
         app.collapsed.remove("Filters");
         let measure = |app: &mut crate::application::state::workspace::Workspace, height| {
             let mut ctx = context();
@@ -2295,6 +2307,84 @@ mod rail_width_tests {
             assert!(titles.iter().all(|(_, rect)| rect.x0 > 1280.0 - DOCK_WIDTH));
             assert!(titles.windows(2).all(|pair| pair[0].1.y1 < pair[1].1.y0));
         }
+    }
+
+    #[test]
+    fn inspector_scrolls_when_expanded_sections_exceed_dock_height() {
+        fn find_right_scroll_viewport(
+            widget: WidgetRef<'_, dyn Widget>,
+            min_x: f64,
+        ) -> Option<kurbo::Rect> {
+            if widget.short_type_name() == "ScrollViewport" {
+                let bounds = widget
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(widget.ctx().border_box());
+                if bounds.x0 >= min_x {
+                    return Some(bounds);
+                }
+            }
+            widget
+                .children()
+                .into_iter()
+                .find_map(|child| find_right_scroll_viewport(child, min_x))
+        }
+
+        fn find_portal_content_top(widget: WidgetRef<'_, dyn Widget>, min_x: f64) -> Option<f64> {
+            if widget.short_type_name() == "ScrollViewport" {
+                let bounds = widget
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(widget.ctx().border_box());
+                if bounds.x0 >= min_x {
+                    let portal = widget.children().into_iter().next()?;
+                    let content = portal.children().into_iter().next()?;
+                    return Some(
+                        content
+                            .ctx()
+                            .window_transform()
+                            .transform_rect_bbox(content.ctx().border_box())
+                            .y0,
+                    );
+                }
+            }
+            widget
+                .children()
+                .into_iter()
+                .find_map(|child| find_portal_content_top(child, min_x))
+        }
+
+        let mut app = workspace_for_layout();
+        app.mode = Mode::Overview;
+        for key in ["Glyph", "Kerning", "Groups", "Compare"] {
+            app.collapsed.remove(key);
+        }
+        let view = sized_box(super::app_logic(&mut app));
+        let (pod, _) = view.build(&mut context(), &mut app);
+        let dock_height = 460;
+        let mut harness = TestHarness::create_with_size(
+            crate::application::views::default_property_set(),
+            pod.new_widget,
+            (1280, dock_height),
+        );
+        let min_x = 1280.0 - DOCK_WIDTH - 20.0;
+        let viewport = find_right_scroll_viewport(harness.root_widget().as_dyn(), min_x)
+            .expect("right dock has a ScrollViewport");
+        assert!(
+            viewport.height() <= f64::from(dock_height),
+            "right dock viewport must stay clamped within the dock height, got {viewport:?}"
+        );
+        let before_y0 = find_portal_content_top(harness.root_widget().as_dyn(), min_x)
+            .expect("portal content exists");
+        let center = viewport.center();
+        harness.mouse_move(center);
+        harness.mouse_wheel(kurbo::Vec2::new(0.0, -240.0));
+        let after_y0 = find_portal_content_top(harness.root_widget().as_dyn(), min_x)
+            .expect("portal content exists after scroll");
+        assert!(
+            after_y0 < before_y0 - 20.0,
+            "right dock portal must scroll downward when sections overflow: {before_y0} -> {after_y0}"
+        );
     }
 
     fn text_inputs(widget: WidgetRef<'_, dyn Widget>, out: &mut Vec<masonry::core::WidgetId>) {

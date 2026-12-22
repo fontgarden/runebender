@@ -1649,10 +1649,11 @@ impl Workspace {
             A::Undo => self.undo_active_edit(false),
             A::Redo => self.undo_active_edit(true),
             A::Overview => {
-                if matches!(self.mode, Mode::Editor(_) | Mode::Graph) {
+                if matches!(self.mode, Mode::Editor(_) | Mode::FontInfo | Mode::Graph) {
                     self.back_to_overview();
                 }
             }
+            A::FontInfo => self.open_font_info(),
             A::BeginSpacePan => self.begin_space_pan(),
             A::EndSpacePan => self.end_space_pan(),
             A::Tool(t) => self.select_tool(t),

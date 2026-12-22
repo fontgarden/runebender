@@ -302,21 +302,29 @@ pub(crate) fn tab_strip(app: &Workspace, ground: Ground) -> impl WidgetView<Work
             on_close: closable.then(|| click(move |app| app.close_tab(index))),
         })
         .collect();
+    let mut destinations = vec![
+        TextTab {
+            name: "Font".into(),
+            selected: matches!(app.mode, Mode::Overview),
+            on_select: click(Workspace::back_to_overview),
+        },
+        TextTab {
+            name: "Info".into(),
+            selected: matches!(app.mode, Mode::FontInfo),
+            on_select: click(Workspace::open_font_info),
+        },
+    ];
+    if crate::application::controller::features::graph::VIEW_ENABLED {
+        destinations.push(TextTab {
+            name: "Graph".into(),
+            selected: matches!(app.mode, Mode::Graph),
+            on_select: click(Workspace::enter_graph_mode),
+        });
+    }
     navigation::document_tabs(
         &app.palette,
         ground,
-        (
-            TextTab {
-                name: "Font".into(),
-                selected: matches!(app.mode, Mode::Overview),
-                on_select: click(Workspace::back_to_overview),
-            },
-            crate::application::controller::features::graph::VIEW_ENABLED.then(|| TextTab {
-                name: "Graph".into(),
-                selected: matches!(app.mode, Mode::Graph),
-                on_select: click(Workspace::enter_graph_mode),
-            }),
-        ),
+        destinations,
         tabs,
         click(Workspace::new_tab),
     )

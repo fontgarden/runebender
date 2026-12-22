@@ -12,13 +12,12 @@ use crate::application::design::recipes::{
 };
 use crate::application::state::workspace::{Mode, Sort, Tool, Workspace};
 use crate::application::views::panels::glyph_editor_info::{
-    compare_section, dimensions_section, features_section, groups_section, kerning_section,
-    related_section,
+    compare_section, dimensions_section, groups_section, kerning_section, related_section,
 };
 use crate::application::views::panels::sections::{
-    axes_section, background_section, curves_section, font_advanced_section, font_info_section,
-    layers_section, mark_row, mark_section, masters_section, measure_section,
-    path_operations_section, shaping_section, transformations_section,
+    axes_section, background_section, curves_section, layers_section, mark_row, mark_section,
+    masters_section, measure_section, path_operations_section, shaping_section,
+    transformations_section,
 };
 use xilem::WidgetView;
 
@@ -561,22 +560,10 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         requested("Mark").then(|| mark_section(app)),
         requested("Shaping").then(|| shaping_section(app)),
         requested("Related").then(|| related_section(app)),
-        // One column for three sections: the panel's tuple is at
-        // Xilem's sixteen-child limit, so the overview's first
-        // three sections share a slot. Same region as the panel,
-        // so the gap between them is the panel's own.
-        (!editing).then(|| {
-            recipes::panel_stack((
-                font_info_section(app),
-                super::sections::designspace_section(app),
-                dimensions_section(app),
-                font_advanced_section(app),
-            ))
-        }),
+        (!editing).then(|| dimensions_section(app)),
         (!editing).then(|| kerning_section(app)),
         (!editing).then(|| groups_section(app)),
         (!editing).then(|| compare_section(app)),
-        (!editing).then(|| features_section(app)),
         (!editing && !nodes && !neural).then(|| super::qa::section(app).mount()),
         editing.then(|| measure_section(app)),
     )))

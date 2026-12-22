@@ -24,13 +24,13 @@ use masonry::core::{
     TextEvent, Update, UpdateCtx, Widget, WidgetMut, WidgetPod,
 };
 use masonry::imaging::Painter;
-use masonry::kurbo::{Axis, Size, Stroke};
+use masonry::kurbo::{Axis, Circle, Size, Stroke};
 use masonry::layout::{LayoutSize, LenReq, Length, SizeDef};
 use masonry::properties::{Background, BorderColor, BorderWidth, ContentColor, CornerRadius};
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewId, ViewMarker, ViewPathTracker};
-use xilem::{AnyWidgetView, Pod, ViewCtx, WidgetView};
+use xilem::{AnyWidgetView, Color, Pod, ViewCtx, WidgetView};
 
-use crate::application::design::ControlStyle;
+use crate::application::design::{ControlKind, ControlStyle};
 
 /// A control was clicked.
 #[derive(Debug, PartialEq, Eq)]
@@ -67,25 +67,51 @@ impl ControlWidget {
             return;
         }
         this.widget.style = style;
-        let face = this
-            .widget
-            .style
-            .face(this.widget.hovered, this.widget.pressed);
-        this.insert_prop(Background::Color(face.fill));
-        this.insert_prop(BorderColor {
-            color: face.outline,
-        });
-        this.insert_prop(BorderWidth {
-            width: Length::px(style.stroke()),
-        });
-        this.insert_prop(CornerRadius {
-            radius: Length::px(style.radius()),
-        });
+        if style.kind() == ControlKind::Swatch {
+            this.insert_prop(Background::Color(Color::TRANSPARENT));
+            this.insert_prop(BorderColor {
+                color: Color::TRANSPARENT,
+            });
+            this.insert_prop(BorderWidth {
+                width: Length::ZERO,
+            });
+            this.insert_prop(CornerRadius {
+                radius: Length::ZERO,
+            });
+        } else {
+            let face = this
+                .widget
+                .style
+                .face(this.widget.hovered, this.widget.pressed);
+            this.insert_prop(Background::Color(face.fill));
+            this.insert_prop(BorderColor {
+                color: face.outline,
+            });
+            this.insert_prop(BorderWidth {
+                width: Length::px(style.stroke()),
+            });
+            this.insert_prop(CornerRadius {
+                radius: Length::px(style.radius()),
+            });
+        }
         this.ctx.set_disabled(style.is_disabled());
         this.ctx.request_render();
     }
 
     fn apply_face(&self, props: &mut PropertiesMut<'_>) {
+        if self.style.kind() == ControlKind::Swatch {
+            props.insert(Background::Color(Color::TRANSPARENT));
+            props.insert(BorderColor {
+                color: Color::TRANSPARENT,
+            });
+            props.insert(BorderWidth {
+                width: Length::ZERO,
+            });
+            props.insert(CornerRadius {
+                radius: Length::ZERO,
+            });
+            return;
+        }
         let face = self.style.face(self.hovered, self.pressed);
         props.insert(Background::Color(face.fill));
         props.insert(BorderColor {
@@ -217,6 +243,42 @@ impl Widget for ControlWidget {
         _props: &PropertiesRef<'_>,
         painter: &mut Painter<'_>,
     ) {
+        if self.style.kind() == ControlKind::Swatch {
+            let rect = ctx.content_box();
+            let side = rect.width().min(rect.height());
+            let center = rect.center();
+            let ring_width = (self.style.stroke() + self.style.focus_width()) * 0.5;
+            // Keep a half-pixel margin inside the widget box so anti-aliased circle edges never
+            // flatten against the top, bottom, left, or right clip bounds.
+            let ring_radius = (side * 0.5 - ring_width * 0.5 - 0.5).max(1.0);
+            let face = self.style.face(self.hovered, self.pressed);
+            if face.fill.components[3] > 0.0 {
+                painter
+                    .fill(Circle::new(center, ring_radius), face.fill)
+                    .draw();
+            }
+            if face.outline.components[3] > 0.0 {
+                painter
+                    .stroke(
+                        Circle::new(center, ring_radius),
+                        &Stroke::new(ring_width),
+                        face.outline,
+                    )
+                    .draw();
+            }
+            if ctx.is_focus_target() {
+                let focus_w = self.style.focus_width();
+                let focus_r = (side * 0.5 - focus_w * 0.5 - 0.5).max(1.0);
+                painter
+                    .stroke(
+                        Circle::new(center, focus_r),
+                        &Stroke::new(focus_w),
+                        self.style.focus_ring(),
+                    )
+                    .draw();
+            }
+            return;
+        }
         if !ctx.is_focus_target() {
             return;
         }

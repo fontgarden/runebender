@@ -13,8 +13,8 @@ use crate::application::design::recipes::{
 use crate::application::state::workspace::Workspace;
 use xilem::WidgetView;
 
-/// Dimensions: the narrowest stem and bar of the reference glyphs.
-pub(crate) fn dimensions_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+/// Reference glyph stem and bar measurements for the active master.
+pub(crate) fn dimensions_group(app: &Workspace) -> Group {
     use runebender::analysis::dimensions::{REFERENCE_GLYPHS, stem_and_bar_project};
     let source = app.font.project.source_id(app.font.active());
     let fmt = |value: Option<i64>| value.map_or_else(|| "–".into(), |value| value.to_string());
@@ -37,13 +37,14 @@ pub(crate) fn dimensions_section(app: &Workspace) -> impl WidgetView<Workspace> 
     } else {
         Row::KeyValue(pairs)
     };
-    section_of(
-        app,
-        "Dimensions",
-        "Dimensions",
-        vec![Group::new("", vec![row])],
-    )
-    .mount()
+    Group::new("Reference Dimensions", vec![row])
+}
+
+/// Dimensions: the narrowest stem and bar of the reference glyphs.
+pub(crate) fn dimensions_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+    let mut group = dimensions_group(app);
+    group.caption = "";
+    section_of(app, "Dimensions", "Dimensions", vec![group]).mount()
 }
 
 const KERN_PAGE_SIZE: usize = 50;
@@ -957,12 +958,8 @@ fn diagnostic_jump_note(diag: &runebender::text::feature_diagnostics::FeatureDia
 }
 
 /// Features: live FEA summary, editable draft, quick-generate preview, and structured diagnostics.
-pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
+pub(crate) fn features_groups(app: &Workspace) -> Vec<Group> {
     use runebender::text::feature_diagnostics::FeatureDiagnosticSeverity;
-
-    if app.collapsed.contains("Features") {
-        return section_of(app, "Features", "Features", Vec::new()).mount();
-    }
 
     let summary = summarize_fea(&app.inspector.features_buf);
     let editor_rows = vec![
@@ -1081,7 +1078,7 @@ pub(crate) fn features_section(app: &Workspace) -> impl WidgetView<Workspace> + 
         groups.push(Group::new("Diagnostics", diag_rows));
     }
 
-    section_of(app, "Features", "Features", groups).mount()
+    groups
 }
 
 /// Related: the open glyph's components, its suffix siblings, and the

@@ -781,6 +781,7 @@ where
             .ok_or("the browser editor has no open font")?;
         let mode = match workspace.mode {
             Mode::Overview => "overview",
+            Mode::FontInfo => "font-info",
             Mode::Editor(_) => "editor",
             Mode::Graph => "graph",
         };

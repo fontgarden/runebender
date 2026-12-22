@@ -890,9 +890,9 @@ pub(crate) fn action<F: Fn(&mut Workspace) + Send + Sync + 'static>(
     ))
 }
 
-/// A glyph mark color as a round swatch: the color in its keyline, a
-/// ring inside when it is the selected glyph's mark, and a cross on the
-/// swatch that clears the mark. Hover and press show on its edge.
+/// A glyph mark color as a round swatch: every swatch keeps the exact same
+/// inner circle diameter, with a crisp centered outer ring owned by
+/// `ControlKind::Swatch` for selection, hover, and press states.
 pub(crate) fn mark_swatch<F>(
     pal: &Palette,
     color: xilem::Color,
@@ -903,72 +903,62 @@ pub(crate) fn mark_swatch<F>(
 where
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
-    use crate::application::design::{MARK_CLEAR_ICON_SIZE, MARK_SELECTED_RING_INSET};
+    use crate::application::design::MARK_SELECTED_RING_INSET;
     let clear = mark.is_none();
     let label = mark.map_or_else(
         || "Clear glyph mark".to_owned(),
         |name| format!("Mark {name}"),
     );
-    let outline = if clear {
-        pal.divider
-    } else {
-        pal.field_outline
-    };
-    let selected_ring = pal.text;
-    let clear_ink = pal.editor_control_ink();
+    let clear_fill = pal.button;
+    let clear_ink = pal.text_muted;
     let line = pal.stroke;
-    let key = (
-        color,
-        selected,
-        clear,
-        outline,
-        selected_ring,
-        clear_ink,
-        line,
-    );
+    let emphasis = pal.stroke_emphasis;
+    let key = (color, clear, clear_fill, clear_ink, line, emphasis);
     let face = sized_box(
         keyed_canvas(key, move |_, scene, size| {
             use masonry::imaging::Painter;
-            use masonry::kurbo::{Circle, Rect, Stroke as Pen};
+            use masonry::kurbo::{Cap, Circle, Line, Stroke as Pen};
             let mut painter = Painter::new(scene);
-            let center = (size.width / 2.0, size.height / 2.0);
-            let outer_r = (size.width.min(size.height) / 2.0 - line).max(1.0);
-            let dot_r = if selected {
-                // Crisp outer selection ring separated from the color dot by a clean panel gap.
+            let side = size.width.min(size.height);
+            let center = (size.width * 0.5, size.height * 0.5);
+            let ring_width = (line + emphasis) * 0.5;
+            let ring_inner = side * 0.5 - ring_width - 0.5;
+            let dot_r = (ring_inner - MARK_SELECTED_RING_INSET).max(1.0);
+            if clear {
+                // Use the exact same solid disc geometry as the color dots so the clear swatch
+                // never forms a double-ring bullseye when selected.
+                painter.fill(Circle::new(center, dot_r), clear_fill).draw();
+                let arm = (dot_r * 0.38).max(2.0);
+                let cross = Pen::new(ring_width).with_caps(Cap::Round);
                 painter
                     .stroke(
-                        Circle::new(center, outer_r - line / 2.0),
-                        &Pen::new(line),
-                        selected_ring,
+                        Line::new(
+                            (center.0 - arm, center.1 - arm),
+                            (center.0 + arm, center.1 + arm),
+                        ),
+                        &cross,
+                        clear_ink,
                     )
                     .draw();
-                (outer_r - MARK_SELECTED_RING_INSET).max(1.0)
+                painter
+                    .stroke(
+                        Line::new(
+                            (center.0 + arm, center.1 - arm),
+                            (center.0 - arm, center.1 + arm),
+                        ),
+                        &cross,
+                        clear_ink,
+                    )
+                    .draw();
             } else {
-                (outer_r - line).max(1.0)
-            };
-            painter.fill(Circle::new(center, dot_r), color).draw();
-            painter
-                .stroke(
-                    Circle::new(center, dot_r - line / 2.0),
-                    &Pen::new(line),
-                    outline,
-                )
-                .draw();
-            if clear {
-                let r = MARK_CLEAR_ICON_SIZE / 2.0;
-                icon_paint::paint(
-                    &mut painter.as_dyn(),
-                    "close",
-                    Rect::new(center.0 - r, center.1 - r, center.0 + r, center.1 + r),
-                    clear_ink,
-                );
+                painter.fill(Circle::new(center, dot_r), color).draw();
             }
         })
         .alt_text(label),
     )
     .dims(Dimensions::new(Dim::Stretch, Dim::Stretch));
     button(
-        ControlStyle::new(pal, ControlKind::Swatch),
+        ControlStyle::new(pal, ControlKind::Swatch).selected(pal, selected),
         crate::application::widgets::swatch_strip::swatch_face(face),
         on_click,
     )

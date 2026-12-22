@@ -194,8 +194,7 @@ pub(crate) fn marks_bar(app: &Workspace) -> impl WidgetView<Workspace, Widget: S
             crate::application::widgets::swatch_strip::swatch_strip(
                 flex_row(swatches)
                     .cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .gap(Length::px(MARK_SWATCH_GAP))
-                    .padding(Length::px(MARK_SWATCH_GAP)),
+                    .gap(Length::px(MARK_SWATCH_GAP)),
                 count,
             ),
         ))
@@ -315,7 +314,7 @@ pub(crate) fn status(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let text = match app.mode {
         // The readout shows the document at rest; transient notes still
         // replace this empty string below when an action has something to say.
-        Mode::Overview | Mode::Editor(_) => String::new(),
+        Mode::Overview | Mode::FontInfo | Mode::Editor(_) => String::new(),
         Mode::Graph => app
             .graph
             .open

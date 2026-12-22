@@ -340,6 +340,7 @@ impl Workspace {
             cells,
             interp_preview_cache: std::cell::RefCell::new(None),
             mode,
+            font_info_tab: crate::application::state::workspace::FontInfoTab::Font,
             selected: open.or(first),
             multi_selected: Arc::new(std::collections::HashSet::new()),
             history_views: std::collections::BTreeMap::default(),
@@ -371,7 +372,6 @@ impl Workspace {
                     options.collapsed.iter().cloned().map(Cow::Owned).collect();
                 set.extend(
                     [
-                        "Categories",
                         "Global Scripts",
                         "Filters",
                         "Sidebar Waterfall",

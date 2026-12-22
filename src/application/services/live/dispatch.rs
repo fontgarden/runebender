@@ -621,7 +621,7 @@ impl Workspace {
             "document_epoch": self.live.as_ref().map(|server| server.document_epoch()),
             "document_revision": project.document_revision(),
             "source_id": project.source_id(project.active_source_index()).map(|source| source.0),
-            "mode": match self.mode { Mode::Overview => "overview", Mode::Editor(_) => "editor", Mode::Graph => "graph" },
+            "mode": match self.mode { Mode::Overview => "overview", Mode::FontInfo => "font-info", Mode::Editor(_) => "editor", Mode::Graph => "graph" },
             "tab_id": self.tabs.get(self.active_tab).map(|tab| tab.text_context_id.to_string()),
             "glyph": glyph.map(|_| &self.session.glyph_name),
             "glyph_id": glyph.map(|glyph| glyph.id().to_wire()),

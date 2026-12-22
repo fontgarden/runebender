@@ -50,14 +50,20 @@ impl<W: Widget> Widget for SwatchStrip<W> {
         }
     }
     fn layout(&mut self, ctx: &mut LayoutCtx<'_>, _: &PropertiesRef<'_>, size: Size) {
-        let child_size = if self.count == 0 {
-            size
-        } else {
-            let width = size.width.min(crate::application::design::DOCK_WIDTH);
-            Size::new(width, strip_height(width, self.count))
-        };
-        ctx.run_layout(&mut self.child, child_size);
-        ctx.place_child(&mut self.child, Point::ORIGIN);
+        if self.count == 0 {
+            ctx.run_layout(&mut self.child, size);
+            ctx.place_child(&mut self.child, Point::ORIGIN);
+            ctx.derive_baselines(&self.child);
+            return;
+        }
+        let width = size.width.min(crate::application::design::DOCK_WIDTH);
+        let diameter = swatch_diameter(width, self.count);
+        let gap = crate::application::design::MARK_SWATCH_GAP;
+        let pad = crate::application::design::MARK_SWATCH_PAD;
+        let row_w = diameter * self.count as f64 + gap * self.count.saturating_sub(1) as f64;
+        let origin_x = ((width - row_w) * 0.5).max(0.0).round();
+        ctx.run_layout(&mut self.child, Size::new(row_w, diameter));
+        ctx.place_child(&mut self.child, Point::new(origin_x, pad));
         ctx.derive_baselines(&self.child);
     }
     fn paint(
@@ -76,10 +82,24 @@ impl<W: Widget> Widget for SwatchStrip<W> {
     }
 }
 
-fn strip_height(width: f64, count: usize) -> f64 {
+/// Exact even integer diameter for every swatch in a strip so circles center cleanly.
+pub(crate) fn swatch_diameter(width: f64, count: usize) -> f64 {
     let width = width.min(crate::application::design::DOCK_WIDTH);
     let gap = crate::application::design::MARK_SWATCH_GAP;
-    ((width - gap * (count + 1) as f64) / count.max(1) as f64).max(1.0) + 2.0 * gap
+    let pad = crate::application::design::MARK_SWATCH_PAD;
+    let available = width - 2.0 * pad - gap * count.saturating_sub(1) as f64;
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "bounded positive swatch diameter in logical pixels"
+    )]
+    let raw = (available / count.max(1) as f64).floor().max(16.0) as i64;
+    // Snap down to an even integer so the circle center lands on whole logical pixels.
+    let even = (raw & !1).max(16);
+    even as f64
+}
+
+fn strip_height(width: f64, count: usize) -> f64 {
+    swatch_diameter(width, count) + 2.0 * crate::application::design::MARK_SWATCH_PAD
 }
 
 pub(crate) struct SwatchStripView<V>(V, usize);

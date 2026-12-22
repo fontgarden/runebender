@@ -30,6 +30,7 @@ impl Workspace {
             match app.mode {
                 Mode::Editor(_) => "Editor",
                 Mode::Overview => "Overview",
+                Mode::FontInfo => "Font Info",
                 Mode::Graph => "Graph",
             }
         };

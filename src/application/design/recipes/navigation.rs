@@ -298,7 +298,7 @@ pub(crate) struct DocumentTab {
 pub(crate) fn document_tabs(
     pal: &Palette,
     ground: Ground,
-    destinations: (TextTab, Option<TextTab>),
+    destinations: Vec<TextTab>,
     tabs: Vec<DocumentTab>,
     on_new: Click,
 ) -> impl WidgetView<Workspace> + use<> {
@@ -331,6 +331,7 @@ pub(crate) fn document_tabs(
             Dim::Fixed(Length::px(HEADER_TAB_HEIGHT)),
         ))
     };
+    let destinations: Vec<_> = destinations.into_iter().map(tab_chip).collect();
     let tabs: Vec<_> = tabs
         .into_iter()
         .map(|document| {
@@ -345,12 +346,10 @@ pub(crate) fn document_tabs(
             )
         })
         .collect();
-    let (first, second) = destinations;
     row(
         Region::Inline,
         (
-            tab_chip(first),
-            second.map(tab_chip),
+            row(Region::Inline, destinations),
             row(Region::Inline, tabs),
             icon_chip("plus", "New tab", on_new),
         ),

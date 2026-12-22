@@ -66,13 +66,13 @@ fn frame_budget_report() {
             cost("measure", || sections::measure_section(app));
             cost("preview request", || app.font.preview_font());
         } else {
-            cost("font info", || sections::font_info_section(app));
+            cost("font info", || {
+                crate::application::views::modes::font_info::font_info_view(app)
+            });
             cost("dimensions", || glyph_editor_info::dimensions_section(app));
-            cost("font advanced", || sections::font_advanced_section(app));
             cost("kerning", || glyph_editor_info::kerning_section(app));
             cost("groups", || glyph_editor_info::groups_section(app));
             cost("compare", || glyph_editor_info::compare_section(app));
-            cost("features", || glyph_editor_info::features_section(app));
             cost("filtered cells", || app.filtered_cells());
         }
     }

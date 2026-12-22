@@ -38,6 +38,7 @@ pub(crate) enum AppAction {
     Undo,
     Redo,
     Overview,
+    FontInfo,
     Tool(Tool),
     /// Hold Space to pan in a chrome-free filled preview.
     BeginSpacePan,

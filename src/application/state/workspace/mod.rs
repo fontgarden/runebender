@@ -662,6 +662,8 @@ pub(crate) struct Workspace {
     /// The canvas compares the outline by pointer, so the same inputs must give the same `Arc`.
     pub(crate) interp_preview_cache: std::cell::RefCell<Option<InterpPreview>>,
     pub(crate) mode: Mode,
+    /// Active tab in the center-panel Font Info view.
+    pub(crate) font_info_tab: FontInfoTab,
     pub(crate) selected: Option<usize>,
     pub(crate) multi_selected: Arc<std::collections::HashSet<usize>>,
     /// Presentation associated with stable history handles; Project owns replay and ordering.
@@ -1390,10 +1392,22 @@ impl xilem::AppState for AppState {
 pub(crate) enum Mode {
     /// The glyph grid.
     Overview,
+    /// The tabbed center-panel Font Info workspace.
+    FontInfo,
     /// The editor, on the glyph at this index.
     Editor(usize),
     /// The nodes canvas: the open `.graph.json` as boxes and wires.
     Graph,
+}
+
+/// Which tab is active inside [`Mode::FontInfo`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum FontInfoTab {
+    #[default]
+    Font,
+    Masters,
+    Axes,
+    Features,
 }
 
 /// One editing tab: a parked session and the tool it was left on.

@@ -178,7 +178,7 @@ impl Entry {
             A::Redo if app.preview.proof_view && app.review.pencil => false,
             A::Undo => match app.mode {
                 Mode::Editor(_) => app.can_editor_history_step(false),
-                Mode::Overview => app.can_overview_history_step(false),
+                Mode::Overview | Mode::FontInfo => app.can_overview_history_step(false),
                 Mode::Graph => {
                     graph::controls::live_graph_can_step(app, false)
                         || app.can_overview_history_step(false)
@@ -186,7 +186,7 @@ impl Entry {
             },
             A::Redo => match app.mode {
                 Mode::Editor(_) => app.can_editor_history_step(true),
-                Mode::Overview => app.can_overview_history_step(true),
+                Mode::Overview | Mode::FontInfo => app.can_overview_history_step(true),
                 Mode::Graph => {
                     graph::controls::live_graph_can_step(app, true)
                         || app.can_overview_history_step(true)
@@ -277,6 +277,7 @@ impl Entry {
             | A::OpenFontFolder
             | A::SaveAs
             | A::Overview
+            | A::FontInfo
             | A::Tool(_)
             | A::BeginSpacePan
             | A::EndSpacePan
@@ -356,6 +357,7 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("File", "Save", Some("CmdOrCtrl+S"), A::Save),
         item("File", "Save As…", Some("CmdOrCtrl+Shift+S"), A::SaveAs),
         item("File", "Revert to Saved…", None, A::RevertToSaved),
+        item("File", "Font Info…", Some("CmdOrCtrl+I"), A::FontInfo),
         item("File", "Export…", Some("CmdOrCtrl+Alt+E"), A::ExportFont),
         #[cfg(target_arch = "wasm32")]
         item("File", "Export WOFF2…", None, A::ExportWoff2),

@@ -149,7 +149,7 @@ impl Workspace {
                 }
                 let glyph = match self.mode {
                     Mode::Editor(_) => Some(self.session.glyph_name.as_str()),
-                    Mode::Overview => self
+                    Mode::Overview | Mode::FontInfo => self
                         .selected
                         .and_then(|index| self.font.glyphs.get(index))
                         .map(|glyph| glyph.name.as_str()),
