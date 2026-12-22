@@ -2460,6 +2460,7 @@ fn merge_glyph_from_project(
         && let Some(layer) = project.document_layer(glyph_name, &origin_master.layer_id)
     {
         update_glyph_unicodes(layer, &mut glyph.unicodes);
+        glyph.mark_color = layer.mark_color().ok().flatten().map(mark_color_to_hex);
         let orig_eval = lilufo::evaluate_glyph(eval_base_doc, style_key, glyph_name, &origin_loc);
         let needs_update = match &orig_eval {
             Ok(eval) => !layer_matches_evaluated(layer, &orig_contours_before, eval),
@@ -2512,11 +2513,21 @@ fn merge_glyph_from_project(
                 .unwrap_or(false)
         });
 
+        let sample_mark_override = sample_mark_color_override(
+            layer.mark_color().ok().flatten().map(mark_color_to_hex),
+            glyph.mark_color.as_deref(),
+        );
+
         if let Some(sample_idx) = matching_idx {
-            if !layer_changed && !origin_topology_changed {
+            let mark_color_changed = glyph.samples[sample_idx].mark_color != sample_mark_override;
+            if !layer_changed && !origin_topology_changed && !mark_color_changed {
                 continue;
             }
             let sample = &mut glyph.samples[sample_idx];
+            sample.mark_color = sample_mark_override;
+            if !layer_changed && !origin_topology_changed {
+                continue;
+            }
             let is_sparse_only = sample.deltas.is_some()
                 && sample.contours.is_empty()
                 && sample.width.is_none()
@@ -2564,7 +2575,7 @@ fn merge_glyph_from_project(
                     Some(&sample.contours),
                 )?;
             }
-        } else if layer_changed {
+        } else if layer_changed || sample_mark_override.is_some() {
             let base_id = sanitize_identifier(&master.label, "sample");
             let mut sample_id = base_id.clone();
             let mut suffix = 1_usize;
@@ -2585,6 +2596,7 @@ fn merge_glyph_from_project(
                 anchors: anchors_from_layer(layer),
                 components: sample_components_from_layer(layer, &glyph.origin.components, None),
                 contours,
+                mark_color: sample_mark_override,
                 deltas: None,
                 extensions: BTreeMap::new(),
             });
@@ -2653,6 +2665,11 @@ fn build_new_glyph_from_project(
             sample_id = format!("{base_id}_{suffix}");
             suffix += 1;
         }
+        let origin_mark_color = origin_layer.mark_color().ok().flatten().map(mark_color_to_hex);
+        let sample_mark_color = sample_mark_color_override(
+            layer.mark_color().ok().flatten().map(mark_color_to_hex),
+            origin_mark_color.as_deref(),
+        );
         samples.push(Sample {
             id: sample_id,
             at: location_spec_for(&master.user_loc, axes_doc),
@@ -2664,6 +2681,7 @@ fn build_new_glyph_from_project(
             anchors: anchors_from_layer(layer),
             components: sample_components_from_layer(layer, &origin.components, None),
             contours,
+            mark_color: sample_mark_color,
             deltas: None,
             extensions: BTreeMap::new(),
         });
@@ -2691,7 +2709,7 @@ fn build_new_glyph_from_project(
         export: true,
         sort_key: None,
         status: GlyphStatus::Draft,
-        mark_color: None,
+        mark_color: origin_layer.mark_color().ok().flatten().map(mark_color_to_hex),
         note: None,
         local_axes: Vec::new(),
         origin,
@@ -2702,6 +2720,31 @@ fn build_new_glyph_from_project(
         proposals: BTreeMap::new(),
         extensions: BTreeMap::new(),
     })
+}
+
+fn mark_color_to_hex(color: crate::font::model::glyph_metadata::MarkColor) -> String {
+    let ch = |v: f64| -> u8 { (v.clamp(0.0, 1.0) * 255.0).round() as u8 };
+    let r = ch(color.red);
+    let g = ch(color.green);
+    let b = ch(color.blue);
+    let a = ch(color.alpha);
+    if a == 255 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
+}
+
+fn sample_mark_color_override(
+    sample_color: Option<String>,
+    origin_color: Option<&str>,
+) -> Option<String> {
+    match (sample_color.as_deref(), origin_color) {
+        (Some(s), Some(o)) if s.eq_ignore_ascii_case(o) => None,
+        (None, None) => None,
+        (Some(s), _) => Some(s.to_owned()),
+        (None, Some(_)) => Some(String::new()),
+    }
 }
 
 fn variation_sequences_for_glyph(lib: &plist::Dictionary, glyph_name: &str) -> Vec<[String; 2]> {
@@ -4812,6 +4855,11 @@ fn build_export_glyph(
             sample_id = format!("{base_id}_{suffix}");
             suffix += 1;
         }
+        let origin_mark_color = origin_layer.mark_color().ok().flatten().map(mark_color_to_hex);
+        let sample_mark_color = sample_mark_color_override(
+            layer.mark_color().ok().flatten().map(mark_color_to_hex),
+            origin_mark_color.as_deref(),
+        );
         samples.push(Sample {
             id: sample_id,
             at: location_spec_for(&master.user_loc, axes_doc),
@@ -4823,6 +4871,7 @@ fn build_export_glyph(
             anchors: anchors_from_layer(layer),
             components: sample_components_from_layer(layer, &origin.components, None),
             contours,
+            mark_color: sample_mark_color,
             deltas: None,
             extensions: BTreeMap::new(),
         });
@@ -4847,7 +4896,7 @@ fn build_export_glyph(
         export,
         sort_key: None,
         status,
-        mark_color: None,
+        mark_color: origin_layer.mark_color().ok().flatten().map(mark_color_to_hex),
         note: None,
         local_axes: Vec::new(),
         origin,
