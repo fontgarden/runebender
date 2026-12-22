@@ -1019,7 +1019,7 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
         Row::InlineField(
             TextField::new(
                 "Stroke",
-                "",
+                "w[,h,°,pos]",
                 app.inspector.stroke_buf.clone(),
                 |app, value| app.inspector.stroke_buf = value,
             )
@@ -1028,6 +1028,19 @@ pub(crate) fn path_operations_section(app: &Workspace) -> impl WidgetView<Worksp
                 app.command_expand_stroke();
             }),
         ),
+        Row::ButtonRow([
+            if app
+                .session
+                .current_layer()
+                .is_some_and(|layer| !layer.contour_strokes().is_empty())
+                && app.inspector.stroke_buf.trim().is_empty()
+            {
+                RowButton::new("Clear Stroke", Workspace::command_clear_live_stroke)
+            } else {
+                RowButton::new("Live Stroke", Workspace::command_set_live_stroke)
+            },
+            RowButton::new("Expand Stroke", Workspace::command_expand_stroke),
+        ]),
         Row::InlineField(
             TextField::new(
                 "Offset ±",

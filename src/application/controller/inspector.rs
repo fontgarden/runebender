@@ -2972,13 +2972,9 @@ impl Workspace {
             .parse::<f64>()
             .ok()
             .filter(|v| v.is_finite() && *v != 0.0 && v.abs() <= 200.0);
-        let stroke = self
-            .inspector
-            .stroke_buf
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 400.0);
+        let stroke = runebender::font::model::contour_strokes::parse_stroke_input(
+            &self.inspector.stroke_buf,
+        );
         if offset.is_none() && stroke.is_none() {
             return None;
         }
@@ -2996,12 +2992,12 @@ impl Workspace {
             for p in runebender::outline::effects::offset_paths(&contours, delta)? {
                 combined.extend(p.elements().iter().copied());
             }
-        } else if let Some(width) = stroke {
-            for c in &contours {
-                for p in runebender::outline::effects::expanded_stroke_paths(c, width) {
-                    combined.extend(p.elements().iter().copied());
-                }
-            }
+        } else if let Some(style) = stroke {
+            let refs: Vec<(
+                &kurbo::BezPath,
+                Option<&runebender::outline::effects::StrokeStyle>,
+            )> = contours.iter().map(|c| (c, Some(&style))).collect();
+            combined = runebender::outline::effects::expand_and_merge_strokes(&refs, false);
         }
         (!combined.is_empty()).then(|| Arc::new(combined))
     }

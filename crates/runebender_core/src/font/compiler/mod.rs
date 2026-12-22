@@ -529,6 +529,7 @@ impl CompiledFont {
         } else if smart_components {
             varc::flatten_components(&mut font)?;
         }
+        source::expand_live_strokes(&mut font)?;
         source::decompose_corner_components(&mut font)?;
         let features = std::mem::take(&mut font.features);
         let names = font
@@ -781,6 +782,7 @@ impl Project {
         let mut font = self.source_snapshot_with_features(feature_text, true)?;
         self.propagate_component_anchors(&mut font);
         self.bake_hoi_snapshot(&mut font, HoiBakeOptions::default())?;
+        source::expand_live_strokes(&mut font)?;
         source::decompose_corner_components(&mut font)?;
         Ok(font)
     }
@@ -1021,6 +1023,11 @@ impl Project {
                 Vec<super::model::corner_components::CornerComponent>,
             >,
         > = std::collections::BTreeMap::new();
+        let mut contour_strokes: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<String, Vec<super::model::contour_strokes::ContourStroke>>,
+        > = std::collections::BTreeMap::new();
+        let default_stroke = self.document_default_stroke();
         for glyph in &mut font.glyphs.0 {
             if let Some(name) = format.and_then(|source| source.production_name(&glyph.name)) {
                 glyph.production_name = Some(name.into());
@@ -1044,12 +1051,19 @@ impl Project {
                     let height = view.height();
                     let vertical_origin = view.vertical_origin();
                     let corners = view.corner_components();
+                    let strokes = view.contour_strokes();
                     vertical::set_layer_metrics(layer, height, vertical_origin)?;
                     if !corners.is_empty() {
                         corner_components
                             .entry(glyph_name.clone())
                             .or_default()
                             .insert(key.clone(), corners);
+                    }
+                    if !strokes.is_empty() {
+                        contour_strokes
+                            .entry(glyph_name.clone())
+                            .or_default()
+                            .insert(key.clone(), strokes);
                     }
                     if let Some(location) = sparse {
                         layer.location = Some(location.clone());
@@ -1089,6 +1103,7 @@ impl Project {
             }
         }
         source::attach_corner_components(&mut font, &corner_components)?;
+        source::attach_contour_strokes(&mut font, &contour_strokes, default_stroke.as_ref())?;
         if self.variable.glyphs.values().any(|glyph| {
             glyph
                 .layers

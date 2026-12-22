@@ -185,6 +185,25 @@ impl<'a> LayerView<'a> {
         crate::font::model::corner_components::CornerComponent::from_lib(&self.preserved.lib)
     }
 
+    /// Live contour strokes attached to contours on this layer.
+    pub fn contour_strokes(self) -> Vec<crate::font::model::contour_strokes::ContourStroke> {
+        crate::font::model::contour_strokes::ContourStroke::from_lib(&self.preserved.lib)
+    }
+
+    /// Resolve attached live contour strokes against an optional font/style default stroke.
+    pub fn resolved_contour_strokes(
+        self,
+        default_stroke: Option<&crate::outline::effects::StrokeStyle>,
+    ) -> std::collections::BTreeMap<usize, crate::outline::effects::StrokeStyle> {
+        self.contour_strokes()
+            .into_iter()
+            .filter_map(|item| {
+                item.resolve_with_style(default_stroke)
+                    .map(|style| (item.contour_index, style))
+            })
+            .collect()
+    }
+
     /// Unicode scalar values attached to this glyph layer.
     pub fn codepoints(self) -> impl Iterator<Item = char> + 'a {
         self.preserved.codepoints.iter().copied()

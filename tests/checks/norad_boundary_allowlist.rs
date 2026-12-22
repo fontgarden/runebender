@@ -32,7 +32,6 @@ const ALLOWED_BOUNDARIES: &[&str] = &[
     "formats/foreign.rs",
     "formats/glyphs_export.rs",
     "formats/glyphs_import.rs",
-    "formats/icon_ufo.rs",
     "formats/image_trace.rs",
     "formats/metadata/lib_keys.rs",
     "formats/metadata/metaballs.rs",

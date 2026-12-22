@@ -1,0 +1,49 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "flip-v": {
+      "unicodes": ["U+E00D"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "axis_t",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [648, 384]], ["L", "p1", [576, 384]]]
+          },
+          {
+            "id": "axis_m",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [432, 384]], ["L", "p1", [336, 384]]]
+          },
+          {
+            "id": "axis_b",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [192, 384]], ["L", "p1", [120, 384]]]
+          },
+          {
+            "id": "left_solid",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [["M", "p0", [576, 504]], ["L", "p1", [384, 672]], ["L", "p2", [192, 504]], ["Z"]]
+          },
+          {
+            "id": "right_stroke",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [["M", "p0", [552, 264]], ["L", "p1", [384, 120]], ["L", "p2", [216, 264]], ["Z"]],
+            "stroke": {"inherit": true}
+          }
+        ]
+      }
+    }
+  }
+}

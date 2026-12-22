@@ -1,0 +1,46 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "coordinate-grid": {
+      "unicodes": ["U+E003"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "outer",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [
+              ["M", "b0", [168, 120]],
+              ["L", "b1", [600, 120]],
+              ["C", "r0", [626.51, 120], [648, 141.49], [648, 168]],
+              ["L", "r1", [648, 600]],
+              ["C", "t0", [648, 626.51], [626.51, 648], [600, 648]],
+              ["L", "t1", [168, 648]],
+              ["C", "l0", [141.49, 648], [120, 626.51], [120, 600]],
+              ["L", "l1", [120, 168]],
+              ["ZC", [120, 141.49], [141.49, 120]]
+            ],
+            "stroke": {"inherit": true}
+          },
+          {
+            "id": "v",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [384, 120]], ["L", "p1", [384, 648]]]
+          },
+          {
+            "id": "h",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [120, 384]], ["L", "p1", [648, 384]]]
+          }
+        ]
+      }
+    }
+  }
+}

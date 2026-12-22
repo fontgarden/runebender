@@ -153,19 +153,18 @@ fn shapes_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
 /// buttons, where the open one takes the panel's face and the others stay dimmer.
 fn rail_tabs(app: &Workspace, editing: bool) -> impl WidgetView<Workspace> + use<> {
     let tabs = [
-        Some(("hyperpen", Rail::Glyphs, false)),
-        editing.then_some(("shapes", Rail::Shapes, true)),
-        Some(("glyph-grid", Rail::Proof, false)),
-        Some(("invert", Rail::LocalAi, false)),
-        Some(("text", Rail::Chat, true)),
-        Some(("save", Rail::Scripts, true)),
+        Some(("hyperpen", Rail::Glyphs)),
+        editing.then_some(("shapes", Rail::Shapes)),
+        Some(("glyph-grid", Rail::Proof)),
+        Some(("invert", Rail::LocalAi)),
+        Some(("text", Rail::Chat)),
+        Some(("save", Rail::Scripts)),
     ]
     .into_iter()
     .flatten()
-    .map(|(icon, rail, fills_frame)| navigation::IconTab {
+    .map(|(icon, rail)| navigation::IconTab {
         icon,
         name: rail_name(rail, editing),
-        fills_frame,
         selected: app.rail == rail
             || (!editing && app.rail == Rail::Shapes && rail == Rail::Glyphs),
         on_select: click(move |app| app.rail = rail),

@@ -1,0 +1,42 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "knife": {
+      "unicodes": ["U+E013"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "blade",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [
+              ["M", "tip", [120, 144]],
+              ["C", "belly", [216, 144], [336, 192], [408, 288]],
+              ["L", "collar", [456, 336]],
+              ["L", "spine", [360, 432]],
+              ["L", "back_tip", [120, 144]]
+            ]
+          },
+          {
+            "id": "handle",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [408, 384]], ["L", "p1", [624, 600]]]
+          },
+          {
+            "id": "cut_r",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [432, 144]], ["L", "p1", [624, 144]]]
+          }
+        ]
+      }
+    }
+  }
+}

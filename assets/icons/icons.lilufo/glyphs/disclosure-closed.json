@@ -1,0 +1,21 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "disclosure-closed": {
+      "unicodes": ["U+E005"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "tri",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [["M", "p0", [288, 552]], ["L", "p1", [504, 384]], ["L", "p2", [288, 216]], ["Z"]]
+          }
+        ]
+      }
+    }
+  }
+}

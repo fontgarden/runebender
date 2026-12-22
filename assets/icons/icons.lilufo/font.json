@@ -1,0 +1,10 @@
+{
+  "format": "lilufo",
+  "format_version": "0.1",
+  "family_name": "Runebender Icons",
+  "upm": 1024,
+  "sharding": "per_glyph",
+  "version": [1, 0],
+  "license": {"spdx": "Apache-2.0"},
+  "names": {"designer": "Runebender Authors", "manufacturer": "Runebender"}
+}

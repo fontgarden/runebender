@@ -218,8 +218,6 @@ pub(crate) const GRID_CELL_SHADOW_OFFSET: f64 = 2.0;
 /// Selected glyph-grid tiles sit one pixel farther above the grid ground.
 pub(crate) const GRID_CELL_SELECTED_SHADOW_OFFSET: f64 = 3.0;
 pub(crate) const RAIL_TAB_ICON: f64 = 14.0;
-/// Rail icons whose ink fills their whole frame draw smaller to match inset icons.
-pub(crate) const RAIL_TAB_ICON_FULL_FRAME: f64 = 12.0;
 /// Initial proof drawing height, excluding its single top divider.
 /// Proof appearance controls live in the footer; text and shaping in the inspector.
 pub(crate) const PROOF_STRIP_HEIGHT: f64 = 140.0;
@@ -257,9 +255,6 @@ pub(crate) const HEADER_TAB_TEXT_INSET: f64 = 6.0;
 pub(crate) const HEADER_TAB_ICON_WIDTH: f64 = 24.0;
 /// The width of a canvas scroll thumb; its ends are fully round.
 pub(crate) const SCROLL_THUMB_WIDTH: f64 = 4.0;
-/// Line width of stroked icons from the icon UFO. Icons are drawn on a
-/// 16 px grid where 1.5 px matches the weight of the filled icons.
-pub(crate) const ICON_STROKE: f64 = 1.5;
 /// A glyph's mark shown as a small tile in a list row.
 pub(crate) const MARK_DOT_SIZE: f64 = 12.0;
 /// A small inline symbol inside a control: close, add, delete.

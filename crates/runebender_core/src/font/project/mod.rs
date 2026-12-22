@@ -1416,6 +1416,40 @@ impl Project {
         self.document_layer(name, layer)?.smart_component_pole()
     }
 
+    /// Font/style default live stroke specification, if declared in the `DesignSpace` or default source `lib`.
+    pub fn document_default_stroke(
+        &self,
+    ) -> Option<super::model::contour_strokes::DefaultStrokeSpec> {
+        use super::model::contour_strokes::DefaultStrokeSpec;
+
+        if let Some(lib) = self.document_designspace_lib()
+            && let Some(spec) = DefaultStrokeSpec::from_lib(&lib)
+        {
+            return Some(spec);
+        }
+        self.source_id(self.default_source_index())
+            .or_else(|| self.source_id(0))
+            .and_then(|source| self.document_source_lib(source))
+            .and_then(|lib| DefaultStrokeSpec::from_lib(&lib))
+    }
+
+    /// Install bridged live contour strokes during document load without recording undo or dirty state.
+    pub(crate) fn install_initial_contour_strokes(
+        &mut self,
+        glyph: &str,
+        layer: &LayerId,
+        items: &[super::model::contour_strokes::ContourStroke],
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        if let Some(var_glyph) = self.variable.glyphs.get_mut(glyph)
+            && let Some(preserved) = var_glyph.layers.get_mut(layer)
+        {
+            preserved.set_initial_contour_strokes(items);
+        }
+    }
+
     /// Resolve one canonical glyph layer, including nested components, into rendered geometry.
     ///
     /// The layer address and every component base are resolved in the same stable source/layer
@@ -1432,8 +1466,12 @@ impl Project {
         let default_layer = self
             .document_source(address.layer.source)
             .map(SourceView::default_layer);
-        crate::outline::glyph_paths::canonical_layer_to_bezpath(
+        let default_stroke = self
+            .document_default_stroke()
+            .map(|spec| spec.to_stroke_style());
+        crate::outline::glyph_paths::canonical_layer_to_bezpath_with_stroke(
             layer,
+            default_stroke.as_ref(),
             |name| {
                 self.document_layer(name, &address.layer).or_else(|| {
                     default_layer

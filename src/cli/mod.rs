@@ -17,6 +17,7 @@ mod agent;
 mod font;
 mod graph;
 mod hook;
+mod icons;
 mod mcp;
 mod output;
 mod proof_check;
@@ -31,6 +32,7 @@ use font::{
 };
 use graph::{GraphAction, graph_command};
 use hook::{HookAction, hook_command};
+use icons::{IconsAction, icons_command};
 use mcp::{McpArgs, mcp_command};
 use output::{CliError, CommandOutput, CommandResult, emit, exit, push_line};
 use sidecar::{SidecarArgs, sidecar_command};
@@ -72,6 +74,11 @@ enum Command {
     Theme {
         #[command(subcommand)]
         action: ThemeAction,
+    },
+    /// Lint or render contact sheets for `.lilufo` application icon sets.
+    Icons {
+        #[command(subcommand)]
+        action: IconsAction,
     },
     /// Compile a UFO or Designspace with the same Rust pipeline as live preview.
     Compile(CompileArgs),
@@ -295,6 +302,7 @@ pub(crate) fn run() -> Startup {
     };
     let code = match &command {
         Command::Theme { action } => emit(json, theme_command(action)),
+        Command::Icons { action } => emit(json, icons_command(action)),
         Command::Compile(args) => emit(json, compile(args)),
         Command::Export(args) => emit(json, font::qa::export(args)),
         Command::CollapseMetaballs(args) => emit(json, collapse_metaballs(args)),

@@ -1,0 +1,22 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "minus": {
+      "unicodes": ["U+E01A"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "h",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [144, 384]], ["L", "p1", [624, 384]]]
+          }
+        ]
+      }
+    }
+  }
+}

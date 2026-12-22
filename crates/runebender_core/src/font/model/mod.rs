@@ -3,6 +3,7 @@
 
 //! Font and glyph metadata, kerning lookup with group fallback, and entity ids.
 
+pub mod contour_strokes;
 pub mod corner_components;
 pub mod designspace;
 pub mod entity_id;

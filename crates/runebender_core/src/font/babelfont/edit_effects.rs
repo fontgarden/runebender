@@ -809,6 +809,76 @@ impl LayerEditDraft {
             .collect())
     }
 
+    /// Replace or clear the live contour strokes stored on this layer.
+    pub fn set_contour_strokes(
+        &mut self,
+        items: &[crate::font::model::contour_strokes::ContourStroke],
+    ) -> bool {
+        use crate::font::model::contour_strokes::ContourStroke;
+
+        let current = ContourStroke::from_lib(&self.preserved.lib);
+        if current == items {
+            return false;
+        }
+        ContourStroke::write_to_lib(items, &mut self.preserved.lib);
+        true
+    }
+
+    /// Replace selected contours with stroked outlines using full [`StrokeStyle`] parameters.
+    ///
+    /// An empty selection targets every contour.
+    /// Replaced contours receive fresh identities and have any live stroke metadata cleared.
+    /// Untargeted contours, components, and anchors remain unchanged.
+    pub fn expand_stroke_styled(
+        &mut self,
+        selected: &[PointId],
+        style: &crate::outline::effects::StrokeStyle,
+    ) -> Result<bool, DocumentEditError> {
+        ensure_finite(&[
+            style.width,
+            style.height,
+            style.angle,
+            style.position,
+            style.miter_limit,
+        ])?;
+        if style.width <= 0.0 || style.height <= 0.0 {
+            return Ok(false);
+        }
+        let selected = self.selected_contour_ids(selected)?;
+        let existing_strokes =
+            crate::font::model::contour_strokes::ContourStroke::from_lib(&self.preserved.lib);
+        let mut replacements: HashMap<_, Vec<kurbo::BezPath>> = HashMap::new();
+        let mut remapped_strokes = Vec::new();
+        let mut next_index = 0_usize;
+        for (old_index, contour) in self.view().contours().enumerate() {
+            if selected.contains(&contour.id()) {
+                let path = crate::outline::path::Path::from_document_contour(contour).to_bezpath();
+                let paths = crate::outline::effects::expand_stroke_paths_styled(&path, style);
+                if !paths.is_empty() {
+                    next_index += paths.len();
+                    replacements.insert(contour.id(), paths);
+                    continue;
+                }
+            }
+            for stroke in &existing_strokes {
+                if stroke.contour_index == old_index {
+                    let mut moved = stroke.clone();
+                    moved.contour_index = next_index;
+                    remapped_strokes.push(moved);
+                }
+            }
+            next_index += 1;
+        }
+        let changed = self.replace_selected_contours_with_paths(&replacements)?;
+        if changed && !existing_strokes.is_empty() {
+            crate::font::model::contour_strokes::ContourStroke::write_to_lib(
+                &remapped_strokes,
+                &mut self.preserved.lib,
+            );
+        }
+        Ok(changed)
+    }
+
     /// Replace selected contours with stroked outlines.
     ///
     /// An empty selection targets every contour. Replaced contours receive fresh identities and
@@ -822,18 +892,10 @@ impl LayerEditDraft {
         if width <= 0.0 {
             return Ok(false);
         }
-        let selected = self.selected_contour_ids(selected)?;
-        let replacements: HashMap<_, _> = self
-            .view()
-            .contours()
-            .filter(|contour| selected.contains(&contour.id()))
-            .filter_map(|contour| {
-                let path = crate::outline::path::Path::from_document_contour(contour).to_bezpath();
-                let paths = crate::outline::effects::expanded_stroke_paths(&path, width);
-                (!paths.is_empty()).then_some((contour.id(), paths))
-            })
-            .collect();
-        self.replace_selected_contours_with_paths(&replacements)
+        self.expand_stroke_styled(
+            selected,
+            &crate::outline::effects::StrokeStyle::monoline(width),
+        )
     }
 
     /// Offset every canonical contour outward or inward.

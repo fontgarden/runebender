@@ -1,0 +1,19 @@
+{
+  "axes": [
+    {
+      "tag": "wght",
+      "name": "Weight",
+      "min": 200,
+      "default": 400,
+      "max": 700
+    },
+    {
+      "tag": "opsz",
+      "name": "Optical Size",
+      "min": 12,
+      "default": 16,
+      "max": 24
+    }
+  ],
+  "bookmarks": {"regular": {"at": {"wght": 400, "opsz": 16}, "coverage": "full"}}
+}

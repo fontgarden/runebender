@@ -1,0 +1,43 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "contract": {
+      "unicodes": ["U+E035"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "ne_stem",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [648, 648]], ["L", "p1", [456, 456]]]
+          },
+          {
+            "id": "ne_head",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [600, 456]], ["L", "p1", [456, 456]], ["L", "p2", [456, 600]]]
+          },
+          {
+            "id": "sw_stem",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [120, 120]], ["L", "p1", [312, 312]]]
+          },
+          {
+            "id": "sw_head",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [168, 312]], ["L", "p1", [312, 312]], ["L", "p2", [312, 168]]]
+          }
+        ]
+      }
+    }
+  }
+}

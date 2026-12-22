@@ -156,6 +156,8 @@ pub(crate) struct Session {
     pub components: BezPath,
     /// Resolved path for each top-level component, for selection and feedback.
     component_cache: Vec<runebender::outline::component_ops::ResolvedDocumentComponent>,
+    /// Font/style default live stroke used when resolving inherited contour strokes.
+    default_stroke: Option<runebender::outline::effects::StrokeStyle>,
     /// Fresh no-op transaction used to start one owned canonical edit.
     canonical_base: Option<CanonicalLayerTransaction>,
     /// Pre-edit interpolated geometry captured when editing off-master.
@@ -269,6 +271,7 @@ impl Session {
             metaball_preview: BezPath::new(),
             components: BezPath::new(),
             component_cache: Vec::new(),
+            default_stroke: None,
             canonical_base: None,
             off_master_baseline: None,
             preserve_note: false,
@@ -333,12 +336,16 @@ impl Session {
         let component_cache = resolved_document_components(project, &address).ok()?;
         let components = combined_component_path(&component_cache);
         let canonical_base = project.begin_document_layer_transaction(&address).ok();
+        let default_stroke = project
+            .document_default_stroke()
+            .map(|spec| spec.to_stroke_style());
         let mut session = Self {
             glyph_name: name.to_string(),
             grid_spacing: crate::application::services::config::grid_spacing(),
             metaball_preview: BezPath::new(),
             components,
             component_cache,
+            default_stroke,
             canonical_base,
             off_master_baseline: None,
             preserve_note: false,
@@ -1098,12 +1105,47 @@ impl Session {
         self.in_drag = false;
     }
 
-    pub(crate) fn outline(&self) -> BezPath {
+    /// Unexpanded editable contours on the active layer (including open stroke centerlines).
+    pub(crate) fn raw_outline(&self) -> BezPath {
         let mut path = self.current_layer().map_or_else(BezPath::new, |layer| {
             glyph_paths::ordinary_layer_contours_to_bezpath(layer)
         });
         path.extend(self.metaball_preview.clone());
         path
+    }
+
+    /// Rendered ink outline for the active layer, expanding any live contour strokes.
+    pub(crate) fn outline(&self) -> BezPath {
+        let mut path = self.current_layer().map_or_else(BezPath::new, |layer| {
+            let live = layer.resolved_contour_strokes(self.default_stroke.as_ref());
+            if live.is_empty() {
+                glyph_paths::ordinary_layer_contours_to_bezpath(layer)
+            } else {
+                let raw: Vec<(BezPath, Option<runebender::outline::effects::StrokeStyle>)> = layer
+                    .contours()
+                    .enumerate()
+                    .map(|(index, contour)| {
+                        (
+                            glyph_paths::ordinary_contour_to_bezpath(contour),
+                            live.get(&index).copied(),
+                        )
+                    })
+                    .collect();
+                let refs: Vec<(&BezPath, Option<&runebender::outline::effects::StrokeStyle>)> = raw
+                    .iter()
+                    .map(|(contour_path, style)| (contour_path, style.as_ref()))
+                    .collect();
+                runebender::outline::effects::expand_and_merge_strokes(&refs, false)
+            }
+        });
+        path.extend(self.metaball_preview.clone());
+        path
+    }
+
+    /// Whether any contour on the active layer currently carries a live stroke.
+    pub(crate) fn has_live_strokes(&self) -> bool {
+        self.current_layer()
+            .is_some_and(|layer| !layer.contour_strokes().is_empty())
     }
 
     pub(crate) fn points(&self) -> Vec<PointView> {
@@ -1151,6 +1193,9 @@ impl Session {
             return false;
         };
         let canonical_base = project.begin_document_layer_transaction(address).ok();
+        self.default_stroke = project
+            .document_default_stroke()
+            .map(|spec| spec.to_stroke_style());
         self.alignment_bases = Arc::new(alignment_bases(project, address));
         self.reload_parts(component_cache, canonical_base);
         self.refresh_placement(project, &address.layer);
@@ -2375,19 +2420,114 @@ impl Session {
         self.transform(kurbo::Affine::new([0.0, -1.0, 1.0, 0.0, 0.0, 0.0]))
     }
 
-    /// Expand selected contours (or all contours) under one undo record.
-    pub(crate) fn expand_stroke(&mut self, width: f64) -> bool {
-        if !width.is_finite() || width <= 0.0 || self.selected_component.is_some() {
+    /// Expand selected contours (or all contours) using full [`StrokeStyle`] parameters.
+    pub(crate) fn expand_stroke_styled(
+        &mut self,
+        style: &runebender::outline::effects::StrokeStyle,
+    ) -> bool {
+        if !style.width.is_finite()
+            || !style.height.is_finite()
+            || style.width <= 0.0
+            || style.height <= 0.0
+            || self.selected_component.is_some()
+        {
             return false;
         }
         let selection = self.selected_point_ids();
         let changed = self.stage_canonical_edit("expand stroke", |draft| {
-            draft.expand_stroke(&selection, width)
+            draft.expand_stroke_styled(&selection, style)
         });
         if changed {
             self.selection.clear();
         }
         changed
+    }
+
+    /// Expand selected contours (or all contours) under one undo record.
+    #[cfg(test)]
+    pub(crate) fn expand_stroke(&mut self, width: f64) -> bool {
+        if !width.is_finite() || width <= 0.0 {
+            return false;
+        }
+        self.expand_stroke_styled(&runebender::outline::effects::StrokeStyle::monoline(width))
+    }
+
+    /// Attach or update a non-destructive live stroke on selected contours (or all contours).
+    pub(crate) fn set_live_stroke(
+        &mut self,
+        style: &runebender::outline::effects::StrokeStyle,
+    ) -> bool {
+        use runebender::font::model::contour_strokes::ContourStroke;
+
+        if !style.width.is_finite()
+            || !style.height.is_finite()
+            || style.width <= 0.0
+            || style.height <= 0.0
+            || self.selected_component.is_some()
+        {
+            return false;
+        }
+        let selection = self.selected_point_ids();
+        self.stage_canonical_edit("set live stroke", |draft| {
+            let mut target_indices = Vec::new();
+            for (idx, contour) in draft.view().contours().enumerate() {
+                if selection.is_empty()
+                    || contour
+                        .points()
+                        .any(|point| selection.contains(&point.id()))
+                {
+                    target_indices.push(idx);
+                }
+            }
+            if target_indices.is_empty() {
+                return Ok(false);
+            }
+            let mut items: Vec<ContourStroke> = draft
+                .view()
+                .contour_strokes()
+                .into_iter()
+                .filter(|item| !target_indices.contains(&item.contour_index))
+                .collect();
+            for idx in target_indices {
+                items.push(ContourStroke::from_style(idx, style));
+            }
+            items.sort_by_key(|item| item.contour_index);
+            Ok(draft.set_contour_strokes(&items))
+        })
+    }
+
+    /// Clear live strokes from selected contours (or all contours when nothing is selected).
+    pub(crate) fn clear_live_stroke(&mut self) -> bool {
+        if self.selected_component.is_some() {
+            return false;
+        }
+        let selection = self.selected_point_ids();
+        self.stage_canonical_edit("clear live stroke", |draft| {
+            let existing = draft.view().contour_strokes();
+            if existing.is_empty() {
+                return Ok(false);
+            }
+            let remaining: Vec<_> = if selection.is_empty() {
+                Vec::new()
+            } else {
+                let target_indices: HashSet<usize> = draft
+                    .view()
+                    .contours()
+                    .enumerate()
+                    .filter(|(_, contour)| {
+                        contour
+                            .points()
+                            .any(|point| selection.contains(&point.id()))
+                    })
+                    .map(|(idx, _)| idx)
+                    .collect();
+                existing
+                    .into_iter()
+                    .filter(|item| !target_indices.contains(&item.contour_index))
+                    .collect()
+            };
+            Ok(draft.set_contour_strokes(&remaining))
+        })
     }
 
     pub(crate) fn offset(&mut self, delta: f64) -> bool {

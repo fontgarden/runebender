@@ -1,0 +1,26 @@
+{
+  "name": "Regular",
+  "vertical_metrics": {
+    "locked": true,
+    "use_typo_metrics": true,
+    "typo_ascender": 768,
+    "typo_descender": -256,
+    "typo_line_gap": 0,
+    "win_ascent": 768,
+    "win_descent": 256,
+    "hhea_ascender": 768,
+    "hhea_descender": -256,
+    "hhea_line_gap": 0
+  },
+  "ascender": 768,
+  "descender": -256,
+  "cap_height": 768,
+  "x_height": 576,
+  "default_stroke": {"width": 72, "cap": "round", "join": "round", "remove_overlap": true},
+  "stroke_samples": [
+    {"at": {"opsz": 12}, "width": 84},
+    {"at": {"opsz": 24}, "width": 56},
+    {"at": {"wght": 200}, "width": 48},
+    {"at": {"wght": 700}, "width": 96}
+  ]
+}

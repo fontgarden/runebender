@@ -1,0 +1,36 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "list": {
+      "unicodes": ["U+E015"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "r0",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [120, 576]], ["L", "p1", [648, 576]]]
+          },
+          {
+            "id": "r1",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [120, 384]], ["L", "p1", [648, 384]]]
+          },
+          {
+            "id": "r2",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [120, 192]], ["L", "p1", [648, 192]]]
+          }
+        ]
+      }
+    }
+  }
+}

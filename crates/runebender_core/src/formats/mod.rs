@@ -16,7 +16,7 @@ pub mod gftools_config;
 mod glyphs_codec;
 pub mod glyphs_export;
 pub mod glyphs_import;
-pub mod icon_ufo;
+pub mod icon_lilufo;
 pub mod image_trace;
 pub mod lilufo;
 pub mod metadata;

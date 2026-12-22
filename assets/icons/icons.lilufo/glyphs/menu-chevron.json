@@ -1,0 +1,22 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "menu-chevron": {
+      "unicodes": ["U+E018"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "chev",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [288, 600]], ["L", "p1", [504, 384]], ["L", "p2", [288, 168]]]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1495,9 +1495,44 @@ impl Workspace {
         if self.interp_preview().is_some() {
             return;
         }
-        if let Ok(width) = self.inspector.stroke_buf.trim().parse::<f64>() {
-            self.apply_op(|session| session.expand_stroke(width));
+        let style = runebender::font::model::contour_strokes::parse_stroke_input(
+            &self.inspector.stroke_buf,
+        )
+        .or_else(|| {
+            let default_stroke = self.font.project.document_default_stroke();
+            self.session
+                .current_layer()?
+                .contour_strokes()
+                .into_iter()
+                .find_map(|item| item.resolve(default_stroke.as_ref()))
+        });
+        if let Some(style) = style {
+            self.apply_op(|session| session.expand_stroke_styled(&style));
         }
+    }
+
+    pub(crate) fn command_set_live_stroke(&mut self) {
+        if self.interp_preview().is_some() {
+            return;
+        }
+        let style = runebender::font::model::contour_strokes::parse_stroke_input(
+            &self.inspector.stroke_buf,
+        )
+        .or_else(|| {
+            self.font
+                .project
+                .document_default_stroke()
+                .map(|spec| spec.to_stroke_style())
+        })
+        .unwrap_or_else(|| runebender::outline::effects::StrokeStyle::monoline(72.0));
+        self.apply_op(|session| session.set_live_stroke(&style));
+    }
+
+    pub(crate) fn command_clear_live_stroke(&mut self) {
+        if self.interp_preview().is_some() {
+            return;
+        }
+        self.apply_op(Session::clear_live_stroke);
     }
 
     pub(crate) fn command_filter_offset(&mut self) {

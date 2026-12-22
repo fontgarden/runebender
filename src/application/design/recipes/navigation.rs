@@ -117,7 +117,6 @@ pub(crate) struct IconTab {
     pub(crate) icon: &'static str,
     pub(crate) name: &'static str,
     pub(crate) selected: bool,
-    pub(crate) fills_frame: bool,
     pub(crate) on_select: Click,
 }
 
@@ -128,18 +127,13 @@ pub(crate) fn icon_tabs(
     hints: &crate::application::design::controls::icon_button::CommandHintOwner,
     tabs: Vec<IconTab>,
 ) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::design::{RAIL_TAB_ICON, RAIL_TAB_ICON_FULL_FRAME};
+    use crate::application::design::RAIL_TAB_ICON;
     use masonry::imaging::Painter;
     use masonry::kurbo::Rect;
 
     let controls = tabs
         .into_iter()
         .map(|tab| {
-            let size = if tab.fills_frame {
-                RAIL_TAB_ICON_FULL_FRAME
-            } else {
-                RAIL_TAB_ICON
-            };
             sized_box(
                 icon_button(
                     ControlStyle::new(pal, ControlKind::Tab).selected(pal, tab.selected),
@@ -147,7 +141,7 @@ pub(crate) fn icon_tabs(
                     tab.name,
                     move |app| (tab.on_select)(app),
                 )
-                .icon_size(size)
+                .icon_size(RAIL_TAB_ICON)
                 .rail_tab()
                 .command_hint(pal, None, hints),
             )

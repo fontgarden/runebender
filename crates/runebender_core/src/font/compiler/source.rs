@@ -7,9 +7,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc;
 
 use super::metadata::{FONT_INFO_OVERRIDES_KEY, FontInfoOverrides};
+use crate::font::model::contour_strokes::{ContourStroke, DefaultStrokeSpec};
 use crate::font::model::corner_components::{
     CornerAlignment, CornerComponent, CornerComponentKind,
 };
+use crate::outline::effects::{StrokeCap, StrokeJoin, StrokeStyle, expand_and_merge_strokes};
 use babelfont::convertors::fontir::{BabelfontIrSource, CompilationOptions};
 use fontdrasil::{coords::NormalizedLocation, orchestration::Work, types::GlyphName};
 use fontir::{
@@ -18,7 +20,7 @@ use fontir::{
     orchestration::{Context, Flags, IrWork, WorkId},
     source::Source,
 };
-use kurbo::{Affine, Point, Vec2};
+use kurbo::{Affine, BezPath, PathEl, Point, Vec2};
 use write_fonts::{
     tables::{gdef::GlyphClassDef, os2::SelectionFlags},
     types::NameId,
@@ -66,6 +68,371 @@ pub(super) const VARIATIONS_KEY: &str = "com.runebender.compiler.featureVariatio
 pub(super) const STATIC_RULES_KEY: &str = "com.runebender.compiler.staticRules";
 pub(super) const INSTANCE_STYLE_KEY: &str = "com.runebender.compiler.instanceStyle";
 pub(super) const CORNER_COMPONENTS_KEY: &str = "com.runebender.compiler.cornerComponents";
+pub(super) const CONTOUR_STROKES_KEY: &str = "com.runebender.compiler.contourStrokes";
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+enum CompilerStrokeCap {
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
+enum CompilerStrokeJoin {
+    Round,
+    Miter,
+    Bevel,
+}
+
+#[derive(Clone, Debug, serde::Deserialize, serde::Serialize)]
+struct CompilerContourStroke {
+    contour_index: usize,
+    width: f64,
+    height: f64,
+    angle: f64,
+    position: f64,
+    start_cap: CompilerStrokeCap,
+    end_cap: CompilerStrokeCap,
+    join: CompilerStrokeJoin,
+    miter_limit: f64,
+    remove_overlap: bool,
+}
+
+impl CompilerContourStroke {
+    fn from_resolved(contour_index: usize, style: StrokeStyle) -> Self {
+        let map_cap = |cap| match cap {
+            StrokeCap::Butt => CompilerStrokeCap::Butt,
+            StrokeCap::Round => CompilerStrokeCap::Round,
+            StrokeCap::Square => CompilerStrokeCap::Square,
+        };
+        Self {
+            contour_index,
+            width: style.width,
+            height: style.height,
+            angle: style.angle,
+            position: style.position,
+            start_cap: map_cap(style.start_cap),
+            end_cap: map_cap(style.end_cap),
+            join: match style.join {
+                StrokeJoin::Round => CompilerStrokeJoin::Round,
+                StrokeJoin::Miter => CompilerStrokeJoin::Miter,
+                StrokeJoin::Bevel => CompilerStrokeJoin::Bevel,
+            },
+            miter_limit: style.miter_limit,
+            remove_overlap: style.remove_overlap,
+        }
+    }
+
+    fn to_stroke_style(&self) -> StrokeStyle {
+        let map_cap = |cap| match cap {
+            CompilerStrokeCap::Butt => StrokeCap::Butt,
+            CompilerStrokeCap::Round => StrokeCap::Round,
+            CompilerStrokeCap::Square => StrokeCap::Square,
+        };
+        StrokeStyle {
+            width: self.width,
+            height: self.height,
+            angle: self.angle,
+            position: self.position,
+            start_cap: map_cap(self.start_cap),
+            end_cap: map_cap(self.end_cap),
+            join: match self.join {
+                CompilerStrokeJoin::Round => StrokeJoin::Round,
+                CompilerStrokeJoin::Miter => StrokeJoin::Miter,
+                CompilerStrokeJoin::Bevel => StrokeJoin::Bevel,
+            },
+            miter_limit: self.miter_limit,
+            remove_overlap: self.remove_overlap,
+            round_coords: true,
+            tolerance: 0.25,
+        }
+    }
+}
+
+type ContourStrokeMap = BTreeMap<String, BTreeMap<String, Vec<CompilerContourStroke>>>;
+
+/// Attach resolved per-layer live contour strokes to a compiler snapshot.
+pub(super) fn attach_contour_strokes(
+    font: &mut babelfont::Font,
+    attachments: &BTreeMap<String, BTreeMap<String, Vec<ContourStroke>>>,
+    default_stroke: Option<&DefaultStrokeSpec>,
+) -> Result<(), String> {
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    let mut encoded: ContourStrokeMap = BTreeMap::new();
+    for (glyph, layers) in attachments {
+        let mut layer_map = BTreeMap::new();
+        for (layer_key, items) in layers {
+            let resolved: Vec<CompilerContourStroke> = items
+                .iter()
+                .filter_map(|item| {
+                    item.resolve(default_stroke).map(|style| {
+                        CompilerContourStroke::from_resolved(item.contour_index, style)
+                    })
+                })
+                .collect();
+            if !resolved.is_empty() {
+                layer_map.insert(layer_key.clone(), resolved);
+            }
+        }
+        if !layer_map.is_empty() {
+            encoded.insert(glyph.clone(), layer_map);
+        }
+    }
+    if encoded.is_empty() {
+        return Ok(());
+    }
+    font.format_specific.insert(
+        CONTOUR_STROKES_KEY.into(),
+        serde_json::to_value(encoded).map_err(|error| error.to_string())?,
+    );
+    Ok(())
+}
+
+/// Expand live contour strokes on every layer into closed TrueType/CFF-compatible outlines.
+pub(super) fn expand_live_strokes(font: &mut babelfont::Font) -> Result<(), String> {
+    let Some(raw) = font.format_specific.remove(CONTOUR_STROKES_KEY) else {
+        return Ok(());
+    };
+    let attachments: ContourStrokeMap =
+        serde_json::from_value(raw).map_err(|error| error.to_string())?;
+    if attachments.is_empty() {
+        return Ok(());
+    }
+    let default_master_id = font.default_master().map(|master| master.id.clone());
+    for glyph in &mut font.glyphs.0 {
+        let Some(layer_map) = attachments.get(glyph.name.as_str()) else {
+            continue;
+        };
+        let default_items = default_master_id.as_deref().and_then(|master_id| {
+            glyph
+                .layers
+                .iter()
+                .find(|layer| {
+                    !layer.is_background
+                        && matches!(
+                            &layer.master,
+                            babelfont::LayerType::DefaultForMaster(id) if id == master_id
+                        )
+                })
+                .and_then(|layer| layer.id.as_deref())
+                .and_then(|id| layer_map.get(id))
+                .cloned()
+        });
+        for layer in &mut glyph.layers {
+            if layer.is_background {
+                continue;
+            }
+            let items = layer
+                .id
+                .as_deref()
+                .and_then(|id| layer_map.get(id))
+                .or_else(|| {
+                    layer
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("runebender-hoi-sample-"))
+                        .then_some(default_items.as_ref())
+                        .flatten()
+                });
+            let Some(items) = items else {
+                continue;
+            };
+            let by_index: BTreeMap<usize, StrokeStyle> = items
+                .iter()
+                .map(|item| (item.contour_index, item.to_stroke_style()))
+                .collect();
+            let mut components = Vec::new();
+            let mut raw_paths: Vec<(BezPath, Option<StrokeStyle>)> = Vec::new();
+            let mut path_index = 0_usize;
+            for shape in std::mem::take(&mut layer.shapes) {
+                match shape {
+                    babelfont::Shape::Path(path) => {
+                        let bez = babelfont_path_to_bezpath(&path);
+                        let stroke = by_index.get(&path_index).copied();
+                        raw_paths.push((bez, stroke));
+                        path_index += 1;
+                    }
+                    other => {
+                        components.push(other);
+                    }
+                }
+            }
+            let refs: Vec<(&BezPath, Option<&StrokeStyle>)> = raw_paths
+                .iter()
+                .map(|(bez, style)| (bez, style.as_ref()))
+                .collect();
+            let expanded = expand_and_merge_strokes(&refs, false);
+            let mut shapes: Vec<babelfont::Shape> = bezpath_to_babelfont_paths(&expanded)
+                .into_iter()
+                .map(babelfont::Shape::Path)
+                .collect();
+            shapes.extend(components);
+            layer.shapes = shapes;
+        }
+    }
+    Ok(())
+}
+
+fn babelfont_path_to_bezpath(path: &babelfont::Path) -> BezPath {
+    let mut out = BezPath::new();
+    let nodes = &path.nodes;
+    if nodes.is_empty() {
+        return out;
+    }
+    let closed = path.closed && nodes[0].nodetype != babelfont::NodeType::Move;
+    let Some(start) = nodes
+        .iter()
+        .position(|node| node.nodetype != babelfont::NodeType::OffCurve)
+    else {
+        return out;
+    };
+    let rotated: Vec<&babelfont::Node> =
+        nodes[start..].iter().chain(nodes[..start].iter()).collect();
+    out.move_to(Point::new(rotated[0].x, rotated[0].y));
+    let mut handles: Vec<Point> = Vec::with_capacity(2);
+    let end = if closed {
+        rotated.len() + 1
+    } else {
+        rotated.len()
+    };
+    for index in 1..end {
+        let node = rotated[index % rotated.len()];
+        let pt = Point::new(node.x, node.y);
+        match node.nodetype {
+            babelfont::NodeType::OffCurve => handles.push(pt),
+            babelfont::NodeType::Move | babelfont::NodeType::Line => {
+                handles.clear();
+                out.line_to(pt);
+            }
+            babelfont::NodeType::Curve => {
+                match handles.as_slice() {
+                    [c1, c2] => out.curve_to(*c1, *c2, pt),
+                    [c1] => out.quad_to(*c1, pt),
+                    _ => out.line_to(pt),
+                }
+                handles.clear();
+            }
+            babelfont::NodeType::QCurve => {
+                for pair in handles.windows(2) {
+                    out.quad_to(pair[0], pair[0].midpoint(pair[1]));
+                }
+                if let Some(last) = handles.last() {
+                    out.quad_to(*last, pt);
+                } else {
+                    out.line_to(pt);
+                }
+                handles.clear();
+            }
+            _ => {
+                handles.clear();
+                out.line_to(pt);
+            }
+        }
+    }
+    if closed {
+        out.close_path();
+    }
+    out
+}
+
+fn bezpath_to_babelfont_paths(path: &BezPath) -> Vec<babelfont::Path> {
+    let mut out = Vec::new();
+    let mut nodes: Vec<babelfont::Node> = Vec::new();
+    let mut start: Option<Point> = None;
+
+    let flush = |nodes: &mut Vec<babelfont::Node>,
+                 start: &mut Option<Point>,
+                 closed: bool,
+                 out: &mut Vec<babelfont::Path>| {
+        if nodes.is_empty() {
+            *start = None;
+            return;
+        }
+        if closed
+            && nodes.len() >= 2
+            && let Some(first_pt) = *start
+            && let Some(last) = nodes.last()
+            && last.nodetype != babelfont::NodeType::OffCurve
+            && Point::new(last.x, last.y).distance(first_pt) <= 1e-4
+        {
+            let closing_type = last.nodetype;
+            nodes.pop();
+            nodes[0].nodetype = closing_type;
+        } else if closed && nodes[0].nodetype == babelfont::NodeType::Move {
+            nodes[0].nodetype = babelfont::NodeType::Line;
+        }
+        out.push(babelfont::Path {
+            nodes: std::mem::take(nodes),
+            closed,
+            ..babelfont::Path::default()
+        });
+        *start = None;
+    };
+
+    for el in path.elements() {
+        match *el {
+            PathEl::MoveTo(pt) => {
+                flush(&mut nodes, &mut start, false, &mut out);
+                start = Some(pt);
+                nodes.push(babelfont::Node {
+                    x: pt.x,
+                    y: pt.y,
+                    nodetype: babelfont::NodeType::Move,
+                    ..babelfont::Node::default()
+                });
+            }
+            PathEl::LineTo(pt) => {
+                nodes.push(babelfont::Node {
+                    x: pt.x,
+                    y: pt.y,
+                    nodetype: babelfont::NodeType::Line,
+                    ..babelfont::Node::default()
+                });
+            }
+            PathEl::QuadTo(c, pt) => {
+                nodes.push(babelfont::Node {
+                    x: c.x,
+                    y: c.y,
+                    nodetype: babelfont::NodeType::OffCurve,
+                    ..babelfont::Node::default()
+                });
+                nodes.push(babelfont::Node {
+                    x: pt.x,
+                    y: pt.y,
+                    nodetype: babelfont::NodeType::QCurve,
+                    ..babelfont::Node::default()
+                });
+            }
+            PathEl::CurveTo(c1, c2, pt) => {
+                nodes.push(babelfont::Node {
+                    x: c1.x,
+                    y: c1.y,
+                    nodetype: babelfont::NodeType::OffCurve,
+                    ..babelfont::Node::default()
+                });
+                nodes.push(babelfont::Node {
+                    x: c2.x,
+                    y: c2.y,
+                    nodetype: babelfont::NodeType::OffCurve,
+                    ..babelfont::Node::default()
+                });
+                nodes.push(babelfont::Node {
+                    x: pt.x,
+                    y: pt.y,
+                    nodetype: babelfont::NodeType::Curve,
+                    ..babelfont::Node::default()
+                });
+            }
+            PathEl::ClosePath => {
+                flush(&mut nodes, &mut start, true, &mut out);
+            }
+        }
+    }
+    flush(&mut nodes, &mut start, false, &mut out);
+    out
+}
 
 #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
 enum CompilerCornerKind {

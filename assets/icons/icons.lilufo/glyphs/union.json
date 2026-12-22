@@ -1,0 +1,32 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "union": {
+      "unicodes": ["U+E031"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "merged",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [
+              ["M", "p0", [120, 312]],
+              ["L", "p1", [312, 312]],
+              ["L", "p2", [312, 120]],
+              ["L", "p3", [648, 120]],
+              ["L", "p4", [648, 456]],
+              ["L", "p5", [456, 456]],
+              ["L", "p6", [456, 648]],
+              ["L", "p7", [120, 648]],
+              ["Z"]
+            ],
+            "stroke": {"inherit": true}
+          }
+        ]
+      }
+    }
+  }
+}

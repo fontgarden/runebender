@@ -166,7 +166,7 @@ Each directory under `src` has one row.
 | `crates/runebender_core/src/analysis/thickness` | Opposing edge pairs, master calibration, probes and width maps shared by the editor, CLI and agents. |
 | `src/application` | The executable. `src/application/mod.rs` lists the modules. |
 | `src/application/command` | Shared tool, panel and preview choices used by commands and launch settings. |
-| `src/cli` | One file or folder for each group of subcommands: `agent`, `font`, `graph`, `hook`, `mcp`, `proof_check`, `sidecar`, and `theme`. |
+| `src/cli` | One file or folder for each group of subcommands: `agent`, `font`, `graph`, `hook`, `icons`, `mcp`, `proof_check`, `sidecar`, and `theme`. |
 | `src/cli/font` | The font subcommands: features, inspection, outlines, proposals, and QA. |
 | `src/cli/mcp` | The stdio MCP host and client installer. |
 | `src/cli/proof_check` | HarfBuzz lookup traces for a named proof case in the compiled font. |

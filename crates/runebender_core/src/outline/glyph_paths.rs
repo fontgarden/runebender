@@ -238,13 +238,11 @@ pub fn ordinary_layer_to_bezpath<'a>(
     Ok(path)
 }
 
-/// Render one canonical layer with components, hyperbeziers, metaballs and smart components.
-///
-/// `resolve` selects the base layer for each component in the caller's source/layer context.
-/// `layers` supplies every same-source layer of a component base so smart poles can participate.
-/// Missing references and cycles remain explicit errors.
-pub fn canonical_layer_to_bezpath<'a>(
+/// Render one canonical layer with components, hyperbeziers, metaballs, smart components,
+/// and live contour strokes resolved against an optional font/style default stroke.
+pub fn canonical_layer_to_bezpath_with_stroke<'a>(
     layer: LayerView<'a>,
+    default_stroke: Option<&crate::outline::effects::StrokeStyle>,
     mut resolve: impl FnMut(&str) -> Option<LayerView<'a>>,
     mut layers: impl FnMut(&str) -> Vec<LayerView<'a>>,
 ) -> Result<BezPath, ComponentResolveError> {
@@ -253,12 +251,26 @@ pub fn canonical_layer_to_bezpath<'a>(
     append_rendered_layer(
         &mut path,
         layer,
+        default_stroke,
         &mut resolve,
         &mut layers,
         &mut stack,
         Affine::IDENTITY,
     )?;
     Ok(path)
+}
+
+/// Render one canonical layer with components, hyperbeziers, metaballs and smart components.
+///
+/// `resolve` selects the base layer for each component in the caller's source/layer context.
+/// `layers` supplies every same-source layer of a component base so smart poles can participate.
+/// Missing references and cycles remain explicit errors.
+pub fn canonical_layer_to_bezpath<'a>(
+    layer: LayerView<'a>,
+    resolve: impl FnMut(&str) -> Option<LayerView<'a>>,
+    layers: impl FnMut(&str) -> Vec<LayerView<'a>>,
+) -> Result<BezPath, ComponentResolveError> {
+    canonical_layer_to_bezpath_with_stroke(layer, None, resolve, layers)
 }
 
 /// Render one top-level canonical component with its containing layer's smart values.
@@ -279,6 +291,7 @@ pub fn canonical_component_to_bezpath<'a>(
         &mut path,
         root,
         component,
+        None,
         &mut resolve,
         &mut layers,
         &mut stack,
@@ -422,30 +435,68 @@ pub(crate) fn append_canonical_points(
 fn append_rendered_layer<'a>(
     path: &mut BezPath,
     layer: LayerView<'a>,
+    default_stroke: Option<&crate::outline::effects::StrokeStyle>,
     resolve: &mut impl FnMut(&str) -> Option<LayerView<'a>>,
     layers: &mut impl FnMut(&str) -> Vec<LayerView<'a>>,
     stack: &mut Vec<String>,
     transform: Affine,
 ) -> Result<(), ComponentResolveError> {
-    for contour in layer.contours() {
-        let mut contour_path = BezPath::new();
-        append_document_contour(&mut contour_path, contour);
-        append_transformed_path(path, transform, contour_path)?;
+    let by_index = layer.resolved_contour_strokes(default_stroke);
+    if by_index.is_empty() {
+        for contour in layer.contours() {
+            let mut contour_path = BezPath::new();
+            append_document_contour(&mut contour_path, contour);
+            append_transformed_path(path, transform, contour_path)?;
+        }
+    } else {
+        let raw: Vec<(BezPath, Option<crate::outline::effects::StrokeStyle>)> = layer
+            .contours()
+            .enumerate()
+            .map(|(index, contour)| {
+                let mut contour_path = BezPath::new();
+                append_document_contour(&mut contour_path, contour);
+                (contour_path, by_index.get(&index).copied())
+            })
+            .collect();
+        let refs: Vec<(&BezPath, Option<&crate::outline::effects::StrokeStyle>)> = raw
+            .iter()
+            .map(|(contour_path, style)| (contour_path, style.as_ref()))
+            .collect();
+        let expanded = crate::outline::effects::expand_and_merge_strokes(&refs, false);
+        append_transformed_path(path, transform, expanded)?;
     }
     append_document_metaballs(path, layer, transform)?;
-    append_rendered_components(path, layer, resolve, layers, stack, transform)
+    append_rendered_components(
+        path,
+        layer,
+        default_stroke,
+        resolve,
+        layers,
+        stack,
+        transform,
+    )
 }
 
 fn append_rendered_components<'a>(
     path: &mut BezPath,
     layer: LayerView<'a>,
+    default_stroke: Option<&crate::outline::effects::StrokeStyle>,
     resolve: &mut impl FnMut(&str) -> Option<LayerView<'a>>,
     layers: &mut impl FnMut(&str) -> Vec<LayerView<'a>>,
     stack: &mut Vec<String>,
     transform: Affine,
 ) -> Result<(), ComponentResolveError> {
     for component in layer.components() {
-        append_rendered_component(path, layer, component, resolve, layers, stack, transform)?;
+        append_rendered_component(
+            path,
+            layer,
+            component,
+            default_stroke,
+            resolve,
+            layers,
+            stack,
+            transform,
+        )?;
     }
     Ok(())
 }
@@ -454,6 +505,7 @@ fn append_rendered_component<'a>(
     path: &mut BezPath,
     parent: LayerView<'a>,
     component: ComponentView<'a>,
+    default_stroke: Option<&crate::outline::effects::StrokeStyle>,
     resolve: &mut impl FnMut(&str) -> Option<LayerView<'a>>,
     layers: &mut impl FnMut(&str) -> Vec<LayerView<'a>>,
     stack: &mut Vec<String>,
@@ -477,9 +529,25 @@ fn append_rendered_component<'a>(
                         append_transformed_path(path, combined, contour_path)?;
                     }
                     append_document_metaballs(path, base, combined)?;
-                    append_rendered_components(path, base, resolve, layers, stack, combined)
+                    append_rendered_components(
+                        path,
+                        base,
+                        default_stroke,
+                        resolve,
+                        layers,
+                        stack,
+                        combined,
+                    )
                 }
-                None => append_rendered_layer(path, base, resolve, layers, stack, combined),
+                None => append_rendered_layer(
+                    path,
+                    base,
+                    default_stroke,
+                    resolve,
+                    layers,
+                    stack,
+                    combined,
+                ),
             }
         },
     )

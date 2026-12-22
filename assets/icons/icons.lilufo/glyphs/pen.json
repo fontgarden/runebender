@@ -1,0 +1,55 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "pen": {
+      "unicodes": ["U+E01C"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "nib",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [
+              ["M", "p0", [384, 672]],
+              ["L", "p1", [552, 408]],
+              ["L", "p2", [480, 216]],
+              ["L", "p3", [288, 216]],
+              ["L", "p4", [216, 408]],
+              ["Z"]
+            ],
+            "stroke": {"inherit": true}
+          },
+          {
+            "id": "slit",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [384, 648]], ["L", "p1", [384, 432]]]
+          },
+          {
+            "id": "hole",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [
+              ["M", "n", [384, 432], {"smooth": "g1"}],
+              ["C", "w", [357.49, 432], [336, 410.51], [336, 384], {"smooth": "g1"}],
+              ["C", "s", [336, 357.49], [357.49, 336], [384, 336], {"smooth": "g1"}],
+              ["C", "e", [410.51, 336], [432, 357.49], [432, 384], {"smooth": "g1"}],
+              ["ZC", [432, 410.51], [410.51, 432]]
+            ]
+          },
+          {
+            "id": "cuff",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [240, 120]], ["L", "p1", [528, 120]]]
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,28 +1,59 @@
 # Application icons
 
-[icons.ufo](icons.ufo/) is the editable source for toolbar and control icons.
-Open it in Runebender to change an outline; each glyph name is the name used by its button.
-Its UPM and vertical metrics match Virtua Grotesk Regular: 1024 UPM, 768 ascender and cap height, 576 x-height, and -256 descender.
-The existing icon outlines stay on their original coordinates, with the baseline at zero and the cap-height line at 768.
-The glyph's advance width and height define its display frame, so keep the outline inside that frame.
-The `plus`, `minus`, `grid`, `list`, `eye-*`, `invert`, and `sidebar-*` glyphs are the small status and navigation controls.
-Their 768-unit frames correspond to 16 logical pixels in the footer.
-The `sidebar-open` and `sidebar-closed` glyphs each include their complete rounded frame and state indicator.
-The `sidebar-right-open` and `sidebar-right-closed` glyphs are their mirror images for the right dock.
-Their 72-unit outline thickness corresponds to 1.5 logical pixels, matching the neighboring proof controls.
-The `components` glyph, a square outline with a node at each corner, uses the same thickness for the editor footer's component points toggle.
-The `plus`, `minus`, `grid`, and `list` glyphs use the same thickness and rounded corners or line ends.
-The `mic`, `send`, `stop`, and `listening` glyphs are the chat composer's controls, at the same thickness.
-Disclosure markers, menu symbols, the coordinate picker grid and dots, and the node resize grip also live here.
-Colors and placement remain in the application, while each icon's shape comes from its UFO glyph.
+[icons.lilufo](icons.lilufo/) is the editable source for Runebender's toolbar, sidebar, proof, and chat icons.
+Open `assets/icons/icons.lilufo` directly in Runebender to inspect or edit any icon as a live-stroked Bézier centerline, or edit its per-glyph JSON shard in `assets/icons/icons.lilufo/glyphs/<name>.json`.
 
-The build script embeds the UFO's GLIF files for the native and browser editors.
-Rebuild Runebender after saving an icon edit to see it in the application.
-The app does not use a separate JSON copy of the icon paths.
+## Grid and optical keylines
+
+Every icon shares one consistent soft-geometric monoline design system:
+
+- **UPM & vertical metrics:** 1024 UPM, 768 ascender and cap height, 576 x-height, -256 descender (matching Virtua Grotesk Regular).
+- **Square frame:** `768 × 768` font units (`16 × 16` logical pixels at `48 u/px`, Y-up `0..768`).
+- **Grid snap:** All authored on-curve points snap to `24 u` (`0.5 px`).
+- **Safe live area:** Centerlines stay inside `96..672` (`2..14 px`) so even the heaviest optical size stays inside the `48..720` (`1..15 px`) safe area and never clips `0..768`.
+- **Optical keylines (centerline coordinates):**
+  - Circle: centered at `(384, 384)`, radius `264 u` (`120..648`).
+  - Square: `144..624` (`480 × 480`), rounded corners `72 u` (`1.5 px`).
+  - Horizontal rectangle: `x: 96..672`, `y: 168..600`, rounded corners `72 u`.
+  - Vertical rectangle: `x: 168..600`, `y: 96..672`, rounded corners `72 u`.
+- **Default live stroke (`style.json`):** `width: 72` (`1.5 px` at `16 px`), `cap: "round"`, `join: "round"`, `remove_overlap: true`.
+- **Variable axes (`axes.json`):**
+  - `opsz` (`12..24`, default `16`): automatically compensates stroke width (`opsz=12 → 84 u`, `opsz=16 → 72 u`, `opsz=24 → 56 u`) so icons stay optically balanced at `12 / 14 / 16 / 20 / 24 px`.
+  - `wght` (`200..700`, default `400`): continuous stroke weight scaling (`48 u .. 96 u`).
+
+## Non-destructive stroke rendering
+
+On disk, stroked icons remain editable single open or closed centerlines with `"stroke": {"inherit": true}`.
+Never destructively expand icons on disk.
+At runtime (native and browser), `crates/runebender_core/build.rs` embeds `assets/icons/icons.lilufo/` directly into `runebender_core`.
+`icon_lilufo` evaluates each optical-size bucket (`12`, `14`, `16`, `20`, `24`), expands strokes through `runebender_core::outline::effects::expand_and_merge_strokes` (`kurbo::stroke` + `linesweeper` boolean union), and caches a single non-overlapping filled `BezPath` per optical size.
+This eliminates double-alpha blobs on translucent crossing strokes (`+`, `×`, `eye-closed`, disabled icons) and dogfoods Runebender's own font stroke expansion engine.
+
+## Linting and visual review
+
+Validate grid snapping, unique PUA codepoints, bounds, optical sizes, and ink density:
+
+```sh
+cargo run --locked -- icons lint assets/icons/icons.lilufo
+```
+
+Render a 2× retina contact sheet (Dark Gray and Light themes at `12 / 16 / 20 / 24 px`):
+
+```sh
+cargo run --locked -- icons sheet assets/icons/icons.lilufo --out /tmp/icons-sheet.png
+```
+
+Render a 4× wireframe proof showing the `16 × 16` pixel grid, safe margin, optical keyline, expanded silhouette, and editable centerlines:
+
+```sh
+cargo run --locked -- icons sheet assets/icons/icons.lilufo --wireframe --out /tmp/icons-wireframe.png
+```
+
+## Stable code points
 
 Each icon has one stable Unicode Private Use Area code point.
-Use the glyph name or code point when discussing an icon; new icons take the next unused PUA value, without renumbering existing glyphs.
-The `select-all-layers` glyph is reserved for a future multi-layer editing tool; its code point is assigned even though the toolbar does not offer that mode yet.
+New icons take the next unused PUA value without renumbering existing glyphs.
+The `select-all-layers` glyph is reserved for multi-layer selection.
 
 | Code point | Glyph |
 |---|---|
@@ -84,13 +115,12 @@ The `select-all-layers` glyph is reserved for a future multi-layer editing tool;
 | `U+E037` | `sidebar-right-closed` |
 | `U+E038` | `components` |
 | `U+E039` | `interpolation` |
+| `U+E03A` | `info` |
+| `U+E0A0` | `shape-ai` |
 | `U+E0A1` | `mic` |
 | `U+E0A2` | `send` |
 | `U+E0A3` | `stop` |
 | `U+E0A4` | `listening` |
-
-Some of these designs started as Private Use Area glyphs in Virtua Grotesk.
-This small UFO keeps the application's editable copies together without making it depend on the full font source.
 
 ## macOS application artwork
 

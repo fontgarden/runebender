@@ -24,7 +24,8 @@ use lilufo::model::font::{
 };
 use lilufo::model::glyph::{
     Contour, ContourRole, Glyph, GlyphStatus, NodeAttrs, OriginSample, Sample, SampleInterpolation,
-    Segment, SmoothKind, VarcComponent, Winding,
+    Segment, SmoothKind, StrokeCap as LilufoStrokeCap, StrokeJoin as LilufoStrokeJoin,
+    StrokeSpec as LilufoStrokeSpec, VarcComponent, Winding,
 };
 use lilufo::model::hoi::{
     HandlePolicy, Trajectory, TrajectoryCurve, TrajectoryFrame, TrajectoryTiming,
@@ -37,6 +38,7 @@ use lilufo::model::style::{StyleInfo, VerticalMetrics};
 use super::glyphs_import::ConvertedFile;
 use crate::font::canonical_metadata::{FIRST_KERN_GROUP_PREFIX, SECOND_KERN_GROUP_PREFIX};
 use crate::font::hoi::HoiInterval;
+use crate::font::model::contour_strokes::{ContourStroke, DefaultStrokeSpec};
 use crate::font::model::designspace::{AxisId, CanonicalDesignspace, CanonicalLocation};
 use crate::font::model::font_info::{CanonicalFontInfo, CanonicalFontMetrics};
 use crate::font::model::hoi_trajectories::{HoiEasing, HoiTrajectory};
@@ -45,6 +47,7 @@ use crate::font::project::Project;
 use crate::font::var_model::normalize_value;
 use crate::font::variable::{LayerId, SourceId};
 use crate::font::{ContourView, LayerPointType, LayerView, PointId, PointView};
+use crate::outline::effects::{StrokeCap, StrokeJoin};
 
 /// Lib key storing named `lilufo` designspace bookmarks as an array of dictionaries.
 pub const BOOKMARKS_LIB_KEY: &str = "com.runebender.bookmarks";
@@ -581,6 +584,9 @@ pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String
     let bookmarks = collect_doc_bookmarks(active_axes);
     let glyph_statuses = collect_doc_glyph_statuses(&doc);
     let specimens = collect_doc_specimens(&doc);
+    let default_stroke = preferred_style_entry(&doc)
+        .and_then(|(_, style_info, _, _)| style_info.default_stroke.as_ref())
+        .and_then(lilufo_default_stroke_to_model);
 
     let mut warnings = Vec::new();
     let default_ufo = report
@@ -590,7 +596,10 @@ pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String
     let mut project = if !has_axes && report.master_count <= 1 {
         let _ = std::fs::remove_file(&report.designspace_path);
         if let Some(ufo_dir) = &default_ufo
-            && (!bookmarks.is_empty() || !glyph_statuses.is_empty() || !specimens.is_empty())
+            && (!bookmarks.is_empty()
+                || !glyph_statuses.is_empty()
+                || !specimens.is_empty()
+                || default_stroke.is_some())
         {
             edit_ufo_lib(ufo_dir, |lib| {
                 if !bookmarks.is_empty() {
@@ -602,6 +611,9 @@ pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String
                 if !specimens.is_empty() {
                     write_specimens_to_lib(lib, &specimens);
                 }
+                if default_stroke.is_some() {
+                    DefaultStrokeSpec::write_to_lib(default_stroke.as_ref(), lib);
+                }
             })?;
         }
         let target = default_ufo
@@ -609,13 +621,16 @@ pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String
             .ok_or("lilufo source exported no master UFO")?;
         Project::load(&target).map_err(|error| error.to_string())?
     } else {
-        if !bookmarks.is_empty() || !specimens.is_empty() {
+        if !bookmarks.is_empty() || !specimens.is_empty() || default_stroke.is_some() {
             edit_designspace_lib(&report.designspace_path, |lib| {
                 if !bookmarks.is_empty() {
                     write_bookmarks_to_lib(lib, &bookmarks);
                 }
                 if !specimens.is_empty() {
                     write_specimens_to_lib(lib, &specimens);
+                }
+                if default_stroke.is_some() {
+                    DefaultStrokeSpec::write_to_lib(default_stroke.as_ref(), lib);
                 }
             })?;
         }
@@ -644,6 +659,7 @@ pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String
     };
     let bundled_features = collect_bundled_features(&doc, scratch);
     project.set_bundled_feature_includes(bundled_features);
+    bridge_lilufo_strokes_into_project(&doc, style_key, &mut project)?;
 
     if has_axes || report.master_count > 1 {
         let bridged = bridge_lilufo_trajectories_into_project(&doc, &mut project, &mut warnings)?;
@@ -1917,8 +1933,196 @@ fn sample_components_from_layer(
     overrides
 }
 
+fn lilufo_cap_to_effects(cap: LilufoStrokeCap) -> StrokeCap {
+    match cap {
+        LilufoStrokeCap::Butt => StrokeCap::Butt,
+        LilufoStrokeCap::Round => StrokeCap::Round,
+        LilufoStrokeCap::Square => StrokeCap::Square,
+    }
+}
+
+fn effects_cap_to_lilufo(cap: StrokeCap) -> LilufoStrokeCap {
+    match cap {
+        StrokeCap::Butt => LilufoStrokeCap::Butt,
+        StrokeCap::Round => LilufoStrokeCap::Round,
+        StrokeCap::Square => LilufoStrokeCap::Square,
+    }
+}
+
+fn lilufo_join_to_effects(join: LilufoStrokeJoin) -> StrokeJoin {
+    match join {
+        LilufoStrokeJoin::Round => StrokeJoin::Round,
+        LilufoStrokeJoin::Miter => StrokeJoin::Miter,
+        LilufoStrokeJoin::Bevel => StrokeJoin::Bevel,
+    }
+}
+
+fn effects_join_to_lilufo(join: StrokeJoin) -> LilufoStrokeJoin {
+    match join {
+        StrokeJoin::Round => LilufoStrokeJoin::Round,
+        StrokeJoin::Miter => LilufoStrokeJoin::Miter,
+        StrokeJoin::Bevel => LilufoStrokeJoin::Bevel,
+    }
+}
+
+fn lilufo_default_stroke_to_model(spec: &LilufoStrokeSpec) -> Option<DefaultStrokeSpec> {
+    let resolved = spec.resolve(None)?;
+    Some(DefaultStrokeSpec {
+        width: resolved.width,
+        height: ((resolved.height - resolved.width).abs() > 1e-6).then_some(resolved.height),
+        angle: resolved.angle,
+        position: resolved.position,
+        start_cap: lilufo_cap_to_effects(resolved.start_cap),
+        end_cap: lilufo_cap_to_effects(resolved.end_cap),
+        join: lilufo_join_to_effects(resolved.join),
+        miter_limit: resolved.miter_limit,
+        remove_overlap: resolved.remove_overlap,
+    })
+}
+
+fn model_default_stroke_to_lilufo(spec: &DefaultStrokeSpec) -> LilufoStrokeSpec {
+    let same_cap = spec.start_cap == spec.end_cap;
+    LilufoStrokeSpec {
+        inherit: false,
+        width: Some(clean_f64(spec.width)),
+        height: spec
+            .height
+            .filter(|&h| (h - spec.width).abs() > 1e-6)
+            .map(clean_f64),
+        angle: (spec.angle.abs() > 1e-6).then(|| clean_f64(spec.angle)),
+        position: (spec.position.abs() > 1e-6).then(|| clean_f64(spec.position)),
+        start_cap: (!same_cap).then(|| effects_cap_to_lilufo(spec.start_cap)),
+        end_cap: (!same_cap).then(|| effects_cap_to_lilufo(spec.end_cap)),
+        cap: same_cap.then(|| effects_cap_to_lilufo(spec.start_cap)),
+        join: Some(effects_join_to_lilufo(spec.join)),
+        miter_limit: ((spec.miter_limit - 4.0).abs() > 1e-6).then(|| clean_f64(spec.miter_limit)),
+        remove_overlap: Some(spec.remove_overlap),
+    }
+}
+
+fn lilufo_contour_stroke_to_model(contour_index: usize, spec: &LilufoStrokeSpec) -> ContourStroke {
+    let fallback_cap = spec.cap.map(lilufo_cap_to_effects);
+    ContourStroke {
+        contour_index,
+        inherit: spec.inherit,
+        width: spec.width,
+        height: spec.height,
+        angle: spec.angle,
+        position: spec.position,
+        start_cap: spec.start_cap.map(lilufo_cap_to_effects).or(fallback_cap),
+        end_cap: spec.end_cap.map(lilufo_cap_to_effects).or(fallback_cap),
+        join: spec.join.map(lilufo_join_to_effects),
+        miter_limit: spec.miter_limit,
+        remove_overlap: spec.remove_overlap,
+    }
+}
+
+fn model_contour_stroke_to_lilufo(item: &ContourStroke) -> LilufoStrokeSpec {
+    let same_cap = item.start_cap == item.end_cap;
+    LilufoStrokeSpec {
+        inherit: item.inherit,
+        width: item.width.map(clean_f64),
+        height: item.height.map(clean_f64),
+        angle: item.angle.map(clean_f64),
+        position: item.position.map(clean_f64),
+        start_cap: (!same_cap)
+            .then_some(item.start_cap)
+            .flatten()
+            .map(effects_cap_to_lilufo),
+        end_cap: (!same_cap)
+            .then_some(item.end_cap)
+            .flatten()
+            .map(effects_cap_to_lilufo),
+        cap: if same_cap {
+            item.start_cap.map(effects_cap_to_lilufo)
+        } else {
+            None
+        },
+        join: item.join.map(effects_join_to_lilufo),
+        miter_limit: item.miter_limit.map(clean_f64),
+        remove_overlap: item.remove_overlap,
+    }
+}
+
+fn bridge_lilufo_strokes_into_project(
+    doc: &lilufo::Document,
+    style_key: Option<&str>,
+    project: &mut Project,
+) -> Result<(), String> {
+    let Some((_, _, _, glyphs)) = preferred_style_entry(doc) else {
+        return Ok(());
+    };
+    let axes_doc = active_axes_for_style(doc, style_key);
+    let working_masters = collect_working_masters(project, axes_doc)?;
+    let default_loc = axes_doc
+        .map(AxesDocument::default_location)
+        .unwrap_or_default();
+    let default_key = coord_key(&fill_defaults(axes_doc, &default_loc));
+
+    for (glyph_name, glyph) in glyphs {
+        let exported_contours: Vec<&Contour> = glyph
+            .origin
+            .contours
+            .iter()
+            .filter(|contour| !is_open_helper_contour(contour))
+            .collect();
+        if !exported_contours
+            .iter()
+            .any(|contour| contour.stroke.is_some())
+        {
+            continue;
+        }
+        for master in &working_masters {
+            let master_key = coord_key(&fill_defaults(axes_doc, &master.user_loc));
+            let is_origin = master_key == default_key;
+            let eval = if is_origin {
+                None
+            } else {
+                lilufo::evaluate_glyph(doc, style_key, glyph_name, &master.user_loc).ok()
+            };
+            let mut items = Vec::new();
+            for (c_idx, contour) in exported_contours.iter().enumerate() {
+                let Some(spec) = &contour.stroke else {
+                    continue;
+                };
+                if is_origin {
+                    items.push(lilufo_contour_stroke_to_model(c_idx, spec));
+                } else if let Some(resolved) = eval.as_ref().and_then(|e| {
+                    e.contours
+                        .iter()
+                        .find(|ec| ec.id == contour.id)
+                        .and_then(|ec| ec.stroke)
+                }) {
+                    items.push(ContourStroke {
+                        contour_index: c_idx,
+                        inherit: false,
+                        width: Some(resolved.width),
+                        height: ((resolved.height - resolved.width).abs() > 1e-6)
+                            .then_some(resolved.height),
+                        angle: (resolved.angle.abs() > 1e-6).then_some(resolved.angle),
+                        position: (resolved.position.abs() > 1e-6).then_some(resolved.position),
+                        start_cap: Some(lilufo_cap_to_effects(resolved.start_cap)),
+                        end_cap: Some(lilufo_cap_to_effects(resolved.end_cap)),
+                        join: Some(lilufo_join_to_effects(resolved.join)),
+                        miter_limit: ((resolved.miter_limit - 4.0).abs() > 1e-6)
+                            .then_some(resolved.miter_limit),
+                        remove_overlap: Some(resolved.remove_overlap),
+                    });
+                } else {
+                    items.push(lilufo_contour_stroke_to_model(c_idx, spec));
+                }
+            }
+            if !items.is_empty() {
+                project.install_initial_contour_strokes(glyph_name, &master.layer_id, &items);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn is_open_helper_contour(contour: &Contour) -> bool {
-    contour.role == ContourRole::Open || contour.winding == Winding::Open
+    contour.stroke.is_none()
+        && (contour.role == ContourRole::Open || contour.winding == Winding::Open)
 }
 
 fn is_reserved_node_id(id: &str) -> bool {
@@ -2284,6 +2488,11 @@ fn contours_from_layer(layer: LayerView<'_>, existing: &[Contour]) -> Vec<Contou
         .iter()
         .map(|contour| contour.id.clone())
         .collect();
+    let layer_strokes: BTreeMap<usize, ContourStroke> = layer
+        .contour_strokes()
+        .into_iter()
+        .map(|item| (item.contour_index, item))
+        .collect();
     let mut out: Vec<Contour> = layer
         .contours()
         .enumerate()
@@ -2317,11 +2526,15 @@ fn contours_from_layer(layer: LayerView<'_>, existing: &[Contour]) -> Vec<Contou
                 _ if ufo_contour.is_closed() => (ContourRole::Outer, None),
                 _ => (ContourRole::Open, None),
             };
+            let stroke = layer_strokes
+                .get(&c_idx)
+                .map(model_contour_stroke_to_lilufo);
             Contour {
                 id: contour_id,
                 role,
                 parent,
                 winding,
+                stroke,
                 segments,
             }
         })
@@ -2596,6 +2809,7 @@ fn merge_glyph_from_project(
                 anchors: anchors_from_layer(layer),
                 components: sample_components_from_layer(layer, &glyph.origin.components, None),
                 contours,
+                strokes: BTreeMap::new(),
                 mark_color: sample_mark_override,
                 deltas: None,
                 extensions: BTreeMap::new(),
@@ -2665,7 +2879,11 @@ fn build_new_glyph_from_project(
             sample_id = format!("{base_id}_{suffix}");
             suffix += 1;
         }
-        let origin_mark_color = origin_layer.mark_color().ok().flatten().map(mark_color_to_hex);
+        let origin_mark_color = origin_layer
+            .mark_color()
+            .ok()
+            .flatten()
+            .map(mark_color_to_hex);
         let sample_mark_color = sample_mark_color_override(
             layer.mark_color().ok().flatten().map(mark_color_to_hex),
             origin_mark_color.as_deref(),
@@ -2681,6 +2899,7 @@ fn build_new_glyph_from_project(
             anchors: anchors_from_layer(layer),
             components: sample_components_from_layer(layer, &origin.components, None),
             contours,
+            strokes: BTreeMap::new(),
             mark_color: sample_mark_color,
             deltas: None,
             extensions: BTreeMap::new(),
@@ -2709,7 +2928,11 @@ fn build_new_glyph_from_project(
         export: true,
         sort_key: None,
         status: GlyphStatus::Draft,
-        mark_color: origin_layer.mark_color().ok().flatten().map(mark_color_to_hex),
+        mark_color: origin_layer
+            .mark_color()
+            .ok()
+            .flatten()
+            .map(mark_color_to_hex),
         note: None,
         local_axes: Vec::new(),
         origin,
@@ -4275,7 +4498,8 @@ fn project_to_lilufo_document(project: &Project) -> Result<lilufo::Document, Str
     }
 
     let font = build_export_font_info(project, default_source_id, font_info);
-    let style_info = build_export_style_info(font_info);
+    let default_stroke = project.document_default_stroke();
+    let style_info = build_export_style_info(font_info, default_stroke.as_ref());
 
     Ok(lilufo::Document {
         font,
@@ -4551,7 +4775,10 @@ fn infer_spdx_license(font_info: Option<&CanonicalFontInfo>) -> String {
     }
 }
 
-fn build_export_style_info(font_info: Option<&CanonicalFontInfo>) -> StyleInfo {
+fn build_export_style_info(
+    font_info: Option<&CanonicalFontInfo>,
+    default_stroke: Option<&DefaultStrokeSpec>,
+) -> StyleInfo {
     let resolved = font_info.map_or_else(
         || CanonicalFontMetrics::default().resolved(),
         |fi| fi.metrics.resolved(),
@@ -4681,6 +4908,8 @@ fn build_export_style_info(font_info: Option<&CanonicalFontInfo>) -> StyleInfo {
             .and_then(|fi| fi.open_type.is_fixed_pitch)
             .unwrap_or(false),
         metric_samples: Vec::new(),
+        default_stroke: default_stroke.map(model_default_stroke_to_lilufo),
+        stroke_samples: Vec::new(),
         hinting: None,
         extensions: BTreeMap::new(),
     }
@@ -4855,7 +5084,11 @@ fn build_export_glyph(
             sample_id = format!("{base_id}_{suffix}");
             suffix += 1;
         }
-        let origin_mark_color = origin_layer.mark_color().ok().flatten().map(mark_color_to_hex);
+        let origin_mark_color = origin_layer
+            .mark_color()
+            .ok()
+            .flatten()
+            .map(mark_color_to_hex);
         let sample_mark_color = sample_mark_color_override(
             layer.mark_color().ok().flatten().map(mark_color_to_hex),
             origin_mark_color.as_deref(),
@@ -4871,6 +5104,7 @@ fn build_export_glyph(
             anchors: anchors_from_layer(layer),
             components: sample_components_from_layer(layer, &origin.components, None),
             contours,
+            strokes: BTreeMap::new(),
             mark_color: sample_mark_color,
             deltas: None,
             extensions: BTreeMap::new(),
@@ -4896,7 +5130,11 @@ fn build_export_glyph(
         export,
         sort_key: None,
         status,
-        mark_color: origin_layer.mark_color().ok().flatten().map(mark_color_to_hex),
+        mark_color: origin_layer
+            .mark_color()
+            .ok()
+            .flatten()
+            .map(mark_color_to_hex),
         note: None,
         local_axes: Vec::new(),
         origin,
@@ -7003,5 +7241,126 @@ mod tests {
             1,
             "ttb vertical kerning pair preserved untouched"
         );
+    }
+
+    #[test]
+    fn live_stroke_lilufo_opens_renders_compiles_and_round_trips() {
+        use super::*;
+        use kurbo::{Point, Shape as _};
+
+        let dir = crate::helper_process::TemporaryDirectory::new("runebender-lilufo-live-stroke")
+            .expect("temp dir");
+        let path = dir.path().join("icons.lilufo");
+        let raw = r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Test Icons",
+    "upm": 1024,
+    "sharding": "per_glyph",
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "style": {
+    "name": "Regular",
+    "vertical_metrics": {
+      "typo_ascender": 768,
+      "typo_descender": -256,
+      "typo_line_gap": 0,
+      "win_ascent": 768,
+      "win_descent": 256,
+      "hhea_ascender": 768,
+      "hhea_descender": -256,
+      "hhea_line_gap": 0
+    },
+    "ascender": 768,
+    "descender": -256,
+    "cap_height": 768,
+    "x_height": 576,
+    "default_stroke": {
+      "width": 72,
+      "cap": "round",
+      "join": "round"
+    }
+  },
+  "glyphs": {
+    "plus": {
+      "unicodes": ["U+E01D"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "v",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "m0", [384, 144]], ["L", "l1", [384, 624]]]
+          },
+          {
+            "id": "h",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "m0", [144, 384]], ["L", "l1", [624, 384]]]
+          }
+        ]
+      }
+    }
+  }
+}"#;
+        let doc: lilufo::Document = serde_json::from_str(raw).expect("parse live-stroke lilufo");
+        lilufo::save_dir(&doc, &path).expect("save per-glyph lilufo");
+        assert!(path.join("glyphs").join("plus.json").is_file());
+
+        let (project, _warnings) = open_project(&path).expect("open live-stroke lilufo");
+        assert_eq!(
+            project.document_default_stroke().map(|s| s.width),
+            Some(72.0),
+            "default stroke bridged into project"
+        );
+        let source = project.source_id(0).expect("default source");
+        let layer_id = project
+            .document_source(source)
+            .expect("source")
+            .default_layer();
+        let layer = project
+            .document_layer("plus", &layer_id)
+            .expect("plus layer");
+        assert_eq!(
+            layer.contours().count(),
+            2,
+            "both open stroked contours loaded"
+        );
+        assert_eq!(
+            layer.contour_strokes().len(),
+            2,
+            "both live strokes attached"
+        );
+
+        let rendered = project
+            .document_layer_path(&crate::font::variable::GlyphLayerAddress {
+                glyph: "plus".to_owned(),
+                layer: layer_id.clone(),
+            })
+            .expect("expanded path");
+        assert_eq!(
+            rendered.winding(Point::new(384.0, 384.0)).abs(),
+            1,
+            "crossing plus bars render as single-winding union"
+        );
+
+        let compiled = project
+            .compiled_preview()
+            .expect("live-stroke font compiles with fontc");
+        assert!(!compiled.bytes.is_empty());
+
+        let out_path = dir.path().join("icons-roundtrip.lilufo");
+        write_back_project(&path, &project, &out_path).expect("round-trip save");
+        let reloaded = lilufo::load_path(&out_path).expect("reload saved lilufo");
+        let plus = reloaded.glyphs.get("plus").expect("plus glyph preserved");
+        assert_eq!(plus.origin.contours.len(), 2);
+        assert!(plus.origin.contours.iter().all(|c| c.stroke.is_some()));
     }
 }

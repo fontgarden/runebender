@@ -1,39 +1,28 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Paint a glyph from the editable application icon UFO in any control.
+//! Paint a glyph from the bundled `.lilufo` application icon set in any control.
 
 use crate::application::widgets::keyed_canvas::keyed_canvas;
 use masonry::imaging::Painter;
-use masonry::kurbo::{Cap, Join, Rect, Stroke};
+use masonry::kurbo::Rect;
 use masonry::layout::Length;
 use masonry::properties::Dimensions;
-use runebender::ui::icons::icons;
+use runebender::ui::icons::icon_at_size;
 use xilem::style::Style as _;
 use xilem::view::sized_box;
 use xilem::{Color, WidgetView};
 
 use crate::application::state::workspace::Workspace;
 
-/// Fit and paint a named icon in a control's frame.
+/// Fit and paint a named icon in a control's frame at its matching optical size.
 pub(crate) fn paint(painter: &mut Painter<'_>, name: &str, frame: Rect, color: Color) {
-    let Some(icon) = icons().get(name) else {
+    let size_px = frame.width().min(frame.height());
+    let Some(icon) = icon_at_size(name, size_px) else {
         return;
     };
     let path = icon.fitted_path(frame);
-    if icon.stroke {
-        painter
-            .stroke(
-                &path,
-                &Stroke::new(crate::application::design::ICON_STROKE)
-                    .with_caps(Cap::Round)
-                    .with_join(Join::Round),
-                color,
-            )
-            .draw();
-    } else {
-        painter.fill(&path, color).draw();
-    }
+    painter.fill(&path, color).draw();
 }
 
 /// A square icon view for embedding in an existing button.

@@ -1,0 +1,28 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "shape-ellipse": {
+      "unicodes": ["U+E026"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "ellipse",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [
+              ["M", "n", [384, 576], {"smooth": "g1"}],
+              ["C", "w", [238.2, 576], [120, 490.04], [120, 384], {"smooth": "g1"}],
+              ["C", "s", [120, 277.96], [238.2, 192], [384, 192], {"smooth": "g1"}],
+              ["C", "e", [529.8, 192], [648, 277.96], [648, 384], {"smooth": "g1"}],
+              ["ZC", [648, 490.04], [529.8, 576]]
+            ],
+            "stroke": {"inherit": true}
+          }
+        ]
+      }
+    }
+  }
+}

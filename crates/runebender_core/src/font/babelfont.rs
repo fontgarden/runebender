@@ -266,6 +266,13 @@ impl LayerPreservation {
     pub(super) fn has_smart_component_data(&self) -> bool {
         self.smart_component_axes.is_some() || self.smart_component_values.is_some()
     }
+
+    pub(super) fn set_initial_contour_strokes(
+        &mut self,
+        items: &[super::model::contour_strokes::ContourStroke],
+    ) {
+        super::model::contour_strokes::ContourStroke::write_to_lib(items, &mut self.lib);
+    }
 }
 
 /// A point kind in a canonical document layer.

@@ -1,0 +1,58 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "preview": {
+      "unicodes": ["U+E01E"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "hand",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [
+              ["M", "p0", [264, 336]],
+              ["L", "p1", [192, 408]],
+              ["C", "p2", [144, 456], [120, 408], [144, 336]],
+              ["L", "p3", [240, 192]],
+              ["C", "p4", [288, 120], [360, 120], [456, 120]],
+              ["C", "p5", [552, 120], [624, 192], [624, 312]],
+              ["L", "p6", [624, 528]]
+            ]
+          },
+          {
+            "id": "index",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [288, 336]], ["L", "p1", [288, 576]]]
+          },
+          {
+            "id": "middle",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [408, 360]], ["L", "p1", [408, 648]]]
+          },
+          {
+            "id": "ring",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [528, 360]], ["L", "p1", [528, 600]]]
+          },
+          {
+            "id": "knuckles",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [288, 336]], ["L", "p1", [624, 336]]]
+          }
+        ]
+      }
+    }
+  }
+}

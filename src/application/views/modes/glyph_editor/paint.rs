@@ -910,7 +910,8 @@ impl EditorWidget {
 
     /// Paint the editable outline: its fill, the thickness field and its stroke.
     fn paint_outline(&mut self, painter: &mut Painter<'_>, pal: &Palette, affine: Affine) {
-        let outline = affine * self.session.outline();
+        let ink_model = self.session.outline();
+        let outline = affine * ink_model.clone();
         // An open component keeps its tint, so it still reads as a component.
         let fill = if self.session.host.is_some() {
             pal.component_fill()
@@ -919,16 +920,26 @@ impl EditorWidget {
         };
         painter.fill(&outline, fill).draw();
         let probe = if self.view.thickness && self.interp.is_none() {
-            let mut ink = self.session.outline();
+            let mut ink = ink_model;
             ink.extend(self.session.components.elements().iter().copied());
             self.paint_heat(painter, &ink, affine, true)
         } else {
             None
         };
         self.paint_curvature_comb(painter, pal, affine);
-        painter
-            .stroke(&outline, &Stroke::new(pal.stroke), pal.role("pathStroke"))
-            .draw();
+        if self.session.has_live_strokes() {
+            painter
+                .stroke(&outline, &Stroke::new(pal.stroke), pal.handle_line)
+                .draw();
+            let editable = affine * self.session.raw_outline();
+            painter
+                .stroke(&editable, &Stroke::new(pal.stroke), pal.role("pathStroke"))
+                .draw();
+        } else {
+            painter
+                .stroke(&outline, &Stroke::new(pal.stroke), pal.role("pathStroke"))
+                .draw();
+        }
         // Keep both ends of a measurement above the comb and below editable points.
         if let Some(map) = probe {
             self.paint_width_guides(painter, affine, &map);

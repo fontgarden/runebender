@@ -1,0 +1,35 @@
+{
+  "format_shard": "glyphs",
+  "glyphs": {
+    "select-menu": {
+      "unicodes": ["U+E025"],
+      "origin": {
+        "at": {},
+        "width": 768,
+        "v_advance": 768,
+        "contours": [
+          {
+            "id": "cursor",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [["M", "p0", [144, 672]], ["L", "p1", [192, 240]], ["L", "p2", [312, 360]], ["L", "p3", [504, 408]], ["Z"]],
+            "stroke": {"inherit": true}
+          },
+          {
+            "id": "tail",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [312, 360]], ["L", "p1", [432, 216]]]
+          },
+          {
+            "id": "badge",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [["M", "p0", [528, 216]], ["L", "p1", [672, 216]], ["L", "p2", [600, 120]], ["Z"]]
+          }
+        ]
+      }
+    }
+  }
+}
