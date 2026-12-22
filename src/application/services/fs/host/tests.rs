@@ -348,7 +348,6 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
     assert!(matches!(workspace.mode, Mode::Overview));
     for title in [
         "Global Scripts",
-        "Filters",
         "Editor Layers",
         "Glyph",
         "Editor Glyph",
@@ -361,6 +360,7 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
     }
     for title in [
         "Categories",
+        "Filters",
         "Sidebar Spacing",
         "Axes",
         "Masters",

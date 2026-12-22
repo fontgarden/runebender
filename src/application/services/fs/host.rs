@@ -373,7 +373,6 @@ impl Workspace {
                 set.extend(
                     [
                         "Global Scripts",
-                        "Filters",
                         "Sidebar Waterfall",
                         "Basic Latin",
                         "Basic Arabic",

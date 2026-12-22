@@ -438,6 +438,7 @@ fn glyph_filter_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                     }
                 }
                 app.filters.sel = Sel::Category(c);
+                app.filters.missing_review = None;
             },
         )));
         if open {
@@ -448,7 +449,10 @@ fn glyph_filter_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                     (*sub_label).to_string(),
                     format!("{}", app.subfilter_count(c, sub)),
                     app.filters.sel == Sel::Subfilter(c, sub),
-                    move |app: &mut Workspace| app.filters.sel = Sel::Subfilter(c, sub),
+                    move |app: &mut Workspace| {
+                        app.filters.sel = Sel::Subfilter(c, sub);
+                        app.filters.missing_review = None;
+                    },
                 )));
             }
         }
@@ -491,6 +495,7 @@ fn glyph_filter_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                     }
                 }
                 app.filters.sel = Sel::Language(i);
+                app.filters.missing_review = None;
             },
         )));
         if open {
@@ -517,7 +522,10 @@ fn glyph_filter_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                     count,
                     app.filters.sel == sel,
                     badge_open,
-                    move |app: &mut Workspace| app.filters.sel = sel,
+                    move |app: &mut Workspace| {
+                        app.filters.sel = sel;
+                        app.filters.missing_review = None;
+                    },
                     on_badge,
                 )));
             }
@@ -551,12 +559,15 @@ fn glyph_filter_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
             });
             recipes::list_row_coverage(
                 pal,
-                recipes::Marker::None,
+                recipes::Marker::Bullet,
                 b.label.clone(),
                 count,
                 app.filters.sel == sel,
                 badge_open,
-                move |app: &mut Workspace| app.filters.sel = sel,
+                move |app: &mut Workspace| {
+                    app.filters.sel = sel;
+                    app.filters.missing_review = None;
+                },
                 on_badge,
             )
         })
@@ -564,8 +575,8 @@ fn glyph_filter_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
 
     recipes::panel_stack((
         sidebar_group(app, "Categories", cat_rows),
-        (!languages.is_empty()).then(|| sidebar_group(app, "Global Scripts", lang_rows)),
         sidebar_group(app, "Filters", filter_rows),
+        (!languages.is_empty()).then(|| sidebar_group(app, "Global Scripts", lang_rows)),
     ))
 }
 
@@ -678,5 +689,70 @@ mod search_tests {
             harness.mouse_button_release(Some(masonry::core::PointerButton::Primary));
             harness.render().save(path).expect("save search proof");
         }
+    }
+
+    #[test]
+    fn coverage_filter_row_left_click_selects_filter_and_filters_grid() {
+        use crate::application::design::controls::control::ControlPress;
+
+        fn find_label_center(widget: WidgetRef<'_, dyn Widget>, target: &str) -> Option<Point> {
+            if let Some(label) = widget.downcast::<masonry::widgets::Label>()
+                && label.text().as_ref() == target
+            {
+                let bounds = widget
+                    .ctx()
+                    .window_transform()
+                    .transform_rect_bbox(widget.ctx().border_box());
+                return Some(bounds.center());
+            }
+            widget
+                .children()
+                .into_iter()
+                .find_map(|child| find_label_center(child, target))
+        }
+
+        let mut app = workspace_for_layout();
+        app.mode = Mode::Overview;
+        app.set_theme("gray");
+        let mut ctx = context();
+        let view = sized_box(sidebar(&app));
+        let (pod, mut state) = view.build(&mut ctx, &mut app);
+        let mut harness = TestHarness::create_with_size(
+            crate::application::design::stock::widget_properties(&app.palette),
+            pod.new_widget,
+            (246, 900),
+        );
+        let center = find_label_center(harness.root_widget().as_dyn(), "GF Latin Core")
+            .expect("GF Latin Core row is visible");
+        while harness.pop_action_erased().is_some() {}
+        harness.mouse_move(center);
+        harness.mouse_button_press(Some(masonry::core::PointerButton::Primary));
+        harness.mouse_button_release(Some(masonry::core::PointerButton::Primary));
+        let (action, source) = harness
+            .pop_action::<ControlPress>()
+            .expect("left click on GF Latin Core emits ControlPress");
+        let path = ctx.get_id_path(source).unwrap().clone();
+        let mut message = MessageCtx::new(Environment::new(), path, DynMessage::new(action));
+        harness.edit_root_widget(|root| {
+            assert!(matches!(
+                view.message(&mut state, &mut message, root, &mut app),
+                MessageResult::Action(())
+            ));
+        });
+        let expected_idx = runebender::ui::sidebar::builtin_filters()
+            .iter()
+            .position(|filter| filter.id == "GF_Latin_Core")
+            .expect("GF_Latin_Core exists");
+        assert!(
+            app.filters.sel == Sel::Filter(expected_idx),
+            "left clicking GF Latin Core must select that filter"
+        );
+        assert!(app.filters.missing_review.is_none());
+        let cells = app.filtered_cells();
+        assert!(!cells.is_empty(), "Core fixture contains Latin Core glyphs");
+        assert!(
+            cells.iter().any(|cell| cell.name.as_ref() == "A"),
+            "filtered Latin Core cells include A"
+        );
     }
 }

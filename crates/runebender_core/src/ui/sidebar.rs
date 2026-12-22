@@ -1081,6 +1081,37 @@ fn matches_script(
     })
 }
 
+/// Report whether a Google Fonts glyphset filter has a non-Latin primary script
+/// whose glyphs should lead the filtered grid ahead of shared ASCII/punctuation.
+pub fn filter_has_non_latin_primary_script(filter_id: &str) -> bool {
+    non_latin_script_spec(filter_id).is_some()
+}
+
+/// For a non-Latin Google Fonts glyphset filter (such as `GF_Arabic_Core`), report
+/// whether a glyph belongs to that glyphset's primary script rather than its shared
+/// ASCII/Latin subset. Returns `None` for Latin or non-script filters.
+pub fn filter_primary_script_matches(
+    name: &str,
+    codepoints: &[u32],
+    filter_id: &str,
+) -> Option<bool> {
+    let (scripts, suffix) = non_latin_script_spec(filter_id)?;
+    Some(matches_script(name, codepoints, scripts, suffix))
+}
+
+fn non_latin_script_spec(filter_id: &str) -> Option<(&'static [Script], Option<&'static str>)> {
+    let set = gf_glyphsets().iter().find(|set| set.id == filter_id)?;
+    match set.script.as_str() {
+        "Arabic" => Some((&[Script::Arabic], Some("-ar"))),
+        "Cyrillic" => Some((&[Script::Cyrillic], Some("-cy"))),
+        "Devanagari" => Some((&[Script::Devanagari], Some("-deva"))),
+        "Greek" => Some((&[Script::Greek], None)),
+        "Hebrew" => Some((&[Script::Hebrew], Some("-hb"))),
+        "Thai" => Some((&[Script::Thai], Some("-thai"))),
+        _ => None,
+    }
+}
+
 /// Match Unicode script membership, with a name fallback for unencoded glyphs.
 /// Specialist groups such as Phonetics use their glyphsets.
 pub fn glyph_matches_language_group(name: &str, codepoints: &[u32], group: &LanguageGroup) -> bool {
@@ -1575,5 +1606,24 @@ mod tests {
                     .is_empty()
             );
         }
+
+        assert!(filter_has_non_latin_primary_script("GF_Arabic_Core"));
+        assert!(!filter_has_non_latin_primary_script("GF_Latin_Core"));
+        assert_eq!(
+            filter_primary_script_matches("alef-ar", &[0x0627], "GF_Arabic_Core"),
+            Some(true)
+        );
+        assert_eq!(
+            filter_primary_script_matches("beh-ar.init", &[], "GF_Arabic_Core"),
+            Some(true)
+        );
+        assert_eq!(
+            filter_primary_script_matches("A", &[0x0041], "GF_Arabic_Core"),
+            Some(false)
+        );
+        assert_eq!(
+            filter_primary_script_matches("A", &[0x0041], "GF_Latin_Core"),
+            None
+        );
     }
 }

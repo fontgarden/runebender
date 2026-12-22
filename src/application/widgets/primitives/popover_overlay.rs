@@ -14,8 +14,10 @@ use masonry::imaging::Painter;
 use masonry::kurbo::{Affine, Axis, BezPath, Point, Rect, Size, Stroke};
 use masonry::layout::{LayoutSize, LenReq, Length, SizeDef};
 use xilem::Color;
-use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
+use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewId, ViewMarker, ViewPathTracker};
 use xilem::{Pod, ViewCtx, WidgetView};
+
+const CHILD_ID: ViewId = ViewId::new(0x0070_0001);
 
 /// Geometry and surface styling for an anchored popover.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -258,7 +260,7 @@ where
     type ViewState = V::ViewState;
 
     fn build(&self, ctx: &mut ViewCtx, app: &mut State) -> (Self::Element, Self::ViewState) {
-        let (child, state) = self.content.build(ctx, app);
+        let (child, state) = ctx.with_id(CHILD_ID, |ctx| self.content.build(ctx, app));
         let pod = ctx.with_action_widget(|ctx| {
             ctx.create_pod(PopoverOverlayWidget {
                 child: child.new_widget.to_pod(),
@@ -283,13 +285,15 @@ where
             element.ctx.request_layout();
             element.ctx.request_render();
         }
-        self.content.rebuild(
-            &prev.content,
-            state,
-            ctx,
-            PopoverOverlayWidget::child_mut(&mut element),
-            app,
-        );
+        ctx.with_id(CHILD_ID, |ctx| {
+            self.content.rebuild(
+                &prev.content,
+                state,
+                ctx,
+                PopoverOverlayWidget::child_mut(&mut element),
+                app,
+            );
+        });
     }
 
     fn teardown(
@@ -298,8 +302,10 @@ where
         ctx: &mut ViewCtx,
         mut element: Mut<'_, Self::Element>,
     ) {
-        self.content
-            .teardown(state, ctx, PopoverOverlayWidget::child_mut(&mut element));
+        ctx.with_id(CHILD_ID, |ctx| {
+            self.content
+                .teardown(state, ctx, PopoverOverlayWidget::child_mut(&mut element));
+        });
         ctx.teardown_action_source(element);
     }
 
@@ -310,21 +316,21 @@ where
         mut element: Mut<'_, Self::Element>,
         app: &mut State,
     ) -> MessageResult<()> {
-        if ctx.remaining_path().is_empty() {
-            match ctx.take_message::<PopoverDismiss>() {
+        match ctx.take_first() {
+            None => match ctx.take_message::<PopoverDismiss>() {
                 Some(_) => {
                     (self.on_dismiss)(app);
                     MessageResult::Action(())
                 }
                 None => MessageResult::Stale,
-            }
-        } else {
-            self.content.message(
+            },
+            Some(id) if id == CHILD_ID => self.content.message(
                 state,
                 ctx,
                 PopoverOverlayWidget::child_mut(&mut element),
                 app,
-            )
+            ),
+            Some(_) => MessageResult::Stale,
         }
     }
 }
@@ -517,7 +523,7 @@ where
     type ViewState = V::ViewState;
 
     fn build(&self, ctx: &mut ViewCtx, app: &mut State) -> (Self::Element, Self::ViewState) {
-        let (child, state) = self.child.build(ctx, app);
+        let (child, state) = ctx.with_id(CHILD_ID, |ctx| self.child.build(ctx, app));
         let pod = ctx.with_action_widget(|ctx| {
             ctx.create_pod(AnchorButtonWidget {
                 child: child.new_widget.to_pod(),
@@ -540,13 +546,15 @@ where
             element.widget.colors = self.colors;
             element.ctx.request_render();
         }
-        self.child.rebuild(
-            &prev.child,
-            state,
-            ctx,
-            AnchorButtonWidget::child_mut(&mut element),
-            app,
-        );
+        ctx.with_id(CHILD_ID, |ctx| {
+            self.child.rebuild(
+                &prev.child,
+                state,
+                ctx,
+                AnchorButtonWidget::child_mut(&mut element),
+                app,
+            );
+        });
     }
 
     fn teardown(
@@ -555,8 +563,10 @@ where
         ctx: &mut ViewCtx,
         mut element: Mut<'_, Self::Element>,
     ) {
-        self.child
-            .teardown(state, ctx, AnchorButtonWidget::child_mut(&mut element));
+        ctx.with_id(CHILD_ID, |ctx| {
+            self.child
+                .teardown(state, ctx, AnchorButtonWidget::child_mut(&mut element));
+        });
         ctx.teardown_action_source(element);
     }
 
@@ -567,17 +577,19 @@ where
         mut element: Mut<'_, Self::Element>,
         app: &mut State,
     ) -> MessageResult<()> {
-        if ctx.remaining_path().is_empty() {
-            match ctx.take_message::<Point>() {
+        match ctx.take_first() {
+            None => match ctx.take_message::<Point>() {
                 Some(anchor) => {
                     (self.on_press)(app, *anchor);
                     MessageResult::Action(())
                 }
                 None => MessageResult::Stale,
+            },
+            Some(id) if id == CHILD_ID => {
+                self.child
+                    .message(state, ctx, AnchorButtonWidget::child_mut(&mut element), app)
             }
-        } else {
-            self.child
-                .message(state, ctx, AnchorButtonWidget::child_mut(&mut element), app)
+            Some(_) => MessageResult::Stale,
         }
     }
 }
@@ -759,7 +771,7 @@ where
     type ViewState = V::ViewState;
 
     fn build(&self, ctx: &mut ViewCtx, app: &mut State) -> (Self::Element, Self::ViewState) {
-        let (child, state) = self.child.build(ctx, app);
+        let (child, state) = ctx.with_id(CHILD_ID, |ctx| self.child.build(ctx, app));
         let pod = ctx.with_action_widget(|ctx| {
             ctx.create_pod(SelectRowWidget {
                 child: child.new_widget.to_pod(),
@@ -782,13 +794,15 @@ where
             element.widget.colors = self.colors;
             element.ctx.request_render();
         }
-        self.child.rebuild(
-            &prev.child,
-            state,
-            ctx,
-            SelectRowWidget::child_mut(&mut element),
-            app,
-        );
+        ctx.with_id(CHILD_ID, |ctx| {
+            self.child.rebuild(
+                &prev.child,
+                state,
+                ctx,
+                SelectRowWidget::child_mut(&mut element),
+                app,
+            );
+        });
     }
 
     fn teardown(
@@ -797,8 +811,10 @@ where
         ctx: &mut ViewCtx,
         mut element: Mut<'_, Self::Element>,
     ) {
-        self.child
-            .teardown(state, ctx, SelectRowWidget::child_mut(&mut element));
+        ctx.with_id(CHILD_ID, |ctx| {
+            self.child
+                .teardown(state, ctx, SelectRowWidget::child_mut(&mut element));
+        });
         ctx.teardown_action_source(element);
     }
 
@@ -809,17 +825,19 @@ where
         mut element: Mut<'_, Self::Element>,
         app: &mut State,
     ) -> MessageResult<()> {
-        if ctx.remaining_path().is_empty() {
-            match ctx.take_message::<RowClick>() {
+        match ctx.take_first() {
+            None => match ctx.take_message::<RowClick>() {
                 Some(click) => {
                     (self.on_click)(app, *click);
                     MessageResult::Action(())
                 }
                 None => MessageResult::Stale,
+            },
+            Some(id) if id == CHILD_ID => {
+                self.child
+                    .message(state, ctx, SelectRowWidget::child_mut(&mut element), app)
             }
-        } else {
-            self.child
-                .message(state, ctx, SelectRowWidget::child_mut(&mut element), app)
+            Some(_) => MessageResult::Stale,
         }
     }
 }
@@ -930,7 +948,7 @@ where
     type ViewState = V::ViewState;
 
     fn build(&self, ctx: &mut ViewCtx, app: &mut State) -> (Self::Element, Self::ViewState) {
-        let (child, state) = self.child.build(ctx, app);
+        let (child, state) = ctx.with_id(CHILD_ID, |ctx| self.child.build(ctx, app));
         let pod = ctx.with_action_widget(|ctx| {
             ctx.create_pod(SecondaryAnchorWidget {
                 child: child.new_widget.to_pod(),
@@ -947,13 +965,15 @@ where
         mut element: Mut<'_, Self::Element>,
         app: &mut State,
     ) {
-        self.child.rebuild(
-            &prev.child,
-            state,
-            ctx,
-            SecondaryAnchorWidget::child_mut(&mut element),
-            app,
-        );
+        ctx.with_id(CHILD_ID, |ctx| {
+            self.child.rebuild(
+                &prev.child,
+                state,
+                ctx,
+                SecondaryAnchorWidget::child_mut(&mut element),
+                app,
+            );
+        });
     }
 
     fn teardown(
@@ -962,8 +982,10 @@ where
         ctx: &mut ViewCtx,
         mut element: Mut<'_, Self::Element>,
     ) {
-        self.child
-            .teardown(state, ctx, SecondaryAnchorWidget::child_mut(&mut element));
+        ctx.with_id(CHILD_ID, |ctx| {
+            self.child
+                .teardown(state, ctx, SecondaryAnchorWidget::child_mut(&mut element));
+        });
         ctx.teardown_action_source(element);
     }
 
@@ -974,21 +996,21 @@ where
         mut element: Mut<'_, Self::Element>,
         app: &mut State,
     ) -> MessageResult<()> {
-        if ctx.remaining_path().is_empty() {
-            match ctx.take_message::<Point>() {
+        match ctx.take_first() {
+            None => match ctx.take_message::<Point>() {
                 Some(anchor) => {
                     (self.on_press)(app, *anchor);
                     MessageResult::Action(())
                 }
                 None => MessageResult::Stale,
-            }
-        } else {
-            self.child.message(
+            },
+            Some(id) if id == CHILD_ID => self.child.message(
                 state,
                 ctx,
                 SecondaryAnchorWidget::child_mut(&mut element),
                 app,
-            )
+            ),
+            Some(_) => MessageResult::Stale,
         }
     }
 }

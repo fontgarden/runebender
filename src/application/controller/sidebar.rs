@@ -112,6 +112,22 @@ impl Workspace {
                 }
             }
         }
+        // Non-Latin GF glyphsets (e.g. GF Arabic Core) include shared ASCII/punctuation.
+        // Partition the primary script's glyphs first so selecting GF Arabic Core shows
+        // Arabic immediately at row 1 instead of four pages of ASCII Latin.
+        if let Some(filter) = Self::coverage_filter_for(self.filters.sel)
+            && runebender::ui::sidebar::filter_has_non_latin_primary_script(&filter.id)
+        {
+            out.sort_by_key(|c| {
+                let entry = &self.font.glyphs[c.index];
+                !runebender::ui::sidebar::filter_primary_script_matches(
+                    &entry.name,
+                    &entry.codepoints,
+                    &filter.id,
+                )
+                .unwrap_or(false)
+            });
+        }
         let out = Arc::new(out);
         *self.filters.filtered.borrow_mut() = Some((key, out.clone()));
         out
@@ -303,7 +319,9 @@ impl Workspace {
     }
 
     /// Open (or toggle closed) the anchored Missing Glyphs popover for `selection`.
+    /// Also selects `selection` so clicking a coverage badge always filters the glyph grid.
     pub(crate) fn open_missing_popover(&mut self, selection: Sel, anchor: kurbo::Point) {
+        self.filters.sel = selection;
         if self
             .filters
             .missing_review
@@ -638,6 +656,10 @@ mod tests {
         let sel = Sel::LanguageFilter(arabic, 0);
         // Exercise the popover's open, Shift-range, Cmd-toggle, and Select All workflow.
         app.open_missing_popover(sel, kurbo::Point::new(238.0, 270.0));
+        assert!(
+            app.filters.sel == sel,
+            "clicking a coverage badge also selects that filter for the glyph grid"
+        );
         assert_eq!(
             app.filters.missing_review.as_ref().unwrap().selected,
             HashSet::from(["hamza-ar".to_string()])
@@ -850,5 +872,40 @@ mod tests {
         let cells = app.filtered_cells();
         let ordered: Vec<&str> = cells.iter().map(|cell| cell.name.as_ref()).collect();
         assert_eq!(ordered, vec!["C", "A", "B", "extra"]);
+    }
+
+    #[test]
+    fn non_latin_gf_filter_leads_with_primary_script_glyphs() {
+        use runebender::font::project::{Project, SourceInput};
+
+        let mut font = norad::Font::new();
+        for (name, cp) in [
+            ("A", Some('A')),
+            ("B", Some('B')),
+            ("alef-ar", Some('\u{0627}')),
+            ("beh-ar.init", None),
+        ] {
+            let mut glyph = norad::Glyph::new(name);
+            if let Some(ch) = cp {
+                glyph.codepoints.insert(ch);
+            }
+            font.default_layer_mut().insert_glyph(glyph);
+        }
+        let project = Project::from_source(SourceInput::from_font(font, "ArabicOrder.ufo".into()))
+            .expect("valid arabic fixture");
+        let mut app = Workspace::from_model(model::FontModel::from_project(project)).unwrap();
+
+        let arabic_core = runebender::ui::sidebar::builtin_filters()
+            .iter()
+            .position(|filter| filter.id == "GF_Arabic_Core")
+            .expect("GF_Arabic_Core exists");
+        app.filters.sel = Sel::Filter(arabic_core);
+        let cells = app.filtered_cells();
+        let ordered: Vec<&str> = cells.iter().map(|cell| cell.name.as_ref()).collect();
+        assert_eq!(
+            ordered,
+            vec!["alef-ar", "beh-ar.init", "A", "B"],
+            "GF Arabic Core leads with Arabic glyphs ahead of shared ASCII"
+        );
     }
 }

@@ -86,7 +86,10 @@ where
             ),
             move |app: &mut Workspace| on_click(app),
         )
-        .padding(Space::None),
+        .padding(Padding {
+            bottom: Length::px(Space::Xs.px() * 0.5),
+            ..Default::default()
+        }),
     )
     .dims(Dimensions::new(
         Dim::Stretch,
@@ -307,10 +310,10 @@ where
         (
             sized_box(
                 column(
-                    Region::Section,
+                    Region::List,
                     (header, open.then(|| column(Region::List, rows))),
                 )
-                .gap(Length::px(app.palette.layout.section_gap)),
+                .gap(Space::Xs),
             )
             .padding(section_padding(
                 pal,
@@ -674,9 +677,7 @@ pub(crate) fn list_row_marked<F: Fn(&mut Workspace) + Send + Sync + 'static>(
             ),
             move |app: &mut Workspace| on_click(app),
         )
-        .padding(Padding::horizontal(Length::px(
-            crate::application::design::sidebar_row_inset(pal),
-        ))),
+        .padding(crate::application::design::sidebar_row_padding(pal)),
     )
     .dims(Dimensions::new(
         Dim::Stretch,
@@ -762,9 +763,7 @@ where
             ),
             move |app: &mut Workspace| on_click(app),
         )
-        .padding(Padding::horizontal(Length::px(
-            crate::application::design::sidebar_row_inset(pal),
-        ))),
+        .padding(crate::application::design::sidebar_row_padding(pal)),
     )
     .dims(Dimensions::new(
         Dim::Stretch,

@@ -167,6 +167,17 @@ pub(crate) const SIDEBAR_SPLITTER_HIT_WIDTH: f64 = 16.0;
 pub(crate) fn sidebar_row_inset(pal: &super::theme::Palette) -> f64 {
     Space::Sm.px().min(pal.layout.panel_inset)
 }
+/// Padding for sidebar list rows, including a small bottom bias that optically
+/// centers mixed-case UI labels whose font line box leaves extra headroom above x-height.
+pub(crate) fn sidebar_row_padding(pal: &super::theme::Palette) -> Padding {
+    let horizontal = Length::px(sidebar_row_inset(pal));
+    Padding {
+        left: horizontal,
+        right: horizontal,
+        top: Length::ZERO,
+        bottom: Length::px(Space::Xs.px() * 0.5),
+    }
+}
 /// Painted sidebar marker geometry, shared with the GPUI reference.
 pub(crate) const ROW_MARKER_SIZE: f64 = 10.0;
 /// Height of the navigation strip above the left panel, in logical pixels.
