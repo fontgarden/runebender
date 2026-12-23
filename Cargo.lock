@@ -4005,13 +4005,24 @@ dependencies = [
 [[package]]
 name = "masonry_imaging"
 version = "0.4.0"
-source = "git+https://github.com/eliheuer/xilem?rev=0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf#0b0b5e754ed7e024b92e246bc65d4ad8accbf0bf"
+source = "git+https://github.com/eliheuer/xilem?rev=271a27a6d4a930f7878d404f9014e3c50a3a9b88#271a27a6d4a930f7878d404f9014e3c50a3a9b88"
 dependencies = [
  "imaging",
  "imaging_vello",
  "imaging_wgpu",
  "kurbo 0.13.1",
  "peniko",
+ "wgpu",
+]
+
+[[package]]
+name = "masonry_imaging"
+version = "0.4.1"
+dependencies = [
+ "imaging",
+ "imaging_vello_cpu",
+ "masonry_imaging 0.4.0",
+ "tracing",
  "wgpu",
 ]
 
@@ -4036,7 +4047,7 @@ dependencies = [
  "accesskit_winit",
  "copypasta",
  "masonry_core",
- "masonry_imaging",
+ "masonry_imaging 0.4.1",
  "pollster",
  "tracing",
  "ui-events-winit",

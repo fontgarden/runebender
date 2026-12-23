@@ -107,6 +107,21 @@ cargo deny --manifest-path web/Cargo.toml --locked --config .github/deny.toml ch
 
 ## Windows native crash evidence
 
+The DX12 software adapter (Microsoft WARP) can [crash while compiling compute shaders](archive/AUDIT-2026-11-09.md#1-ci-state).
+Runebender draws frames with Vello CPU on this adapter and keeps Masonry's normal window and presentation path.
+Hardware adapters use the original renderer.
+
+To exercise WARP on a Windows machine with a GPU, run the following in a fresh PowerShell session.
+Check for `warp=true` in the renderer log, open a glyph, resize the window and close it.
+Repeat in a new session without the overrides to check the default adapter.
+
+```powershell
+$env:WGPU_BACKEND = 'dx12'
+$env:WGPU_ADAPTER_NAME = 'Microsoft Basic Render Driver'
+$env:RUST_LOG = 'warn,masonry_imaging=info'
+cargo run --locked
+```
+
 For a startup crash, run the [Windows diagnostic workflow](../.github/workflows/windows.yml) with the public fixture only.
 
 ```sh
