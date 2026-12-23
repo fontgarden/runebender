@@ -121,6 +121,9 @@ combHigh = "oklch(0.43 0.14 349)"
 # Save-state labels use darker hues on the pale title bar, independently of glyph marks.
 savedInk = "rainbow.green.deep"
 unsavedInk = "rainbow.red.dim"
+# Active editing tool uses deep orange with a clear luminance step over inactive tools.
+toolActiveInk = "rainbow.orange.deep"
+toolInactiveInk = "baseUi.03"
 gridSelected = "baseUi.01"
 cellSelectedFill = "baseUi.01"
 cellSelectedInk = "baseUi.09"

@@ -13,28 +13,28 @@
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [648, 648]], ["L", "p1", [456, 456]]]
+            "segments": [["M", "p0", [624, 624]], ["L", "p1", [432, 432]]]
           },
           {
             "id": "ne_head",
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [600, 456]], ["L", "p1", [456, 456]], ["L", "p2", [456, 600]]]
+            "segments": [["M", "p0", [576, 432]], ["L", "p1", [432, 432]], ["L", "p2", [432, 576]]]
           },
           {
             "id": "sw_stem",
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [120, 120]], ["L", "p1", [312, 312]]]
+            "segments": [["M", "p0", [144, 144]], ["L", "p1", [336, 336]]]
           },
           {
             "id": "sw_head",
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [168, 312]], ["L", "p1", [312, 312]], ["L", "p2", [312, 168]]]
+            "segments": [["M", "p0", [192, 336]], ["L", "p1", [336, 336]], ["L", "p2", [336, 192]]]
           }
         ]
       }

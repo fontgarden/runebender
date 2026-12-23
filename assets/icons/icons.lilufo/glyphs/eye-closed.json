@@ -9,11 +9,28 @@
         "v_advance": 768,
         "contours": [
           {
-            "id": "almond",
-            "role": "outer",
-            "winding": "ccw",
-            "segments": [["M", "l", [96, 384]], ["C", "t", [192, 576], [576, 576], [672, 384]], ["ZC", [576, 192], [192, 192]]],
-            "stroke": {"inherit": true}
+            "id": "upper_left",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [
+              ["M", "s0", [144, 312]],
+              ["C", "l", [127, 332], [110, 356], [96, 384]],
+              ["C", "t", [152, 492], [256, 576], [384, 576], {"smooth": "g1"}],
+              ["L", "u1", [432, 576]]
+            ]
+          },
+          {
+            "id": "lower_right",
+            "role": "open",
+            "winding": "open",
+            "stroke": {"inherit": true},
+            "segments": [
+              ["M", "s1", [624, 456]],
+              ["C", "r", [641, 436], [658, 412], [672, 384]],
+              ["C", "b", [616, 276], [512, 192], [384, 192], {"smooth": "g1"}],
+              ["L", "b1", [336, 192]]
+            ]
           },
           {
             "id": "slash",

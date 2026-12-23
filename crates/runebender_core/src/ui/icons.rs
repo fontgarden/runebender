@@ -102,10 +102,10 @@ mod tests {
             "bundled icons.lilufo lint must pass cleanly: {:?}",
             report.issues
         );
-        assert_eq!(doc.glyphs.len(), 64);
+        assert_eq!(doc.glyphs.len(), 65);
 
         let icons = icons();
-        assert_eq!(icons.len(), 64);
+        assert_eq!(icons.len(), 65);
         for name in [
             "select",
             "select-menu",
@@ -119,6 +119,7 @@ mod tests {
             "knife",
             "measure",
             "interpolation",
+            "label",
             "shapes",
             "shape-rectangle",
             "shape-ellipse",
@@ -202,19 +203,19 @@ mod tests {
         assert!(is_inked(&icons["sidebar-closed"], 4.5, 8.0));
         for name in ["sidebar-open", "sidebar-closed"] {
             let panel = &icons[name];
-            assert!(is_inked(panel, 2.0, 8.0), "{name} includes its left edge");
-            assert!(is_inked(panel, 8.0, 3.5), "{name} includes its top edge");
+            assert!(is_inked(panel, 2.5, 8.0), "{name} includes its left edge");
+            assert!(is_inked(panel, 8.0, 2.5), "{name} includes its top edge");
             assert!(!is_inked(panel, 10.5, 8.0), "{name} has an open interior");
-            assert!(!is_inked(panel, 1.0, 2.0), "{name} has rounded corners");
+            assert!(!is_inked(panel, 1.5, 1.5), "{name} has rounded corners");
         }
         assert!(is_inked(&icons["sidebar-right-open"], 9.5, 8.0));
         assert!(is_inked(&icons["sidebar-right-closed"], 11.5, 8.0));
         for name in ["sidebar-right-open", "sidebar-right-closed"] {
             let panel = &icons[name];
-            assert!(is_inked(panel, 14.0, 8.0), "{name} includes its right edge");
-            assert!(is_inked(panel, 8.0, 3.5), "{name} includes its top edge");
+            assert!(is_inked(panel, 13.5, 8.0), "{name} includes its right edge");
+            assert!(is_inked(panel, 8.0, 2.5), "{name} includes its top edge");
             assert!(!is_inked(panel, 5.5, 8.0), "{name} has an open interior");
-            assert!(!is_inked(panel, 15.0, 2.0), "{name} has rounded corners");
+            assert!(!is_inked(panel, 14.5, 1.5), "{name} has rounded corners");
         }
 
         let dot = &icons["coordinate-dot"];

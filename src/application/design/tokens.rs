@@ -243,10 +243,14 @@ pub(crate) const FOOTER_HEIGHT: f64 = ControlSize::Control.px();
 pub(crate) const FOOTER_INSET: f64 = 10.0;
 /// Room reserved for the three macOS window controls outside fullscreen.
 pub(crate) const WINDOW_CONTROLS_CLEARANCE: f64 = 66.0;
-/// Compact native title bar: 19px tabs and 20px tools sit centered in a 34px bar.
+/// Compact native title bar: 20 px tabs and 28 px tools sit centered in a 34 px bar.
 /// On macOS this balances the fixed traffic-light inset above and below;
 /// the floating panels start at its bottom edge without a second top gutter.
 pub(crate) const TITLEBAR_HEIGHT: f64 = 34.0;
+/// Square tile size of the editor header's tool buttons inside the title bar.
+pub(crate) const HEADER_TOOL_TILE: f64 = ControlSize::Control.px();
+/// Icon draw extent inside each header tool tile.
+pub(crate) const HEADER_TOOL_ICON_SIZE: f64 = 24.0;
 /// Compact title-bar tabs leave clearance above and below their outlines.
 pub(crate) const HEADER_TAB_HEIGHT: f64 = 20.0;
 /// Horizontal breathing room around title-bar tab labels.
@@ -260,8 +264,10 @@ pub(crate) const MARK_DOT_SIZE: f64 = 12.0;
 /// A small inline symbol inside a control: close, add, delete.
 pub(crate) const SMALL_ICON_SIZE: f64 = 12.0;
 
+/// Square tile size of each cell in a panel command grid, clamped by column width.
+pub(crate) const COMMAND_GRID_TILE_SIZE: f64 = 34.0;
 /// Maximum icon ink extent in a panel command grid's equal-width cells.
-pub(crate) const COMMAND_GRID_ICON_SIZE: f64 = 24.0;
+pub(crate) const COMMAND_GRID_ICON_SIZE: f64 = 30.0;
 
 /// Keep the pair list scrollable without consuming the entire inspector.
 pub(crate) const KERN_LIST_MAX_HEIGHT: f64 = 220.0;

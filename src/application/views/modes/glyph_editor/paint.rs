@@ -928,8 +928,10 @@ impl EditorWidget {
         };
         self.paint_curvature_comb(painter, pal, affine);
         if self.session.has_live_strokes() {
+            // Paint live stroke-expanded contours in the derived-geometry color so they
+            // stay visually distinct from the real editable contours and centerlines.
             painter
-                .stroke(&outline, &Stroke::new(pal.stroke), pal.handle_line)
+                .stroke(&outline, &Stroke::new(pal.stroke), pal.role("component"))
                 .draw();
             let editable = affine * self.session.raw_outline();
             painter
@@ -1025,8 +1027,8 @@ impl EditorWidget {
                 );
                 point_marker::paint_ring(painter, &shape, ink.ring, ink.separator, widths);
             }
-            // Show contour index numbers at start points for multi-contour or incompatible glyphs
-            // so contour order, point counts, and winding mismatches across masters are immediately visible.
+            // Show compatibility badges at start points when masters are incompatible
+            // so contour order, point counts, and winding mismatches are immediately visible.
             let label_size = 10.0;
             if self.underlay.incompatible {
                 let label_color = pal.role("warning");
@@ -1047,19 +1049,6 @@ impl EditorWidget {
                         label_size,
                         label_color,
                         Anchor::Start,
-                    );
-                }
-            } else if start_markers.len() > 1 {
-                let label_color = pal.role("metricQuiet");
-                let offset = widths.contour_label_offset(self.view.continuity);
-                for (contour_index, &(_, from, _)) in start_markers.iter().enumerate() {
-                    text_label::draw(
-                        painter,
-                        Point::new(from.x + offset, from.y - offset),
-                        &contour_index.to_string(),
-                        label_size,
-                        label_color,
-                        Anchor::Middle,
                     );
                 }
             }

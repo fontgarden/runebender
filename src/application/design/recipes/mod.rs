@@ -818,7 +818,7 @@ pub(crate) fn save_indicator(pal: &Palette, unsaved: bool) -> impl WidgetView<Wo
     sized_box(
         label(if unsaved { "Not saved" } else { "Saved" })
             .text_size(pal.typography.body_size)
-            .color(pal.tool_active_ink()),
+            .color(pal.header_active_ink()),
     )
     .dims(Dimensions::new(Dim::Fixed(Length::px(width)), Dim::Auto))
 }

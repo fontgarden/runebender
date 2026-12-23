@@ -9,38 +9,45 @@
         "v_advance": 768,
         "contours": [
           {
-            "id": "axis_t",
+            "id": "axis_r",
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [648, 384]], ["L", "p1", [576, 384]]]
+            "segments": [["M", "p0", [648, 384]], ["L", "p1", [600, 384]]]
           },
           {
             "id": "axis_m",
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [432, 384]], ["L", "p1", [336, 384]]]
+            "segments": [["M", "p0", [408, 384]], ["L", "p1", [360, 384]]]
           },
           {
-            "id": "axis_b",
+            "id": "axis_l",
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [192, 384]], ["L", "p1", [120, 384]]]
+            "segments": [["M", "p0", [168, 384]], ["L", "p1", [120, 384]]]
           },
           {
-            "id": "left_solid",
+            "id": "top_stroke",
             "role": "outer",
             "winding": "ccw",
-            "segments": [["M", "p0", [576, 504]], ["L", "p1", [384, 672]], ["L", "p2", [192, 504]], ["Z"]]
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [168, 504]], ["L", "p1", [600, 504]], ["L", "p2", [168, 672]], ["Z"]]
           },
           {
-            "id": "right_stroke",
+            "id": "top_fill",
             "role": "outer",
             "winding": "ccw",
-            "segments": [["M", "p0", [552, 264]], ["L", "p1", [384, 120]], ["L", "p2", [216, 264]], ["Z"]],
-            "stroke": {"inherit": true}
+            "segments": [["M", "p0", [168, 504]], ["L", "p1", [600, 504]], ["L", "p2", [168, 672]], ["Z"]]
+          },
+          {
+            "id": "bottom_stroke",
+            "role": "outer",
+            "winding": "ccw",
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [168, 96]], ["L", "p1", [600, 264]], ["L", "p2", [168, 264]], ["Z"]]
           }
         ]
       }

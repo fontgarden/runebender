@@ -13,34 +13,41 @@
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [384, 648]], ["L", "p1", [384, 576]]]
+            "segments": [["M", "p0", [384, 648]], ["L", "p1", [384, 600]]]
           },
           {
             "id": "axis_m",
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [384, 432]], ["L", "p1", [384, 336]]]
+            "segments": [["M", "p0", [384, 408]], ["L", "p1", [384, 360]]]
           },
           {
             "id": "axis_b",
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [384, 192]], ["L", "p1", [384, 120]]]
+            "segments": [["M", "p0", [384, 168]], ["L", "p1", [384, 120]]]
           },
           {
-            "id": "left_solid",
+            "id": "left_stroke",
             "role": "outer",
             "winding": "ccw",
-            "segments": [["M", "p0", [264, 576]], ["L", "p1", [96, 384]], ["L", "p2", [264, 192]], ["Z"]]
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [96, 168]], ["L", "p1", [264, 168]], ["L", "p2", [264, 600]], ["Z"]]
+          },
+          {
+            "id": "left_fill",
+            "role": "outer",
+            "winding": "ccw",
+            "segments": [["M", "p0", [96, 168]], ["L", "p1", [264, 168]], ["L", "p2", [264, 600]], ["Z"]]
           },
           {
             "id": "right_stroke",
             "role": "outer",
             "winding": "ccw",
-            "segments": [["M", "p0", [504, 552]], ["L", "p1", [648, 384]], ["L", "p2", [504, 216]], ["Z"]],
-            "stroke": {"inherit": true}
+            "stroke": {"inherit": true},
+            "segments": [["M", "p0", [504, 168]], ["L", "p1", [672, 168]], ["L", "p2", [504, 600]], ["Z"]]
           }
         ]
       }

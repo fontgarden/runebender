@@ -880,7 +880,7 @@ impl<V: WidgetView<Workspace>> View<Workspace, (), ViewCtx> for RowAvailability<
 }
 
 fn command_grid(app: &Workspace, commands: Vec<IconCommand>) -> impl WidgetView<Workspace> + use<> {
-    use crate::application::design::{COMMAND_GRID_ICON_SIZE, DOCK_WIDTH};
+    use crate::application::design::{COMMAND_GRID_ICON_SIZE, COMMAND_GRID_TILE_SIZE, DOCK_WIDTH};
     use xilem::view::{GridTrackSize, grid, repeat_tracks};
 
     const COLUMNS: usize = 5;
@@ -888,6 +888,7 @@ fn command_grid(app: &Workspace, commands: Vec<IconCommand>) -> impl WidgetView<
     let n_rows = commands.len().div_ceil(COLUMNS);
     let usable = DOCK_WIDTH - 2.0 * (pal.layout.panel_inset + pal.stroke);
     let max_tile = (usable - (COLUMNS - 1) as f64 * Space::Sm.px()) / COLUMNS as f64;
+    let tile = COMMAND_GRID_TILE_SIZE.min(max_tile);
     let controls: Vec<_> = commands
         .into_iter()
         .map(|command| {
@@ -896,7 +897,7 @@ fn command_grid(app: &Workspace, commands: Vec<IconCommand>) -> impl WidgetView<
                 (command.on_click)(app);
             })
             .icon_size(COMMAND_GRID_ICON_SIZE)
-            .tile_size(pal.layout.control_height.min(max_tile))
+            .tile_size(tile)
             .command_hint(pal, command.shortcut, &app.command_hint_owner)
         })
         .collect();
@@ -904,7 +905,7 @@ fn command_grid(app: &Workspace, commands: Vec<IconCommand>) -> impl WidgetView<
         .columns(repeat_tracks(COLUMNS, GridTrackSize::FRACTION))
         .rows(repeat_tracks(
             n_rows,
-            GridTrackSize::Fixed(Length::px(pal.layout.control_height)),
+            GridTrackSize::Fixed(Length::px(tile)),
         ))
         .gap(Space::Sm)
 }

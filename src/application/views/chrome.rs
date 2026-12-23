@@ -8,10 +8,10 @@ use crate::application::design::controls::icon_button::icon_button;
 use crate::application::design::recipes;
 use crate::application::design::recipes::button;
 use crate::application::design::theme::Palette;
+use crate::application::design::{ControlKind, ControlStyle, Ground, Region, Space, row as xrow};
 use crate::application::design::{
-    ControlKind, ControlSize, ControlStyle, Ground, Region, Space, row as xrow,
+    HEADER_TOOL_ICON_SIZE, HEADER_TOOL_TILE, MARK_SWATCH_GAP, STATUS_ICON_SIZE, TITLEBAR_HEIGHT,
 };
-use crate::application::design::{MARK_SWATCH_GAP, STATUS_ICON_SIZE, TITLEBAR_HEIGHT};
 use crate::application::state::workspace::{Mode, Tool, Workspace};
 use crate::application::views::label;
 use crate::application::views::panels::tabs::tab_strip;
@@ -74,7 +74,7 @@ pub(crate) fn titlebar(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                         format!("{master} · Preview")
                     })
                     .text_size(pal.typography.body_size)
-                    .color(pal.tool_active_ink()),
+                    .color(pal.header_active_ink()),
                 )
             },
             flex_row((drag_region().flex(1.0), tab_strip(app, Ground::Titlebar)))
@@ -112,9 +112,6 @@ pub(crate) fn document_header(app: &mut Workspace) -> Box<xilem::AnyWidgetView<W
 /// The tools as a horizontal row in the header.
 pub(crate) fn header_tools(app: &Workspace, ground: Ground) -> impl WidgetView<Workspace> + use<> {
     let pal = &app.palette;
-    // Tool state is carried by icon contrast, not an inverted tile. This keeps
-    // the header as quiet as the adjacent outlined tabs while making the
-    // selected tool the brightest mark on the bar.
     let editor_focus = app.editor_focus.clone();
     let tile = move |icon: &'static str, title: &'static str, tool: Tool| {
         let style = ControlStyle::new(pal, ControlKind::Tool)
@@ -124,7 +121,8 @@ pub(crate) fn header_tools(app: &Workspace, ground: Ground) -> impl WidgetView<W
             app.review.pencil = false;
             app.select_tool(tool);
         })
-        .tile_size(ControlSize::Icon.px());
+        .icon_size(HEADER_TOOL_ICON_SIZE)
+        .tile_size(HEADER_TOOL_TILE);
         if matches!(tool, Tool::Text | Tool::Interpolation) {
             button.focus_target(editor_focus.clone())
         } else {
@@ -140,7 +138,7 @@ pub(crate) fn header_tools(app: &Workspace, ground: Ground) -> impl WidgetView<W
             tile("preview", "Hand", Tool::Hand),
             tile("pen", "Pen", Tool::Pen),
             tile("hyperpen", "Hyper Pen", Tool::HyperPen),
-            tile("invert", "Sketch", Tool::Sketch),
+            tile("brush", "Sketch", Tool::Sketch),
             tool_group(ToolGroup::Shapes, app.tool, app.palette.clone()),
             tile("knife", "Knife", Tool::Knife),
             tile("measure", "Measure", Tool::Measure),
@@ -149,8 +147,7 @@ pub(crate) fn header_tools(app: &Workspace, ground: Ground) -> impl WidgetView<W
                 "Edit Interpolation (I)",
                 Tool::Interpolation,
             ),
-            // No icon is drawn for it yet; two overlapping shapes are what a label is.
-            tile("intersect", "Label", Tool::Label),
+            tile("label", "Label", Tool::Label),
             tile("text", "Text", Tool::Text),
         ),
     )

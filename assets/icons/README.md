@@ -116,6 +116,7 @@ The `select-all-layers` glyph is reserved for multi-layer selection.
 | `U+E038` | `components` |
 | `U+E039` | `interpolation` |
 | `U+E03A` | `info` |
+| `U+E03B` | `label` |
 | `U+E0A0` | `shape-ai` |
 | `U+E0A1` | `mic` |
 | `U+E0A2` | `send` |

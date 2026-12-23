@@ -19,7 +19,10 @@ use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::{Pod, ViewCtx};
 
 use crate::application::design::theme::Palette;
-use crate::application::design::{ControlSize, Space, TITLEBAR_HEIGHT};
+use crate::application::design::{
+    ControlKind, ControlStyle, Ground, HEADER_TOOL_ICON_SIZE, HEADER_TOOL_TILE, Space,
+    TITLEBAR_HEIGHT,
+};
 use crate::application::state::workspace::{Tool, Workspace};
 use crate::application::widgets::icon_paint;
 use crate::application::widgets::text_label::{self, Anchor};
@@ -28,7 +31,7 @@ const ROW_HEIGHT: f64 = 26.0;
 const MENU_WIDTH: f64 = 178.0;
 const MENU_PAD: f64 = 4.0;
 const MENU_SHADOW: f64 = Space::Sm.px();
-const MENU_GAP: f64 = TITLEBAR_HEIGHT - ControlSize::Icon.px();
+const MENU_GAP: f64 = TITLEBAR_HEIGHT - HEADER_TOOL_TILE;
 // The font's visible ink sits slightly below its centered line box.
 const MENU_CONTENT_RISE: f64 = 1.0;
 /// A click picks the group's tool; holding the button this long opens its menu.
@@ -203,7 +206,7 @@ impl Widget for ToolGroupWidget {
         _len_req: LenReq,
         _cross: Option<Length>,
     ) -> Length {
-        Length::px(ControlSize::Icon.px())
+        Length::px(HEADER_TOOL_TILE)
     }
 
     fn layout(&mut self, _ctx: &mut LayoutCtx<'_>, _props: &PropertiesRef<'_>, size: Size) {
@@ -217,13 +220,35 @@ impl Widget for ToolGroupWidget {
         painter: &mut Painter<'_>,
     ) {
         let rect = self.size.to_rect();
-        let ink = if self.group.contains(self.active) || self.hovered || self.open.is_some() {
-            self.palette.tool_active_ink()
-        } else {
-            self.palette.tool_inactive_ink()
-        };
-        let pad = self.size.width.min(self.size.height) * 0.10;
-        icon_paint::paint(painter, self.group.icon(), rect.inset(pad), ink);
+        let selected = self.group.contains(self.active) || self.open.is_some();
+        let style = ControlStyle::new(&self.palette, ControlKind::Tool)
+            .on(&self.palette, Ground::Header)
+            .selected(&self.palette, selected);
+        let face = style.face(self.hovered, self.held.is_some());
+        painter
+            .fill(rect.to_rounded_rect(style.radius()), face.fill)
+            .draw();
+        if face.outline.components[3] > 0.0 {
+            let line = style.stroke();
+            painter
+                .stroke(
+                    rect.inset(-line / 2.0).to_rounded_rect(style.radius()),
+                    &Stroke::new(line),
+                    face.outline,
+                )
+                .draw();
+        }
+        let side = HEADER_TOOL_ICON_SIZE
+            .min(self.size.width)
+            .min(self.size.height);
+        let dx = rect.x0 + (self.size.width - side) / 2.0;
+        let dy = rect.y0 + (self.size.height - side) / 2.0;
+        icon_paint::paint(
+            painter,
+            self.group.icon(),
+            Rect::new(dx, dy, dx + side, dy + side),
+            face.ink,
+        );
     }
 
     fn on_pointer_event(
@@ -436,13 +461,10 @@ impl Widget for ToolMenu {
             )
             .draw();
         // A row under the pointer looks like a list row under it, on the header's ground.
-        let hover = crate::application::design::ControlStyle::new(
-            &self.palette,
-            crate::application::design::ControlKind::Row,
-        )
-        .on(&self.palette, crate::application::design::Ground::Header)
-        .face(true, false)
-        .fill;
+        let hover = ControlStyle::new(&self.palette, ControlKind::Row)
+            .on(&self.palette, Ground::Header)
+            .face(true, false)
+            .fill;
         for (index, choice) in self.group.choices().iter().enumerate() {
             let top = MENU_PAD + index as f64 * ROW_HEIGHT;
             let selected = self.hovered == Some(index) || self.selected == index;
@@ -726,7 +748,7 @@ mod tests {
             origin
                 + (
                     80.0,
-                    ControlSize::Icon.px() + MENU_GAP + MENU_PAD + ROW_HEIGHT * 1.5,
+                    HEADER_TOOL_TILE + MENU_GAP + MENU_PAD + ROW_HEIGHT * 1.5,
                 ),
         );
         harness.mouse_button_press(Some(PointerButton::Primary));

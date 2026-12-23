@@ -2,7 +2,9 @@
   "format_shard": "glyphs",
   "glyphs": {
     "knife": {
-      "unicodes": ["U+E013"],
+      "unicodes": [
+        "U+E013"
+      ],
       "origin": {
         "at": {},
         "width": 768,
@@ -10,30 +12,125 @@
         "contours": [
           {
             "id": "blade",
-            "role": "open",
-            "winding": "open",
-            "stroke": {"inherit": true},
+            "role": "outer",
+            "winding": "ccw",
+            "stroke": {
+              "inherit": true
+            },
             "segments": [
-              ["M", "tip", [120, 144]],
-              ["C", "belly", [216, 144], [336, 192], [408, 288]],
-              ["L", "collar", [456, 336]],
-              ["L", "spine", [360, 432]],
-              ["L", "back_tip", [120, 144]]
+              [
+                "M",
+                "tip",
+                [
+                  120,
+                  120
+                ]
+              ],
+              [
+                "C",
+                "heel",
+                [
+                  264,
+                  120
+                ],
+                [
+                  384,
+                  192
+                ],
+                [
+                  456,
+                  336
+                ]
+              ],
+              [
+                "L",
+                "ferrule_bot",
+                [
+                  432,
+                  360
+                ]
+              ],
+              [
+                "L",
+                "ferrule_top",
+                [
+                  360,
+                  432
+                ]
+              ],
+              [
+                "Z"
+              ]
             ]
           },
           {
             "id": "handle",
             "role": "open",
             "winding": "open",
-            "stroke": {"inherit": true},
-            "segments": [["M", "p0", [408, 384]], ["L", "p1", [624, 600]]]
-          },
-          {
-            "id": "cut_r",
-            "role": "open",
-            "winding": "open",
-            "stroke": {"inherit": true},
-            "segments": [["M", "p0", [432, 144]], ["L", "p1", [624, 144]]]
+            "stroke": {
+              "inherit": true
+            },
+            "segments": [
+              [
+                "M",
+                "h0",
+                [
+                  360,
+                  432
+                ]
+              ],
+              [
+                "L",
+                "h1",
+                [
+                  552,
+                  624
+                ]
+              ],
+              [
+                "C",
+                "h_cap",
+                [
+                  571.88,
+                  643.88
+                ],
+                [
+                  604.12,
+                  643.88
+                ],
+                [
+                  624,
+                  624
+                ],
+                {
+                  "smooth": "g1"
+                }
+              ],
+              [
+                "C",
+                "h2",
+                [
+                  643.88,
+                  604.12
+                ],
+                [
+                  643.88,
+                  571.88
+                ],
+                [
+                  624,
+                  552
+                ]
+              ],
+              [
+                "L",
+                "h3",
+                [
+                  432,
+                  360
+                ]
+              ]
+            ]
           }
         ]
       }

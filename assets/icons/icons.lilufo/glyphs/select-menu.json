@@ -2,7 +2,9 @@
   "format_shard": "glyphs",
   "glyphs": {
     "select-menu": {
-      "unicodes": ["U+E025"],
+      "unicodes": [
+        "U+E025"
+      ],
       "origin": {
         "at": {},
         "width": 768,
@@ -12,21 +14,80 @@
             "id": "cursor",
             "role": "outer",
             "winding": "ccw",
-            "segments": [["M", "p0", [144, 672]], ["L", "p1", [192, 240]], ["L", "p2", [312, 360]], ["L", "p3", [504, 408]], ["Z"]],
-            "stroke": {"inherit": true}
-          },
-          {
-            "id": "tail",
-            "role": "open",
-            "winding": "open",
-            "stroke": {"inherit": true},
-            "segments": [["M", "p0", [312, 360]], ["L", "p1", [432, 216]]]
+            "segments": [
+              [
+                "M",
+                "p0",
+                [
+                  216,
+                  648
+                ]
+              ],
+              [
+                "L",
+                "p1",
+                [
+                  264,
+                  144
+                ]
+              ],
+              [
+                "L",
+                "p2",
+                [
+                  384,
+                  336
+                ]
+              ],
+              [
+                "L",
+                "p3",
+                [
+                  600,
+                  360
+                ]
+              ],
+              [
+                "Z"
+              ]
+            ],
+            "stroke": {
+              "inherit": true
+            }
           },
           {
             "id": "badge",
             "role": "outer",
             "winding": "ccw",
-            "segments": [["M", "p0", [528, 216]], ["L", "p1", [672, 216]], ["L", "p2", [600, 120]], ["Z"]]
+            "segments": [
+              [
+                "M",
+                "p0",
+                [
+                  576,
+                  144
+                ]
+              ],
+              [
+                "L",
+                "p1",
+                [
+                  624,
+                  96
+                ]
+              ],
+              [
+                "L",
+                "p2",
+                [
+                  672,
+                  144
+                ]
+              ],
+              [
+                "Z"
+              ]
+            ]
           }
         ]
       }

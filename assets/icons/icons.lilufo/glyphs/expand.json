@@ -13,7 +13,7 @@
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [456, 456]], ["L", "p1", [624, 624]]]
+            "segments": [["M", "p0", [432, 432]], ["L", "p1", [624, 624]]]
           },
           {
             "id": "ne_head",
@@ -27,7 +27,7 @@
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [312, 312]], ["L", "p1", [144, 144]]]
+            "segments": [["M", "p0", [336, 336]], ["L", "p1", [144, 144]]]
           },
           {
             "id": "sw_head",

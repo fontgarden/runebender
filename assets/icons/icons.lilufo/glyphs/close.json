@@ -13,14 +13,14 @@
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [168, 168]], ["L", "p1", [600, 600]]]
+            "segments": [["M", "p0", [216, 216]], ["L", "p1", [552, 552]]]
           },
           {
             "id": "d2",
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [168, 600]], ["L", "p1", [600, 168]]]
+            "segments": [["M", "p0", [216, 552]], ["L", "p1", [552, 216]]]
           }
         ]
       }

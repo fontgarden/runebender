@@ -13,7 +13,7 @@
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [144, 312]], ["L", "p1", [144, 456]]]
+            "segments": [["M", "p0", [144, 336]], ["L", "p1", [144, 432]]]
           },
           {
             "id": "b1",
@@ -27,7 +27,7 @@
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [384, 144]], ["L", "p1", [384, 624]]]
+            "segments": [["M", "p0", [384, 120]], ["L", "p1", [384, 648]]]
           },
           {
             "id": "b3",
@@ -41,7 +41,7 @@
             "role": "open",
             "winding": "open",
             "stroke": {"inherit": true},
-            "segments": [["M", "p0", [624, 312]], ["L", "p1", [624, 456]]]
+            "segments": [["M", "p0", [624, 336]], ["L", "p1", [624, 432]]]
           }
         ]
       }

@@ -2,7 +2,9 @@
   "format_shard": "glyphs",
   "glyphs": {
     "select-all-layers": {
-      "unicodes": ["U+E024"],
+      "unicodes": [
+        "U+E024"
+      ],
       "origin": {
         "at": {},
         "width": 768,
@@ -12,29 +14,88 @@
             "id": "cursor",
             "role": "outer",
             "winding": "ccw",
-            "segments": [["M", "p0", [144, 672]], ["L", "p1", [192, 240]], ["L", "p2", [312, 360]], ["L", "p3", [504, 408]], ["Z"]],
-            "stroke": {"inherit": true}
+            "segments": [
+              [
+                "M",
+                "p0",
+                [
+                  192,
+                  528
+                ]
+              ],
+              [
+                "L",
+                "p1",
+                [
+                  240,
+                  120
+                ]
+              ],
+              [
+                "L",
+                "p2",
+                [
+                  336,
+                  264
+                ]
+              ],
+              [
+                "L",
+                "p3",
+                [
+                  504,
+                  288
+                ]
+              ],
+              [
+                "Z"
+              ]
+            ],
+            "stroke": {
+              "inherit": true
+            }
           },
           {
-            "id": "tail",
+            "id": "echo",
             "role": "open",
             "winding": "open",
-            "stroke": {"inherit": true},
-            "segments": [["M", "p0", [312, 360]], ["L", "p1", [408, 240]]]
-          },
-          {
-            "id": "echo_wing",
-            "role": "open",
-            "winding": "open",
-            "stroke": {"inherit": true},
-            "segments": [["M", "e0", [312, 648]], ["L", "e1", [624, 360]], ["L", "e2", [504, 312]]]
-          },
-          {
-            "id": "echo_tail",
-            "role": "open",
-            "winding": "open",
-            "stroke": {"inherit": true},
-            "segments": [["M", "p0", [504, 312]], ["L", "p1", [576, 192]]]
+            "stroke": {
+              "inherit": true
+            },
+            "segments": [
+              [
+                "M",
+                "e_spine",
+                [
+                  336,
+                  576
+                ]
+              ],
+              [
+                "L",
+                "e_tip",
+                [
+                  336,
+                  648
+                ]
+              ],
+              [
+                "L",
+                "e_wing",
+                [
+                  648,
+                  408
+                ]
+              ],
+              [
+                "L",
+                "e_notch",
+                [
+                  528,
+                  384
+                ]
+              ]
+            ]
           }
         ]
       }

@@ -156,7 +156,7 @@ fn rail_tabs(app: &Workspace, editing: bool) -> impl WidgetView<Workspace> + use
         Some(("hyperpen", Rail::Glyphs)),
         editing.then_some(("shapes", Rail::Shapes)),
         Some(("glyph-grid", Rail::Proof)),
-        Some(("invert", Rail::LocalAi)),
+        Some(("shape-ai", Rail::LocalAi)),
         Some(("text", Rail::Chat)),
         Some(("save", Rail::Scripts)),
     ]

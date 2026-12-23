@@ -179,8 +179,8 @@ proofPencil = "#E6282D"
 # header's light ink on the dark header.
 savedInk = "oklch(0.84 0.12 152)"
 unsavedInk = "oklch(0.80 0.13 27)"
-# Editing tools in the header: the active tool, and the others three steps dimmer.
-toolActiveInk = "baseUi.08"
+# Editing tools in the header: bright orange active tool with a clear luminance step over inactive tools.
+toolActiveInk = "rainbow.orange.bright"
 toolInactiveInk = "baseUi.05"
 # Shared selected-grid color token.
 gridSelected = "baseUi.02"
