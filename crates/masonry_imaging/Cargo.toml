@@ -17,6 +17,15 @@ imaging_vello = ["upstream/imaging_vello"]
 # Cargo needs a distinct source revision for the crate wrapped by the patch.
 # This ancestor of 0b0b5e75 has the same masonry_imaging tree and workspace manifest.
 upstream = { package = "masonry_imaging", version = "=0.4.0", git = "https://github.com/eliheuer/xilem", rev = "271a27a6d4a930f7878d404f9014e3c50a3a9b88", default-features = false }
+
+# The software renderer is compiled only on Windows and in tests.
+[target.'cfg(windows)'.dependencies]
+imaging = "0.0.1"
+imaging_vello_cpu = "0.0.1"
+tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
+wgpu = "28"
+
+[dev-dependencies]
 imaging = "0.0.1"
 imaging_vello_cpu = "0.0.1"
 tracing = { version = "=0.1.44", default-features = false, features = ["std"] }
