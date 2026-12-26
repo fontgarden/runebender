@@ -1,18 +1,18 @@
 // Copyright 2026 the Runebender Authors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Adapter for `lilufo` font sources (`.lilufo/` directories, `.lilufo.json`, and `.lilufo.jsonl`).
+//! Adapter for `lilufo` font sources (`.lilufo/` directories, `.lilufo/styles/<style>`,
+//! `.lilufo.json`, and `.lilufo.jsonl`).
 //!
-//! Opening a `lilufo` source lowers its authored masters through the reference `lilufo` crate into a
-//! `DesignSpace` 5 and UFO 3 working copy inside Runebender's managed cache directory and bridges
-//! `lilufo` `trajectories` directly into Runebender's native `com.runebender.hoiTrajectories`
-//! records so live editing, `Edit Interpolation (I)`, axis scrubbing, Designspace Map inspection,
-//! and `fontc` preview compilation work immediately without cluttering the master list.
+//! Opening a `lilufo` source lowers its authored masters directly in memory into a canonical
+//! [`Project`] with zero temporary disk files and bridges `lilufo` `trajectories`, live strokes,
+//! calibrated specimen evidence, and staged proposals directly into Runebender's native models.
 //! Saving merges edited glyph outlines, widths, anchors, components, kerning, and native HOI
-//! trajectories back into the original `lilufo` document while preserving non-outline metadata.
+//! trajectories back into the original `lilufo` document while preserving non-outline metadata
+//! and untouched sibling styles.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lilufo::model::axes::{
     AxesDocument, Axis as LilufoAxis, AxisKind, Bookmark, BookmarkCoverage, CoordMap, LocationSpec,
@@ -25,7 +25,7 @@ use lilufo::model::font::{
 use lilufo::model::glyph::{
     Contour, ContourRole, Glyph, GlyphStatus, NodeAttrs, OriginSample, Sample, SampleInterpolation,
     Segment, SmoothKind, StrokeCap as LilufoStrokeCap, StrokeJoin as LilufoStrokeJoin,
-    StrokeSpec as LilufoStrokeSpec, VarcComponent, Winding,
+    StrokeSpec as LilufoStrokeSpec, TangentAxis, TangentConstraint, VarcComponent, Winding,
 };
 use lilufo::model::hoi::{
     HandlePolicy, Trajectory, TrajectoryCurve, TrajectoryFrame, TrajectoryTiming,
@@ -33,9 +33,10 @@ use lilufo::model::hoi::{
     nonlinear_deviations, quad_to_cubic_controls,
 };
 use lilufo::model::kerning::{KerningDirection, KerningPair, KerningTable};
+use lilufo::model::ops::{EditOp, HandleSide as LilufoHandleSide};
 use lilufo::model::style::{StyleInfo, VerticalMetrics};
 
-use super::glyphs_import::ConvertedFile;
+use super::lilufo_codec::{BridgedOpenMetadata, build_project_in_memory};
 use crate::font::canonical_metadata::{FIRST_KERN_GROUP_PREFIX, SECOND_KERN_GROUP_PREFIX};
 use crate::font::hoi::HoiInterval;
 use crate::font::model::contour_strokes::{ContourStroke, DefaultStrokeSpec};
@@ -287,6 +288,53 @@ fn parse_glyph_status(raw: &str) -> Option<GlyphStatus> {
     }
 }
 
+/// Resolve a user-selected `lilufo` path into its `(package_root, explicit_style_key)`.
+///
+/// Recognizes `<root>.lilufo`, `<file>.lilufo.json`, `<file>.lilufo.jsonl`,
+/// `<root>.lilufo/styles/<style_key>`, and `<root>.lilufo/styles/<style_key>/style.json`.
+pub(crate) fn resolve_lilufo_target(path: &Path) -> Option<(PathBuf, Option<String>)> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_ascii_lowercase);
+    if let Some(name) = file_name.as_deref()
+        && (name.ends_with(".lilufo.json") || name.ends_with(".lilufo.jsonl"))
+    {
+        return Some((path.to_path_buf(), None));
+    }
+    if path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lilufo"))
+    {
+        return Some((path.to_path_buf(), None));
+    }
+    let style_dir = if file_name.as_deref() == Some("style.json") {
+        path.parent()?
+    } else {
+        path
+    };
+    let style_key = style_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty() && !name.starts_with('.'))?;
+    let styles_parent = style_dir.parent()?;
+    if !styles_parent
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("styles"))
+    {
+        return None;
+    }
+    let package_root = styles_parent.parent()?;
+    if package_root
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lilufo"))
+    {
+        return Some((package_root.to_path_buf(), Some(style_key.to_owned())));
+    }
+    None
+}
+
 /// Pick the primary style key for a multi-style `lilufo` document.
 ///
 /// Prefers `"upright"`, `"default"`, or `"roman"` (case-insensitive) when present before
@@ -313,6 +361,17 @@ fn preferred_style_entry(doc: &lilufo::Document) -> Option<lilufo::model::StyleE
     match preferred_style_key(doc) {
         Some(want) => entries.into_iter().find(|(key, _, _, _)| *key == want),
         None => entries.into_iter().next(),
+    }
+}
+
+pub(super) fn style_entry_for<'a>(
+    doc: &'a lilufo::Document,
+    style_key: Option<&str>,
+) -> Option<lilufo::model::StyleEntry<'a>> {
+    let entries = doc.style_entries();
+    match style_key {
+        Some(want) => entries.into_iter().find(|(key, _, _, _)| *key == want),
+        None => preferred_style_entry(doc),
     }
 }
 
@@ -344,8 +403,11 @@ fn collect_doc_bookmarks(axes: Option<&AxesDocument>) -> Vec<BridgedBookmark> {
         .collect()
 }
 
-fn collect_doc_glyph_statuses(doc: &lilufo::Document) -> BTreeMap<String, String> {
-    let Some((_, _, _, glyphs)) = preferred_style_entry(doc) else {
+fn collect_doc_glyph_statuses(
+    doc: &lilufo::Document,
+    style_key: Option<&str>,
+) -> BTreeMap<String, String> {
+    let Some((_, _, _, glyphs)) = style_entry_for(doc, style_key) else {
         return BTreeMap::new();
     };
     glyphs
@@ -430,34 +492,6 @@ fn collect_doc_specimens(doc: &lilufo::Document) -> Vec<BridgedSpecimen> {
     out
 }
 
-fn edit_ufo_lib(ufo_dir: &Path, edit: impl FnOnce(&mut plist::Dictionary)) -> Result<(), String> {
-    let lib_path = ufo_dir.join("lib.plist");
-    let mut dict = if lib_path.is_file() {
-        plist::from_file::<_, plist::Dictionary>(&lib_path)
-            .map_err(|error| format!("{}: {error}", lib_path.display()))?
-    } else {
-        plist::Dictionary::new()
-    };
-    edit(&mut dict);
-    plist::Value::Dictionary(dict)
-        .to_file_xml(&lib_path)
-        .map_err(|error| format!("{}: {error}", lib_path.display()))
-}
-
-fn edit_designspace_lib(
-    designspace_path: &Path,
-    edit: impl FnOnce(&mut plist::Dictionary),
-) -> Result<(), String> {
-    let xml = std::fs::read_to_string(designspace_path)
-        .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-    let mut checked = crate::font::persistence::designspace::parse_checked(&xml)
-        .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-    edit(&mut checked.document.lib);
-    let updated_xml = checked.to_xml()?;
-    std::fs::write(designspace_path, updated_xml)
-        .map_err(|error| format!("{}: {error}", designspace_path.display()))
-}
-
 fn read_project_bookmarks(project: &Project) -> Vec<BridgedBookmark> {
     if let Some(lib) = project.document_designspace_lib() {
         let bookmarks = read_bookmarks_from_lib(&lib);
@@ -490,182 +524,50 @@ fn read_project_glyph_statuses(project: &Project) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
-/// Strip any `DesignSpace` 5.1 `<mappings>...</mappings>` block under `<axes>` from a temporary
-/// editor working copy so sources with `axes.avar2` open reliably in Runebender while preserving
-/// `doc.axes.avar2` untouched on write-back.
-fn strip_designspace_mappings(xml: &str) -> Result<(String, bool), String> {
-    use quick_xml::events::Event;
-
-    let mut reader = quick_xml::Reader::from_str(xml);
-    let mut parents: Vec<String> = Vec::new();
-    let mut remove_ranges: Vec<(usize, usize)> = Vec::new();
-    let mut mappings_start: Option<usize> = None;
-    loop {
-        let start = reader.buffer_position() as usize;
-        let event = reader.read_event().map_err(|error| error.to_string())?;
-        let end = reader.buffer_position() as usize;
-        match event {
-            Event::Start(element) => {
-                let name = element.name().as_ref().to_owned();
-                let in_lib = parents.iter().any(|parent| parent == "lib");
-                if !in_lib
-                    && mappings_start.is_none()
-                    && parents.last().map(String::as_str) == Some("axes")
-                    && name == "mappings"
-                {
-                    mappings_start = Some(start);
-                }
-                parents.push(name);
+/// Lower a parsed [`lilufo::Document`] directly into an in-memory [`Project`] with zero disk I/O.
+///
+/// When `source_path` is provided, calibrated specimen evidence images referenced by local asset
+/// URIs are also cropped and bridged into matching glyph layers.
+pub fn open_document_in_memory(
+    doc: &lilufo::Document,
+    style_key: Option<&str>,
+    source_path: Option<&Path>,
+) -> Result<(Project, Vec<String>), String> {
+    let resolved_style_key = match style_key {
+        Some(want) => {
+            if style_entry_for(doc, Some(want)).is_none() {
+                return Err(format!("lilufo style {want:?} not found"));
             }
-            Event::Empty(element) => {
-                let name = element.name().as_ref().to_owned();
-                let in_lib = parents.iter().any(|parent| parent == "lib");
-                if !in_lib
-                    && mappings_start.is_none()
-                    && parents.last().map(String::as_str) == Some("axes")
-                    && name == "mappings"
-                {
-                    remove_ranges.push((start, end));
-                }
-            }
-            Event::End(element) => {
-                let name = element.name().as_ref().to_owned();
-                parents.pop();
-                if mappings_start.is_some()
-                    && name == "mappings"
-                    && parents.last().map(String::as_str) == Some("axes")
-                    && let Some(block_start) = mappings_start.take()
-                {
-                    remove_ranges.push((block_start, end));
-                }
-            }
-            Event::Eof => break,
-            _ => {}
+            Some(want)
         }
-    }
-    if remove_ranges.is_empty() {
-        return Ok((xml.to_owned(), false));
-    }
-    let mut stripped = String::with_capacity(xml.len());
-    let mut cursor = 0_usize;
-    for (from, to) in remove_ranges {
-        stripped.push_str(&xml[cursor..from]);
-        cursor = to;
-    }
-    stripped.push_str(&xml[cursor..]);
-    let stripped = stripped.replacen("format=\"5.1\"", "format=\"5.0\"", 1);
-    Ok((stripped, true))
-}
-
-fn strip_designspace_mappings_file(designspace_path: &Path) -> Result<bool, String> {
-    let xml = std::fs::read_to_string(designspace_path)
-        .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-    let (stripped, removed) = strip_designspace_mappings(&xml)?;
-    if removed {
-        std::fs::write(designspace_path, stripped)
-            .map_err(|error| format!("{}: {error}", designspace_path.display()))?;
-    }
-    Ok(removed)
-}
-
-/// Open a `.lilufo/` directory, `.lilufo.json`, or `.lilufo.jsonl` source directly into an
-/// in-memory [`Project`] without creating a persistent UFO working copy on disk.
-pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String> {
-    let doc = lilufo::load_path(path)?;
-    let style_key = preferred_style_key(&doc);
-    let active_axes = active_axes_for_style(&doc, style_key);
+        None => preferred_style_key(doc),
+    };
+    let active_axes = active_axes_for_style(doc, resolved_style_key);
     let has_axes = active_axes.is_some_and(|axes| !axes.axes.is_empty());
 
-    let temporary = crate::helper_process::TemporaryDirectory::new("runebender-lilufo")
-        .map_err(|error| error.to_string())?;
-    let scratch = temporary.path();
-
-    let report = lilufo::export_designspace_masters_only(&doc, style_key, scratch)?;
-    let bookmarks = collect_doc_bookmarks(active_axes);
-    let glyph_statuses = collect_doc_glyph_statuses(&doc);
-    let specimens = collect_doc_specimens(&doc);
-    let default_stroke = preferred_style_entry(&doc)
-        .and_then(|(_, style_info, _, _)| style_info.default_stroke.as_ref())
-        .and_then(lilufo_default_stroke_to_model);
-
-    let mut warnings = Vec::new();
-    let default_ufo = report
-        .sources
-        .first()
-        .map(|source| scratch.join(&source.filename));
-    let mut project = if !has_axes && report.master_count <= 1 {
-        let _ = std::fs::remove_file(&report.designspace_path);
-        if let Some(ufo_dir) = &default_ufo
-            && (!bookmarks.is_empty()
-                || !glyph_statuses.is_empty()
-                || !specimens.is_empty()
-                || default_stroke.is_some())
-        {
-            edit_ufo_lib(ufo_dir, |lib| {
-                if !bookmarks.is_empty() {
-                    write_bookmarks_to_lib(lib, &bookmarks);
-                }
-                if !glyph_statuses.is_empty() {
-                    write_glyph_statuses_to_lib(lib, &glyph_statuses);
-                }
-                if !specimens.is_empty() {
-                    write_specimens_to_lib(lib, &specimens);
-                }
-                if default_stroke.is_some() {
-                    DefaultStrokeSpec::write_to_lib(default_stroke.as_ref(), lib);
-                }
-            })?;
-        }
-        let target = default_ufo
-            .clone()
-            .ok_or("lilufo source exported no master UFO")?;
-        Project::load(&target).map_err(|error| error.to_string())?
-    } else {
-        if !bookmarks.is_empty() || !specimens.is_empty() || default_stroke.is_some() {
-            edit_designspace_lib(&report.designspace_path, |lib| {
-                if !bookmarks.is_empty() {
-                    write_bookmarks_to_lib(lib, &bookmarks);
-                }
-                if !specimens.is_empty() {
-                    write_specimens_to_lib(lib, &specimens);
-                }
-                if default_stroke.is_some() {
-                    DefaultStrokeSpec::write_to_lib(default_stroke.as_ref(), lib);
-                }
-            })?;
-        }
-        if let Some(ufo_dir) = &default_ufo
-            && !glyph_statuses.is_empty()
-        {
-            edit_ufo_lib(ufo_dir, |lib| {
-                write_glyph_statuses_to_lib(lib, &glyph_statuses);
-            })?;
-        }
-        // Prefer loading DesignSpace 5.1 `<mappings>` (axes.avar2) natively into `Project`;
-        // fall back to stripping only when an unsupported mapping form fails validation.
-        match Project::load(&report.designspace_path) {
-            Ok(project) => project,
-            Err(first_error) => {
-                if strip_designspace_mappings_file(&report.designspace_path)? {
-                    warnings.push(
-                        "Source defines axes.avar2 cross-axis mappings; stripped from the temporary editor view and preserved untouched on save.".into(),
-                    );
-                    Project::load(&report.designspace_path).map_err(|error| error.to_string())?
-                } else {
-                    return Err(first_error.to_string());
-                }
-            }
-        }
+    let bridged = BridgedOpenMetadata {
+        bookmarks: collect_doc_bookmarks(active_axes),
+        glyph_statuses: collect_doc_glyph_statuses(doc, resolved_style_key),
+        specimens: collect_doc_specimens(doc),
+        default_stroke: style_entry_for(doc, resolved_style_key)
+            .and_then(|(_, style_info, _, _)| style_info.default_stroke.as_ref())
+            .and_then(lilufo_default_stroke_to_model),
     };
-    let bundled_features = collect_bundled_features(&doc, scratch);
-    project.set_bundled_feature_includes(bundled_features);
-    bridge_lilufo_strokes_into_project(&doc, style_key, &mut project)?;
 
-    if has_axes || report.master_count > 1 {
-        let bridged = bridge_lilufo_trajectories_into_project(&doc, &mut project, &mut warnings)?;
-        if bridged > 0 {
+    let (mut project, mut warnings) = build_project_in_memory(doc, resolved_style_key, &bridged)?;
+    project.set_bundled_feature_includes(collect_bundled_features(doc));
+    bridge_lilufo_strokes_into_project(doc, resolved_style_key, &mut project)?;
+
+    if has_axes || project.document_sources().count() > 1 {
+        let bridged_hoi = bridge_lilufo_trajectories_into_project(
+            doc,
+            resolved_style_key,
+            &mut project,
+            &mut warnings,
+        )?;
+        if bridged_hoi > 0 {
             warnings.push(format!(
-                "Loaded {bridged} native Higher-Order Interpolation (HOI) node trajectories (press I in the glyph editor to inspect and edit)."
+                "Loaded {bridged_hoi} native Higher-Order Interpolation (HOI) node trajectories (press I in the glyph editor to inspect and edit)."
             ));
         }
     }
@@ -679,25 +581,852 @@ pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String
         ));
     }
 
+    if let Some(root) = source_path {
+        bridge_lilufo_evidence_images_into_project(root, doc, resolved_style_key, &mut project);
+    }
+    let bridged_proposals =
+        bridge_lilufo_proposals_into_project(doc, resolved_style_key, &mut project, &mut warnings)?;
+    if bridged_proposals > 0 {
+        warnings.push(format!(
+            "Loaded {bridged_proposals} staged lilufo proposal glyph(s) into Runebender proposal layers."
+        ));
+    }
+
+    project.compute_compat();
+    project.mark_saved();
     Ok((project, warnings))
 }
 
-fn collect_bundled_features(
-    doc: &lilufo::Document,
-    scratch: &Path,
-) -> BTreeMap<std::path::PathBuf, std::sync::Arc<str>> {
-    let mut out: BTreeMap<std::path::PathBuf, std::sync::Arc<str>> = BTreeMap::new();
-    let features_dir = scratch.join("features");
-    if features_dir.is_dir()
-        && let Ok(files) = collect_text_files(&features_dir)
+/// Parse a `.lilufo.json` string and open it directly into an in-memory [`Project`].
+pub fn open_lilufo_json_str(json: &str) -> Result<(Project, Vec<String>), String> {
+    let doc: lilufo::Document =
+        serde_json::from_str(json).map_err(|error| format!("invalid lilufo JSON: {error}"))?;
+    open_document_in_memory(&doc, None, None)
+}
+
+/// Open a `.lilufo/` directory, `.lilufo/styles/<style>`, `.lilufo.json`, or `.lilufo.jsonl`
+/// source directly into an in-memory [`Project`] without creating temporary UFO files on disk.
+pub(crate) fn open_project(path: &Path) -> Result<(Project, Vec<String>), String> {
+    let (package_root, explicit_style) =
+        resolve_lilufo_target(path).unwrap_or_else(|| (path.to_path_buf(), None));
+    let doc = lilufo::load_path(&package_root)?;
+    if let Some(want) = explicit_style.as_deref()
+        && !doc.styles.contains_key(want)
     {
-        for file in files {
-            let rel = std::path::PathBuf::from(&file.path);
-            let text: std::sync::Arc<str> = file.text.into();
-            out.insert(Path::new("features").join(&rel), text.clone());
-            out.insert(rel, text);
+        return Err(format!(
+            "lilufo style {want:?} not found in {}",
+            package_root.display()
+        ));
+    }
+    let style_key = explicit_style
+        .as_deref()
+        .or_else(|| preferred_style_key(&doc));
+    let (project, mut warnings) = open_document_in_memory(&doc, style_key, Some(&package_root))?;
+
+    if explicit_style.is_none() && doc.styles.len() > 1 {
+        let other_styles: Vec<String> = doc
+            .styles
+            .keys()
+            .filter(|key| Some(key.as_str()) != style_key)
+            .map(|key| format!("styles/{key}"))
+            .collect();
+        if !other_styles.is_empty() {
+            warnings.push(format!(
+                "Opened style {:?}; this .lilufo package also contains {} (open a styles/<name> path directly to edit another style).",
+                style_key.unwrap_or("default"),
+                other_styles.join(", ")
+            ));
         }
     }
+
+    Ok((project, warnings))
+}
+
+fn resolve_lilufo_asset_path(source_path: &Path, uri: &str) -> Option<PathBuf> {
+    let uri = uri.trim();
+    if uri.is_empty() {
+        return None;
+    }
+    if let Some(rest) = uri.strip_prefix("file://") {
+        let stripped = rest.strip_prefix("localhost").unwrap_or(rest);
+        let candidate = PathBuf::from(stripped);
+        return candidate.is_file().then_some(candidate);
+    }
+    let rel_str = if let Some(rest) = uri.strip_prefix("local://") {
+        let direct = Path::new(rest);
+        if direct.is_absolute() && direct.is_file() {
+            return Some(direct.to_path_buf());
+        }
+        rest.trim_start_matches('/')
+    } else if uri.contains("://") {
+        return None;
+    } else {
+        let direct = Path::new(uri);
+        if direct.is_absolute() {
+            return direct.is_file().then(|| direct.to_path_buf());
+        }
+        uri
+    };
+    let rel = Path::new(rel_str);
+    let abs = std::path::absolute(source_path).unwrap_or_else(|_| source_path.to_path_buf());
+    let mut roots: Vec<&Path> = Vec::with_capacity(3);
+    if abs.is_dir() {
+        roots.push(abs.as_path());
+    }
+    if let Some(parent) = abs.parent() {
+        roots.push(parent);
+        if let Some(grandparent) = parent.parent() {
+            roots.push(grandparent);
+        }
+    }
+    for root in roots {
+        let candidate = root.join(rel);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn evidence_image_filename(glyph_name: &str, index: usize) -> PathBuf {
+    let sanitized: String = glyph_name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    PathBuf::from(format!("lilufo-evidence-{index}-{sanitized}.png"))
+}
+
+fn bridge_lilufo_evidence_images_into_project(
+    source_path: &Path,
+    doc: &lilufo::Document,
+    style_key: Option<&str>,
+    project: &mut Project,
+) -> usize {
+    let Some(specimens) = doc.specimens.as_ref() else {
+        return 0;
+    };
+    if specimens.sheets.is_empty() {
+        return 0;
+    }
+    let Some((_, _, _, glyphs)) = style_entry_for(doc, style_key) else {
+        return 0;
+    };
+    let axes_doc = active_axes_for_style(doc, style_key);
+    let Ok(working_masters) = collect_working_masters(project, axes_doc) else {
+        return 0;
+    };
+    if working_masters.is_empty() {
+        return 0;
+    }
+
+    let mut decoded_sheets: std::collections::HashMap<String, Option<image::DynamicImage>> =
+        std::collections::HashMap::new();
+    let mut bridged = 0_usize;
+
+    for (glyph_index, (glyph_name, glyph)) in glyphs.iter().enumerate() {
+        let Some(evidence) = glyph.evidence.first() else {
+            continue;
+        };
+        let Some(sheet) = specimens.sheets.get(&evidence.sheet) else {
+            continue;
+        };
+        let Some(line) = sheet.lines.iter().find(|line| line.id == evidence.line) else {
+            continue;
+        };
+        if !line.px_per_upm.is_finite() || line.px_per_upm <= 0.0 {
+            continue;
+        }
+        let [cx, cy, cw, ch] = evidence.crop_px;
+        let [ox, oy] = evidence.origin_px;
+        if ![cx, cy, cw, ch, ox, oy]
+            .iter()
+            .all(|value| value.is_finite())
+            || cw <= 0.0
+            || ch <= 0.0
+        {
+            continue;
+        }
+
+        let sheet_img = decoded_sheets
+            .entry(evidence.sheet.clone())
+            .or_insert_with(|| {
+                let asset = doc.font.assets.get(&sheet.asset)?;
+                let resolved = resolve_lilufo_asset_path(source_path, &asset.uri)?;
+                image::open(resolved).ok()
+            });
+        let Some(sheet_img) = sheet_img.as_ref() else {
+            continue;
+        };
+
+        let img_w = sheet_img.width();
+        let img_h = sheet_img.height();
+        let x0 = (cx.floor().max(0.0) as u32).min(img_w);
+        let y0 = (cy.floor().max(0.0) as u32).min(img_h);
+        let x1 = ((cx + cw).ceil().max(0.0) as u32).min(img_w);
+        let y1 = ((cy + ch).ceil().max(0.0) as u32).min(img_h);
+        let crop_w = x1.saturating_sub(x0);
+        let crop_h = y1.saturating_sub(y0);
+        if crop_w == 0 || crop_h == 0 {
+            continue;
+        }
+
+        let origin_master = glyph
+            .origin
+            .at
+            .resolve(axes_doc)
+            .ok()
+            .and_then(|loc| {
+                let origin_key = coord_key(&fill_defaults(axes_doc, &loc));
+                working_masters
+                    .iter()
+                    .find(|master| coord_key(&master.user_loc) == origin_key)
+            })
+            .or_else(|| working_masters.first());
+        let Some(origin_master) = origin_master else {
+            continue;
+        };
+        if project
+            .document_layer(glyph_name, &origin_master.layer_id)
+            .is_none()
+        {
+            continue;
+        }
+
+        let cropped = sheet_img.crop_imm(x0, y0, crop_w, crop_h);
+        let mut png_bytes = Vec::new();
+        if cropped
+            .write_to(
+                &mut std::io::Cursor::new(&mut png_bytes),
+                image::ImageFormat::Png,
+            )
+            .is_err()
+        {
+            continue;
+        }
+
+        let scale = 1.0 / line.px_per_upm;
+        let tx = (f64::from(x0) - ox) * scale;
+        let ty = -((f64::from(y0 + crop_h) - oy) * scale);
+        let file_name = evidence_image_filename(glyph_name, glyph_index);
+        let Ok(layer_image) = crate::font::LayerImage::new(
+            file_name.clone(),
+            None,
+            kurbo::Affine::new([scale, 0.0, 0.0, scale, tx, ty]),
+        ) else {
+            continue;
+        };
+
+        if project
+            .install_document_source_image(origin_master.source_id, file_name, png_bytes)
+            .is_err()
+        {
+            continue;
+        }
+        if project
+            .edit_document_layer(glyph_name, &origin_master.layer_id, |draft| {
+                draft.set_image(Some(layer_image));
+                Ok(())
+            })
+            .is_ok()
+        {
+            bridged += 1;
+        }
+    }
+
+    bridged
+}
+
+fn sanitize_proposal_task(proposal_id: &str) -> String {
+    if crate::font::proposal::is_task_name(proposal_id) {
+        return proposal_id.to_owned();
+    }
+    let cleaned: String = proposal_id
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim_matches('-');
+    if trimmed.is_empty() {
+        "proposal".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn drawing_contours_from_evaluated(
+    origin_contours: &[Contour],
+    eval: &lilufo::EvaluatedGlyph,
+) -> Option<Vec<crate::outline::drawing::DrawingContour>> {
+    use crate::outline::drawing::{DrawingContour, DrawingPoint, DrawingPointType};
+
+    let mut contours = Vec::new();
+    for contour in origin_contours {
+        if is_open_helper_contour(contour) {
+            continue;
+        }
+        let rows = eval.contour_rows.get(&contour.id)?;
+        let (_, expected_points) = expected_ufo_points_for_contour(contour, rows)?;
+        if expected_points.len() < 2 {
+            continue;
+        }
+        let points = expected_points
+            .into_iter()
+            .map(|(xy, point_type, smooth)| DrawingPoint {
+                x: clean_f64(xy[0]),
+                y: clean_f64(xy[1]),
+                kind: match point_type {
+                    LayerPointType::Move => DrawingPointType::Move,
+                    LayerPointType::Line => DrawingPointType::Line,
+                    LayerPointType::Curve => DrawingPointType::Curve,
+                    LayerPointType::QCurve => DrawingPointType::Qcurve,
+                    LayerPointType::OffCurve => DrawingPointType::Offcurve,
+                },
+                smooth: point_type != LayerPointType::OffCurve && smooth,
+            })
+            .collect();
+        contours.push(DrawingContour { points });
+    }
+    crate::outline::drawing::validate(&contours).ok()?;
+    Some(contours)
+}
+
+fn apply_lilufo_proposal_to_clone(
+    doc: &lilufo::Document,
+    style_key: Option<&str>,
+    glyph_name: &str,
+    proposal: &lilufo::model::glyph::Proposal,
+) -> Result<lilufo::Document, String> {
+    let mut proposed_doc = doc.clone();
+    let apply_opts = lilufo::ApplyOptions {
+        as_proposal: None,
+        author: proposal.author.clone(),
+        rationale: proposal.rationale.clone(),
+        user_approved: true,
+    };
+
+    if proposal.target == "origin"
+        && let Some(proposed_origin) = &proposal.origin
+    {
+        let glyph = proposed_doc
+            .glyph_mut(style_key, glyph_name)
+            .ok_or_else(|| format!("glyph {glyph_name:?} not found"))?;
+        glyph.origin = proposed_origin.clone();
+        if !proposal.ops.is_empty() {
+            let base_sha256 = lilufo::sha256_short(&glyph.origin)?;
+            let batch = lilufo::EditBatch {
+                style: style_key.map(str::to_owned),
+                glyph: glyph_name.to_owned(),
+                target: "origin".to_owned(),
+                base_sha256,
+                ops: proposal.ops.clone(),
+            };
+            lilufo::apply_ops(&mut proposed_doc, &batch, &apply_opts)?;
+        }
+        return Ok(proposed_doc);
+    }
+
+    if let Some(proposed_sample) = &proposal.sample {
+        let glyph = proposed_doc
+            .glyph_mut(style_key, glyph_name)
+            .ok_or_else(|| format!("glyph {glyph_name:?} not found"))?;
+        let target_id = if let Some(existing) = glyph
+            .samples
+            .iter_mut()
+            .find(|sample| sample.id == proposal.target || sample.id == proposed_sample.id)
+        {
+            *existing = proposed_sample.clone();
+            existing.id.clone()
+        } else {
+            glyph.samples.push(proposed_sample.clone());
+            proposed_sample.id.clone()
+        };
+        if !proposal.ops.is_empty() {
+            let sample_ref = glyph
+                .samples
+                .iter()
+                .find(|sample| sample.id == target_id)
+                .ok_or_else(|| format!("sample {target_id:?} not found"))?;
+            let base_sha256 = lilufo::sha256_short(sample_ref)?;
+            let batch = lilufo::EditBatch {
+                style: style_key.map(str::to_owned),
+                glyph: glyph_name.to_owned(),
+                target: target_id,
+                base_sha256,
+                ops: proposal.ops.clone(),
+            };
+            lilufo::apply_ops(&mut proposed_doc, &batch, &apply_opts)?;
+        }
+        return Ok(proposed_doc);
+    }
+
+    if !proposal.ops.is_empty() {
+        let batch = lilufo::EditBatch {
+            style: style_key.map(str::to_owned),
+            glyph: glyph_name.to_owned(),
+            target: proposal.target.clone(),
+            base_sha256: proposal.base_sha256.clone(),
+            ops: proposal.ops.clone(),
+        };
+        lilufo::apply_ops(&mut proposed_doc, &batch, &apply_opts)?;
+        return Ok(proposed_doc);
+    }
+
+    Err("proposal carries neither ops, origin, nor sample payload".to_owned())
+}
+
+fn resolve_named_on_curve(layer: LayerView<'_>, selector: &str) -> Option<(usize, usize)> {
+    let ((ci, pi), _) = crate::font::edit_batch::resolve_named_point(layer, selector).ok()?;
+    let point = layer.contours().nth(ci)?.points().nth(pi)?;
+    (point.point_type() != LayerPointType::OffCurve).then_some((ci, pi))
+}
+
+fn layer_node_has_handles(layer: LayerView<'_>, ci: usize, pi: usize) -> (bool, bool) {
+    let Some(contour) = layer.contours().nth(ci) else {
+        return (false, false);
+    };
+    let points: Vec<_> = contour.points().collect();
+    let len = points.len();
+    if len < 2 {
+        return (false, false);
+    }
+    let closed = contour.is_closed();
+    let prev_idx = if pi > 0 {
+        Some(pi - 1)
+    } else if closed {
+        Some(len - 1)
+    } else {
+        None
+    };
+    let next_idx = if pi + 1 < len {
+        Some(pi + 1)
+    } else if closed {
+        Some(0)
+    } else {
+        None
+    };
+    let has_in = prev_idx.is_some_and(|idx| points[idx].point_type() == LayerPointType::OffCurve);
+    let has_out = next_idx.is_some_and(|idx| {
+        points[idx].point_type() == LayerPointType::OffCurve && Some(idx) != prev_idx
+    });
+    (has_in, has_out)
+}
+
+fn try_translate_lilufo_proposal_ops(
+    glyph: &Glyph,
+    proposal: &lilufo::model::glyph::Proposal,
+    fg_layer: LayerView<'_>,
+) -> Result<Option<Vec<crate::font::edit_batch::Operation>>, String> {
+    use crate::font::edit_batch::{HandleSide, Operation, TangentSpec};
+
+    if proposal.origin.is_some() || proposal.sample.is_some() || proposal.ops.is_empty() {
+        return Ok(None);
+    }
+
+    let target_sample = if proposal.target == "origin" {
+        let current_hash = lilufo::sha256_short(&glyph.origin)?;
+        if current_hash != proposal.base_sha256 {
+            return Err(format!(
+                "stale base_sha256 for origin: expected {}, current is {current_hash}",
+                proposal.base_sha256
+            ));
+        }
+        None
+    } else {
+        let sample = glyph
+            .samples
+            .iter()
+            .find(|sample| sample.id == proposal.target)
+            .ok_or_else(|| format!("sample {:?} not found", proposal.target))?;
+        let current_hash = lilufo::sha256_short(sample)?;
+        if current_hash != proposal.base_sha256 {
+            return Err(format!(
+                "stale base_sha256 for {}: expected {}, current is {current_hash}",
+                proposal.target, proposal.base_sha256
+            ));
+        }
+        Some(sample)
+    };
+
+    let mut operations = Vec::new();
+    for op in &proposal.ops {
+        match op {
+            EditOp::MoveNode {
+                contour,
+                node,
+                dx,
+                dy,
+                carry_handles,
+            } => {
+                if !dx.is_finite() || !dy.is_finite() {
+                    return Ok(None);
+                }
+                let selector = format!("{contour}.{node}");
+                if resolve_named_on_curve(fg_layer, &selector).is_none() {
+                    return Ok(None);
+                }
+                operations.push(Operation::MoveNode {
+                    node: selector,
+                    dx: clean_f64(*dx),
+                    dy: clean_f64(*dy),
+                    carry_handles: *carry_handles,
+                });
+            }
+            EditOp::ScaleHandle {
+                contour,
+                node,
+                side,
+                ratio,
+            } => {
+                if proposal.target != "origin" || !ratio.is_finite() || *ratio < 0.0 {
+                    return Ok(None);
+                }
+                let selector = format!("{contour}.{node}");
+                let Some((ci, pi)) = resolve_named_on_curve(fg_layer, &selector) else {
+                    return Ok(None);
+                };
+                let (has_in, has_out) = layer_node_has_handles(fg_layer, ci, pi);
+                let (mapped_side, has_target) = match side {
+                    LilufoHandleSide::In => (HandleSide::In, has_in),
+                    LilufoHandleSide::Out => (HandleSide::Out, has_out),
+                    LilufoHandleSide::Both => (HandleSide::Both, has_in || has_out),
+                };
+                if has_target {
+                    operations.push(Operation::ScaleHandle {
+                        node: selector,
+                        side: mapped_side,
+                        ratio: clean_f64(*ratio),
+                    });
+                }
+            }
+            EditOp::SetMetrics {
+                lsb_delta,
+                rsb_delta,
+                width,
+            } => {
+                if !lsb_delta.is_finite()
+                    || !rsb_delta.is_finite()
+                    || width.is_some_and(|w| !w.is_finite() || w < 0.0)
+                {
+                    return Ok(None);
+                }
+                if lsb_delta.abs() > 1e-9 && fg_layer.components().next().is_some() {
+                    return Ok(None);
+                }
+                if let Some(sample) = target_sample
+                    && sample.width.is_none()
+                    && width.is_none()
+                {
+                    return Ok(None);
+                }
+                if lsb_delta.abs() > 1e-9 {
+                    operations.push(Operation::Translate {
+                        dx: clean_f64(*lsb_delta),
+                        dy: 0.0,
+                    });
+                }
+                if let Some(w) = width {
+                    operations.push(Operation::SetWidth {
+                        width: clean_f64(*w),
+                    });
+                } else {
+                    let delta = lsb_delta + rsb_delta;
+                    if delta.abs() > 1e-9 {
+                        operations.push(Operation::AdjustWidth {
+                            delta: clean_f64(delta),
+                        });
+                    }
+                }
+            }
+            EditOp::SetAnchor { name, x, y } => {
+                if name.is_empty() || !x.is_finite() || !y.is_finite() {
+                    return Ok(None);
+                }
+                operations.push(Operation::SetAnchor {
+                    name: name.clone(),
+                    x: clean_f64(*x),
+                    y: clean_f64(*y),
+                });
+            }
+            EditOp::EnforceConstraints { contour } => {
+                if proposal.target != "origin" {
+                    return Ok(None);
+                }
+                let Some(origin_contour) = glyph.origin.contours.iter().find(|c| &c.id == contour)
+                else {
+                    return Ok(None);
+                };
+                for seg in &origin_contour.segments {
+                    let Some((node_id, _)) = seg.on_curve() else {
+                        continue;
+                    };
+                    let Some(tangent) = seg.attrs().and_then(|attrs| attrs.tangent) else {
+                        continue;
+                    };
+                    let selector = format!("{contour}.{node_id}");
+                    let Some((ci, pi)) = resolve_named_on_curve(fg_layer, &selector) else {
+                        return Ok(None);
+                    };
+                    let (has_in, has_out) = layer_node_has_handles(fg_layer, ci, pi);
+                    if !has_in && !has_out {
+                        continue;
+                    }
+                    let mapped_tangent = match tangent {
+                        TangentConstraint::Axis(TangentAxis::Horizontal) => TangentSpec::Horizontal,
+                        TangentConstraint::Axis(TangentAxis::Vertical) => TangentSpec::Vertical,
+                        TangentConstraint::Degrees(deg) => {
+                            if !deg.is_finite() {
+                                return Ok(None);
+                            }
+                            TangentSpec::Degrees(clean_f64(deg))
+                        }
+                    };
+                    operations.push(Operation::EnforceTangent {
+                        node: selector,
+                        tangent: mapped_tangent,
+                    });
+                }
+            }
+            EditOp::SetComponent { .. } | EditOp::SetTrajectory { .. } => {
+                return Ok(None);
+            }
+        }
+    }
+
+    Ok(Some(operations))
+}
+
+fn bridge_lilufo_proposals_into_project(
+    doc: &lilufo::Document,
+    style_key: Option<&str>,
+    project: &mut Project,
+    warnings: &mut Vec<String>,
+) -> Result<usize, String> {
+    use crate::font::edit_batch::{
+        EditBatch, GlyphEdit, Operation, canonical_glyph_revision, propose_project,
+    };
+
+    let Some((_, _, _, glyphs)) = style_entry_for(doc, style_key) else {
+        return Ok(0);
+    };
+    if glyphs.values().all(|glyph| glyph.proposals.is_empty()) {
+        return Ok(0);
+    }
+
+    let axes_doc = active_axes_for_style(doc, style_key);
+    let working_masters = collect_working_masters(project, axes_doc)?;
+    if working_masters.is_empty() {
+        return Ok(0);
+    }
+
+    let mut grouped: BTreeMap<(SourceId, String), (Vec<String>, Vec<GlyphEdit>)> = BTreeMap::new();
+
+    for (glyph_name, glyph) in glyphs {
+        for (proposal_id, proposal) in &glyph.proposals {
+            let target_loc = if proposal.target == "origin" {
+                match glyph.origin.at.resolve(axes_doc) {
+                    Ok(loc) => fill_defaults(axes_doc, &loc),
+                    Err(error) => {
+                        warnings.push(format!(
+                            "Skipped lilufo proposal {proposal_id:?} on {glyph_name}: {error}"
+                        ));
+                        continue;
+                    }
+                }
+            } else if let Some(sample) = glyph
+                .samples
+                .iter()
+                .find(|sample| sample.id == proposal.target)
+                .or(proposal.sample.as_ref())
+            {
+                match sample.at.resolve(axes_doc) {
+                    Ok(loc) => fill_defaults(axes_doc, &loc),
+                    Err(error) => {
+                        warnings.push(format!(
+                            "Skipped lilufo proposal {proposal_id:?} on {glyph_name}: {error}"
+                        ));
+                        continue;
+                    }
+                }
+            } else {
+                warnings.push(format!(
+                    "Skipped lilufo proposal {proposal_id:?} on {glyph_name}: target {:?} not found",
+                    proposal.target
+                ));
+                continue;
+            };
+
+            let target_key = coord_key(&target_loc);
+            let target_master = working_masters
+                .iter()
+                .find(|master| coord_key(&master.user_loc) == target_key)
+                .or_else(|| {
+                    (proposal.target == "origin" && working_masters.len() == 1)
+                        .then(|| &working_masters[0])
+                });
+            let Some(target_master) = target_master else {
+                warnings.push(format!(
+                    "Skipped lilufo proposal {proposal_id:?} on {glyph_name}: target {:?} has no matching master",
+                    proposal.target
+                ));
+                continue;
+            };
+
+            let Some(fg_layer) = project.document_layer(glyph_name, &target_master.layer_id) else {
+                continue;
+            };
+
+            let operations = match try_translate_lilufo_proposal_ops(glyph, proposal, fg_layer) {
+                Ok(Some(semantic_ops)) => semantic_ops,
+                Err(error) => {
+                    warnings.push(format!(
+                        "Skipped lilufo proposal {proposal_id:?} on {glyph_name}: {error}"
+                    ));
+                    continue;
+                }
+                Ok(None) => {
+                    let proposed_doc = match apply_lilufo_proposal_to_clone(
+                        doc, style_key, glyph_name, proposal,
+                    ) {
+                        Ok(cloned) => cloned,
+                        Err(error) => {
+                            warnings.push(format!(
+                                "Skipped lilufo proposal {proposal_id:?} on {glyph_name}: {error}"
+                            ));
+                            continue;
+                        }
+                    };
+
+                    let eval = match lilufo::evaluate_glyph(
+                        &proposed_doc,
+                        style_key,
+                        glyph_name,
+                        &target_loc,
+                    ) {
+                        Ok(eval) => eval,
+                        Err(error) => {
+                            warnings.push(format!(
+                                "Skipped lilufo proposal {proposal_id:?} on {glyph_name}: {error}"
+                            ));
+                            continue;
+                        }
+                    };
+
+                    let proposed_origin_contours = style_entry_for(&proposed_doc, style_key)
+                        .and_then(|(_, _, _, map)| map.get(glyph_name))
+                        .map_or(glyph.origin.contours.as_slice(), |g| {
+                            g.origin.contours.as_slice()
+                        });
+
+                    let mut ops = Vec::new();
+                    if !contours_match_evaluated(fg_layer, proposed_origin_contours, &eval) {
+                        let Some(drawing_contours) =
+                            drawing_contours_from_evaluated(proposed_origin_contours, &eval)
+                        else {
+                            warnings.push(format!(
+                                "Skipped lilufo proposal {proposal_id:?} on {glyph_name}: contours could not be lowered to Runebender drawing grammar"
+                            ));
+                            continue;
+                        };
+                        let clear_components =
+                            eval.components.is_empty() && fg_layer.components().next().is_some();
+                        ops.push(Operation::SetOutline {
+                            contours: drawing_contours,
+                            clear_components,
+                        });
+                    }
+
+                    if eval.width.is_finite()
+                        && eval.width >= 0.0
+                        && !close_f64(fg_layer.width(), eval.width, 1e-5)
+                    {
+                        ops.push(Operation::SetWidth {
+                            width: clean_f64(eval.width),
+                        });
+                    }
+
+                    let fg_anchors = anchors_from_layer(fg_layer);
+                    for (anchor_name, [ax, ay]) in &eval.anchors {
+                        if anchor_name.is_empty() || !ax.is_finite() || !ay.is_finite() {
+                            continue;
+                        }
+                        let unchanged = fg_anchors.get(anchor_name).is_some_and(|fg_pos| {
+                            close_f64(fg_pos[0], *ax, 1e-5) && close_f64(fg_pos[1], *ay, 1e-5)
+                        });
+                        if !unchanged {
+                            ops.push(Operation::SetAnchor {
+                                name: anchor_name.clone(),
+                                x: clean_f64(*ax),
+                                y: clean_f64(*ay),
+                            });
+                        }
+                    }
+                    ops
+                }
+            };
+
+            if operations.is_empty() {
+                continue;
+            }
+
+            let Ok(expected_revision) = canonical_glyph_revision(fg_layer) else {
+                continue;
+            };
+
+            let task_name = sanitize_proposal_task(proposal_id);
+            let entry = grouped
+                .entry((target_master.source_id, task_name))
+                .or_insert_with(|| (Vec::new(), Vec::new()));
+            let rationale = proposal.rationale.trim();
+            if !rationale.is_empty() && !entry.0.iter().any(|existing| existing == rationale) {
+                entry.0.push(rationale.to_owned());
+            }
+            if !entry.1.iter().any(|edit| edit.glyph == *glyph_name) {
+                entry.1.push(GlyphEdit {
+                    glyph: glyph_name.clone(),
+                    expected_revision,
+                    operations,
+                });
+            }
+        }
+    }
+
+    let mut bridged = 0_usize;
+    for ((source_id, task_name), (rationales, edits)) in grouped {
+        if edits.is_empty() {
+            continue;
+        }
+        let reason = if rationales.is_empty() {
+            format!("Staged lilufo proposal {task_name}")
+        } else {
+            rationales.join("; ")
+        };
+        let batch = EditBatch {
+            task: task_name.clone(),
+            reason,
+            edits,
+        };
+        match propose_project(project, source_id, &batch) {
+            Ok(summary) => bridged += summary.glyphs.len(),
+            Err(error) => warnings.push(format!("Skipped lilufo proposal {task_name:?}: {error}")),
+        }
+    }
+
+    Ok(bridged)
+}
+
+fn collect_bundled_features(doc: &lilufo::Document) -> BTreeMap<PathBuf, std::sync::Arc<str>> {
+    let mut out: BTreeMap<PathBuf, std::sync::Arc<str>> = BTreeMap::new();
     if let Some(feat) = doc.features.as_ref() {
         for (name, text) in &feat.generated {
             let rel = Path::new("generated").join(name);
@@ -706,10 +1435,12 @@ fn collect_bundled_features(
             out.insert(rel, text);
         }
         for (name, text) in &feat.includes {
+            let direct = PathBuf::from(name);
             let rel = Path::new("includes").join(name);
             let text: std::sync::Arc<str> = text.as_str().into();
             out.insert(Path::new("features").join(&rel), text.clone());
-            out.insert(rel, text);
+            out.insert(rel, text.clone());
+            out.insert(direct, text);
         }
     }
     out
@@ -785,10 +1516,11 @@ fn group_interval_chains<'a>(
 
 fn bridge_lilufo_trajectories_into_project(
     doc: &lilufo::Document,
+    style_key: Option<&str>,
     project: &mut Project,
     warnings: &mut Vec<String>,
 ) -> Result<usize, String> {
-    let records = collect_bridged_lilufo_trajectories(doc, project, warnings)?;
+    let records = collect_bridged_lilufo_trajectories(doc, style_key, project, warnings)?;
     if !records.is_empty() {
         project.install_initial_hoi_trajectories(&records)?;
     }
@@ -797,10 +1529,11 @@ fn bridge_lilufo_trajectories_into_project(
 
 fn collect_bridged_lilufo_trajectories(
     doc: &lilufo::Document,
+    style_key: Option<&str>,
     project: &Project,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<HoiTrajectory>, String> {
-    let Some((_, style_info, _, glyphs)) = preferred_style_entry(doc) else {
+    let Some((_, style_info, _, glyphs)) = style_entry_for(doc, style_key) else {
         return Ok(Vec::new());
     };
 
@@ -1292,56 +2025,26 @@ fn tent_scalar(min: f64, peak: f64, max: f64, value: f64) -> f64 {
     }
 }
 
-fn collect_text_files(root: &Path) -> Result<Vec<ConvertedFile>, String> {
-    let mut files = Vec::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(&directory)
-            .map_err(|error| format!("{}: {error}", directory.display()))?
-        {
-            let path = entry
-                .map_err(|error| format!("{}: {error}", directory.display()))?
-                .path();
-            if path.is_dir() {
-                pending.push(path);
-                continue;
-            }
-            let relative = path
-                .strip_prefix(root)
-                .map_err(|error| error.to_string())?
-                .components()
-                .map(|part| part.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            let text = std::fs::read_to_string(&path)
-                .map_err(|error| format!("{}: {error}", path.display()))?;
-            files.push(ConvertedFile {
-                path: relative,
-                text,
-            });
-        }
-    }
-    files.sort_by(|left, right| left.path.cmp(&right.path));
-    Ok(files)
-}
-
 /// Merge edits from a saved UFO or `DesignSpace` working copy back into a `.lilufo/` directory,
-/// `.lilufo.json` single file, or `.lilufo.jsonl` stream, replacing `source` atomically.
+/// `.lilufo/styles/<style>`, `.lilufo.json` single file, or `.lilufo.jsonl` stream, replacing
+/// `source` atomically.
 ///
 /// Non-outline metadata such as `specimens`, extra styles, `DESIGN.md`, and custom extensions are
 /// preserved from `source` while edited glyph geometry, widths, anchors, components, kerning, and
 /// `com.runebender.hoiTrajectories` records are merged in place.
 pub fn write_back(source: &Path, working_designspace_or_ufo: &Path) -> Result<(), String> {
-    let identity = source
+    let (package_root, explicit_style) =
+        resolve_lilufo_target(source).unwrap_or_else(|| (source.to_path_buf(), None));
+    let identity = package_root
         .canonicalize()
-        .map_err(|error| format!("{}: {error}", source.display()))?;
+        .map_err(|error| format!("{}: {error}", package_root.display()))?;
     let stage_dir = fresh_sibling(&identity, "lilufo-stage")?;
     std::fs::create_dir(&stage_dir).map_err(|error| format!("{}: {error}", stage_dir.display()))?;
     let stage = stage_dir.join(staged_name(&identity));
     let result = (|| {
         let project =
             Project::load(working_designspace_or_ufo).map_err(|error| error.to_string())?;
-        write_back_project(&identity, &project, &stage)?;
+        write_back_project_for_style(&identity, explicit_style.as_deref(), &project, &stage)?;
         let aside = fresh_sibling(&identity, "lilufo-previous")?;
         move_to_vacant_path(&identity, &aside)?;
         if let Err(error) = move_to_vacant_path(&stage, &identity) {
@@ -1356,15 +2059,38 @@ pub fn write_back(source: &Path, working_designspace_or_ufo: &Path) -> Result<()
 }
 
 /// Write a merged `lilufo` document to `destination` directly from an in-memory [`Project`].
-pub(super) fn write_back_project(
-    source: &Path,
+#[cfg(test)]
+fn write_back_project(source: &Path, project: &Project, destination: &Path) -> Result<(), String> {
+    let (package_root, explicit_style) =
+        resolve_lilufo_target(source).unwrap_or_else(|| (source.to_path_buf(), None));
+    write_back_project_for_style(
+        &package_root,
+        explicit_style.as_deref(),
+        project,
+        destination,
+    )
+}
+
+/// Write a merged `lilufo` document for a specific style key to `destination` directly from an
+/// in-memory [`Project`], preserving all untouched sibling style subdirectories verbatim.
+pub(super) fn write_back_project_for_style(
+    package_root: &Path,
+    explicit_style: Option<&str>,
     project: &Project,
     destination: &Path,
 ) -> Result<(), String> {
-    let mut doc = lilufo::load_path(source)?;
+    let mut doc = lilufo::load_path(package_root)?;
     let original_doc = doc.clone();
 
-    let style_key: Option<String> = if !doc.styles.is_empty() {
+    let style_key: Option<String> = if let Some(want) = explicit_style {
+        if !doc.styles.contains_key(want) {
+            return Err(format!(
+                "lilufo style {want:?} is missing from {}",
+                package_root.display()
+            ));
+        }
+        Some(want.to_owned())
+    } else if !doc.styles.is_empty() {
         preferred_style_key(&doc).map(str::to_owned)
     } else if doc.style.is_some() {
         None
@@ -1502,7 +2228,7 @@ pub(super) fn write_back_project(
     )?;
 
     lilufo::stamp_hashes(&mut doc)?;
-    save_document_matching_format(&doc, source, destination)
+    save_document_matching_format(&doc, package_root, destination, style_key.as_deref())
 }
 
 struct WorkingMaster {
@@ -1539,9 +2265,13 @@ fn save_document_matching_format(
     doc: &lilufo::Document,
     source: &Path,
     destination: &Path,
+    edited_style_key: Option<&str>,
 ) -> Result<(), String> {
     if source.is_dir() {
         lilufo::save_dir(doc, destination)?;
+        if let Some(edited_style) = edited_style_key {
+            preserve_untouched_sibling_styles(source, destination, edited_style)?;
+        }
         copy_unmanaged_directory_entries(source, destination)
     } else if source
         .extension()
@@ -1551,6 +2281,37 @@ fn save_document_matching_format(
     } else {
         lilufo::save_single_file(doc, destination)
     }
+}
+
+fn preserve_untouched_sibling_styles(
+    source: &Path,
+    destination: &Path,
+    edited_style_key: &str,
+) -> Result<(), String> {
+    let source_styles = source.join("styles");
+    let dest_styles = destination.join("styles");
+    if !source_styles.is_dir() || !dest_styles.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(&source_styles)
+        .map_err(|error| format!("{}: {error}", source_styles.display()))?
+    {
+        let entry = entry.map_err(|error| format!("{}: {error}", source_styles.display()))?;
+        let file_name = entry.file_name();
+        if file_name.to_string_lossy() == edited_style_key {
+            continue;
+        }
+        let src_dir = entry.path();
+        if !src_dir.is_dir() {
+            continue;
+        }
+        let dst_dir = dest_styles.join(&file_name);
+        if dst_dir.exists() {
+            remove_path(&dst_dir)?;
+        }
+        copy_unmanaged_tree(&src_dir, &dst_dir)?;
+    }
+    Ok(())
 }
 
 fn is_managed_root_entry(name: &str) -> bool {
@@ -1723,7 +2484,7 @@ fn canonical_location_to_user_map(
     user_loc
 }
 
-fn fill_defaults(axes: Option<&AxesDocument>, loc: &CoordMap) -> CoordMap {
+pub(super) fn fill_defaults(axes: Option<&AxesDocument>, loc: &CoordMap) -> CoordMap {
     let mut out = axes.map(AxesDocument::default_location).unwrap_or_default();
     for (tag, value) in loc {
         out.insert(tag.clone(), *value);
@@ -1731,13 +2492,13 @@ fn fill_defaults(axes: Option<&AxesDocument>, loc: &CoordMap) -> CoordMap {
     out
 }
 
-fn coord_key(loc: &CoordMap) -> Vec<(String, i64)> {
+pub(super) fn coord_key(loc: &CoordMap) -> Vec<(String, i64)> {
     loc.iter()
         .map(|(tag, value)| (tag.clone(), (value * 10_000.0).round() as i64))
         .collect()
 }
 
-fn clean_f64(value: f64) -> f64 {
+pub(super) fn clean_f64(value: f64) -> f64 {
     let rounded = (value * 10_000.0).round() / 10_000.0;
     if rounded == 0.0 { 0.0 } else { rounded }
 }
@@ -2049,7 +2810,7 @@ fn bridge_lilufo_strokes_into_project(
     style_key: Option<&str>,
     project: &mut Project,
 ) -> Result<(), String> {
-    let Some((_, _, _, glyphs)) = preferred_style_entry(doc) else {
+    let Some((_, _, _, glyphs)) = style_entry_for(doc, style_key) else {
         return Ok(());
     };
     let axes_doc = active_axes_for_style(doc, style_key);
@@ -2120,7 +2881,7 @@ fn bridge_lilufo_strokes_into_project(
     Ok(())
 }
 
-fn is_open_helper_contour(contour: &Contour) -> bool {
+pub(super) fn is_open_helper_contour(contour: &Contour) -> bool {
     contour.stroke.is_none()
         && (contour.role == ContourRole::Open || contour.winding == Winding::Open)
 }
@@ -7362,5 +8123,875 @@ mod tests {
         let plus = reloaded.glyphs.get("plus").expect("plus glyph preserved");
         assert_eq!(plus.origin.contours.len(), 2);
         assert!(plus.origin.contours.iter().all(|c| c.stroke.is_some()));
+    }
+
+    #[test]
+    fn staged_lilufo_proposals_bridge_into_project_proposals_on_open() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("Proposed.lilufo");
+        let mut doc: lilufo::Document =
+            serde_json::from_str(minimal_lilufo_json()).expect("parse minimal fixture");
+        lilufo::stamp_hashes(&mut doc).expect("stamp hashes");
+
+        let base_sha256 = doc.glyphs["I"]
+            .origin
+            .sha256
+            .clone()
+            .expect("origin hash stamped");
+        let edit_batch = lilufo::EditBatch {
+            style: None,
+            glyph: "I".into(),
+            target: "origin".into(),
+            base_sha256,
+            ops: vec![
+                lilufo::EditOp::SetMetrics {
+                    lsb_delta: 20.0,
+                    rsb_delta: 30.0,
+                    width: None,
+                },
+                lilufo::EditOp::SetAnchor {
+                    name: "top".into(),
+                    x: 150.0,
+                    y: 720.0,
+                },
+            ],
+        };
+        lilufo::apply_ops(
+            &mut doc,
+            &edit_batch,
+            &lilufo::ApplyOptions {
+                as_proposal: Some("spacing-pass".into()),
+                author: "spacing-agent".into(),
+                rationale: "Open sidebearings on I".into(),
+                user_approved: false,
+            },
+        )
+        .expect("stage proposal");
+
+        lilufo::save_dir(&doc, &path).expect("save lilufo dir with proposals/");
+        let proposal_files: Vec<_> = std::fs::read_dir(path.join("proposals"))
+            .expect("proposals/ dir created")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|entry| entry.extension().is_some_and(|ext| ext == "json"))
+            .collect();
+        assert_eq!(
+            proposal_files.len(),
+            1,
+            "proposal file should be persisted under proposals/: {proposal_files:?}"
+        );
+
+        let project = Project::load(&path).expect("load lilufo with proposals");
+        let default_source = project
+            .source_id(project.default_source_index())
+            .expect("default source");
+        let proposals = crate::font::proposal::list_project(&project, default_source);
+        assert_eq!(
+            proposals.len(),
+            1,
+            "staged lilufo proposal should appear in Project proposals: {proposals:?}"
+        );
+        assert_eq!(
+            proposals[0].task, "spacing-pass",
+            "proposal ID should map to Runebender proposal task name"
+        );
+        assert_eq!(
+            proposals[0].glyphs,
+            vec!["I".to_owned()],
+            "proposal should contain glyph I"
+        );
+        assert_eq!(
+            proposals[0].compatible,
+            vec!["I".to_owned()],
+            "structure-preserving proposal should remain compatible with foreground"
+        );
+
+        let preview =
+            crate::font::proposal::preview_project(&project, default_source, "spacing-pass", "I")
+                .expect("preview bridged proposal");
+        assert!(
+            (preview.width() - 310.0).abs() < 1e-4,
+            "proposed width should reflect +20 LSB and +30 RSB (260 -> 310), got {}",
+            preview.width()
+        );
+        let top_anchor = preview
+            .anchors()
+            .find(|anchor| anchor.name() == "top")
+            .expect("proposed anchor bridged");
+        assert!(
+            (top_anchor.position().x - 150.0).abs() < 1e-4
+                && (top_anchor.position().y - 720.0).abs() < 1e-4,
+            "proposed anchor position should match: {:?}",
+            top_anchor.position()
+        );
+        let preview_glif = crate::formats::ufo::glyph_from_layer(preview);
+        let base_reason = preview_glif
+            .lib
+            .get(crate::font::proposal::PROPOSAL_BASE_KEY)
+            .and_then(plist::Value::as_dictionary)
+            .and_then(|dict| dict.get("reason"))
+            .and_then(plist::Value::as_string);
+        assert_eq!(
+            base_reason,
+            Some("Open sidebearings on I"),
+            "proposal rationale should be stored in proposalBase reason"
+        );
+        assert!(
+            crate::font::proposal::validate_project_glyph_install(
+                &project,
+                default_source,
+                "spacing-pass",
+                "I",
+                true,
+            )
+            .is_ok(),
+            "bridged proposal should pass revision and structure validation for installation"
+        );
+    }
+
+    #[test]
+    fn calibrated_specimen_evidence_bridges_layer_image_and_roundtrips_write_back() {
+        use std::collections::BTreeMap;
+
+        use lilufo::model::font::AssetPointer;
+        use lilufo::model::glyph::EvidenceRef;
+        use lilufo::model::specimen::{
+            SpecimenLine, SpecimenProvenance, SpecimenSheet, SpecimensDocument,
+        };
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let scans_dir = temp.path().join("scans");
+        std::fs::create_dir_all(&scans_dir).expect("create scans dir");
+        let scan_path = scans_dir.join("sheet.png");
+        let img = image::RgbaImage::from_fn(200, 120, |x, y| {
+            image::Rgba([(x % 255) as u8, (y % 255) as u8, 200, 255])
+        });
+        img.save(&scan_path).expect("write test specimen PNG");
+
+        let lilufo_dir = temp.path().join("Evidence.lilufo");
+        let mut doc: lilufo::Document =
+            serde_json::from_str(minimal_lilufo_json()).expect("parse minimal fixture");
+        doc.font.assets.insert(
+            "sheet_png".into(),
+            AssetPointer {
+                sha256: "0".repeat(64),
+                size: 128,
+                media_type: "image/png".into(),
+                uri: "local://scans/sheet.png".into(),
+            },
+        );
+        doc.specimens = Some(SpecimensDocument {
+            sheets: BTreeMap::from([(
+                "plate_1".into(),
+                SpecimenSheet {
+                    asset: "sheet_png".into(),
+                    provenance: SpecimenProvenance::PublicDomainScan,
+                    width_px: 200,
+                    height_px: 120,
+                    source_note: None,
+                    prompt_note: None,
+                    lines: vec![SpecimenLine {
+                        id: "line_1".into(),
+                        text: "I".into(),
+                        at: BTreeMap::new(),
+                        baseline_px: [[0.0, 90.0], [200.0, 90.0]],
+                        cap_height_px: Some(70.0),
+                        x_height_px: None,
+                        px_per_upm: 0.1,
+                    }],
+                },
+            )]),
+        });
+        doc.glyphs
+            .get_mut("I")
+            .expect("glyph I")
+            .evidence
+            .push(EvidenceRef {
+                sheet: "plate_1".into(),
+                line: "line_1".into(),
+                crop_px: [20.0, 10.0, 60.0, 100.0],
+                origin_px: [25.0, 90.0],
+                weight: 1.0,
+                target_iou: None,
+                measured_iou: None,
+            });
+        lilufo::save_dir(&doc, &lilufo_dir).expect("save lilufo dir with evidence");
+
+        let mut project = Project::load(&lilufo_dir).expect("load lilufo with specimen evidence");
+        let default_source = project
+            .source_id(project.default_source_index())
+            .expect("default source");
+        let default_layer = project
+            .document_source(default_source)
+            .expect("source view")
+            .default_layer();
+        let layer = project
+            .document_layer("I", &default_layer)
+            .expect("glyph I layer");
+        let placed = layer.image().expect("calibrated evidence image attached");
+        let [sx, xy, yx, sy, tx, ty] = placed.transform().as_coeffs();
+        // scale = 1 / 0.1 = 10.0; tx = (20 - 25) * 10 = -50.0; ty = -((10 + 100 - 90) * 10) = -200.0
+        assert!((sx - 10.0).abs() < 1e-6, "expected x scale 10.0, got {sx}");
+        assert!(
+            xy.abs() < 1e-6 && yx.abs() < 1e-6,
+            "expected axis-aligned transform"
+        );
+        assert!((sy - 10.0).abs() < 1e-6, "expected y scale 10.0, got {sy}");
+        assert!((tx - (-50.0)).abs() < 1e-6, "expected tx -50.0, got {tx}");
+        assert!((ty - (-200.0)).abs() < 1e-6, "expected ty -200.0, got {ty}");
+
+        let bytes = project
+            .document_source_image(default_source, placed.file_name())
+            .expect("cropped PNG bytes installed on source");
+        let decoded = image::load_from_memory(&bytes).expect("valid PNG bytes");
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            (60, 100),
+            "cropped PNG dimensions should match crop_px"
+        );
+
+        // Saving via write-back must succeed cleanly and never leak transient image files into .lilufo/.
+        project
+            .edit_document_layer("I", &default_layer, |draft| {
+                draft.set_width(270.0)?;
+                Ok(())
+            })
+            .expect("edit width");
+        project.save().expect("save via write-back");
+        assert!(
+            !lilufo_dir.join("images").exists(),
+            "write_back_project must not write transient bridged images into .lilufo/"
+        );
+        let reloaded = lilufo::load_path(&lilufo_dir).expect("reload saved lilufo");
+        assert_eq!(
+            reloaded.glyphs["I"].evidence.len(),
+            1,
+            "glyph evidence metadata preserved on write-back"
+        );
+        assert!(
+            (reloaded.glyphs["I"].origin.width - 270.0).abs() < 1e-6,
+            "width edit persisted on write-back"
+        );
+    }
+
+    #[test]
+    fn open_lilufo_json_str_loads_in_memory_clean_with_vertical_origin_and_node_identifiers() {
+        use super::*;
+
+        let json = r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Zero Disk Sans",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "axes": {
+    "axes": [
+      {"tag": "wght", "name": "Weight", "min": 400, "default": 400, "max": 700}
+    ],
+    "bookmarks": {
+      "regular": {"at": {"wght": 400}, "coverage": "full"},
+      "bold": {"at": {"wght": 700}, "coverage": "full"}
+    }
+  },
+  "style": {
+    "name": "Regular",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {
+    "o": {
+      "unicodes": ["U+006F"],
+      "status": "approved",
+      "origin": {
+        "at": "@regular",
+        "width": 600,
+        "v_advance": 1000,
+        "v_origin": 880,
+        "contours": [{
+          "id": "outer",
+          "role": "outer",
+          "winding": "ccw",
+          "segments": [
+            ["M", "bottom", [300, 0], {"smooth": "g2", "tangent": "h"}],
+            ["C", "right", [460, 0], [540, 110], [540, 260], {"smooth": "g2", "tangent": "v"}],
+            ["C", "top", [540, 410], [460, 520], [300, 520], {"smooth": "g2", "tangent": "h"}],
+            ["C", "left", [140, 520], [60, 410], [60, 260], {"smooth": "g2", "tangent": "v"}],
+            ["ZC", [60, 110], [140, 0]]
+          ]
+        }]
+      },
+      "samples": [{
+        "id": "bold",
+        "at": "@bold",
+        "width": 640,
+        "contours": {
+          "outer": {
+            "bottom": [[320, 0]],
+            "right": [[490, 0], [580, 110], [580, 260]],
+            "top": [[580, 410], [490, 520], [320, 520]],
+            "left": [[150, 520], [60, 410], [60, 260]],
+            "Z": [[60, 110], [150, 0]]
+          }
+        }
+      }],
+      "trajectories": [{
+        "id": "bowl_arc",
+        "axis": "wght",
+        "span": ["@regular", "@bold"],
+        "frame": "chord",
+        "curve": {
+          "kind": "cubic_bezier",
+          "controls": {
+            "outer.right": [[0.33, 18], [0.67, 18]]
+          }
+        },
+        "timing": "linear"
+      }]
+    }
+  }
+}"#;
+
+        let (project, warnings) = open_lilufo_json_str(json).expect("open in memory");
+        assert!(
+            !project.is_modified(),
+            "in-memory opened variable project must start clean"
+        );
+        for source in project.document_sources() {
+            assert_eq!(
+                project.document_source_is_modified(source.id()),
+                Some(false),
+                "each source must start clean"
+            );
+        }
+        assert_eq!(project.document_sources().count(), 2);
+        assert!(
+            warnings.iter().any(|w| w.contains("HOI")),
+            "expected bridged HOI notice, got {warnings:?}"
+        );
+        assert_eq!(
+            project.hoi_trajectories().expect("hoi trajectories").len(),
+            1
+        );
+
+        let default_source = project
+            .source_id(project.default_source_index())
+            .expect("default source");
+        let default_layer = project
+            .document_source(default_source)
+            .expect("source")
+            .default_layer();
+        let layer = project
+            .document_layer("o", &default_layer)
+            .expect("o layer");
+        assert!((layer.width() - 600.0).abs() < 1e-6);
+        let ufo_glyph = crate::formats::ufo::glyph_from_layer(layer);
+        assert!((ufo_glyph.height - 1000.0).abs() < 1e-6);
+        assert_eq!(
+            ufo_glyph
+                .lib
+                .get("public.verticalOrigin")
+                .and_then(plist::Value::as_real),
+            Some(880.0)
+        );
+        let contour = layer.contours().next().expect("outer contour");
+        assert_eq!(contour.source_identifier(), Some("outer"));
+        let idents: Vec<_> = contour
+            .points()
+            .filter_map(|pt| pt.source_identifier())
+            .collect();
+        assert_eq!(
+            idents,
+            vec!["outer.bottom", "outer.right", "outer.top", "outer.left"]
+        );
+
+        // Single-master static JSON string also opens clean in memory.
+        let static_json = r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Static Sans",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "style": {
+    "name": "Regular",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {
+    "I": {
+      "unicodes": ["U+0049"],
+      "origin": {
+        "at": {},
+        "width": 260,
+        "contours": [{
+          "id": "stem",
+          "segments": [
+            ["M", "bl", [80, 0]],
+            ["L", "br", [180, 0]],
+            ["L", "tr", [180, 700]],
+            ["L", "tl", [80, 700]],
+            ["Z"]
+          ]
+        }]
+      }
+    }
+  }
+}"#;
+        let (static_project, _) =
+            open_lilufo_json_str(static_json).expect("open static json in memory");
+        assert!(
+            !static_project.is_modified(),
+            "in-memory opened static project must start clean"
+        );
+        assert_eq!(static_project.document_sources().count(), 1);
+    }
+
+    #[test]
+    fn multi_style_lilufo_opens_and_saves_italic_while_preserving_upright_bit_for_bit() {
+        use super::*;
+        use crate::formats::foreign::ForeignFormat;
+
+        fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+            let mut out = BTreeMap::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).expect("read_dir") {
+                    let path = entry.expect("entry").path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else {
+                        let rel = path.strip_prefix(root).expect("strip").to_path_buf();
+                        out.insert(rel, std::fs::read(&path).expect("read file"));
+                    }
+                }
+            }
+            out
+        }
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let pkg = temp.path().join("Family.lilufo");
+        let raw = r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "MultiStyle Family",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "styles": {
+    "upright": {
+      "style": {
+        "name": "Regular",
+        "italic_angle": 0,
+        "vertical_metrics": {
+          "typo_ascender": 800,
+          "typo_descender": -200,
+          "typo_line_gap": 0,
+          "win_ascent": 900,
+          "win_descent": 250,
+          "hhea_ascender": 800,
+          "hhea_descender": -200,
+          "hhea_line_gap": 0
+        }
+      },
+      "glyphs": {
+        "I": {
+          "unicodes": ["U+0049"],
+          "origin": {
+            "at": {},
+            "width": 260,
+            "contours": [{
+              "id": "stem",
+              "segments": [
+                ["M", "bl", [80, 0]],
+                ["L", "br", [180, 0]],
+                ["L", "tr", [180, 700]],
+                ["L", "tl", [80, 700]],
+                ["Z"]
+              ]
+            }]
+          }
+        }
+      }
+    },
+    "italic": {
+      "style": {
+        "name": "Italic",
+        "italic_angle": -12,
+        "vertical_metrics": {
+          "typo_ascender": 800,
+          "typo_descender": -200,
+          "typo_line_gap": 0,
+          "win_ascent": 900,
+          "win_descent": 250,
+          "hhea_ascender": 800,
+          "hhea_descender": -200,
+          "hhea_line_gap": 0
+        }
+      },
+      "glyphs": {
+        "I": {
+          "unicodes": ["U+0049"],
+          "origin": {
+            "at": {},
+            "width": 280,
+            "contours": [{
+              "id": "stem",
+              "segments": [
+                ["M", "bl", [60, 0]],
+                ["L", "br", [160, 0]],
+                ["L", "tr", [240, 700]],
+                ["L", "tl", [140, 700]],
+                ["Z"]
+              ]
+            }]
+          }
+        }
+      }
+    }
+  }
+}"#;
+        let doc: lilufo::Document = serde_json::from_str(raw).expect("parse multi-style fixture");
+        lilufo::save_dir(&doc, &pkg).expect("save multi-style .lilufo");
+        // Add an unmanaged note inside styles/upright to verify bit-for-bit sibling preservation.
+        std::fs::write(
+            pkg.join("styles/upright/NOTES.txt"),
+            b"keep-upright-exact\n",
+        )
+        .expect("write upright note");
+
+        let italic_dir = pkg.join("styles/italic");
+        let italic_style_json = italic_dir.join("style.json");
+        assert_eq!(ForeignFormat::of(&pkg), Some(ForeignFormat::Lilufo));
+        assert_eq!(ForeignFormat::of(&italic_dir), Some(ForeignFormat::Lilufo));
+        assert_eq!(
+            ForeignFormat::of(&italic_style_json),
+            Some(ForeignFormat::Lilufo)
+        );
+
+        // Opening the package root opens upright and mentions styles/italic.
+        let root_project = Project::load(&pkg).expect("load package root");
+        assert!(
+            root_project
+                .import_warnings()
+                .iter()
+                .any(|warning| warning.contains("styles/italic")),
+            "expected multi-style note listing styles/italic, got {:?}",
+            root_project.import_warnings()
+        );
+
+        let upright_before = snapshot_tree(&pkg.join("styles/upright"));
+
+        // 1. Open styles/italic directory, edit glyph I width, and save via Project::save().
+        let mut italic_project = Project::load(&italic_dir).expect("load styles/italic dir");
+        assert!(!italic_project.is_modified());
+        let src = italic_project.source_id(0).expect("italic source");
+        assert_eq!(
+            italic_project
+                .document_font_info(src)
+                .and_then(|fi| fi.metrics.italic_angle),
+            Some(-12.0)
+        );
+        let layer_id = italic_project
+            .document_source(src)
+            .expect("source")
+            .default_layer();
+        assert!(
+            (italic_project
+                .document_layer("I", &layer_id)
+                .expect("I layer")
+                .width()
+                - 280.0)
+                .abs()
+                < 1e-6
+        );
+        italic_project
+            .edit_document_layer("I", &layer_id, |draft| {
+                draft.set_width(304.0)?;
+                Ok(())
+            })
+            .expect("edit italic I width");
+        italic_project.save().expect("save styles/italic edits");
+
+        let reloaded = lilufo::load_path(&pkg).expect("reload package after italic dir save");
+        assert!(
+            (reloaded.styles["italic"].glyphs["I"].origin.width - 304.0).abs() < 1e-6,
+            "italic width must be updated to 304"
+        );
+        assert!(
+            (reloaded.styles["upright"].glyphs["I"].origin.width - 260.0).abs() < 1e-6,
+            "upright width must remain 260"
+        );
+        assert_eq!(
+            snapshot_tree(&pkg.join("styles/upright")),
+            upright_before,
+            "styles/upright must remain bit-for-bit identical after saving styles/italic"
+        );
+
+        // 2. Open styles/italic/style.json file directly, edit width again, and save.
+        let mut italic_via_file =
+            Project::load(&italic_style_json).expect("load styles/italic/style.json");
+        let src2 = italic_via_file.source_id(0).expect("italic source");
+        let layer2 = italic_via_file
+            .document_source(src2)
+            .expect("source")
+            .default_layer();
+        italic_via_file
+            .edit_document_layer("I", &layer2, |draft| {
+                draft.set_width(316.0)?;
+                Ok(())
+            })
+            .expect("edit italic width via style.json");
+        italic_via_file
+            .save()
+            .expect("save styles/italic via style.json");
+
+        let reloaded2 = lilufo::load_path(&pkg).expect("reload package after style.json save");
+        assert!(
+            (reloaded2.styles["italic"].glyphs["I"].origin.width - 316.0).abs() < 1e-6,
+            "italic width must be updated to 316"
+        );
+        assert_eq!(
+            snapshot_tree(&pkg.join("styles/upright")),
+            upright_before,
+            "styles/upright must remain bit-for-bit identical after second italic save"
+        );
+    }
+
+    #[test]
+    fn semantic_lilufo_proposal_bridges_named_node_ops_without_set_outline() {
+        use super::*;
+        use crate::font::edit_batch::{HandleSide, Operation, TangentSpec};
+
+        let raw = r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Semantic Proposal Lab",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "style": {
+    "name": "Regular",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {
+    "o": {
+      "unicodes": ["U+006F"],
+      "origin": {
+        "at": {},
+        "width": 600,
+        "contours": [{
+          "id": "outer",
+          "role": "outer",
+          "winding": "ccw",
+          "segments": [
+            ["M", "bottom", [300, 0], {"smooth": "g2", "tangent": "h"}],
+            ["C", "right", [460, 0], [540, 120], [540, 260], {"smooth": "g2", "tangent": "v"}],
+            ["C", "top", [540, 400], [460, 520], [300, 520], {"smooth": "g2", "tangent": "h"}],
+            ["C", "left", [140, 520], [60, 400], [60, 260], {"smooth": "g2", "tangent": "v"}],
+            ["ZC", [60, 120], [140, 0]]
+          ]
+        }]
+      }
+    }
+  }
+}"#;
+
+        let mut doc: lilufo::Document = serde_json::from_str(raw).expect("parse semantic fixture");
+        lilufo::stamp_hashes(&mut doc).expect("stamp hashes");
+        let base_sha256 = doc.glyphs["o"]
+            .origin
+            .sha256
+            .clone()
+            .expect("origin sha256");
+
+        let semantic_batch = lilufo::EditBatch {
+            style: None,
+            glyph: "o".into(),
+            target: "origin".into(),
+            base_sha256: base_sha256.clone(),
+            ops: vec![
+                EditOp::MoveNode {
+                    contour: "outer".into(),
+                    node: "right".into(),
+                    dx: 24.0,
+                    dy: -10.0,
+                    carry_handles: true,
+                },
+                EditOp::ScaleHandle {
+                    contour: "outer".into(),
+                    node: "right".into(),
+                    side: LilufoHandleSide::Both,
+                    ratio: 1.25,
+                },
+                EditOp::EnforceConstraints {
+                    contour: "outer".into(),
+                },
+            ],
+        };
+        lilufo::apply_ops(
+            &mut doc,
+            &semantic_batch,
+            &lilufo::ApplyOptions {
+                as_proposal: Some("widen-bowl".into()),
+                author: "curve-agent".into(),
+                rationale: "Expand right bowl node semantically".into(),
+                user_approved: false,
+            },
+        )
+        .expect("stage semantic proposal");
+
+        // Verify the translator emits exact named-node Operations (zero SetOutline).
+        let (base_project, _) = open_document_in_memory(&doc, None, None).expect("open doc");
+        let src = base_project.source_id(0).expect("source");
+        let default_layer = base_project
+            .document_source(src)
+            .expect("source")
+            .default_layer();
+        let fg_layer = base_project
+            .document_layer("o", &default_layer)
+            .expect("fg o");
+        let translated = try_translate_lilufo_proposal_ops(
+            &doc.glyphs["o"],
+            &doc.glyphs["o"].proposals["widen-bowl"],
+            fg_layer,
+        )
+        .expect("translate semantic ops")
+        .expect("must use semantic fast path, not fallback");
+        assert!(
+            !translated
+                .iter()
+                .any(|op| matches!(op, Operation::SetOutline { .. })),
+            "semantic ops must not emit SetOutline: {translated:?}"
+        );
+        assert_eq!(
+            translated[0],
+            Operation::MoveNode {
+                node: "outer.right".into(),
+                dx: 24.0,
+                dy: -10.0,
+                carry_handles: true,
+            }
+        );
+        assert_eq!(
+            translated[1],
+            Operation::ScaleHandle {
+                node: "outer.right".into(),
+                side: HandleSide::Both,
+                ratio: 1.25,
+            }
+        );
+        assert!(
+            translated.contains(&Operation::EnforceTangent {
+                node: "outer.right".into(),
+                tangent: TangentSpec::Vertical,
+            }),
+            "expected EnforceTangent on outer.right in {translated:?}"
+        );
+
+        // Verify the bridged proposal layer moved outer.right, scaled its handles, and preserved IDs.
+        let preview = crate::font::proposal::preview_project(&base_project, src, "widen-bowl", "o")
+            .expect("preview widen-bowl proposal");
+        let contour = preview.contours().next().expect("outer contour");
+        assert_eq!(
+            contour.source_identifier(),
+            Some("outer"),
+            "semantic bridging must preserve contour identifier"
+        );
+        let points: Vec<_> = contour.points().collect();
+        let right_idx = points
+            .iter()
+            .position(|pt| pt.source_identifier() == Some("outer.right"))
+            .expect("outer.right point identifier must be preserved");
+        let right_pos = points[right_idx].position();
+        assert!(
+            (right_pos.x - 564.0).abs() < 1e-4 && (right_pos.y - 250.0).abs() < 1e-4,
+            "outer.right should move (540,260) -> (564,250), got {right_pos:?}"
+        );
+        let in_handle = points[right_idx - 1].position();
+        let out_handle = points[right_idx + 1].position();
+        // Original handle length = 140; scaled by 1.25 = 175 vertically from y=250 -> 75 and 425.
+        assert!(
+            (in_handle.x - 564.0).abs() < 1e-4 && (in_handle.y - 75.0).abs() < 1e-4,
+            "incoming handle should scale 1.25x vertically to (564,75), got {in_handle:?}"
+        );
+        assert!(
+            (out_handle.x - 564.0).abs() < 1e-4 && (out_handle.y - 425.0).abs() < 1e-4,
+            "outgoing handle should scale 1.25x vertically to (564,425), got {out_handle:?}"
+        );
+        assert!(
+            crate::font::proposal::validate_project_glyph_install(
+                &base_project,
+                src,
+                "widen-bowl",
+                "o",
+                true,
+            )
+            .is_ok(),
+            "bridged semantic proposal must pass install validation"
+        );
+
+        // Also verify fallback path still works when proposal carries an explicit `origin` payload.
+        let mut fallback_origin = doc.glyphs["o"].origin.clone();
+        fallback_origin.width = 660.0;
+        doc.glyphs.get_mut("o").expect("o").proposals.insert(
+            "origin-override".into(),
+            lilufo::model::glyph::Proposal {
+                target: "origin".into(),
+                base_sha256,
+                author: "agent".into(),
+                rationale: "Full origin override".into(),
+                ops: Vec::new(),
+                sample: None,
+                origin: Some(fallback_origin),
+            },
+        );
+        let (fallback_project, _) =
+            open_document_in_memory(&doc, None, None).expect("open doc with fallback proposal");
+        let fallback_src = fallback_project.source_id(0).expect("source");
+        let fallback_preview = crate::font::proposal::preview_project(
+            &fallback_project,
+            fallback_src,
+            "origin-override",
+            "o",
+        )
+        .expect("preview origin-override fallback proposal");
+        assert!(
+            (fallback_preview.width() - 660.0).abs() < 1e-4,
+            "origin override fallback width should be 660"
+        );
     }
 }

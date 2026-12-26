@@ -112,20 +112,13 @@ pub enum ForeignFormat {
 impl ForeignFormat {
     /// The format a path names by its extension, if it is one of these.
     pub fn of(path: &Path) -> Option<Self> {
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .map(str::to_ascii_lowercase);
-        if let Some(name) = file_name
-            && (name.ends_with(".lilufo.json") || name.ends_with(".lilufo.jsonl"))
-        {
+        if super::lilufo::resolve_lilufo_target(path).is_some() {
             return Some(Self::Lilufo);
         }
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
             "glyphs" | "glyphspackage" => Some(Self::Glyphs),
             "fontra" => Some(Self::Fontra),
-            "lilufo" => Some(Self::Lilufo),
             "babelfont" if !path.is_dir() => Some(Self::Babelfont),
             _ => None,
         }
@@ -167,11 +160,21 @@ impl ForeignDocument {
             let conversion = super::glyphs_import::open_glyphs(&text)?;
             let (project, warnings) = open_conversion_in_memory(conversion)?;
             (project, warnings, revision)
-        } else if format == ForeignFormat::Lilufo && path.is_file() {
-            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let revision = SourceRevision::from_file_bytes(&bytes);
-            let (project, warnings) = super::lilufo::open_project(path)?;
-            (project, warnings, revision)
+        } else if format == ForeignFormat::Lilufo {
+            let (package_root, _) = super::lilufo::resolve_lilufo_target(path)
+                .ok_or_else(|| format!("unrecognized lilufo path: {}", path.display()))?;
+            if package_root.is_file() {
+                let bytes = std::fs::read(&package_root)
+                    .map_err(|e| format!("{}: {e}", package_root.display()))?;
+                let revision = SourceRevision::from_file_bytes(&bytes);
+                let (project, warnings) = super::lilufo::open_project(path)?;
+                (project, warnings, revision)
+            } else {
+                let revision = source_revision(&package_root)?;
+                let (project, warnings) = super::lilufo::open_project(path)?;
+                check_revision(&package_root, &revision)?;
+                (project, warnings, revision)
+            }
         } else if format == ForeignFormat::Babelfont {
             let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
             let revision = SourceRevision::from_file_bytes(&bytes);
@@ -190,14 +193,8 @@ impl ForeignDocument {
                         .map_err(|error| format!("{}: {error}", path.display()))?;
                     open_conversion_in_memory(super::fontra::to_ufo_files(&root)?)?
                 }
-                ForeignFormat::Lilufo => {
-                    let root = path
-                        .canonicalize()
-                        .map_err(|error| format!("{}: {error}", path.display()))?;
-                    super::lilufo::open_project(&root)?
-                }
-                ForeignFormat::Babelfont => {
-                    return Err("babelfont directory packages open through babelfont_import".into());
+                ForeignFormat::Lilufo | ForeignFormat::Babelfont => {
+                    unreachable!("handled above")
                 }
             };
             check_revision(path, &revision)?;
@@ -222,11 +219,19 @@ impl ForeignDocument {
     pub(crate) fn bind_direct(path: &Path) -> Result<(ForeignSource, Self), String> {
         let format = ForeignFormat::of(path)
             .ok_or_else(|| format!("unrecognized direct source format: {}", path.display()))?;
-        let revision = if path.is_file() {
-            let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let revision_path = if format == ForeignFormat::Lilufo {
+            super::lilufo::resolve_lilufo_target(path)
+                .map(|(root, _)| root)
+                .unwrap_or_else(|| path.to_owned())
+        } else {
+            path.to_owned()
+        };
+        let revision = if revision_path.is_file() {
+            let bytes = std::fs::read(&revision_path)
+                .map_err(|e| format!("{}: {e}", revision_path.display()))?;
             SourceRevision::from_file_bytes(&bytes)
         } else {
-            source_revision(path)?
+            source_revision(&revision_path)?
         };
         let source = ForeignSource {
             path: path.to_owned(),
@@ -250,6 +255,14 @@ impl ForeignDocument {
         };
         match format {
             ForeignFormat::Lilufo => {
+                if super::lilufo::resolve_lilufo_target(destination)
+                    .is_some_and(|(_, style)| style.is_some())
+                {
+                    return Err(
+                        "Save As requires a top-level .lilufo, .lilufo.json, or .lilufo.jsonl destination rather than a styles/<name> path."
+                            .into(),
+                    );
+                }
                 super::lilufo::save_project_as(project, destination)?;
                 match Self::bind_direct(destination) {
                     Ok(bound) => Ok(Some(bound)),
@@ -484,17 +497,27 @@ pub fn write_back(foreign: &ForeignSource, working: &Path) -> Result<(), String>
     write_back_revision(foreign, working, None).map(|_| ())
 }
 
+fn resolve_writeback_target(foreign: &ForeignSource) -> (PathBuf, Option<String>) {
+    if foreign.format == ForeignFormat::Lilufo
+        && let Some((root, style)) = super::lilufo::resolve_lilufo_target(&foreign.path)
+    {
+        return (root, style);
+    }
+    (foreign.path.clone(), None)
+}
+
 /// Stage one write against the original revision the editor actually read.
 fn write_back_revision(
     foreign: &ForeignSource,
     working: &Path,
     opening_revision: Option<&SourceRevision>,
 ) -> Result<SourceRevision, String> {
+    let (target_path, explicit_style) = resolve_writeback_target(foreign);
     let detached_revision;
     let expected = match opening_revision {
         Some(revision) => revision,
         None => {
-            detached_revision = source_revision(&foreign.path)?;
+            detached_revision = source_revision(&target_path)?;
             &detached_revision
         }
     };
@@ -504,20 +527,19 @@ fn write_back_revision(
     // Use a separate inode for the lock, because publication replaces the original inode.
     // The OS releases it if the process exits. Keeping its empty file in the temporary
     // directory lets waiting editors always lock the same inode without adding source files.
-    let identity = foreign
-        .path
+    let identity = target_path
         .canonicalize()
-        .map_err(|error| format!("{}: {error}", foreign.path.display()))?;
+        .map_err(|error| format!("{}: {error}", target_path.display()))?;
     let key = Sha256::digest(identity.as_os_str().as_encoded_bytes());
     let lock = writeback_lock(&format!("{key:x}"))
         .map_err(|error| format!("cannot open write-back lock: {error}"))?;
     lock.try_lock().map_err(|error| {
         format!(
             "cannot lock {} for write-back: {error}",
-            foreign.path.display()
+            target_path.display()
         )
     })?;
-    check_revision(&foreign.path, expected)?;
+    check_revision(&target_path, expected)?;
     let (sources, designspace) = read_working_document(working)?;
     let stage_dir = fresh_sibling(&identity, "foreign")?;
     std::fs::create_dir(&stage_dir).map_err(|error| format!("{}: {error}", stage_dir.display()))?;
@@ -550,7 +572,12 @@ fn write_back_revision(
             ForeignFormat::Lilufo => {
                 let project = crate::font::project::Project::load(working)
                     .map_err(|error| error.to_string())?;
-                super::lilufo::write_back_project(&identity, &project, &stage)
+                super::lilufo::write_back_project_for_style(
+                    &identity,
+                    explicit_style.as_deref(),
+                    &project,
+                    &stage,
+                )
             }
             ForeignFormat::Babelfont => {
                 let project = crate::font::project::Project::load(working)
@@ -578,20 +605,20 @@ fn write_back_project_revision(
                 .into(),
         );
     }
-    let identity = foreign
-        .path
+    let (target_path, explicit_style) = resolve_writeback_target(foreign);
+    let identity = target_path
         .canonicalize()
-        .map_err(|error| format!("{}: {error}", foreign.path.display()))?;
+        .map_err(|error| format!("{}: {error}", target_path.display()))?;
     let key = Sha256::digest(identity.as_os_str().as_encoded_bytes());
     let lock = writeback_lock(&format!("{key:x}"))
         .map_err(|error| format!("cannot open write-back lock: {error}"))?;
     lock.try_lock().map_err(|error| {
         format!(
             "cannot lock {} for write-back: {error}",
-            foreign.path.display()
+            target_path.display()
         )
     })?;
-    check_revision(&foreign.path, expected)?;
+    check_revision(&target_path, expected)?;
     let stage_dir = fresh_sibling(&identity, "foreign")?;
     std::fs::create_dir(&stage_dir).map_err(|error| format!("{}: {error}", stage_dir.display()))?;
     let stage = stage_dir.join(match foreign.format {
@@ -624,7 +651,12 @@ fn write_back_project_revision(
                 let (sources, _) = working_document_from_project(project)?;
                 super::fontra::write_back(&identity, &sources, &stage)
             }
-            ForeignFormat::Lilufo => super::lilufo::write_back_project(&identity, project, &stage),
+            ForeignFormat::Lilufo => super::lilufo::write_back_project_for_style(
+                &identity,
+                explicit_style.as_deref(),
+                project,
+                &stage,
+            ),
             ForeignFormat::Babelfont => {
                 super::babelfont_import::save_babelfont_json(project, &stage)
             }

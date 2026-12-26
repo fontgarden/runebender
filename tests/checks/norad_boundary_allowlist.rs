@@ -33,6 +33,7 @@ const ALLOWED_BOUNDARIES: &[&str] = &[
     "formats/glyphs_export.rs",
     "formats/glyphs_import.rs",
     "formats/image_trace.rs",
+    "formats/lilufo_codec.rs",
     "formats/metadata/lib_keys.rs",
     "formats/metadata/metaballs.rs",
     "formats/metadata/metrics_keys.rs",
@@ -372,6 +373,27 @@ fn production_norad_is_confined_to_reviewed_boundaries() {
     assert!(
         violations.is_empty(),
         "production Norad dependency outside reviewed codec boundaries:\n{}",
+        violations.join("\n")
+    );
+}
+
+#[test]
+fn application_and_cli_have_no_production_norad_dependencies() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&root, &mut files);
+    files.sort();
+    let mut violations = Vec::new();
+    for path in files {
+        let relative = path.strip_prefix(&root).unwrap().to_string_lossy();
+        let source = std::fs::read_to_string(&path).expect("Rust source");
+        for item in production_norad_items(&source) {
+            violations.push(format!("src/{relative}: {item}"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "production Norad dependency in application or CLI:\n{}",
         violations.join("\n")
     );
 }
