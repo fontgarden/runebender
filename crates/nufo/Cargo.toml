@@ -12,10 +12,10 @@ publish = false
 workspace = true
 
 [dependencies]
-kurbo = "0.13"
-norad = "0.19"
-plist = { version = "1.4", features = ["serde"] }
-serde = { version = "1.0", features = ["derive"] }
+kurbo.workspace = true
+norad.workspace = true
+plist.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
-tempfile = "3.27.0"
+tempfile.workspace = true

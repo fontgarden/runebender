@@ -449,7 +449,7 @@ mod tests {
         let mut font = norad::Font::new();
         for name in glyph_names {
             font.default_layer_mut()
-                .insert_glyph(norad::Glyph::new(*name));
+                .insert_glyph(norad::Glyph::new(name));
         }
         font.save(&ufo).expect("save test UFO");
         let project = Project::load(&ufo).expect("open test project");

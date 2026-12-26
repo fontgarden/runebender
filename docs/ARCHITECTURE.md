@@ -109,51 +109,40 @@ The test fails when a count rises above its record, and also when a record is hi
 When a move removes references, lower the record in the same commit.
 To list the files and paths behind each pair, run `cargo test --locked --test module_layering -- --ignored --nocapture`.
 
-These are the counts at the start, measured at commit `a8d0682`.
-The test holds the current counts.
-The library now has 72 back references across 9 module pairs.
-With the document header in the chrome view, the application has 109 back references across 18 module pairs.
-Browser font compilation now uses `platform::font_worker` for preview and export, eliminating the historical `platform` to `browser` dependency shown below.
+The library has 49 back references across 4 module pairs.
+The application has 109 back references across 18 module pairs.
 
-Library: 9 pairs, 90 references.
+Library: 4 pairs, 49 references.
 
 | From | To | References |
 |---|---|---|
-| `outline` | `font` | 39 |
-| `font` | `formats` | 30 |
-| `ui` | `workflows` | 5 |
-| `font` | `analysis` | 4 |
-| `font` | `text` | 4 |
-| `outline` | `formats` | 4 |
-| `ui` | `font` | 2 |
-| `formats` | `workflows` | 1 |
+| `outline` | `font` | 31 |
+| `font` | `formats` | 15 |
+| `font` | `text` | 2 |
 | `ui` | `formats` | 1 |
 
-Application: 21 pairs, 115 references.
+Application: 18 pairs, 109 references.
 
 | From | To | References |
 |---|---|---|
-| `widgets` | `workspace` | 18 |
-| `editor` | `view` | 16 |
-| `platform` | `editor` | 16 |
-| `workspace` | `editor` | 13 |
-| `workspace` | `platform` | 8 |
-| `platform` | `view` | 7 |
-| `widgets` | `actions` | 6 |
-| `widgets` | `view` | 6 |
-| `actions` | `platform` | 4 |
-| `actions` | `editor` | 3 |
-| `design::recipes` | `workspace` | 3 |
-| `font_model` | `editor` | 3 |
-| `widgets` | `editor` | 3 |
-| `design` | `platform` | 2 |
+| `controller` | `views` | 16 |
+| `services` | `controller` | 16 |
+| `state` | `controller` | 16 |
+| `widgets` | `state` | 16 |
+| `state` | `services` | 8 |
+| `services` | `views` | 7 |
+| `widgets` | `menus` | 6 |
+| `widgets` | `views` | 5 |
+| `menus` | `services` | 4 |
+| `design::recipes` | `state` | 3 |
+| `widgets` | `controller` | 3 |
+| `design` | `services` | 2 |
+| `menus` | `controller` | 2 |
+| `controller` | `browser` | 1 |
 | `design` | `widgets` | 1 |
-| `editor` | `browser` | 1 |
-| `pieces` | `workspace` | 1 |
-| `widgets` | `design::recipes` | 1 |
-| `widgets` | `platform` | 1 |
-| `workspace` | `browser` | 1 |
-| `workspace` | `view` | 1 |
+| `state` | `browser` | 1 |
+| `state` | `views` | 1 |
+| `widgets` | `services` | 1 |
 
 ## Directories
 

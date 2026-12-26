@@ -1847,10 +1847,11 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "lilufo"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/fontgarden/lilufo?rev=b46e7e57fb0415d8c0019c23d08fbea099b654c5#b46e7e57fb0415d8c0019c23d08fbea099b654c5"
+source = "git+https://github.com/fontgarden/lilufo?rev=cca7f641013a3ef838c01beee48fce7f2d7e0a45#cca7f641013a3ef838c01beee48fce7f2d7e0a45"
 dependencies = [
  "harfrust",
  "kurbo 0.13.1",
+ "linesweeper",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -2826,27 +2827,18 @@ dependencies = [
  "babelfont",
  "base64 0.22.1",
  "csv",
- "fea-rs 2.0.0",
- "fontbe",
  "fontc",
- "fontdrasil 2.0.0",
- "fontir",
  "getrandom 0.4.3",
- "glyphs-reader",
- "glyphslib",
  "harfrust",
- "icu_properties",
  "image",
  "img2bez",
  "kurbo 0.13.1",
  "kurbo 0.9.5",
  "linesweeper",
  "nix",
- "norad",
  "nufo",
  "plist",
  "process-wrap",
- "quick-xml 0.42.0",
  "runebender_core",
  "rustix",
  "schemars 1.2.2",
@@ -2861,10 +2853,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ttf2woff2",
- "unicode-bidi",
- "unicode-normalization",
  "web-time",
- "write-fonts 0.55.0",
 ]
 
 [[package]]

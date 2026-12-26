@@ -3838,10 +3838,11 @@ dependencies = [
 [[package]]
 name = "lilufo"
 version = "0.1.0-alpha.1"
-source = "git+https://github.com/fontgarden/lilufo?rev=b46e7e57fb0415d8c0019c23d08fbea099b654c5#b46e7e57fb0415d8c0019c23d08fbea099b654c5"
+source = "git+https://github.com/fontgarden/lilufo?rev=cca7f641013a3ef838c01beee48fce7f2d7e0a45#cca7f641013a3ef838c01beee48fce7f2d7e0a45"
 dependencies = [
  "harfrust",
  "kurbo 0.13.1",
+ "linesweeper",
  "schemars 1.2.2",
  "serde",
  "serde_json",
@@ -6079,16 +6080,9 @@ dependencies = [
  "copypasta",
  "cpal",
  "csv",
- "fea-rs 2.0.0",
- "fontbe",
  "fontc",
- "fontdrasil 2.0.0",
- "fontir",
  "getrandom 0.4.3",
- "glyphs-reader",
- "glyphslib",
  "harfrust",
- "icu_properties",
  "image",
  "imaging_vello_cpu",
  "img2bez",
@@ -6110,7 +6104,6 @@ dependencies = [
  "plist",
  "process-wrap",
  "proptest",
- "quick-xml 0.42.0",
  "regex",
  "rfd",
  "runebender_core",
@@ -6132,8 +6125,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ttf2woff2",
- "unicode-bidi",
- "unicode-normalization",
  "web-time",
  "winit",
  "write-fonts 0.55.0",

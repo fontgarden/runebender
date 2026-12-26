@@ -790,7 +790,7 @@ mod tests {
             font.font_info.italic_angle = italic_angle;
             for name in glyphs {
                 font.default_layer_mut()
-                    .insert_glyph(norad::Glyph::new(*name));
+                    .insert_glyph(norad::Glyph::new(name));
             }
             font.save(ufo_path).expect("save master UFO");
         }

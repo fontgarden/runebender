@@ -1244,7 +1244,7 @@ mod tests {
         };
         project
             .edit_document_layer("I", &layer_id, |draft| {
-                draft.set_corner_components(&[attached.clone()]);
+                draft.set_corner_components(std::slice::from_ref(&attached));
                 Ok(())
             })
             .unwrap();
