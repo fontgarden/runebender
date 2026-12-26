@@ -3,6 +3,11 @@
 
 //! Profile selection and triage for the live font's QA report.
 
+#![allow(
+    dead_code,
+    reason = "retained while the Google Fonts QA panel is relocated in the inspector"
+)]
+
 use std::collections::HashMap;
 use std::sync::Arc;
 

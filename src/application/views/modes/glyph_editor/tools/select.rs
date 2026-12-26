@@ -397,6 +397,7 @@ pub(in super::super) fn drag(
                 .move_handle_pair_drag(c1_id, c2_id, new_c1, new_c2)
             {
                 editor.follow_gesture();
+                ctx.submit_action::<EditorEvent>(EditorEvent::Selection);
                 ctx.request_render();
             }
         }
@@ -427,6 +428,7 @@ pub(in super::super) fn drag(
                 .move_handle_pair_drag(c1_id, c2_id, new_c1, new_c2)
             {
                 editor.follow_gesture();
+                ctx.submit_action::<EditorEvent>(EditorEvent::Selection);
                 ctx.request_render();
             }
         }

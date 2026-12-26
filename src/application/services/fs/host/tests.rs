@@ -355,19 +355,15 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
         "Path Operations",
         "Background",
         "Measure",
+        "Filters",
+        "Curves",
+        "Transformations",
+        "Axes",
+        "Masters",
     ] {
         assert!(workspace.collapsed.contains(title));
     }
-    for title in [
-        "Categories",
-        "Filters",
-        "Sidebar Spacing",
-        "Axes",
-        "Masters",
-        "Curves",
-        "Coordinates",
-        "Transformations",
-    ] {
+    for title in ["Categories", "Sidebar Spacing", "Coordinates"] {
         assert!(!workspace.collapsed.contains(title));
     }
     assert!(workspace.font.glyphs.is_empty());
@@ -382,12 +378,12 @@ fn opens_an_empty_ufo_and_creates_its_first_glyph() {
     assert!(matches!(workspace.mode, Mode::Editor(0)));
     assert_eq!(workspace.tabs.len(), 1);
     assert!(!workspace.collapsed.contains("Coordinates"));
-    assert!(!workspace.collapsed.contains("Curves"));
-    assert!(!workspace.collapsed.contains("Transformations"));
     for key in [
         "Proof",
         "Editor Glyph",
         "Editor Layers",
+        "Curves",
+        "Transformations",
         "Path Operations",
         "Measure",
     ] {

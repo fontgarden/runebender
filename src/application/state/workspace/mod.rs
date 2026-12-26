@@ -38,6 +38,10 @@ pub(crate) struct QaSettings {
 }
 
 /// Which findings the open QA panel displays.
+#[allow(
+    dead_code,
+    reason = "retained while the Google Fonts QA panel is relocated in the inspector"
+)]
 pub(crate) struct QaFilter(Vec<Severity>);
 
 impl Default for QaFilter {
@@ -46,6 +50,10 @@ impl Default for QaFilter {
     }
 }
 
+#[allow(
+    dead_code,
+    reason = "retained while the Google Fonts QA panel is relocated in the inspector"
+)]
 impl QaFilter {
     pub(crate) fn matches(&self, severity: Severity) -> bool {
         self.0.contains(&severity)
@@ -77,6 +85,10 @@ pub(crate) struct QaCompletion {
 
 /// QA state belonging to one open document.
 #[derive(Default)]
+#[allow(
+    dead_code,
+    reason = "retained while the Google Fonts QA panel is relocated in the inspector"
+)]
 pub(crate) struct QaState {
     pub(crate) settings: QaSettings,
     pub(crate) filter: QaFilter,
@@ -246,20 +258,68 @@ pub(crate) struct InspectorDrafts {
     pub(crate) roughen_seed: u64,
     /// The Kerning section's fields: filter, pagination, then the pair being
     /// edited.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) kern_filter_buf: String,
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) kern_exceptions_only: bool,
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) kern_page: usize,
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) kern_first_buf: String,
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) kern_second_buf: String,
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) kern_value_buf: String,
     /// Active pair index in the kerning queue workflow.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) kerning_queue_index: usize,
     /// Latest kerning audit summary or note shown in the Kerning section.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) kerning_audit_note: Option<String>,
     /// The Groups section's name, filter, pagination, and expanded-group state.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) group_name_buf: String,
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) group_filter_buf: String,
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) group_page: usize,
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) expanded_groups: std::collections::BTreeSet<String>,
     /// The editable `features.fea` draft for the active master.
     pub(crate) features_buf: String,

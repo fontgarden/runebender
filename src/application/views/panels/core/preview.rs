@@ -406,7 +406,7 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
         .flatten();
     let stable_bounds = hoi.as_ref().map(|data| data.reference_bounds());
     let data = if app.interpolation_is_active() {
-        hoi.map(|data| (data.preview.clone(), Vec::new()))
+        hoi.map(|data| (data.preview.clone(), None, Vec::new()))
     } else if !app.on_active_master() {
         let name = if matches!(
             app.mode,
@@ -426,7 +426,7 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
                 .project
                 .interpolated_contours_at(name, loc)
                 .unwrap_or_default();
-            Some((std::sync::Arc::new(path), contours))
+            Some((std::sync::Arc::new(path), None, contours))
         })
     } else if matches!(
         app.mode,
@@ -435,19 +435,28 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
         app.session.current_layer().map(|layer| {
             let mut outline = app.session.outline();
             outline.extend(app.session.components.clone());
+            let raw_outline = app
+                .session
+                .has_live_strokes()
+                .then(|| std::sync::Arc::new(app.session.raw_outline()));
             let contours = layer.preview_contours();
-            (std::sync::Arc::new(outline), contours)
+            (std::sync::Arc::new(outline), raw_outline, contours)
         })
     } else {
         app.selected.and_then(|i| {
             let entry = app.font.glyphs.get(i)?;
             let address = app.font.active_layer_address(&entry.name)?;
-            let contours = app
+            let layer = app
                 .font
                 .project
-                .document_layer(&entry.name, &address.layer)?
-                .preview_contours();
-            Some((entry.outline.clone(), contours))
+                .document_layer(&entry.name, &address.layer)?;
+            let raw_outline = (!layer.contour_strokes().is_empty()).then(|| {
+                std::sync::Arc::new(
+                    runebender::outline::glyph_paths::ordinary_layer_contours_to_bezpath(layer),
+                )
+            });
+            let contours = layer.preview_contours();
+            Some((entry.outline.clone(), raw_outline, contours))
         })
     };
     let pal = app.palette.clone();
@@ -473,7 +482,7 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
         if size.height < design::INSPECTOR_PREVIEW_MIN_READABLE_HEIGHT {
             return;
         }
-        let Some((outline, contours)) = &data else {
+        let Some((outline, raw_outline, contours)) = &data else {
             return;
         };
         let bounds = stable_bounds.unwrap_or_else(|| outline.bounding_box());
@@ -493,8 +502,21 @@ pub(crate) fn glyph_preview(app: &Workspace) -> impl WidgetView<Workspace> + use
             .then_scale_non_uniform(scale, -scale)
             .then_translate((size.width / 2.0, size.height / 2.0).into());
         let stroke = Stroke::new(pal.stroke);
-        p.stroke(&(t * (**outline).clone()), &stroke, pal.role("pathStroke"))
+        if let Some(raw_outline) = raw_outline {
+            // Paint live stroke-expanded contours in the derived-geometry color so they
+            // stay visually distinct from the real editable contours and centerlines.
+            p.stroke(&(t * (**outline).clone()), &stroke, pal.role("component"))
+                .draw();
+            p.stroke(
+                &(t * (**raw_outline).clone()),
+                &stroke,
+                pal.role("pathStroke"),
+            )
             .draw();
+        } else {
+            p.stroke(&(t * (**outline).clone()), &stroke, pal.role("pathStroke"))
+                .draw();
+        }
         point_marker::paint_contours(
             &mut p.as_dyn(),
             &pal,

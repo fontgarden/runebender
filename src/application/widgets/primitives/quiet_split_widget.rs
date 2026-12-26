@@ -15,8 +15,9 @@ use masonry::core::{
     WidgetMut, WidgetPod,
 };
 use masonry::imaging::Painter;
-use masonry::kurbo::{Axis, Point, Size};
+use masonry::kurbo::{Axis, Line, Point, Size, Stroke};
 use masonry::layout::{AsUnit, LayoutSize, LenReq, Length};
+use masonry::peniko::Color;
 
 use masonry::widgets::SplitPoint;
 
@@ -32,6 +33,8 @@ where
     bar_thickness: Length,
     min_bar_area: Length,
     draggable: bool,
+    hover_style: Option<(Color, f64)>,
+    bar_hovered: bool,
     click_offset: f64,
     child1: WidgetPod<ChildA>,
     child2: WidgetPod<ChildB>,
@@ -48,6 +51,8 @@ impl<ChildA: Widget + ?Sized, ChildB: Widget + ?Sized> Split<ChildA, ChildB> {
             bar_thickness: 6.px(),
             min_bar_area: 6.px(),
             draggable: true,
+            hover_style: None,
+            bar_hovered: false,
             click_offset: 0.0,
             child1: child1.to_pod(),
             child2: child2.to_pod(),
@@ -56,6 +61,11 @@ impl<ChildA: Widget + ?Sized, ChildB: Widget + ?Sized> Split<ChildA, ChildB> {
 
     pub(crate) fn split_axis(mut self, split_axis: Axis) -> Self {
         self.split_axis = split_axis;
+        self
+    }
+
+    pub(crate) fn hover_style(mut self, style: Option<(Color, f64)>) -> Self {
+        self.hover_style = style;
         self
     }
 
@@ -232,6 +242,11 @@ where
         // TODO - This might change in a future implementation
         this.ctx.request_paint_only();
     }
+
+    pub(crate) fn set_hover_style(this: &mut WidgetMut<'_, Self>, style: Option<(Color, f64)>) {
+        this.widget.hover_style = style;
+        this.ctx.request_paint_only();
+    }
 }
 
 // --- MARK: IMPL WIDGET
@@ -267,15 +282,28 @@ where
                         self.click_offset = pos - self.bar_center(length);
                     }
                 }
-                PointerEvent::Move(PointerUpdate { current, .. }) if ctx.is_active() => {
+                PointerEvent::Move(PointerUpdate { current, .. }) => {
                     let pos = ctx
                         .local_position(current.position)
                         .get_coord(self.split_axis);
                     let length = ctx.content_box().size().get_coord(self.split_axis);
-                    // If widget has pointer capture, assume always it's hovered
-                    let effective_center = pos - self.click_offset;
-                    self.update_split_point_from_bar_center(length, effective_center);
-                    ctx.request_layout();
+                    let hovered = self.bar_area_hit_test(length, pos);
+                    if hovered != self.bar_hovered {
+                        self.bar_hovered = hovered;
+                        ctx.request_paint_only();
+                    }
+                    if ctx.is_active() {
+                        // If widget has pointer capture, assume always it's hovered
+                        let effective_center = pos - self.click_offset;
+                        self.update_split_point_from_bar_center(length, effective_center);
+                        ctx.request_layout();
+                    }
+                }
+                PointerEvent::Leave(..) => {
+                    if self.bar_hovered {
+                        self.bar_hovered = false;
+                        ctx.request_paint_only();
+                    }
                 }
                 PointerEvent::Up(..) | PointerEvent::Cancel(..) => {
                     self.click_offset = 0.0;
@@ -495,6 +523,28 @@ where
     }
 
     fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Painter<'_>) {}
+
+    fn post_paint(
+        &mut self,
+        ctx: &mut PaintCtx<'_>,
+        _: &PropertiesRef<'_>,
+        painter: &mut Painter<'_>,
+    ) {
+        let Some((color, width)) = self.hover_style else {
+            return;
+        };
+        if !self.draggable || (!ctx.is_active() && !self.bar_hovered) {
+            return;
+        }
+        let size = ctx.content_box().size();
+        let length = size.get_coord(self.split_axis);
+        let center = self.bar_center(length);
+        let line = match self.split_axis {
+            Axis::Horizontal => Line::new((center, 0.0), (center, size.height)),
+            Axis::Vertical => Line::new((0.0, center), (size.width, center)),
+        };
+        painter.stroke(line, &Stroke::new(width), color).draw();
+    }
 
     fn get_cursor(&self, ctx: &QueryCtx<'_>, pos: Point) -> CursorIcon {
         let length = ctx.content_box().size().get_coord(self.split_axis);

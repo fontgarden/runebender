@@ -41,7 +41,7 @@ use masonry::properties::Dimensions;
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewMarker};
 use xilem::style::Style;
 use xilem::view::FlexExt as _;
-use xilem::view::{canvas, checkbox, sized_box};
+use xilem::view::{canvas, sized_box};
 use xilem::{AnyWidgetView, ViewCtx, WidgetView};
 
 use super::{Marker, button, kv, marker, panel_label, panel_value, prose, prose_muted};
@@ -354,6 +354,10 @@ pub(crate) enum Row {
     )]
     Details { key: &'static str, rows: Vec<Self> },
     /// An expandable result whose label and state belong to the caller.
+    #[allow(
+        dead_code,
+        reason = "the vocabulary is closed: retained while disclosure panels are reorganized"
+    )]
     Disclosure {
         label: String,
         tone: DisclosureTone,
@@ -540,17 +544,7 @@ fn row_view(app: &Workspace, item: Row) -> Box<AnyWidgetView<Workspace>> {
             caption,
             checked,
             on_toggle,
-        } => checkbox(caption, checked, move |app, checked| {
-            on_toggle(app, checked);
-        })
-        .font(masonry::parley::FontFamily::Single(
-            masonry::parley::FontFamilyName::Named(std::borrow::Cow::Borrowed(
-                crate::application::design::UI_FONT_FAMILY,
-            )),
-        ))
-        .text_size(pal.typography.body_size)
-        .height(Length::px(pal.layout.control_height))
-        .boxed(),
+        } => toggle_row(pal, caption, checked, on_toggle).boxed(),
         Row::InlineField(field) => {
             let caption = field.caption.into();
             row(
@@ -1131,6 +1125,74 @@ fn color_scale(
         )
         .padding(Space::Sm),
     )
+}
+
+type ToggleHandler = Arc<dyn Fn(&mut Workspace, bool) + Send + Sync>;
+
+/// A flat, vertically centered checkbox row without Masonry's outer focus box.
+fn toggle_row(
+    pal: &Palette,
+    caption: String,
+    checked: bool,
+    on_toggle: ToggleHandler,
+) -> impl WidgetView<Workspace> + use<> {
+    use masonry::imaging::Painter;
+    use masonry::kurbo::{BezPath, Cap, Join, RoundedRect, Stroke};
+    let box_size = Space::Lg.px();
+    let border = if checked {
+        pal.text_muted
+    } else {
+        pal.field_outline
+    };
+    let ink = pal.text;
+    let radius = (pal.control_radius * 0.5).min(Space::Xs.px());
+    let stroke_w = pal.stroke;
+    let check_w = pal.stroke_emphasis;
+    let indicator = sized_box(keyed_canvas(
+        (checked, border, ink, radius.to_bits(), stroke_w.to_bits()),
+        move |_, scene, size| {
+            let mut p = Painter::new(scene);
+            let inset = stroke_w * 0.5;
+            let rect = RoundedRect::new(
+                inset,
+                inset,
+                (size.width - inset).max(inset),
+                (size.height - inset).max(inset),
+                radius,
+            );
+            p.stroke(rect, &Stroke::new(stroke_w), border).draw();
+            if checked {
+                let mut mark = BezPath::new();
+                mark.move_to((size.width * 0.24, size.height * 0.52));
+                mark.line_to((size.width * 0.43, size.height * 0.72));
+                mark.line_to((size.width * 0.76, size.height * 0.30));
+                let check_stroke = Stroke::new(check_w)
+                    .with_caps(Cap::Round)
+                    .with_join(Join::Round);
+                p.stroke(&mark, &check_stroke, ink).draw();
+            }
+        },
+    ))
+    .dims(Dimensions::new(
+        Dim::Fixed(Length::px(box_size)),
+        Dim::Fixed(Length::px(box_size)),
+    ));
+    let style = ControlStyle::new(pal, ControlKind::Bare);
+    button(
+        style,
+        row(
+            Region::Inline,
+            (
+                indicator,
+                label(caption)
+                    .text_size(pal.typography.body_size)
+                    .color(pal.text),
+            ),
+        )
+        .gap(Space::Sm),
+        move |app: &mut Workspace| on_toggle(app, !checked),
+    )
+    .padding(masonry::properties::Padding::ZERO)
 }
 
 /// Equal-width cells for exclusive choices and independent switches.

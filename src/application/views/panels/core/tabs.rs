@@ -207,10 +207,7 @@ fn editor_glyph_rail(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let heading = recipes::pane_heading(app, GLYPH_GRID, GLYPH_GRID);
     let body = if open {
         xilem::core::one_of::Either::A(recipes::panel_stack((
-            navigation::fitted_scroll_list(
-                filters,
-                crate::application::design::areas::EDIT_RAIL_FILTER_HEIGHT_FRACTION,
-            ),
+            navigation::fitted_scroll_list(&app.palette, filters),
             heading,
             view.flex(1.0),
         )))

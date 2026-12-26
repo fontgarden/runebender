@@ -32,6 +32,7 @@ where
         must_fill: false,
         height_fraction: None,
         trailing_rule_clearance: None,
+        bottom_rule: None,
         phantom: PhantomData,
     }
 }
@@ -45,6 +46,7 @@ pub(crate) struct Portal<V, State, Action> {
     must_fill: bool,
     height_fraction: Option<f64>,
     trailing_rule_clearance: Option<f64>,
+    bottom_rule: Option<(masonry::peniko::Color, f64)>,
     phantom: PhantomData<fn(State) -> Action>,
 }
 
@@ -81,6 +83,12 @@ impl<V, State, Action> Portal<V, State, Action> {
         self.must_fill = must_fill;
         self
     }
+
+    /// Paint a dividing rule along the viewport's bottom edge without wrapping in a `ZStack`.
+    pub(crate) fn bottom_rule(mut self, color: masonry::peniko::Color, stroke: f64) -> Self {
+        self.bottom_rule = Some((color, stroke));
+        self
+    }
 }
 
 impl<V, State, Action> ViewMarker for Portal<V, State, Action> {}
@@ -105,6 +113,7 @@ where
         );
         viewport.height_fraction = self.height_fraction;
         viewport.trailing_rule_clearance = self.trailing_rule_clearance;
+        viewport.bottom_rule = self.bottom_rule;
         let widget_pod = ctx.create_pod(viewport);
         (widget_pod, child_state)
     }
@@ -124,6 +133,10 @@ where
         if self.trailing_rule_clearance != prev.trailing_rule_clearance {
             element.widget.trailing_rule_clearance = self.trailing_rule_clearance;
             element.ctx.request_layout();
+        }
+        if self.bottom_rule != prev.bottom_rule {
+            element.widget.bottom_rule = self.bottom_rule;
+            element.ctx.request_paint_only();
         }
         let mut element = ScrollViewport::portal_mut(&mut element);
         if self.constrain_horizontal != prev.constrain_horizontal {
@@ -179,6 +192,7 @@ pub(crate) struct ScrollViewport<W: Widget + masonry::core::FromDynWidget + ?Siz
     inner: WidgetPod<widgets::Portal<W>>,
     height_fraction: Option<f64>,
     trailing_rule_clearance: Option<f64>,
+    bottom_rule: Option<(masonry::peniko::Color, f64)>,
 }
 
 impl<W: Widget + masonry::core::FromDynWidget + ?Sized> ScrollViewport<W> {
@@ -187,6 +201,7 @@ impl<W: Widget + masonry::core::FromDynWidget + ?Sized> ScrollViewport<W> {
             inner: WidgetPod::new(portal),
             height_fraction: None,
             trailing_rule_clearance: None,
+            bottom_rule: None,
         }
     }
 
@@ -264,6 +279,22 @@ impl<W: Widget + masonry::core::FromDynWidget + ?Sized> Widget for ScrollViewpor
     }
 
     fn paint(&mut self, _: &mut PaintCtx<'_>, _: &PropertiesRef<'_>, _: &mut Painter<'_>) {}
+
+    fn post_paint(
+        &mut self,
+        ctx: &mut PaintCtx<'_>,
+        _: &PropertiesRef<'_>,
+        painter: &mut Painter<'_>,
+    ) {
+        let Some((color, stroke)) = self.bottom_rule else {
+            return;
+        };
+        let size = ctx.content_box().size();
+        let y = (size.height - stroke).max(0.0);
+        painter
+            .fill(Rect::new(0.0, y, size.width, size.height), color)
+            .draw();
+    }
     fn accessibility_role(&self) -> Role {
         Role::GenericContainer
     }
@@ -413,5 +444,47 @@ mod tests {
             position.x > 0.0 && position.y > 0.0,
             "the hidden overlays must not prevent two-axis scrolling"
         );
+    }
+
+    #[test]
+    fn fit_height_with_bottom_rule_keeps_exact_height() {
+        let ground = masonry::peniko::Color::from_rgb8(40, 40, 40);
+        let rule = masonry::peniko::Color::from_rgb8(200, 200, 200);
+        for (content_h, expected_h) in [(96.0, 96.0), (400.0, 300.0)] {
+            let mut viewport = ScrollViewport::new(
+                widgets::Portal::new(
+                    SizedBox::empty()
+                        .size(200.px(), content_h.px())
+                        .prepare()
+                        .with_props(Background::Color(ground)),
+                )
+                .constrain_horizontal(true),
+            );
+            viewport.height_fraction = Some(0.5);
+            viewport.bottom_rule = Some((rule, 1.0));
+            let viewport_widget =
+                viewport
+                    .prepare()
+                    .with_props(masonry::properties::Dimensions::height(
+                        masonry::layout::Dim::FitContent,
+                    ));
+            let viewport_id = viewport_widget.id();
+            let root = widgets::Flex::column()
+                .with_fixed(viewport_widget)
+                .with(SizedBox::empty().prepare(), 1.0)
+                .prepare();
+            let mut harness = TestHarness::create_with_size(
+                crate::application::views::default_property_set(),
+                root,
+                (200, 600),
+            );
+            let _ = harness.render();
+            let rect = harness.get_widget_with_id(viewport_id).ctx().border_box();
+            assert!(
+                (rect.height() - expected_h).abs() < 0.5,
+                "content_h={content_h}: expected viewport height {expected_h}, got {}",
+                rect.height()
+            );
+        }
     }
 }

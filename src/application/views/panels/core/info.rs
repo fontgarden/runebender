@@ -11,13 +11,11 @@ use crate::application::design::recipes::{
     },
 };
 use crate::application::state::workspace::{Mode, Sort, Tool, Workspace};
-use crate::application::views::panels::glyph_editor_info::{
-    compare_section, dimensions_section, groups_section, kerning_section, related_section,
-};
+use crate::application::views::panels::glyph_editor_info::{dimensions_section, related_section};
 use crate::application::views::panels::sections::{
-    axes_section, background_section, curves_section, layers_section, mark_row, mark_section,
-    masters_section, measure_section, path_operations_section, shaping_section,
-    transformations_section,
+    axes_section, background_section, compatibility_section, curves_section, layers_section,
+    mark_row, mark_section, masters_section, measure_section, multi_master_section,
+    path_operations_section, shaping_section, transformations_section,
 };
 use xilem::WidgetView;
 
@@ -268,6 +266,8 @@ pub(crate) fn info_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
         masters_section(app),
         editing.then(|| axes_section(app)).flatten(),
         inspector_sections(app),
+        editing.then(|| multi_master_section(app)).flatten(),
+        editing.then(|| compatibility_section(app)).flatten(),
     ))
 }
 
@@ -561,10 +561,6 @@ fn inspector_sections(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
         requested("Shaping").then(|| shaping_section(app)),
         requested("Related").then(|| related_section(app)),
         (!editing).then(|| dimensions_section(app)),
-        (!editing).then(|| kerning_section(app)),
-        (!editing).then(|| groups_section(app)),
-        (!editing).then(|| compare_section(app)),
-        (!editing && !nodes && !neural).then(|| super::qa::section(app).mount()),
         editing.then(|| measure_section(app)),
     )))
 }

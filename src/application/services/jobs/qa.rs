@@ -3,6 +3,11 @@
 
 //! Workstation and browser background jobs for the Google Fonts preparation panel.
 
+#![allow(
+    dead_code,
+    reason = "retained while the Google Fonts QA panel is relocated in the inspector"
+)]
+
 use std::sync::{Arc, Mutex};
 
 use runebender::analysis::google_fonts::QaInput;

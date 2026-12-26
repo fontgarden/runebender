@@ -1397,6 +1397,10 @@ impl Workspace {
 
 impl Workspace {
     /// The grid selection as names, the primary included.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     fn selection_names(&self) -> Vec<String> {
         let mut names: Vec<String> = self
             .multi_selected
@@ -1416,6 +1420,10 @@ impl Workspace {
     }
 
     /// Drop one kerning pair from the active master.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) fn delete_kern_pair(&mut self, first: &str, second: &str) {
         let history = self.font_data_history_context();
         let Some(source) = self.font.project.source_id(self.font.active()) else {
@@ -1451,6 +1459,10 @@ impl Workspace {
 
     /// Set the pair in the Kerning section's editor row, on the
     /// active master. Enter in any of its three fields.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) fn set_kern_pair_from_bufs(&mut self) {
         let history = self.font_data_history_context();
         let first = self.inspector.kern_first_buf.trim().to_string();
@@ -1505,6 +1517,10 @@ impl Workspace {
     }
 
     /// Add the grid selection to a kerning group, on every master.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) fn add_selection_to_group(&mut self, first_side: bool, group: &str) {
         let history = self.font_data_history_context();
         let names = self.selection_names();
@@ -1560,6 +1576,10 @@ impl Workspace {
 
     /// Drop one glyph from a kerning group, on every master. An
     /// emptied group is removed.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) fn remove_from_group(&mut self, full_group: &str, member: &str) {
         let history = self.font_data_history_context();
         let mut removed = 0_usize;
@@ -1616,6 +1636,10 @@ impl Workspace {
     ///
     /// Prefixing the name with `|` (for example `|o`) creates a right-side (`public.kern2`) group;
     /// otherwise a left-side (`public.kern1`) group is created.
+    #[allow(
+        dead_code,
+        reason = "retained while Kerning and Groups sections are reorganized in the inspector"
+    )]
     pub(crate) fn new_group_from_buf(&mut self) {
         let raw = self.inspector.group_name_buf.trim();
         let (first_side, stripped) = match raw.strip_prefix('|') {
@@ -2026,6 +2050,10 @@ impl Workspace {
     }
 
     /// Align selected points and anchors to an edge or center line with full undo.
+    #[allow(
+        dead_code,
+        reason = "retained while inspector transform controls are reorganized"
+    )]
     pub(crate) fn command_align_selected(&mut self, axis: AlignAxis) {
         if !matches!(self.mode, Mode::Editor(_)) || !self.can_edit_at_current_location() {
             return;
@@ -2077,6 +2105,10 @@ impl Workspace {
     }
 
     /// Distribute three or more selected points and anchors evenly along one axis with full undo.
+    #[allow(
+        dead_code,
+        reason = "retained while inspector transform controls are reorganized"
+    )]
     pub(crate) fn command_distribute_selected(&mut self, horizontal: bool) {
         if !matches!(self.mode, Mode::Editor(_)) || !self.can_edit_at_current_location() {
             return;
@@ -3627,7 +3659,7 @@ feature liga {
             font.font_info.italic_angle = angle;
             for name in glyphs {
                 font.default_layer_mut()
-                    .insert_glyph(norad::Glyph::new(*name));
+                    .insert_glyph(norad::Glyph::new(name));
             }
             font.save(ufo_path).unwrap();
         }
@@ -4156,15 +4188,15 @@ feature liga {
             app.apply_qa_remediation("sync_vertical_metrics", Vec::new()),
             1
         );
-        let ot = &app.font.font_info().open_type_metrics;
-        assert_eq!(ot.typo_ascender, Some(800));
-        assert_eq!(ot.typo_descender, Some(-200));
-        assert_eq!(ot.typo_line_gap, Some(0));
-        assert_eq!(ot.hhea_ascender, Some(800));
-        assert_eq!(ot.hhea_descender, Some(-200));
-        assert_eq!(ot.hhea_line_gap, Some(0));
-        assert_eq!(ot.win_ascent, Some(940));
-        assert_eq!(ot.win_descent, Some(250));
+        let opentype = &app.font.font_info().open_type_metrics;
+        assert_eq!(opentype.typo_ascender, Some(800));
+        assert_eq!(opentype.typo_descender, Some(-200));
+        assert_eq!(opentype.typo_line_gap, Some(0));
+        assert_eq!(opentype.hhea_ascender, Some(800));
+        assert_eq!(opentype.hhea_descender, Some(-200));
+        assert_eq!(opentype.hhea_line_gap, Some(0));
+        assert_eq!(opentype.win_ascent, Some(940));
+        assert_eq!(opentype.win_descent, Some(250));
         std::fs::remove_dir_all(path).expect("remove disposable qa font");
     }
 

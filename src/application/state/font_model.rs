@@ -329,6 +329,10 @@ struct Readouts {
     /// The composites that use one glyph, by its name.
     used_by: Option<(ReadoutKey, String, Vec<String>)>,
     /// Geometry comparisons against the active source, by source index.
+    #[allow(
+        dead_code,
+        reason = "retained for Compare section readouts while inspector panels are reorganized"
+    )]
     comparisons: Option<(ReadoutKey, HashMap<usize, GeometryComparison>)>,
     /// Counts of the glyphs that match a sidebar row, by the kind of row and its indexes.
     counts: Option<(ReadoutKey, RowCounts)>,
@@ -1470,6 +1474,10 @@ impl FontModel {
     }
 
     /// Compare one source's default-layer coverage and advances with the active source.
+    #[allow(
+        dead_code,
+        reason = "retained for Compare section readouts while inspector panels are reorganized"
+    )]
     pub(crate) fn source_geometry_comparison(&self, index: usize) -> Option<(usize, usize, usize)> {
         let key = self.readout_key();
         let mut readouts = self
@@ -1572,6 +1580,10 @@ impl FontModel {
         users
     }
 
+    #[allow(
+        dead_code,
+        reason = "retained for Compare section readouts while inspector panels are reorganized"
+    )]
     fn compare_source_geometry(&self, index: usize) -> Option<(usize, usize, usize)> {
         let project = &self.project;
         let reference_layer = project

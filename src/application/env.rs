@@ -769,13 +769,7 @@ impl LaunchOptions {
 
 /// The canvas view options that a comma-separated list of names turns on.
 fn view_options(spec: Option<&str>) -> ViewOptions {
-    // An explicit list replaces the startup overlays for reproducible captures.
-    let mut view = ViewOptions {
-        comb: spec.is_none(),
-        thickness: spec.is_none(),
-        continuity: spec.is_none(),
-        ..ViewOptions::default()
-    };
+    let mut view = ViewOptions::default();
     for name in spec
         .into_iter()
         .flat_map(|spec| spec.split(','))
@@ -1100,7 +1094,7 @@ mod tests {
         assert_eq!(options.tool, Tool::Select);
         assert!(options.show_background);
         assert_eq!(options.preview_blur, 0.0);
-        assert!(options.view.comb && options.view.thickness && options.view.continuity);
+        assert!(!options.view.comb && !options.view.thickness && !options.view.continuity);
         assert!(!options.view.maintain_g2);
         assert_eq!(options.chat_sample, None);
         assert_eq!(options.script_draft, None);

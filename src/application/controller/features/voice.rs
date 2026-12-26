@@ -121,60 +121,6 @@ fn is_placeholder(text: &str) -> bool {
     (text.starts_with('(') && text.ends_with(')')) || (text.starts_with('[') && text.ends_with(']'))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn done_waits_for_the_final_buffer_on_the_worker() {
-        let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/core/Core-Regular.ufo");
-        let mut app = Workspace::open(&font).unwrap();
-        let job = ChatJob::default();
-        let capture = Capture {
-            events: job.events.clone(),
-            ..Capture::default()
-        };
-        let worker_capture = capture.thread_view();
-        app.ai_tools.voice.capture = Some(capture);
-        app.ai_tools.voice.job = Some(job.clone());
-        let (release, held) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            run_voice_job(
-                &worker_capture,
-                &job,
-                |capture| {
-                    held.recv().unwrap();
-                    assert!(capture.stop.load(Ordering::Acquire));
-                    *capture.format.lock().unwrap() = Some((whisper_server::SAMPLE_RATE, 1));
-                    *capture.samples.lock().unwrap() = vec![0.5; 8_000];
-                    Ok(())
-                },
-                |samples| {
-                    assert_eq!(samples.len(), 8_000);
-                    Ok("wider".into())
-                },
-            );
-        });
-        app.voice_stop();
-        app.voice_pump();
-        assert!(app.ai_tools.voice.capture.is_none() && app.ai_tools.voice.job.is_some());
-        release.send(()).unwrap();
-        worker.join().unwrap();
-        app.voice_pump();
-        assert!(!app.ai_tools.voice.active());
-        assert!(app.ai_tools.chat.prompt.ends_with("wider"));
-    }
-
-    #[test]
-    fn silence_notes_are_placeholders_and_speech_is_not() {
-        assert!(is_placeholder("(audience mumbling)"));
-        assert!(is_placeholder(" [BLANK_AUDIO] "));
-        assert!(!is_placeholder("Make the zero (the figure) wider."));
-        assert!(!is_placeholder(""));
-    }
-}
-
 /// Open the default input device and collect its samples until `stop` is
 /// set or [`MAX_RECORDING`] passes. Runs on its own thread, which owns the
 /// stream.
@@ -585,5 +531,59 @@ mod real_voice {
             "field: {:?}; note: {:?}",
             app.ai_tools.chat.prompt, app.note
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn done_waits_for_the_final_buffer_on_the_worker() {
+        let font = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/core/Core-Regular.ufo");
+        let mut app = Workspace::open(&font).unwrap();
+        let job = ChatJob::default();
+        let capture = Capture {
+            events: job.events.clone(),
+            ..Capture::default()
+        };
+        let worker_capture = capture.thread_view();
+        app.ai_tools.voice.capture = Some(capture);
+        app.ai_tools.voice.job = Some(job.clone());
+        let (release, held) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            run_voice_job(
+                &worker_capture,
+                &job,
+                |capture| {
+                    held.recv().unwrap();
+                    assert!(capture.stop.load(Ordering::Acquire));
+                    *capture.format.lock().unwrap() = Some((whisper_server::SAMPLE_RATE, 1));
+                    *capture.samples.lock().unwrap() = vec![0.5; 8_000];
+                    Ok(())
+                },
+                |samples| {
+                    assert_eq!(samples.len(), 8_000);
+                    Ok("wider".into())
+                },
+            );
+        });
+        app.voice_stop();
+        app.voice_pump();
+        assert!(app.ai_tools.voice.capture.is_none() && app.ai_tools.voice.job.is_some());
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        app.voice_pump();
+        assert!(!app.ai_tools.voice.active());
+        assert!(app.ai_tools.chat.prompt.ends_with("wider"));
+    }
+
+    #[test]
+    fn silence_notes_are_placeholders_and_speech_is_not() {
+        assert!(is_placeholder("(audience mumbling)"));
+        assert!(is_placeholder(" [BLANK_AUDIO] "));
+        assert!(!is_placeholder("Make the zero (the figure) wider."));
+        assert!(!is_placeholder(""));
     }
 }

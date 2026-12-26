@@ -17,7 +17,7 @@ use super::output::{CommandOutput, CommandResult};
 pub(in crate::cli) enum HookAction {
     /// Emit `SessionStart` context when one or more live Runebender sessions are open.
     SessionContext,
-    /// Emit a `PreToolUse` decision guarding `.ufo`/`.glif`/`.designspace` disk writes when a live session is open.
+    /// Emit a `PreToolUse` decision guarding `.ufo`/`.glif`/`.designspace`/`.lilufo` disk writes when a live session is open.
     GuardLiveUfo,
 }
 
@@ -68,13 +68,49 @@ fn session_context_response(sessions: &[String]) -> Value {
     })
 }
 
-fn is_font_source_path(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    lower.contains(".ufo/")
-        || lower.contains(".ufo\\")
-        || lower.ends_with(".ufo")
-        || lower.ends_with(".glif")
-        || lower.ends_with(".designspace")
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontSourceGuard {
+    None,
+    UfoOrDesignspace,
+    Lilufo,
+}
+
+fn is_allowed_lilufo_subpath(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.is_empty() || parts.contains(&"..") {
+        return false;
+    }
+    matches!(
+        parts.as_slice(),
+        [".cache", ..] | ["proposals", ..] | ["styles", _, "proposals", ..]
+    )
+}
+
+fn classify_font_source_path(path: &str) -> FontSourceGuard {
+    let normalized = path.replace('\\', "/").to_ascii_lowercase();
+    if normalized.ends_with(".lilufo.json")
+        || normalized.ends_with(".lilufo.jsonl")
+        || normalized.ends_with(".lilufo")
+    {
+        return FontSourceGuard::Lilufo;
+    }
+    if let Some(idx) = normalized.rfind(".lilufo/") {
+        let rel = &normalized[idx + ".lilufo/".len()..];
+        return if is_allowed_lilufo_subpath(rel) {
+            FontSourceGuard::None
+        } else {
+            FontSourceGuard::Lilufo
+        };
+    }
+    if normalized.contains(".ufo/")
+        || normalized.ends_with(".ufo")
+        || normalized.ends_with(".glif")
+        || normalized.ends_with(".designspace")
+    {
+        FontSourceGuard::UfoOrDesignspace
+    } else {
+        FontSourceGuard::None
+    }
 }
 
 fn guard_live_ufo_response(payload: &Value, has_live_session: bool) -> Value {
@@ -83,17 +119,28 @@ fn guard_live_ufo_response(payload: &Value, has_live_session: bool) -> Value {
         .or_else(|| payload.pointer("/toolCall/args/path"))
         .and_then(Value::as_str)
         .unwrap_or("");
-    if has_live_session && is_font_source_path(path) {
-        json!({
+    if !has_live_session {
+        return json!({"decision": "allow"});
+    }
+    match classify_font_source_path(path) {
+        FontSourceGuard::None => json!({"decision": "allow"}),
+        FontSourceGuard::UfoOrDesignspace => json!({
             "decision": "ask",
             "reason": format!(
                 "A live Runebender editor session is open. Writing directly to `{path}` on disk \
                  can conflict with unsaved editor edits; prefer live MCP proposals (`propose_edits` \
                  or `trace_image_proposal`) unless you intentionally want a disk edit."
             )
-        })
-    } else {
-        json!({"decision": "allow"})
+        }),
+        FontSourceGuard::Lilufo => json!({
+            "decision": "ask",
+            "reason": format!(
+                "A live Runebender editor session is open. Writing directly to `{path}` on disk \
+                 can overwrite unsaved live editor changes; stage proposals into `proposals/` or \
+                 use live MCP tools (`propose_edits` or `trace_image_proposal`) unless you \
+                 intentionally want a direct disk edit."
+            )
+        }),
     }
 }
 
@@ -130,6 +177,76 @@ mod tests {
         assert_eq!(
             guard_live_ufo_response(&rs_payload, true)["decision"],
             "allow"
+        );
+    }
+
+    #[test]
+    fn guard_allows_lilufo_proposals_and_cache_and_asks_for_other_lilufo_sources() {
+        let proposal_payload = json!({"toolCall": {"args": {"Path": "/fonts/Toteninsel.lilufo/proposals/A--draft.json"}}});
+        assert_eq!(
+            guard_live_ufo_response(&proposal_payload, true)["decision"],
+            "allow",
+            "staging proposals inside .lilufo/proposals/ should be allowed when live"
+        );
+
+        let multi_style_proposal = json!({
+            "toolCall": {"args": {"Path": "/fonts/Toteninsel.lilufo/styles/upright/proposals/A--draft.json"}}
+        });
+        assert_eq!(
+            guard_live_ufo_response(&multi_style_proposal, true)["decision"],
+            "allow",
+            "staging proposals inside multi-style .lilufo/styles/<style>/proposals/ should be allowed"
+        );
+
+        let cache_payload =
+            json!({"toolCall": {"args": {"Path": "/fonts/Toteninsel.lilufo/.cache/preview.ttf"}}});
+        assert_eq!(
+            guard_live_ufo_response(&cache_payload, true)["decision"],
+            "allow",
+            "writes inside .lilufo/.cache/ should be allowed"
+        );
+
+        let glyph_payload = json!({"toolCall": {"args": {"Path": "/fonts/Toteninsel.lilufo/glyphs/latn-ascii.json"}}});
+        let glyph_reply = guard_live_ufo_response(&glyph_payload, true);
+        assert_eq!(
+            glyph_reply["decision"], "ask",
+            "direct writes to .lilufo glyph shards should ask when live"
+        );
+        assert!(
+            glyph_reply["reason"]
+                .as_str()
+                .unwrap_or("")
+                .contains("proposals/"),
+            "reason should mention staging into proposals/"
+        );
+        assert_eq!(
+            guard_live_ufo_response(&glyph_payload, false)["decision"],
+            "allow",
+            "direct writes to .lilufo glyph shards should be allowed without a live session"
+        );
+
+        let single_json = json!({"toolCall": {"args": {"Path": "/fonts/Toteninsel.lilufo.json"}}});
+        assert_eq!(
+            guard_live_ufo_response(&single_json, true)["decision"],
+            "ask",
+            "direct writes to .lilufo.json should ask when live"
+        );
+
+        let single_jsonl =
+            json!({"toolCall": {"args": {"Path": "/fonts/Toteninsel.lilufo.jsonl"}}});
+        assert_eq!(
+            guard_live_ufo_response(&single_jsonl, true)["decision"],
+            "ask",
+            "direct writes to .lilufo.jsonl should ask when live"
+        );
+
+        let traversal = json!({
+            "toolCall": {"args": {"Path": "/fonts/Toteninsel.lilufo/proposals/../glyphs/latn-ascii.json"}}
+        });
+        assert_eq!(
+            guard_live_ufo_response(&traversal, true)["decision"],
+            "ask",
+            "path traversal out of proposals/ must still ask"
         );
     }
 }

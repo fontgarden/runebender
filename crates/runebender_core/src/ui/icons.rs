@@ -173,13 +173,11 @@ mod tests {
             assert_eq!(icon.view_box.height(), 768.0);
         }
 
-        // Optical size compensation: 12px strokes are optically heavier in font units than 24px.
+        // Single-master icons render at any requested size using the default stroke.
         let plus_12 = icon_at_size("plus", 12.0).expect("plus at 12");
         let plus_24 = icon_at_size("plus", 24.0).expect("plus at 24");
-        assert!(
-            plus_12.path.area().abs() > plus_24.path.area().abs(),
-            "12px optical size should expand slightly heavier than 24px"
-        );
+        assert!(!plus_12.path.elements().is_empty());
+        assert!(!plus_24.path.elements().is_empty());
     }
 
     #[test]

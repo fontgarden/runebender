@@ -25,6 +25,10 @@ pub(crate) enum BackgroundJob {
     Preview,
     Proof,
     ProofFiles,
+    #[allow(
+        dead_code,
+        reason = "retained while the Google Fonts QA panel is relocated in the inspector"
+    )]
     Qa,
     Script,
     Shapes,

@@ -3,6 +3,11 @@
 
 //! The font-wide Dimensions, Kerning, Groups, Compare, and Features sections, plus the editor's Related section.
 
+#![allow(
+    dead_code,
+    reason = "retained while Kerning, Groups, and Compare sections are reorganized in the inspector"
+)]
+
 use std::sync::Arc;
 
 use crate::application::design::recipes::{

@@ -63,12 +63,11 @@ pub(crate) struct ProgressionStripWidget {
 impl ProgressionStripWidget {
     fn layout_columns(&self, size: Size) -> (f64, f64, f64) {
         let count = self.model.steps.len().max(1) as f64;
-        let pad_x = Space::Lg.px();
-        let avail_w = (size.width - pad_x * 2.0).max(1.0);
-        let max_slot = ((size.height - 26.0).max(32.0) * 1.45).max(64.0);
-        let slot_w = (avail_w / count).min(max_slot);
+        let margin = Space::Lg.px();
+        let avail_w = (size.width - margin * 2.0).max(1.0);
+        let slot_w = avail_w / count;
         let total_w = slot_w * count;
-        let start_x = (size.width - total_w) * 0.5;
+        let start_x = margin;
         (start_x, slot_w, total_w)
     }
 
@@ -126,6 +125,9 @@ impl Widget for ProgressionStripWidget {
                 ..
             }) => {
                 let at = ctx.local_position(state.position);
+                if at.y < crate::application::design::SPLITTER_HIT_WIDTH * 0.5 {
+                    return;
+                }
                 self.dragging = true;
                 ctx.capture_pointer();
                 let next = self.progress_for_x(size, at.x, true);
@@ -157,14 +159,16 @@ impl Widget for ProgressionStripWidget {
         if self.model.steps.is_empty() {
             return;
         }
-        let label_band = 20.0;
-        let glyph_h = (size.height - label_band).max(20.0);
+        let margin = Space::Lg.px();
+        let label_band = 18.0;
+        let label_gap = Space::Xs.px();
+        let glyph_top = margin;
+        let glyph_h = (size.height - margin * 2.0 - label_band - label_gap).max(20.0);
         let (start_x, slot_w, _) = self.layout_columns(size);
         let bounds = self.model.bounds;
-        let pad_y = Space::Sm.px();
-        let pad_x = Space::Sm.px();
-        let by_h = (glyph_h - pad_y * 2.0).max(1.0) / bounds.height().max(1.0);
-        let by_w = (slot_w - pad_x * 2.0).max(1.0) / bounds.width().max(1.0);
+        let slot_gap = Space::Sm.px();
+        let by_h = glyph_h / bounds.height().max(1.0);
+        let by_w = (slot_w - slot_gap).max(1.0) / bounds.width().max(1.0);
         let scale = by_h.min(by_w);
         let active_idx = self
             .model
@@ -180,7 +184,7 @@ impl Widget for ProgressionStripWidget {
 
         for (index, step) in self.model.steps.iter().enumerate() {
             let cx = start_x + (index as f64 + 0.5) * slot_w;
-            let cy = glyph_h * 0.5;
+            let cy = glyph_top + glyph_h * 0.5;
             let transform = Affine::scale_non_uniform(scale, -scale).then_translate(
                 (
                     cx - bounds.center().x * scale,
@@ -223,9 +227,10 @@ impl Widget for ProgressionStripWidget {
 
             let is_active = Some(index) == active_idx;
             let label = format!("{:.0}", step.user_value.round());
+            let label_y = size.height - margin - label_band * 0.5;
             text_label::draw(
                 painter,
-                Point::new(cx, size.height - label_band * 0.45),
+                Point::new(cx, label_y),
                 &label,
                 self.model.label_size,
                 if is_active {
@@ -242,7 +247,7 @@ impl Widget for ProgressionStripWidget {
         let last_cx = start_x + (self.model.steps.len().saturating_sub(1) as f64 + 0.5) * slot_w;
         let scrub_x = first_cx + self.model.progress.clamp(0.0, 1.0) * (last_cx - first_cx);
         let bar_w = (slot_w * 0.36).clamp(16.0, 36.0);
-        let y = size.height - 2.0;
+        let y = size.height - margin;
         painter
             .stroke(
                 Line::new((scrub_x - bar_w * 0.5, y), (scrub_x + bar_w * 0.5, y)),
@@ -250,6 +255,19 @@ impl Widget for ProgressionStripWidget {
                 self.model.accent,
             )
             .draw();
+    }
+
+    fn get_cursor(
+        &self,
+        ctx: &masonry::core::QueryCtx<'_>,
+        pos: Point,
+    ) -> masonry::core::CursorIcon {
+        let local = ctx.to_local(pos);
+        if local.y < crate::application::design::SPLITTER_HIT_WIDTH * 0.5 {
+            masonry::core::CursorIcon::NsResize
+        } else {
+            masonry::core::CursorIcon::Default
+        }
     }
 
     fn accessibility_role(&self) -> Role {

@@ -211,7 +211,9 @@ fn proof_split<State, A, B>(
     editor: A,
     proof: B,
     divider: Color,
+    hover: Color,
     stroke: f64,
+    hover_stroke: f64,
 ) -> impl WidgetView<State, Widget: Sized> + use<State, A, B>
 where
     State: 'static,
@@ -229,7 +231,8 @@ where
         Length::px(design::PROOF_MIN_HEIGHT),
     )
     .bar_thickness(Length::ZERO)
-    .min_bar_area(Length::px(design::SPLITTER_HIT_WIDTH));
+    .min_bar_area(Length::px(design::SPLITTER_HIT_WIDTH))
+    .hover_style(hover, hover_stroke);
     clip_split(split)
 }
 
@@ -297,7 +300,9 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
             body,
             preview_strip(app),
             pal.divider,
+            pal.role("selection"),
             pal.stroke,
+            pal.stroke_emphasis,
         ))
     } else {
         Either::B(body)
@@ -314,16 +319,12 @@ pub(crate) fn app_logic(app: &mut Workspace) -> impl WidgetView<Workspace> + use
         // The portal can clip the final section rule at its measured boundary.
         // Paint the same keyline inside the viewport so the preview separator
         // stays as solid as every other section divider.
-        bottom_keyline(
-            portal(sized_box(info_panel(app)).dims(Dimensions::new(Dim::Stretch, Dim::Auto)))
-                .constrain_horizontal(true)
-                .fit_height(1.0)
-                .height(Dim::FitContent)
-                .boxed(),
-            pal.divider,
-            pal.stroke,
-        )
-        .height(Dim::FitContent)
+        portal(sized_box(info_panel(app)).dims(Dimensions::new(Dim::Stretch, Dim::Auto)))
+            .constrain_horizontal(true)
+            .fit_height(1.0)
+            .bottom_rule(pal.divider, pal.stroke)
+            .height(Dim::FitContent)
+            .boxed()
     };
     // Every mode lets its sections take their natural height. The preview
     // fills only the space left below them and moves out of view as they grow.
@@ -1911,7 +1912,7 @@ mod panel_resize_tests {
         use xilem::core::View;
         use xilem::view::label;
         let outline = masonry::peniko::Color::from_rgb8(29, 29, 29);
-        let logic = || proof_split(label("Editor"), label("Proof"), outline, 1.0);
+        let logic = || proof_split(label("Editor"), label("Proof"), outline, outline, 1.0, 2.0);
         let mut ctx = context();
         let view = logic();
         let (pod, mut state) = view.build(&mut ctx, &mut ());
@@ -2076,7 +2077,7 @@ mod panel_resize_tests {
             "dock",
         );
         check(
-            proof_split(pane(), pane(), fill, 1.0),
+            proof_split(pane(), pane(), fill, fill, 1.0, 2.0),
             (816, 667),
             Point::new(408.0, 518.5),
             Point::new(408.0, 458.5),

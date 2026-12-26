@@ -193,7 +193,7 @@ impl ControlStyle {
                     },
                     Face {
                         fill,
-                        outline: pal.header_active_ink(),
+                        outline: pal.selected_outline(pal.header_active_ink()),
                         ink: pal.header_active_ink(),
                     },
                 )
@@ -218,7 +218,14 @@ impl ControlStyle {
             (ControlKind::Primary, _) => inverted,
             (ControlKind::Secondary, _) => outlined,
             (ControlKind::Quiet, _) => bare(pal.text_muted),
-            (ControlKind::Toggle | ControlKind::Chip, false) => outlined,
+            (ControlKind::Toggle | ControlKind::Chip, false) => match ground {
+                Ground::Panel => Face {
+                    outline: pal.field_outline,
+                    ink: pal.text_muted,
+                    ..outlined
+                },
+                Ground::Header | Ground::Titlebar => outlined,
+            },
             (ControlKind::Toggle | ControlKind::Chip, true) => inverted,
             (ControlKind::FieldToggle | ControlKind::PaperToggle, false) => outlined,
             (ControlKind::FieldToggle, true) => Face {

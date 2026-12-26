@@ -10,6 +10,7 @@ use std::marker::PhantomData;
 use super::quiet_split_widget as widgets;
 use masonry::kurbo::Axis;
 use masonry::layout::{AsUnit, Length};
+use masonry::peniko::Color;
 use masonry::widgets::SplitPoint;
 
 use xilem::core::{MessageCtx, MessageResult, Mut, View, ViewId, ViewMarker, ViewPathTracker};
@@ -31,6 +32,7 @@ where
         bar_thickness: 6.px(),
         min_bar_area: 6.px(),
         draggable: true,
+        hover_style: None,
         child1,
         child2,
         phantom: PhantomData,
@@ -45,6 +47,7 @@ pub(crate) struct Split<ChildA, ChildB, State, Action = ()> {
     bar_thickness: Length,
     min_bar_area: Length,
     draggable: bool,
+    hover_style: Option<(Color, f64)>,
     child1: ChildA,
     child2: ChildB,
     phantom: PhantomData<fn() -> (State, Action)>,
@@ -87,6 +90,11 @@ impl<ChildA, ChildB, State, Action> Split<ChildA, ChildB, State, Action> {
         self.draggable = draggable;
         self
     }
+
+    pub(crate) fn hover_style(mut self, color: Color, width: f64) -> Self {
+        self.hover_style = Some((color, width));
+        self
+    }
 }
 
 // Use a distinctive number here, to be able to catch bugs.
@@ -123,7 +131,8 @@ where
                 .min_lengths(self.min_lengths.0, self.min_lengths.1)
                 .bar_thickness(self.bar_thickness)
                 .min_bar_area(self.min_bar_area)
-                .draggable(self.draggable),
+                .draggable(self.draggable)
+                .hover_style(self.hover_style),
         );
 
         (widget_pod, (child1_state, child2_state))
@@ -159,6 +168,10 @@ where
 
         if prev.draggable != self.draggable {
             widgets::Split::set_draggable(&mut element, self.draggable);
+        }
+
+        if prev.hover_style != self.hover_style {
+            widgets::Split::set_hover_style(&mut element, self.hover_style);
         }
 
         ctx.with_id(CHILD1_VIEW_ID, |ctx| {

@@ -188,17 +188,27 @@ pub(crate) const RAIL_TAB_INSET: f64 = 6.0;
 /// above the rail's bottom keyline.
 pub(crate) const RAIL_TAB_BUTTON_HEIGHT: f64 =
     RAIL_TAB_HEIGHT - 2.0 * RAIL_TAB_INSET - Stroke::Hairline.px();
+/// Half the vertical spare space inside a centered section header button.
+fn section_header_spare(pal: &super::theme::Palette) -> f64 {
+    ((pal.layout.row_height - pal.typography.body_line_height()) * 0.5).max(0.0)
+}
+
 /// Compensate for the space above the title's ink inside its centered button.
 pub(crate) fn section_top_inset(pal: &super::theme::Palette) -> f64 {
     let inset = pal.layout.panel_inset;
-    inset - Space::Sm.px().min(inset / 2.0)
+    (inset - section_header_spare(pal) - Space::Xs.px()).max(inset.min(Space::Xs.px()))
 }
 
-/// Reduce padding below the final row, whose own line box already adds clearance.
+/// Compensate for the space below the title's ink inside its centered button.
+pub(crate) fn section_header_gap(pal: &super::theme::Palette) -> f64 {
+    let gap = pal.layout.section_gap;
+    (gap - section_header_spare(pal) - Space::Xs.px()).max(gap.min(Space::Xs.px()))
+}
+
+/// Match the section's horizontal inset below the final row when open.
 pub(crate) fn section_bottom_inset(pal: &super::theme::Palette, open: bool) -> f64 {
     if open {
-        let inset = pal.layout.panel_inset;
-        inset - Space::Xs.px().min(inset / 2.0)
+        pal.layout.panel_inset
     } else {
         section_top_inset(pal)
     }

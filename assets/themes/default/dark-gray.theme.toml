@@ -126,8 +126,8 @@ headerMutedInk = "baseUi.06"
 footerInk = "baseUi.06"
 
 [roles]
-# Values on the floating panel stand out from their labels.
-metricsValue = "baseUi.12"
+# Values on the floating panel match primary panel ink so they do not overpower the canvas.
+metricsValue = "baseUi.09"
 # Stroke widths use a common reference across the master. Reserve the lightest tones for peaks.
 thicknessThin = "oklch(0.44 0.13 2)"
 thicknessReference = "oklch(0.605 0.18 24)"
@@ -150,7 +150,7 @@ cellSelectedInk = "baseUi.09"
 selectedContentInk = "baseUi.09"
 controlSelected = "baseUi.03"
 controlSelectedInk = "baseUi.09"
-controlSelectedOutline = "baseUi.09"
+controlSelectedOutline = "baseUi.05a"
 focusRing = "baseUi.09"
 headerActiveInk = "baseUi.09"
 # Active editing tool uses bright orange with a clear luminance step over inactive tools.

@@ -129,6 +129,10 @@ impl Widths {
     }
 
     /// Keep the contour index clear of the outer ring as the user zooms in.
+    #[allow(
+        dead_code,
+        reason = "retained for point-ring label geometry while canvas badge display is refined"
+    )]
     pub(crate) fn contour_label_offset(self, continuity: bool) -> f64 {
         if continuity {
             self.continuity_radius() + super::Space::Sm.px()

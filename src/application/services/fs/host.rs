@@ -328,6 +328,7 @@ impl Workspace {
             crate::application::state::workspace::notifications::Notifications::default();
         let font_info_drafts =
             crate::application::state::workspace::FontInfoDrafts::from_info(font.font_info());
+        let multi_master = font.master_count() > 1;
         let mut app = Self {
             #[cfg(not(target_arch = "wasm32"))]
             notifications: notifications.clone(),
@@ -347,7 +348,7 @@ impl Workspace {
             detail: false,
             list: options.list,
             rail: Rail::Glyphs,
-            masters_map: true,
+            masters_map: multi_master,
             masters_map_axes: [0, 1],
             axis_preview: crate::application::state::workspace::AxisPreviewState::default(),
             text_dir: None,
@@ -396,6 +397,11 @@ impl Workspace {
                         "Path Operations",
                         "Background",
                         "Measure",
+                        "Filters",
+                        "Curves",
+                        "Transformations",
+                        "Multi-Master",
+                        "Compatibility",
                     ]
                     .map(Cow::Borrowed),
                 );
@@ -405,6 +411,10 @@ impl Workspace {
                 }
                 if start_cat.is_some() {
                     set.remove("Categories");
+                }
+                if !multi_master {
+                    set.insert(Cow::Borrowed("Masters"));
+                    set.insert(Cow::Borrowed("Axes"));
                 }
                 set
             },

@@ -25,7 +25,7 @@ use crate::application::widgets::input_typography;
 use crate::application::design::typography::{label, text_input};
 use crate::application::design::{
     ControlKind, ControlStyle, ROW_MARKER_SIZE, Region, Space, section_bottom_inset,
-    section_top_inset,
+    section_header_gap, section_top_inset,
 };
 use crate::application::design::{column, row};
 use crate::application::widgets::keyed_canvas::keyed_canvas;
@@ -221,7 +221,7 @@ where
             open.then_some(body),
         ),
     )
-    .gap(Length::px(app.palette.layout.section_gap))
+    .gap(Length::px(section_header_gap(&app.palette)))
 }
 
 /// A section whose outer inset and divider are already present.

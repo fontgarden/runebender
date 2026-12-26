@@ -586,6 +586,10 @@ impl Session {
     }
 
     /// Per-contour compatibility metadata for each closed contour: `(start_point, point_count, is_ccw)`.
+    #[allow(
+        dead_code,
+        reason = "retained for compatibility inspection while canvas badge display is refined"
+    )]
     pub(crate) fn contour_compatibility_badges(&self) -> Vec<(Point, usize, bool)> {
         use kurbo::Shape as _;
 
@@ -3437,7 +3441,6 @@ impl Workspace {
     pub(crate) fn enter_editor_mode(&mut self, index: usize) {
         if !matches!(self.mode, Mode::Editor(_)) {
             self.collapsed.remove("Coordinates");
-            self.collapsed.remove("Curves");
             self.collapsed.extend(
                 [
                     "Proof",

@@ -2094,6 +2094,10 @@ impl Workspace {
     }
 
     /// Audit kerning pairs and cross-master kerning groups for the active master.
+    #[allow(
+        dead_code,
+        reason = "retained while the Kerning section is reorganized in the inspector"
+    )]
     pub(crate) fn command_audit_kerning(&mut self) {
         let report = runebender::analysis::kerning_audit::audit_kerning(
             &self.font.project,
@@ -2105,6 +2109,10 @@ impl Workspace {
     }
 
     /// Delete redundant kerning pairs whose values match their inherited group fallback.
+    #[allow(
+        dead_code,
+        reason = "retained while the Kerning section is reorganized in the inspector"
+    )]
     pub(crate) fn command_compress_redundant_kerning(&mut self) {
         let report = runebender::analysis::kerning_audit::audit_kerning(
             &self.font.project,
@@ -2132,6 +2140,10 @@ impl Workspace {
     }
 
     /// Delete zero-valued kerning pairs that do not override a non-zero group pair.
+    #[allow(
+        dead_code,
+        reason = "retained while the Kerning section is reorganized in the inspector"
+    )]
     pub(crate) fn command_purge_zero_kerning(&mut self) {
         let report = runebender::analysis::kerning_audit::audit_kerning(
             &self.font.project,
@@ -2154,6 +2166,10 @@ impl Workspace {
     }
 
     /// Advance or rewind the curated kerning pair queue modulo its length.
+    #[allow(
+        dead_code,
+        reason = "retained while the Kerning section is reorganized in the inspector"
+    )]
     pub(crate) fn kerning_queue_step(&mut self, delta: isize) {
         let queue =
             runebender::analysis::kerning_audit::default_kerning_pair_queue(&self.font.project);
@@ -2172,6 +2188,10 @@ impl Workspace {
     }
 
     /// Open the active kerning queue pair in Editor mode with its spacing context in `Tool::Text`.
+    #[allow(
+        dead_code,
+        reason = "retained while the Kerning section is reorganized in the inspector"
+    )]
     pub(crate) fn kerning_queue_open_in_text(&mut self) {
         let queue =
             runebender::analysis::kerning_audit::default_kerning_pair_queue(&self.font.project);
@@ -2194,6 +2214,10 @@ impl Workspace {
         self.note = format!("Kerning {label}");
     }
 
+    #[allow(
+        dead_code,
+        reason = "retained while the Kerning section is reorganized in the inspector"
+    )]
     fn remove_active_kerning_pairs(
         &mut self,
         pairs: &[(String, String)],

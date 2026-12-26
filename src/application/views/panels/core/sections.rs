@@ -284,10 +284,10 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
     if app.font.project.document_designspace().is_none() && app.font.master_count() < 2 {
         return None;
     }
-    let has_axes = !app.font.axes.is_empty();
+    let can_map = !app.font.axes.is_empty() && app.font.master_count() > 1;
     let mut rows = Vec::new();
 
-    if has_axes && app.masters_map {
+    if can_map && app.masters_map {
         let axis_count = app.font.axes.len();
         let x_idx = app.masters_map_axes[0].min(axis_count - 1);
         let y_idx = (axis_count > 1).then(|| {
@@ -449,7 +449,7 @@ pub(crate) fn masters_section(app: &Workspace) -> Option<impl WidgetView<Workspa
         rows.push(Row::ActionList(items));
     }
 
-    if has_axes {
+    if can_map {
         rows.push(Row::Choice {
             options: vec!["Map".into(), "List".into()],
             chosen: usize::from(!app.masters_map),
@@ -522,15 +522,6 @@ pub(crate) fn axes_section(app: &Workspace) -> Option<impl WidgetView<Workspace>
         })
         .collect::<Vec<_>>();
     let in_editor = matches!(app.mode, Mode::Editor(_)) && !app.collapsed.contains("Axes");
-    let mismatch = in_editor
-        .then(|| app.font.incompatibility_detail(&app.session.glyph_name))
-        .flatten();
-    let winding_mismatch = in_editor
-        .then(|| app.font.winding_mismatch_detail(&app.session.glyph_name))
-        .flatten();
-    let kink_detail = in_editor
-        .then(|| app.font.interpolation_kink_detail(&app.session.glyph_name))
-        .flatten();
     let mut groups = vec![Group::new("", rows)];
     if in_editor && !app.on_active_master() && !app.interpolation_is_active() {
         let coords = app.current_axis_coordinates_label();
@@ -603,85 +594,115 @@ pub(crate) fn axes_section(app: &Workspace) -> Option<impl WidgetView<Workspace>
             ));
         }
     }
-    if in_editor && app.font.master_count() > 1 {
-        groups.push(Group::new(
-            "Multi-Master",
-            vec![
-                Row::Toggle {
-                    caption: "Edit Across Masters".into(),
-                    checked: app.edit_all_masters,
-                    on_toggle: Arc::new(|app, checked| app.edit_all_masters = checked),
-                },
-                Row::Toggle {
-                    caption: "Live Instance Strip".into(),
-                    checked: app.live_instance_strip,
-                    on_toggle: Arc::new(|app, checked| app.live_instance_strip = checked),
-                },
-            ],
-        ));
-    }
-    if mismatch.is_some() || winding_mismatch.is_some() || kink_detail.is_some() {
-        let mut compat_rows = Vec::new();
-        let has_structural_or_winding = mismatch.is_some() || winding_mismatch.is_some();
-        if let Some(text) = mismatch {
-            compat_rows.push(Row::Prose {
-                text,
-                tone: Tone::Warning,
-            });
-            compat_rows.push(
-                Row::Secondary {
-                    text: "Use Selected Start Point".into(),
-                    on_click: click(|app| {
-                        app.dispatch(crate::application::command::AppAction::SetStartPoint);
-                    }),
-                }
-                .enabled(app.selected_start_matches_master()),
-            );
-        }
-        if let Some(text) = winding_mismatch {
-            compat_rows.push(Row::Prose {
-                text,
-                tone: Tone::Warning,
-            });
-        }
-        if has_structural_or_winding
-            && app
-                .font
-                .masters_share_contour_count(&app.session.glyph_name)
-        {
-            compat_rows.push(Row::Secondary {
-                text: "Match Contours to Active Master".into(),
-                on_click: click(Workspace::command_match_contours_to_active_master),
-            });
-        }
-        if let Some(text) = kink_detail {
-            compat_rows.push(Row::Prose {
-                text,
-                tone: Tone::Warning,
-            });
-            compat_rows.push(Row::Secondary {
-                text: "Fix Interpolation Kinks".into(),
-                on_click: click(Workspace::command_fix_interpolation_kinks),
-            });
-        }
-        if has_structural_or_winding {
-            compat_rows.push(Row::Secondary {
-                text: "Correct Directions (All Masters)".into(),
-                on_click: click(Workspace::command_correct_directions_all_masters),
-            });
-        }
-        compat_rows.push(Row::Toggle {
-            caption: "Show All Masters".into(),
-            checked: app.show_all_masters,
-            on_toggle: Arc::new(|app, checked| {
-                if app.show_all_masters != checked {
-                    app.dispatch(crate::application::command::AppAction::ShowAllMasters);
-                }
-            }),
-        });
-        groups.push(Group::new("Compatibility", compat_rows));
-    }
     Some(recipes::rows::slider_section(app, "Axes", "Axes", groups).mount())
+}
+
+/// Multi-master editing toggles shown in the editor for multi-master fonts.
+pub(crate) fn multi_master_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    if !matches!(app.mode, Mode::Editor(_)) || app.font.master_count() < 2 {
+        return None;
+    }
+    let rows = vec![
+        Row::Toggle {
+            caption: "Edit Across Masters".into(),
+            checked: app.edit_all_masters,
+            on_toggle: Arc::new(|app, checked| app.edit_all_masters = checked),
+        },
+        Row::Toggle {
+            caption: "Live Instance Strip".into(),
+            checked: app.live_instance_strip,
+            on_toggle: Arc::new(|app, checked| app.live_instance_strip = checked),
+        },
+    ];
+    Some(
+        section_of(
+            app,
+            "Multi-Master",
+            "Multi-Master",
+            vec![Group::new("", rows)],
+        )
+        .mount(),
+    )
+}
+
+/// Compatibility diagnostics and one-click fixes for the open glyph.
+pub(crate) fn compatibility_section(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    if !matches!(app.mode, Mode::Editor(_)) || app.font.master_count() < 2 {
+        return None;
+    }
+    let mismatch = app.font.incompatibility_detail(&app.session.glyph_name);
+    let winding_mismatch = app.font.winding_mismatch_detail(&app.session.glyph_name);
+    let kink_detail = app.font.interpolation_kink_detail(&app.session.glyph_name);
+    if mismatch.is_none() && winding_mismatch.is_none() && kink_detail.is_none() {
+        return None;
+    }
+    let mut compat_rows = Vec::new();
+    let has_structural_or_winding = mismatch.is_some() || winding_mismatch.is_some();
+    if let Some(text) = mismatch {
+        compat_rows.push(Row::Prose {
+            text,
+            tone: Tone::Warning,
+        });
+        compat_rows.push(
+            Row::Secondary {
+                text: "Use Selected Start Point".into(),
+                on_click: click(|app| {
+                    app.dispatch(crate::application::command::AppAction::SetStartPoint);
+                }),
+            }
+            .enabled(app.selected_start_matches_master()),
+        );
+    }
+    if let Some(text) = winding_mismatch {
+        compat_rows.push(Row::Prose {
+            text,
+            tone: Tone::Warning,
+        });
+    }
+    if has_structural_or_winding
+        && app
+            .font
+            .masters_share_contour_count(&app.session.glyph_name)
+    {
+        compat_rows.push(Row::Secondary {
+            text: "Match Contours to Active Master".into(),
+            on_click: click(Workspace::command_match_contours_to_active_master),
+        });
+    }
+    if let Some(text) = kink_detail {
+        compat_rows.push(Row::Prose {
+            text,
+            tone: Tone::Warning,
+        });
+        compat_rows.push(Row::Secondary {
+            text: "Fix Interpolation Kinks".into(),
+            on_click: click(Workspace::command_fix_interpolation_kinks),
+        });
+    }
+    if has_structural_or_winding {
+        compat_rows.push(Row::Secondary {
+            text: "Correct Directions (All Masters)".into(),
+            on_click: click(Workspace::command_correct_directions_all_masters),
+        });
+    }
+    compat_rows.push(Row::Toggle {
+        caption: "Show All Masters".into(),
+        checked: app.show_all_masters,
+        on_toggle: Arc::new(|app, checked| {
+            if app.show_all_masters != checked {
+                app.dispatch(crate::application::command::AppAction::ShowAllMasters);
+            }
+        }),
+    });
+    Some(
+        section_of(
+            app,
+            "Compatibility",
+            "Compatibility",
+            vec![Group::new("", compat_rows)],
+        )
+        .mount(),
+    )
 }
 
 /// Shaping controls share the editor and preview text state.
@@ -894,7 +915,6 @@ fn shaping_font_options(
 /// The editor commands in keyboard and reading order, with their inspector icons.
 pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     use crate::application::command::AppAction as A;
-    use runebender::font::AlignAxis;
 
     let commands = super::super::menu_command_grid(
         app,
@@ -912,36 +932,11 @@ pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Worksp
         ],
     );
     let can_edit = app.can_edit_at_current_location();
-    let align_row = Row::Chips {
-        items: vec![
-            "L".into(),
-            "CX".into(),
-            "R".into(),
-            "T".into(),
-            "CY".into(),
-            "B".into(),
-            "Dist H".into(),
-            "Dist V".into(),
-        ],
-        chosen: None,
-        on_pick: Arc::new(|app, index| match index {
-            0 => app.command_align_selected(AlignAxis::Left),
-            1 => app.command_align_selected(AlignAxis::CenterX),
-            2 => app.command_align_selected(AlignAxis::Right),
-            3 => app.command_align_selected(AlignAxis::Top),
-            4 => app.command_align_selected(AlignAxis::CenterY),
-            5 => app.command_align_selected(AlignAxis::Bottom),
-            6 => app.command_distribute_selected(true),
-            7 => app.command_distribute_selected(false),
-            _ => {}
-        }),
-    }
-    .enabled(can_edit);
     let transform_row = Row::FieldRow {
         caption: "",
         fields: [
             TextField::new(
-                "Rotate °",
+                "Rotate",
                 "0",
                 app.inspector.rotate_deg_buf.clone(),
                 |app, value| app.inspector.rotate_deg_buf = value,
@@ -951,7 +946,7 @@ pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Worksp
                 app.command_rotate_selected_buf();
             }),
             TextField::new(
-                "Scale %",
+                "Scale",
                 "100",
                 app.inspector.scale_pct_buf.clone(),
                 |app, value| app.inspector.scale_pct_buf = value,
@@ -968,10 +963,7 @@ pub(crate) fn transformations_section(app: &Workspace) -> impl WidgetView<Worksp
         app,
         "Transformations",
         "Transformations",
-        vec![
-            Group::new("", vec![commands]),
-            Group::new("Align & Distribute", vec![align_row, transform_row]),
-        ],
+        vec![Group::new("", vec![commands, transform_row])],
     )
     .mount()
 }

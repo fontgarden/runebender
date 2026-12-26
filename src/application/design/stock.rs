@@ -187,10 +187,6 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
             BorderColor { color: pal.text },
         );
         stack.push_layer(
-            Selector::new().with_focused(true),
-            (focus, focus_stroke, focused_choice_padding),
-        );
-        stack.push_layer(
             Selector::new().with_disabled(true),
             (
                 BorderColor {
@@ -202,6 +198,10 @@ pub(crate) fn widget_properties(pal: &Palette) -> DefaultProperties {
             ),
         );
         properties.insert_stack::<Checkbox>(stack.clone());
+        stack.push_layer(
+            Selector::new().with_focused(true),
+            (focus, focus_stroke, focused_choice_padding),
+        );
         properties.insert_stack::<RadioButton>(stack);
     }
 
@@ -320,9 +320,6 @@ mod tests {
         let button = Button::new(Label::new("Save").prepare()).prepare();
         let id = button.id();
         check(button, id, &palette);
-        let checkbox = Checkbox::new(true, "Hinting").prepare();
-        let id = checkbox.id();
-        check(checkbox, id, &palette);
         let radio = RadioButton::new(true, "Outline").prepare();
         let id = radio.id();
         check(

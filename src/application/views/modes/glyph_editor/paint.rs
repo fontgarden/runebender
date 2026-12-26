@@ -959,7 +959,7 @@ impl EditorWidget {
                     painter
                         .stroke(
                             affine * segment.seg.to_path(0.1),
-                            &Stroke::new(pal.stroke + 1.0),
+                            &Stroke::new(pal.stroke),
                             pal.role("pathSelected"),
                         )
                         .draw();
@@ -1027,34 +1027,8 @@ impl EditorWidget {
                 );
                 point_marker::paint_ring(painter, &shape, ink.ring, ink.separator, widths);
             }
-            // Show compatibility badges at start points when masters are incompatible
-            // so contour order, point counts, and winding mismatches are immediately visible.
-            let label_size = 10.0;
-            if self.underlay.incompatible {
-                let label_color = pal.role("warning");
-                let offset = widths.contour_label_offset(self.view.continuity);
-                for (contour_index, (start_pos, point_count, is_ccw)) in self
-                    .session
-                    .contour_compatibility_badges()
-                    .into_iter()
-                    .enumerate()
-                {
-                    let from = affine * start_pos;
-                    let dir = if is_ccw { "CCW" } else { "CW" };
-                    let badge = format!("{contour_index} · {point_count} {dir}");
-                    text_label::draw(
-                        painter,
-                        Point::new(from.x + offset, from.y - offset),
-                        &badge,
-                        label_size,
-                        label_color,
-                        Anchor::Start,
-                    );
-                }
-            }
-            if !self.underlay.interpolation_kinks.is_empty() {
+            if self.view.continuity && !self.underlay.interpolation_kinks.is_empty() {
                 let kink_color = pal.role("continuityKink");
-                let offset = widths.contour_label_offset(self.view.continuity);
                 let ring_r = widths.scale * PointKind::Smooth.radius() + widths.ring * 2.0;
                 for &kink_pos in &self.underlay.interpolation_kinks {
                     let screen = affine * kink_pos;
@@ -1065,14 +1039,6 @@ impl EditorWidget {
                             kink_color,
                         )
                         .draw();
-                    text_label::draw(
-                        painter,
-                        Point::new(screen.x + offset, screen.y - offset),
-                        "kink",
-                        label_size,
-                        kink_color,
-                        Anchor::Start,
-                    );
                 }
             }
         }
@@ -1363,7 +1329,7 @@ impl EditorWidget {
                 Drag::Tunni { c1_id, c2_id, .. } if c1_id == seg.c1_id && c2_id == seg.c2_id
             );
             let line_color = if active {
-                pal.role("selection")
+                pal.role("pathSelected")
             } else {
                 pal.handle_line
             };

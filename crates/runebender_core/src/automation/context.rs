@@ -16,10 +16,13 @@
 //!    first parent with a `.git` entry). They state that font's own rules.
 //!
 //! A context file is any `*.context.md` file; the part before
-//! `.context.md` is its name. A file named just `CONTEXT.md` (or
-//! `context.md`) is also read, with the name `context`: the plain name for a
-//! font repository's own rules. This is the same arrangement as themes:
-//! built-in files in `assets/`, the designer's own in the config folder.
+//! `.context.md` is its name.
+//! A file named just `CONTEXT.md` (or `context.md`) is also read, with the name `context`: the
+//! plain name for a font repository's own rules.
+//! In the font layer, `DESIGN.md` (case-insensitive, with the name `design`) and `design.json`
+//! (with the name `design.json`) are also read so `lilufo` design guidance loads automatically.
+//! This is the same arrangement as themes: built-in files in `assets/`, the designer's own in the
+//! config folder.
 
 use std::path::{Path, PathBuf};
 
@@ -75,9 +78,14 @@ const DEFAULTS: &[(&str, &str)] = &[
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 const SUFFIX: &str = ".context.md";
-/// The plain file name of a font's own context file. Its case is ignored,
-/// so that `CONTEXT.md` at a repository root is read.
+/// The plain file name of a font's own context file.
+/// Its case is ignored, so that `CONTEXT.md` at a repository root is read.
 const PLAIN: &str = "context.md";
+/// The prose design document name discovered in font directories.
+/// Its case is ignored, so that `DESIGN.md` inside a `.lilufo/` directory is read.
+const DESIGN_MD: &str = "design.md";
+/// The structured design-system JSON file discovered in font directories.
+const DESIGN_JSON: &str = "design.json";
 
 /// Scope of precedence for the design context tool and prompts.
 pub const DESIGN_PRECEDENCE: &str =
@@ -163,6 +171,22 @@ pub fn font_dirs(font: &Path) -> Vec<PathBuf> {
     chain
 }
 
+fn context_file_name(file_name: &str, layer: Layer) -> Option<String> {
+    if file_name.eq_ignore_ascii_case(PLAIN) {
+        Some("context".to_owned())
+    } else if layer == Layer::Font && file_name.eq_ignore_ascii_case(DESIGN_MD) {
+        Some("design".to_owned())
+    } else if layer == Layer::Font && file_name == DESIGN_JSON {
+        Some(DESIGN_JSON.to_owned())
+    } else if let Some(stem) = file_name.strip_suffix(SUFFIX)
+        && !stem.is_empty()
+    {
+        Some(stem.to_owned())
+    } else {
+        None
+    }
+}
+
 fn read_dir(dir: &Path, layer: Layer) -> Vec<ContextFile> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -173,10 +197,7 @@ fn read_dir(dir: &Path, layer: Layer) -> Vec<ContextFile> {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    name.eq_ignore_ascii_case(PLAIN)
-                        || (name.ends_with(SUFFIX) && name.len() > SUFFIX.len())
-                })
+                .is_some_and(|name| context_file_name(name, layer).is_some())
         })
         .collect();
     paths.sort();
@@ -184,11 +205,7 @@ fn read_dir(dir: &Path, layer: Layer) -> Vec<ContextFile> {
         .into_iter()
         .filter_map(|path| {
             let file_name = path.file_name()?.to_str()?;
-            let name = if file_name.eq_ignore_ascii_case(PLAIN) {
-                "context".to_owned()
-            } else {
-                file_name.strip_suffix(SUFFIX)?.to_owned()
-            };
+            let name = context_file_name(file_name, layer)?;
             let text = match std::fs::metadata(&path) {
                 Ok(meta) if meta.len() > MAX_FILE_BYTES => format!(
                     "(skipped: {} is {} bytes, over the {} byte limit for context files)",
@@ -403,5 +420,105 @@ mod tests {
         assert!(!text.contains(&"x".repeat(201)));
         assert!(text.contains("the rest is in /font/b.context.md"));
         assert!(text.contains("the rest is in the editor's built-in file"));
+    }
+
+    #[test]
+    fn lilufo_dir_loads_design_md_and_design_json_in_sorted_order_and_respects_size_limit() {
+        let repo = scratch("lilufo-design");
+        let font_dir = repo.join("sources/Toteninsel.lilufo");
+        std::fs::create_dir_all(repo.join(".git")).unwrap();
+        std::fs::create_dir_all(&font_dir).unwrap();
+        std::fs::write(repo.join("CONTEXT.md"), "repo context").unwrap();
+        std::fs::write(font_dir.join("DESIGN.md"), "# Toteninsel design notes").unwrap();
+        std::fs::write(font_dir.join("design.json"), r#"{"grid":{"modulus":8}}"#).unwrap();
+        assert_eq!(
+            context_file_name("DESIGN.JSON", Layer::Font),
+            None,
+            "uppercase DESIGN.JSON must not match exact lowercase design.json"
+        );
+
+        assert_eq!(
+            font_dirs(&font_dir),
+            [
+                std::path::absolute(&repo).unwrap(),
+                std::path::absolute(repo.join("sources")).unwrap(),
+                std::path::absolute(&font_dir).unwrap(),
+            ],
+            "font_dirs should include the .lilufo directory itself"
+        );
+
+        let files = load_with(Some(&font_dir), &[]);
+        let font_files: Vec<(&str, &str)> = files
+            .iter()
+            .filter(|file| file.layer == Layer::Font)
+            .map(|file| (file.name.as_str(), file.text.as_str()))
+            .collect();
+        assert_eq!(
+            font_files,
+            [
+                ("context", "repo context"),
+                ("design", "# Toteninsel design notes"),
+                ("design.json", r#"{"grid":{"modulus":8}}"#),
+            ],
+            "DESIGN.md and design.json should load in deterministic sorted order"
+        );
+
+        // Personal dirs must not treat DESIGN.md or design.json as personal context.
+        let personal = scratch("personal-no-design");
+        std::fs::write(personal.join("DESIGN.md"), "not personal").unwrap();
+        std::fs::write(personal.join("design.json"), "{}").unwrap();
+        let personal_files = load_with(None, std::slice::from_ref(&personal));
+        assert!(
+            personal_files
+                .iter()
+                .all(|file| file.layer != Layer::Personal),
+            "DESIGN.md and design.json apply only to Layer::Font"
+        );
+
+        // Single-file .lilufo.json searches its parent directory.
+        let single_file = repo.join("sources/Single.lilufo.json");
+        std::fs::write(&single_file, "{}").unwrap();
+        std::fs::write(repo.join("sources/design.md"), "single-file design").unwrap();
+        let single_dirs = font_dirs(&single_file);
+        assert_eq!(
+            single_dirs,
+            [
+                std::path::absolute(&repo).unwrap(),
+                std::path::absolute(repo.join("sources")).unwrap(),
+            ],
+            "font_dirs for a .lilufo.json file should search its parent directory"
+        );
+        let single_files = load_with(Some(&single_file), &[]);
+        assert!(
+            single_files
+                .iter()
+                .any(|file| file.layer == Layer::Font && file.name == "design"),
+            "lowercase design.md should load for a .lilufo.json file"
+        );
+
+        // Oversized DESIGN.md and design.json respect MAX_FILE_BYTES.
+        let oversized = "x".repeat(MAX_FILE_BYTES as usize + 16);
+        std::fs::write(font_dir.join("DESIGN.md"), &oversized).unwrap();
+        std::fs::write(font_dir.join("design.json"), &oversized).unwrap();
+        let capped = load_with(Some(&font_dir), &[]);
+        for (expected_name, file_name) in [("design", "DESIGN.md"), ("design.json", "design.json")]
+        {
+            let expected_path = std::path::absolute(font_dir.join(file_name)).unwrap();
+            let entry = capped
+                .iter()
+                .find(|file| {
+                    file.layer == Layer::Font
+                        && file.name == expected_name
+                        && file.path.as_deref() == Some(expected_path.as_path())
+                })
+                .unwrap();
+            assert!(
+                entry.text.starts_with("(skipped:"),
+                "{expected_name} over MAX_FILE_BYTES should be skipped with a note"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(personal);
+        let _ = std::fs::remove_dir_all(repo);
     }
 }

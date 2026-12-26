@@ -9,6 +9,10 @@ use crate::application::state::workspace::{DocumentGroupScope, Mode, Workspace};
 
 impl Workspace {
     /// Open an incompatible glyph directly from the Compare section and overlay its masters.
+    #[allow(
+        dead_code,
+        reason = "retained for Compare section navigation while inspector panels are reorganized"
+    )]
     pub(crate) fn inspect_incompatible_glyph(&mut self, glyph: &str) {
         if self.font.project.glyph_compatibility(glyph) != Some(false) {
             return;
