@@ -25,10 +25,12 @@ pub enum ScenePointKind {
 }
 
 /// A single point to paint on the canvas.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ScenePoint {
     /// Logical address of the point in the glyph.
     pub target: PointTarget,
+    /// Stable source identifier (such as `"outer.right"`), if present.
+    pub source_id: Option<String>,
     /// Position in font design units.
     pub pos: Point,
     /// Visual point style.
@@ -40,6 +42,8 @@ pub struct ScenePoint {
 /// A single contour with its outline path and points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneContour {
+    /// Stable source identifier (such as `"outer"`), if present.
+    pub source_id: Option<String>,
     /// Outline geometry in font design units.
     pub path: BezPath,
     /// Points belonging to this contour.

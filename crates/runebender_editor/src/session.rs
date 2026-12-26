@@ -6,6 +6,9 @@
 use std::collections::BTreeSet;
 
 use kurbo::Vec2;
+use runebender_core::font::edit_batch::{
+    BooleanOpKind, Operation as EditOperation, apply_canonical_operation, resolve_named_point,
+};
 use runebender_core::font::history::HistoryDirection;
 use runebender_core::font::project::{DocumentEditOutcome, DocumentHistoryReplayOutcome, Project};
 use runebender_core::font::variable::GlyphLayerAddress;
@@ -169,6 +172,21 @@ impl EditSession {
         Ok(ids)
     }
 
+    fn resolve_named_targets(
+        &self,
+        nodes: &[String],
+    ) -> Result<(Vec<PointTarget>, Vec<PointId>), String> {
+        let layer = self.active_layer_view()?;
+        let mut targets = Vec::with_capacity(nodes.len());
+        let mut ids = Vec::with_capacity(nodes.len());
+        for selector in nodes {
+            let ((contour, point), id) = resolve_named_point(layer, selector)?;
+            targets.push(PointTarget { contour, point });
+            ids.push(id);
+        }
+        Ok((targets, ids))
+    }
+
     fn commit_layer_edit<F>(&mut self, description: &str, edit: F) -> Result<CommandOutcome, String>
     where
         F: FnOnce(&mut LayerEditDraft) -> Result<bool, String>,
@@ -207,6 +225,11 @@ impl EditSession {
                 EditorCommand::ReverseContours { .. }
                     | EditorCommand::SetContourStart { .. }
                     | EditorCommand::ToggleContourOpen { .. }
+                    | EditorCommand::RemoveOverlap
+                    | EditorCommand::BooleanContours { .. }
+                    | EditorCommand::ExpandStrokes { .. }
+                    | EditorCommand::CleanupHandles { .. }
+                    | EditorCommand::ApplyEditOperations { .. }
                     | EditorCommand::Undo
                     | EditorCommand::Redo
             );
@@ -271,6 +294,18 @@ impl EditSession {
                     "Selected {count} point(s)"
                 )))
             }
+            EditorCommand::SelectNodes { nodes } => {
+                let (targets, _) = self.resolve_named_targets(&nodes)?;
+                let next: BTreeSet<PointTarget> = targets.into_iter().collect();
+                if self.selection.points == next {
+                    return Ok(CommandOutcome::unchanged("Selection unchanged"));
+                }
+                let count = next.len();
+                self.selection.points = next;
+                Ok(CommandOutcome::changed(format!(
+                    "Selected {count} named node(s)"
+                )))
+            }
             EditorCommand::ClearSelection => {
                 if self.selection.clear() {
                     Ok(CommandOutcome::changed("Cleared selection"))
@@ -288,6 +323,45 @@ impl EditSession {
                 let count = ids.len();
                 self.commit_layer_edit(
                     &format!("Translated {count} point(s) by ({dx}, {dy})"),
+                    |draft| {
+                        draft
+                            .translate_points(&ids, &[], Vec2::new(dx, dy), independent)
+                            .map_err(|error| error.to_string())
+                    },
+                )
+            }
+            EditorCommand::MoveNode {
+                node,
+                dx,
+                dy,
+                carry_handles,
+            } => {
+                let summary = format!("Moved node `{node}` by ({dx}, {dy})");
+                let operation = EditOperation::MoveNode {
+                    node,
+                    dx,
+                    dy,
+                    carry_handles,
+                };
+                self.commit_layer_edit(&summary, |draft| {
+                    apply_canonical_operation(draft, &operation)?;
+                    Ok(true)
+                })
+            }
+            EditorCommand::TranslateNodes {
+                nodes,
+                dx,
+                dy,
+                independent,
+            } => {
+                let ids = if nodes.is_empty() {
+                    self.resolve_point_ids(&[])?
+                } else {
+                    self.resolve_named_targets(&nodes)?.1
+                };
+                let count = ids.len();
+                self.commit_layer_edit(
+                    &format!("Translated {count} named node(s) by ({dx}, {dy})"),
                     |draft| {
                         draft
                             .translate_points(&ids, &[], Vec2::new(dx, dy), independent)
@@ -346,6 +420,54 @@ impl EditSession {
                 .commit_layer_edit(&format!("Set advance width to {width}"), |draft| {
                     draft.set_width(width).map_err(|error| error.to_string())
                 }),
+            EditorCommand::RemoveOverlap => self.commit_layer_edit("Removed overlap", |draft| {
+                apply_canonical_operation(
+                    draft,
+                    &EditOperation::BooleanContours {
+                        op: BooleanOpKind::Union,
+                    },
+                )?;
+                Ok(true)
+            }),
+            EditorCommand::BooleanContours { op } => {
+                self.commit_layer_edit(&format!("Applied boolean contour op `{op:?}`"), |draft| {
+                    apply_canonical_operation(draft, &EditOperation::BooleanContours { op })?;
+                    Ok(true)
+                })
+            }
+            EditorCommand::ExpandStrokes {
+                width,
+                merge_filled,
+            } => self.commit_layer_edit("Expanded strokes", |draft| {
+                apply_canonical_operation(
+                    draft,
+                    &EditOperation::ExpandStrokes {
+                        width,
+                        merge_filled,
+                    },
+                )?;
+                Ok(true)
+            }),
+            EditorCommand::CleanupHandles { harmonize } => {
+                self.commit_layer_edit("Cleaned up handles", |draft| {
+                    apply_canonical_operation(draft, &EditOperation::CleanupHandles { harmonize })?;
+                    Ok(true)
+                })
+            }
+            EditorCommand::ApplyEditOperations { operations } => {
+                if operations.is_empty() {
+                    return Ok(CommandOutcome::unchanged(
+                        "ApplyEditOperations: empty operation list",
+                    ));
+                }
+                let count = operations.len();
+                self.commit_layer_edit(&format!("Applied {count} edit operation(s)"), |draft| {
+                    for operation in &operations {
+                        apply_canonical_operation(draft, operation)?;
+                    }
+                    Ok(true)
+                })
+            }
             EditorCommand::Undo => {
                 let address = self.active_layer_address()?;
                 let outcome = self
@@ -412,12 +534,14 @@ impl EditSession {
                 };
                 points.push(ScenePoint {
                     target,
+                    source_id: point.source_identifier().map(str::to_owned),
                     pos: point.position(),
                     kind,
                     selected: self.selection.points.contains(&target),
                 });
             }
             contours.push(SceneContour {
+                source_id: contour.source_identifier().map(str::to_owned),
                 path,
                 points,
                 closed: contour.is_closed(),

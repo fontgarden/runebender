@@ -47,8 +47,48 @@ pub struct GlyphEdit {
     pub operations: Vec<Operation>,
 }
 
-/// An exact edit in font units. Only `SetOutline` changes contour and point order.
-/// Coordinates must be finite. Point indices are zero-based and revision-scoped.
+/// Which adjacent cubic handle(s) of an on-curve node to adjust.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HandleSide {
+    /// Incoming off-curve handle preceding the on-curve node.
+    In,
+    /// Outgoing off-curve handle following the on-curve node.
+    Out,
+    /// Both incoming and outgoing off-curve handles.
+    Both,
+}
+
+/// Target tangent direction for [`Operation::EnforceTangent`].
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TangentSpec {
+    /// Horizontal tangent (`dy = 0`).
+    Horizontal,
+    /// Vertical tangent (`dx = 0`).
+    Vertical,
+    /// Explicit counter-clockwise angle in degrees from the positive x-axis.
+    Degrees(f64),
+}
+
+/// Deterministic boolean path operation for [`Operation::BooleanContours`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BooleanOpKind {
+    /// Union all contours on the layer and remove overlaps.
+    Union,
+    /// Subtract contours `1..N` from contour `0`.
+    Subtract,
+    /// Intersect contour `0` with contours `1..N`.
+    Intersect,
+    /// Symmetric difference (XOR) of contour `0` and contours `1..N`.
+    Exclude,
+}
+
+/// An exact edit in font units. Only `SetOutline`, `BooleanContours`, `ExpandStrokes`, and
+/// `CleanupHandles` change contour or point order. Coordinates must be finite. Point indices
+/// are zero-based and revision-scoped; named node selectors use stable `source_id` or point
+/// names from `read_glyph`.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
@@ -86,20 +126,63 @@ pub enum Operation {
         /// New y coordinate.
         y: f64,
     },
+    /// Move an on-curve named node by `(dx, dy)` in font units, optionally carrying its
+    /// attached incoming and outgoing off-curve handles by the same delta.
+    MoveNode {
+        /// Stable node selector (such as `"outer.right"` or a unique point name).
+        node: String,
+        /// Horizontal displacement in font units.
+        dx: f64,
+        /// Vertical displacement in font units.
+        dy: f64,
+        /// Translate attached incoming and outgoing off-curve handles together with `node`.
+        #[serde(default = "default_true")]
+        carry_handles: bool,
+    },
+    /// Move a named on-curve point or attached handle (`"<node>.in"` / `"<node>.out"`) to an exact location.
+    SetNamedPoint {
+        /// Stable point or handle selector (such as `"outer.right"` or `"outer.right.out"`).
+        node: String,
+        /// New x coordinate in font units.
+        x: f64,
+        /// New y coordinate in font units.
+        y: f64,
+    },
+    /// Scale the incoming and/or outgoing cubic handle distance relative to its parent on-curve node.
+    ScaleHandle {
+        /// Stable on-curve node selector (such as `"outer.right"`).
+        node: String,
+        /// Which adjacent handle(s) to scale.
+        side: HandleSide,
+        /// Finite nonnegative scale factor applied to handle distance from `node`.
+        ratio: f64,
+    },
+    /// Project attached off-curve handles of a named on-curve node onto a horizontal, vertical,
+    /// or explicit degree tangent line through the node while preserving each handle's length.
+    EnforceTangent {
+        /// Stable on-curve node selector (such as `"outer.top"`).
+        node: String,
+        /// Target tangent direction.
+        tangent: TangentSpec,
+    },
     /// Move, and optionally scale, a chosen set of existing points, keeping point
     /// count and order. Choose points by `points` (pairs of contour index and point
-    /// index from `read_glyph`), by a region in font units (`x_min`, `x_max`, `y_min`,
-    /// `y_max`, each optional and inclusive), or both; a point is chosen when it is
-    /// listed or inside the region. Off-curve control points are points too: to move a
-    /// stem, take its on-curve points and their handles together, usually with a region
-    /// that covers the whole stem. Scaling is about (`origin_x`, `origin_y`) and happens
-    /// before the move. Anchors and components stay; use `adjust_width` or `set_width`
-    /// for the advance. This is the edit for widening, narrowing, or shifting part of a
-    /// glyph: say which structure moves and by how much, never redraw.
+    /// index from `read_glyph`), by `nodes` (stable node or `.in`/`.out` handle
+    /// selectors), by a region in font units (`x_min`, `x_max`, `y_min`, `y_max`, each
+    /// optional and inclusive), or any combination; a point is chosen when it matches any
+    /// selector. Off-curve control points are points too: to move a stem, take its
+    /// on-curve points and their handles together, usually with a region that covers the
+    /// whole stem. Scaling is about (`origin_x`, `origin_y`) and happens before the move.
+    /// Anchors and components stay; use `adjust_width` or `set_width` for the advance.
+    /// This is the edit for widening, narrowing, or shifting part of a glyph: say which
+    /// structure moves and by how much, never redraw.
     TransformPoints {
         /// Pairs of contour index and point index to move, from `read_glyph`.
         #[serde(default)]
         points: Vec<[usize; 2]>,
+        /// Stable named node or `.in`/`.out` handle selectors to move, from `read_glyph`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        nodes: Vec<String>,
         /// Lowest x of the region, inclusive.
         #[serde(default)]
         x_min: Option<f64>,
@@ -154,10 +237,524 @@ pub enum Operation {
         /// New y coordinate.
         y: f64,
     },
+    /// Combine contours on the layer using a deterministic boolean path operation.
+    BooleanContours {
+        /// Boolean path operation (`union`, `subtract`, `intersect`, or `exclude`).
+        #[serde(rename = "operation")]
+        op: BooleanOpKind,
+    },
+    /// Expand live contour strokes on the layer (or stroke every contour using an explicit
+    /// `width`) into closed non-overlapping outlines.
+    ExpandStrokes {
+        /// Optional monoline stroke width in font units; when omitted, expands contours that
+        /// carry live stroke metadata.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<f64>,
+        /// Merge non-stroked filled contours together with expanded strokes.
+        #[serde(default)]
+        merge_filled: bool,
+    },
+    /// Retract degenerate zero-length cubic handle pairs into lines and remove duplicate
+    /// zero-length line endpoints across the glyph layer.
+    CleanupHandles {
+        /// Also harmonize smooth cubic joins after cleaning degenerate handles.
+        #[serde(default)]
+        harmonize: bool,
+    },
 }
 
 fn one() -> f64 {
     1.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn drawing_contour_eq(
+    left: &crate::outline::drawing::DrawingContour,
+    right: &crate::outline::drawing::DrawingContour,
+) -> bool {
+    left.points.len() == right.points.len()
+        && left
+            .points
+            .iter()
+            .zip(&right.points)
+            .all(|(a, b)| a.x == b.x && a.y == b.y && a.kind == b.kind && a.smooth == b.smooth)
+}
+
+impl PartialEq for Operation {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::SetOutline {
+                    contours: a,
+                    clear_components: ca,
+                },
+                Self::SetOutline {
+                    contours: b,
+                    clear_components: cb,
+                },
+            ) => {
+                ca == cb
+                    && a.len() == b.len()
+                    && a.iter().zip(b).all(|(x, y)| drawing_contour_eq(x, y))
+            }
+            (
+                Self::SetSmooth {
+                    contour: c1,
+                    point: p1,
+                    smooth: s1,
+                },
+                Self::SetSmooth {
+                    contour: c2,
+                    point: p2,
+                    smooth: s2,
+                },
+            ) => c1 == c2 && p1 == p2 && s1 == s2,
+            (Self::SetWidth { width: a }, Self::SetWidth { width: b }) => a == b,
+            (
+                Self::SetPoint {
+                    contour: c1,
+                    point: p1,
+                    x: x1,
+                    y: y1,
+                },
+                Self::SetPoint {
+                    contour: c2,
+                    point: p2,
+                    x: x2,
+                    y: y2,
+                },
+            ) => c1 == c2 && p1 == p2 && x1 == x2 && y1 == y2,
+            (
+                Self::MoveNode {
+                    node: n1,
+                    dx: dx1,
+                    dy: dy1,
+                    carry_handles: ch1,
+                },
+                Self::MoveNode {
+                    node: n2,
+                    dx: dx2,
+                    dy: dy2,
+                    carry_handles: ch2,
+                },
+            ) => n1 == n2 && dx1 == dx2 && dy1 == dy2 && ch1 == ch2,
+            (
+                Self::SetNamedPoint {
+                    node: n1,
+                    x: x1,
+                    y: y1,
+                },
+                Self::SetNamedPoint {
+                    node: n2,
+                    x: x2,
+                    y: y2,
+                },
+            ) => n1 == n2 && x1 == x2 && y1 == y2,
+            (
+                Self::ScaleHandle {
+                    node: n1,
+                    side: s1,
+                    ratio: r1,
+                },
+                Self::ScaleHandle {
+                    node: n2,
+                    side: s2,
+                    ratio: r2,
+                },
+            ) => n1 == n2 && s1 == s2 && r1 == r2,
+            (
+                Self::EnforceTangent {
+                    node: n1,
+                    tangent: t1,
+                },
+                Self::EnforceTangent {
+                    node: n2,
+                    tangent: t2,
+                },
+            ) => n1 == n2 && t1 == t2,
+            (
+                Self::TransformPoints {
+                    points: p1,
+                    nodes: n1,
+                    x_min: xmn1,
+                    x_max: xmx1,
+                    y_min: ymn1,
+                    y_max: ymx1,
+                    dx: dx1,
+                    dy: dy1,
+                    scale_x: sx1,
+                    scale_y: sy1,
+                    origin_x: ox1,
+                    origin_y: oy1,
+                },
+                Self::TransformPoints {
+                    points: p2,
+                    nodes: n2,
+                    x_min: xmn2,
+                    x_max: xmx2,
+                    y_min: ymn2,
+                    y_max: ymx2,
+                    dx: dx2,
+                    dy: dy2,
+                    scale_x: sx2,
+                    scale_y: sy2,
+                    origin_x: ox2,
+                    origin_y: oy2,
+                },
+            ) => {
+                p1 == p2
+                    && n1 == n2
+                    && xmn1 == xmn2
+                    && xmx1 == xmx2
+                    && ymn1 == ymn2
+                    && ymx1 == ymx2
+                    && dx1 == dx2
+                    && dy1 == dy2
+                    && sx1 == sx2
+                    && sy1 == sy2
+                    && ox1 == ox2
+                    && oy1 == oy2
+            }
+            (Self::AdjustWidth { delta: a }, Self::AdjustWidth { delta: b }) => a == b,
+            (Self::Translate { dx: dx1, dy: dy1 }, Self::Translate { dx: dx2, dy: dy2 }) => {
+                dx1 == dx2 && dy1 == dy2
+            }
+            (
+                Self::SetAnchor {
+                    name: n1,
+                    x: x1,
+                    y: y1,
+                },
+                Self::SetAnchor {
+                    name: n2,
+                    x: x2,
+                    y: y2,
+                },
+            ) => n1 == n2 && x1 == x2 && y1 == y2,
+            (Self::BooleanContours { op: a }, Self::BooleanContours { op: b }) => a == b,
+            (
+                Self::ExpandStrokes {
+                    width: w1,
+                    merge_filled: m1,
+                },
+                Self::ExpandStrokes {
+                    width: w2,
+                    merge_filled: m2,
+                },
+            ) => w1 == w2 && m1 == m2,
+            (Self::CleanupHandles { harmonize: a }, Self::CleanupHandles { harmonize: b }) => {
+                a == b
+            }
+            _ => false,
+        }
+    }
+}
+
+fn neighbor_index(index: usize, len: usize, closed: bool, step: isize) -> Option<usize> {
+    if len < 2 {
+        return None;
+    }
+    if step < 0 {
+        if index > 0 {
+            Some(index - 1)
+        } else if closed {
+            Some(len - 1)
+        } else {
+            None
+        }
+    } else if step > 0 {
+        if index + 1 < len {
+            Some(index + 1)
+        } else if closed {
+            Some(0)
+        } else {
+            None
+        }
+    } else {
+        Some(index)
+    }
+}
+
+fn resolve_base_named_point(
+    layer: LayerView<'_>,
+    selector: &str,
+) -> Result<((usize, usize), crate::font::PointId), String> {
+    let mut exact_ids = Vec::new();
+    let mut qualified_names = Vec::new();
+    let mut bare_names = Vec::new();
+    for (ci, contour) in layer.contours().enumerate() {
+        let contour_id = contour.source_identifier();
+        for (pi, point) in contour.points().enumerate() {
+            if point.source_identifier() == Some(selector) {
+                exact_ids.push(((ci, pi), point.id()));
+            }
+            if let (Some(c_id), Some(p_name)) = (contour_id, point.name())
+                && selector
+                    .strip_prefix(c_id)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    == Some(p_name)
+            {
+                qualified_names.push(((ci, pi), point.id()));
+            }
+            if point.name() == Some(selector) {
+                bare_names.push(((ci, pi), point.id()));
+            }
+        }
+    }
+    for matches in [exact_ids, qualified_names, bare_names] {
+        match matches.as_slice() {
+            [only] => return Ok(*only),
+            [] => {}
+            many => {
+                return Err(format!(
+                    "node selector {selector:?} is ambiguous ({} matches)",
+                    many.len()
+                ));
+            }
+        }
+    }
+    Err(format!("unknown node selector {selector:?}"))
+}
+
+/// Resolve a stable named node or handle selector on a canonical layer.
+///
+/// Matches exact point `source_identifier` (such as `"outer.right"`), `"<base>.in"` /
+/// `"<base>.out"` adjacent off-curve handles, `"{contour_id}.{point_name}"`, or a unique
+/// `point.name()`. Returns `((contour_index, point_index), PointId)` or a descriptive error.
+pub fn resolve_named_point(
+    layer: LayerView<'_>,
+    target: &str,
+) -> Result<((usize, usize), crate::font::PointId), String> {
+    if target.is_empty() {
+        return Err("node selector must not be empty".into());
+    }
+    // Check an exact source_identifier before interpreting `.in` / `.out` suffixes.
+    let mut exact = Vec::new();
+    for (ci, contour) in layer.contours().enumerate() {
+        for (pi, point) in contour.points().enumerate() {
+            if point.source_identifier() == Some(target) {
+                exact.push(((ci, pi), point.id()));
+            }
+        }
+    }
+    match exact.as_slice() {
+        [only] => return Ok(*only),
+        [] => {}
+        many => {
+            return Err(format!(
+                "node selector {target:?} is ambiguous ({} matches)",
+                many.len()
+            ));
+        }
+    }
+    if let Some((base, step, label)) = target
+        .strip_suffix(".in")
+        .map(|base| (base, -1_isize, "incoming"))
+        .or_else(|| {
+            target
+                .strip_suffix(".out")
+                .map(|base| (base, 1_isize, "outgoing"))
+        })
+    {
+        let ((ci, pi), _) = resolve_base_named_point(layer, base)?;
+        let contour = layer
+            .contours()
+            .nth(ci)
+            .ok_or_else(|| format!("contour {ci} disappeared"))?;
+        let points: Vec<_> = contour.points().collect();
+        if points[pi].point_type() == LayerPointType::OffCurve {
+            return Err(format!(
+                "node {base:?} is off-curve and has no attached handles"
+            ));
+        }
+        let handle_idx = neighbor_index(pi, points.len(), contour.is_closed(), step)
+            .filter(|&idx| points[idx].point_type() == LayerPointType::OffCurve)
+            .ok_or_else(|| format!("node {base:?} has no {label} off-curve handle"))?;
+        return Ok(((ci, handle_idx), points[handle_idx].id()));
+    }
+    resolve_base_named_point(layer, target)
+}
+
+fn resolve_on_curve_named_node(
+    layer: LayerView<'_>,
+    selector: &str,
+) -> Result<(usize, usize, crate::font::PointId), String> {
+    let ((ci, pi), id) = resolve_named_point(layer, selector)?;
+    let point = layer
+        .contours()
+        .nth(ci)
+        .and_then(|contour| contour.points().nth(pi))
+        .ok_or_else(|| format!("unknown node selector {selector:?}"))?;
+    if point.point_type() == LayerPointType::OffCurve {
+        return Err(format!(
+            "node selector {selector:?} resolves to an off-curve point; expected an on-curve node"
+        ));
+    }
+    Ok((ci, pi, id))
+}
+
+type AdjacentHandle = Option<(crate::font::PointId, kurbo::Point)>;
+
+fn adjacent_handles_on_layer(
+    layer: LayerView<'_>,
+    ci: usize,
+    pi: usize,
+) -> (AdjacentHandle, AdjacentHandle) {
+    let Some(contour) = layer.contours().nth(ci) else {
+        return (None, None);
+    };
+    let points: Vec<_> = contour.points().collect();
+    let len = points.len();
+    let closed = contour.is_closed();
+    let incoming = neighbor_index(pi, len, closed, -1)
+        .filter(|&idx| points[idx].point_type() == LayerPointType::OffCurve)
+        .map(|idx| (points[idx].id(), points[idx].position()));
+    let outgoing = neighbor_index(pi, len, closed, 1)
+        .filter(|&idx| {
+            points[idx].point_type() == LayerPointType::OffCurve
+                && Some(points[idx].id()) != incoming.map(|(id, _)| id)
+        })
+        .map(|idx| (points[idx].id(), points[idx].position()));
+    (incoming, outgoing)
+}
+
+fn tangent_unit_vector(tangent: TangentSpec) -> Result<kurbo::Vec2, String> {
+    match tangent {
+        TangentSpec::Horizontal => Ok(kurbo::Vec2::new(1.0, 0.0)),
+        TangentSpec::Vertical => Ok(kurbo::Vec2::new(0.0, 1.0)),
+        TangentSpec::Degrees(degrees) => {
+            finite(&[degrees])?;
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            Ok(kurbo::Vec2::new(cos, sin))
+        }
+    }
+}
+
+fn project_handle_onto_tangent(
+    anchor: kurbo::Point,
+    handle: kurbo::Point,
+    unit: kurbo::Vec2,
+    fallback_sign: f64,
+) -> Option<kurbo::Point> {
+    let offset = handle - anchor;
+    let length = offset.hypot();
+    if length <= 1e-9 {
+        return None;
+    }
+    let dot = offset.dot(unit);
+    let sign = if dot.abs() > 1e-9 {
+        dot.signum()
+    } else {
+        fallback_sign
+    };
+    Some(anchor + unit * (sign * length))
+}
+
+fn bezpath_to_generated_contours(
+    path: &kurbo::BezPath,
+) -> Result<Vec<crate::font::generated::GeneratedContour>, String> {
+    use crate::font::generated::{GeneratedContour, GeneratedPoint};
+
+    let mut subpaths = Vec::new();
+    let mut current = kurbo::BezPath::new();
+    for element in path.elements() {
+        if matches!(element, kurbo::PathEl::MoveTo(_)) && !current.elements().is_empty() {
+            subpaths.push(current);
+            current = kurbo::BezPath::new();
+        }
+        current.push(*element);
+    }
+    if !current.elements().is_empty() {
+        subpaths.push(current);
+    }
+
+    let mut contours = Vec::with_capacity(subpaths.len());
+    for subpath in subpaths {
+        let converted = babelfont::Path::from(subpath);
+        let mut points = Vec::with_capacity(converted.nodes.len());
+        let mut on_curve_count = 0_usize;
+        for node in &converted.nodes {
+            finite(&[node.x, node.y])?;
+            let point_type = match node.nodetype {
+                babelfont::NodeType::Move => LayerPointType::Move,
+                babelfont::NodeType::Line => LayerPointType::Line,
+                babelfont::NodeType::OffCurve => LayerPointType::OffCurve,
+                babelfont::NodeType::Curve => LayerPointType::Curve,
+                babelfont::NodeType::QCurve => LayerPointType::QCurve,
+                _ => return Err("unsupported node type in expanded stroke".into()),
+            };
+            if point_type != LayerPointType::OffCurve {
+                on_curve_count += 1;
+            }
+            points.push(GeneratedPoint {
+                position: kurbo::Point::new(node.x, node.y),
+                point_type,
+                smooth: node.smooth,
+            });
+        }
+        if on_curve_count >= if converted.closed { 1 } else { 2 } {
+            contours.push(GeneratedContour { points });
+        }
+    }
+    Ok(contours)
+}
+
+fn point_on_chord(p0: kurbo::Point, p3: kurbo::Point, candidate: kurbo::Point) -> bool {
+    let chord = p3 - p0;
+    let len_sq = chord.hypot2();
+    if len_sq <= 1e-12 {
+        return candidate.distance(p0) < 1e-6;
+    }
+    let rel = candidate - p0;
+    let perp = rel.cross(chord).abs() / len_sq.sqrt();
+    let t = rel.dot(chord) / len_sq;
+    perp < 1e-6 && (-1e-6..=1.0 + 1e-6).contains(&t)
+}
+
+fn degenerate_cubic_handle_ids(layer: LayerView<'_>) -> Vec<crate::font::PointId> {
+    let mut retract = Vec::new();
+    for contour in layer.contours() {
+        if contour.is_hyper() {
+            continue;
+        }
+        let points: Vec<_> = contour.points().collect();
+        let len = points.len();
+        if len < 4 {
+            continue;
+        }
+        let closed = contour.is_closed();
+        let start_limit = if closed { len } else { len.saturating_sub(3) };
+        for start in 0..start_limit {
+            let c1 = (start + 1) % len;
+            let c2 = (start + 2) % len;
+            let end = (start + 3) % len;
+            if points[start].point_type() == LayerPointType::OffCurve
+                || points[c1].point_type() != LayerPointType::OffCurve
+                || points[c2].point_type() != LayerPointType::OffCurve
+                || points[end].point_type() != LayerPointType::Curve
+            {
+                continue;
+            }
+            let p0 = points[start].position();
+            let p1 = points[c1].position();
+            let p2 = points[c2].position();
+            let p3 = points[end].position();
+            let c1_zero = p1.distance(p0) < 1e-6;
+            let c2_zero = p2.distance(p3) < 1e-6;
+            let degenerate = (c1_zero && c2_zero)
+                || ((c1_zero || c2_zero)
+                    && point_on_chord(p0, p3, p1)
+                    && point_on_chord(p0, p3, p2));
+            if degenerate {
+                retract.push(points[c1].id());
+                retract.push(points[c2].id());
+            }
+        }
+    }
+    retract
 }
 
 /// The points a `transform_points` chooses, as (contour, point) indices, and
@@ -335,8 +932,130 @@ pub fn apply_canonical_operation(
                 .map_err(|error| error.to_string())?;
             Ok(())
         }
+        Operation::MoveNode {
+            node,
+            dx,
+            dy,
+            carry_handles,
+        } => {
+            finite(&[*dx, *dy])?;
+            let view = draft.view();
+            let (ci, pi, id) = resolve_on_curve_named_node(view, node)?;
+            let anchor = view
+                .contours()
+                .nth(ci)
+                .and_then(|contour| contour.points().nth(pi))
+                .map(|point| point.position())
+                .ok_or_else(|| format!("unknown node selector {node:?}"))?;
+            let delta = kurbo::Vec2::new(*dx, *dy);
+            let mut updates = vec![(id, anchor + delta)];
+            if *carry_handles {
+                let (incoming, outgoing) = adjacent_handles_on_layer(view, ci, pi);
+                if let Some((handle_id, pos)) = incoming {
+                    updates.push((handle_id, pos + delta));
+                }
+                if let Some((handle_id, pos)) = outgoing {
+                    updates.push((handle_id, pos + delta));
+                }
+            }
+            for (point_id, position) in updates {
+                finite(&[position.x, position.y])?;
+                draft
+                    .set_point_position(point_id, position)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
+        Operation::SetNamedPoint { node, x, y } => {
+            finite(&[*x, *y])?;
+            let (_, id) = resolve_named_point(draft.view(), node)?;
+            draft
+                .set_point_position(id, kurbo::Point::new(*x, *y))
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        }
+        Operation::ScaleHandle { node, side, ratio } => {
+            finite(&[*ratio])?;
+            if *ratio < 0.0 {
+                return Err("scale_handle ratio must be nonnegative".into());
+            }
+            let view = draft.view();
+            let (ci, pi, _) = resolve_on_curve_named_node(view, node)?;
+            let anchor = view
+                .contours()
+                .nth(ci)
+                .and_then(|contour| contour.points().nth(pi))
+                .map(|point| point.position())
+                .ok_or_else(|| format!("unknown node selector {node:?}"))?;
+            let (incoming, outgoing) = adjacent_handles_on_layer(view, ci, pi);
+            let mut updates = Vec::new();
+            match side {
+                HandleSide::In => {
+                    let (id, pos) = incoming
+                        .ok_or_else(|| format!("node {node:?} has no incoming off-curve handle"))?;
+                    updates.push((id, anchor + (pos - anchor) * *ratio));
+                }
+                HandleSide::Out => {
+                    let (id, pos) = outgoing
+                        .ok_or_else(|| format!("node {node:?} has no outgoing off-curve handle"))?;
+                    updates.push((id, anchor + (pos - anchor) * *ratio));
+                }
+                HandleSide::Both => {
+                    if let Some((id, pos)) = incoming {
+                        updates.push((id, anchor + (pos - anchor) * *ratio));
+                    }
+                    if let Some((id, pos)) = outgoing {
+                        updates.push((id, anchor + (pos - anchor) * *ratio));
+                    }
+                    if updates.is_empty() {
+                        return Err(format!("node {node:?} has no attached off-curve handles"));
+                    }
+                }
+            }
+            for (point_id, position) in updates {
+                finite(&[position.x, position.y])?;
+                draft
+                    .set_point_position(point_id, position)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
+        Operation::EnforceTangent { node, tangent } => {
+            let unit = tangent_unit_vector(*tangent)?;
+            let view = draft.view();
+            let (ci, pi, _) = resolve_on_curve_named_node(view, node)?;
+            let anchor = view
+                .contours()
+                .nth(ci)
+                .and_then(|contour| contour.points().nth(pi))
+                .map(|point| point.position())
+                .ok_or_else(|| format!("unknown node selector {node:?}"))?;
+            let (incoming, outgoing) = adjacent_handles_on_layer(view, ci, pi);
+            if incoming.is_none() && outgoing.is_none() {
+                return Err(format!("node {node:?} has no attached off-curve handles"));
+            }
+            let mut updates = Vec::new();
+            if let Some((id, pos)) = incoming
+                && let Some(projected) = project_handle_onto_tangent(anchor, pos, unit, -1.0)
+            {
+                updates.push((id, projected));
+            }
+            if let Some((id, pos)) = outgoing
+                && let Some(projected) = project_handle_onto_tangent(anchor, pos, unit, 1.0)
+            {
+                updates.push((id, projected));
+            }
+            for (point_id, position) in updates {
+                finite(&[position.x, position.y])?;
+                draft
+                    .set_point_position(point_id, position)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
         Operation::TransformPoints {
             points,
+            nodes,
             x_min,
             x_max,
             y_min,
@@ -361,6 +1080,11 @@ pub fn apply_canonical_operation(
                 );
             }
             let view = draft.view();
+            let mut resolved_points = points.clone();
+            for selector in nodes {
+                let ((ci, pi), _) = resolve_named_point(view, selector)?;
+                resolved_points.push([ci, pi]);
+            }
             let ids: Vec<Vec<(crate::font::PointId, kurbo::Point)>> = view
                 .contours()
                 .map(|contour| {
@@ -376,7 +1100,7 @@ pub fn apply_canonical_operation(
                 .collect();
             let moved = transformed_points(
                 &positions,
-                points,
+                &resolved_points,
                 [*x_min, *x_max, *y_min, *y_max],
                 kurbo::Vec2::new(*dx, *dy),
                 (*scale_x, *scale_y),
@@ -464,6 +1188,103 @@ pub fn apply_canonical_operation(
             }
             Ok(())
         }
+        Operation::BooleanContours { op } => {
+            let count = draft.view().contours().count();
+            match op {
+                BooleanOpKind::Union => {
+                    if count == 0 {
+                        return Err("boolean_contours requires at least 1 contour".into());
+                    }
+                    draft.remove_overlap().map_err(|error| error.to_string())?;
+                }
+                BooleanOpKind::Subtract | BooleanOpKind::Intersect | BooleanOpKind::Exclude => {
+                    if count < 2 {
+                        return Err(
+                            "boolean_contours requires at least 2 contours for subtract, intersect, or exclude"
+                                .into(),
+                        );
+                    }
+                    let binary_op = match op {
+                        BooleanOpKind::Subtract => linesweeper::BinaryOp::Difference,
+                        BooleanOpKind::Intersect => linesweeper::BinaryOp::Intersection,
+                        BooleanOpKind::Exclude => linesweeper::BinaryOp::Xor,
+                        BooleanOpKind::Union => unreachable!("handled above"),
+                    };
+                    draft
+                        .boolean_contours(binary_op)
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            Ok(())
+        }
+        Operation::ExpandStrokes {
+            width,
+            merge_filled,
+        } => {
+            let paths: Vec<kurbo::BezPath> = draft
+                .view()
+                .contours()
+                .map(|contour| {
+                    crate::outline::path::Path::from_document_contour(contour).to_bezpath()
+                })
+                .collect();
+            if paths.is_empty() {
+                return Err("expand_strokes requires at least 1 contour".into());
+            }
+            let merged = if let Some(width) = width {
+                finite(&[*width])?;
+                if *width <= 0.0 {
+                    return Err("expand_strokes width must be positive".into());
+                }
+                let style = crate::outline::effects::StrokeStyle::monoline(*width);
+                let items: Vec<(
+                    &kurbo::BezPath,
+                    Option<&crate::outline::effects::StrokeStyle>,
+                )> = paths.iter().map(|path| (path, Some(&style))).collect();
+                crate::outline::effects::expand_and_merge_strokes(&items, *merge_filled)
+            } else {
+                let resolved = draft.view().resolved_contour_strokes(None);
+                if resolved.is_empty() {
+                    return Err(
+                        "expand_strokes found no live contour strokes; pass width to stroke all contours"
+                            .into(),
+                    );
+                }
+                let items: Vec<(
+                    &kurbo::BezPath,
+                    Option<&crate::outline::effects::StrokeStyle>,
+                )> = paths
+                    .iter()
+                    .enumerate()
+                    .map(|(index, path)| (path, resolved.get(&index)))
+                    .collect();
+                crate::outline::effects::expand_and_merge_strokes(&items, *merge_filled)
+            };
+            let generated = bezpath_to_generated_contours(&merged)?;
+            if generated.is_empty() {
+                return Err("expand_strokes produced no contours".into());
+            }
+            draft
+                .replace_generated_contours(&generated)
+                .map_err(|error| error.to_string())?;
+            let _ = draft.set_contour_strokes(&[]);
+            Ok(())
+        }
+        Operation::CleanupHandles { harmonize } => {
+            let retract_ids = degenerate_cubic_handle_ids(draft.view());
+            if !retract_ids.is_empty() {
+                draft
+                    .delete_points(&retract_ids)
+                    .map_err(|error| error.to_string())?;
+            }
+            let _ = draft.tidy_contours();
+            if *harmonize {
+                draft
+                    .harmonize_handles(&[])
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -507,144 +1328,28 @@ pub(super) fn proposal_draft(
 
 #[cfg(test)]
 fn apply(glyph: &mut Glyph, operation: &Operation) -> Result<(), String> {
-    match operation {
-        Operation::SetOutline {
-            contours,
-            clear_components,
-        } => {
-            glyph.contours = crate::formats::ufo::drawing_contours(contours)?;
-            if *clear_components {
-                glyph.components.clear();
-            }
-        }
-        Operation::SetSmooth {
-            contour,
-            point,
-            smooth,
-        } => {
-            let target = glyph
-                .contours
-                .get_mut(*contour)
-                .and_then(|c| c.points.get_mut(*point))
-                .ok_or("unknown point")?;
-            if target.typ == norad::PointType::OffCurve {
-                return Err("off-curve point cannot be smooth".into());
-            }
-            target.smooth = *smooth;
-        }
-        Operation::SetWidth { width } => {
-            finite(&[*width])?;
-            if *width < 0.0 {
-                return Err("advance must be nonnegative".into());
-            }
-            glyph.width = *width;
-        }
-        Operation::SetPoint {
-            contour,
-            point,
-            x,
-            y,
-        } => {
-            finite(&[*x, *y])?;
-            let target = glyph
-                .contours
-                .get_mut(*contour)
-                .and_then(|c| c.points.get_mut(*point))
-                .ok_or_else(|| format!("no point {contour}:{point}"))?;
-            target.x = *x;
-            target.y = *y;
-        }
-        Operation::TransformPoints {
-            points,
-            x_min,
-            x_max,
-            y_min,
-            y_max,
-            dx,
-            dy,
-            scale_x,
-            scale_y,
-            origin_x,
-            origin_y,
-        } => {
-            let positions: Vec<Vec<kurbo::Point>> = glyph
-                .contours
-                .iter()
-                .map(|c| {
-                    c.points
-                        .iter()
-                        .map(|p| kurbo::Point::new(p.x, p.y))
-                        .collect()
-                })
-                .collect();
-            let moved = transformed_points(
-                &positions,
-                points,
-                [*x_min, *x_max, *y_min, *y_max],
-                kurbo::Vec2::new(*dx, *dy),
-                (*scale_x, *scale_y),
-                kurbo::Point::new(*origin_x, *origin_y),
-            )?;
-            for ((ci, pi), position) in moved {
-                finite(&[position.x, position.y])?;
-                let target = &mut glyph.contours[ci].points[pi];
-                target.x = position.x;
-                target.y = position.y;
-            }
-        }
-        Operation::AdjustWidth { delta } => {
-            finite(&[*delta])?;
-            if glyph.width + delta < 0.0 {
-                return Err("advance must be nonnegative".into());
-            }
-            glyph.width += delta;
-        }
-        Operation::Translate { dx, dy } => {
-            finite(&[*dx, *dy])?;
-            for point in glyph.contours.iter_mut().flat_map(|c| &mut c.points) {
-                point.x += dx;
-                point.y += dy;
-                finite(&[point.x, point.y])?;
-            }
-            for component in &mut glyph.components {
-                component.transform.x_offset += dx;
-                component.transform.y_offset += dy;
-                finite(&[component.transform.x_offset, component.transform.y_offset])?;
-            }
-            for anchor in &mut glyph.anchors {
-                anchor.x += dx;
-                anchor.y += dy;
-                finite(&[anchor.x, anchor.y])?;
-            }
-        }
-        Operation::SetAnchor { name, x, y } => {
-            finite(&[*x, *y])?;
-            if name.is_empty() {
-                return Err("anchor name must not be empty".into());
-            }
-            let matches = glyph
-                .anchors
-                .iter()
-                .filter(|a| a.name.as_deref() == Some(name))
-                .count();
-            if matches > 1 {
-                return Err(format!("anchor {name} is ambiguous"));
-            }
-            if let Some(anchor) = glyph
-                .anchors
-                .iter_mut()
-                .find(|a| a.name.as_deref() == Some(name))
-            {
-                anchor.x = *x;
-                anchor.y = *y;
-            } else {
-                let name = norad::Name::new(name).map_err(|e| e.to_string())?;
-                glyph
-                    .anchors
-                    .push(norad::Anchor::new(*x, *y, Some(name), None, None));
-            }
-        }
-    }
+    let mut font = Font::new();
+    let glyph_name = glyph.name().to_string();
+    font.default_layer_mut().insert_glyph(glyph.clone());
+    let project = Project::from_source(crate::font::project::SourceInput::from_font(
+        font,
+        std::path::PathBuf::from("test-apply.ufo"),
+    ))
+    .map_err(|error| error.to_string())?;
+    let source = project.source_id(0).ok_or("missing source")?;
+    let layer = project
+        .document_source(source)
+        .ok_or("missing source")?
+        .default_layer();
+    let address = crate::font::variable::GlyphLayerAddress {
+        glyph: glyph_name,
+        layer,
+    };
+    let mut tx = project
+        .begin_document_layer_transaction(&address)
+        .map_err(|error| error.to_string())?;
+    apply_canonical_operation(tx.draft_mut(), operation)?;
+    *glyph = glyph_from_layer(tx.draft().view());
     Ok(())
 }
 
@@ -1568,5 +2273,467 @@ mod tests {
         assert_eq!(installed.installed, ["n"]);
         assert_eq!(font.get_glyph("n").unwrap().width, 600.0);
         assert!(font.get_glyph("n").unwrap().lib.is_empty());
+    }
+
+    fn named_cubic_oval_project() -> (Project, GlyphLayerAddress) {
+        let mut font = Font::new();
+        let mut glyph = Glyph::new("O");
+        glyph.width = 700.0;
+        let pt = |x, y, typ, smooth, name: Option<&str>, ident: Option<&str>| {
+            norad::ContourPoint::new(
+                x,
+                y,
+                typ,
+                smooth,
+                name.map(|n| norad::Name::new(n).unwrap()),
+                ident.map(|id| norad::Identifier::new(id).unwrap()),
+            )
+        };
+        // Closed 4-node cubic oval: bottom, right, top, left.
+        glyph.contours.push(norad::Contour::new(
+            vec![
+                pt(
+                    350.0,
+                    0.0,
+                    norad::PointType::Curve,
+                    true,
+                    Some("bottom"),
+                    Some("outer.bottom"),
+                ),
+                pt(500.0, 0.0, norad::PointType::OffCurve, false, None, None),
+                pt(600.0, 150.0, norad::PointType::OffCurve, false, None, None),
+                pt(
+                    600.0,
+                    350.0,
+                    norad::PointType::Curve,
+                    true,
+                    Some("right"),
+                    Some("outer.right"),
+                ),
+                pt(600.0, 550.0, norad::PointType::OffCurve, false, None, None),
+                pt(500.0, 700.0, norad::PointType::OffCurve, false, None, None),
+                pt(
+                    350.0,
+                    700.0,
+                    norad::PointType::Curve,
+                    true,
+                    Some("top"),
+                    None,
+                ),
+                pt(200.0, 700.0, norad::PointType::OffCurve, false, None, None),
+                pt(100.0, 550.0, norad::PointType::OffCurve, false, None, None),
+                pt(
+                    100.0,
+                    350.0,
+                    norad::PointType::Curve,
+                    true,
+                    Some("left"),
+                    None,
+                ),
+                pt(100.0, 150.0, norad::PointType::OffCurve, false, None, None),
+                pt(200.0, 0.0, norad::PointType::OffCurve, false, None, None),
+            ],
+            Some(norad::Identifier::new("outer").unwrap()),
+        ));
+        font.default_layer_mut().insert_glyph(glyph);
+        let project = Project::from_source(crate::font::project::SourceInput::from_font(
+            font,
+            PathBuf::from("NamedOval.ufo"),
+        ))
+        .expect("valid oval fixture");
+        let source = project.source_id(0).unwrap();
+        let layer = project.document_source(source).unwrap().default_layer();
+        (
+            project,
+            GlyphLayerAddress {
+                glyph: "O".into(),
+                layer,
+            },
+        )
+    }
+
+    #[test]
+    fn named_node_move_set_transform_and_scale_handle_work() {
+        let (project, address) = named_cubic_oval_project();
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+
+        // MoveNode carries incoming and outgoing handles by default.
+        let move_op: Operation = serde_json::from_value(serde_json::json!({
+            "op": "move_node",
+            "node": "outer.right",
+            "dx": 20.0,
+            "dy": -10.0
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &move_op).unwrap();
+        let pts: Vec<_> = tx
+            .draft()
+            .view()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .map(|p| p.position())
+            .collect();
+        assert_eq!(pts[2], kurbo::Point::new(620.0, 140.0));
+        assert_eq!(pts[3], kurbo::Point::new(620.0, 340.0));
+        assert_eq!(pts[4], kurbo::Point::new(620.0, 540.0));
+
+        // MoveNode with carry_handles=false leaves handles put; supports contour.name fallback.
+        let move_only: Operation = serde_json::from_value(serde_json::json!({
+            "op": "move_node",
+            "node": "outer.top",
+            "dx": 0.0,
+            "dy": 15.0,
+            "carry_handles": false
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &move_only).unwrap();
+        let pts: Vec<_> = tx
+            .draft()
+            .view()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .map(|p| p.position())
+            .collect();
+        assert_eq!(pts[5], kurbo::Point::new(500.0, 700.0));
+        assert_eq!(pts[6], kurbo::Point::new(350.0, 715.0));
+        assert_eq!(pts[7], kurbo::Point::new(200.0, 700.0));
+
+        // SetNamedPoint addresses `.out` handle directly and unique bare point name.
+        let set_out: Operation = serde_json::from_value(serde_json::json!({
+            "op": "set_named_point",
+            "node": "outer.right.out",
+            "x": 620.0,
+            "y": 500.0
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &set_out).unwrap();
+        assert_eq!(
+            tx.draft()
+                .view()
+                .contours()
+                .next()
+                .unwrap()
+                .points()
+                .nth(4)
+                .unwrap()
+                .position(),
+            kurbo::Point::new(620.0, 500.0)
+        );
+
+        // ScaleHandle scales incoming handle relative to outer.right (620, 340):
+        // incoming was (620, 140) -> vector (0, -200) * 0.5 = (0, -100) -> (620, 240).
+        let scale_in: Operation = serde_json::from_value(serde_json::json!({
+            "op": "scale_handle",
+            "node": "outer.right",
+            "side": "in",
+            "ratio": 0.5
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &scale_in).unwrap();
+        assert_eq!(
+            tx.draft()
+                .view()
+                .contours()
+                .next()
+                .unwrap()
+                .points()
+                .nth(2)
+                .unwrap()
+                .position(),
+            kurbo::Point::new(620.0, 240.0)
+        );
+
+        // TransformPoints accepts named nodes including `.in` handles and bare unique names.
+        let transform_named: Operation = serde_json::from_value(serde_json::json!({
+            "op": "transform_points",
+            "nodes": ["left", "left.in"],
+            "dx": -12.0
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &transform_named).unwrap();
+        let pts: Vec<_> = tx
+            .draft()
+            .view()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .map(|p| p.position())
+            .collect();
+        assert_eq!(pts[8], kurbo::Point::new(88.0, 550.0));
+        assert_eq!(pts[9], kurbo::Point::new(88.0, 350.0));
+
+        // Negative ratio and unknown selector fail cleanly.
+        assert!(
+            apply_canonical_operation(
+                tx.draft_mut(),
+                &Operation::ScaleHandle {
+                    node: "outer.right".into(),
+                    side: HandleSide::Both,
+                    ratio: -0.5,
+                },
+            )
+            .is_err()
+        );
+        assert!(
+            apply_canonical_operation(
+                tx.draft_mut(),
+                &Operation::MoveNode {
+                    node: "missing.node".into(),
+                    dx: 1.0,
+                    dy: 0.0,
+                    carry_handles: true,
+                },
+            )
+            .unwrap_err()
+            .contains("unknown node selector")
+        );
+    }
+
+    #[test]
+    fn enforce_tangent_projects_handles_preserving_length() {
+        let (project, address) = named_cubic_oval_project();
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+
+        // Skew outer.right handles off vertical: in at (660, 270) [len 100], out at (540, 430) [len 100].
+        apply_canonical_operation(
+            tx.draft_mut(),
+            &Operation::SetNamedPoint {
+                node: "outer.right.in".into(),
+                x: 660.0,
+                y: 270.0,
+            },
+        )
+        .unwrap();
+        apply_canonical_operation(
+            tx.draft_mut(),
+            &Operation::SetNamedPoint {
+                node: "outer.right.out".into(),
+                x: 540.0,
+                y: 430.0,
+            },
+        )
+        .unwrap();
+
+        let enforce_v: Operation = serde_json::from_value(serde_json::json!({
+            "op": "enforce_tangent",
+            "node": "outer.right",
+            "tangent": "vertical"
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &enforce_v).unwrap();
+        let pts: Vec<_> = tx
+            .draft()
+            .view()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .map(|p| p.position())
+            .collect();
+        assert!((pts[2].x - 600.0).abs() < 1e-6);
+        assert!((pts[2].y - 250.0).abs() < 1e-6);
+        assert!((pts[4].x - 600.0).abs() < 1e-6);
+        assert!((pts[4].y - 450.0).abs() < 1e-6);
+
+        // Enforce an explicit 45-degree tangent on outer.bottom.
+        let enforce_45: Operation = serde_json::from_value(serde_json::json!({
+            "op": "enforce_tangent",
+            "node": "outer.bottom",
+            "tangent": {"degrees": 45.0}
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &enforce_45).unwrap();
+        let pts: Vec<_> = tx
+            .draft()
+            .view()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .map(|p| p.position())
+            .collect();
+        let out_vec = pts[1] - pts[0];
+        assert!((out_vec.hypot() - 150.0).abs() < 1e-6);
+        assert!((out_vec.x - out_vec.y).abs() < 1e-6);
+    }
+
+    #[test]
+    fn boolean_contours_expand_strokes_and_cleanup_handles_work() {
+        use crate::outline::drawing::{DrawingContour, DrawingPoint, DrawingPointType};
+        use kurbo::Shape as _;
+
+        let project = Project::new_font("GeometryOps.ufo".into());
+        let source = project.source_id(0).unwrap();
+        let layer = project.document_source(source).unwrap().default_layer();
+        let address = GlyphLayerAddress {
+            glyph: "A".into(),
+            layer,
+        };
+        let mut tx = project.begin_document_layer_transaction(&address).unwrap();
+
+        let rect = |x: f64| DrawingContour {
+            points: [(x, 0.0), (x + 100.0, 0.0), (x + 100.0, 100.0), (x, 100.0)]
+                .into_iter()
+                .map(|(px, py)| DrawingPoint {
+                    x: px,
+                    y: py,
+                    kind: DrawingPointType::Line,
+                    smooth: false,
+                })
+                .collect(),
+        };
+        apply_canonical_operation(
+            tx.draft_mut(),
+            &Operation::SetOutline {
+                contours: vec![rect(0.0), rect(50.0)],
+                clear_components: false,
+            },
+        )
+        .unwrap();
+
+        // Union two overlapping 100x100 squares shifted by 50 -> single 150x100 contour (area 15000).
+        let union_op: Operation = serde_json::from_value(serde_json::json!({
+            "op": "boolean_contours",
+            "operation": "union"
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &union_op).unwrap();
+        assert_eq!(tx.draft().view().contours().count(), 1);
+        let area =
+            crate::outline::glyph_paths::ordinary_layer_contours_to_bezpath(tx.draft().view())
+                .area()
+                .abs();
+        assert!(
+            (area - 15_000.0).abs() < 1.0,
+            "expected area 15000, got {area}"
+        );
+
+        // Expand crossing open centerlines into one merged non-overlapping outline.
+        let h_bar = DrawingContour {
+            points: vec![
+                DrawingPoint {
+                    x: 100.0,
+                    y: 300.0,
+                    kind: DrawingPointType::Move,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 500.0,
+                    y: 300.0,
+                    kind: DrawingPointType::Line,
+                    smooth: false,
+                },
+            ],
+        };
+        let v_bar = DrawingContour {
+            points: vec![
+                DrawingPoint {
+                    x: 300.0,
+                    y: 100.0,
+                    kind: DrawingPointType::Move,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 300.0,
+                    y: 500.0,
+                    kind: DrawingPointType::Line,
+                    smooth: false,
+                },
+            ],
+        };
+        apply_canonical_operation(
+            tx.draft_mut(),
+            &Operation::SetOutline {
+                contours: vec![h_bar, v_bar],
+                clear_components: false,
+            },
+        )
+        .unwrap();
+        let expand_op: Operation = serde_json::from_value(serde_json::json!({
+            "op": "expand_strokes",
+            "width": 60.0
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &expand_op).unwrap();
+        assert_eq!(tx.draft().view().contours().count(), 1);
+        assert!(tx.draft().view().contours().next().unwrap().is_closed());
+
+        // CleanupHandles retracts degenerate zero-length cubic handle pairs into lines.
+        let degenerate = DrawingContour {
+            points: vec![
+                DrawingPoint {
+                    x: 0.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Line,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 0.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 200.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 200.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Curve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 200.0,
+                    y: 200.0,
+                    kind: DrawingPointType::Line,
+                    smooth: false,
+                },
+            ],
+        };
+        apply_canonical_operation(
+            tx.draft_mut(),
+            &Operation::SetOutline {
+                contours: vec![degenerate],
+                clear_components: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            tx.draft()
+                .view()
+                .contours()
+                .next()
+                .unwrap()
+                .points()
+                .count(),
+            5
+        );
+        let cleanup_op: Operation = serde_json::from_value(serde_json::json!({
+            "op": "cleanup_handles"
+        }))
+        .unwrap();
+        apply_canonical_operation(tx.draft_mut(), &cleanup_op).unwrap();
+        let cleaned_points: Vec<_> = tx
+            .draft()
+            .view()
+            .contours()
+            .next()
+            .unwrap()
+            .points()
+            .collect();
+        assert_eq!(cleaned_points.len(), 3);
+        assert!(
+            cleaned_points
+                .iter()
+                .all(|point| point.point_type() == LayerPointType::Line)
+        );
     }
 }

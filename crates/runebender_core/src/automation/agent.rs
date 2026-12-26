@@ -98,10 +98,11 @@ pub fn tools() -> Vec<Tool> {
         Tool {
             name: "read_glyph".into(),
             description: "Returns one glyph's numbers: advance width, left and right \
-                          sidebearings, bounds, point and contour counts, the contours \
-                          as points with their types, components, and anchors. Use it \
-                          for any question about a glyph's width, spacing, points, \
-                          shape, or anchors; the answer is in its result."
+                          sidebearings, bounds, point and contour counts, contour_source_ids, \
+                          the contours as points with their types and optional stable source_id \
+                          and name, components, and anchors. Use it for any question about a \
+                          glyph's width, spacing, points, shape, or anchors; the answer is in \
+                          its result."
                 .into(),
             parameters: params(
                 json!({ "glyph": { "type": "string", "description": "The glyph name." } }),
@@ -221,7 +222,7 @@ pub fn tools() -> Vec<Tool> {
     });
     tools.push(Tool {
         name: "propose_edits".into(),
-        description: "Create a new proposal from exact glyph edits in font units. Read each foreground glyph first and supply its revision. Validates the entire batch before writing; does not install. Use a unique task name and explain the design intent in reason.".into(),
+        description: "Create a new proposal from exact glyph edits in font units. Read each foreground glyph first and supply its revision. Supports stable named-node edits (move_node, set_named_point, scale_handle, enforce_tangent, transform_points with nodes) and headless geometry operations (boolean_contours, expand_strokes, cleanup_handles) alongside index-based edits. Validates the entire batch before writing; does not install. Use a unique task name and explain the design intent in reason.".into(),
         parameters: serde_json::to_value(schemars::schema_for!(crate::font::edit_batch::EditBatch)).expect("schema serializes"),
     });
     for tool in &mut tools {

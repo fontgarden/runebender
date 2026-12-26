@@ -106,7 +106,7 @@ fn move_point(session: &mut EditSession, report: &mut Report) -> Result<()> {
         independent: true,
     })?;
     let moved = session.scene();
-    let point = moved.contours[target.target.contour].points[target.target.point];
+    let point = &moved.contours[target.target.contour].points[target.target.point];
     if point.pos != target.pos + Vec2::new(3.0, 2.0) {
         return Err("selected point did not move by the requested delta".into());
     }

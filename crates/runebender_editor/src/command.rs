@@ -3,6 +3,7 @@
 
 //! Serializable, undoable editor commands shared by human tools and AI agents.
 
+use runebender_core::font::edit_batch::{BooleanOpKind, Operation as EditOperation};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +32,11 @@ pub enum EditorCommand {
         /// Points to select.
         points: Vec<PointTarget>,
     },
+    /// Replace the current point selection using stable named node or `.in`/`.out` handle selectors.
+    SelectNodes {
+        /// Stable node or handle selectors (such as `"outer.right"` or `"outer.right.out"`).
+        nodes: Vec<String>,
+    },
     /// Clear the current selection.
     ClearSelection,
     /// Translate the specified points (or the current selection when `points` is empty) by `(dx, dy)` in font units.
@@ -38,6 +44,31 @@ pub enum EditorCommand {
         /// Optional explicit point targets; uses the session selection when empty.
         #[serde(default)]
         points: Vec<PointTarget>,
+        /// Horizontal delta in font units.
+        dx: f64,
+        /// Vertical delta in font units.
+        dy: f64,
+        /// Move off-curve handles independently of their on-curve neighbors.
+        #[serde(default)]
+        independent: bool,
+    },
+    /// Move a single named on-curve node by `(dx, dy)`, optionally carrying its attached off-curve handles.
+    MoveNode {
+        /// Stable on-curve node selector (such as `"outer.right"`).
+        node: String,
+        /// Horizontal delta in font units.
+        dx: f64,
+        /// Vertical delta in font units.
+        dy: f64,
+        /// Carry attached incoming and outgoing off-curve handles by `(dx, dy)`.
+        #[serde(default = "default_true")]
+        carry_handles: bool,
+    },
+    /// Translate points or `.in`/`.out` handles identified by stable node selectors (or the current selection when `nodes` is empty).
+    TranslateNodes {
+        /// Stable node or handle selectors; uses the session selection when empty.
+        #[serde(default)]
+        nodes: Vec<String>,
         /// Horizontal delta in font units.
         dx: f64,
         /// Vertical delta in font units.
@@ -79,10 +110,42 @@ pub enum EditorCommand {
         /// New advance width in font units.
         width: f64,
     },
+    /// Union all contours on the active glyph to remove overlaps.
+    RemoveOverlap,
+    /// Combine contours on the active glyph using a deterministic boolean path operation.
+    BooleanContours {
+        /// Boolean operation (`union`, `subtract`, `intersect`, or `exclude`).
+        #[serde(rename = "operation")]
+        op: BooleanOpKind,
+    },
+    /// Expand live contour strokes (or stroke every contour with `width`) into closed non-overlapping outlines.
+    ExpandStrokes {
+        /// Optional monoline stroke width in font units; omits to expand live contour stroke metadata.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<f64>,
+        /// Merge non-stroked filled contours together with expanded strokes.
+        #[serde(default)]
+        merge_filled: bool,
+    },
+    /// Retract degenerate zero-length cubic handle pairs into lines and tidy contours.
+    CleanupHandles {
+        /// Also harmonize smooth cubic joins after retracting degenerate handles.
+        #[serde(default)]
+        harmonize: bool,
+    },
+    /// Execute one or more canonical `runebender_core::font::edit_batch::Operation` steps atomically in one undoable transaction.
+    ApplyEditOperations {
+        /// Ordered edit batch operations to apply to the active glyph layer.
+        operations: Vec<EditOperation>,
+    },
     /// Undo the most recent editing transaction in the active glyph.
     Undo,
     /// Redo the most recently undone editing transaction in the active glyph.
     Redo,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Structured result returned after executing an [`EditorCommand`].

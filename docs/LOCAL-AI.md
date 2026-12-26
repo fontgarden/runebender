@@ -490,6 +490,9 @@ It reads the project configuration without running the builder.
 
 There is no install tool for saved files. Registry: `crates/runebender_core/src/automation/agent.rs`.
 
+`read_glyph` exposes `contour_source_ids` alongside `contour_ids` and includes optional `source_id` and `name` fields on points when present.
+`propose_edits` accepts stable named-node operations (`move_node`, `set_named_point`, `scale_handle`, `enforce_tangent`, and `transform_points` with `nodes`, including `.in` and `.out` handle suffixes) as well as deterministic geometry operations (`boolean_contours`, `expand_strokes`, and `cleanup_handles`).
+
 The MCP server advertises Gemini-compatible schemas while retaining the runtime tool checks.
 Use `runebender mcp --live --toolset core` for the curated design and QA tools.
 The default `--toolset full` includes graph and advanced editing tools.

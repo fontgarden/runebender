@@ -333,20 +333,91 @@ fn agent_tools(contracts: bool) -> CommandOutput {
     CommandOutput::json(result)
 }
 
-/// The UFO a font path stands for: the UFO itself, or the first
-/// master of a designspace.
-fn font_master(font: &Path, master: Option<usize>) -> Result<PathBuf, String> {
-    let project = Project::load(font)?;
+/// Load any `Project::load`-supported font and resolve the selected master source.
+fn load_master_project(
+    font: &Path,
+    master: Option<usize>,
+) -> Result<
+    (
+        Project,
+        runebender::font::variable::SourceId,
+        PathBuf,
+        usize,
+    ),
+    String,
+> {
+    let mut project = Project::load(font).map_err(|error| error.to_string())?;
     let sources = project.document_sources().collect::<Vec<_>>();
     let index = match master {
         Some(index) => index,
         None if sources.len() == 1 => 0,
         None => return Err("master is required for a family; call project_info first".into()),
     };
-    sources
+    let source = sources
         .get(index)
-        .map(|source| source.path().to_path_buf())
-        .ok_or_else(|| format!("no master at index {index}"))
+        .ok_or_else(|| format!("no master at index {index}"))?;
+    let source_id = source.id();
+    let source_path = source.path().to_path_buf();
+    project.select_source(index);
+    Ok((project, source_id, source_path, index))
+}
+
+fn is_standalone_ufo_source(project: &Project, source: &Path) -> bool {
+    project.foreign_source().is_none()
+        && source.is_dir()
+        && source.join("layercontents.plist").is_file()
+}
+
+fn font_info_from_project(
+    project: &Project,
+    source_id: runebender::font::variable::SourceId,
+    source: &Path,
+) -> serde_json::Value {
+    let Some(doc_source) = project.document_source(source_id) else {
+        return json!({"ok": false, "error": "unknown source"});
+    };
+    let default_layer = doc_source.default_layer();
+    let glyph_names = project
+        .glyph_names()
+        .filter(|name| project.document_layer(name, &default_layer).is_some())
+        .collect::<Vec<_>>();
+    let drawn = glyph_names
+        .iter()
+        .filter(|name| {
+            project
+                .document_layer(name, &default_layer)
+                .is_some_and(|layer| {
+                    layer.contours().next().is_some() || layer.components().next().is_some()
+                })
+        })
+        .count();
+    let proposals = proposal::list_project(project, source_id);
+    let layers = project
+        .document_source_layer_names(source_id)
+        .unwrap_or_default();
+    let Some(info) = project.document_font_info(source_id) else {
+        return json!({"ok": false, "error": "font info unavailable"});
+    };
+    let metrics = info.metrics.resolved();
+    let kerning_pairs = project
+        .document_font_metadata(source_id)
+        .map_or(0, |metadata| metadata.kerning_pairs().count());
+    json!({
+        "ok": true,
+        "source": source,
+        "family": info.names.family_name,
+        "style": info.names.style_name,
+        "unitsPerEm": metrics.units_per_em,
+        "ascender": metrics.ascender,
+        "descender": metrics.descender,
+        "xHeight": info.metrics.x_height,
+        "capHeight": info.metrics.cap_height,
+        "glyphs": glyph_names.len(),
+        "drawn": drawn,
+        "layers": layers,
+        "kerningPairs": kerning_pairs,
+        "proposals": proposals,
+    })
 }
 
 fn project_info(font: &Path) -> serde_json::Value {
@@ -360,24 +431,11 @@ fn project_info(font: &Path) -> serde_json::Value {
     }
 }
 
-/// One glyph as the model reads it.
-fn read_glyph(source: &Path, name: &str, layer: Option<&str>) -> serde_json::Value {
-    let project = match Project::load(source) {
-        Ok(project) => project,
-        Err(error) => return json!({ "ok": false, "error": error.to_string() }),
-    };
-    let Some(source_id) = project.document_sources().next().map(|source| source.id()) else {
-        return json!({ "ok": false, "error": "the font has no source" });
-    };
-    runebender::analysis::glyph::read_project_glyph(&project, source_id, name, layer)
-}
-
-/// The glyph report against the whole font, so compatibility with the other
-/// masters is included: the project is loaded from `font`, which may be a
-/// designspace, and the selected `source` is found among its sources.
-fn analyze_glyph(
-    font: &Path,
-    source: &Path,
+/// The glyph report against the whole project, so compatibility with the other
+/// masters is included for every `Project::load`-supported format.
+fn analyze_project_glyph(
+    project: &Project,
+    source_id: runebender::font::variable::SourceId,
     name: &str,
     args: &serde_json::Value,
 ) -> serde_json::Value {
@@ -386,38 +444,78 @@ fn analyze_glyph(
         Ok(query) => query,
         Err(e) => return json!({"ok":false,"error":format!("invalid width query: {e}")}),
     };
-    let project = match Project::load(font).or_else(|_| Project::load(source)) {
-        Ok(project) => project,
-        Err(error) => return json!({ "ok": false, "error": error.to_string() }),
-    };
-    let wanted = std::fs::canonicalize(source).unwrap_or_else(|_| source.to_path_buf());
-    let source_id = project
-        .document_sources()
-        .map(|candidate| candidate.id())
-        .find(|id| {
-            project
-                .document_source_path(*id)
-                .and_then(|path| std::fs::canonicalize(path).ok())
-                .is_some_and(|path| path == wanted)
-        })
-        .or_else(|| {
-            project
-                .document_sources()
-                .next()
-                .map(|candidate| candidate.id())
-        });
-    let Some(source_id) = source_id else {
-        return json!({ "ok": false, "error": "the font has no source" });
-    };
     // `U+0035` or `5` finds `five`, as on the live surface.
     let name = project
         .resolve_glyph_name(name)
         .unwrap_or_else(|| name.to_owned());
     match runebender::analysis::report::analyze_project_glyph_with_width(
-        &project, source_id, &name, layer, query,
+        project, source_id, &name, layer, query,
     ) {
         Ok(value) => value,
         Err(error) => json!({ "ok": false, "error": error }),
+    }
+}
+
+fn proof_project_svg(
+    project: &Project,
+    source_id: runebender::font::variable::SourceId,
+    glyphs: Option<Vec<String>>,
+    layer: Option<&str>,
+) -> serde_json::Value {
+    use runebender::font::variable::{GlyphLayerAddress, LayerId};
+
+    let Some(doc_source) = project.document_source(source_id) else {
+        return json!({"ok": false, "error": "unknown source"});
+    };
+    let default_layer = doc_source.default_layer();
+    let requested_layer = layer.map(|name| LayerId {
+        source: source_id,
+        name: name.to_owned(),
+    });
+    let names: Vec<String> = match (glyphs, &requested_layer) {
+        (Some(list), _) => list,
+        (None, Some(requested)) => {
+            if !project
+                .document_source_layer_names(source_id)
+                .is_some_and(|names| names.iter().any(|name| *name == requested.name))
+            {
+                return json!({"ok": false, "error": "no such layer"});
+            }
+            project
+                .glyph_names()
+                .filter(|name| project.document_layer(name, requested).is_some())
+                .map(str::to_owned)
+                .collect()
+        }
+        (None, None) => project
+            .glyph_names()
+            .filter(|name| {
+                project
+                    .document_layer_path(&GlyphLayerAddress {
+                        glyph: (*name).to_owned(),
+                        layer: default_layer.clone(),
+                    })
+                    .is_ok_and(|path| !path.is_empty())
+            })
+            .map(str::to_owned)
+            .collect(),
+    };
+    if names.is_empty() {
+        return json!({"ok": false, "error": "no glyph to draw"});
+    }
+    match runebender::formats::svg::proof_sheet_project(
+        project,
+        source_id,
+        layer,
+        &names,
+        PROOF_COLUMNS,
+    ) {
+        Ok(sheet) => json!({
+            "ok": true,
+            "glyphs": sheet.metrics,
+            "svg_content": sheet.svg,
+        }),
+        Err(error) => json!({"ok": false, "error": error}),
     }
 }
 
@@ -675,21 +773,22 @@ pub(super) fn agent_call_value(
     if args.get("layer").is_some_and(|v| !v.is_string()) {
         return json!({"ok": false, "error": "layer must be a string"});
     }
-    let source = match font_master(font, master) {
-        Ok(s) => s,
+    let (mut project, source_id, source, master_index) = match load_master_project(font, master) {
+        Ok(loaded) => loaded,
         Err(e) => return json!({ "ok": false, "error": e }),
     };
-    let mut result = agent_call_source(name, font, &source, args, tool);
+    let mut result = agent_call_source(name, &mut project, source_id, &source, args, tool);
     if let Some(object) = result.as_object_mut() {
         object.insert("source".into(), json!(source));
-        object.insert("master".into(), json!(master.unwrap_or(0)));
+        object.insert("master".into(), json!(master_index));
     }
     result
 }
 
 fn agent_call_source(
     name: &str,
-    font: &Path,
+    project: &mut Project,
+    source_id: runebender::font::variable::SourceId,
     source: &Path,
     args: &serde_json::Value,
     tool: Option<&Path>,
@@ -697,17 +796,20 @@ fn agent_call_source(
     let glyphs = agent::glyph_list(args);
     let glyphs = (!glyphs.is_empty()).then_some(glyphs);
     let text = |key: &str| args.get(key).and_then(|v| v.as_str()).map(str::to_string);
+    let standalone_ufo = is_standalone_ufo_source(project, source);
     match name {
-        "font_info" => document(info(&InfoArgs {
-            source: source.to_owned(),
-            glyphs: false,
-        })),
+        "font_info" => font_info_from_project(project, source_id, source),
         "read_glyph" => match text("glyph") {
-            Some(g) => read_glyph(source, &g, args.get("layer").and_then(|v| v.as_str())),
+            Some(g) => runebender::analysis::glyph::read_project_glyph(
+                project,
+                source_id,
+                &g,
+                args.get("layer").and_then(|v| v.as_str()),
+            ),
             None => json!({ "ok": false, "error": "glyph is required" }),
         },
         "analyze_glyph" => match text("glyph") {
-            Some(g) => analyze_glyph(font, source, &g, args),
+            Some(g) => analyze_project_glyph(project, source_id, &g, args),
             None => json!({ "ok": false, "error": "glyph is required" }),
         },
         "proof" => {
@@ -718,13 +820,11 @@ fn agent_call_source(
             if opts.enabled() {
                 let run = || -> Result<serde_json::Value, String> {
                     use runebender::analysis::vision::{Subject, scene};
-                    let project = Project::load(source)?;
-                    let source_id = project.source_id(0).ok_or("no source")?;
                     let names = glyphs
                         .as_deref()
                         .ok_or("vision proofs require 1 to 24 explicit glyphs")?;
                     let scene = scene(
-                        &project,
+                        project,
                         source_id,
                         None,
                         args["layer"].as_str(),
@@ -734,6 +834,14 @@ fn agent_call_source(
                     Ok(json!({"ok":true,"scene":scene,"vision":opts}))
                 };
                 return run().unwrap_or_else(|error| json!({"ok":false,"error":error}));
+            }
+            if !standalone_ufo {
+                return proof_project_svg(
+                    project,
+                    source_id,
+                    glyphs,
+                    args.get("layer").and_then(|v| v.as_str()),
+                );
             }
             let out = std::env::temp_dir().join(format!(
                 "runebender-proof-{}-{}.svg",
@@ -770,9 +878,19 @@ fn agent_call_source(
                 .expect("object validated")
                 .remove("master");
             match serde_json::from_value::<runebender::font::edit_batch::EditBatch>(batch) {
-                Ok(batch) => {
+                Ok(batch) if standalone_ufo => {
                     match runebender::formats::proposal_ufo::save_proposal(source, &batch) {
                         Ok(summary) => json!({"ok": true, "proposal": summary}),
+                        Err(e) => json!({"ok": false, "error": e}),
+                    }
+                }
+                Ok(batch) => {
+                    match runebender::font::edit_batch::propose_project(project, source_id, &batch)
+                    {
+                        Ok(summary) => match project.save() {
+                            Ok(()) => json!({"ok": true, "proposal": summary}),
+                            Err(e) => json!({"ok": false, "error": e.to_string()}),
+                        },
                         Err(e) => json!({"ok": false, "error": e}),
                     }
                 }
@@ -833,16 +951,133 @@ fn agent_call_source(
             )),
             None => json!({ "ok": false, "error": "file is required" }),
         },
-        "proposal_list" => document(proposal_list(&ProposalListArgs {
-            source: source.to_owned(),
-        })),
+        "proposal_list" => {
+            if standalone_ufo {
+                document(proposal_list(&ProposalListArgs {
+                    source: source.to_owned(),
+                }))
+            } else {
+                let list = proposal::list_project(project, source_id);
+                json!({ "ok": true, "proposals": list })
+            }
+        }
         "proposal_discard" => match text("task") {
-            Some(task) => document(proposal_discard(&ProposalDiscardArgs {
+            Some(task) if standalone_ufo => document(proposal_discard(&ProposalDiscardArgs {
                 source: source.to_owned(),
                 task,
             })),
+            Some(task) => match proposal::discard_project(project, source_id, &task) {
+                Ok(count) => match project.save() {
+                    Ok(()) => json!({ "ok": true, "task": task, "discarded": count }),
+                    Err(error) => json!({ "ok": false, "error": error.to_string() }),
+                },
+                Err(error) => json!({ "ok": false, "error": error.to_string() }),
+            },
             None => json!({ "ok": false, "error": "task is required" }),
         },
         other => json!({ "ok": false, "error": format!("no tool named {other}") }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_agent_tools_work_on_lilufo_sources() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("HeadlessAgent.lilufo.json");
+        let doc = r#"{
+  "font": {
+    "format": "lilufo",
+    "format_version": "0.1",
+    "family_name": "Headless Agent",
+    "upm": 1000,
+    "version": [1, 0],
+    "license": {"spdx": "OFL-1.1"}
+  },
+  "style": {
+    "name": "Regular",
+    "vertical_metrics": {
+      "typo_ascender": 800,
+      "typo_descender": -200,
+      "typo_line_gap": 0,
+      "win_ascent": 900,
+      "win_descent": 250,
+      "hhea_ascender": 800,
+      "hhea_descender": -200,
+      "hhea_line_gap": 0
+    }
+  },
+  "glyphs": {
+    "O": {
+      "unicodes": ["U+004F"],
+      "origin": {
+        "at": {},
+        "width": 700,
+        "contours": [{
+          "id": "outer",
+          "role": "outer",
+          "winding": "ccw",
+          "segments": [
+            ["M", "bottom", [350, 0]],
+            ["C", "right", [500, 0], [600, 150], [600, 350]],
+            ["C", "top", [600, 550], [500, 700], [350, 700]],
+            ["C", "left", [200, 700], [100, 550], [100, 350]],
+            ["ZC", [100, 150], [200, 0]]
+          ]
+        }]
+      }
+    }
+  }
+}"#;
+        std::fs::write(&path, doc).expect("write lilufo fixture");
+
+        let info = agent_call_value("font_info", &path, &json!({}), None);
+        assert_eq!(info["ok"], true, "{info:#}");
+        assert_eq!(info["family"], "Headless Agent");
+        assert_eq!(info["glyphs"], 1);
+
+        let read = agent_call_value("read_glyph", &path, &json!({"glyph": "O"}), None);
+        assert_eq!(read["ok"], true, "{read:#}");
+        assert_eq!(read["contour_source_ids"], json!(["outer"]));
+        let has_right = read["contours"][0]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|pt| pt.get("source_id").and_then(|v| v.as_str()) == Some("outer.right"));
+        assert!(has_right, "expected outer.right in {read:#}");
+
+        let analysis = agent_call_value("analyze_glyph", &path, &json!({"glyph": "O"}), None);
+        assert_eq!(analysis["ok"], true, "{analysis:#}");
+
+        let proof = agent_call_value("proof", &path, &json!({"glyphs": ["O"]}), None);
+        assert_eq!(proof["ok"], true, "{proof:#}");
+        assert!(
+            proof["svg_content"]
+                .as_str()
+                .is_some_and(|svg| svg.contains("<svg"))
+        );
+
+        let revision = read["revision"].as_str().unwrap();
+        let proposed = agent_call_value(
+            "propose_edits",
+            &path,
+            &json!({
+                "task": "widen-o",
+                "reason": "Move right side out by 20 units",
+                "edits": [{
+                    "glyph": "O",
+                    "expected_revision": revision,
+                    "operations": [
+                        {"op": "move_node", "node": "outer.right", "dx": 20.0, "dy": 0.0}
+                    ]
+                }]
+            }),
+            None,
+        );
+        assert_eq!(proposed["ok"], true, "{proposed:#}");
+        assert_eq!(proposed["proposal"]["task"], "widen-o");
+        assert_eq!(proposed["proposal"]["glyphs"], json!(["O"]));
     }
 }

@@ -89,15 +89,25 @@ fn read_canonical_layer(
         "contour_count": glyph.contours().count(),
         "unicodes": glyph.codepoints().map(|codepoint| format!("U+{:04X}", codepoint as u32)).collect::<Vec<_>>(),
         "contour_ids": glyph.contours().map(|contour| contour.id().to_wire()).collect::<Vec<_>>(),
+        "contour_source_ids": glyph.contours().map(|contour| contour.source_identifier()).collect::<Vec<_>>(),
         "contours": glyph.contours().map(|contour| json!(contour.points().map(|point| {
             let position = point.position();
-            json!({
-                "id": point.id().to_wire(),
-                "x": position.x,
-                "y": position.y,
-                "type": format!("{:?}", point.point_type()).to_lowercase(),
-                "smooth": point.is_smooth(),
-            })
+            let mut entry = serde_json::Map::new();
+            entry.insert("id".into(), json!(point.id().to_wire()));
+            if let Some(source_id) = point.source_identifier() {
+                entry.insert("source_id".into(), json!(source_id));
+            }
+            if let Some(name) = point.name() {
+                entry.insert("name".into(), json!(name));
+            }
+            entry.insert("x".into(), json!(position.x));
+            entry.insert("y".into(), json!(position.y));
+            entry.insert(
+                "type".into(),
+                json!(format!("{:?}", point.point_type()).to_lowercase()),
+            );
+            entry.insert("smooth".into(), json!(point.is_smooth()));
+            serde_json::Value::Object(entry)
         }).collect::<Vec<_>>())).collect::<Vec<_>>(),
         "joins": joins,
         "join_notes": "Direct contours only; components excluded. Contour indices count nonempty contours. Curvature is signed inverse font units. Degenerate tangents are null; no G2 guarantee or optical quality score is inferred.",
@@ -264,5 +274,48 @@ mod tests {
             json!({"ok": false, "error": "no layer named missing"}),
             "missing-layer failure changed"
         );
+    }
+
+    #[test]
+    fn canonical_glyph_inspection_surfaces_stable_source_identifiers() {
+        let mut font = Font::new();
+        let mut glyph = Glyph::new("O");
+        glyph.width = 700.0;
+        glyph.contours.push(Contour::new(
+            vec![
+                ContourPoint::new(
+                    100.0,
+                    0.0,
+                    PointType::Line,
+                    false,
+                    Some(Name::new("bottom").unwrap()),
+                    Some(norad::Identifier::new("outer.bottom").unwrap()),
+                ),
+                ContourPoint::new(
+                    600.0,
+                    350.0,
+                    PointType::Line,
+                    false,
+                    None,
+                    Some(norad::Identifier::new("outer.right").unwrap()),
+                ),
+                ContourPoint::new(350.0, 700.0, PointType::Line, false, None, None),
+            ],
+            Some(norad::Identifier::new("outer").unwrap()),
+        ));
+        font.default_layer_mut().insert_glyph(glyph);
+        let project = Project::from_source(SourceInput::from_font(
+            font,
+            PathBuf::from("Identified.ufo"),
+        ))
+        .expect("valid identified source");
+        let actual = read_project_glyph(&project, SourceId(0), "O", None);
+        assert_eq!(actual["ok"], true, "{actual:#}");
+        assert_eq!(actual["contour_source_ids"], json!(["outer"]));
+        assert_eq!(actual["contours"][0][0]["source_id"], "outer.bottom");
+        assert_eq!(actual["contours"][0][0]["name"], "bottom");
+        assert_eq!(actual["contours"][0][1]["source_id"], "outer.right");
+        assert!(actual["contours"][0][1].get("name").is_none());
+        assert!(actual["contours"][0][2].get("source_id").is_none());
     }
 }
