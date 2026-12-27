@@ -1287,22 +1287,55 @@ fn decode_ink_gray(
     Ok(gray)
 }
 
-/// Fast ink-band summary extracted from a dropped specimen sheet before AI analysis begins.
+/// A horizontal text-line band detected in a scanned specimen sheet, in original image pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecimenLineBand {
+    /// Top pixel row (inclusive) in original image coordinates.
+    pub top_px: u32,
+    /// Bottom pixel row (exclusive) in original image coordinates.
+    pub bottom_px: u32,
+    /// Estimated typographic baseline row in original image coordinates.
+    pub baseline_px: u32,
+}
+
+/// A detected character-shape bounding box in original image pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpecimenCharBox {
+    /// Bounding rectangle `[x, y, width, height]` in original image pixels.
+    pub rect_px: [u32; 4],
+    /// Zero-based index into [`SpecimenScanSummary::lines`].
+    pub line_index: usize,
+}
+
+/// Fast ink-band summary extracted from a dropped specimen sheet before AI analysis begins.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpecimenScanSummary {
+    /// Original specimen width in pixels.
+    #[serde(default)]
+    pub image_width_px: u32,
+    /// Original specimen height in pixels.
+    #[serde(default)]
+    pub image_height_px: u32,
     /// Number of horizontal text-line bands detected in the specimen.
     pub detected_lines: usize,
     /// Estimated count of contiguous character shapes across all detected lines.
     pub estimated_glyphs: usize,
     /// Median height of detected text-line bands, scaled back to original image pixels.
     pub median_line_height_px: u32,
+    /// Detected horizontal text-line bands in reading order (top to bottom).
+    #[serde(default)]
+    pub lines: Vec<SpecimenLineBand>,
+    /// Detected character bounding boxes in reading order (line by line, left to right).
+    #[serde(default)]
+    pub char_boxes: Vec<SpecimenCharBox>,
 }
 
 /// Scan a raster specimen sheet for horizontal text lines and character-shape count.
 ///
-/// Large sheets are downscaled proportionally to a 1200-pixel maximum edge so the
+/// Large sheets are downscaled proportionally to a 2000-pixel maximum edge so the
 /// scan completes in a few milliseconds on a background thread.
-/// `median_line_height_px` is scaled back to the original image dimensions.
+/// Line bands, baselines, and character bounding boxes are scaled back to the
+/// original image dimensions.
 pub fn scan_specimen_overview(image_bytes: &[u8]) -> Result<SpecimenScanSummary, String> {
     const MAX_SCAN_EDGE: u32 = 2_000;
     const MIN_LINE_HEIGHT_PX: u32 = 8;
@@ -1314,7 +1347,7 @@ pub fn scan_specimen_overview(image_bytes: &[u8]) -> Result<SpecimenScanSummary,
     let orig_width = decoded.width();
     let orig_height = decoded.height();
     let max_edge = orig_width.max(orig_height);
-    let (working, height_scale) = if max_edge > MAX_SCAN_EDGE {
+    let (working, width_scale, height_scale) = if max_edge > MAX_SCAN_EDGE {
         let ratio = f64::from(MAX_SCAN_EDGE) / f64::from(max_edge);
         let scaled_w = ((f64::from(orig_width) * ratio).round() as u32).max(1);
         let scaled_h = ((f64::from(orig_height) * ratio).round() as u32).max(1);
@@ -1324,9 +1357,13 @@ pub fn scan_specimen_overview(image_bytes: &[u8]) -> Result<SpecimenScanSummary,
             scaled_h,
             image::imageops::FilterType::Triangle,
         );
-        (resized, f64::from(orig_height) / f64::from(scaled_h))
+        (
+            resized,
+            f64::from(orig_width) / f64::from(scaled_w),
+            f64::from(orig_height) / f64::from(scaled_h),
+        )
     } else {
-        (decoded, 1.0)
+        (decoded, 1.0, 1.0)
     };
 
     let width = working.width();
@@ -1425,18 +1462,24 @@ pub fn scan_specimen_overview(image_bytes: &[u8]) -> Result<SpecimenScanSummary,
         }
     };
 
+    // Collect horizontal ink runs per line along with per-column ink counts for valley splits.
+    let mut line_runs: Vec<(usize, u32, u32, Vec<usize>)> = Vec::new();
     let mut run_widths: Vec<u32> = Vec::new();
-    for &(start_y, end_y) in &bands {
-        let mut current_run: Option<(u32, u32)> = None;
+    for (line_index, &(start_y, end_y)) in bands.iter().enumerate() {
+        let mut col_ink = vec![0_usize; width as usize];
         for x in 0..width {
-            let mut col_has_ink = false;
+            let mut count = 0_usize;
             for y in start_y..=end_y {
                 if working.get_pixel(x, y).0[0] < SCAN_INK_LUMA {
-                    col_has_ink = true;
-                    break;
+                    count += 1;
                 }
             }
-            if col_has_ink {
+            col_ink[x as usize] = count;
+        }
+        let mut current_run: Option<(u32, u32)> = None;
+        for (x_idx, &ink) in col_ink.iter().enumerate() {
+            let x = x_idx as u32;
+            if ink > 0 {
                 match current_run {
                     Some((start, last)) if x == last + 1 => {
                         current_run = Some((start, x));
@@ -1445,6 +1488,12 @@ pub fn scan_specimen_overview(image_bytes: &[u8]) -> Result<SpecimenScanSummary,
                         let w = last - start + 1;
                         if w >= MIN_GLYPH_RUN_WIDTH_PX {
                             run_widths.push(w);
+                            line_runs.push((
+                                line_index,
+                                start,
+                                last,
+                                col_ink[start as usize..=last as usize].to_vec(),
+                            ));
                         }
                         current_run = Some((x, x));
                     }
@@ -1458,6 +1507,12 @@ pub fn scan_specimen_overview(image_bytes: &[u8]) -> Result<SpecimenScanSummary,
             let w = last - start + 1;
             if w >= MIN_GLYPH_RUN_WIDTH_PX {
                 run_widths.push(w);
+                line_runs.push((
+                    line_index,
+                    start,
+                    last,
+                    col_ink[start as usize..=last as usize].to_vec(),
+                ));
             }
         }
     }
@@ -1475,23 +1530,119 @@ pub fn scan_specimen_overview(image_bytes: &[u8]) -> Result<SpecimenScanSummary,
         (median_scaled_h * 0.68).max(4.0)
     };
 
-    let estimated_glyphs: usize = run_widths
+    let tight_vertical_span = |x0: u32, x1: u32, band_y0: u32, band_y1: u32| -> (u32, u32) {
+        let mut min_y = band_y1;
+        let mut max_y = band_y0;
+        let mut found = false;
+        for y in band_y0..=band_y1 {
+            for x in x0..=x1 {
+                if working.get_pixel(x, y).0[0] < SCAN_INK_LUMA {
+                    if !found {
+                        min_y = y;
+                        found = true;
+                    }
+                    max_y = y;
+                    break;
+                }
+            }
+        }
+        if found {
+            (min_y, max_y)
+        } else {
+            (band_y0, band_y1)
+        }
+    };
+
+    let scale_x =
+        |value: u32| -> u32 { ((f64::from(value) * width_scale).round() as u32).min(orig_width) };
+    let scale_y =
+        |value: u32| -> u32 { ((f64::from(value) * height_scale).round() as u32).min(orig_height) };
+
+    let mut line_bottoms: Vec<Vec<u32>> = vec![Vec::new(); bands.len()];
+    let mut char_boxes: Vec<SpecimenCharBox> = Vec::with_capacity(run_widths.len() + 8);
+    for (line_index, start_x, end_x, col_ink) in line_runs {
+        let (band_y0, band_y1) = bands[line_index];
+        let run_w = end_x - start_x + 1;
+        let pieces = if f64::from(run_w) > typical_char_w * 1.55 {
+            ((f64::from(run_w) / typical_char_w).round() as usize).max(1)
+        } else {
+            1
+        };
+
+        let mut cuts = Vec::with_capacity(pieces + 1);
+        cuts.push(0_u32);
+        for split_idx in 1..pieces {
+            let target = ((f64::from(run_w) * split_idx as f64) / pieces as f64).round() as u32;
+            let search = ((f64::from(run_w) / pieces as f64) * 0.28).round().max(1.0) as u32;
+            let prev_cut = *cuts.last().unwrap_or(&0) + 1;
+            let lo = target.saturating_sub(search).max(prev_cut);
+            let hi = (target + search).min(run_w.saturating_sub(1));
+            let mut best = target.clamp(lo, hi.max(lo));
+            let mut best_ink = usize::MAX;
+            for offset in lo..=hi.max(lo) {
+                let ink = col_ink.get(offset as usize).copied().unwrap_or(usize::MAX);
+                if ink < best_ink {
+                    best_ink = ink;
+                    best = offset;
+                }
+            }
+            cuts.push(best);
+        }
+        cuts.push(run_w);
+
+        for window in cuts.windows(2) {
+            let rel_x0 = window[0];
+            let rel_x1 = window[1].saturating_sub(1).max(rel_x0);
+            let bx0 = start_x + rel_x0;
+            let bx1 = (start_x + rel_x1).min(end_x);
+            let (by0, by1) = tight_vertical_span(bx0, bx1, band_y0, band_y1);
+            line_bottoms[line_index].push(by1 + 1);
+            let sx0 = scale_x(bx0);
+            let sy0 = scale_y(by0);
+            let sx1 = scale_x(bx1 + 1).max(sx0 + 1);
+            let sy1 = scale_y(by1 + 1).max(sy0 + 1);
+            char_boxes.push(SpecimenCharBox {
+                rect_px: [sx0, sy0, sx1 - sx0, sy1 - sy0],
+                line_index,
+            });
+        }
+    }
+
+    let lines: Vec<SpecimenLineBand> = bands
         .iter()
-        .map(|&w| {
-            if f64::from(w) > typical_char_w * 1.55 {
-                ((f64::from(w) / typical_char_w).round() as usize).max(1)
+        .enumerate()
+        .map(|(line_index, &(start_y, end_y))| {
+            let bottoms = &mut line_bottoms[line_index];
+            bottoms.sort_unstable();
+            let baseline_scaled = if bottoms.is_empty() {
+                end_y + 1
             } else {
-                1
+                // Median box bottom sits cleanly on the typographic baseline even when
+                // a line mixes lowercase ascenders, descenders, and punctuation.
+                bottoms[bottoms.len() / 2]
+            };
+            let top_px = scale_y(start_y);
+            let bottom_px = scale_y(end_y + 1).max(top_px + 1);
+            let baseline_px = scale_y(baseline_scaled).clamp(top_px, bottom_px);
+            SpecimenLineBand {
+                top_px,
+                bottom_px,
+                baseline_px,
             }
         })
-        .sum();
+        .collect();
 
+    let estimated_glyphs = char_boxes.len();
     let median_line_height_px = (median_scaled_h * height_scale).round() as u32;
 
     Ok(SpecimenScanSummary {
-        detected_lines: bands.len(),
+        image_width_px: orig_width,
+        image_height_px: orig_height,
+        detected_lines: lines.len(),
         estimated_glyphs,
         median_line_height_px,
+        lines,
+        char_boxes,
     })
 }
 
@@ -7771,9 +7922,22 @@ mod draft_tests {
             .expect("encode synthetic specimen sheet");
 
         let summary = scan_specimen_overview(&png).expect("specimen overview scan succeeds");
+        assert_eq!(summary.image_width_px, 320);
+        assert_eq!(summary.image_height_px, 140);
         assert_eq!(summary.detected_lines, 2);
         assert_eq!(summary.estimated_glyphs, 9);
         assert_eq!(summary.median_line_height_px, 24);
+        assert_eq!(summary.lines.len(), 2);
+        assert_eq!(summary.lines[0].top_px, 20);
+        assert_eq!(summary.lines[0].bottom_px, 44);
+        assert_eq!(summary.lines[0].baseline_px, 44);
+        assert_eq!(summary.lines[1].top_px, 84);
+        assert_eq!(summary.lines[1].bottom_px, 108);
+        assert_eq!(summary.char_boxes.len(), 9);
+        assert_eq!(summary.char_boxes[0].rect_px, [20, 20, 26, 24]);
+        assert_eq!(summary.char_boxes[0].line_index, 0);
+        assert_eq!(summary.char_boxes[5].rect_px, [28, 84, 28, 24]);
+        assert_eq!(summary.char_boxes[5].line_index, 1);
     }
 
     #[test]

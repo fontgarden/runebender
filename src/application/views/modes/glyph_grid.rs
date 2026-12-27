@@ -7,7 +7,9 @@
 //! cells into one scene, not a widget per cell. It owns scroll offset and
 //! selection, and reports open/select events to the app.
 
-use crate::application::state::workspace::{AxisPreviewState, GridPreview};
+use crate::application::state::workspace::{
+    AxisPreviewState, GridPreview, SpecimenPhase, SpecimenSpotlight, SpecimenTheater,
+};
 use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -391,6 +393,7 @@ struct GridLayout {
     cells: Arc<Vec<Cell>>,
     metrics: CellMetrics,
     size: Size,
+    theater_height: f64,
     encoded: bool,
     columns: usize,
     fill: Option<(usize, usize)>,
@@ -469,6 +472,7 @@ pub(crate) struct GridWidget {
     multi: Arc<std::collections::HashSet<usize>>,
     preview: Option<Arc<GridPreview>>,
     visible_hint: Option<Arc<crate::application::state::workspace::VisibleCellsHint>>,
+    specimen_theater: Option<Arc<SpecimenTheater>>,
     scroll: f64,
     /// Unconsumed logical-pixel travel from a high-resolution trackpad.
     ///
@@ -561,11 +565,13 @@ impl GridWidget {
     }
 
     fn layout_data(&self) -> Ref<'_, GridLayout> {
+        let theater_height = self.theater_height();
         let mut cached = self.layout.borrow_mut();
         if cached.as_ref().is_none_or(|layout| {
             !Arc::ptr_eq(&layout.cells, &self.cells)
                 || layout.metrics != self.metrics
                 || layout.size != self.size
+                || (layout.theater_height - theater_height).abs() > f64::EPSILON
         }) {
             *cached = Some(self.compute_layout());
         }
@@ -573,6 +579,65 @@ impl GridWidget {
         Ref::map(self.layout.borrow(), |cached| {
             cached.as_ref().expect("the grid layout was just computed")
         })
+    }
+
+    fn theater_height(&self) -> f64 {
+        if self.specimen_theater.is_none()
+            || self.metrics.compact
+            || self.size.width < 360.0
+            || self.size.height < 360.0
+        {
+            return 0.0;
+        }
+        (self.size.height * 0.37).clamp(196.0, 248.0).round()
+    }
+
+    fn grid_top(&self) -> f64 {
+        INSET + self.theater_height()
+    }
+
+    fn available_grid_height(&self) -> f64 {
+        (self.size.height - self.grid_top() - INSET).max(1.0)
+    }
+
+    fn theater_stage_rect(&self) -> Option<Rect> {
+        let stage_h = self.theater_height();
+        if stage_h <= GAP {
+            return None;
+        }
+        Some(Rect::new(
+            INSET,
+            INSET,
+            (self.size.width - INSET).max(INSET),
+            INSET + stage_h - GAP,
+        ))
+    }
+
+    fn theater_subrects(&self) -> Option<(Rect, Rect, Rect, Rect, Rect)> {
+        let stage = self.theater_stage_rect()?;
+        let pad = Space::Md.px();
+        let header_h = 26.0;
+        let strip_h = 46.0;
+        let header = Rect::new(stage.x0, stage.y0, stage.x1, stage.y0 + header_h);
+        let strip = Rect::new(
+            stage.x0 + pad,
+            (stage.y1 - pad - strip_h).max(header.y1 + pad),
+            stage.x1 - pad,
+            stage.y1 - pad,
+        );
+        let mid_top = header.y1 + pad;
+        let mid_bottom = (strip.y0 - pad).max(mid_top + 1.0);
+        let mid_w = (stage.width() - 2.0 * pad).max(1.0);
+        let spotlight_w = (mid_w * 0.31).clamp(144.0, 232.0).round();
+        let plate_w = (mid_w - spotlight_w - GAP).max(1.0);
+        let plate = Rect::new(
+            stage.x0 + pad,
+            mid_top,
+            stage.x0 + pad + plate_w,
+            mid_bottom,
+        );
+        let spotlight = Rect::new(plate.x1 + GAP, mid_top, stage.x1 - pad, mid_bottom);
+        Some((stage, header, plate, spotlight, strip))
     }
 
     fn compute_layout(&self) -> GridLayout {
@@ -626,7 +691,7 @@ impl GridWidget {
         let mut rows = None;
         let mut fill = None;
         if fills {
-            let available = (self.size.height - 2.0 * INSET).max(1.0);
+            let available = self.available_grid_height();
             for candidate in 1..=slider_columns {
                 let packed = pack(candidate);
                 let edge = self.column_width(candidate);
@@ -648,6 +713,7 @@ impl GridWidget {
             cells: self.cells.clone(),
             metrics: self.metrics,
             size: self.size,
+            theater_height: self.theater_height(),
             encoded,
             columns,
             fill,
@@ -714,7 +780,7 @@ impl GridWidget {
         }
         let caption = cell_label_metrics(self.cell_width(1), self.metrics.detail, self.encoded()).2;
         let target = self.cell_width(1) + caption;
-        let available = (self.size.height - 2.0 * INSET).max(1.0);
+        let available = self.available_grid_height();
         let ideal_rows = (available + GAP) / (target + GAP);
         let rows = if self.metrics.compact {
             ideal_rows.round()
@@ -727,7 +793,7 @@ impl GridWidget {
 
     fn cell_height(&self) -> f64 {
         let rows = self.fitted_row_count() as f64;
-        let available = (self.size.height - 2.0 * INSET).max(1.0);
+        let available = self.available_grid_height();
         // Keep the fractional remainder: flooring every row leaves enough
         // spare pixels at small slider sizes to expose the next row.
         // A filled grid stretches its rows down the whole space, so no empty band is left
@@ -744,7 +810,7 @@ impl GridWidget {
     }
 
     fn content_height(&self, rows: usize) -> f64 {
-        2.0 * INSET + rows as f64 * self.row_pitch() - GAP
+        self.grid_top() + INSET + rows as f64 * self.row_pitch() - GAP
     }
 
     fn visible_rows(&self) -> usize {
@@ -775,7 +841,7 @@ impl GridWidget {
 
     /// Snap each fitted row's edges together so painting and pointer bounds agree.
     fn row_bounds(&self, row: usize) -> (f64, f64) {
-        let top = INSET + row as f64 * self.row_pitch() - self.scroll;
+        let top = self.grid_top() + row as f64 * self.row_pitch() - self.scroll;
         (top.round(), (top + self.cell_height()).round())
     }
 
@@ -921,14 +987,15 @@ impl GridWidget {
 
 impl GridWidget {
     fn cell_index_at(&self, p: Point) -> Option<usize> {
-        let outside_rows = p.y < INSET || p.y >= self.size.height - INSET;
+        let top = self.grid_top();
+        let outside_rows = p.y < top || p.y >= self.size.height - INSET;
         if p.x < self.inset_x() || outside_rows {
             return None;
         }
         let pitch = self.row_pitch();
         // Edges snap by at most half a pixel; admit the snapped top edge,
         // then reject the gap using the same bounds as painting.
-        let r = ((p.y + self.scroll - INSET + 0.5) / pitch).floor();
+        let r = ((p.y + self.scroll - top + 0.5) / pitch).floor();
         if r < 0.0 {
             return None;
         }
@@ -951,6 +1018,772 @@ impl GridWidget {
             x += w + GAP;
         }
         None
+    }
+
+    fn paint_specimen_theater(
+        &self,
+        painter: &mut Painter<'_>,
+        pal: &Palette,
+        theater: &SpecimenTheater,
+        tile_radius: f64,
+    ) {
+        let Some((stage, header, plate, spotlight, strip)) = self.theater_subrects() else {
+            return;
+        };
+        let radius = tile_radius.min(stage.width().min(stage.height()) / 2.0);
+        let hairline = DesignStroke::Hairline.px();
+        let half = hairline / 2.0;
+
+        painter
+            .fill(
+                crate::application::design::hard_shadow_path(
+                    stage,
+                    radius,
+                    GRID_CELL_SHADOW_OFFSET,
+                ),
+                pal.cell_shadow(),
+            )
+            .draw();
+        if radius > 0.0 {
+            painter
+                .fill(stage.to_rounded_rect(radius), pal.panel)
+                .draw();
+            painter.push_fill_clip(stage.to_rounded_rect(radius));
+        } else {
+            painter.fill(stage, pal.panel).draw();
+            painter.push_fill_clip(stage);
+        }
+
+        // Top header bar with live phase indicator, stage caption, counter, and progress rail.
+        painter.fill(header, pal.grid_footer_background).draw();
+        let status_color = match theater.phase {
+            SpecimenPhase::Complete => pal
+                .mark("green")
+                .unwrap_or_else(|| pal.role("continuityG2")),
+            SpecimenPhase::Streaming => pal.mark("purple").unwrap_or_else(|| pal.role("component")),
+            SpecimenPhase::Scanning | SpecimenPhase::Ready => pal.role("selection"),
+        };
+        let header_pad = Space::Md.px();
+        let dot_r = (pal.control_radius * 0.6).clamp(2.5, 4.0);
+        let center_y = header.center().y;
+        painter
+            .fill(
+                kurbo::Circle::new(Point::new(header.x0 + header_pad + dot_r, center_y), dot_r),
+                status_color,
+            )
+            .draw();
+
+        let caption_size = pal.typography.caption_size;
+        let right_text = match theater.phase {
+            SpecimenPhase::Complete => {
+                format!("{} glyphs \u{00b7} Complete", theater.displayed_count)
+            }
+            _ if theater.displayed_count > 0 => match &theater.spotlight {
+                Some(spot) => format!(
+                    "{} / {} \u{00b7} {}",
+                    theater.displayed_count, theater.expected_total, spot.name
+                ),
+                None => format!(
+                    "{} / {} glyphs",
+                    theater.displayed_count, theater.expected_total
+                ),
+            },
+            _ => format!("0 / {} glyphs", theater.expected_total),
+        };
+        let right_color = match theater.phase {
+            SpecimenPhase::Complete => status_color,
+            _ if theater.displayed_count > 0 => pal.metrics_value(),
+            _ => pal.text_muted,
+        };
+        let right_w = text_label::width(&right_text, caption_size);
+        text_label::draw(
+            painter,
+            Point::new(header.x1 - header_pad, center_y),
+            &right_text,
+            caption_size,
+            right_color,
+            Anchor::End,
+        );
+
+        let title_x = header.x0 + header_pad + dot_r * 2.0 + Space::Sm.px() + 2.0;
+        let title_max = (header.x1 - header_pad - right_w - Space::Md.px() - title_x).max(0.0);
+        let title_text = "Specimen Theater";
+        let title_w = text_label::width(title_text, caption_size);
+        text_label::draw_elided(
+            painter,
+            Point::new(title_x, center_y),
+            title_text,
+            caption_size,
+            pal.text,
+            Anchor::Start,
+            title_max,
+        );
+        let stage_x = title_x + title_w;
+        let stage_max = (title_max - title_w).max(0.0);
+        if stage_max > 24.0 {
+            let suffix = format!(" \u{00b7} {}", theater.stage_text);
+            text_label::draw_elided(
+                painter,
+                Point::new(stage_x, center_y),
+                &suffix,
+                caption_size,
+                pal.text_muted,
+                Anchor::Start,
+                stage_max,
+            );
+        }
+
+        // Progress rail flush along the bottom of the header band.
+        let rail_h = pal.stroke_emphasis;
+        let rail_rect = Rect::new(header.x0, header.y1 - rail_h, header.x1, header.y1);
+        painter
+            .fill(
+                rail_rect,
+                pal.slider_track().with_alpha(pal.opacity.preview_ground),
+            )
+            .draw();
+        let fill_w = header.width() * theater.progress_fraction.clamp(0.0, 1.0);
+        if fill_w > 0.0 {
+            painter
+                .fill(
+                    Rect::new(header.x0, header.y1 - rail_h, header.x0 + fill_w, header.y1),
+                    status_color,
+                )
+                .draw();
+        }
+
+        Self::paint_theater_plate(painter, pal, theater, plate);
+        Self::paint_theater_spotlight(painter, pal, theater, spotlight);
+        Self::paint_theater_preview_strip(painter, pal, theater, strip);
+
+        painter.pop_clip();
+
+        let stroke_rect = stage.inset(-half);
+        if radius > half {
+            painter
+                .stroke(
+                    stroke_rect.to_rounded_rect(radius - half),
+                    &Stroke::new(hairline),
+                    pal.outline,
+                )
+                .draw();
+        } else {
+            painter
+                .stroke(stroke_rect, &Stroke::new(hairline), pal.outline)
+                .draw();
+        }
+    }
+
+    fn paint_theater_plate(
+        painter: &mut Painter<'_>,
+        pal: &Palette,
+        theater: &SpecimenTheater,
+        plate: Rect,
+    ) {
+        let control_r = pal
+            .control_radius
+            .min(plate.width().min(plate.height()) / 2.0);
+        let hairline = DesignStroke::Hairline.px();
+        let half = hairline / 2.0;
+        let footer_h = 18.0;
+
+        if control_r > 0.0 {
+            painter
+                .fill(plate.to_rounded_rect(control_r), pal.canvas)
+                .draw();
+            painter.push_fill_clip(plate.to_rounded_rect(control_r));
+        } else {
+            painter.fill(plate, pal.canvas).draw();
+            painter.push_fill_clip(plate);
+        }
+
+        let image_area = Rect::new(
+            plate.x0 + Space::Sm.px(),
+            plate.y0 + Space::Sm.px(),
+            (plate.x1 - Space::Sm.px()).max(plate.x0 + Space::Sm.px() + 1.0),
+            (plate.y1 - footer_h - Space::Sm.px()).max(plate.y0 + Space::Sm.px() + 1.0),
+        );
+
+        if let Some(image) = &theater.image
+            && image.width > 0
+            && image.height > 0
+        {
+            let img_w = f64::from(image.width);
+            let img_h = f64::from(image.height);
+            let scale = (image_area.width() / img_w)
+                .min(image_area.height() / img_h)
+                .max(1e-4);
+            let draw_w = img_w * scale;
+            let draw_h = img_h * scale;
+            let fitted = Rect::from_center_size(image_area.center(), (draw_w, draw_h));
+            let inner_r = Space::Xs.px().min(draw_w.min(draw_h) / 2.0);
+
+            painter.push_fill_clip(fitted.to_rounded_rect(inner_r));
+            painter.draw_image(
+                image,
+                Affine::translate((fitted.x0, fitted.y0)) * Affine::scale(scale),
+            );
+
+            if let Some(summary) = &theater.scan_summary {
+                let scan_w = f64::from(summary.image_width_px.max(theater.image_width_px).max(1));
+                let scan_h = f64::from(summary.image_height_px.max(theater.image_height_px).max(1));
+                let sx = fitted.width() / scan_w;
+                let sy = fitted.height() / scan_h;
+
+                let baseline_color = pal.role("metricsLine").with_alpha(pal.opacity.guideline);
+                for line in &summary.lines {
+                    let y = fitted.y0 + f64::from(line.baseline_px) * sy;
+                    painter
+                        .stroke(
+                            kurbo::Line::new(Point::new(fitted.x0, y), Point::new(fitted.x1, y)),
+                            &Stroke::new(hairline),
+                            baseline_color,
+                        )
+                        .draw();
+                }
+
+                let boxes = &summary.char_boxes;
+                let lit_boxes = match theater.phase {
+                    SpecimenPhase::Complete => boxes.len(),
+                    _ if theater.displayed_count == 0 => 0,
+                    _ => {
+                        let ratio =
+                            theater.displayed_count as f64 / theater.expected_total.max(1) as f64;
+                        let count = round_units((ratio * boxes.len() as f64).round().max(1.0));
+                        usize::try_from(count).unwrap_or(0).min(boxes.len())
+                    }
+                };
+                let active_box = match theater.phase {
+                    SpecimenPhase::Streaming if lit_boxes > 0 => Some(
+                        lit_boxes
+                            .saturating_sub(1)
+                            .min(boxes.len().saturating_sub(1)),
+                    ),
+                    SpecimenPhase::Ready if !boxes.is_empty() => Some(0),
+                    _ => None,
+                };
+                let traced_accent = pal.mark("purple").unwrap_or_else(|| pal.role("component"));
+                let traced_fill = traced_accent.with_alpha(pal.opacity.selection_fill);
+                let traced_stroke = traced_accent.with_alpha(pal.opacity.selection_line);
+                let idle_stroke = pal.outline.with_alpha(pal.opacity.preview_ground);
+
+                for (idx, char_box) in boxes.iter().enumerate() {
+                    let [bx, by, bw, bh] = char_box.rect_px;
+                    let rect = Rect::new(
+                        fitted.x0 + f64::from(bx) * sx,
+                        fitted.y0 + f64::from(by) * sy,
+                        fitted.x0 + f64::from(bx + bw) * sx,
+                        fitted.y0 + f64::from(by + bh) * sy,
+                    );
+                    if active_box == Some(idx) {
+                        continue;
+                    }
+                    if idx < lit_boxes {
+                        painter.fill(rect, traced_fill).draw();
+                        painter
+                            .stroke(rect, &Stroke::new(hairline), traced_stroke)
+                            .draw();
+                    } else {
+                        painter
+                            .stroke(rect, &Stroke::new(hairline), idle_stroke)
+                            .draw();
+                    }
+                }
+                if let Some(active_idx) = active_box
+                    && let Some(char_box) = boxes.get(active_idx)
+                {
+                    let [bx, by, bw, bh] = char_box.rect_px;
+                    let rect = Rect::new(
+                        fitted.x0 + f64::from(bx) * sx,
+                        fitted.y0 + f64::from(by) * sy,
+                        fitted.x0 + f64::from(bx + bw) * sx,
+                        fitted.y0 + f64::from(by + bh) * sy,
+                    )
+                    .inflate(1.0, 1.0);
+                    let active_color = pal.role("selection");
+                    painter
+                        .fill(rect, active_color.with_alpha(pal.opacity.selection_fill))
+                        .draw();
+                    painter
+                        .stroke(rect, &Stroke::new(pal.stroke_emphasis), active_color)
+                        .draw();
+                }
+            }
+            painter.pop_clip();
+        } else {
+            text_label::draw(
+                painter,
+                image_area.center(),
+                "Specimen sheet loaded",
+                pal.typography.caption_size,
+                pal.text_muted,
+                Anchor::Middle,
+            );
+        }
+
+        // Bottom telemetry bar of the specimen plate.
+        let footer = Rect::new(plate.x0, plate.y1 - footer_h, plate.x1, plate.y1);
+        painter.fill(footer, pal.grid_footer_background).draw();
+        painter
+            .stroke(
+                kurbo::Line::new(
+                    Point::new(plate.x0, footer.y0 + half),
+                    Point::new(plate.x1, footer.y0 + half),
+                ),
+                &Stroke::new(hairline),
+                pal.divider,
+            )
+            .draw();
+
+        let micro = pal.typography.micro_size;
+        let pad_x = Space::Sm.px() + 2.0;
+        let stats = match &theater.scan_summary {
+            Some(summary) if summary.detected_lines > 0 => format!(
+                "{} lines \u{00b7} ~{} shapes \u{00b7} {}\u{00d7}{}",
+                summary.detected_lines,
+                summary.estimated_glyphs,
+                theater.image_width_px,
+                theater.image_height_px
+            ),
+            _ if theater.image_width_px > 0 => {
+                format!(
+                    "{}\u{00d7}{} px",
+                    theater.image_width_px, theater.image_height_px
+                )
+            }
+            _ => "Live session".into(),
+        };
+        let stats_w = text_label::width(&stats, micro);
+        text_label::draw(
+            painter,
+            Point::new(footer.x1 - pad_x, footer.center().y),
+            &stats,
+            micro,
+            pal.text_subdued,
+            Anchor::End,
+        );
+        let name_max = (footer.width() - 2.0 * pad_x - stats_w - Space::Sm.px()).max(0.0);
+        text_label::draw_elided(
+            painter,
+            Point::new(footer.x0 + pad_x, footer.center().y),
+            &theater.file_name,
+            micro,
+            pal.text_muted,
+            Anchor::Start,
+            name_max,
+        );
+
+        painter.pop_clip();
+
+        let stroke_rect = plate.inset(-half);
+        if control_r > half {
+            painter
+                .stroke(
+                    stroke_rect.to_rounded_rect(control_r - half),
+                    &Stroke::new(hairline),
+                    pal.outline,
+                )
+                .draw();
+        } else {
+            painter
+                .stroke(stroke_rect, &Stroke::new(hairline), pal.outline)
+                .draw();
+        }
+    }
+
+    fn paint_theater_spotlight(
+        painter: &mut Painter<'_>,
+        pal: &Palette,
+        theater: &SpecimenTheater,
+        spotlight: Rect,
+    ) {
+        let control_r = pal
+            .control_radius
+            .min(spotlight.width().min(spotlight.height()) / 2.0);
+        let hairline = DesignStroke::Hairline.px();
+        let half = hairline / 2.0;
+        let footer_h = 18.0;
+
+        if control_r > 0.0 {
+            painter
+                .fill(spotlight.to_rounded_rect(control_r), pal.edit_canvas)
+                .draw();
+            painter.push_fill_clip(spotlight.to_rounded_rect(control_r));
+        } else {
+            painter.fill(spotlight, pal.edit_canvas).draw();
+            painter.push_fill_clip(spotlight);
+        }
+
+        let canvas = Rect::new(
+            spotlight.x0,
+            spotlight.y0,
+            spotlight.x1,
+            spotlight.y1 - footer_h,
+        );
+        let micro = pal.typography.micro_size;
+        let pad_x = Space::Sm.px() + 2.0;
+
+        if let Some(spot) = &theater.spotlight {
+            Self::paint_spotlight_glyph(painter, pal, canvas, spot);
+            let badge = if spot.underlay.is_some() {
+                "Spotlight \u{00b7} Scan + Vector"
+            } else {
+                "Spotlight"
+            };
+            text_label::draw_elided(
+                painter,
+                Point::new(canvas.x0 + pad_x, canvas.y0 + Space::Md.px()),
+                badge,
+                micro,
+                pal.text_subdued,
+                Anchor::Start,
+                (canvas.width() - 2.0 * pad_x).max(0.0),
+            );
+        } else {
+            let guide = pal.metrics_line().with_alpha(pal.opacity.underlay);
+            let cap_y = canvas.y0 + canvas.height() * 0.28;
+            let base_y = canvas.y0 + canvas.height() * 0.76;
+            for y in [cap_y, base_y] {
+                painter
+                    .stroke(
+                        kurbo::Line::new(Point::new(canvas.x0, y), Point::new(canvas.x1, y)),
+                        &Stroke::new(hairline),
+                        guide,
+                    )
+                    .draw();
+            }
+            if let Some(reference) = reference_outline('H') {
+                let scale = (base_y - cap_y) / 720.0;
+                let center_x = reference.bounding_box().center().x;
+                let affine = sort_transform(canvas.center().x, center_x, base_y, scale);
+                painter
+                    .fill(&*reference, pal.grid_reference_ink(pal.glyph_ink))
+                    .transform(affine)
+                    .draw();
+            }
+            text_label::draw(
+                painter,
+                Point::new(canvas.x0 + pad_x, canvas.y0 + Space::Md.px()),
+                "Spotlight",
+                micro,
+                pal.text_subdued,
+                Anchor::Start,
+            );
+        }
+
+        // Bottom caption band of the Spotlight card.
+        let footer = Rect::new(
+            spotlight.x0,
+            spotlight.y1 - footer_h,
+            spotlight.x1,
+            spotlight.y1,
+        );
+        painter.fill(footer, pal.grid_footer_background).draw();
+        painter
+            .stroke(
+                kurbo::Line::new(
+                    Point::new(spotlight.x0, footer.y0 + half),
+                    Point::new(spotlight.x1, footer.y0 + half),
+                ),
+                &Stroke::new(hairline),
+                pal.divider,
+            )
+            .draw();
+
+        if let Some(spot) = &theater.spotlight {
+            let telemetry = if spot.point_count > 0 && spot.contour_count > 0 {
+                format!("{}c \u{00b7} {} pts", spot.contour_count, spot.point_count)
+            } else if spot.point_count > 0 {
+                format!("{} pts", spot.point_count)
+            } else {
+                format!("w {:.0}", spot.advance)
+            };
+            let telemetry_w = text_label::width(&telemetry, micro);
+            text_label::draw(
+                painter,
+                Point::new(footer.x1 - pad_x, footer.center().y),
+                &telemetry,
+                micro,
+                pal.text_muted,
+                Anchor::End,
+            );
+            let title = match spot.codepoint {
+                Some(cp) => format!("{} \u{00b7} U+{:04X}", spot.name, u32::from(cp)),
+                None => spot.name.to_string(),
+            };
+            let title_max = (footer.width() - 2.0 * pad_x - telemetry_w - Space::Sm.px()).max(0.0);
+            text_label::draw_elided(
+                painter,
+                Point::new(footer.x0 + pad_x, footer.center().y),
+                &title,
+                micro,
+                pal.text,
+                Anchor::Start,
+                title_max,
+            );
+        } else {
+            text_label::draw_elided(
+                painter,
+                footer.center(),
+                "Awaiting first glyph",
+                micro,
+                pal.text_subdued,
+                Anchor::Middle,
+                (footer.width() - 2.0 * pad_x).max(0.0),
+            );
+        }
+
+        painter.pop_clip();
+
+        let border = match theater.phase {
+            SpecimenPhase::Streaming if theater.spotlight.is_some() => pal
+                .mark("purple")
+                .unwrap_or_else(|| pal.role("component"))
+                .with_alpha(pal.opacity.selection_line),
+            SpecimenPhase::Complete if theater.spotlight.is_some() => pal
+                .mark("green")
+                .unwrap_or(pal.outline)
+                .with_alpha(pal.opacity.selection_line),
+            _ => pal.outline,
+        };
+        let stroke_rect = spotlight.inset(-half);
+        if control_r > half {
+            painter
+                .stroke(
+                    stroke_rect.to_rounded_rect(control_r - half),
+                    &Stroke::new(hairline),
+                    border,
+                )
+                .draw();
+        } else {
+            painter
+                .stroke(stroke_rect, &Stroke::new(hairline), border)
+                .draw();
+        }
+    }
+
+    fn paint_spotlight_glyph(
+        painter: &mut Painter<'_>,
+        pal: &Palette,
+        canvas: Rect,
+        spot: &SpecimenSpotlight,
+    ) {
+        let hairline = DesignStroke::Hairline.px();
+        let draw_top = canvas.y0 + 18.0;
+        let draw_bottom = (canvas.y1 - Space::Sm.px()).max(draw_top + 1.0);
+        let draw_h = (draw_bottom - draw_top).max(1.0);
+        let draw_w = (canvas.width() - 2.0 * Space::Md.px()).max(1.0);
+
+        let bbox = spot.outline.bounding_box();
+        let top_metric = spot.ascender.max(spot.cap_height).max(bbox.y1);
+        let bot_metric = spot.descender.min(0.0).min(bbox.y0);
+        let v_span = (top_metric - bot_metric).max(spot.upm * 0.75).max(1.0);
+        let h_span = bbox
+            .width()
+            .max(spot.advance * 0.85)
+            .max(spot.upm * 0.35)
+            .max(1.0);
+        let scale = (draw_h / v_span).min(draw_w / h_span) * 0.92;
+        let mid_font_y = (top_metric + bot_metric) * 0.5;
+        let draw_center_y = (draw_top + draw_bottom) * 0.5;
+        let baseline = draw_center_y + mid_font_y * scale;
+        let center_x = if bbox.width() > 1.0 {
+            bbox.center().x
+        } else {
+            spot.advance * 0.5
+        };
+        let affine = sort_transform(canvas.center().x, center_x, baseline, scale);
+
+        let metric_color = pal.metrics_line().with_alpha(pal.opacity.guideline);
+        for metric_y in [0.0, spot.x_height, spot.cap_height] {
+            let screen_y = baseline - metric_y * scale;
+            if screen_y >= canvas.y0 && screen_y <= canvas.y1 {
+                painter
+                    .stroke(
+                        kurbo::Line::new(
+                            Point::new(canvas.x0, screen_y),
+                            Point::new(canvas.x1, screen_y),
+                        ),
+                        &Stroke::new(hairline),
+                        metric_color,
+                    )
+                    .draw();
+            }
+        }
+
+        painter.push_fill_clip(canvas);
+        if let Some(underlay) = &spot.underlay {
+            painter.draw_image(&underlay.data, affine * underlay.to_glyph);
+            painter
+                .fill(&*spot.outline, pal.outline_fill())
+                .transform(affine)
+                .draw();
+            painter
+                .stroke(
+                    &(affine * (*spot.outline).clone()),
+                    &Stroke::new(hairline),
+                    pal.role("pathStroke"),
+                )
+                .draw();
+        } else {
+            painter
+                .fill(&*spot.outline, pal.selected_content_ink())
+                .transform(affine)
+                .draw();
+            painter
+                .stroke(
+                    &(affine * (*spot.outline).clone()),
+                    &Stroke::new(hairline),
+                    pal.mark("purple")
+                        .unwrap_or_else(|| pal.role("component"))
+                        .with_alpha(pal.opacity.guideline),
+                )
+                .draw();
+        }
+        painter.pop_clip();
+    }
+
+    fn paint_theater_preview_strip(
+        painter: &mut Painter<'_>,
+        pal: &Palette,
+        theater: &SpecimenTheater,
+        strip: Rect,
+    ) {
+        let control_r = pal
+            .control_radius
+            .min(strip.width().min(strip.height()) / 2.0);
+        let hairline = DesignStroke::Hairline.px();
+        let half = hairline / 2.0;
+
+        if control_r > 0.0 {
+            painter
+                .fill(strip.to_rounded_rect(control_r), pal.proof_strip)
+                .draw();
+            painter.push_fill_clip(strip.to_rounded_rect(control_r));
+        } else {
+            painter.fill(strip, pal.proof_strip).draw();
+            painter.push_fill_clip(strip);
+        }
+
+        let pad_x = Space::Md.px();
+        let micro = pal.typography.micro_size;
+        let tag = "Live Preview";
+        let tag_w = text_label::width(tag, micro);
+        let tag_rect = Rect::new(strip.x0, strip.y0, strip.x0 + tag_w + 2.0 * pad_x, strip.y1);
+        text_label::draw(
+            painter,
+            Point::new(strip.x0 + pad_x, strip.center().y),
+            tag,
+            micro,
+            pal.text_subdued,
+            Anchor::Start,
+        );
+        painter
+            .stroke(
+                kurbo::Line::new(
+                    Point::new(tag_rect.x1 + half, strip.y0 + Space::Sm.px()),
+                    Point::new(tag_rect.x1 + half, strip.y1 - Space::Sm.px()),
+                ),
+                &Stroke::new(hairline),
+                pal.divider,
+            )
+            .draw();
+
+        let text_area = Rect::new(
+            tag_rect.x1 + pad_x,
+            strip.y0 + Space::Sm.px(),
+            (strip.x1 - pad_x).max(tag_rect.x1 + pad_x + 1.0),
+            strip.y1 - Space::Sm.px(),
+        );
+        let upm = theater.preview_upm.max(1.0);
+        let v_span = (theater.preview_ascender - theater.preview_descender)
+            .max(upm)
+            .max(1.0);
+        let v_scale = (text_area.height() / v_span) * 0.88;
+        let total_adv: f64 = theater.preview_glyphs.iter().map(|g| g.advance).sum();
+        let scale = if total_adv > 0.0 {
+            let h_scale = (text_area.width() - Space::Md.px()).max(1.0) / total_adv;
+            v_scale.min(h_scale)
+        } else {
+            v_scale
+        };
+        let baseline = text_area.center().y
+            + ((theater.preview_ascender + theater.preview_descender) * 0.5) * scale;
+
+        painter
+            .stroke(
+                kurbo::Line::new(
+                    Point::new(text_area.x0, baseline),
+                    Point::new(text_area.x1, baseline),
+                ),
+                &Stroke::new(hairline),
+                pal.metrics_line().with_alpha(pal.opacity.underlay),
+            )
+            .draw();
+
+        if !theater.preview_glyphs.is_empty() {
+            let mut cursor_x = text_area.x0;
+            painter.push_fill_clip(text_area);
+            for glyph in &theater.preview_glyphs {
+                if !glyph.outline.elements().is_empty() {
+                    let color = if glyph.is_spotlight && theater.phase == SpecimenPhase::Streaming {
+                        pal.role("selection")
+                    } else {
+                        pal.proof_ink()
+                    };
+                    let affine = Affine::new([scale, 0.0, 0.0, -scale, cursor_x, baseline]);
+                    painter
+                        .fill(&*glyph.outline, color)
+                        .transform(affine)
+                        .draw();
+                }
+                cursor_x += glyph.advance * scale;
+            }
+            if theater.phase == SpecimenPhase::Streaming {
+                let caret_x = (cursor_x + Space::Xs.px()).min(text_area.x1 - pal.stroke_emphasis);
+                let caret_top =
+                    (baseline - theater.preview_ascender * 0.82 * scale).max(text_area.y0);
+                let caret_bottom = (baseline + 2.0).min(text_area.y1);
+                painter
+                    .stroke(
+                        kurbo::Line::new(
+                            Point::new(caret_x, caret_top),
+                            Point::new(caret_x, caret_bottom),
+                        ),
+                        &Stroke::new(pal.stroke_emphasis),
+                        pal.role("textCursor"),
+                    )
+                    .draw();
+            }
+            painter.pop_clip();
+        } else {
+            text_label::draw_elided(
+                painter,
+                Point::new(text_area.x0, text_area.center().y),
+                "Words render here live as traced glyphs stream into the font",
+                pal.typography.caption_size,
+                pal.text_muted,
+                Anchor::Start,
+                text_area.width(),
+            );
+        }
+
+        painter.pop_clip();
+
+        let stroke_rect = strip.inset(-half);
+        if control_r > half {
+            painter
+                .stroke(
+                    stroke_rect.to_rounded_rect(control_r - half),
+                    &Stroke::new(hairline),
+                    pal.outline,
+                )
+                .draw();
+        } else {
+            painter
+                .stroke(stroke_rect, &Stroke::new(hairline), pal.outline)
+                .draw();
+        }
     }
 }
 
@@ -1023,18 +1856,23 @@ impl Widget for GridWidget {
         let line = (label_size * 1.10).ceil();
         painter.fill_rect(self.size.to_rect(), pal.grid_bg());
 
+        if let Some(theater) = &self.specimen_theater {
+            self.paint_specimen_theater(painter, pal, theater, tile_radius);
+        }
+
         // Keep cell paint inside the fitted-row area, including the last
         // row's shadow, without clipping the grid's own ground.
         // A widget-level clip also clipped that ground,
         // letting the parent panel show as mismatched strips above and below.
+        let grid_top = self.grid_top();
         let inset = INSET;
         painter.push_fill_clip(Rect::new(
             0.0,
-            inset,
+            grid_top,
             self.size.width,
             (self.size.height - inset + GRID_CELL_SELECTED_SHADOW_OFFSET)
                 .min(self.size.height)
-                .max(inset),
+                .max(grid_top),
         ));
 
         // Pixel rounding can leave room for the top edge of another row in
@@ -1183,22 +2021,49 @@ impl Widget for GridWidget {
                         .draw();
                 }
 
-                let stroke_rect = rect.inset(-half);
+                let is_recent_wave = !picked
+                    && self
+                        .specimen_theater
+                        .as_ref()
+                        .is_some_and(|theater| theater.recent_indices.contains(&cell.index));
+                let is_spotlight_cell = !picked
+                    && self.specimen_theater.as_ref().is_some_and(|theater| {
+                        theater
+                            .spotlight
+                            .as_ref()
+                            .is_some_and(|spot| spot.glyph_index == cell.index)
+                    });
+                let stroke_width = if is_spotlight_cell || is_recent_wave {
+                    pal.stroke_emphasis
+                } else {
+                    width
+                };
+                let stroke_half = stroke_width / 2.0;
+                let frame_color = if is_spotlight_cell {
+                    pal.role("selection")
+                } else if is_recent_wave {
+                    pal.mark("purple")
+                        .unwrap_or_else(|| pal.role("component"))
+                        .with_alpha(pal.opacity.selection_line)
+                } else {
+                    stroke_color
+                };
+                let stroke_rect = rect.inset(-stroke_half);
                 // Square themes retain the rectangle path: a zero-radius
                 // RoundedRect can lose later same-color draws in Vello CPU.
                 // Keep the keyline inside the cell, like a layout border.
                 // A centered stroke at the edge blurs into the surrounding gap.
-                if radius > half {
+                if radius > stroke_half {
                     painter
                         .stroke(
-                            stroke_rect.to_rounded_rect(radius - half),
-                            &Stroke::new(width),
-                            stroke_color,
+                            stroke_rect.to_rounded_rect(radius - stroke_half),
+                            &Stroke::new(stroke_width),
+                            frame_color,
                         )
                         .draw();
                 } else {
                     painter
-                        .stroke(stroke_rect, &Stroke::new(width), stroke_color)
+                        .stroke(stroke_rect, &Stroke::new(stroke_width), frame_color)
                         .draw();
                 }
 
@@ -1222,6 +2087,13 @@ impl Widget for GridWidget {
                 if !outline.elements().is_empty() {
                     let preview =
                         self.preview_transform(preview_rect, outline, cell.advance, scale);
+                    if let Some(underlay) = self
+                        .specimen_theater
+                        .as_ref()
+                        .and_then(|theater| theater.cell_underlays.get(&cell.index))
+                    {
+                        painter.draw_image(&underlay.data, preview * underlay.to_glyph);
+                    }
                     painter.fill(outline, preview_ink).transform(preview).draw();
                 } else if let Some(reference) = empty_cell_reference(cell.codepoint) {
                     let preview =
@@ -1314,9 +2186,11 @@ impl Widget for GridWidget {
         // the portals' bars do now, and the GPUI grid has none at all.
         let max = self.max_scroll(total);
         if max > 0.0 && self.hovered {
-            let track_h = self.size.height;
-            let thumb_h = (track_h * track_h / self.content_height(total)).max(24.0);
-            let thumb_y = (self.scroll / max) * (track_h - thumb_h);
+            let track_top = grid_top;
+            let track_h = (self.size.height - track_top - inset).max(1.0);
+            let visible_content = (self.content_height(total) - grid_top + inset).max(1.0);
+            let thumb_h = (track_h * track_h / visible_content).clamp(24.0, track_h);
+            let thumb_y = track_top + (self.scroll / max) * (track_h - thumb_h);
             let width = crate::application::design::SCROLL_THUMB_WIDTH;
             let sx = self.size.width - width - 2.0;
             painter
@@ -1352,6 +2226,26 @@ impl Widget for GridWidget {
             }) => {
                 ctx.request_focus();
                 let at = ctx.local_position(state.position);
+                if let Some((_, _, _, spotlight_rect, _)) = self.theater_subrects()
+                    && spotlight_rect.contains(at)
+                    && let Some(spot) = self
+                        .specimen_theater
+                        .as_ref()
+                        .and_then(|theater| theater.spotlight.as_ref())
+                {
+                    let index = spot.glyph_index;
+                    self.selected = Some(index);
+                    ctx.submit_action::<GridEvent>(GridEvent::Selected {
+                        index,
+                        cmd: false,
+                        shift: false,
+                    });
+                    ctx.submit_action::<GridEvent>(GridEvent::Open(index));
+                    ctx.request_render();
+                    ctx.request_layout();
+                    ctx.set_handled();
+                    return;
+                }
                 if let Some(index) = self.cell_index_at(at) {
                     let cmd = state.modifiers.meta() || state.modifiers.ctrl();
                     let shift = state.modifiers.shift();
@@ -1554,6 +2448,7 @@ pub(crate) struct GridView<F> {
     multi: Arc<std::collections::HashSet<usize>>,
     preview: Option<Arc<GridPreview>>,
     visible_hint: Option<Arc<crate::application::state::workspace::VisibleCellsHint>>,
+    specimen_theater: Option<Arc<SpecimenTheater>>,
     on_event: F,
 }
 
@@ -1566,6 +2461,12 @@ impl<F> GridView<F> {
             .as_ref()
             .filter(|p| p.revision == revision)
             .cloned();
+        self
+    }
+
+    /// Attach the live Specimen Theater stage above the overview glyph cells.
+    pub(crate) fn specimen_theater(mut self, theater: Option<Arc<SpecimenTheater>>) -> Self {
+        self.specimen_theater = theater;
         self
     }
 }
@@ -1589,6 +2490,7 @@ where
         multi,
         preview: None,
         visible_hint: None,
+        specimen_theater: None,
         on_event,
     }
 }
@@ -1610,6 +2512,7 @@ where
             multi: self.multi.clone(),
             preview: self.preview.clone(),
             visible_hint: self.visible_hint.clone(),
+            specimen_theater: self.specimen_theater.clone(),
             scroll: 0.0,
             pixel_scroll_remainder: 0.0,
             size: Size::ZERO,
@@ -1656,6 +2559,17 @@ where
             changed = true;
         }
         element.widget.visible_hint = self.visible_hint.clone();
+        if self.specimen_theater.as_ref().map(Arc::as_ptr)
+            != prev.specimen_theater.as_ref().map(Arc::as_ptr)
+        {
+            let height_before = element.widget.theater_height();
+            element.widget.specimen_theater = self.specimen_theater.clone();
+            if (element.widget.theater_height() - height_before).abs() > f64::EPSILON {
+                element.widget.scroll = 0.0;
+                element.widget.pixel_scroll_remainder = 0.0;
+            }
+            changed = true;
+        }
         if self.preview.as_ref().map(Arc::as_ptr) != prev.preview.as_ref().map(Arc::as_ptr) {
             element.widget.preview = self.preview.clone();
             element.ctx.request_render();
@@ -1764,6 +2678,7 @@ mod thumbnail_tests {
             multi: Arc::default(),
             preview: None,
             visible_hint: None,
+            specimen_theater: None,
             scroll: 0.0,
             pixel_scroll_remainder: 0.0,
             size: Size::new(246.0, 538.0),
@@ -2523,5 +3438,48 @@ mod thumbnail_tests {
             [bg.r, bg.g, bg.b, bg.a],
             "small marked cell should not paint a horizontal bar along the bottom"
         );
+    }
+
+    #[test]
+    fn specimen_theater_reserves_top_stage_and_keeps_grid_cells_clickable() {
+        let mut grid = rail();
+        grid.metrics.compact = false;
+        grid.metrics.cell = 100.0;
+        grid.size = Size::new(680.0, 680.0);
+        grid.specimen_theater = Some(Arc::new(SpecimenTheater {
+            file_name: Arc::from("specimen.jpg"),
+            phase: SpecimenPhase::Streaming,
+            stage_text: Arc::from("Streaming glyphs\u{2026}"),
+            progress_fraction: 0.3,
+            displayed_count: 12,
+            expected_total: 40,
+            image: None,
+            image_width_px: 2000,
+            image_height_px: 542,
+            scan_summary: None,
+            spotlight: None,
+            preview_glyphs: Vec::new(),
+            preview_upm: 1000.0,
+            preview_ascender: 800.0,
+            preview_descender: -200.0,
+            recent_indices: std::collections::HashSet::from([0, 1]),
+            cell_underlays: std::collections::HashMap::new(),
+        }));
+
+        let stage_h = grid.theater_height();
+        assert!(stage_h >= 196.0);
+        assert_eq!(grid.cell_index_at(Point::new(40.0, INSET + 20.0)), None);
+
+        let (row_top, row_bottom) = grid.row_bounds(0);
+        assert!(row_top >= INSET + stage_h);
+        let first_center = Point::new(
+            grid.inset_x() + grid.cell_width(1) * 0.5,
+            (row_top + row_bottom) * 0.5,
+        );
+        assert_eq!(grid.cell_index_at(first_center), Some(0));
+
+        // The compact editor rail never mounts the overview theater stage.
+        grid.metrics.compact = true;
+        assert_eq!(grid.theater_height(), 0.0);
     }
 }

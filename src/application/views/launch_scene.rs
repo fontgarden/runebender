@@ -160,6 +160,14 @@ impl LaunchOptions {
         {
             workspace.grid_select(index, false, false);
         }
+        if let Some(specimen_path) = &self.specimen
+            && let Err(error) = workspace.attach_dropped_specimen(specimen_path)
+        {
+            workspace.note = format!("Load specimen: {error}");
+        }
+        if let Some(state) = self.specimen_state {
+            workspace.configure_specimen_capture_state(state);
+        }
         if let Some(text) = &self.preview_text {
             workspace.preview.preview_text = text.clone();
         }

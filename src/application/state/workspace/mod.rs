@@ -148,6 +148,7 @@ pub(crate) struct FilteredKey {
     pub(crate) regex: bool,
     pub(crate) mode: u8,
     pub(crate) case: bool,
+    pub(crate) specimen_pin: Option<(usize, usize)>,
 }
 
 impl FilteredKey {
@@ -161,6 +162,7 @@ impl FilteredKey {
             && self.regex == other.regex
             && self.mode == other.mode
             && self.case == other.case
+            && self.specimen_pin == other.specimen_pin
     }
 }
 
@@ -237,13 +239,109 @@ pub(crate) struct AiClientInstallStatus {
     pub(crate) has_stale_binary_path: bool,
 }
 
+/// A decoded raster specimen image kept for the Specimen Theater canvas.
+#[derive(Clone)]
+pub(crate) struct SpecimenPreviewImage(pub(crate) masonry::peniko::ImageData);
+
+impl std::fmt::Debug for SpecimenPreviewImage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpecimenPreviewImage")
+            .field("width", &self.0.width)
+            .field("height", &self.0.height)
+            .finish()
+    }
+}
+
 /// A raster specimen image dropped onto the Welcome screen or Glyph Grid.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct DroppedSpecimen {
     pub(crate) path: std::path::PathBuf,
     pub(crate) width_px: u32,
     pub(crate) height_px: u32,
     pub(crate) sha256: String,
+    pub(crate) preview_image: Option<SpecimenPreviewImage>,
+}
+
+impl PartialEq for DroppedSpecimen {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.width_px == other.width_px
+            && self.height_px == other.height_px
+            && self.sha256 == other.sha256
+    }
+}
+
+impl Eq for DroppedSpecimen {}
+
+/// A decoded glyph layer underlay crop and its transform into font units.
+#[derive(Clone)]
+pub(crate) struct PlacedTileImage {
+    pub(crate) data: masonry::peniko::ImageData,
+    pub(crate) to_glyph: kurbo::Affine,
+}
+
+/// Live zoomed glyph spotlight shown alongside the specimen plate in the Glyph Grid.
+#[derive(Clone)]
+pub(crate) struct SpecimenSpotlight {
+    pub(crate) glyph_index: usize,
+    pub(crate) name: Arc<str>,
+    pub(crate) codepoint: Option<char>,
+    pub(crate) outline: Arc<kurbo::BezPath>,
+    pub(crate) advance: f64,
+    pub(crate) point_count: usize,
+    pub(crate) contour_count: usize,
+    pub(crate) underlay: Option<PlacedTileImage>,
+    pub(crate) ascender: f64,
+    pub(crate) cap_height: f64,
+    pub(crate) x_height: f64,
+    pub(crate) descender: f64,
+    pub(crate) upm: f64,
+}
+
+/// One glyph sort laid out in the live typewriter preview strip.
+#[derive(Clone)]
+pub(crate) struct SpecimenPreviewGlyph {
+    pub(crate) outline: Arc<kurbo::BezPath>,
+    pub(crate) advance: f64,
+    pub(crate) is_spotlight: bool,
+}
+
+/// Immutable snapshot consumed by `GridWidget` to paint the Specimen Theater stage.
+#[derive(Clone)]
+pub(crate) struct SpecimenTheater {
+    pub(crate) file_name: Arc<str>,
+    pub(crate) phase: SpecimenPhase,
+    pub(crate) stage_text: Arc<str>,
+    pub(crate) progress_fraction: f64,
+    pub(crate) displayed_count: usize,
+    pub(crate) expected_total: usize,
+    pub(crate) image: Option<masonry::peniko::ImageData>,
+    pub(crate) image_width_px: u32,
+    pub(crate) image_height_px: u32,
+    pub(crate) scan_summary: Option<runebender::formats::image_trace::SpecimenScanSummary>,
+    pub(crate) spotlight: Option<SpecimenSpotlight>,
+    pub(crate) preview_glyphs: Vec<SpecimenPreviewGlyph>,
+    pub(crate) preview_upm: f64,
+    pub(crate) preview_ascender: f64,
+    pub(crate) preview_descender: f64,
+    pub(crate) recent_indices: std::collections::HashSet<usize>,
+    pub(crate) cell_underlays: std::collections::HashMap<usize, PlacedTileImage>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SpecimenTheaterCacheKey {
+    revision: u64,
+    palette_id: &'static str,
+    selected: Option<usize>,
+    phase: SpecimenPhase,
+    stage_text: String,
+    displayed_count: usize,
+    expected_total: usize,
+    current_glyph: Option<String>,
+    recent_len: usize,
+    scan_boxes: usize,
+    creep_bits: u32,
+    specimen_sha: Option<String>,
 }
 
 /// Lifecycle phase of a live specimen-to-font build in the workspace.
@@ -274,11 +372,13 @@ pub(crate) struct SpecimenIntake {
     displayed_glyphs: std::collections::BTreeSet<String>,
     pub(crate) displayed_count: usize,
     pub(crate) spotlight_queue: std::collections::VecDeque<String>,
+    pub(crate) recent_glyphs: std::collections::VecDeque<String>,
     pub(crate) current_glyph: Option<String>,
     pub(crate) live_sample_chars: String,
     pub(crate) creep_bonus: f32,
     creep_ticks: u8,
     pending_complete: bool,
+    theater_cache: std::cell::RefCell<Option<(SpecimenTheaterCacheKey, Arc<SpecimenTheater>)>>,
 }
 
 impl SpecimenIntake {
@@ -296,11 +396,13 @@ impl SpecimenIntake {
             displayed_glyphs: std::collections::BTreeSet::new(),
             displayed_count: 0,
             spotlight_queue: std::collections::VecDeque::new(),
+            recent_glyphs: std::collections::VecDeque::new(),
             current_glyph: None,
             live_sample_chars: String::new(),
             creep_bonus: 0.0,
             creep_ticks: 0,
             pending_complete: false,
+            theater_cache: std::cell::RefCell::new(None),
         }
     }
 
@@ -1054,7 +1156,7 @@ impl Workspace {
                     return Some(format!("{prefix} \u{00b7} Scanning\u{2026}"));
                 }
                 SpecimenPhase::Ready => {
-                    if let Some(summary) = intake.scan_summary
+                    if let Some(summary) = &intake.scan_summary
                         && summary.detected_lines > 0
                     {
                         if client_name.is_some()
@@ -1141,11 +1243,13 @@ impl Workspace {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
+        let preview_image = decode_specimen_preview_image(&bytes).map(SpecimenPreviewImage);
         self.dropped_specimen = Some(DroppedSpecimen {
             path: path.to_path_buf(),
             width_px,
             height_px,
             sha256,
+            preview_image,
         });
         let mut intake = SpecimenIntake::scanning();
         #[cfg(not(target_arch = "wasm32"))]
@@ -1155,13 +1259,13 @@ impl Workspace {
                 .is_some()
         {
             if let Ok(summary) = runebender::formats::image_trace::scan_specimen_overview(&bytes) {
-                intake.scan_summary = Some(summary);
                 if summary.estimated_glyphs > 0 {
                     intake.expected_total = summary.estimated_glyphs;
                 }
+                intake.scan_summary = Some(summary);
             }
             intake.phase = SpecimenPhase::Ready;
-            intake.stage_text = match intake.scan_summary {
+            intake.stage_text = match &intake.scan_summary {
                 Some(summary) if summary.detected_lines > 0 => format!(
                     "{} lines \u{00b7} ~{} character shapes",
                     summary.detected_lines, summary.estimated_glyphs
@@ -1349,6 +1453,11 @@ impl Workspace {
         intake.displayed_glyphs.insert(glyph_name.to_owned());
         intake.displayed_count = intake.displayed_glyphs.len();
         intake.current_glyph = Some(glyph_name.to_owned());
+        intake.recent_glyphs.retain(|name| name != glyph_name);
+        intake.recent_glyphs.push_front(glyph_name.to_owned());
+        while intake.recent_glyphs.len() > 8 {
+            intake.recent_glyphs.pop_back();
+        }
         intake.creep_bonus = 0.0;
         intake.creep_ticks = 0;
 
@@ -1387,10 +1496,10 @@ impl Workspace {
         if let Some(outcome) = scanned {
             intake.scan_result = None;
             if let Ok(summary) = outcome {
-                intake.scan_summary = Some(summary);
                 if !intake.explicit_expected_total && summary.estimated_glyphs > 0 {
                     intake.expected_total = summary.estimated_glyphs;
                 }
+                intake.scan_summary = Some(summary);
             }
         }
 
@@ -1409,7 +1518,7 @@ impl Workspace {
                 || intake.scan_tick >= 3
             {
                 intake.phase = SpecimenPhase::Ready;
-                intake.stage_text = match intake.scan_summary {
+                intake.stage_text = match &intake.scan_summary {
                     Some(summary) if summary.detected_lines > 0 => format!(
                         "{} lines \u{00b7} ~{} character shapes",
                         summary.detected_lines, summary.estimated_glyphs
@@ -1473,6 +1582,579 @@ impl Workspace {
             }
         }
     }
+
+    /// Whether the overview grid should pin active specimen glyphs ahead of empty punctuation slots.
+    pub(crate) fn specimen_pin_active(&self) -> bool {
+        self.dropped_specimen.is_some() || self.specimen_intake.is_some()
+    }
+
+    /// Cache key component for `filtered_cells` reflecting live specimen pin state.
+    pub(crate) fn specimen_pin_key(&self) -> Option<(usize, usize)> {
+        if !self.specimen_pin_active() {
+            return None;
+        }
+        let intake = self.specimen_intake.as_ref();
+        Some((
+            intake.map_or(0, |state| state.displayed_count),
+            intake.map_or(0, |state| state.populated_all.len()),
+        ))
+    }
+
+    /// Configure the specimen theater phase from the document's drawn glyphs for headless captures.
+    pub(crate) fn configure_specimen_capture_state(
+        &mut self,
+        state: crate::application::env::SpecimenCaptureState,
+    ) {
+        use crate::application::env::SpecimenCaptureState;
+
+        let drawn: Vec<(usize, String, Option<char>)> = self
+            .font
+            .glyphs
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| !entry.outline.elements().is_empty())
+            .map(|(index, entry)| (index, entry.name.clone(), entry.codepoint))
+            .collect();
+
+        let intake = self
+            .specimen_intake
+            .get_or_insert_with(SpecimenIntake::streaming);
+
+        match state {
+            SpecimenCaptureState::Ready => {
+                intake.phase = SpecimenPhase::Ready;
+                intake.populated_all.clear();
+                intake.displayed_glyphs.clear();
+                intake.displayed_count = 0;
+                intake.recent_glyphs.clear();
+                intake.current_glyph = None;
+                intake.live_sample_chars.clear();
+                intake.creep_bonus = 0.0;
+                intake.creep_ticks = 0;
+                intake.pending_complete = false;
+                intake.stage_text = match &intake.scan_summary {
+                    Some(summary) if summary.detected_lines > 0 => format!(
+                        "{} lines \u{00b7} ~{} character shapes",
+                        summary.detected_lines, summary.estimated_glyphs
+                    ),
+                    _ => "Ready \u{2014} run /specimen-to-font in AI chat".into(),
+                };
+            }
+            SpecimenCaptureState::Streaming | SpecimenCaptureState::Complete => {
+                intake.populated_all.clear();
+                intake.displayed_glyphs.clear();
+                intake.recent_glyphs.clear();
+                intake.live_sample_chars.clear();
+                for (_, name, codepoint) in &drawn {
+                    intake.populated_all.insert(name.clone());
+                    intake.displayed_glyphs.insert(name.clone());
+                    if let Some(ch) = *codepoint
+                        && !ch.is_control()
+                        && intake.live_sample_chars.chars().count() < 36
+                        && !intake.live_sample_chars.contains(ch)
+                    {
+                        intake.live_sample_chars.push(ch);
+                    }
+                }
+                intake.displayed_count = drawn.len();
+                let preferred_spotlight = self
+                    .selected
+                    .and_then(|idx| self.font.glyphs.get(idx))
+                    .filter(|entry| !entry.outline.elements().is_empty())
+                    .map(|entry| entry.name.clone())
+                    .or_else(|| {
+                        ["H", "B", "M", "O", "A", "ampersand", "eight", "u", "n", "o"]
+                            .into_iter()
+                            .find(|candidate| drawn.iter().any(|(_, name, _)| name == candidate))
+                            .map(ToOwned::to_owned)
+                    })
+                    .or_else(|| drawn.first().map(|(_, name, _)| name.clone()));
+                if let Some(spotlight) = &preferred_spotlight {
+                    intake.current_glyph = Some(spotlight.clone());
+                    if let Some(index) = self.font.index_of(spotlight) {
+                        self.selected = Some(index);
+                        self.multi_selected = Arc::default();
+                    }
+                }
+                if state == SpecimenCaptureState::Streaming {
+                    intake.phase = SpecimenPhase::Streaming;
+                    if let Some(spotlight) = &preferred_spotlight {
+                        intake.recent_glyphs.push_back(spotlight.clone());
+                    }
+                    for candidate in ["A", "B", "C", "G", "H", "M", "O"] {
+                        if intake.recent_glyphs.len() >= 5 {
+                            break;
+                        }
+                        if drawn.iter().any(|(_, name, _)| name == candidate)
+                            && !intake
+                                .recent_glyphs
+                                .iter()
+                                .any(|existing| existing == candidate)
+                        {
+                            intake.recent_glyphs.push_back(candidate.to_owned());
+                        }
+                    }
+                    for (_, name, _) in &drawn {
+                        if intake.recent_glyphs.len() >= 5 {
+                            break;
+                        }
+                        if !intake.recent_glyphs.iter().any(|existing| existing == name) {
+                            intake.recent_glyphs.push_back(name.clone());
+                        }
+                    }
+                    let expected = intake.expected_total.max(drawn.len());
+                    intake.stage_text = format!(
+                        "Streaming traced glyphs live\u{2026} ({} / {expected})",
+                        drawn.len()
+                    );
+                } else {
+                    intake.phase = SpecimenPhase::Complete;
+                    intake.expected_total = drawn.len().max(1);
+                    intake.explicit_expected_total = true;
+                    intake.stage_text = format!(
+                        "Built {} glyphs \u{2014} review purple drafts & Save As",
+                        drawn.len()
+                    );
+                }
+                intake.creep_bonus = 0.0;
+                intake.creep_ticks = 0;
+                intake.pending_complete = false;
+                intake.theater_cache.borrow_mut().take();
+            }
+        }
+    }
+
+    /// Build or return the cached Specimen Theater snapshot for the overview glyph grid.
+    pub(crate) fn specimen_theater(&self) -> Option<Arc<SpecimenTheater>> {
+        if !self.specimen_pin_active() {
+            return None;
+        }
+        let intake = self.specimen_intake.as_ref();
+        let phase = intake.map_or(SpecimenPhase::Ready, |state| state.phase);
+        let stage_text = intake
+            .map(|state| state.stage_text.clone())
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| match phase {
+                SpecimenPhase::Scanning => "Reading specimen raster\u{2026}".into(),
+                SpecimenPhase::Ready => "Ready \u{2014} run /specimen-to-font in AI chat".into(),
+                SpecimenPhase::Streaming => "Streaming traced glyphs live\u{2026}".into(),
+                SpecimenPhase::Complete => "Specimen build complete".into(),
+            });
+        let displayed_count = intake.map_or(0, |state| state.displayed_count);
+        let expected_total =
+            intake.map_or(26, |state| state.expected_total.max(state.displayed_count));
+        let key = SpecimenTheaterCacheKey {
+            revision: self.font.project.document_revision(),
+            palette_id: self.palette.id,
+            selected: self.selected,
+            phase,
+            stage_text: stage_text.clone(),
+            displayed_count,
+            expected_total,
+            current_glyph: intake.and_then(|state| state.current_glyph.clone()),
+            recent_len: intake.map_or(0, |state| state.recent_glyphs.len()),
+            scan_boxes: intake
+                .and_then(|state| state.scan_summary.as_ref())
+                .map_or(0, |summary| summary.char_boxes.len()),
+            creep_bits: intake.map_or(0, |state| state.creep_bonus.to_bits()),
+            specimen_sha: self
+                .dropped_specimen
+                .as_ref()
+                .map(|specimen| specimen.sha256.clone()),
+        };
+        if let Some(intake) = intake
+            && let Some((cached_key, cached_value)) = intake.theater_cache.borrow().as_ref()
+            && *cached_key == key
+        {
+            return Some(Arc::clone(cached_value));
+        }
+
+        let metrics = self.font.font_info().metrics.resolved();
+        let source = self.font.project.source_id(self.font.active());
+        let spotlight_index = intake
+            .and_then(|state| state.current_glyph.as_deref())
+            .and_then(|name| self.font.index_of(name))
+            .filter(|&idx| {
+                self.font
+                    .glyphs
+                    .get(idx)
+                    .is_some_and(|entry| !entry.outline.elements().is_empty())
+            })
+            .or_else(|| {
+                self.selected.filter(|&idx| {
+                    self.font
+                        .glyphs
+                        .get(idx)
+                        .is_some_and(|entry| !entry.outline.elements().is_empty())
+                })
+            })
+            .or_else(|| {
+                intake.and_then(|state| {
+                    state.recent_glyphs.iter().find_map(|name| {
+                        self.font.index_of(name).filter(|&idx| {
+                            self.font
+                                .glyphs
+                                .get(idx)
+                                .is_some_and(|entry| !entry.outline.elements().is_empty())
+                        })
+                    })
+                })
+            })
+            .or_else(|| {
+                if displayed_count == 0 {
+                    None
+                } else {
+                    self.font
+                        .glyphs
+                        .iter()
+                        .position(|entry| !entry.outline.elements().is_empty())
+                }
+            });
+
+        let spotlight = spotlight_index.and_then(|glyph_index| {
+            let entry = self.font.glyphs.get(glyph_index)?;
+            let mut point_count = 0_usize;
+            let mut contour_count = 0_usize;
+            let mut underlay = None;
+            if let Some(address) = self.font.active_layer_address(&entry.name)
+                && let Some(layer) = self
+                    .font
+                    .project
+                    .document_layer(&entry.name, &address.layer)
+            {
+                for contour in layer.contours() {
+                    contour_count += 1;
+                    point_count += contour.points().count();
+                }
+                if let (Some(source_id), Some(layer_img)) = (source, layer.image())
+                    && let Some(bytes) = self
+                        .font
+                        .project
+                        .document_source_image(source_id, layer_img.file_name())
+                {
+                    underlay = decode_layer_underlay_image(
+                        &bytes,
+                        layer_img.transform(),
+                        self.palette.opacity.sketch,
+                    );
+                }
+            }
+            Some(SpecimenSpotlight {
+                glyph_index,
+                name: Arc::from(entry.name.as_str()),
+                codepoint: entry.codepoint,
+                outline: entry.outline.clone(),
+                advance: entry.advance,
+                point_count,
+                contour_count,
+                underlay,
+                ascender: metrics.ascender,
+                cap_height: metrics.cap_height,
+                x_height: metrics.x_height,
+                descender: metrics.descender,
+                upm: metrics.units_per_em,
+            })
+        });
+
+        let mut recent_indices = std::collections::HashSet::new();
+        if let Some(intake) = intake {
+            for name in &intake.recent_glyphs {
+                if let Some(idx) = self.font.index_of(name) {
+                    recent_indices.insert(idx);
+                }
+            }
+        }
+
+        // Decode whisper-soft grayscale underlays only for active streaming wave cards so
+        // fresh glyphs visibly materialize from the scan while finished grids stay crisp.
+        let mut cell_underlays = std::collections::HashMap::new();
+        if phase == SpecimenPhase::Streaming
+            && let Some(source_id) = source
+        {
+            for &idx in &recent_indices {
+                let Some(entry) = self.font.glyphs.get(idx) else {
+                    continue;
+                };
+                if entry.outline.elements().is_empty() {
+                    continue;
+                }
+                let Some(address) = self.font.active_layer_address(&entry.name) else {
+                    continue;
+                };
+                let Some(layer) = self
+                    .font
+                    .project
+                    .document_layer(&entry.name, &address.layer)
+                else {
+                    continue;
+                };
+                let Some(layer_img) = layer.image() else {
+                    continue;
+                };
+                let Some(bytes) = self
+                    .font
+                    .project
+                    .document_source_image(source_id, layer_img.file_name())
+                else {
+                    continue;
+                };
+                if let Some(placed) = decode_layer_underlay_image(
+                    &bytes,
+                    layer_img.transform(),
+                    self.palette.opacity.faint_overlay,
+                ) {
+                    cell_underlays.insert(idx, placed);
+                }
+            }
+        }
+
+        let preview_glyphs =
+            self.specimen_live_preview_glyphs(spotlight_index, metrics.units_per_em);
+        let file_name: Arc<str> = self
+            .dropped_specimen
+            .as_ref()
+            .and_then(|specimen| specimen.path.file_name())
+            .map(|name| Arc::from(name.to_string_lossy().as_ref()))
+            .unwrap_or_else(|| Arc::from("Specimen"));
+
+        let theater = Arc::new(SpecimenTheater {
+            file_name,
+            phase,
+            stage_text: Arc::from(stage_text.as_str()),
+            progress_fraction: intake.map_or(0.0, SpecimenIntake::progress_fraction),
+            displayed_count,
+            expected_total,
+            image: self
+                .dropped_specimen
+                .as_ref()
+                .and_then(|specimen| specimen.preview_image.as_ref())
+                .map(|preview| preview.0.clone()),
+            image_width_px: self
+                .dropped_specimen
+                .as_ref()
+                .map_or(0, |specimen| specimen.width_px),
+            image_height_px: self
+                .dropped_specimen
+                .as_ref()
+                .map_or(0, |specimen| specimen.height_px),
+            scan_summary: intake.and_then(|state| state.scan_summary.clone()),
+            spotlight,
+            preview_glyphs,
+            preview_upm: metrics.units_per_em,
+            preview_ascender: metrics.ascender,
+            preview_descender: metrics.descender,
+            recent_indices,
+            cell_underlays,
+        });
+
+        if let Some(intake) = intake {
+            *intake.theater_cache.borrow_mut() = Some((key, Arc::clone(&theater)));
+        }
+        Some(theater)
+    }
+
+    fn specimen_live_preview_glyphs(
+        &self,
+        spotlight_index: Option<usize>,
+        upm: f64,
+    ) -> Vec<SpecimenPreviewGlyph> {
+        let mut by_char: std::collections::HashMap<char, usize> = std::collections::HashMap::new();
+        for (idx, entry) in self.font.glyphs.iter().enumerate() {
+            if entry.outline.elements().is_empty() {
+                continue;
+            }
+            if let Some(ch) = entry.codepoint {
+                by_char.entry(ch).or_insert(idx);
+            }
+        }
+        if by_char.is_empty() {
+            return Vec::new();
+        }
+        let can_spell = |word: &str| {
+            word.chars()
+                .all(|ch| ch == ' ' || by_char.contains_key(&ch))
+        };
+
+        let mut phrase = String::new();
+        let family = self
+            .font
+            .font_info()
+            .names
+            .family_name
+            .as_deref()
+            .unwrap_or_default()
+            .trim();
+        if !family.is_empty()
+            && !family.eq_ignore_ascii_case("untitled")
+            && family.chars().count() >= 3
+            && can_spell(family)
+        {
+            phrase.push_str(family);
+            if can_spell("1904") && family.eq_ignore_ascii_case("toteninsel") {
+                phrase.push_str(" 1904");
+            }
+        }
+
+        for candidate in [
+            "Hamburgefonstiv",
+            "Handgloves",
+            "Adhesion",
+            "Nonagon",
+            "Noon",
+            "HOnon",
+            "OHon",
+            "HOn",
+        ] {
+            if can_spell(candidate) && !phrase.contains(candidate) {
+                let needed = candidate.chars().count() + usize::from(!phrase.is_empty());
+                if phrase.chars().count() + needed <= 28 {
+                    if !phrase.is_empty() {
+                        phrase.push(' ');
+                    }
+                    phrase.push_str(candidate);
+                }
+            }
+        }
+
+        // Fill remaining capacity with drawn uppercase, lowercase, digits, and ampersand so
+        // every streaming micro-wave visibly extends the live typewriter strip.
+        let mut ordered: Vec<char> = by_char.keys().copied().collect();
+        ordered.sort_by_key(|&ch| {
+            let group = if ch.is_ascii_uppercase() {
+                0_u8
+            } else if ch.is_ascii_lowercase() {
+                1
+            } else if ch.is_ascii_digit() {
+                2
+            } else if ch == '&' {
+                3
+            } else {
+                4
+            };
+            (group, ch as u32)
+        });
+        if phrase.is_empty() {
+            for ch in ordered.into_iter().take(24) {
+                phrase.push(ch);
+            }
+        } else if phrase.chars().count() < 18 {
+            let mut extras = String::new();
+            for ch in ordered {
+                if !phrase.contains(ch) && !extras.contains(ch) {
+                    extras.push(ch);
+                    if phrase.chars().count() + 1 + extras.chars().count() >= 24 {
+                        break;
+                    }
+                }
+            }
+            if !extras.is_empty() {
+                phrase.push(' ');
+                phrase.push_str(&extras);
+            }
+        }
+
+        let space_advance = self
+            .font
+            .index_of("space")
+            .and_then(|idx| self.font.glyphs.get(idx))
+            .map(|entry| entry.advance)
+            .filter(|&adv| adv > 0.0)
+            .unwrap_or(upm * 0.28);
+
+        let mut out = Vec::with_capacity(phrase.chars().count());
+        for ch in phrase.chars() {
+            if ch == ' ' {
+                out.push(SpecimenPreviewGlyph {
+                    outline: Arc::new(kurbo::BezPath::new()),
+                    advance: space_advance,
+                    is_spotlight: false,
+                });
+            } else if let Some(&idx) = by_char.get(&ch) {
+                let entry = &self.font.glyphs[idx];
+                out.push(SpecimenPreviewGlyph {
+                    outline: entry.outline.clone(),
+                    advance: if entry.advance > 0.0 {
+                        entry.advance
+                    } else {
+                        upm * 0.6
+                    },
+                    is_spotlight: spotlight_index == Some(idx),
+                });
+            }
+        }
+        out
+    }
+}
+
+/// Decode a dropped specimen raster into a GPU/CPU-ready preview texture (capped to 1600 px).
+fn decode_specimen_preview_image(bytes: &[u8]) -> Option<masonry::peniko::ImageData> {
+    use masonry::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+
+    const MAX_PREVIEW_EDGE: u32 = 1_600;
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let (w, h) = (decoded.width(), decoded.height());
+    let resized = if w.max(h) > MAX_PREVIEW_EDGE {
+        let ratio = f64::from(MAX_PREVIEW_EDGE) / f64::from(w.max(h));
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped positive resized image dimensions"
+        )]
+        let nw = ((f64::from(w) * ratio).round().max(1.0)) as u32;
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped positive resized image dimensions"
+        )]
+        let nh = ((f64::from(h) * ratio).round().max(1.0)) as u32;
+        decoded.resize_exact(nw, nh, image::imageops::FilterType::Triangle)
+    } else {
+        decoded
+    };
+    let rgba = resized.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some(ImageData {
+        data: Blob::new(Arc::new(rgba.into_raw())),
+        format: ImageFormat::Rgba8,
+        alpha_type: ImageAlphaType::Alpha,
+        width,
+        height,
+    })
+}
+
+/// Decode a glyph `LayerImage` crop at the requested theme opacity for Spotlight / card previews.
+fn decode_layer_underlay_image(
+    bytes: &[u8],
+    transform: kurbo::Affine,
+    opacity: f32,
+) -> Option<PlacedTileImage> {
+    use masonry::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
+
+    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    let mut pixels = rgba.into_raw();
+    let scale = opacity.clamp(0.0, 1.0);
+    for px in pixels.as_chunks_mut::<4>().0 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to byte range 0..=255"
+        )]
+        {
+            px[3] = (f32::from(px[3]) * scale).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    let flip = kurbo::Affine::new([1.0, 0.0, 0.0, -1.0, 0.0, f64::from(height)]);
+    Some(PlacedTileImage {
+        data: ImageData {
+            data: Blob::new(Arc::new(pixels)),
+            format: ImageFormat::Rgba8,
+            alpha_type: ImageAlphaType::Alpha,
+            width,
+            height,
+        },
+        to_glyph: transform * flip,
+    })
 }
 
 /// The window's document boundary.

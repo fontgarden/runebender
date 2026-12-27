@@ -38,6 +38,9 @@ pub(crate) fn run(
     // on worker threads.
     CompileMode::set_current(options.compile_mode);
     let mut app = AppState::open(path);
+    if path.is_none() && options.specimen.is_some() && app.workspace.is_none() {
+        app.dispatch(crate::application::command::AppAction::NewFont);
+    }
     // RUNEBENDER_GLYPH=<name> starts in the editor on that glyph, so
     // a headless screenshot reaches edit mode without clicks.
     if let Some(workspace) = app.workspace.as_mut() {

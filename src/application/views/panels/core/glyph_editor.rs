@@ -29,7 +29,8 @@ pub(crate) fn overview(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 GridEvent::Open(i) => app.open_glyph(i),
             },
         )
-        .axis_preview(&app.axis_preview, app.font.project.document_revision()),
+        .axis_preview(&app.axis_preview, app.font.project.document_revision())
+        .specimen_theater(app.specimen_theater()),
     )
 }
 

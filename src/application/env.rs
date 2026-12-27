@@ -315,6 +315,16 @@ pub(crate) const VARIABLES: &[Variable] = &[
         "<1|path>",
         "In a window, record frame times without a change of pacing: `1` writes to stderr, a path replaces that file, and the footer shows the last second.",
     ),
+    variable(
+        "RUNEBENDER_SPECIMEN",
+        "<path>",
+        "Attach this raster specimen image at launch, as if dropped onto the Glyph Grid.",
+    ),
+    variable(
+        "RUNEBENDER_SPECIMEN_STATE",
+        "<ready|streaming|complete>",
+        "In a capture with `RUNEBENDER_SPECIMEN`, set the specimen theater stage from the document's drawn glyphs.",
+    ),
 ];
 
 /// Where one headless capture goes and how large it is.
@@ -369,6 +379,17 @@ pub(crate) enum ChatSample {
     Busy,
     /// `models`: the exchange, with the model list open.
     Models,
+}
+
+/// The specimen theater stage applied in a capture with `RUNEBENDER_SPECIMEN`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpecimenCaptureState {
+    /// `ready`: immediately after dropping the specimen sheet, before glyphs stream in.
+    Ready,
+    /// `streaming`: mid-stream with drawn glyphs highlighted as active waves.
+    Streaming,
+    /// `complete`: finished specimen build with all drawn glyphs complete.
+    Complete,
 }
 
 /// Where the editor compiles a font for the proof strip and the reading proof.
@@ -519,6 +540,10 @@ pub(crate) struct LaunchOptions {
     pub(crate) in_window_menu: bool,
     /// The title of the in-window menu to open.
     pub(crate) menu_open: Option<String>,
+    /// A raster specimen image to attach at launch, as if dropped onto the Glyph Grid.
+    pub(crate) specimen: Option<PathBuf>,
+    /// In a capture with `RUNEBENDER_SPECIMEN`, the specimen theater phase to present.
+    pub(crate) specimen_state: Option<SpecimenCaptureState>,
 }
 
 /// A source of variable values: the process environment, or a table in a test.
@@ -763,6 +788,16 @@ impl LaunchOptions {
             nodes_content_fixture: variables.is_set("RUNEBENDER_NODES_CONTENT_FIXTURE"),
             in_window_menu: variables.text("RUNEBENDER_IN_WINDOW_MENU").is_some(),
             menu_open: variables.text("RUNEBENDER_MENU_OPEN"),
+            specimen: variables
+                .os("RUNEBENDER_SPECIMEN")
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from),
+            specimen_state: match variables.text("RUNEBENDER_SPECIMEN_STATE").as_deref() {
+                Some("ready") => Some(SpecimenCaptureState::Ready),
+                Some("streaming") => Some(SpecimenCaptureState::Streaming),
+                Some("complete") => Some(SpecimenCaptureState::Complete),
+                _ => None,
+            },
         }
     }
 }

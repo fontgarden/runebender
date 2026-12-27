@@ -20,7 +20,9 @@ impl Workspace {
     pub(crate) fn filtered_cells(&self) -> Arc<Vec<Cell>> {
         // The common unfiltered view can share the existing immutable cells.
         // This also lets the grid skip comparing an unchanged cell list.
-        if self.filters.filter.is_empty()
+        let specimen_pin = self.specimen_pin_key();
+        if specimen_pin.is_none()
+            && self.filters.filter.is_empty()
             && self.filters.sel == Sel::Category(GlyphCategory::All)
             && self.filters.sort == Sort::Name
         {
@@ -35,6 +37,7 @@ impl Workspace {
             regex: self.filters.search_regex,
             mode: self.filters.search_mode,
             case: self.filters.search_case,
+            specimen_pin,
         };
         if let Some((last, cells)) = self.filters.filtered.borrow().as_ref()
             && last.cells_are(&key)
@@ -126,6 +129,37 @@ impl Workspace {
                     &filter.id,
                 )
                 .unwrap_or(false)
+            });
+        }
+        // During a live specimen-to-font build, keep populated glyphs and uppercase/lowercase
+        // letter slots pinned at the top of the overview grid so streaming waves appear right
+        // under the Specimen Theater instead of hidden below empty punctuation rows.
+        if specimen_pin.is_some()
+            && self.filters.filter.is_empty()
+            && self.filters.sel == Sel::Category(GlyphCategory::All)
+            && self.filters.sort == Sort::Name
+        {
+            let intake = self.specimen_intake.as_ref();
+            out.sort_by_key(|cell| {
+                let populated = !cell.outline.elements().is_empty()
+                    || intake.is_some_and(|state| state.populated_all.contains(cell.name.as_ref()));
+                let tier = if populated {
+                    0_u8
+                } else if cell.codepoint.is_some_and(|ch| ch.is_ascii_alphanumeric()) {
+                    1
+                } else {
+                    2
+                };
+                let script_group = match cell.codepoint {
+                    Some(ch) if ch.is_ascii_uppercase() => 0_u8,
+                    Some(ch) if ch.is_ascii_lowercase() => 1,
+                    Some(ch) if ch.is_ascii_digit() => 2,
+                    Some('&') => 3,
+                    Some(_) => 4,
+                    None => 5,
+                };
+                let cp_rank = cell.codepoint.map_or(u32::MAX, u32::from);
+                (tier, script_group, cp_rank, cell.index)
             });
         }
         let out = Arc::new(out);
@@ -906,6 +940,73 @@ mod tests {
             ordered,
             vec!["alef-ar", "beh-ar.init", "A", "B"],
             "GF Arabic Core leads with Arabic glyphs ahead of shared ASCII"
+        );
+    }
+
+    #[test]
+    fn specimen_pin_puts_populated_glyphs_and_letters_first() {
+        use runebender::font::project::{Project, SourceInput};
+
+        let mut font = norad::Font::new();
+        for (name, cp) in [
+            ("space", Some(' ')),
+            ("exclam", Some('!')),
+            ("A", Some('A')),
+            ("H", Some('H')),
+            ("n", Some('n')),
+        ] {
+            let mut glyph = norad::Glyph::new(name);
+            if let Some(ch) = cp {
+                glyph.codepoints.insert(ch);
+            }
+            if name == "H" || name == "n" {
+                glyph.contours.push(norad::Contour::new(
+                    vec![
+                        norad::ContourPoint::new(
+                            0.0,
+                            0.0,
+                            norad::PointType::Line,
+                            false,
+                            None,
+                            None,
+                        ),
+                        norad::ContourPoint::new(
+                            100.0,
+                            0.0,
+                            norad::PointType::Line,
+                            false,
+                            None,
+                            None,
+                        ),
+                        norad::ContourPoint::new(
+                            100.0,
+                            500.0,
+                            norad::PointType::Line,
+                            false,
+                            None,
+                            None,
+                        ),
+                    ],
+                    None,
+                ));
+            }
+            font.default_layer_mut().insert_glyph(glyph);
+        }
+        let project = Project::from_source(SourceInput::from_font(font, "SpecimenPin.ufo".into()))
+            .expect("valid specimen pin fixture");
+        let mut app = Workspace::from_model(model::FontModel::from_project(project)).unwrap();
+
+        let mut intake = crate::application::state::workspace::SpecimenIntake::streaming();
+        intake.populated_all.insert("H".into());
+        intake.populated_all.insert("n".into());
+        app.specimen_intake = Some(intake);
+
+        let cells = app.filtered_cells();
+        let ordered: Vec<&str> = cells.iter().map(|cell| cell.name.as_ref()).collect();
+        assert_eq!(
+            ordered,
+            vec!["H", "n", "A", "space", "exclam"],
+            "populated specimen glyphs come first, followed by unpopulated letters ahead of punctuation"
         );
     }
 }

@@ -47,16 +47,30 @@ fn specimen_section(app: &Workspace) -> Option<Group> {
         _ => format!("{displayed} / {expected} glyphs"),
     };
 
+    let mut kv_rows = vec![
+        (source_key.into(), source_value),
+        ("Progress".into(), progress_value),
+    ];
+    if let Some(summary) = intake.and_then(|state| state.scan_summary.as_ref())
+        && summary.detected_lines > 0
+        && matches!(phase, SpecimenPhase::Streaming | SpecimenPhase::Complete)
+    {
+        kv_rows.push((
+            "Detected".into(),
+            format!(
+                "{} lines \u{00b7} ~{} shapes",
+                summary.detected_lines, summary.estimated_glyphs
+            ),
+        ));
+    }
+    kv_rows.push(("Standard".into(), app.standard.name().into()));
+
     let mut rows = vec![
         Row::Status {
             text: status_headline,
             fraction: Some(progress_fraction),
         },
-        Row::KeyValue(vec![
-            (source_key.into(), source_value),
-            ("Progress".into(), progress_value),
-            ("Standard".into(), app.standard.name().into()),
-        ]),
+        Row::KeyValue(kv_rows),
     ];
     if let Some(sample) = intake
         .map(|state| state.live_sample_chars.as_str())
