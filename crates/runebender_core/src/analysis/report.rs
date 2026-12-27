@@ -5,7 +5,10 @@
 //! continuity, grid fit, mark state, and point-structure compatibility with
 //! the other sources. Everything here reads; nothing changes a font.
 
-use kurbo::Shape as _;
+use std::io::Cursor;
+
+use image::ImageReader;
+use kurbo::{Affine, BezPath, CubicBez, PathEl, Point, Shape as _};
 use serde_json::{Value, json};
 
 use crate::analysis::{
@@ -22,6 +25,19 @@ use crate::outline::glyph_paths;
 
 /// The grids reported for every contour point, coarsest first.
 const GRIDS: [i64; 3] = [8, 4, 2];
+const MAX_HANDLE_HEALTH_ENTRIES: usize = 32;
+const COLLAPSED_HANDLE_RATIO_LIMIT: f64 = 3.5;
+const SHORT_HANDLE_CHORD_MIN: f64 = 24.0;
+const MIN_HANDLE_OVER_CHORD_LIMIT: f64 = 0.12;
+const BUNCHED_CONTOUR_MIN_DIM: f64 = 80.0;
+const BUNCHED_CHORD_LARGE: f64 = 21.0;
+const BUNCHED_CHORD_SMALL: f64 = 12.0;
+const MAX_UNDERLAY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_UNDERLAY_PIXELS: u64 = 4_194_304;
+const UNDERLAY_BOUNDARY_ERROR_THRESHOLD: f64 = 12.0;
+const MAX_UNDERLAY_MISMATCH_SEGMENTS: usize = 12;
+const UNDERLAY_IOU_MISMATCH_THRESHOLD: u32 = 920;
+const UNDERLAY_SAMPLE_TS: [f64; 5] = [0.15, 0.3, 0.5, 0.7, 0.85];
 
 /// Review one glyph of a live project: its own numbers, plus how its point
 /// structure compares with the same glyph in every other source.
@@ -75,6 +91,11 @@ pub fn analyze_project_glyph_with_width(
         layer: selected,
     });
     add_width_report(&mut result, project, source, path.as_ref().ok(), query);
+    if let Ok(path) = path.as_ref()
+        && let Some(fit) = analyze_underlay_fit(project, source, view, path)
+    {
+        result["underlay_fit"] = fit;
+    }
     result["sources"] = json!(compare_with_other_sources(project, source, name, view));
     Ok(result)
 }
@@ -123,6 +144,11 @@ pub fn analyze_experiment_glyph_with_width(
         path.as_ref().ok(),
         query,
     );
+    if let Ok(path) = path.as_ref()
+        && let Some(fit) = analyze_underlay_fit(project, experiment.root, view, path)
+    {
+        result["underlay_fit"] = fit;
+    }
     result["sources"] = json!(compare_with_other_sources(
         project,
         experiment.root,
@@ -136,7 +162,7 @@ fn add_width_report(
     result: &mut Value,
     project: &Project,
     source: SourceId,
-    path: Option<&kurbo::BezPath>,
+    path: Option<&BezPath>,
     query: thickness::WidthQuery,
 ) {
     let report = path
@@ -216,6 +242,11 @@ pub fn analyze_project_font(
     let mut off_grid = Vec::<(usize, usize, String)>::new();
     let mut width_off_8 = Vec::<String>::new();
     let mut joins = Vec::<(usize, usize, String)>::new();
+    let mut glyphs_with_collapsed = 0_usize;
+    let mut glyphs_with_bunched = 0_usize;
+    let mut handle_issues = Vec::<(usize, usize, String)>::new();
+    let mut glyphs_with_underlay = 0_usize;
+    let mut underlay_mismatches = Vec::<UnderlayMismatchSummary>::new();
     let mut stems = [Vec::<(i64, String)>::new(), Vec::new(), Vec::new()];
     let others: Vec<_> = project
         .document_sources()
@@ -269,6 +300,42 @@ pub fn analyze_project_font(
         if kink + g1 > 0 {
             joins.push((kink, g1, name.to_owned()));
         }
+        let collapsed = count(&["handle_health", "collapsed_count"]);
+        let bunched = count(&["handle_health", "bunched_count"]);
+        if collapsed > 0 {
+            glyphs_with_collapsed += 1;
+        }
+        if bunched > 0 {
+            glyphs_with_bunched += 1;
+        }
+        if collapsed + bunched > 0 {
+            handle_issues.push((collapsed, bunched, name.to_owned()));
+        }
+        if layer.image().is_some()
+            && let Ok(path) = project.document_layer_path(&GlyphLayerAddress {
+                glyph: name.to_owned(),
+                layer: default.clone(),
+            })
+            && let Some(fit) = analyze_underlay_fit(project, source, layer, &path)
+        {
+            glyphs_with_underlay += 1;
+            let iou_permille = fit["iou_permille"].as_u64().unwrap_or(1000);
+            let max_boundary_error_units = fit["max_boundary_error_units"].as_f64().unwrap_or(0.0);
+            let mismatch_segments = fit["mismatch_segments"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            if !mismatch_segments.is_empty()
+                || iou_permille < u64::from(UNDERLAY_IOU_MISMATCH_THRESHOLD)
+            {
+                underlay_mismatches.push(UnderlayMismatchSummary {
+                    glyph: name.to_owned(),
+                    iou_permille,
+                    max_boundary_error_units,
+                    mismatch_segments,
+                });
+            }
+        }
         if let Some(stem) = report["stem"].as_i64().filter(|stem| *stem > 0) {
             let group = match layer.codepoints().next() {
                 Some(c) if c.is_uppercase() => 0,
@@ -291,6 +358,18 @@ pub fn analyze_project_font(
 
     off_grid.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.2.cmp(&b.2)));
     joins.sort_by(|a, b| (b.0 + b.1).cmp(&(a.0 + a.1)).then_with(|| a.2.cmp(&b.2)));
+    handle_issues.sort_by(|a, b| {
+        (b.0 + b.1)
+            .cmp(&(a.0 + a.1))
+            .then_with(|| b.0.cmp(&a.0))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    underlay_mismatches.sort_by(|a, b| {
+        b.max_boundary_error_units
+            .total_cmp(&a.max_boundary_error_units)
+            .then_with(|| a.iou_permille.cmp(&b.iou_permille))
+            .then_with(|| a.glyph.cmp(&b.glyph))
+    });
     let stem_groups: Vec<Value> = ["uppercase", "lowercase", "other"]
         .iter()
         .zip(stems.iter_mut())
@@ -354,6 +433,29 @@ pub fn analyze_project_font(
             "glyphs_with_issues": joins.len(),
             "worst": joins.iter().take(limit).map(|(kink, g1, name)| {
                 json!({"glyph": name, "kink": kink, "g1": g1})
+            }).collect::<Vec<_>>(),
+        },
+        "handle_health": {
+            "glyphs_with_collapsed_handles": glyphs_with_collapsed,
+            "glyphs_with_bunched_nodes": glyphs_with_bunched,
+            "worst": handle_issues.iter().take(limit).map(|(collapsed, bunched, name)| {
+                json!({
+                    "glyph": name,
+                    "collapsed_handles": collapsed,
+                    "bunched_smooth_nodes": bunched,
+                })
+            }).collect::<Vec<_>>(),
+        },
+        "underlay_fit": {
+            "glyphs_with_underlay": glyphs_with_underlay,
+            "glyphs_with_mismatch": underlay_mismatches.len(),
+            "worst": underlay_mismatches.iter().take(limit).map(|entry| {
+                json!({
+                    "glyph": entry.glyph,
+                    "iou_permille": entry.iou_permille,
+                    "max_boundary_error_units": round_1(entry.max_boundary_error_units),
+                    "mismatch_segments": entry.mismatch_segments,
+                })
             }).collect::<Vec<_>>(),
         },
         "stems": stem_groups,
@@ -429,7 +531,7 @@ fn layer_summary(layer: LayerView<'_>, cubics: &[Vec<curve::Cubic>]) -> Value {
         .iter()
         .filter(|m| matches!(m.kind, MeasureKind::Horizontal | MeasureKind::Vertical))
         .map(|m| {
-            let midpoint = kurbo::Point::new((m.a.x + m.b.x) / 2.0, (m.a.y + m.b.y) / 2.0);
+            let midpoint = Point::new((m.a.x + m.b.x) / 2.0, (m.a.y + m.b.y) / 2.0);
             json!({
                 "axis": if m.kind == MeasureKind::Horizontal { "horizontal" } else { "vertical" },
                 "length": m.length,
@@ -485,7 +587,6 @@ fn layer_summary(layer: LayerView<'_>, cubics: &[Vec<curve::Cubic>]) -> Value {
     let width = layer.width();
     let bounds = (!filled.is_empty()).then(|| {
         let b = filled.bounding_box();
-        let round_1 = |v: f64| (v * 10.0).round() / 10.0;
         [round_1(b.x0), round_1(b.y0), round_1(b.x1), round_1(b.y1)]
     });
     let short_line_segments = filled
@@ -497,6 +598,7 @@ fn layer_summary(layer: LayerView<'_>, cubics: &[Vec<curve::Cubic>]) -> Value {
             })
         })
         .count();
+    let handle_health = analyze_handle_health(cubics);
     json!({
         "width": width,
         "width_on_8": integer_units(width).is_some_and(|w| w % 8 == 0),
@@ -521,10 +623,632 @@ fn layer_summary(layer: LayerView<'_>, cubics: &[Vec<curve::Cubic>]) -> Value {
             "g3": count(GLevel::G3),
             "issues": issues,
         },
+        "handle_health": handle_health,
         "grid": grid,
         "mark": layer.mark_label().ok().flatten(),
         "mark_color": layer.mark_color().ok().flatten().map(|c| [c.red, c.green, c.blue, c.alpha]),
     })
+}
+
+struct CollapsedHandle {
+    contour: usize,
+    segment: usize,
+    at: Point,
+    handle_ratio: f64,
+    min_handle_over_chord: f64,
+}
+
+struct BunchedSmoothNode {
+    contour: usize,
+    segment: usize,
+    from: Point,
+    to: Point,
+    chord: f64,
+}
+
+struct UnderlayMismatchSummary {
+    glyph: String,
+    iou_permille: u64,
+    max_boundary_error_units: f64,
+    mismatch_segments: Vec<Value>,
+}
+
+struct MismatchSegment {
+    contour: usize,
+    segment: usize,
+    at: Point,
+    error_units: f64,
+}
+
+fn record_collapsed_handle(
+    collapsed: &mut Vec<CollapsedHandle>,
+    contour: usize,
+    segment: usize,
+    at: Point,
+    prefer_segment: bool,
+    handle_ratio: f64,
+    min_handle_over_chord: f64,
+) {
+    if let Some(existing) = collapsed
+        .iter_mut()
+        .find(|entry| entry.contour == contour && entry.at.distance(at) < 0.01)
+    {
+        if prefer_segment {
+            existing.segment = segment;
+        }
+        existing.handle_ratio = existing.handle_ratio.max(handle_ratio);
+        existing.min_handle_over_chord = existing.min_handle_over_chord.min(min_handle_over_chord);
+        return;
+    }
+    collapsed.push(CollapsedHandle {
+        contour,
+        segment,
+        at,
+        handle_ratio,
+        min_handle_over_chord,
+    });
+}
+
+fn analyze_handle_health(cubics: &[Vec<curve::Cubic>]) -> Value {
+    let mut collapsed = Vec::<CollapsedHandle>::new();
+    let mut bunched = Vec::<BunchedSmoothNode>::new();
+
+    for (contour_idx, segments) in cubics.iter().enumerate() {
+        let n = segments.len();
+        if n == 0 {
+            continue;
+        }
+        let mut bbox = CubicBez::new(
+            segments[0].p0,
+            segments[0].p1,
+            segments[0].p2,
+            segments[0].p3,
+        )
+        .bounding_box();
+        for seg in &segments[1..] {
+            bbox = bbox.union(CubicBez::new(seg.p0, seg.p1, seg.p2, seg.p3).bounding_box());
+        }
+        let max_dim = bbox.width().max(bbox.height());
+        let bunched_threshold = if max_dim >= BUNCHED_CONTOUR_MIN_DIM {
+            BUNCHED_CHORD_LARGE
+        } else {
+            BUNCHED_CHORD_SMALL
+        };
+
+        for (seg_idx, seg) in segments.iter().enumerate() {
+            let prev = &segments[(seg_idx + n - 1) % n];
+            let next = &segments[(seg_idx + 1) % n];
+            let joined_prev = prev.p3.distance(seg.p0) < 0.01;
+            let joined_next = seg.p3.distance(next.p0) < 0.01;
+
+            if joined_prev && seg.start_smooth && !prev.straight && !seg.straight {
+                let l_in = prev.p3.distance(prev.p2);
+                let l_out = seg.p1.distance(seg.p0);
+                let ratio = l_in.max(l_out) / l_in.min(l_out).max(0.5);
+                if ratio > COLLAPSED_HANDLE_RATIO_LIMIT {
+                    let prev_chord = prev.p0.distance(prev.p3);
+                    let seg_chord = seg.p0.distance(seg.p3);
+                    let rel_in = if prev_chord > 1e-9 {
+                        l_in / prev_chord
+                    } else {
+                        1.0
+                    };
+                    let rel_out = if seg_chord > 1e-9 {
+                        l_out / seg_chord
+                    } else {
+                        1.0
+                    };
+                    record_collapsed_handle(
+                        &mut collapsed,
+                        contour_idx,
+                        seg_idx,
+                        seg.p0,
+                        true,
+                        ratio,
+                        rel_in.min(rel_out),
+                    );
+                }
+            }
+
+            if !seg.straight {
+                let chord = seg.p0.distance(seg.p3);
+                if chord >= SHORT_HANDLE_CHORD_MIN {
+                    let l1 = seg.p1.distance(seg.p0);
+                    let l2 = seg.p3.distance(seg.p2);
+                    let rel1 = l1 / chord;
+                    let rel2 = l2 / chord;
+                    if rel1 < MIN_HANDLE_OVER_CHORD_LIMIT {
+                        let ratio = if joined_prev && seg.start_smooth && !prev.straight {
+                            let l_in = prev.p3.distance(prev.p2);
+                            l_in.max(l1) / l_in.min(l1).max(0.5)
+                        } else {
+                            1.0
+                        };
+                        record_collapsed_handle(
+                            &mut collapsed,
+                            contour_idx,
+                            seg_idx,
+                            seg.p0,
+                            true,
+                            ratio,
+                            rel1,
+                        );
+                    }
+                    if rel2 < MIN_HANDLE_OVER_CHORD_LIMIT {
+                        let ratio = if joined_next && next.start_smooth && !next.straight {
+                            let l_out = next.p1.distance(next.p0);
+                            l2.max(l_out) / l2.min(l_out).max(0.5)
+                        } else {
+                            1.0
+                        };
+                        record_collapsed_handle(
+                            &mut collapsed,
+                            contour_idx,
+                            seg_idx,
+                            seg.p3,
+                            false,
+                            ratio,
+                            rel2,
+                        );
+                    }
+                }
+            }
+
+            if n >= 2 && joined_next && seg.start_smooth && next.start_smooth {
+                let chord = seg.p0.distance(seg.p3);
+                if chord < bunched_threshold {
+                    bunched.push(BunchedSmoothNode {
+                        contour: contour_idx,
+                        segment: seg_idx,
+                        from: seg.p0,
+                        to: seg.p3,
+                        chord,
+                    });
+                }
+            }
+        }
+    }
+
+    let collapsed_count = collapsed.len();
+    collapsed.sort_by(|a, b| {
+        b.handle_ratio
+            .total_cmp(&a.handle_ratio)
+            .then_with(|| a.min_handle_over_chord.total_cmp(&b.min_handle_over_chord))
+            .then_with(|| a.contour.cmp(&b.contour))
+            .then_with(|| a.segment.cmp(&b.segment))
+    });
+    collapsed.truncate(MAX_HANDLE_HEALTH_ENTRIES);
+
+    let bunched_count = bunched.len();
+    bunched.sort_by(|a, b| {
+        a.chord
+            .total_cmp(&b.chord)
+            .then_with(|| a.contour.cmp(&b.contour))
+            .then_with(|| a.segment.cmp(&b.segment))
+    });
+    bunched.truncate(MAX_HANDLE_HEALTH_ENTRIES);
+
+    json!({
+        "collapsed_count": collapsed_count,
+        "bunched_count": bunched_count,
+        "collapsed_handles": collapsed.iter().map(|entry| {
+            json!({
+                "contour": entry.contour,
+                "segment": entry.segment,
+                "at": [entry.at.x, entry.at.y],
+                "handle_ratio": round_2(entry.handle_ratio),
+                "min_handle_over_chord": round_3(entry.min_handle_over_chord),
+            })
+        }).collect::<Vec<_>>(),
+        "bunched_smooth_nodes": bunched.iter().map(|entry| {
+            json!({
+                "contour": entry.contour,
+                "segment": entry.segment,
+                "from": [entry.from.x, entry.from.y],
+                "to": [entry.to.x, entry.to.y],
+                "chord": round_1(entry.chord),
+            })
+        }).collect::<Vec<_>>(),
+    })
+}
+
+/// Compare a glyph's contours against its placed `LayerImage` underlay.
+fn analyze_underlay_fit(
+    project: &Project,
+    source: SourceId,
+    view: LayerView<'_>,
+    path: &BezPath,
+) -> Option<Value> {
+    let image = view.image()?;
+    let xform = image.transform();
+    if !xform.as_coeffs().iter().all(|value| value.is_finite())
+        || xform.determinant().abs() <= 1e-12
+    {
+        return None;
+    }
+    let bytes = project.document_source_image(source, image.file_name())?;
+    let (width, height, luma) = decode_underlay_luma(bytes.as_ref())?;
+    let threshold = otsu_ink_threshold(&luma);
+
+    // UFO LayerImage coordinates have origin at bottom-left with y pointing up.
+    let pixel_to_font = xform * Affine::new([1.0, 0.0, 0.0, -1.0, 0.0, f64::from(height)]);
+    let font_to_pixel = pixel_to_font.inverse();
+    let pixel_path = font_to_pixel * path.clone();
+
+    let iou_permille = underlay_iou_permille(
+        &luma,
+        width as usize,
+        height as usize,
+        threshold,
+        &pixel_path,
+    );
+    let boundary_points = extract_boundary_points_font(
+        &luma,
+        width as usize,
+        height as usize,
+        threshold,
+        pixel_to_font,
+    );
+
+    let cubics = curve::cubics_from_layer(view);
+    let mut max_boundary_error = 0.0_f64;
+    let mut mismatches = Vec::<MismatchSegment>::new();
+    if !boundary_points.is_empty() {
+        for (contour_idx, segments) in cubics.iter().enumerate() {
+            for (seg_idx, seg) in segments.iter().enumerate() {
+                let mut worst_err = 0.0_f64;
+                let mut worst_pt = seg.eval(0.5);
+                for t in UNDERLAY_SAMPLE_TS {
+                    let pt = seg.eval(t);
+                    let err = nearest_point_distance(&boundary_points, pt);
+                    if err > worst_err {
+                        worst_err = err;
+                        worst_pt = pt;
+                    }
+                }
+                max_boundary_error = max_boundary_error.max(worst_err);
+                if worst_err > UNDERLAY_BOUNDARY_ERROR_THRESHOLD {
+                    mismatches.push(MismatchSegment {
+                        contour: contour_idx,
+                        segment: seg_idx,
+                        at: worst_pt,
+                        error_units: worst_err,
+                    });
+                }
+            }
+        }
+    }
+    mismatches.sort_by(|a, b| {
+        b.error_units
+            .total_cmp(&a.error_units)
+            .then_with(|| a.contour.cmp(&b.contour))
+            .then_with(|| a.segment.cmp(&b.segment))
+    });
+    mismatches.truncate(MAX_UNDERLAY_MISMATCH_SEGMENTS);
+
+    Some(json!({
+        "image": image.file_name().to_string_lossy(),
+        "dimensions": [width, height],
+        "threshold": threshold,
+        "iou_permille": iou_permille,
+        "max_boundary_error_units": round_1(max_boundary_error),
+        "mismatch_segments": mismatches.iter().map(|entry| {
+            json!({
+                "contour": entry.contour,
+                "segment": entry.segment,
+                "at": [round_1(entry.at.x), round_1(entry.at.y)],
+                "error_units": entry.error_units.round() as u32,
+            })
+        }).collect::<Vec<_>>(),
+    }))
+}
+
+fn decode_underlay_luma(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    if bytes.len() > MAX_UNDERLAY_BYTES {
+        return None;
+    }
+    let (w, h) = ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_dimensions()
+        .ok()?;
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_UNDERLAY_PIXELS {
+        return None;
+    }
+    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_UNDERLAY_PIXELS {
+        return None;
+    }
+    let mut luma = Vec::with_capacity((w as usize).saturating_mul(h as usize));
+    for pixel in rgba.pixels() {
+        let [r, g, b, a] = pixel.0;
+        let gray =
+            (77_u32 * u32::from(r) + 150_u32 * u32::from(g) + 29_u32 * u32::from(b) + 128) >> 8;
+        let alpha = u32::from(a);
+        let composited = (gray * alpha + 255 * (255 - alpha) + 127) / 255;
+        luma.push(composited as u8);
+    }
+    Some((w, h, luma))
+}
+
+fn otsu_ink_threshold(luma: &[u8]) -> u8 {
+    if luma.is_empty() {
+        return 128;
+    }
+    let mut hist = [0_u64; 256];
+    for &value in luma {
+        hist[usize::from(value)] += 1;
+    }
+    let total = luma.len() as u64;
+    let total_sum: u64 = hist
+        .iter()
+        .enumerate()
+        .map(|(value, &count)| (value as u64) * count)
+        .sum();
+    let mut w_bg = 0_u64;
+    let mut sum_bg = 0_u64;
+    let mut max_between = -1.0_f64;
+    let mut best_start = 127_usize;
+    let mut best_end = 127_usize;
+
+    for (t, &count) in hist.iter().enumerate().take(255) {
+        w_bg += count;
+        if w_bg == 0 {
+            continue;
+        }
+        let w_fg = total - w_bg;
+        if w_fg == 0 {
+            break;
+        }
+        sum_bg += (t as u64) * count;
+        let mean_bg = sum_bg as f64 / w_bg as f64;
+        let mean_fg = (total_sum - sum_bg) as f64 / w_fg as f64;
+        let diff = mean_bg - mean_fg;
+        let between = (w_bg as f64) * (w_fg as f64) * diff * diff;
+        if between > max_between * (1.0 + 1e-12) {
+            max_between = between;
+            best_start = t;
+            best_end = t;
+        } else if max_between > 0.0 && between >= max_between * (1.0 - 1e-12) {
+            best_end = t;
+        }
+    }
+
+    if max_between <= 0.0 {
+        return 128;
+    }
+    let midpoint = (best_start + best_end) / 2 + 1;
+    (midpoint as u8).clamp(92, 164)
+}
+
+fn sample_luma_bilinear(luma: &[u8], w: usize, h: usize, u: f64, v: f64) -> f64 {
+    let fx = (u - 0.5).clamp(0.0, (w - 1) as f64);
+    let fy = (v - 0.5).clamp(0.0, (h - 1) as f64);
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx - x0 as f64;
+    let ty = fy - y0 as f64;
+
+    let v00 = f64::from(luma[y0 * w + x0]);
+    let v10 = f64::from(luma[y0 * w + x1]);
+    let v01 = f64::from(luma[y1 * w + x0]);
+    let v11 = f64::from(luma[y1 * w + x1]);
+    let top = v00 + (v10 - v00) * tx;
+    let bottom = v01 + (v11 - v01) * tx;
+    top + (bottom - top) * ty
+}
+
+fn underlay_iou_permille(
+    luma: &[u8],
+    w: usize,
+    h: usize,
+    threshold: u8,
+    pixel_path: &BezPath,
+) -> u32 {
+    let sub: usize = if w.max(h) <= 256 { 2 } else { 1 };
+    let grid_w = w * sub;
+    let grid_h = h * sub;
+    let scaled = Affine::scale(sub as f64) * pixel_path.clone();
+
+    let mut edges = Vec::<(Point, Point)>::new();
+    let mut start = Point::ZERO;
+    let mut current = Point::ZERO;
+    kurbo::flatten(scaled.elements().iter().copied(), 0.25, |el| match el {
+        PathEl::MoveTo(point) => {
+            start = point;
+            current = point;
+        }
+        PathEl::LineTo(point) => {
+            edges.push((current, point));
+            current = point;
+        }
+        PathEl::ClosePath => {
+            if current != start {
+                edges.push((current, start));
+                current = start;
+            }
+        }
+        PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
+    });
+
+    let mut row_xs = vec![Vec::<f64>::new(); grid_h];
+    for &(a, b) in &edges {
+        if (a.y - b.y).abs() < 1e-12 {
+            continue;
+        }
+        let (p0, p1) = if a.y < b.y { (a, b) } else { (b, a) };
+        if p1.y <= 0.5 || p0.y >= grid_h as f64 {
+            continue;
+        }
+        let inv_dy = 1.0 / (p1.y - p0.y);
+        let grid_h_f = grid_h as f64;
+        let gy_start = (p0.y - 0.5).ceil().clamp(0.0, grid_h_f) as usize;
+        let gy_end = (p1.y - 0.5).ceil().clamp(0.0, grid_h_f) as usize;
+        for (gy, xs) in row_xs.iter_mut().enumerate().take(gy_end).skip(gy_start) {
+            let y = gy as f64 + 0.5;
+            if p0.y <= y && y < p1.y {
+                xs.push(p0.x + (y - p0.y) * (p1.x - p0.x) * inv_dy);
+            }
+        }
+    }
+
+    let mut intersection = 0_u64;
+    let mut union = 0_u64;
+    let mut row_mask = vec![false; grid_w];
+    let grid_w_f = grid_w as f64;
+    let threshold_f = f64::from(threshold);
+
+    for (gy, xs) in row_xs.iter_mut().enumerate() {
+        xs.sort_by(f64::total_cmp);
+        row_mask.fill(false);
+        for &[x0, x1] in xs.as_chunks::<2>().0 {
+            if x1 <= x0 {
+                continue;
+            }
+            if x0 < 0.0 {
+                let overflow = (-x0).min(x1 - x0);
+                union += overflow.round().max(0.0) as u64;
+            }
+            if x1 > grid_w_f {
+                let overflow = (x1 - grid_w_f).min(x1 - x0);
+                union += overflow.round().max(0.0) as u64;
+            }
+            let gx_start = (x0 - 0.5).ceil().clamp(0.0, grid_w_f) as usize;
+            let gx_end = (x1 - 0.5).ceil().clamp(0.0, grid_w_f) as usize;
+            for (gx, slot) in row_mask.iter_mut().enumerate().take(gx_end).skip(gx_start) {
+                let cx = gx as f64 + 0.5;
+                if cx >= x0 && cx < x1 {
+                    *slot = true;
+                }
+            }
+        }
+
+        if sub == 1 {
+            let row = &luma[gy * w..(gy + 1) * w];
+            for (gx, &path_ink) in row_mask.iter().enumerate() {
+                let img_ink = row[gx] < threshold;
+                if img_ink && path_ink {
+                    intersection += 1;
+                    union += 1;
+                } else if img_ink || path_ink {
+                    union += 1;
+                }
+            }
+        } else {
+            let v = (gy as f64 + 0.5) / sub as f64;
+            for (gx, &path_ink) in row_mask.iter().enumerate() {
+                let u = (gx as f64 + 0.5) / sub as f64;
+                let img_ink = sample_luma_bilinear(luma, w, h, u, v) < threshold_f;
+                if img_ink && path_ink {
+                    intersection += 1;
+                    union += 1;
+                } else if img_ink || path_ink {
+                    union += 1;
+                }
+            }
+        }
+    }
+
+    if union == 0 {
+        return 1000;
+    }
+    ((intersection * 1000 + union / 2) / union).min(1000) as u32
+}
+
+fn extract_boundary_points_font(
+    luma: &[u8],
+    w: usize,
+    h: usize,
+    threshold: u8,
+    pixel_to_font: Affine,
+) -> Vec<Point> {
+    let mut points = Vec::new();
+    let threshold_f = f64::from(threshold);
+
+    for y in 0..h {
+        let row = &luma[y * w..(y + 1) * w];
+        let cy = y as f64 + 0.5;
+        for x in 0..w.saturating_sub(1) {
+            let v0 = row[x];
+            let v1 = row[x + 1];
+            if (v0 < threshold) != (v1 < threshold) {
+                let frac = ((threshold_f - f64::from(v0)) / (f64::from(v1) - f64::from(v0)))
+                    .clamp(0.0, 1.0);
+                points.push(pixel_to_font * Point::new(x as f64 + 0.5 + frac, cy));
+            }
+        }
+        if row[0] < threshold {
+            points.push(pixel_to_font * Point::new(0.0, cy));
+        }
+        if row[w - 1] < threshold {
+            points.push(pixel_to_font * Point::new(w as f64, cy));
+        }
+    }
+
+    for y in 0..h.saturating_sub(1) {
+        let row0 = &luma[y * w..(y + 1) * w];
+        let row1 = &luma[(y + 1) * w..(y + 2) * w];
+        let y0 = y as f64 + 0.5;
+        for x in 0..w {
+            let v0 = row0[x];
+            let v1 = row1[x];
+            if (v0 < threshold) != (v1 < threshold) {
+                let frac = ((threshold_f - f64::from(v0)) / (f64::from(v1) - f64::from(v0)))
+                    .clamp(0.0, 1.0);
+                points.push(pixel_to_font * Point::new(x as f64 + 0.5, y0 + frac));
+            }
+        }
+    }
+    for x in 0..w {
+        let cx = x as f64 + 0.5;
+        if luma[x] < threshold {
+            points.push(pixel_to_font * Point::new(cx, 0.0));
+        }
+        if luma[(h - 1) * w + x] < threshold {
+            points.push(pixel_to_font * Point::new(cx, h as f64));
+        }
+    }
+
+    points.sort_by(|a, b| a.x.total_cmp(&b.x));
+    points
+}
+
+fn nearest_point_distance(sorted_by_x: &[Point], query: Point) -> f64 {
+    if sorted_by_x.is_empty() {
+        return 0.0;
+    }
+    let idx = sorted_by_x.partition_point(|point| point.x < query.x);
+    let mut best_d2 = f64::INFINITY;
+    for point in &sorted_by_x[idx..] {
+        let dx = point.x - query.x;
+        if dx * dx >= best_d2 {
+            break;
+        }
+        best_d2 = best_d2.min(point.distance_squared(query));
+    }
+    for point in sorted_by_x[..idx].iter().rev() {
+        let dx = query.x - point.x;
+        if dx * dx >= best_d2 {
+            break;
+        }
+        best_d2 = best_d2.min(point.distance_squared(query));
+    }
+    best_d2.sqrt()
+}
+
+fn round_1(value: f64) -> f64 {
+    (value * 10.0).round() / 10.0
+}
+
+fn round_2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+fn round_3(value: f64) -> f64 {
+    (value * 1000.0).round() / 1000.0
 }
 
 /// A coordinate as whole font units, or `None` when it carries a fraction or
@@ -676,6 +1400,300 @@ mod tests {
         assert!(
             reason.contains("shapes") || reason.contains("points") || reason.contains("point"),
             "{reason}"
+        );
+    }
+
+    fn cubic_contour(
+        segments: &[(Point, Point, Point)],
+    ) -> crate::font::generated::GeneratedContour {
+        use crate::font::LayerPointType;
+        use crate::font::generated::{GeneratedContour, GeneratedPoint};
+
+        let mut points = Vec::with_capacity(segments.len() * 3);
+        for &(c1, c2, end) in segments {
+            points.push(GeneratedPoint {
+                position: c1,
+                point_type: LayerPointType::OffCurve,
+                smooth: false,
+            });
+            points.push(GeneratedPoint {
+                position: c2,
+                point_type: LayerPointType::OffCurve,
+                smooth: false,
+            });
+            points.push(GeneratedPoint {
+                position: end,
+                point_type: LayerPointType::Curve,
+                smooth: true,
+            });
+        }
+        GeneratedContour { points }
+    }
+
+    #[test]
+    fn handle_health_flags_collapsed_55_to_1_handle_and_bunched_waist_nodes() {
+        let mut project = Project::load(&fonts::designspace()).expect("the designspace loads");
+        let source = project.document_sources().next().unwrap().id();
+        let default = project.document_source(source).unwrap().default_layer();
+
+        // Closed smooth contour with 0.0-degree collinear tangents at every node:
+        // - Left cheek at (74, 590) joins an incoming 110 u handle from (74, 700)
+        //   to an outgoing 2 u handle to (74, 588) (55:1 ratio, disguised corner).
+        // - Right waist has two smooth nodes (458, 430) -> (458, 446) only 16 u apart.
+        let contour = cubic_contour(&[
+            (
+                Point::new(130.0, 700.0),
+                Point::new(74.0, 700.0),
+                Point::new(74.0, 590.0),
+            ),
+            (
+                Point::new(74.0, 588.0),
+                Point::new(130.0, 0.0),
+                Point::new(260.0, 0.0),
+            ),
+            (
+                Point::new(390.0, 0.0),
+                Point::new(458.0, 300.0),
+                Point::new(458.0, 430.0),
+            ),
+            (
+                Point::new(458.0, 435.0),
+                Point::new(458.0, 441.0),
+                Point::new(458.0, 446.0),
+            ),
+            (
+                Point::new(458.0, 576.0),
+                Point::new(390.0, 700.0),
+                Point::new(260.0, 700.0),
+            ),
+        ]);
+        project
+            .edit_document_layer("O", &default, |draft| {
+                draft.replace_generated_contours(&[contour])?;
+                Ok(())
+            })
+            .expect("replace contours");
+
+        let view = project
+            .document_layer("O", &default)
+            .expect("edited glyph layer");
+        let report = analyze_layer(view);
+
+        assert_eq!(
+            report["nodes"]["kink"].as_u64(),
+            Some(0),
+            "collinear smooth handles must report zero G1 kinks: {report}"
+        );
+        let health = &report["handle_health"];
+        assert!(
+            health["collapsed_count"].as_u64().unwrap_or(0) >= 1,
+            "collapsed 55:1 handle must be counted: {health}"
+        );
+        let collapsed = health["collapsed_handles"]
+            .as_array()
+            .expect("collapsed_handles array");
+        let cheek = collapsed
+            .iter()
+            .find(|entry| entry["at"] == json!([74.0, 590.0]))
+            .unwrap_or_else(|| panic!("expected collapsed handle at [74, 590], got {collapsed:?}"));
+        assert_eq!(
+            cheek["handle_ratio"].as_f64(),
+            Some(55.0),
+            "expected 110/2 = 55.0 handle ratio: {cheek}"
+        );
+        assert!(
+            cheek["min_handle_over_chord"].as_f64().unwrap_or(1.0) < 0.01,
+            "expected collapsed outgoing handle relative to chord < 0.01: {cheek}"
+        );
+
+        assert_eq!(
+            health["bunched_count"].as_u64(),
+            Some(1),
+            "expected exactly one bunched waist segment: {health}"
+        );
+        let bunched = health["bunched_smooth_nodes"]
+            .as_array()
+            .expect("bunched_smooth_nodes array");
+        assert_eq!(bunched.len(), 1, "expected 1 bunched entry: {bunched:?}");
+        assert_eq!(bunched[0]["from"], json!([458.0, 430.0]));
+        assert_eq!(bunched[0]["to"], json!([458.0, 446.0]));
+        assert_eq!(bunched[0]["chord"].as_f64(), Some(16.0));
+    }
+
+    #[test]
+    fn underlay_fit_detects_chord_cutting_across_placed_layer_image() {
+        let mut project = Project::load(&fonts::designspace()).expect("the designspace loads");
+        let source = project.document_sources().next().unwrap().id();
+        let default = project.document_source(source).unwrap().default_layer();
+
+        // Render a 120x160 grayscale PNG containing a dark ellipse centered at pixel (60, 80)
+        // with radii rx=40, ry=60. Placed at 5 font units per pixel, that maps to font-space
+        // center (300, 400) with radii rx=200 (x=100..500), ry=300 (y=100..700).
+        let mut img = image::GrayImage::from_pixel(120, 160, image::Luma([255_u8]));
+        for y in 0..160_u32 {
+            let dy = (f64::from(y) + 0.5 - 80.0) / 60.0;
+            for x in 0..120_u32 {
+                let dx = (f64::from(x) + 0.5 - 60.0) / 40.0;
+                if dx * dx + dy * dy <= 1.0 {
+                    img.put_pixel(x, y, image::Luma([0_u8]));
+                }
+            }
+        }
+        let mut png_bytes = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png_bytes), image::ImageFormat::Png)
+            .expect("encode underlay png");
+
+        let file_name = std::path::PathBuf::from("oval-underlay.png");
+        project
+            .install_document_source_image(source, file_name.clone(), png_bytes)
+            .expect("install underlay image");
+        let xform = Affine::new([5.0, 0.0, 0.0, 5.0, 0.0, 0.0]);
+        let layer_image =
+            crate::font::LayerImage::new(file_name, None, xform).expect("valid LayerImage");
+
+        let kappa = 0.552_284_749_8_f64;
+        let kx = 200.0 * kappa;
+        let ky = 300.0 * kappa;
+        let faithful = cubic_contour(&[
+            (
+                Point::new(300.0 - kx, 700.0),
+                Point::new(100.0, 400.0 + ky),
+                Point::new(100.0, 400.0),
+            ),
+            (
+                Point::new(100.0, 400.0 - ky),
+                Point::new(300.0 - kx, 100.0),
+                Point::new(300.0, 100.0),
+            ),
+            (
+                Point::new(300.0 + kx, 100.0),
+                Point::new(500.0, 400.0 - ky),
+                Point::new(500.0, 400.0),
+            ),
+            (
+                Point::new(500.0, 400.0 + ky),
+                Point::new(300.0 + kx, 700.0),
+                Point::new(300.0, 700.0),
+            ),
+        ]);
+        project
+            .edit_document_layer("O", &default, |draft| {
+                draft.replace_generated_contours(&[faithful])?;
+                draft.set_image(Some(layer_image.clone()));
+                Ok(())
+            })
+            .expect("install faithful contour and underlay");
+
+        let faithful_report =
+            analyze_project_glyph(&project, source, "O", None).expect("analyze faithful glyph");
+        let faithful_fit = &faithful_report["underlay_fit"];
+        assert!(
+            faithful_fit["iou_permille"].as_u64().unwrap_or(0) >= 940,
+            "faithful ellipse contour must fit its underlay cleanly: {faithful_fit}"
+        );
+        assert!(
+            faithful_fit["mismatch_segments"]
+                .as_array()
+                .expect("mismatch_segments array")
+                .is_empty(),
+            "faithful ellipse must report no mismatching segments: {faithful_fit}"
+        );
+        let faithful_audit = analyze_project_font(&project, source, 10).expect("audit font");
+        assert_eq!(
+            faithful_audit["underlay_fit"]["glyphs_with_underlay"].as_u64(),
+            Some(1),
+            "audit should count the single underlay glyph: {}",
+            faithful_audit["underlay_fit"]
+        );
+        assert_eq!(
+            faithful_audit["underlay_fit"]["glyphs_with_mismatch"].as_u64(),
+            Some(0),
+            "faithful underlay glyph must not be flagged as mismatched: {}",
+            faithful_audit["underlay_fit"]
+        );
+
+        // Collapse the top-left quadrant handles down to 2 u so the cubic slices > 35 u
+        // inside the dark underlay ink while remaining smooth.
+        let collapsed = cubic_contour(&[
+            (
+                Point::new(298.0, 700.0),
+                Point::new(100.0, 402.0),
+                Point::new(100.0, 400.0),
+            ),
+            (
+                Point::new(100.0, 400.0 - ky),
+                Point::new(300.0 - kx, 100.0),
+                Point::new(300.0, 100.0),
+            ),
+            (
+                Point::new(300.0 + kx, 100.0),
+                Point::new(500.0, 400.0 - ky),
+                Point::new(500.0, 400.0),
+            ),
+            (
+                Point::new(500.0, 400.0 + ky),
+                Point::new(300.0 + kx, 700.0),
+                Point::new(300.0, 700.0),
+            ),
+        ]);
+        project
+            .edit_document_layer("O", &default, |draft| {
+                draft.replace_generated_contours(&[collapsed])?;
+                Ok(())
+            })
+            .expect("install collapsed contour");
+
+        let bad_report =
+            analyze_project_glyph(&project, source, "O", None).expect("analyze bad glyph");
+        let bad_fit = &bad_report["underlay_fit"];
+        assert!(
+            bad_fit["max_boundary_error_units"].as_f64().unwrap_or(0.0) >= 20.0,
+            "collapsed chord cutting across ink must report >= 20 u boundary error: {bad_fit}"
+        );
+        assert!(
+            !bad_fit["mismatch_segments"]
+                .as_array()
+                .expect("mismatch_segments array")
+                .is_empty(),
+            "collapsed chord must report non-empty mismatch_segments: {bad_fit}"
+        );
+        assert!(
+            bad_report["handle_health"]["collapsed_count"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "collapsed chord handles must also be flagged in handle_health: {bad_report}"
+        );
+
+        let bad_audit = analyze_project_font(&project, source, 10).expect("audit bad font");
+        let audit_fit = &bad_audit["underlay_fit"];
+        assert_eq!(audit_fit["glyphs_with_underlay"].as_u64(), Some(1));
+        assert_eq!(audit_fit["glyphs_with_mismatch"].as_u64(), Some(1));
+        let worst = audit_fit["worst"]
+            .as_array()
+            .expect("underlay_fit worst array");
+        assert_eq!(worst.len(), 1, "expected 1 mismatched glyph: {worst:?}");
+        assert_eq!(worst[0]["glyph"], "O");
+        assert!(
+            worst[0]["max_boundary_error_units"].as_f64().unwrap_or(0.0) >= 20.0,
+            "font audit worst entry must report >= 20 u boundary error: {}",
+            worst[0]
+        );
+        assert!(
+            !worst[0]["mismatch_segments"]
+                .as_array()
+                .expect("font audit mismatch_segments array")
+                .is_empty(),
+            "font audit worst entry must report non-empty mismatch_segments: {}",
+            worst[0]
+        );
+        assert!(
+            bad_audit["handle_health"]["glyphs_with_collapsed_handles"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "font audit must aggregate collapsed handles: {}",
+            bad_audit["handle_health"]
         );
     }
 }

@@ -27,7 +27,7 @@ Never overwrite green or yellow designer-graded glyphs, never overwrite non-purp
 
 ## 3. Audit heroes and stream observed lines in 4–6-glyph micro-waves
 
-1. Verify hero `curve_audit` (`kink_count == 0`, `non_hv_extrema_count == 0`, compact on-curve node counts) and inspect one grayscale underlay `proof` (`annotate: ["underlay", "points", "curvature", "continuity"]`).
+1. Verify hero `curve_audit` (`kink_count == 0`, `non_hv_extrema_count == 0`, `collapsed_handle_count == 0`, `mismatch_segment_count == 0`, `bunched_node_count == 0`, `raster_iou_permille >= 930`, and compact on-curve node counts) and inspect one grayscale underlay `proof` (`annotate: ["underlay", "points", "curvature", "continuity"]`).
 2. Never run Nano Banana on clear observed characters because `img2bez`'s `photo` profile traces directly from the scan in ~40 ms per glyph with authentic proportions and open eyelets.
 3. Reserve `restored_image_path` strictly for physically torn or missing ink, and opt into `recover_valleys: true` only for stubborn 1.5 px ink-bled apertures.
 4. Refine any failing crop box or sibling mask and re-stream with `trace_image_proposal` (`populate: true`) or `specimen_populate` (`overwrite_drafts: true`).
