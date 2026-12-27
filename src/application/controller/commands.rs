@@ -21,6 +21,34 @@ const SAMPLE_STRINGS: &[&str] = &[
     "((\"quoted\")) [j] {f}!?",
 ];
 
+fn suggested_lilufo_filename(family_name: Option<&str>) -> String {
+    let stem: String = family_name
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, ' ' | '-' | '_')
+        })
+        .collect::<String>()
+        .trim()
+        .to_owned();
+    let stem = if stem.is_empty() {
+        "Untitled"
+    } else {
+        stem.as_str()
+    };
+    format!("{stem}.lilufo")
+}
+
+fn ensure_lilufo_extension(path: std::path::PathBuf) -> std::path::PathBuf {
+    if path.extension().is_some() {
+        return path;
+    }
+    let mut name = path.into_os_string();
+    name.push(".lilufo");
+    std::path::PathBuf::from(name)
+}
+
 impl Workspace {
     /// Add the Shapes panel's named base glyph as an undoable component.
     pub(crate) fn command_add_component(&mut self) {
@@ -1249,7 +1277,18 @@ impl Workspace {
         };
     }
 
-    /// Pick a destination directory and keep saving each master there.
+    /// Sync open session and tab metrics plus inspector drafts after a live font-info update.
+    pub(crate) fn sync_live_font_info_metrics(&mut self) {
+        let updated = session::Metrics::of_canonical(self.font.font_info());
+        Arc::make_mut(&mut self.session).metrics = updated;
+        for tab in &mut self.tabs {
+            Arc::make_mut(&mut tab.session).metrics = updated;
+        }
+        self.sync_font_info_bufs();
+    }
+
+    /// Pick a destination directory (or `.lilufo` package for specimen-bootstrapped and `.lilufo`
+    /// fonts) and keep saving each master there.
     pub(crate) fn command_save_as(&mut self) -> bool {
         let start = if self.untitled {
             std::env::var_os("HOME").map(std::path::PathBuf::from)
@@ -1259,8 +1298,19 @@ impl Workspace {
                 .parent()
                 .map(std::path::Path::to_path_buf)
         };
-        let directory = dialogs::folder(start.as_deref().unwrap_or(std::path::Path::new(".")));
-        self.save_as_selected(directory.as_deref())
+        let start_dir = start.as_deref().unwrap_or(std::path::Path::new("."));
+        let prefer_lilufo = self.dropped_specimen.is_some()
+            || self.font.project.foreign_source().is_some_and(|source| {
+                source.format == runebender::formats::foreign::ForeignFormat::Lilufo
+            });
+        let destination = if prefer_lilufo {
+            let suggested =
+                suggested_lilufo_filename(self.font.font_info().names.family_name.as_deref());
+            dialogs::save_lilufo(start_dir, &suggested).map(ensure_lilufo_extension)
+        } else {
+            dialogs::folder(start_dir)
+        };
+        self.save_as_selected(destination.as_deref())
     }
 
     /// Resolve the folder picker without losing edits when it is cancelled or writing fails.
@@ -1665,6 +1715,7 @@ impl Workspace {
                 }
             }
             A::ExportFont => self.command_export(),
+            A::ConnectAiClients => self.connect_ai_clients(),
             #[cfg(target_arch = "wasm32")]
             A::ExportWoff2 => self.command_export_woff2(),
             #[cfg(target_arch = "wasm32")]

@@ -384,6 +384,8 @@ pub(crate) fn status(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
                 )
             }),
             document_readout(app, text).flex(1.0),
+            #[cfg(not(target_arch = "wasm32"))]
+            live_ai_footer_control(app),
             #[cfg(unix)]
             live_approval_button(app),
             // The slider sits where the overview's cell-size slider does.
@@ -567,6 +569,8 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
             )
             .gap(Space::Sm),
             document_readout(app, text).flex(1.0),
+            #[cfg(not(target_arch = "wasm32"))]
+            live_ai_footer_control(app),
             #[cfg(unix)]
             live_approval_button(app),
             label("Blur")
@@ -585,6 +589,26 @@ fn editor_status(app: &Workspace, text: String) -> impl WidgetView<Workspace> + 
     )
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn live_ai_footer_control(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
+    use xilem::core::one_of::Either;
+    if let Some(status) = app.connected_ai_footer_label() {
+        return Some(Either::A(footer_button(
+            &app.palette,
+            status,
+            Workspace::open_local_ai_rail,
+        )));
+    }
+    if app.dropped_specimen.is_some() && !app.ai_tools.ai_clients.antigravity_plugin_current {
+        return Some(Either::B(footer_button(
+            &app.palette,
+            "Connect Antigravity",
+            Workspace::connect_ai_clients,
+        )));
+    }
+    None
+}
+
 #[cfg(unix)]
 fn live_approval_button(app: &Workspace) -> Option<impl WidgetView<Workspace> + use<>> {
     app.can_review_live_approval().then(|| {
@@ -597,12 +621,13 @@ fn live_approval_button(app: &Workspace) -> Option<impl WidgetView<Workspace> + 
 }
 
 /// A footer action named in words: a Secondary control at the footer's height.
-fn footer_button<F>(
+fn footer_button<T, F>(
     pal: &Palette,
-    text: &'static str,
+    text: T,
     on_click: F,
-) -> impl WidgetView<Workspace> + use<F>
+) -> impl WidgetView<Workspace> + use<T, F>
 where
+    T: Into<masonry::core::ArcStr>,
     F: Fn(&mut Workspace) + Send + Sync + 'static,
 {
     use crate::application::design::areas::footer;
@@ -610,7 +635,7 @@ where
     sized_box(
         button(
             style,
-            label(text)
+            label(text.into())
                 .text_size(pal.typography.body_size)
                 .color(style.ink()),
             on_click,

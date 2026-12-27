@@ -404,6 +404,26 @@ fn run_font_ml_with_limits(
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn desktop_home_and_exe() -> Result<(PathBuf, PathBuf), String> {
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| {
+                let mut path = std::env::var_os("HOMEDRIVE")?;
+                path.push(std::env::var_os("HOMEPATH")?);
+                Some(path)
+            })
+            .map(PathBuf::from)
+    } else {
+        std::env::var_os("HOME").map(PathBuf::from)
+    }
+    .ok_or_else(|| "HOME is not set".to_owned())?;
+    let binary = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .map_err(|error| format!("current executable path: {error}"))?;
+    Ok((home, binary))
+}
+
 impl Workspace {
     /// Where models are looked for: `$RUNEBENDER_MODELS`, else
     /// `~/Runebender/models`, plus the roots core reads.
@@ -425,6 +445,50 @@ impl Workspace {
             .unwrap_or_default();
         if self.ai_tools.ai.strength == 0.0 {
             self.ai_tools.ai.strength = 1.0;
+        }
+    }
+
+    /// Inspect local MCP client configs for this binary without modifying disk.
+    pub(crate) fn refresh_ai_client_status(&mut self) {
+        #[cfg(all(not(target_arch = "wasm32"), not(test)))]
+        {
+            if let Ok((home, binary)) = desktop_home_and_exe() {
+                let detected =
+                    crate::cli::mcp::install::detect_installed_ai_clients(&home, &binary);
+                self.ai_tools.ai_clients =
+                    crate::application::state::workspace::AiClientInstallStatus {
+                        configured_clients: detected.configured_clients,
+                        antigravity_plugin_current: detected.antigravity_plugin_current,
+                        has_stale_binary_path: detected.has_stale_binary_path,
+                    };
+            }
+        }
+    }
+
+    /// Install Runebender's live MCP config, Antigravity plugin, and bundled skills with one click.
+    pub(crate) fn connect_ai_clients(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.note = "Connecting local AI clients is available in the desktop app".into();
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            match desktop_home_and_exe().and_then(|(home, binary)| {
+                crate::cli::mcp::install::install_all_for_desktop(&home, &binary)
+            }) {
+                Ok(detected) => {
+                    self.ai_tools.ai_clients =
+                        crate::application::state::workspace::AiClientInstallStatus {
+                            configured_clients: detected.configured_clients,
+                            antigravity_plugin_current: detected.antigravity_plugin_current,
+                            has_stale_binary_path: detected.has_stale_binary_path,
+                        };
+                    self.note = "Connected Google Antigravity and local AI clients".into();
+                }
+                Err(error) => {
+                    self.note = format!("Could not connect AI clients: {error}");
+                }
+            }
         }
     }
 

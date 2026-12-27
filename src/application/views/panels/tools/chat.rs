@@ -210,9 +210,17 @@ pub(crate) fn chat_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> 
                             glyphs, read kerning, and propose edits for you to review."
                 .into(),
             None if app.ai_tools.chat.installed.is_empty() => {
-                "No local chat model is installed. Add a GGUF model folder under \
-                 the model root, then come back here."
-                    .into()
+                if let Some(client_name) = app.connected_ai_name() {
+                    format!(
+                        "{client_name} is connected to this font over MCP. Ask it to review, \
+                         draft, or trace glyphs live, or add a local GGUF model folder to chat \
+                         offline here."
+                    )
+                } else {
+                    "No local chat model is installed. Add a GGUF model folder under \
+                     the model root, then come back here."
+                        .into()
+                }
             }
             None => "Ask about the open font below. The model runs on this machine \
                      and can measure glyphs, read kerning, and propose edits for you \

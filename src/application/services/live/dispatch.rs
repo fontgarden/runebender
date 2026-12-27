@@ -14,6 +14,36 @@ pub(crate) enum RemoteLivePolicy {
     Headless { allow_test_automation: bool },
 }
 
+fn is_mutating_live_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "propose_edits"
+            | "proposal_install"
+            | "proposal_discard"
+            | "specimen_populate"
+            | "agent_apply"
+            | "agent_history"
+            | "experiment_fork"
+            | "experiment_apply"
+            | "experiment_undo_apply"
+            | "experiment_kern"
+            | "flag_glyph"
+            | "graph_mutate"
+            | "graph_run"
+            | "graph_apply"
+            | "graph_trace"
+    )
+}
+
+fn clean_client_version(raw: Option<&str>) -> Option<String> {
+    let cleaned: String = raw?
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(40).collect())
+}
+
 fn graph_mutation_changes_content(call: &runebender::automation::agent::ToolCall) -> bool {
     use runebender::automation::agent_graph::GraphMutateRequest;
     use runebender::workflows::graph_session::{GraphEdit, GraphMutation};
@@ -89,6 +119,10 @@ impl Workspace {
     ) -> serde_json::Value {
         use serde_json::json;
 
+        if call.name != runebender::automation::live::CLIENT_HELLO {
+            self.record_remote_ai_activity(&call.name);
+        }
+
         let requires_grant = matches!(
             call.name.as_str(),
             "agent_apply"
@@ -101,7 +135,10 @@ impl Workspace {
                 | "graph_run"
                 | "graph_trace"
         ) || (call.name == "graph_mutate"
-            && graph_mutation_changes_content(call));
+            && graph_mutation_changes_content(call))
+            || (call.name == "specimen_populate"
+                && !self.untitled
+                && self.dropped_specimen.is_none());
         let refusal = if call.name == "graph_run" && self.live_graph_session().is_none() {
             Some((
                 "graph_not_initialized",
@@ -263,8 +300,58 @@ impl Workspace {
         result
     }
 
+    fn record_remote_ai_activity(&mut self, tool_name: &str) {
+        let now = std::time::Instant::now();
+        let mutating = is_mutating_live_tool(tool_name);
+        if let Some(ai) = &mut self.connected_ai {
+            ai.last_activity = now;
+            ai.last_tool = Some(tool_name.to_owned());
+            if mutating {
+                ai.last_mutating_activity = Some(now);
+            }
+        } else {
+            self.connected_ai = Some(crate::application::state::workspace::ConnectedAiSession {
+                client_name: "External AI (MCP)".into(),
+                client_version: None,
+                last_activity: now,
+                last_tool: Some(tool_name.to_owned()),
+                last_mutating_activity: mutating.then_some(now),
+            });
+        }
+    }
+
+    fn handle_client_hello(&mut self, args: &serde_json::Value) -> serde_json::Value {
+        let raw_name = args
+            .get("client_name")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let display_name = runebender::automation::live::normalize_client_display_name(raw_name);
+        let client_version = clean_client_version(
+            args.get("client_version")
+                .and_then(serde_json::Value::as_str),
+        );
+        let now = std::time::Instant::now();
+        let (last_tool, last_mutating_activity) = self
+            .connected_ai
+            .as_ref()
+            .map(|existing| (existing.last_tool.clone(), existing.last_mutating_activity))
+            .unwrap_or((None, None));
+        self.connected_ai = Some(crate::application::state::workspace::ConnectedAiSession {
+            client_name: display_name.clone(),
+            client_version,
+            last_activity: now,
+            last_tool,
+            last_mutating_activity,
+        });
+        self.note = format!("{display_name} connected");
+        serde_json::json!({"ok": true})
+    }
+
     fn handle_live(&mut self, call: &runebender::automation::agent::ToolCall) -> serde_json::Value {
         use serde_json::json;
+        if call.name == runebender::automation::live::CLIENT_HELLO {
+            return self.handle_client_hello(&call.arguments);
+        }
         if let Some(result) = self.call_agent_graph(call) {
             return result;
         }
@@ -348,7 +435,7 @@ impl Workspace {
         }
         if matches!(
             call.name.as_str(),
-            "proposal_install" | "experiment_apply" | "experiment_undo_apply"
+            "proposal_install" | "experiment_apply" | "experiment_undo_apply" | "specimen_populate"
         ) && self.session.gesture_in_progress()
         {
             return json!({"ok":false,"error":"finish the canvas gesture before installing", "error_code":"busy_gesture"});
@@ -356,6 +443,16 @@ impl Workspace {
         let result =
             runebender::automation::live::call(&mut self.font.project, &call.name, &call.arguments);
         if let Some(installed) = installed_in_active_source(&self.font.project, &result) {
+            let needs_rebuild = result["font_info_changed"] == true
+                || installed
+                    .iter()
+                    .any(|name| self.font.index_of(name).is_none());
+            if needs_rebuild {
+                self.font.rebuild_cache();
+            }
+            if result["font_info_changed"] == true {
+                self.sync_live_font_info_metrics();
+            }
             let edits = installed
                 .iter()
                 .filter_map(|name| self.font.active_layer_address(name))
@@ -370,6 +467,9 @@ impl Workspace {
                 .collect::<Vec<_>>();
             self.ai_tools.ai.installed_order.extend(edits);
             self.after_font_change(&installed);
+            if call.name == "specimen_populate" {
+                self.note = format!("Populated {} specimen glyph(s)", installed.len());
+            }
         }
         self.modified |= self.font.project.is_modified();
         self.refresh_proposals();
@@ -682,10 +782,27 @@ impl Workspace {
                 "error":capture.selection.as_ref().err(),
             })
         });
+        let dropped_specimen = self.dropped_specimen.as_ref().map(|specimen| {
+            json!({
+                "path": specimen.path,
+                "width_px": specimen.width_px,
+                "height_px": specimen.height_px,
+                "sha256": specimen.sha256,
+            })
+        });
+        let connected_client = self.connected_ai.as_ref().map(|ai| {
+            json!({
+                "name": ai.client_name,
+                "version": ai.client_version,
+                "last_tool": ai.last_tool,
+            })
+        });
         let diagnostics = json!({
             "message":self.note,
             "recent_actions":self.ui_actions,
             "preview":preview,
+            "dropped_specimen":dropped_specimen,
+            "connected_client":connected_client,
             "brush":{
                 "ink_present":ink_present,
                 "references":self.sketch_reference_names(),
@@ -1524,5 +1641,280 @@ mod tests {
         );
         project.select_source(0);
         assert_eq!(installed_in_active_source(&project, &result), None);
+    }
+
+    #[test]
+    fn specimen_populate_streams_live_and_guards_graded_or_non_purple_glyphs() {
+        use base64::Engine as _;
+        use runebender::automation::agent::ToolCall;
+        use serde_json::json;
+
+        let mut app = Workspace::untitled().unwrap();
+        let before_drop = app.live_context();
+        assert!(before_drop["diagnostics"]["dropped_specimen"].is_null());
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let specimen_path = std::env::temp_dir().join(format!(
+            "runebender-live-specimen-{}-{stamp}.png",
+            std::process::id()
+        ));
+        let mut crop_png = Vec::new();
+        image::RgbaImage::from_pixel(12, 10, image::Rgba([64, 64, 64, 255]))
+            .write_to(
+                &mut std::io::Cursor::new(&mut crop_png),
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+        std::fs::write(&specimen_path, &crop_png).unwrap();
+        app.attach_dropped_specimen(&specimen_path).unwrap();
+
+        let after_drop = app.live_context();
+        assert_eq!(
+            after_drop["context_revision"], before_drop["context_revision"],
+            "diagnostics.dropped_specimen must not alter context_revision"
+        );
+        assert_eq!(
+            after_drop["diagnostics"]["dropped_specimen"]["width_px"],
+            json!(12)
+        );
+        assert_eq!(
+            after_drop["diagnostics"]["dropped_specimen"]["height_px"],
+            json!(10)
+        );
+
+        let square = json!([{
+            "points": [
+                {"x": 40.0, "y": 0.0, "type": "line", "smooth": false},
+                {"x": 40.0, "y": 500.0, "type": "line", "smooth": false},
+                {"x": 360.0, "y": 500.0, "type": "line", "smooth": false},
+                {"x": 360.0, "y": 0.0, "type": "line", "smooth": false}
+            ]
+        }]);
+        let crop_b64 = base64::engine::general_purpose::STANDARD.encode(&crop_png);
+        let populate_call = ToolCall {
+            name: "specimen_populate".into(),
+            arguments: json!({
+                "authorization": "user-approved",
+                "family_name": "Toteninsel",
+                "style_name": "Regular",
+                "cap_height": 720.0,
+                "glyphs": [
+                    {
+                        "glyph": "u",
+                        "width": 520.0,
+                        "contours": square,
+                        "crop_png_base64": crop_b64,
+                        "image_transform": [40.0, 0.0, 0.0, 50.0, 20.0, 0.0],
+                        "note": "hero specimen trace"
+                    },
+                    {
+                        "glyph": "u.alt",
+                        "codepoint": 0xE001,
+                        "width": 510.0,
+                        "contours": square
+                    }
+                ]
+            }),
+        };
+
+        // Untitled + dropped specimen streams straight in without modal approval.
+        let populated = app.call_remote_live(&populate_call, RemoteLivePolicy::Interactive);
+        assert_eq!(populated["ok"], true, "{populated}");
+        assert_eq!(populated["root_changed"], true);
+        assert_eq!(populated["populated"], json!(["u", "u.alt"]));
+        assert_eq!(populated["created"], json!(["u.alt"]));
+        assert_eq!(app.note, "Populated 2 specimen glyph(s)");
+        assert_eq!(
+            app.font.font_info().names.family_name.as_deref(),
+            Some("Toteninsel")
+        );
+        assert_eq!(app.font.font_info().metrics.cap_height, Some(720.0));
+        assert!(app.font.index_of("u.alt").is_some());
+        assert_eq!(
+            app.font.glyphs[app.font.index_of("u").unwrap()].advance,
+            520.0
+        );
+        assert_eq!(
+            app.font.glyphs[app.font.index_of("u.alt").unwrap()].advance,
+            510.0
+        );
+
+        let source = app.font.project.source_id(0).unwrap();
+        let default_layer = app
+            .font
+            .project
+            .document_source(source)
+            .unwrap()
+            .default_layer();
+        let u_layer = app
+            .font
+            .project
+            .document_layer("u", &default_layer)
+            .unwrap();
+        assert_eq!(u_layer.mark_label().unwrap(), Some("purple"));
+        let u_image = u_layer
+            .image()
+            .expect("u should retain its LayerImage crop");
+        assert!(
+            app.font
+                .project
+                .document_source_image(source, u_image.file_name())
+                .is_some()
+        );
+
+        // Purple draft can be updated when overwrite_drafts is true, refused when false.
+        let no_overwrite = ToolCall {
+            name: "specimen_populate".into(),
+            arguments: json!({
+                "authorization": "user-approved",
+                "overwrite_drafts": false,
+                "glyphs": [{"glyph": "u", "width": 530.0, "contours": square}]
+            }),
+        };
+        assert_eq!(
+            app.call_remote_live(&no_overwrite, RemoteLivePolicy::Interactive)["ok"],
+            false
+        );
+        let refine_purple = ToolCall {
+            name: "specimen_populate".into(),
+            arguments: json!({
+                "authorization": "user-approved",
+                "overwrite_drafts": true,
+                "glyphs": [{"glyph": "u", "width": 540.0, "contours": square}]
+            }),
+        };
+        assert_eq!(
+            app.call_remote_live(&refine_purple, RemoteLivePolicy::Interactive)["ok"],
+            true
+        );
+        assert_eq!(
+            app.font.glyphs[app.font.index_of("u").unwrap()].advance,
+            540.0
+        );
+
+        // Green designer-graded glyph is strictly refused.
+        let green = runebender::ui::theme::ufo_rgba_for_label("green")
+            .and_then(|rgba| runebender::font::model::glyph_metadata::MarkColor::parse(&rgba))
+            .unwrap();
+        app.font
+            .project
+            .edit_document_layer("H", &default_layer, |draft| {
+                draft.set_mark(Some("green"), Some(green))?;
+                Ok(())
+            })
+            .unwrap();
+        let touch_green = ToolCall {
+            name: "specimen_populate".into(),
+            arguments: json!({
+                "authorization": "user-approved",
+                "overwrite_drafts": true,
+                "glyphs": [{"glyph": "H", "width": 600.0, "contours": square}]
+            }),
+        };
+        assert_eq!(
+            app.call_remote_live(&touch_green, RemoteLivePolicy::Interactive)["ok"],
+            false
+        );
+
+        // Non-purple drawn glyph is strictly refused even with overwrite_drafts: true.
+        app.font
+            .project
+            .edit_document_layer("A", &default_layer, |draft| {
+                draft.add_shape_contour(kurbo::Rect::new(20.0, 0.0, 300.0, 700.0), false)?;
+                Ok(())
+            })
+            .unwrap();
+        let touch_drawn = ToolCall {
+            name: "specimen_populate".into(),
+            arguments: json!({
+                "authorization": "user-approved",
+                "overwrite_drafts": true,
+                "glyphs": [{"glyph": "A", "width": 600.0, "contours": square}]
+            }),
+        };
+        assert_eq!(
+            app.call_remote_live(&touch_drawn, RemoteLivePolicy::Interactive)["ok"],
+            false
+        );
+
+        // Saved font without a dropped specimen requires modal approval.
+        app.untitled = false;
+        app.dropped_specimen = None;
+        let gated = app.call_remote_live(&refine_purple, RemoteLivePolicy::Interactive);
+        assert_eq!(gated["error_code"], "editor_approval_pending");
+
+        let _ = std::fs::remove_file(specimen_path);
+    }
+
+    #[test]
+    fn client_hello_normalizes_name_updates_connected_ai_and_keeps_context_revision() {
+        use runebender::automation::{agent::ToolCall, live::CLIENT_HELLO};
+        use serde_json::json;
+
+        let mut app = Workspace::untitled().unwrap();
+        let before = app.live_context();
+        assert!(before["diagnostics"]["connected_client"].is_null());
+
+        let hello = ToolCall {
+            name: CLIENT_HELLO.into(),
+            arguments: json!({
+                "client_name": "antigravity-client",
+                "client_version": "1.2.3"
+            }),
+        };
+        let reply = app.call_remote_live(&hello, RemoteLivePolicy::Interactive);
+        assert_eq!(reply["ok"], true, "{reply}");
+        assert_eq!(app.note, "Google Antigravity connected");
+        let connected = app
+            .connected_ai
+            .as_ref()
+            .expect("connected_ai should be recorded");
+        assert_eq!(connected.client_name, "Google Antigravity");
+        assert_eq!(connected.client_version.as_deref(), Some("1.2.3"));
+        assert!(!connected.is_recently_working());
+
+        let after = app.live_context();
+        assert_eq!(
+            after["context_revision"], before["context_revision"],
+            "diagnostics.connected_client must not alter context_revision"
+        );
+        assert_eq!(
+            after["diagnostics"]["connected_client"],
+            json!({
+                "name": "Google Antigravity",
+                "version": "1.2.3",
+                "last_tool": null
+            })
+        );
+
+        // Subsequent remote calls record last_tool and preserve the announced client name.
+        let read_call = ToolCall {
+            name: "project_info".into(),
+            arguments: json!({}),
+        };
+        let _ = app.call_remote_live(&read_call, RemoteLivePolicy::Interactive);
+        let after_read = app.live_context();
+        assert_eq!(
+            after_read["diagnostics"]["connected_client"]["name"],
+            json!("Google Antigravity")
+        );
+        assert_eq!(
+            after_read["diagnostics"]["connected_client"]["last_tool"],
+            json!("project_info")
+        );
+        assert!(
+            !app.connected_ai
+                .as_ref()
+                .expect("connected_ai stays active")
+                .is_recently_working()
+        );
+
+        // A raw socket client without CLIENT_HELLO still surfaces as External AI (MCP).
+        let mut raw_app = Workspace::untitled().unwrap();
+        let _ = raw_app.call_remote_live(&read_call, RemoteLivePolicy::Interactive);
+        assert_eq!(raw_app.connected_ai_name(), Some("External AI (MCP)"));
     }
 }

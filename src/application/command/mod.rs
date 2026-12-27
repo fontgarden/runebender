@@ -30,6 +30,8 @@ pub(crate) enum AppAction {
     SaveAs,
     RevertToSaved,
     ExportFont,
+    /// Install Runebender's live MCP configuration, Antigravity plugin, and bundled skills.
+    ConnectAiClients,
     #[cfg(target_arch = "wasm32")]
     ExportWoff2,
     #[cfg(target_arch = "wasm32")]

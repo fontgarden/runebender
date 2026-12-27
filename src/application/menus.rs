@@ -79,6 +79,7 @@ impl Entry {
                 self.action,
                 A::Save
                     | A::ExportFont
+                    | A::ConnectAiClients
                     | A::GraphRun
                     | A::Copy
                     | A::SelectAll
@@ -305,7 +306,8 @@ impl Entry {
             | A::CheckJoining
             | A::ComposeFromAnchors
             | A::SortByName
-            | A::SortByUnicode => true,
+            | A::SortByUnicode
+            | A::ConnectAiClients => true,
         }
     }
 
@@ -359,6 +361,8 @@ pub(crate) const ACTIONS: &[Entry] = {
         item("File", "Revert to Saved…", None, A::RevertToSaved),
         item("File", "Font Info…", Some("CmdOrCtrl+I"), A::FontInfo),
         item("File", "Export…", Some("CmdOrCtrl+Alt+E"), A::ExportFont),
+        #[cfg(not(target_arch = "wasm32"))]
+        item("File", "Connect AI Clients", None, A::ConnectAiClients),
         #[cfg(target_arch = "wasm32")]
         item("File", "Export WOFF2…", None, A::ExportWoff2),
         #[cfg(target_arch = "wasm32")]

@@ -16,6 +16,43 @@ use xilem::WidgetView;
 pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + use<> {
     let in_editor = matches!(app.mode, Mode::Editor(_));
 
+    #[cfg(not(target_arch = "wasm32"))]
+    let connection = {
+        let mut rows = Vec::new();
+        if let Some(client_name) = app.connected_ai_name() {
+            rows.push(Row::Status {
+                text: format!("{client_name} connected"),
+                fraction: None,
+            });
+            if app.dropped_specimen.is_some() {
+                rows.push(Row::meta(
+                    "Specimen loaded — run /specimen-to-font in your AI chat".into(),
+                ));
+            }
+        } else if app.ai_tools.ai_clients.antigravity_plugin_current {
+            rows.push(Row::body_text("Google Antigravity ready".into()));
+            rows.push(Row::meta(
+                "Open Google Antigravity alongside Runebender to edit this font live".into(),
+            ));
+        } else {
+            rows.push(Row::meta(
+                "Connect Google Antigravity, Gemini CLI, Claude, or Cursor with one click".into(),
+            ));
+        }
+        rows.push(if app.ai_tools.ai_clients.antigravity_plugin_current {
+            Row::Secondary {
+                text: "Reconnect AI Clients".into(),
+                on_click: click(Workspace::connect_ai_clients),
+            }
+        } else {
+            Row::Primary {
+                text: "Connect Antigravity & AI Clients".into(),
+                on_click: click(Workspace::connect_ai_clients),
+            }
+        });
+        Group::new("", rows)
+    };
+
     // Each section here is one group, so the section title is its caption.
     // Model: which one, what it says about itself, how hard it pushes.
     let names: Vec<String> = app
@@ -195,10 +232,26 @@ pub(crate) fn local_ai_panel(app: &Workspace) -> impl WidgetView<Workspace> + us
         )
     });
 
-    let mut sections = vec![
-        recipes::section_of(app, "Local AI model", "Model", vec![model]),
-        recipes::section_of(app, "Local AI tasks", "Tasks", vec![tasks]),
-    ];
+    let mut sections = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    sections.push(recipes::section_of(
+        app,
+        "Local AI connection",
+        "Connected AI",
+        vec![connection],
+    ));
+    sections.push(recipes::section_of(
+        app,
+        "Local AI model",
+        "Model",
+        vec![model],
+    ));
+    sections.push(recipes::section_of(
+        app,
+        "Local AI tasks",
+        "Tasks",
+        vec![tasks],
+    ));
     if let Some(debt) = debt {
         sections.push(recipes::section_of(
             app,

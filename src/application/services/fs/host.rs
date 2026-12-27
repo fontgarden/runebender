@@ -501,6 +501,7 @@ impl Workspace {
             command_hint_owner: CommandHintOwner::default(),
             modified,
             untitled: false,
+            dropped_specimen: None,
             source_roots,
             source_fingerprint,
             note: String::new(),
@@ -538,6 +539,8 @@ impl Workspace {
             .ok(),
             #[cfg(unix)]
             pending_live_approval: None,
+            #[cfg(unix)]
+            connected_ai: None,
             #[cfg(unix)]
             agent_sessions: std::collections::BTreeMap::new(),
             #[cfg(unix)]
@@ -600,6 +603,7 @@ impl Workspace {
                 ),
                 chat: chat::ChatState::default(),
                 voice: voice::VoiceState::default(),
+                ai_clients: crate::application::state::workspace::AiClientInstallStatus::default(),
             },
         };
         app.park();
@@ -610,6 +614,7 @@ impl Workspace {
         app.rescan_models();
         app.scan_chat_models();
         app.refresh_proposals();
+        app.refresh_ai_client_status();
         options.apply_to_document(&mut app);
         Ok(app)
     }

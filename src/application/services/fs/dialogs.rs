@@ -41,6 +41,14 @@ pub(crate) fn folder(directory: &Path) -> Option<PathBuf> {
     at(directory).pick_folder()
 }
 
+/// Pick a destination `.lilufo` package for a specimen-bootstrapped or `.lilufo` font.
+pub(crate) fn save_lilufo(directory: &Path, suggested_name: &str) -> Option<PathBuf> {
+    at(directory)
+        .add_filter("lilufo font package", &["lilufo"])
+        .set_file_name(suggested_name)
+        .save_file()
+}
+
 /// Pick one nodes graph.
 pub(crate) fn nodes(directory: &Path) -> Option<PathBuf> {
     at(directory)

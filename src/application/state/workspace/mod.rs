@@ -209,6 +209,43 @@ pub(crate) struct PendingLiveApproval {
     pub(crate) approved: bool,
 }
 
+/// Live external AI client currently connected to this document over MCP or the live socket.
+#[cfg(unix)]
+#[derive(Clone, Debug)]
+pub(crate) struct ConnectedAiSession {
+    pub(crate) client_name: String,
+    pub(crate) client_version: Option<String>,
+    pub(crate) last_activity: std::time::Instant,
+    pub(crate) last_tool: Option<String>,
+    pub(crate) last_mutating_activity: Option<std::time::Instant>,
+}
+
+#[cfg(unix)]
+impl ConnectedAiSession {
+    /// True while a mutating live tool ran within the last three seconds.
+    pub(crate) fn is_recently_working(&self) -> bool {
+        self.last_mutating_activity
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(3))
+    }
+}
+
+/// Detected local MCP client configuration state for this Runebender binary.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AiClientInstallStatus {
+    pub(crate) configured_clients: Vec<&'static str>,
+    pub(crate) antigravity_plugin_current: bool,
+    pub(crate) has_stale_binary_path: bool,
+}
+
+/// A raster specimen image dropped onto the Welcome screen or Glyph Grid.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct DroppedSpecimen {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) width_px: u32,
+    pub(crate) height_px: u32,
+    pub(crate) sha256: String,
+}
+
 /// Uncommitted field values and selection bounds shown in the inspector.
 pub(crate) struct InspectorDrafts {
     pub(crate) layer_name_buf: String,
@@ -631,6 +668,8 @@ pub(crate) struct AiToolsState {
     pub(crate) chat: chat::ChatState,
     /// Spoken requests for the Chat panel.
     pub(crate) voice: voice::VoiceState,
+    /// Detected local MCP client configuration status for this binary.
+    pub(crate) ai_clients: AiClientInstallStatus,
 }
 
 /// Lock-free record of the filtered cell index range currently painted by the glyph grid.
@@ -706,6 +745,9 @@ pub(crate) struct Workspace {
     pub(crate) live: Option<runebender::automation::live_socket::Server>,
     #[cfg(unix)]
     pub(crate) pending_live_approval: Option<PendingLiveApproval>,
+    /// Live external AI client currently connected to this document over MCP.
+    #[cfg(unix)]
+    pub(crate) connected_ai: Option<ConnectedAiSession>,
     /// Bounded actor ledgers, bound lazily to the live endpoint's exact epoch.
     #[cfg(unix)]
     pub(crate) agent_sessions:
@@ -784,6 +826,8 @@ pub(crate) struct Workspace {
     pub(crate) modified: bool,
     /// This template has no user-chosen destination; first Save must use Save As.
     pub(crate) untitled: bool,
+    /// A raster specimen dropped onto the Welcome screen or Glyph Grid for `specimen-to-font`.
+    pub(crate) dropped_specimen: Option<DroppedSpecimen>,
     /// Source paths whose disk contents define the conflict baseline.
     pub(crate) source_roots: Vec<std::path::PathBuf>,
     /// Hash of the source tree at open or last successful save.
@@ -896,6 +940,81 @@ impl Workspace {
     /// Borrow the single shared recipe queue without draining another workflow's jobs.
     pub(crate) fn script_job_queue(&self) -> Option<&script_jobs::ScriptJobQueue> {
         self.jobs.script_jobs.as_ref()
+    }
+
+    /// Display name of the connected external AI client, if one is active in this session.
+    pub(crate) fn connected_ai_name(&self) -> Option<&str> {
+        #[cfg(unix)]
+        {
+            self.connected_ai.as_ref().map(|ai| ai.client_name.as_str())
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    /// Compact footer readout for the connected external AI client.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn connected_ai_footer_label(&self) -> Option<String> {
+        #[cfg(unix)]
+        {
+            self.connected_ai.as_ref().map(|ai| {
+                if ai.is_recently_working() {
+                    format!("{} · Working", ai.client_name)
+                } else {
+                    ai.client_name.clone()
+                }
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    /// Reveal the left dock and switch it to the Local AI panel.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_local_ai_rail(&mut self) {
+        self.left_collapsed = false;
+        self.rail = Rail::LocalAi;
+    }
+
+    /// Record a raster specimen dropped onto the Welcome screen or Glyph Grid.
+    pub(crate) fn attach_dropped_specimen(&mut self, path: &std::path::Path) -> Result<(), String> {
+        use sha2::{Digest as _, Sha256};
+        use std::io::Read as _;
+
+        const MAX_SPECIMEN_BYTES: u64 = 32 * 1024 * 1024;
+        let file = std::fs::File::open(path)
+            .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+        let mut bytes = Vec::new();
+        file.take(MAX_SPECIMEN_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+        if bytes.len() as u64 > MAX_SPECIMEN_BYTES {
+            return Err("specimen image exceeds 32 MiB".into());
+        }
+        let (width_px, height_px) = image::ImageReader::new(std::io::Cursor::new(&bytes))
+            .with_guessed_format()
+            .map_err(|error| format!("could not identify image format: {error}"))?
+            .into_dimensions()
+            .map_err(|error| format!("could not read image dimensions: {error}"))?;
+        let sha256 = format!("sha256:{:x}", Sha256::digest(&bytes));
+        let file_name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+        self.dropped_specimen = Some(DroppedSpecimen {
+            path: path.to_path_buf(),
+            width_px,
+            height_px,
+            sha256,
+        });
+        self.note = format!(
+            "Specimen loaded: {file_name} ({width_px}×{height_px} px) — ready for specimen-to-font"
+        );
+        Ok(())
     }
 }
 
@@ -1068,22 +1187,29 @@ impl AppState {
         self.notice = None;
     }
 
-    /// A file dropped on the window. A picture is placed behind the open glyph, as Place Image
-    /// does; a font source opens. Anything else is named in the status line and ignored.
+    /// A file dropped on the window. A picture dropped in the glyph editor is placed behind the
+    /// open glyph; dropped on the Welcome screen or outside the glyph editor, it loads as a
+    /// specimen inbox attachment for `specimen-to-font`. A font source opens. Anything else is
+    /// named in the status line and ignored.
     pub(crate) fn file_dropped(&mut self, path: std::path::PathBuf) {
         let extension = path
             .extension()
             .map(|extension| extension.to_string_lossy().to_lowercase())
             .unwrap_or_default();
         match extension.as_str() {
-            "png" | "jpg" | "jpeg" => {
+            "png" | "jpg" | "jpeg" | "webp" => {
+                if self.workspace.is_none() {
+                    self.dispatch(crate::application::command::AppAction::NewFont);
+                }
                 let Some(workspace) = self.workspace.as_mut() else {
                     return;
                 };
-                if !matches!(workspace.mode, Mode::Editor(_)) {
-                    workspace.note = "Open a glyph to place a picture behind it".into();
-                } else if let Err(error) = workspace.place_image_file(&path) {
-                    workspace.note = format!("Place image: {error}");
+                if matches!(workspace.mode, Mode::Editor(_)) {
+                    if let Err(error) = workspace.place_image_file(&path) {
+                        workspace.note = format!("Place image: {error}");
+                    }
+                } else if let Err(error) = workspace.attach_dropped_specimen(&path) {
+                    workspace.note = format!("Load specimen: {error}");
                 }
             }
             "ufo" | "nufo" | "designspace" | "glyphs" | "glyphspackage" | "fontra" | "lilufo"
@@ -1788,5 +1914,58 @@ mod tests {
         assert!(!app.running);
 
         std::fs::remove_dir_all(path).expect("the source fixture is removed");
+    }
+
+    #[test]
+    fn file_dropped_specimen_opens_welcome_and_attaches_in_overview() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is after the Unix epoch")
+            .as_nanos();
+        let first = std::env::temp_dir().join(format!(
+            "runebender-specimen-welcome-{}-{stamp}.png",
+            std::process::id()
+        ));
+        let second = std::env::temp_dir().join(format!(
+            "runebender-specimen-overview-{}-{stamp}.png",
+            std::process::id()
+        ));
+        image::RgbaImage::from_pixel(16, 12, image::Rgba([255, 255, 255, 255]))
+            .save(&first)
+            .expect("write first specimen png");
+        image::RgbaImage::from_pixel(24, 8, image::Rgba([0, 0, 0, 255]))
+            .save(&second)
+            .expect("write second specimen png");
+
+        let mut app = AppState::open(None);
+        app.workspace = None;
+        app.file_dropped(first.clone());
+        let workspace = app
+            .workspace
+            .as_ref()
+            .expect("dropping a specimen on Welcome opens an untitled workspace");
+        assert!(workspace.untitled);
+        assert!(matches!(workspace.mode, Mode::Overview));
+        let attached = workspace
+            .dropped_specimen
+            .as_ref()
+            .expect("dropped specimen attached from Welcome");
+        assert_eq!(attached.path, first);
+        assert_eq!((attached.width_px, attached.height_px), (16, 12));
+        assert!(attached.sha256.starts_with("sha256:"));
+        assert!(workspace.note.contains("Specimen loaded:"));
+        assert!(workspace.note.contains("16×12 px"));
+
+        app.file_dropped(second.clone());
+        let workspace = app.workspace.as_ref().expect("workspace stays open");
+        let attached = workspace
+            .dropped_specimen
+            .as_ref()
+            .expect("dropped specimen replaced in Overview");
+        assert_eq!(attached.path, second);
+        assert_eq!((attached.width_px, attached.height_px), (24, 8));
+
+        let _ = std::fs::remove_file(first);
+        let _ = std::fs::remove_file(second);
     }
 }

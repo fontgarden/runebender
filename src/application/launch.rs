@@ -71,6 +71,7 @@ pub(crate) fn run(
         );
         return Ok(());
     }
+    refresh_stale_ai_clients_on_launch(&mut app);
     // Xilem builds our first view (and installs the muda menu) before winit
     // starts its AppKit launch callback. Winit's default application-only menu
     // would then replace ours. Runebender owns the complete native menu bar.
@@ -205,6 +206,49 @@ pub(crate) fn run(
         modifiers: winit::keyboard::ModifiersState::empty(),
     };
     event_loop.run_app(&mut event_loop_state)
+}
+
+/// Silently update previously installed Runebender MCP configs when the app bundle moved.
+fn refresh_stale_ai_clients_on_launch(app: &mut AppState) {
+    if cfg!(test) {
+        return;
+    }
+    let home = if cfg!(windows) {
+        std::env::var_os("USERPROFILE")
+            .or_else(|| {
+                let mut path = std::env::var_os("HOMEDRIVE")?;
+                path.push(std::env::var_os("HOMEPATH")?);
+                Some(path)
+            })
+            .map(std::path::PathBuf::from)
+    } else {
+        std::env::var_os("HOME").map(std::path::PathBuf::from)
+    };
+    let (Some(home), Ok(binary)) = (
+        home,
+        std::env::current_exe().and_then(std::fs::canonicalize),
+    ) else {
+        return;
+    };
+    let status = crate::cli::mcp::install::detect_installed_ai_clients(&home, &binary);
+    if !status.has_stale_binary_path {
+        return;
+    }
+    match crate::cli::mcp::install::refresh_existing_for_desktop(&home, &binary) {
+        Ok(refreshed) => {
+            if let Some(workspace) = app.workspace.as_mut() {
+                workspace.ai_tools.ai_clients =
+                    crate::application::state::workspace::AiClientInstallStatus {
+                        configured_clients: refreshed.configured_clients,
+                        antigravity_plugin_current: refreshed.antigravity_plugin_current,
+                        has_stale_binary_path: refreshed.has_stale_binary_path,
+                    };
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "Could not refresh existing AI client configuration");
+        }
+    }
 }
 
 /// The Masonry event loop, with each window event reported to the frame time recorder.
