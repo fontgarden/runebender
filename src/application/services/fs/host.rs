@@ -234,6 +234,8 @@ impl Workspace {
         source_roots: Vec<std::path::PathBuf>,
         source_fingerprint: u64,
     ) -> Result<Self, String> {
+        let standard =
+            runebender::font::standard::DesignStandard::detect_for_project(&font.project);
         let modified = font.project.is_modified();
         let features_buf = font.feature_text().to_owned();
         for warning in font.project.import_warnings() {
@@ -501,6 +503,7 @@ impl Workspace {
             command_hint_owner: CommandHintOwner::default(),
             modified,
             untitled: false,
+            standard,
             dropped_specimen: None,
             source_roots,
             source_fingerprint,
@@ -1162,6 +1165,13 @@ impl Workspace {
 
     /// Create a pristine template without writing a temporary UFO or a user's files.
     pub(crate) fn untitled() -> Result<Self, String> {
+        Self::untitled_with_standard(crate::application::services::config::design_standard())
+    }
+
+    /// Create a pristine template initialized to `standard` without writing any files.
+    pub(crate) fn untitled_with_standard(
+        standard: runebender::font::standard::DesignStandard,
+    ) -> Result<Self, String> {
         // The engine needs a logical source path, but this location is never created.
         // A private namespace prevents unrelated disk files from becoming this document.
         let path = std::env::temp_dir()
@@ -1171,12 +1181,19 @@ impl Workspace {
                 NEXT_DOCUMENT_ID.fetch_add(1, Ordering::Relaxed),
             ))
             .join("Untitled.ufo");
-        let mut project = runebender::font::project::Project::new_font(path);
+        let mut project =
+            runebender::font::project::Project::new_font_with_standard(path, standard);
         // Establish the template as the edit baseline, independently of its unsaved location.
         // Save As exports the entire project even before the first edit.
         project.mark_saved();
         let mut workspace = Self::from_model(FontModel::from_project(project))?;
         workspace.untitled = true;
+        workspace.standard = standard;
+        let spacing = standard.spec().grid.editor_grid_spacing;
+        Arc::make_mut(&mut workspace.session).grid_spacing = spacing;
+        for tab in &mut workspace.tabs {
+            Arc::make_mut(&mut tab.session).grid_spacing = spacing;
+        }
         Ok(workspace)
     }
 

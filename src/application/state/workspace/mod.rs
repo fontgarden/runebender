@@ -826,6 +826,8 @@ pub(crate) struct Workspace {
     pub(crate) modified: bool,
     /// This template has no user-chosen destination; first Save must use Save As.
     pub(crate) untitled: bool,
+    /// Active font design standard (`Font.Garden` or `Google Fonts`).
+    pub(crate) standard: runebender::font::standard::DesignStandard,
     /// A raster specimen dropped onto the Welcome screen or Glyph Grid for `specimen-to-font`.
     pub(crate) dropped_specimen: Option<DroppedSpecimen>,
     /// Source paths whose disk contents define the conflict baseline.
@@ -1031,6 +1033,10 @@ pub(crate) struct AppState {
     pub(crate) workspace: Option<Workspace>,
     /// The theme used when no document is open.
     pub(crate) welcome_palette: Arc<Palette>,
+    /// The active design standard used on the welcome screen and when creating new fonts.
+    pub(crate) standard: runebender::font::standard::DesignStandard,
+    /// Whether the user explicitly chose a standard from the menu during this session.
+    pub(crate) standard_overridden: bool,
     /// A load failure to report on the welcome screen.
     pub(crate) notice: Option<String>,
     /// False only after an accepted window-close or Quit request.
@@ -1143,6 +1149,8 @@ impl AppState {
             background_inbox: notifications::BackgroundInbox::default(),
             workspace: None,
             welcome_palette: Arc::new(Palette::load(theme_id)),
+            standard: runebender::font::standard::DesignStandard::default(),
+            standard_overridden: false,
             notice: None,
             running: true,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1174,6 +1182,14 @@ impl AppState {
             .unwrap_or(&self.welcome_palette)
     }
 
+    /// The active design standard for the open workspace or welcome screen.
+    pub(crate) fn active_standard(&self) -> runebender::font::standard::DesignStandard {
+        self.workspace
+            .as_ref()
+            .map(|workspace| workspace.standard)
+            .unwrap_or(self.standard)
+    }
+
     /// Attach a newly opened document to the window's current theme.
     pub(crate) fn install_workspace(&mut self, mut workspace: Workspace) {
         let active = self.active_palette().clone();
@@ -1183,6 +1199,7 @@ impl AppState {
         } else {
             workspace.set_palette(active);
         }
+        self.standard = workspace.standard;
         self.workspace = Some(workspace);
         self.notice = None;
     }
@@ -1379,7 +1396,12 @@ impl AppState {
             }
             AfterSave::NewFont => {
                 self.opening = None;
-                match Workspace::untitled() {
+                let created = if self.standard_overridden {
+                    Workspace::untitled_with_standard(self.standard)
+                } else {
+                    Workspace::untitled()
+                };
+                match created {
                     Ok(workspace) => self.install_workspace(workspace),
                     Err(error) => self.file_notice(error),
                 }
@@ -1433,6 +1455,18 @@ impl AppState {
             self.dispatch(AppAction::Theme(self.active_palette().id));
             return;
         }
+        if let AppAction::Standard(id) = action {
+            if let Ok(standard) = id.parse::<runebender::font::standard::DesignStandard>() {
+                self.standard = standard;
+                self.standard_overridden = true;
+                if let Some(workspace) = self.workspace.as_mut() {
+                    workspace.set_design_standard(standard);
+                } else {
+                    self.notice = Some(standard_status_note(standard));
+                }
+            }
+            return;
+        }
         if self.workspace.is_none()
             && let AppAction::Theme(id) = action
         {
@@ -1470,7 +1504,12 @@ impl AppState {
             {
                 self.opening = None;
             }
-            match Workspace::untitled() {
+            let created = if self.standard_overridden {
+                Workspace::untitled_with_standard(self.standard)
+            } else {
+                Workspace::untitled()
+            };
+            match created {
                 Ok(workspace) => self.install_workspace(workspace),
                 Err(error) => self.notice = Some(format!("could not create new font: {error}")),
             }
@@ -1626,6 +1665,18 @@ pub(crate) struct TextProofCapture {
     pub(crate) selection: Result<runebender::text::buffer::TextProofSelection, String>,
 }
 
+/// Human-readable status note shown when switching design standards.
+pub(crate) fn standard_status_note(standard: runebender::font::standard::DesignStandard) -> String {
+    match standard {
+        runebender::font::standard::DesignStandard::FontGarden => {
+            "Design standard: Font.Garden (1024 UPM, 8/2 dyadic grid)".into()
+        }
+        runebender::font::standard::DesignStandard::GoogleFonts => {
+            "Design standard: Google Fonts (1000 UPM, 1-unit integer grid)".into()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1705,7 +1756,7 @@ mod tests {
                 .document_layer("space", &layer)
                 .unwrap()
                 .width(),
-            260.0
+            256.0
         );
         assert!(workspace.untitled);
         let path = workspace.font.source().to_path_buf();
@@ -1998,5 +2049,45 @@ mod tests {
         assert_eq!((attached.width_px, attached.height_px), (18, 14));
 
         let _ = std::fs::remove_file(webp);
+    }
+
+    #[test]
+    fn switching_design_standard_updates_empty_untitled_workspace_and_grid() {
+        use crate::application::command::AppAction;
+        use runebender::font::standard::DesignStandard;
+
+        let mut app = AppState::open(None);
+        assert_eq!(app.active_standard(), DesignStandard::FontGarden);
+        {
+            let ws = app.workspace.as_ref().unwrap();
+            assert_eq!(ws.standard, DesignStandard::FontGarden);
+            assert_eq!(ws.session.grid_spacing, 2.0);
+            assert_eq!(ws.font.font_info().metrics.units_per_em, Some(1024.0));
+            assert!(ws.prefers_lilufo_save());
+        }
+
+        app.dispatch(AppAction::Standard("google-fonts"));
+        assert_eq!(app.active_standard(), DesignStandard::GoogleFonts);
+        {
+            let ws = app.workspace.as_ref().unwrap();
+            assert_eq!(ws.standard, DesignStandard::GoogleFonts);
+            assert_eq!(ws.session.grid_spacing, 1.0);
+            assert_eq!(ws.font.font_info().metrics.units_per_em, Some(1000.0));
+            assert_eq!(ws.font.font_info().metrics.cap_height, Some(700.0));
+            assert!(!ws.modified);
+            assert!(!ws.prefers_lilufo_save());
+            assert!(ws.note.contains("Google Fonts"));
+        }
+
+        app.dispatch(AppAction::Standard("font-garden"));
+        assert_eq!(app.active_standard(), DesignStandard::FontGarden);
+        {
+            let ws = app.workspace.as_ref().unwrap();
+            assert_eq!(ws.session.grid_spacing, 2.0);
+            assert_eq!(ws.font.font_info().metrics.units_per_em, Some(1024.0));
+            assert_eq!(ws.font.font_info().metrics.cap_height, Some(768.0));
+            assert!(ws.prefers_lilufo_save());
+            assert!(ws.note.contains("Font.Garden (1024 UPM, 8/2 dyadic grid)"));
+        }
     }
 }

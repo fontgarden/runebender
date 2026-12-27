@@ -18,6 +18,7 @@ mod font;
 mod graph;
 mod hook;
 mod icons;
+mod init;
 pub(crate) mod mcp;
 mod output;
 mod proof_check;
@@ -33,6 +34,7 @@ use font::{
 use graph::{GraphAction, graph_command};
 use hook::{HookAction, hook_command};
 use icons::{IconsAction, icons_command};
+use init::{InitArgs, init_command};
 use mcp::{McpArgs, mcp_command};
 use output::{CliError, CommandOutput, CommandResult, emit, exit, push_line};
 use sidecar::{SidecarArgs, sidecar_command};
@@ -80,6 +82,8 @@ enum Command {
         #[command(subcommand)]
         action: IconsAction,
     },
+    /// Initialize a new `.lilufo` package or font repository for a design standard.
+    Init(InitArgs),
     /// Compile a UFO or Designspace with the same Rust pipeline as live preview.
     Compile(CompileArgs),
     /// Export a family with the native compiler and a saved builder configuration.
@@ -303,6 +307,7 @@ pub(crate) fn run() -> Startup {
     let code = match &command {
         Command::Theme { action } => emit(json, theme_command(action)),
         Command::Icons { action } => emit(json, icons_command(action)),
+        Command::Init(args) => emit(json, init_command(args)),
         Command::Compile(args) => emit(json, compile(args)),
         Command::Export(args) => emit(json, font::qa::export(args)),
         Command::CollapseMetaballs(args) => emit(json, collapse_metaballs(args)),

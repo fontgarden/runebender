@@ -289,17 +289,29 @@ struct TraceExtraArgs {
     #[arg(long = "sibling-box")]
     sibling_boxes: Vec<String>,
     /// Pixel y coordinate of the baseline on the full specimen sheet in `specimen` mode.
-    #[arg(long)]
+    #[arg(long, visible_alias = "baseline-px-y")]
     baseline_y_px: Option<f64>,
+    /// Optional pixel y coordinate of cap height on the specimen sheet for metric calibration.
+    #[arg(long)]
+    cap_height_px_y: Option<f64>,
+    /// Optional pixel y coordinate of x-height on the specimen sheet for metric calibration.
+    #[arg(long)]
+    x_height_px_y: Option<f64>,
     /// Specimen scale in pixels per font unit in `specimen` mode (e.g. `0.1286`).
     #[arg(long)]
     px_per_upm: Option<f64>,
-    /// Curve topology mode: `default`, `organic`, `smooth-g2`, or `line-only`.
+    /// Design standard governing metrics and coordinate grid: `font-garden` or `google-fonts`.
+    #[arg(long, default_value = "font-garden")]
+    standard: String,
+    /// Orthogonal design style: `organic`, `geometric`, `chamfered`, or `monoline`.
+    #[arg(long, default_value = "organic")]
+    design_style: String,
+    /// Curve topology mode: `default`, `organic`, `balanced`, `smooth-g2`, or `line-only`.
     #[arg(long)]
     trace_mode: Option<String>,
-    /// Minimum turn angle in degrees that keeps a sharp corner in `organic` trace mode (`180` = all smooth).
-    #[arg(long, default_value_t = 180.0)]
-    keep_corner_deg: f64,
+    /// Minimum turn angle in degrees that keeps a sharp corner in `organic` or `balanced` trace mode.
+    #[arg(long)]
+    keep_corner_deg: Option<f64>,
     /// Enable optical valley deconvolution (defaults to enabled in `specimen` mode).
     #[arg(long, conflicts_with = "no_recover_valleys")]
     recover_valleys: bool,
@@ -507,6 +519,7 @@ impl TraceFontInfoOverrides<'_> {
 #[derive(Clone, Copy, Debug)]
 struct TraceFontWriteOptions<'a> {
     source_index: usize,
+    standard: runebender::font::standard::DesignStandard,
     image_bytes: &'a [u8],
     sibling_boxes_px: &'a [[u32; 4]],
     filter_colored_guides: bool,
@@ -529,7 +542,7 @@ fn write_traced_drafts_to_font(
     let mut project = if existed {
         open_project(path)?
     } else {
-        let mut created = Project::new_font(path.to_path_buf());
+        let mut created = Project::new_font_with_standard(path.to_path_buf(), options.standard);
         if options.minimal {
             let prune: Vec<String> = created
                 .glyph_names()
@@ -656,6 +669,10 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
 
     let extra = &args.extra;
     let profile = TraceProfile::from_name(&args.profile).map_err(CliError::usage)?;
+    let standard: runebender::font::standard::DesignStandard =
+        extra.standard.parse().map_err(CliError::usage)?;
+    let design_style: runebender::font::standard::DesignStyle =
+        extra.design_style.parse().map_err(CliError::usage)?;
     let filter_colored_guides = !extra.keep_colored_guides;
     let project = extra.font.as_deref().map(open_project).transpose()?;
     let source = SourceId(extra.source);
@@ -681,25 +698,43 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
     let font_metrics = metric_project
         .and_then(|p| p.document_font_info(source))
         .map(|info| &info.metrics);
+    let cap_px = extra
+        .baseline_y_px
+        .zip(extra.cap_height_px_y)
+        .map(|(baseline, cap)| (baseline - cap).abs());
+    let x_px = extra
+        .baseline_y_px
+        .zip(extra.x_height_px_y)
+        .map(|(baseline, x)| (baseline - x).abs());
+    let calibrated = standard.calibrate_specimen_metrics(cap_px, x_px, None);
     let target_x_height = extra
         .x_height
-        .or_else(|| font_metrics.and_then(|m| m.x_height));
+        .or_else(|| font_metrics.and_then(|m| m.x_height))
+        .or(Some(calibrated.x_height));
     let target_cap_height = extra
         .cap_height
-        .or_else(|| font_metrics.and_then(|m| m.cap_height));
+        .or_else(|| font_metrics.and_then(|m| m.cap_height))
+        .or(Some(calibrated.cap_height));
 
     let resolve_quality = |is_specimen: bool| -> TraceQualityOptions {
         let mut quality = if is_specimen {
-            TraceQualityOptions::specimen_default()
+            TraceQualityOptions::for_standard_and_style(standard, design_style, true)
         } else {
-            TraceQualityOptions::legacy_for_profile(profile)
+            let mut q = TraceQualityOptions::legacy_for_profile(profile);
+            q.standard = standard;
+            if design_style != runebender::font::standard::DesignStyle::Organic {
+                q.apply_design_style(design_style);
+            }
+            q
         };
         if let Some(mode) = explicit_trace_mode {
             quality.mode = mode;
-            quality.allow_off_grid_handles =
-                matches!(mode, TraceModeChoice::Organic | TraceModeChoice::SmoothG2);
+            quality.allow_off_grid_handles = standard.spec().grid.allow_off_grid_handles
+                && matches!(mode, TraceModeChoice::Organic | TraceModeChoice::SmoothG2);
         }
-        quality.smooth_keep_corner_deg = extra.keep_corner_deg;
+        if let Some(deg) = extra.keep_corner_deg {
+            quality.smooth_keep_corner_deg = deg;
+        }
         if extra.recover_valleys {
             quality.recover_valleys = true;
         } else if extra.no_recover_valleys {
@@ -738,7 +773,7 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
 
     let cap_height = target_cap_height
         .or_else(|| font_metrics.and_then(|m| m.ascender))
-        .unwrap_or(700.0);
+        .unwrap_or(calibrated.cap_height);
 
     let mut parsed_sibling_boxes_px = Vec::new();
     for raw in &extra.sibling_boxes {
@@ -934,8 +969,10 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
         };
 
     if let Some(write_path) = extra.write_font.as_deref() {
+        let creating_new = !write_path.exists();
         let write_options = TraceFontWriteOptions {
             source_index: extra.source,
+            standard,
             image_bytes: &bytes,
             sibling_boxes_px: &parsed_sibling_boxes_px,
             filter_colored_guides,
@@ -943,11 +980,19 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
             minimal: extra.minimal,
             font_info: TraceFontInfoOverrides {
                 family: extra.family.as_deref(),
-                upm: extra.upm,
-                ascender: extra.ascender,
-                descender: extra.descender,
-                cap_height: extra.cap_height,
-                x_height: extra.x_height,
+                upm: extra.upm.or(creating_new.then_some(calibrated.upm)),
+                ascender: extra
+                    .ascender
+                    .or(creating_new.then_some(calibrated.ascender)),
+                descender: extra
+                    .descender
+                    .or(creating_new.then_some(calibrated.descender)),
+                cap_height: extra
+                    .cap_height
+                    .or(creating_new.then_some(calibrated.cap_height)),
+                x_height: extra
+                    .x_height
+                    .or(creating_new.then_some(calibrated.x_height)),
             },
         };
         write_traced_drafts_to_font(write_path, &write_options, &drafts)?;
@@ -981,6 +1026,8 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
         json!({
             "ok": true,
             "mode": args.mode,
+            "standard": standard.id(),
+            "design_style": design_style.id(),
             "profile": profile.name().to_ascii_lowercase(),
             "trace_mode": used_quality.mode.name(),
             "recover_valleys": used_quality.recover_valleys,

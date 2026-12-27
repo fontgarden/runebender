@@ -936,9 +936,15 @@ fn announce_client_hello(path: &Path, connected: &McpSession) {
 }
 
 #[cfg(unix)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal MCP helper forwarding parsed trace_image_proposal parameters"
+)]
 fn resolve_trace_quality(
     profile: runebender::formats::image_trace::TraceProfile,
     is_specimen: bool,
+    standard: runebender::font::standard::DesignStandard,
+    design_style: runebender::font::standard::DesignStyle,
     explicit_trace_mode: Option<runebender::formats::image_trace::TraceModeChoice>,
     explicit_keep_corner_deg: Option<f64>,
     explicit_recover_valleys: Option<bool>,
@@ -948,18 +954,23 @@ fn resolve_trace_quality(
     use runebender::formats::image_trace::{TraceModeChoice, TraceQualityOptions};
 
     let mut q = if is_specimen {
-        TraceQualityOptions::specimen_default()
+        TraceQualityOptions::for_standard_and_style(standard, design_style, true)
     } else {
-        TraceQualityOptions::legacy_for_profile(profile)
+        let mut base = TraceQualityOptions::legacy_for_profile(profile);
+        base.standard = standard;
+        if design_style != runebender::font::standard::DesignStyle::Organic {
+            base.apply_design_style(design_style);
+        }
+        base
     };
     if let Some(m) = explicit_trace_mode {
         q.mode = m;
-        q.allow_off_grid_handles =
-            matches!(m, TraceModeChoice::Organic | TraceModeChoice::SmoothG2);
+        q.allow_off_grid_handles = standard.spec().grid.allow_off_grid_handles
+            && matches!(m, TraceModeChoice::Organic | TraceModeChoice::SmoothG2);
     }
     if let Some(deg) = explicit_keep_corner_deg {
         q.smooth_keep_corner_deg = deg;
-    } else if is_specimen || matches!(q.mode, TraceModeChoice::Organic) {
+    } else if matches!(q.mode, TraceModeChoice::Organic) {
         q.smooth_keep_corner_deg = 180.0;
     }
     if let Some(rv) = explicit_recover_valleys {
@@ -1209,6 +1220,17 @@ fn handle_trace_image_proposal(
             .and_then(|v| v.as_str())
             .map(TraceModeChoice::from_name)
             .transpose()?;
+        let explicit_standard = args
+            .get("standard")
+            .and_then(|v| v.as_str())
+            .map(str::parse::<runebender::font::standard::DesignStandard>)
+            .transpose()?;
+        let design_style = args
+            .get("design_style")
+            .and_then(|v| v.as_str())
+            .map(str::parse::<runebender::font::standard::DesignStyle>)
+            .transpose()?
+            .unwrap_or_default();
         let explicit_keep_corner_deg = args.get("keep_corner_deg").and_then(|v| v.as_f64());
         let explicit_recover_valleys = args.get("recover_valleys").and_then(|v| v.as_bool());
 
@@ -1251,16 +1273,25 @@ fn handle_trace_image_proposal(
                 font_info["error"].as_str().unwrap_or("not connected")
             ));
         }
+        let standard =
+            explicit_standard.unwrap_or_else(|| match font_info["units_per_em"].as_f64() {
+                Some(upm) if (upm - 1000.0).abs() < 0.5 => {
+                    runebender::font::standard::DesignStandard::GoogleFonts
+                }
+                _ => runebender::font::standard::DesignStandard::FontGarden,
+            });
         let target_x_height = font_info["x_height"].as_f64();
         let target_cap_height = font_info["cap_height"].as_f64();
         let cap_height = target_cap_height
             .or_else(|| font_info["ascender"].as_f64())
-            .unwrap_or(700.0);
+            .unwrap_or_else(|| f64::from(standard.spec().cap_height));
 
         let resolve_quality = |is_specimen: bool| {
             resolve_trace_quality(
                 profile,
                 is_specimen,
+                standard,
+                design_style,
                 explicit_trace_mode,
                 explicit_keep_corner_deg,
                 explicit_recover_valleys,
@@ -1801,31 +1832,52 @@ mod proof_export_tests {
     #[test]
     fn trace_quality_defaults_to_smooth_180_and_aligns_font_metrics() {
         use super::resolve_trace_quality;
+        use runebender::font::standard::{DesignStandard, DesignStyle};
         use runebender::formats::image_trace::{TraceModeChoice, TraceProfile};
 
         let specimen = resolve_trace_quality(
             TraceProfile::Wild,
             true,
+            DesignStandard::FontGarden,
+            DesignStyle::Organic,
             None,
             None,
             None,
-            Some(520.0),
-            Some(720.0),
+            Some(560.0),
+            Some(768.0),
         );
         assert_eq!(specimen.mode, TraceModeChoice::Organic);
+        assert_eq!(specimen.standard, DesignStandard::FontGarden);
         assert_eq!(specimen.smooth_keep_corner_deg, 180.0);
-        assert_eq!(specimen.target_x_height, Some(520.0));
-        assert_eq!(specimen.target_cap_height, Some(720.0));
+        assert_eq!(specimen.target_x_height, Some(560.0));
+        assert_eq!(specimen.target_cap_height, Some(768.0));
+
+        let geometric = resolve_trace_quality(
+            TraceProfile::Wild,
+            true,
+            DesignStandard::FontGarden,
+            DesignStyle::Geometric,
+            None,
+            None,
+            None,
+            Some(560.0),
+            Some(768.0),
+        );
+        assert_eq!(geometric.mode, TraceModeChoice::Balanced);
+        assert_eq!(geometric.smooth_keep_corner_deg, 65.0);
 
         let organic = resolve_trace_quality(
             TraceProfile::Clean,
             false,
+            DesignStandard::GoogleFonts,
+            DesignStyle::Organic,
             Some(TraceModeChoice::Organic),
             None,
             None,
             Some(500.0),
             Some(700.0),
         );
+        assert_eq!(organic.standard, DesignStandard::GoogleFonts);
         assert_eq!(organic.smooth_keep_corner_deg, 180.0);
         assert_eq!(organic.target_x_height, Some(500.0));
         assert_eq!(organic.target_cap_height, Some(700.0));
@@ -1833,6 +1885,8 @@ mod proof_export_tests {
         let explicit = resolve_trace_quality(
             TraceProfile::Wild,
             true,
+            DesignStandard::FontGarden,
+            DesignStyle::Organic,
             None,
             Some(95.0),
             Some(false),

@@ -798,10 +798,16 @@ fn handle(project: &mut Project, name: &str, args: &Value) -> Result<Value, Stri
         let active_source = project
             .source_id(project.active_source_index())
             .map(|source| source.0);
-        return Ok(
-            json!({"ok": true, "live": true, "project": project.export_source(),
-            "active_source": active_source, "sources": source_rows(project)}),
-        );
+        let design_standard =
+            crate::font::standard::DesignStandard::detect_for_project(project).summary_json();
+        return Ok(json!({
+            "ok": true,
+            "live": true,
+            "project": project.export_source(),
+            "active_source": active_source,
+            "design_standard": design_standard,
+            "sources": source_rows(project),
+        }));
     }
     if name == "design_context" {
         let wanted = object

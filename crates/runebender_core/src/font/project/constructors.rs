@@ -8,18 +8,126 @@ use std::collections::{BTreeMap, HashSet};
 use super::*;
 
 impl Project {
-    /// Build a new single-source document directly from typed canonical template values.
+    /// Build a new single-source document directly from typed canonical template values under the
+    /// default [`crate::font::standard::DesignStandard::FontGarden`] standard.
     pub fn new_canonical_font(
         path: PathBuf,
         family: &str,
         style: &str,
         weight_class: u32,
     ) -> Result<Self, String> {
-        let specification = crate::font::new_font::specification(family, style, weight_class)?;
+        Self::new_canonical_font_with_standard(
+            path,
+            family,
+            style,
+            weight_class,
+            crate::font::standard::DesignStandard::default(),
+        )
+    }
+
+    /// Build a new single-source document directly from typed canonical template values for
+    /// `standard`.
+    pub fn new_canonical_font_with_standard(
+        path: PathBuf,
+        family: &str,
+        style: &str,
+        weight_class: u32,
+        standard: crate::font::standard::DesignStandard,
+    ) -> Result<Self, String> {
+        let specification = crate::font::new_font::specification_with_standard(
+            family,
+            style,
+            weight_class,
+            standard,
+        )?;
         let variable = VariableData::from_new_font(specification)?;
         let mut project = Self::from_canonical_single_source(variable, path.clone(), true)?;
         project.export_source = Some(path);
         Ok(project)
+    }
+
+    /// Apply `standard` to an empty template document (one where no glyph has drawn contours or
+    /// components across any source).
+    ///
+    /// Returns `Ok(true)` when metrics and placeholder widths were updated, or `Ok(false)` when
+    /// at least one glyph already has drawn contours or components.
+    pub fn apply_standard_to_empty_template(
+        &mut self,
+        standard: crate::font::standard::DesignStandard,
+    ) -> Result<bool, String> {
+        let sources: Vec<(SourceId, LayerId)> = self
+            .document_sources()
+            .map(|source| (source.id(), source.default_layer()))
+            .collect();
+        let glyph_names: Vec<String> = self.glyph_names().map(str::to_owned).collect();
+
+        for (_, layer_id) in &sources {
+            for name in &glyph_names {
+                let Some(layer) = self.document_layer(name, layer_id) else {
+                    continue;
+                };
+                if layer.contours().next().is_some() || layer.components().next().is_some() {
+                    return Ok(false);
+                }
+            }
+        }
+
+        let spec = standard.spec();
+        let target_default_width = f64::from(spec.default_width);
+        let target_space_width = f64::from(spec.space_width);
+        let known_default_widths: Vec<f64> = crate::font::standard::DesignStandard::ALL
+            .iter()
+            .map(|s| f64::from(s.spec().default_width))
+            .collect();
+        let known_space_widths: Vec<f64> = crate::font::standard::DesignStandard::ALL
+            .iter()
+            .map(|s| f64::from(s.spec().space_width))
+            .collect();
+
+        for (source_id, layer_id) in sources {
+            self.edit_document_source_metadata(source_id, |draft| {
+                let mut info = draft.font_info().clone();
+                standard.apply_to_font_info(&mut info);
+                draft.set_font_info(info);
+                Ok(())
+            })
+            .map_err(|error| error.to_string())?;
+
+            for name in &glyph_names {
+                let Some(layer) = self.document_layer(name, &layer_id) else {
+                    continue;
+                };
+                let current_width = layer.width();
+                let target_width = if name == "space" {
+                    if known_space_widths
+                        .iter()
+                        .any(|&w| (current_width - w).abs() < 1e-6)
+                    {
+                        Some(target_space_width)
+                    } else {
+                        None
+                    }
+                } else if known_default_widths
+                    .iter()
+                    .any(|&w| (current_width - w).abs() < 1e-6)
+                {
+                    Some(target_default_width)
+                } else {
+                    None
+                };
+                if let Some(new_width) = target_width
+                    && (new_width - current_width).abs() >= 1e-6
+                {
+                    self.edit_document_layer(name, &layer_id, |draft| {
+                        draft.set_width(new_width)?;
+                        Ok(())
+                    })
+                    .map_err(|error| error.to_string())?;
+                }
+            }
+        }
+
+        Ok(true)
     }
 
     /// Finish an explicit UFO import boundary after its transient decoder has been validated.
@@ -162,7 +270,7 @@ mod tests {
         assert_eq!(project.document_source_is_modified(source), Some(true));
         assert_eq!(
             project.document_layer("space", &layer).unwrap().width(),
-            260.0
+            256.0
         );
         assert_eq!(
             project
@@ -172,7 +280,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [' ']
         );
-        assert_eq!(project.document_layer("A", &layer).unwrap().width(), 600.0);
+        assert_eq!(project.document_layer("A", &layer).unwrap().width(), 640.0);
         assert_eq!(
             project
                 .document_font_info(source)
@@ -188,7 +296,48 @@ mod tests {
                 .unwrap()
                 .metrics
                 .units_per_em,
+            Some(1024.0)
+        );
+    }
+
+    #[test]
+    fn new_font_with_google_fonts_standard_uses_1000_upm_and_gf_widths() {
+        let mut project = Project::new_font_with_standard(
+            PathBuf::from("GoogleFontsNew.ufo"),
+            crate::font::standard::DesignStandard::GoogleFonts,
+        );
+        let source = project.source_id(0).unwrap();
+        let layer = project.document_source(source).unwrap().default_layer();
+        assert_eq!(
+            project.document_layer("space", &layer).unwrap().width(),
+            260.0
+        );
+        assert_eq!(project.document_layer("A", &layer).unwrap().width(), 600.0);
+        assert_eq!(
+            project
+                .document_font_info(source)
+                .unwrap()
+                .metrics
+                .units_per_em,
             Some(1000.0)
+        );
+        assert!(
+            project
+                .apply_standard_to_empty_template(crate::font::standard::DesignStandard::FontGarden)
+                .unwrap()
+        );
+        assert_eq!(
+            project.document_layer("space", &layer).unwrap().width(),
+            256.0
+        );
+        assert_eq!(project.document_layer("A", &layer).unwrap().width(), 640.0);
+        assert_eq!(
+            project
+                .document_font_info(source)
+                .unwrap()
+                .metrics
+                .units_per_em,
+            Some(1024.0)
         );
     }
 
@@ -214,7 +363,7 @@ mod tests {
         let layer = reopened.document_source(source).unwrap().default_layer();
         assert_eq!(
             reopened.document_layer("space", &layer).unwrap().width(),
-            260.0
+            256.0
         );
         assert_eq!(
             reopened

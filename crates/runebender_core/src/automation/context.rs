@@ -125,7 +125,7 @@ pub fn load(font: Option<&Path>) -> Vec<ContextFile> {
 /// [`load`] with the personal directories given, for callers and tests
 /// that do not want the environment consulted.
 pub fn load_with(font: Option<&Path>, personal: &[PathBuf]) -> Vec<ContextFile> {
-    load_layers(font, &[], None, personal).0
+    load_layers(font, None, &[], None, personal).0
 }
 
 /// Load all four layers (`Default -> Script -> Personal -> Font`) for explicit
@@ -136,7 +136,7 @@ pub fn load_with_scripts(
     script_cache_dir: Option<&Path>,
     personal: &[PathBuf],
 ) -> LoadedContext {
-    let (files, script_packs) = load_layers(font, scripts, script_cache_dir, personal);
+    let (files, script_packs) = load_layers(font, None, scripts, script_cache_dir, personal);
     LoadedContext {
         files,
         detected_scripts: scripts.to_vec(),
@@ -171,16 +171,24 @@ pub fn load_for_project_with(
     personal: &[PathBuf],
 ) -> Result<LoadedContext, String> {
     let detected_scripts = detect_project_scripts(project, explicit_script)?;
-    Ok(load_with_scripts(
+    let standard = crate::font::standard::DesignStandard::detect_for_project(project);
+    let (files, script_packs) = load_layers(
         font,
+        Some(standard),
         &detected_scripts,
         script_cache_dir,
         personal,
-    ))
+    );
+    Ok(LoadedContext {
+        files,
+        detected_scripts,
+        script_packs,
+    })
 }
 
 fn load_layers(
     font: Option<&Path>,
+    standard: Option<crate::font::standard::DesignStandard>,
     scripts: &[&str],
     script_cache_dir: Option<&Path>,
     personal: &[PathBuf],
@@ -194,6 +202,14 @@ fn load_layers(
             text: (*text).to_owned(),
         })
         .collect();
+    if let Some(standard) = standard {
+        files.push(ContextFile {
+            layer: Layer::Default,
+            name: standard.context_name().to_owned(),
+            path: None,
+            text: standard.context_markdown().to_owned(),
+        });
+    }
     let (script_files, script_packs) = load_script_packs(scripts, script_cache_dir);
     files.extend(script_files);
     for dir in personal {

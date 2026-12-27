@@ -1289,8 +1289,50 @@ impl Workspace {
         self.sync_font_info_bufs();
     }
 
-    /// Pick a destination directory (or `.lilufo` package for specimen-bootstrapped and `.lilufo`
-    /// fonts) and keep saving each master there.
+    /// Whether Save As defaults to a `.lilufo` package for this workspace.
+    pub(crate) fn prefers_lilufo_save(&self) -> bool {
+        self.dropped_specimen.is_some()
+            || self.font.project.foreign_source().is_some_and(|source| {
+                source.format == runebender::formats::foreign::ForeignFormat::Lilufo
+            })
+            || (self.untitled && self.standard.spec().prefer_lilufo_save)
+    }
+
+    /// Switch the workspace's active design standard, updating editor grid spacing and (when on
+    /// an untitled empty template) its metrics and placeholder widths.
+    pub(crate) fn set_design_standard(
+        &mut self,
+        standard: runebender::font::standard::DesignStandard,
+    ) {
+        self.standard = standard;
+        let spacing = standard.spec().grid.editor_grid_spacing;
+        Arc::make_mut(&mut self.session).grid_spacing = spacing;
+        for tab in &mut self.tabs {
+            Arc::make_mut(&mut tab.session).grid_spacing = spacing;
+        }
+        if self.untitled {
+            let was_modified = self.modified;
+            match self.font.project.apply_standard_to_empty_template(standard) {
+                Ok(true) => {
+                    if !was_modified {
+                        self.font.project.mark_saved();
+                    }
+                    self.font.rebuild_cache();
+                    self.cells = Arc::new(cells_of(&self.font, &self.palette));
+                    self.sync_font_info_bufs();
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.note = format!("Design standard update failed: {error}");
+                    return;
+                }
+            }
+        }
+        self.note = crate::application::state::workspace::standard_status_note(standard);
+    }
+
+    /// Pick a destination directory (or `.lilufo` package for specimen-bootstrapped, Font.Garden
+    /// untitled, and `.lilufo` fonts) and keep saving each master there.
     pub(crate) fn command_save_as(&mut self) -> bool {
         let start = if self.untitled {
             std::env::var_os("HOME").map(std::path::PathBuf::from)
@@ -1301,11 +1343,7 @@ impl Workspace {
                 .map(std::path::Path::to_path_buf)
         };
         let start_dir = start.as_deref().unwrap_or(std::path::Path::new("."));
-        let prefer_lilufo = self.dropped_specimen.is_some()
-            || self.font.project.foreign_source().is_some_and(|source| {
-                source.format == runebender::formats::foreign::ForeignFormat::Lilufo
-            });
-        let destination = if prefer_lilufo {
+        let destination = if self.prefers_lilufo_save() {
             let suggested =
                 suggested_lilufo_filename(self.font.font_info().names.family_name.as_deref());
             dialogs::save_lilufo(start_dir, &suggested).map(ensure_lilufo_extension)
@@ -1781,6 +1819,9 @@ impl Workspace {
             A::FilterRoughen => self.command_filter_roughen(),
             A::FilterSlant => self.command_filter_slant(),
             A::NewFont => self.new_font(),
+            A::Standard(_) => {
+                unreachable!("design standard switching is handled at the application shell")
+            }
             A::CycleTheme => self.cycle_theme(),
             A::ToggleTranslucency => {
                 unreachable!("window translucency is handled at the application shell")

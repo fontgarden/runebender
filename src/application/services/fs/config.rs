@@ -96,6 +96,8 @@ pub(crate) fn neural() -> Neural {
 #[derive(Debug, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Editing {
+    /// Default design standard (`"font-garden"` or `"google-fonts"`).
+    pub standard: Option<String>,
     /// The design grid, in font units; zero turns snapping off.
     pub grid: Option<f64>,
     /// How far an arrow key moves a selection, in font units.
@@ -134,8 +136,30 @@ static NUDGE: std::sync::OnceLock<Nudge> = std::sync::OnceLock::new();
 /// Startup default copied into each editor session; the font engine never reads this state.
 static GRID: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
 
+/// Explicit `[editing].grid` override from `config.toml`, when set.
+static EXPLICIT_GRID: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+
+/// Default design standard read once at startup.
+static STANDARD: std::sync::OnceLock<runebender::font::standard::DesignStandard> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn design_standard() -> runebender::font::standard::DesignStandard {
+    *STANDARD.get_or_init(|| Config::default().design_standard())
+}
+
 pub(crate) fn grid_spacing() -> f64 {
     *GRID.get_or_init(|| Config::default().grid())
+}
+
+/// Grid spacing for a document using `standard`: honors an explicit `[editing].grid` setting,
+/// otherwise uses `standard`'s default editor grid spacing (`2.0` for `Font.Garden`, `1.0` for
+/// `Google Fonts`).
+pub(crate) fn grid_spacing_for_standard(
+    standard: runebender::font::standard::DesignStandard,
+) -> f64 {
+    EXPLICIT_GRID
+        .get_or_init(|| Config::default().explicit_grid())
+        .unwrap_or_else(|| standard.spec().grid.editor_grid_spacing)
 }
 
 /// How far the arrow keys move a selection, in font units.
@@ -144,25 +168,52 @@ pub(crate) fn nudge() -> Nudge {
 }
 
 impl Config {
+    /// The active design standard from `[editing].standard`, defaulting to `Font.Garden`.
+    fn design_standard(&self) -> runebender::font::standard::DesignStandard {
+        self.editing
+            .standard
+            .as_deref()
+            .and_then(|raw| raw.parse().ok())
+            .unwrap_or_default()
+    }
+
     /// The nudge distances this config gives, with the defaults filled in.
     fn nudge(&self) -> Nudge {
         let positive = |value: Option<f64>| value.filter(|v| v.is_finite() && *v > 0.0);
+        let standard = self.design_standard();
         let grid = self.grid();
         let step = positive(self.editing.nudge).unwrap_or(if grid > 0.0 { grid } else { 1.0 });
-        let shift = positive(self.editing.shift_nudge).unwrap_or(4.0 * step);
+        let default_shift = if self.editing.grid.is_none() && self.editing.nudge.is_none() {
+            standard.spec().grid.shift_nudge
+        } else {
+            4.0 * step
+        };
+        let shift = positive(self.editing.shift_nudge).unwrap_or(default_shift);
+        let default_command = if self.editing.grid.is_none()
+            && self.editing.nudge.is_none()
+            && self.editing.shift_nudge.is_none()
+        {
+            standard.spec().grid.command_nudge
+        } else {
+            8.0 * shift
+        };
         Nudge {
             step,
             shift,
-            command: positive(self.editing.command_nudge).unwrap_or(8.0 * shift),
+            command: positive(self.editing.command_nudge).unwrap_or(default_command),
         }
     }
 
-    /// The design grid this config gives, with the default filled in.
-    fn grid(&self) -> f64 {
+    fn explicit_grid(&self) -> Option<f64> {
         self.editing
             .grid
             .filter(|grid| grid.is_finite() && *grid >= 0.0)
-            .unwrap_or(runebender::outline::point_ops::DEFAULT_GRID_SPACING)
+    }
+
+    /// The design grid this config gives, with the default filled in from the active standard.
+    fn grid(&self) -> f64 {
+        self.explicit_grid()
+            .unwrap_or_else(|| self.design_standard().spec().grid.editor_grid_spacing)
     }
 
     /// Training uses the local machine unless the user configures an SSH host.
@@ -181,6 +232,8 @@ impl Config {
 
     /// Put this config into effect for the whole process. Only the first call sets the nudge.
     pub(crate) fn apply(&self) {
+        let _ = STANDARD.set(self.design_standard());
+        let _ = EXPLICIT_GRID.set(self.explicit_grid());
         let _ = GRID.set(self.grid());
         let _ = NUDGE.set(self.nudge());
         let _ = NEURAL.set(self.neural());
@@ -283,10 +336,22 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_whole_units_and_four_times_with_shift() {
+    fn defaults_follow_font_garden_and_google_fonts_uses_one_unit_grid() {
         let config = Config::default();
-        assert_eq!(config.grid(), 1.0);
-        assert_eq!(config.nudge(), nudge(1.0, 4.0, 32.0));
+        assert_eq!(
+            config.design_standard(),
+            runebender::font::standard::DesignStandard::FontGarden
+        );
+        assert_eq!(config.grid(), 2.0);
+        assert_eq!(config.nudge(), nudge(2.0, 8.0, 64.0));
+
+        let gf = parse("[editing]\nstandard = \"google-fonts\"\n").unwrap();
+        assert_eq!(
+            gf.design_standard(),
+            runebender::font::standard::DesignStandard::GoogleFonts
+        );
+        assert_eq!(gf.grid(), 1.0);
+        assert_eq!(gf.nudge(), nudge(1.0, 4.0, 32.0));
     }
 
     fn nudge(step: f64, shift: f64, command: f64) -> Nudge {
@@ -300,7 +365,7 @@ mod tests {
     #[test]
     fn command_shift_nudges_far_and_can_be_configured() {
         let config = parse("[editing]\ncommand_nudge = 100\n").unwrap();
-        assert_eq!(config.nudge(), nudge(1.0, 4.0, 100.0));
+        assert_eq!(config.nudge(), nudge(2.0, 8.0, 100.0));
         let n = config.nudge();
         assert_eq!(
             [
@@ -309,7 +374,7 @@ mod tests {
                 n.for_modifiers(true, true),
                 n.for_modifiers(false, true),
             ],
-            [1.0, 4.0, 100.0, 1.0],
+            [2.0, 8.0, 100.0, 2.0],
             "Command alone keeps the plain step"
         );
     }
@@ -339,7 +404,7 @@ mod tests {
         let config = parse("[editing]\ngrid = -3\nnudge = 0\n").unwrap();
         assert_eq!(
             (config.grid(), config.nudge()),
-            (1.0, nudge(1.0, 4.0, 32.0))
+            (2.0, nudge(2.0, 8.0, 64.0))
         );
         assert!(
             parse("[editing]\ngird = 2\n").is_err(),

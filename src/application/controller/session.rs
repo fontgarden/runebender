@@ -339,9 +339,10 @@ impl Session {
         let default_stroke = project
             .document_default_stroke()
             .map(|spec| spec.to_stroke_style());
+        let standard = runebender::font::standard::DesignStandard::detect_for_project(project);
         let mut session = Self {
             glyph_name: name.to_string(),
-            grid_spacing: crate::application::services::config::grid_spacing(),
+            grid_spacing: crate::application::services::config::grid_spacing_for_standard(standard),
             metaball_preview: BezPath::new(),
             components,
             component_cache,

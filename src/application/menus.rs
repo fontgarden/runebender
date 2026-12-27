@@ -74,7 +74,9 @@ impl Entry {
     /// Whether a visual group begins before this row.
     pub(crate) fn separator_before(&self) -> bool {
         use AppAction as A;
+        let first_standard = runebender::font::standard::DesignStandard::ALL[0].id();
         (self.menu == "Filter" && self.action == A::AddExtremes)
+            || matches!(self.action, A::Standard(id) if id == first_standard)
             || matches!(
                 self.action,
                 A::Save
@@ -111,6 +113,7 @@ impl Entry {
     pub(crate) fn submenu(&self) -> Option<&'static str> {
         use AppAction as A;
         match self.action {
+            A::Standard(_) => Some("Design Standard"),
             A::MetaballsToCubic | A::MetaballsToHyperbezier | A::FontMetaballsToCubic => {
                 Some("Metaballs")
             }
@@ -138,6 +141,7 @@ impl Entry {
                 A::Quit
                     | A::CommandPalette
                     | A::NewFont
+                    | A::Standard(_)
                     | A::OpenFont
                     | A::OpenFontFolder
                     | A::Theme(_)
@@ -283,6 +287,7 @@ impl Entry {
             | A::BeginSpacePan
             | A::EndSpacePan
             | A::NewFont
+            | A::Standard(_)
             | A::CycleTheme
             | A::Theme(_)
             | A::ToggleTranslucency
@@ -318,6 +323,7 @@ impl Entry {
         match self.action {
             A::SortByName => workspace.map(|app| app.filters.sort == Sort::Name),
             A::SortByUnicode => workspace.map(|app| app.filters.sort == Sort::Unicode),
+            A::Standard(id) => Some(app.active_standard().id() == id),
             A::Theme(id) => Some(app.active_palette().id == id),
             A::ToggleTranslucency => Some(app.active_palette().blur_background),
             A::ShowAllMasters => workspace.map(|app| app.show_all_masters),
@@ -505,6 +511,14 @@ pub(crate) fn actions() -> &'static [Entry] {
             .copied()
             .filter(|entry| graph::VIEW_ENABLED || !entry.action.requires_graph_view())
             .collect();
+        for standard in runebender::font::standard::DesignStandard::ALL {
+            entries.push(Entry {
+                menu: "File",
+                title: standard.menu_title(),
+                accelerator: None,
+                action: AppAction::Standard(standard.id()),
+            });
+        }
         let catalog = crate::application::services::themes::catalog();
         for id in catalog.ids() {
             let theme = catalog.get(id).expect("catalog id has a theme");
@@ -725,6 +739,14 @@ mod tests {
         let active_theme = entry(AppAction::Theme(app.active_palette().id));
         assert!(active_theme.enabled(&app));
         assert_eq!(active_theme.checked(&app), Some(true));
+        let active_standard = entry(AppAction::Standard(app.active_standard().id()));
+        assert_eq!(active_standard.menu, "File");
+        assert_eq!(active_standard.submenu(), Some("Design Standard"));
+        assert!(active_standard.enabled(&app));
+        assert_eq!(active_standard.checked(&app), Some(true));
+        let gf_standard = entry(AppAction::Standard("google-fonts"));
+        assert!(gf_standard.enabled(&app));
+        assert_eq!(gf_standard.checked(&app), Some(false));
         assert!(!entry(AppAction::Save).enabled(&app));
         assert!(!entry(AppAction::Undo).enabled(&app));
         assert!(!entry(AppAction::ZoomToFit).enabled(&app));

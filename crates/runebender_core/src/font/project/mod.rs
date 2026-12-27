@@ -527,10 +527,18 @@ impl Project {
         }
     }
 
-    /// File → New Font: one master from the GF-shaped template. The
-    /// source path is where Save will write; Save As picks it.
+    /// File → New Font: one master from the default [`super::standard::DesignStandard::FontGarden`]
+    /// template. The source path is where Save will write; Save As picks it.
     pub fn new_font(path: PathBuf) -> Self {
-        Self::new_canonical_font(path, "Untitled", "Regular", 400)
+        Self::new_font_with_standard(path, super::standard::DesignStandard::default())
+    }
+
+    /// Build a new single-source template initialized to `standard`.
+    pub fn new_font_with_standard(
+        path: PathBuf,
+        standard: super::standard::DesignStandard,
+    ) -> Self {
+        Self::new_canonical_font_with_standard(path, "Untitled", "Regular", 400, standard)
             .expect("the checked-in new-font template is valid")
     }
 

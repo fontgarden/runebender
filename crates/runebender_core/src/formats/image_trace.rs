@@ -894,6 +894,8 @@ pub enum TraceModeChoice {
     /// Smooth organic curves with sharp-corner preservation and G2 fairing.
     #[default]
     Organic,
+    /// Balanced structural corners and straight H/V stems paired with G2 curve fairing.
+    Balanced,
     /// Periodic natural cubic G2 spline with all smooth curves and zero corners.
     SmoothG2,
     /// Polygonal outline using only straight line segments.
@@ -906,6 +908,7 @@ impl TraceModeChoice {
         match self {
             Self::Default => "default",
             Self::Organic => "organic",
+            Self::Balanced => "balanced",
             Self::SmoothG2 => "smooth-g2",
             Self::LineOnly => "line-only",
         }
@@ -916,10 +919,11 @@ impl TraceModeChoice {
         match name.trim().to_ascii_lowercase().as_str() {
             "default" => Ok(Self::Default),
             "organic" | "smooth" => Ok(Self::Organic),
+            "balanced" | "geometric" => Ok(Self::Balanced),
             "smooth-g2" | "smooth_g2" | "g2" => Ok(Self::SmoothG2),
             "line-only" | "line_only" => Ok(Self::LineOnly),
             other => Err(format!(
-                "unknown trace mode '{other}'; expected default, organic, smooth-g2, or line-only"
+                "unknown trace mode '{other}'; expected default, organic, balanced, smooth-g2, or line-only"
             )),
         }
     }
@@ -927,7 +931,7 @@ impl TraceModeChoice {
     fn to_img2bez(self) -> img2bez::TraceMode {
         match self {
             Self::Default => img2bez::TraceMode::Default,
-            Self::Organic => img2bez::TraceMode::Smooth,
+            Self::Organic | Self::Balanced => img2bez::TraceMode::Smooth,
             Self::SmoothG2 => img2bez::TraceMode::SmoothG2,
             Self::LineOnly => img2bez::TraceMode::LineOnly,
         }
@@ -943,7 +947,7 @@ fn default_true() -> bool {
 pub struct TraceQualityOptions {
     /// Output curve topology mode.
     pub mode: TraceModeChoice,
-    /// Minimum tangent turn angle in degrees that keeps a sharp corner in [`TraceModeChoice::Organic`].
+    /// Minimum tangent turn angle in degrees that keeps a sharp corner in [`TraceModeChoice::Organic`] or [`TraceModeChoice::Balanced`].
     ///
     /// Defaults to `180.0` so every point stays smooth with zero corners.
     pub smooth_keep_corner_deg: f64,
@@ -960,6 +964,12 @@ pub struct TraceQualityOptions {
     /// Snap flat/serif stem tops and flat feet onto calibrated metric lines (`0`, `x_height`, `cap_height`).
     #[serde(default = "default_true")]
     pub snap_to_metrics: bool,
+    /// Design standard governing coordinate grid (`8/2` dyadic for `FontGarden`, `1` integer for `GoogleFonts`).
+    #[serde(default)]
+    pub standard: crate::font::standard::DesignStandard,
+    /// Orthogonal outline styling preference (`organic`, `geometric`, `chamfered`, `monoline`).
+    #[serde(default)]
+    pub design_style: crate::font::standard::DesignStyle,
 }
 
 impl Default for TraceQualityOptions {
@@ -968,10 +978,12 @@ impl Default for TraceQualityOptions {
             mode: TraceModeChoice::Organic,
             smooth_keep_corner_deg: 180.0,
             recover_valleys: false,
-            allow_off_grid_handles: true,
+            allow_off_grid_handles: false,
             target_x_height: None,
             target_cap_height: None,
             snap_to_metrics: true,
+            standard: crate::font::standard::DesignStandard::default(),
+            design_style: crate::font::standard::DesignStyle::default(),
         }
     }
 }
@@ -991,6 +1003,8 @@ impl TraceQualityOptions {
             target_x_height: None,
             target_cap_height: None,
             snap_to_metrics: false,
+            standard: crate::font::standard::DesignStandard::default(),
+            design_style: crate::font::standard::DesignStyle::default(),
         }
     }
 
@@ -1000,11 +1014,48 @@ impl TraceQualityOptions {
             mode: TraceModeChoice::Organic,
             smooth_keep_corner_deg: 180.0,
             recover_valleys: true,
-            allow_off_grid_handles: true,
+            allow_off_grid_handles: false,
             target_x_height: None,
             target_cap_height: None,
             snap_to_metrics: true,
+            standard: crate::font::standard::DesignStandard::default(),
+            design_style: crate::font::standard::DesignStyle::default(),
         }
+    }
+
+    /// Apply a [`crate::font::standard::DesignStyle`] to this quality configuration.
+    pub fn apply_design_style(&mut self, style: crate::font::standard::DesignStyle) {
+        use crate::font::standard::DesignStyle;
+
+        self.design_style = style;
+        match style {
+            DesignStyle::Organic | DesignStyle::Monoline => {
+                self.mode = TraceModeChoice::Organic;
+                self.smooth_keep_corner_deg = 180.0;
+            }
+            DesignStyle::Geometric | DesignStyle::Chamfered => {
+                self.mode = TraceModeChoice::Balanced;
+                self.smooth_keep_corner_deg = 65.0;
+            }
+        }
+    }
+
+    /// Build quality settings for an explicit [`crate::font::standard::DesignStandard`] and
+    /// [`crate::font::standard::DesignStyle`].
+    pub fn for_standard_and_style(
+        standard: crate::font::standard::DesignStandard,
+        style: crate::font::standard::DesignStyle,
+        is_specimen: bool,
+    ) -> Self {
+        let mut quality = if is_specimen {
+            Self::specimen_default()
+        } else {
+            Self::default()
+        };
+        quality.standard = standard;
+        quality.allow_off_grid_handles = standard.spec().grid.allow_off_grid_handles;
+        quality.apply_design_style(style);
+        quality
     }
 }
 
@@ -2470,6 +2521,7 @@ fn align_rings_to_metric_lines(
     all_locks: &[Vec<ExtremumLock>],
     target_x_height: Option<f64>,
     target_cap_height: Option<f64>,
+    is_font_garden: bool,
 ) {
     use crate::outline::curve_ops::{curvature_end, curvature_start};
     use kurbo::{CubicBez, ParamCurve as _};
@@ -2490,7 +2542,18 @@ fn align_rings_to_metric_lines(
         .flatten()
         .filter(|v| v.is_finite() && (max_y - *v).abs() <= 28.0)
         .min_by(|a, b| (max_y - *a).abs().total_cmp(&(max_y - *b).abs()))
-        .map(f64::round);
+        .map(|v| {
+            if is_font_garden {
+                let s8 = quantize_scalar(v, 8.0);
+                if (s8 - v).abs() <= 3.0 {
+                    s8
+                } else {
+                    quantize_scalar(v, 2.0)
+                }
+            } else {
+                v.round()
+            }
+        });
 
     if let Some(target) = top_target {
         let mut top_maxima: Vec<(usize, usize, f64, f64)> = Vec::new();
@@ -2689,13 +2752,17 @@ fn fair_organic_contours(
 
     if !matches!(
         quality.mode,
-        TraceModeChoice::Organic | TraceModeChoice::SmoothG2
+        TraceModeChoice::Organic | TraceModeChoice::Balanced | TraceModeChoice::SmoothG2
     ) {
         return contours;
     }
 
-    let keep_corners =
-        matches!(quality.mode, TraceModeChoice::Organic) && quality.smooth_keep_corner_deg < 179.5;
+    let is_font_garden = quality.standard == crate::font::standard::DesignStandard::FontGarden;
+    let handle_step = if is_font_garden { 2.0 } else { 1.0 };
+    let keep_corners = matches!(
+        quality.mode,
+        TraceModeChoice::Organic | TraceModeChoice::Balanced
+    ) && quality.smooth_keep_corner_deg < 179.5;
     let corner_angle_limit = quality.smooth_keep_corner_deg.min(24.0);
 
     // Stage A (per-contour): sanitize handles, smooth flags, collapse redundant points, snap
@@ -2987,10 +3054,19 @@ fn fair_organic_contours(
         }
 
         // 3. Snap on-curve points to clean even (`2`-unit) integers (falling back to `1`-unit
-        //    integers near `< 17 u` chords so snapping never shrinks a chord below `15 u`) and
-        //    plumb-align long near-H/V stem/bar walls.
+        //    integers only outside `Font.Garden`, never leaving the `2`-unit optical subgrid on
+        //    `Font.Garden`), and plumb-align H/V stem/bar walls (snapping to `8`-unit structural
+        //    dot grid when within `<= 3.0 u` on `Font.Garden`).
         let len = segs.len();
-        let snap_even = |v: f64| (v / 2.0).round() * 2.0;
+        let snap_even = |v: f64| quantize_scalar(v, 2.0);
+        let snap_structural = |v: f64| {
+            let s8 = quantize_scalar(v, 8.0);
+            if is_font_garden && (s8 - v).abs() <= 3.0 {
+                s8
+            } else {
+                snap_even(v)
+            }
+        };
         for i in 0..len {
             let prev = (i + len - 1) % len;
             let old_p = segs[i].p0;
@@ -2999,6 +3075,22 @@ fn fair_organic_contours(
                 segs[prev].p0.distance(even_p) >= 15.5 && even_p.distance(segs[i].p3) >= 15.5;
             let new_p = if use_even {
                 even_p
+            } else if is_font_garden {
+                let fx = (old_p.x / 2.0).floor() * 2.0;
+                let fy = (old_p.y / 2.0).floor() * 2.0;
+                let candidates = [
+                    Point::new(fx, fy),
+                    Point::new(fx + 2.0, fy),
+                    Point::new(fx, fy + 2.0),
+                    Point::new(fx + 2.0, fy + 2.0),
+                ];
+                candidates
+                    .into_iter()
+                    .filter(|&c| {
+                        segs[prev].p0.distance(c) >= 15.1 && c.distance(segs[i].p3) >= 15.1
+                    })
+                    .min_by(|a, b| a.distance(old_p).total_cmp(&b.distance(old_p)))
+                    .unwrap_or(even_p)
             } else {
                 let int_p = Point::new(old_p.x.round(), old_p.y.round());
                 if segs[prev].p0.distance(int_p) >= 15.1 && int_p.distance(segs[i].p3) >= 15.1 {
@@ -3013,43 +3105,55 @@ fn fair_organic_contours(
             segs[i].h1 += delta;
             segs[prev].h2 += delta;
         }
+        let min_v_wall = if is_font_garden { 32.0 } else { 70.0 };
+        let min_h_wall = if is_font_garden { 32.0 } else { 110.0 };
         for i in 0..len {
             let p0 = segs[i].p0;
             let p3 = segs[i].p3;
             let chord = p0.distance(p3);
             let prev = (i + len - 1) % len;
             let next = (i + 1) % len;
-            if chord >= 70.0 && (p3.x - p0.x).abs() > 0.0 && (p3.x - p0.x).abs() <= 4.0 {
-                let target_x = snap_even(0.5 * (p0.x + p3.x));
-                let cand0 = Point::new(target_x, p0.y);
-                let cand3 = Point::new(target_x, p3.y);
-                if segs[prev].p0.distance(cand0) >= 15.5 && cand3.distance(segs[next].p3) >= 15.5 {
-                    let dx0 = target_x - segs[i].p0.x;
-                    let dx3 = target_x - segs[i].p3.x;
-                    segs[i].p0.x = target_x;
-                    segs[prev].p3.x = target_x;
-                    segs[i].h1.x += dx0;
-                    segs[prev].h2.x += dx0;
-                    segs[next].p0.x = target_x;
-                    segs[i].p3.x = target_x;
-                    segs[next].h1.x += dx3;
-                    segs[i].h2.x += dx3;
+            if chord >= min_v_wall && (p3.x - p0.x).abs() <= 4.0 {
+                let mid_x = 0.5 * (p0.x + p3.x);
+                let target_x = snap_structural(mid_x);
+                if (target_x - p0.x).abs() > 0.0 || (target_x - p3.x).abs() > 0.0 {
+                    let cand0 = Point::new(target_x, p0.y);
+                    let cand3 = Point::new(target_x, p3.y);
+                    if segs[prev].p0.distance(cand0) >= 15.5
+                        && cand3.distance(segs[next].p3) >= 15.5
+                    {
+                        let dx0 = target_x - segs[i].p0.x;
+                        let dx3 = target_x - segs[i].p3.x;
+                        segs[i].p0.x = target_x;
+                        segs[prev].p3.x = target_x;
+                        segs[i].h1.x += dx0;
+                        segs[prev].h2.x += dx0;
+                        segs[next].p0.x = target_x;
+                        segs[i].p3.x = target_x;
+                        segs[next].h1.x += dx3;
+                        segs[i].h2.x += dx3;
+                    }
                 }
-            } else if chord >= 110.0 && (p3.y - p0.y).abs() > 0.0 && (p3.y - p0.y).abs() <= 3.0 {
-                let target_y = snap_even(0.5 * (p0.y + p3.y));
-                let cand0 = Point::new(p0.x, target_y);
-                let cand3 = Point::new(p3.x, target_y);
-                if segs[prev].p0.distance(cand0) >= 15.5 && cand3.distance(segs[next].p3) >= 15.5 {
-                    let dy0 = target_y - segs[i].p0.y;
-                    let dy3 = target_y - segs[i].p3.y;
-                    segs[i].p0.y = target_y;
-                    segs[prev].p3.y = target_y;
-                    segs[i].h1.y += dy0;
-                    segs[prev].h2.y += dy0;
-                    segs[next].p0.y = target_y;
-                    segs[i].p3.y = target_y;
-                    segs[next].h1.y += dy3;
-                    segs[i].h2.y += dy3;
+            } else if chord >= min_h_wall && (p3.y - p0.y).abs() <= 3.0 {
+                let mid_y = 0.5 * (p0.y + p3.y);
+                let target_y = snap_structural(mid_y);
+                if (target_y - p0.y).abs() > 0.0 || (target_y - p3.y).abs() > 0.0 {
+                    let cand0 = Point::new(p0.x, target_y);
+                    let cand3 = Point::new(p3.x, target_y);
+                    if segs[prev].p0.distance(cand0) >= 15.5
+                        && cand3.distance(segs[next].p3) >= 15.5
+                    {
+                        let dy0 = target_y - segs[i].p0.y;
+                        let dy3 = target_y - segs[i].p3.y;
+                        segs[i].p0.y = target_y;
+                        segs[prev].p3.y = target_y;
+                        segs[i].h1.y += dy0;
+                        segs[prev].h2.y += dy0;
+                        segs[next].p0.y = target_y;
+                        segs[i].p3.y = target_y;
+                        segs[next].h1.y += dy3;
+                        segs[i].h2.y += dy3;
+                    }
                 }
             }
         }
@@ -3193,6 +3297,7 @@ fn fair_organic_contours(
                 &active_locks,
                 quality.target_x_height,
                 quality.target_cap_height,
+                is_font_garden,
             );
             for (idx, mut ring) in active_indices.into_iter().zip(active_rings) {
                 // Refresh H/V locks if metric alignment turned an unlocked shoulder node into a
@@ -3248,6 +3353,71 @@ fn fair_organic_contours(
                 clamp_hv_segment_handles(&mut ring, &lock_slots[idx]);
                 ring_slots[idx] = Some(ring);
             }
+        }
+    }
+
+    // 4.6. On `Font.Garden`, snap smooth outer H/V extrema onto the `8`-unit structural dot grid
+    //      whenever within `<= 3.0 u` of the faired outline (without disturbing metric-aligned
+    //      `0` / `x_height` / `cap_height` bounds or shrinking chords below `15.5 u`).
+    if is_font_garden {
+        let protected_y = |y: f64| -> bool {
+            y.abs() < 1e-6
+                || quality
+                    .target_x_height
+                    .is_some_and(|xh| (y - xh).abs() <= 3.0)
+                || quality
+                    .target_cap_height
+                    .is_some_and(|ch| (y - ch).abs() <= 3.0)
+        };
+        for (ring_opt, locks) in ring_slots.iter_mut().zip(lock_slots.iter()) {
+            let Some(segs) = ring_opt.as_mut() else {
+                continue;
+            };
+            let n = segs.len();
+            for i in 0..n {
+                if !segs[i].start_smooth {
+                    continue;
+                }
+                let prev = (i + n - 1) % n;
+                let p = segs[i].p0;
+                match locks[i] {
+                    ExtremumLock::VerticalX => {
+                        let s8 = quantize_scalar(p.x, 8.0);
+                        let dx = s8 - p.x;
+                        if dx.abs() > 1e-6 && dx.abs() <= 3.0 {
+                            let cand = Point::new(s8, p.y);
+                            if segs[prev].p0.distance(cand) >= 15.5
+                                && cand.distance(segs[i].p3) >= 15.5
+                            {
+                                segs[i].p0.x = s8;
+                                segs[prev].p3.x = s8;
+                                segs[prev].h2.x += dx;
+                                segs[i].h1.x += dx;
+                            }
+                        }
+                    }
+                    ExtremumLock::HorizontalY => {
+                        if protected_y(p.y) {
+                            continue;
+                        }
+                        let s8 = quantize_scalar(p.y, 8.0);
+                        let dy = s8 - p.y;
+                        if dy.abs() > 1e-6 && dy.abs() <= 3.0 {
+                            let cand = Point::new(p.x, s8);
+                            if segs[prev].p0.distance(cand) >= 15.5
+                                && cand.distance(segs[i].p3) >= 15.5
+                            {
+                                segs[i].p0.y = s8;
+                                segs[prev].p3.y = s8;
+                                segs[prev].h2.y += dy;
+                                segs[i].h1.y += dy;
+                            }
+                        }
+                    }
+                    ExtremumLock::None => {}
+                }
+            }
+            clamp_hv_segment_handles(segs, locks);
         }
     }
 
@@ -3463,18 +3633,28 @@ fn fair_organic_contours(
                 }
             }
 
-            // 6. Quantize off-curve handles to clean `1.0` integers (preferring `2.0` even
-            //    integers where G2 continuity holds, and only falling back to `0.5` half-integer
-            //    on `< 6 u` micro-handles when `allow_off_grid_handles` is true and no integer
-            //    pair stays `< 0.45°` G1-collinear).
+            // 6. Quantize off-curve handles onto the active standard's grid (`2.0` dyadic optical
+            //    subgrid for `Font.Garden`, `1.0` integer grid for `Google Fonts`, with optional
+            //    `0.5` fallback only when `allow_off_grid_handles` is explicitly enabled outside
+            //    `Font.Garden`).
             let is_even_i64 = |v: f64| v.fract() == 0.0 && (v as i64) % 2 == 0;
+            let gcd_i32 = |mut a: i32, mut b: i32| -> i32 {
+                a = a.abs();
+                b = b.abs();
+                while b != 0 {
+                    let t = a % b;
+                    a = b;
+                    b = t;
+                }
+                a
+            };
             for i in 0..len {
                 let prev = (i + len - 1) % len;
                 let next = (i + 1) % len;
                 let p = segs[i].p0;
                 if !segs[i].start_smooth {
-                    segs[prev].h2 = quantize_point(segs[prev].h2, 1.0);
-                    segs[i].h1 = quantize_point(segs[i].h1, 1.0);
+                    segs[prev].h2 = quantize_point(segs[prev].h2, handle_step);
+                    segs[i].h1 = quantize_point(segs[i].h1, handle_step);
                     continue;
                 }
                 let ki_ref =
@@ -3494,13 +3674,13 @@ fn fair_organic_contours(
                     ExtremumLock::VerticalX => {
                         let sign_y = (orig_out.y - orig_in.y).signum();
                         let sign = if sign_y == 0.0 { 1.0 } else { sign_y };
-                        let base_in_y = orig_in.y.round();
-                        let base_out_y = orig_out.y.round();
+                        let base_in_y = quantize_scalar(orig_in.y, handle_step);
+                        let base_out_y = quantize_scalar(orig_out.y, handle_step);
                         let mut best_in = Point::new(p.x, base_in_y);
                         let mut best_out = Point::new(p.x, base_out_y);
                         let mut best_score = f64::INFINITY;
-                        for dy1 in -7..=7 {
-                            let c_in = Point::new(p.x, base_in_y + f64::from(dy1));
+                        for k1 in -7..=7 {
+                            let c_in = Point::new(p.x, base_in_y + f64::from(k1) * handle_step);
                             let cand_prev = CubicSeg {
                                 h2: c_in,
                                 ..segs[prev]
@@ -3518,8 +3698,9 @@ fn fair_organic_contours(
                             {
                                 continue;
                             }
-                            for dy2 in -7..=7 {
-                                let c_out = Point::new(p.x, base_out_y + f64::from(dy2));
+                            for k2 in -7..=7 {
+                                let c_out =
+                                    Point::new(p.x, base_out_y + f64::from(k2) * handle_step);
                                 let cand_curr = CubicSeg {
                                     h1: c_out,
                                     ..segs[i]
@@ -3541,12 +3722,13 @@ fn fair_organic_contours(
                                 let disp =
                                     (c_in.y - orig_in.y).abs() + (c_out.y - orig_out.y).abs();
                                 let g2_miss = if same_sign_k && j > 0.048 { 35.0 } else { 0.0 };
-                                let even_bonus = if j <= (orig_jump + 0.015).max(0.045) {
-                                    0.15 * f64::from(u8::from(is_even_i64(c_in.y)))
-                                        + 0.15 * f64::from(u8::from(is_even_i64(c_out.y)))
-                                } else {
-                                    0.0
-                                };
+                                let even_bonus =
+                                    if !is_font_garden && j <= (orig_jump + 0.015).max(0.045) {
+                                        0.15 * f64::from(u8::from(is_even_i64(c_in.y)))
+                                            + 0.15 * f64::from(u8::from(is_even_i64(c_out.y)))
+                                    } else {
+                                        0.0
+                                    };
                                 let score = g2_miss + j * 40.0 + disp * 0.30 - even_bonus;
                                 if score < best_score {
                                     best_score = score;
@@ -3561,13 +3743,13 @@ fn fair_organic_contours(
                     ExtremumLock::HorizontalY => {
                         let sign_x = (orig_out.x - orig_in.x).signum();
                         let sign = if sign_x == 0.0 { 1.0 } else { sign_x };
-                        let base_in_x = orig_in.x.round();
-                        let base_out_x = orig_out.x.round();
+                        let base_in_x = quantize_scalar(orig_in.x, handle_step);
+                        let base_out_x = quantize_scalar(orig_out.x, handle_step);
                         let mut best_in = Point::new(base_in_x, p.y);
                         let mut best_out = Point::new(base_out_x, p.y);
                         let mut best_score = f64::INFINITY;
-                        for dx1 in -7..=7 {
-                            let c_in = Point::new(base_in_x + f64::from(dx1), p.y);
+                        for k1 in -7..=7 {
+                            let c_in = Point::new(base_in_x + f64::from(k1) * handle_step, p.y);
                             let cand_prev = CubicSeg {
                                 h2: c_in,
                                 ..segs[prev]
@@ -3585,8 +3767,9 @@ fn fair_organic_contours(
                             {
                                 continue;
                             }
-                            for dx2 in -7..=7 {
-                                let c_out = Point::new(base_out_x + f64::from(dx2), p.y);
+                            for k2 in -7..=7 {
+                                let c_out =
+                                    Point::new(base_out_x + f64::from(k2) * handle_step, p.y);
                                 let cand_curr = CubicSeg {
                                     h1: c_out,
                                     ..segs[i]
@@ -3608,12 +3791,13 @@ fn fair_organic_contours(
                                 let disp =
                                     (c_in.x - orig_in.x).abs() + (c_out.x - orig_out.x).abs();
                                 let g2_miss = if same_sign_k && j > 0.048 { 35.0 } else { 0.0 };
-                                let even_bonus = if j <= (orig_jump + 0.015).max(0.045) {
-                                    0.15 * f64::from(u8::from(is_even_i64(c_in.x)))
-                                        + 0.15 * f64::from(u8::from(is_even_i64(c_out.x)))
-                                } else {
-                                    0.0
-                                };
+                                let even_bonus =
+                                    if !is_font_garden && j <= (orig_jump + 0.015).max(0.045) {
+                                        0.15 * f64::from(u8::from(is_even_i64(c_in.x)))
+                                            + 0.15 * f64::from(u8::from(is_even_i64(c_out.x)))
+                                    } else {
+                                        0.0
+                                    };
                                 let score = g2_miss + j * 40.0 + disp * 0.30 - even_bonus;
                                 if score < best_score {
                                     best_score = score;
@@ -3709,33 +3893,125 @@ fn fair_organic_contours(
                             best.map(|(ci, co, _)| (ci, co))
                         };
 
-                        if let Some((ci, co)) = search_grid(1.0) {
+                        let search_collinear_lattice = |grid_step: f64| -> Option<(Point, Point)> {
+                            let ref_dir = (p - orig_in) + (orig_out - p);
+                            if ref_dir.hypot() < 1e-6 {
+                                return None;
+                            }
+                            let mut best: Option<(Point, Point, f64)> = None;
+                            for ux in -12_i32..=12 {
+                                for uy in -12_i32..=12 {
+                                    if (ux == 0 && uy == 0) || gcd_i32(ux, uy) != 1 {
+                                        continue;
+                                    }
+                                    let sv = kurbo::Vec2::new(
+                                        f64::from(ux) * grid_step,
+                                        f64::from(uy) * grid_step,
+                                    );
+                                    if sv.dot(ref_dir) <= 0.0 {
+                                        continue;
+                                    }
+                                    let sv_len2 = sv.hypot2();
+                                    let kin_f = (p - orig_in).dot(sv) / sv_len2;
+                                    let kout_f = (orig_out - p).dot(sv) / sv_len2;
+                                    let kin_lo = (kin_f.floor() as i32).max(1);
+                                    let kin_hi = (kin_f.ceil() as i32).max(1);
+                                    let kout_lo = (kout_f.floor() as i32).max(1);
+                                    let kout_hi = (kout_f.ceil() as i32).max(1);
+                                    for kin in kin_lo..=kin_hi {
+                                        let c_in = p - sv * f64::from(kin);
+                                        if !hv_handle_in_bounds(
+                                            segs[prev].p0,
+                                            segs[prev].h1,
+                                            c_in,
+                                            segs[prev].p3,
+                                            locks[prev],
+                                            locks[i],
+                                        ) {
+                                            continue;
+                                        }
+                                        for kout in kout_lo..=kout_hi {
+                                            let c_out = p + sv * f64::from(kout);
+                                            if !hv_handle_in_bounds(
+                                                segs[i].p0,
+                                                c_out,
+                                                segs[i].h2,
+                                                segs[i].p3,
+                                                locks[i],
+                                                locks[next],
+                                            ) {
+                                                continue;
+                                            }
+                                            let disp =
+                                                c_in.distance(orig_in) + c_out.distance(orig_out);
+                                            if disp > 28.0 {
+                                                continue;
+                                            }
+                                            let j = g2_jump(c_in, c_out);
+                                            let g2_miss =
+                                                if same_sign_k && j > 0.048 { 35.0 } else { 0.0 };
+                                            let score = g2_miss + j * 35.0 + disp * 0.35;
+                                            if best.is_none_or(|(_, _, bs)| score < bs) {
+                                                best = Some((c_in, c_out, score));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            best.map(|(ci, co, _)| (ci, co))
+                        };
+
+                        if let Some((ci, co)) = search_grid(handle_step) {
                             segs[prev].h2 = ci;
                             segs[i].h1 = co;
-                        } else if quality.allow_off_grid_handles
+                        } else if let Some((ci, co)) = search_collinear_lattice(handle_step) {
+                            segs[prev].h2 = ci;
+                            segs[i].h1 = co;
+                        } else if !is_font_garden
+                            && quality.allow_off_grid_handles
                             && let Some((ci, co)) = search_grid(0.5)
                         {
                             segs[prev].h2 = ci;
                             segs[i].h1 = co;
                         } else {
-                            // Exact collinear symmetric integer fallback along `orig_out - orig_in`.
+                            // Exact collinear symmetric lattice fallback along `orig_out - orig_in`.
                             let mid_v = 0.5 * ((p - orig_in) + (orig_out - p));
-                            let iv = kurbo::Vec2::new(mid_v.x.round(), mid_v.y.round());
-                            if iv.hypot() >= 1.0 {
-                                segs[prev].h2 = p - iv;
-                                segs[i].h1 = p + iv;
-                            } else {
-                                segs[prev].h2 = quantize_point(orig_in, 1.0);
-                                segs[i].h1 = quantize_point(orig_out, 1.0);
+                            let mut iv = kurbo::Vec2::new(
+                                quantize_scalar(mid_v.x, handle_step),
+                                quantize_scalar(mid_v.y, handle_step),
+                            );
+                            if iv.hypot() < handle_step {
+                                iv = if mid_v.x.abs() >= mid_v.y.abs() {
+                                    kurbo::Vec2::new(
+                                        if mid_v.x >= 0.0 {
+                                            handle_step
+                                        } else {
+                                            -handle_step
+                                        },
+                                        0.0,
+                                    )
+                                } else {
+                                    kurbo::Vec2::new(
+                                        0.0,
+                                        if mid_v.y >= 0.0 {
+                                            handle_step
+                                        } else {
+                                            -handle_step
+                                        },
+                                    )
+                                };
                             }
+                            segs[prev].h2 = p - iv;
+                            segs[i].h1 = p + iv;
                         }
                     }
                 }
             }
 
-            // Final H/V consistency pass: if integer handle quantization shifted an unlocked
+            // Final H/V consistency pass: if lattice handle quantization shifted an unlocked
             // node's tangent within `classify_smooth_hv_extremum`'s H/V lock cone, snap its
-            // handles onto the H/V line so `non_hv_extrema_count` is guaranteed `0`.
+            // handles onto the H/V line on multiples of `handle_step` so `non_hv_extrema_count`
+            // is guaranteed `0` without leaving the declared grid.
             for i in 0..len {
                 if !segs[i].start_smooth || locks[i] != ExtremumLock::None {
                     continue;
@@ -3749,14 +4025,12 @@ fn fair_organic_contours(
                     ExtremumLock::VerticalX => {
                         let sign_y = (segs[i].h1.y - segs[prev].h2.y).signum();
                         let sign = if sign_y == 0.0 { 1.0 } else { sign_y };
-                        let c_in = Point::new(
-                            p.x,
-                            p.y - sign * (p.y - segs[prev].h2.y).abs().round().max(2.0),
-                        );
-                        let c_out = Point::new(
-                            p.x,
-                            p.y + sign * (segs[i].h1.y - p.y).abs().round().max(2.0),
-                        );
+                        let len_in =
+                            quantize_scalar((p.y - segs[prev].h2.y).abs(), handle_step).max(2.0);
+                        let len_out =
+                            quantize_scalar((segs[i].h1.y - p.y).abs(), handle_step).max(2.0);
+                        let c_in = Point::new(p.x, p.y - sign * len_in);
+                        let c_out = Point::new(p.x, p.y + sign * len_out);
                         if hv_handle_in_bounds(
                             segs[prev].p0,
                             segs[prev].h1,
@@ -3780,14 +4054,12 @@ fn fair_organic_contours(
                     ExtremumLock::HorizontalY => {
                         let sign_x = (segs[i].h1.x - segs[prev].h2.x).signum();
                         let sign = if sign_x == 0.0 { 1.0 } else { sign_x };
-                        let c_in = Point::new(
-                            p.x - sign * (p.x - segs[prev].h2.x).abs().round().max(2.0),
-                            p.y,
-                        );
-                        let c_out = Point::new(
-                            p.x + sign * (segs[i].h1.x - p.x).abs().round().max(2.0),
-                            p.y,
-                        );
+                        let len_in =
+                            quantize_scalar((p.x - segs[prev].h2.x).abs(), handle_step).max(2.0);
+                        let len_out =
+                            quantize_scalar((segs[i].h1.x - p.x).abs(), handle_step).max(2.0);
+                        let c_in = Point::new(p.x - sign * len_in, p.y);
+                        let c_out = Point::new(p.x + sign * len_out, p.y);
                         if hv_handle_in_bounds(
                             segs[prev].p0,
                             segs[prev].h1,
@@ -3815,6 +4087,161 @@ fn fair_organic_contours(
             cubic_ring_to_contour(&segs)
         })
         .collect()
+}
+
+/// Bevel sharp outer corners (`turn >= 75°`, adjacent legs `>= 32 u`) with clean 45-degree
+/// dyadic chamfers (`16 u` on `Font.Garden`, `14 u` on `Google Fonts`) quantized onto `step`.
+fn apply_dyadic_chamfers(
+    contours: Vec<DrawingContour>,
+    step: f64,
+    chamfer_size: f64,
+) -> Vec<DrawingContour> {
+    use kurbo::Point;
+
+    contours
+        .into_iter()
+        .map(|contour| {
+            let Some(segs) = contour_to_cubic_ring(&contour) else {
+                return contour;
+            };
+            let len = segs.len();
+            if len < 3 {
+                return contour;
+            }
+            // Signed polygon area of on-curve vertices (> 0 CCW, < 0 CW).
+            let mut area2 = 0.0_f64;
+            for i in 0..len {
+                let a = segs[i].p0;
+                let b = segs[(i + 1) % len].p0;
+                area2 += a.x * b.y - b.x * a.y;
+            }
+            if area2.abs() < 1e-6 {
+                return contour;
+            }
+            let winding_sign = area2.signum();
+
+            let mut cut_before = vec![None::<Point>; len];
+            let mut cut_after = vec![None::<Point>; len];
+            let mut any_chamfer = false;
+
+            for i in 0..len {
+                if segs[i].start_smooth {
+                    continue;
+                }
+                let prev = (i + len - 1) % len;
+                let p_prev = segs[prev].p0;
+                let p = segs[i].p0;
+                let p_next = segs[i].p3;
+                let v_in = p - p_prev;
+                let v_out = p_next - p;
+                let l_in = v_in.hypot();
+                let l_out = v_out.hypot();
+                if l_in < 32.0 || l_out < 32.0 {
+                    continue;
+                }
+                let turn = angle_between_deg(v_in, v_out);
+                if turn < 75.0 {
+                    continue;
+                }
+                // Check convex outer corner matching contour winding.
+                let cross = v_in.x * v_out.y - v_in.y * v_out.x;
+                if cross * winding_sign <= 0.0 {
+                    continue;
+                }
+                let d = chamfer_size.min(l_in * 0.4).min(l_out * 0.4);
+                let pb = quantize_point(p - (v_in / l_in) * d, step);
+                let pa = quantize_point(p + (v_out / l_out) * d, step);
+                if pb.distance(p_prev) >= step
+                    && pa.distance(p_next) >= step
+                    && pb.distance(pa) >= step
+                {
+                    cut_before[i] = Some(pb);
+                    cut_after[i] = Some(pa);
+                    any_chamfer = true;
+                }
+            }
+
+            if !any_chamfer {
+                return contour;
+            }
+
+            let mut out_segs: Vec<CubicSeg> = Vec::with_capacity(len * 2);
+            for i in 0..len {
+                let next = (i + 1) % len;
+                let orig = segs[i];
+                let new_p0 = cut_after[i].unwrap_or(orig.p0);
+                let new_p3 = cut_before[next].unwrap_or(orig.p3);
+                let seg = if orig.is_line {
+                    CubicSeg {
+                        p0: new_p0,
+                        h1: new_p0,
+                        h2: new_p3,
+                        p3: new_p3,
+                        start_smooth: false,
+                        is_line: true,
+                    }
+                } else {
+                    let dp0 = new_p0 - orig.p0;
+                    let dp3 = new_p3 - orig.p3;
+                    CubicSeg {
+                        p0: new_p0,
+                        h1: quantize_point(orig.h1 + dp0, step),
+                        h2: quantize_point(orig.h2 + dp3, step),
+                        p3: new_p3,
+                        start_smooth: cut_after[i].is_none() && orig.start_smooth,
+                        is_line: false,
+                    }
+                };
+                out_segs.push(seg);
+                if let (Some(pb), Some(pa)) = (cut_before[next], cut_after[next]) {
+                    out_segs.push(CubicSeg {
+                        p0: pb,
+                        h1: pb,
+                        h2: pa,
+                        p3: pa,
+                        start_smooth: false,
+                        is_line: true,
+                    });
+                }
+            }
+
+            mixed_ring_to_contour(&out_segs)
+        })
+        .collect()
+}
+
+fn mixed_ring_to_contour(segs: &[CubicSeg]) -> DrawingContour {
+    let n = segs.len();
+    let mut points = Vec::with_capacity(n * 3);
+    for i in 0..n {
+        let prev = (i + n - 1) % n;
+        let seg = &segs[i];
+        points.push(DrawingPoint {
+            x: seg.p0.x,
+            y: seg.p0.y,
+            kind: if segs[prev].is_line {
+                DrawingPointType::Line
+            } else {
+                DrawingPointType::Curve
+            },
+            smooth: seg.start_smooth,
+        });
+        if !seg.is_line {
+            points.push(DrawingPoint {
+                x: seg.h1.x,
+                y: seg.h1.y,
+                kind: DrawingPointType::Offcurve,
+                smooth: false,
+            });
+            points.push(DrawingPoint {
+                x: seg.h2.x,
+                y: seg.h2.y,
+                kind: DrawingPointType::Offcurve,
+                smooth: false,
+            });
+        }
+    }
+    DrawingContour { points }
 }
 
 /// Audit a glyph's contours for straight segments, sharp corners, G1 kinks, G2 curvature jumps,
@@ -3979,11 +4406,14 @@ fn trace_cropped_subimage_registered(
     options.mode = quality.mode.to_img2bez();
     if matches!(
         quality.mode,
-        TraceModeChoice::Organic | TraceModeChoice::SmoothG2
+        TraceModeChoice::Organic | TraceModeChoice::Balanced | TraceModeChoice::SmoothG2
     ) {
         options.grid = 0;
     }
-    if matches!(quality.mode, TraceModeChoice::Organic) {
+    if matches!(
+        quality.mode,
+        TraceModeChoice::Organic | TraceModeChoice::Balanced
+    ) {
         options.smooth_keep_corner_deg = quality.smooth_keep_corner_deg.clamp(15.0, 180.0);
         options.fit_accuracy = if cw.max(ch) >= 350 { 3.2 } else { 1.8 };
     }
@@ -4004,9 +4434,14 @@ fn trace_cropped_subimage_registered(
     let vertical_offset = calibration.font_baseline_y
         + calibration.font_units_per_pixel * (calibration.pixel_baseline_y - f64::from(height));
     let scaled = outline.scaled(factor);
-    let run_fairing = matches!(quality.mode, TraceModeChoice::Organic)
-        || (matches!(quality.mode, TraceModeChoice::SmoothG2) && quality.allow_off_grid_handles);
+    let is_font_garden = quality.standard == crate::font::standard::DesignStandard::FontGarden;
+    let run_fairing = matches!(
+        quality.mode,
+        TraceModeChoice::Organic | TraceModeChoice::Balanced
+    ) || (matches!(quality.mode, TraceModeChoice::SmoothG2)
+        && (quality.allow_off_grid_handles || is_font_garden));
     let round_immediately = !run_fairing;
+    let immediate_step = if is_font_garden { 2.0 } else { 1.0 };
     let map_x = |raw_x: f64| -> f64 {
         let corrected = raw_x * downsample_x_correction;
         if let Some(reg) = x_reg {
@@ -4029,8 +4464,16 @@ fn trace_cropped_subimage_registered(
                     let px = map_x(point.x);
                     let py = point.y + vertical_offset;
                     DrawingPoint {
-                        x: if round_immediately { px.round() } else { px },
-                        y: if round_immediately { py.round() } else { py },
+                        x: if round_immediately {
+                            quantize_scalar(px, immediate_step)
+                        } else {
+                            px
+                        },
+                        y: if round_immediately {
+                            quantize_scalar(py, immediate_step)
+                        } else {
+                            py
+                        },
                         kind: match point.kind {
                             PointKind::Move => DrawingPointType::Move,
                             PointKind::Line => DrawingPointType::Line,
@@ -4057,6 +4500,10 @@ fn trace_cropped_subimage_registered(
 
     if run_fairing {
         contours = fair_organic_contours(contours, quality);
+        if quality.design_style == crate::font::standard::DesignStyle::Chamfered {
+            let chamfer_size = if is_font_garden { 16.0 } else { 14.0 };
+            contours = apply_dyadic_chamfers(contours, immediate_step, chamfer_size);
+        }
         // Drop degenerate zero-area or 1-pixel anti-aliasing pinhole/sliver contours when real
         // glyph contours exist (`&&` on on-curve width and height so `1.3 x 8 u` pinholes drop).
         if contours.len() > 1 {
@@ -4131,14 +4578,16 @@ fn contours_x_bounds(contours: &[DrawingContour]) -> Option<(f64, f64)> {
     (min_x.is_finite() && max_x.is_finite()).then_some((min_x, max_x))
 }
 
-fn shift_contours_x(contours: &mut [DrawingContour], dx: f64, preserve_off_grid: bool) {
-    let shift = if preserve_off_grid { dx.round() } else { dx };
+fn shift_contours_x(contours: &mut [DrawingContour], dx: f64, grid_step: Option<f64>) {
+    let shift = match grid_step {
+        Some(step) => quantize_scalar(dx, step),
+        None => dx.round(),
+    };
     for contour in contours {
         for point in &mut contour.points {
-            point.x = if preserve_off_grid {
-                point.x + shift
-            } else {
-                (point.x + shift).round()
+            point.x = match grid_step {
+                Some(step) => quantize_scalar(point.x + shift, step),
+                None => point.x + shift,
             };
         }
     }
@@ -4152,20 +4601,32 @@ fn finalize_traced_draft(
     lsb: f64,
     rsb: f64,
     allow_off_grid_handles: bool,
+    standard: crate::font::standard::DesignStandard,
 ) -> TracedGlyphDraft {
+    let is_font_garden = standard == crate::font::standard::DesignStandard::FontGarden;
     let width = if let Some((min_x, max_x)) = contours_x_bounds(&contours) {
-        let dx = if allow_off_grid_handles {
-            if lsb.fract() == 0.0 && (lsb as i64) % 2 == 0 {
-                ((lsb - min_x) / 2.0).round() * 2.0
+        if is_font_garden {
+            let target_lsb = quantize_scalar(lsb, 8.0);
+            let dx = quantize_scalar(target_lsb - min_x, 2.0);
+            shift_contours_x(&mut contours, dx, Some(2.0));
+            calibration.font_x_at_left += dx;
+            ((max_x + dx + rsb) / 8.0).round().max(1.0) * 8.0
+        } else {
+            let dx = if allow_off_grid_handles {
+                if lsb.fract() == 0.0 && (lsb as i64) % 2 == 0 {
+                    ((lsb - min_x) / 2.0).round() * 2.0
+                } else {
+                    (lsb - min_x).round()
+                }
             } else {
                 (lsb - min_x).round()
-            }
-        } else {
-            lsb - min_x
-        };
-        shift_contours_x(&mut contours, dx, allow_off_grid_handles);
-        calibration.font_x_at_left += dx;
-        (max_x + dx + rsb).round().max(1.0)
+            };
+            shift_contours_x(&mut contours, dx, (!allow_off_grid_handles).then_some(1.0));
+            calibration.font_x_at_left += dx;
+            (max_x + dx + rsb).round().max(1.0)
+        }
+    } else if is_font_garden {
+        ((lsb + rsb) / 8.0).round().max(1.0) * 8.0
     } else {
         (lsb + rsb).round().max(1.0)
     };
@@ -4239,6 +4700,7 @@ pub fn trace_single_glyph_draft_with_quality(
         options.lsb,
         options.rsb,
         quality.allow_off_grid_handles,
+        quality.standard,
     ))
 }
 
@@ -4317,6 +4779,7 @@ pub fn trace_calibrated_strip_draft_with_quality(
         options.lsb,
         options.rsb,
         quality.allow_off_grid_handles,
+        quality.standard,
     ))
 }
 
@@ -4437,6 +4900,7 @@ pub fn trace_contact_sheet_drafts_with_quality(
             spec.lsb,
             spec.rsb,
             quality.allow_off_grid_handles,
+            quality.standard,
         ));
     }
     Ok(drafts)
@@ -4581,6 +5045,7 @@ pub fn trace_specimen_crop_draft(
             options.lsb,
             options.rsb,
             options.quality.allow_off_grid_handles,
+            options.quality.standard,
         ));
     }
 
@@ -4639,6 +5104,7 @@ pub fn trace_specimen_crop_draft(
         options.lsb,
         options.rsb,
         options.quality.allow_off_grid_handles,
+        options.quality.standard,
     ))
 }
 
@@ -5321,6 +5787,138 @@ mod draft_tests {
                 "expected clean integer y coordinate, got {}",
                 pt.y
             );
+            assert_eq!(
+                (pt.x as i64).rem_euclid(2),
+                0,
+                "Font.Garden default trace must have zero odd x coordinates, got {}",
+                pt.x
+            );
+            assert_eq!(
+                (pt.y as i64).rem_euclid(2),
+                0,
+                "Font.Garden default trace must have zero odd y coordinates, got {}",
+                pt.y
+            );
+        }
+        assert_eq!(
+            (draft.width as i64).rem_euclid(8),
+            0,
+            "Font.Garden advance width must be a multiple of 8, got {}",
+            draft.width
+        );
+    }
+
+    #[test]
+    fn font_garden_and_design_styles_enforce_dyadic_grid_and_chamfers() {
+        use crate::font::standard::{DesignStandard, DesignStyle};
+
+        // Bold crisp rectangular stem with flat top/bottom and 90-degree corners.
+        let mut rect = image::GrayImage::from_pixel(160, 180, image::Luma([255_u8]));
+        for y in 20..160_u32 {
+            for x in 30..120_u32 {
+                rect.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        let mut png = Vec::new();
+        rect.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .expect("encode rect");
+
+        for style in [
+            DesignStyle::Organic,
+            DesignStyle::Geometric,
+            DesignStyle::Chamfered,
+            DesignStyle::Monoline,
+        ] {
+            let mut quality = TraceQualityOptions::for_standard_and_style(
+                DesignStandard::FontGarden,
+                style,
+                true,
+            );
+            quality.target_cap_height = Some(768.0);
+            let draft = trace_specimen_crop_draft(
+                &png,
+                "I",
+                &SpecimenCropOptions {
+                    crop_px: [0, 0, 160, 180],
+                    pixel_baseline_y_in_sheet: 160.0,
+                    px_per_upm: 140.0 / 768.0,
+                    lsb: 64.0,
+                    rsb: 64.0,
+                    quality,
+                    ..Default::default()
+                },
+            )
+            .expect("Font.Garden trace succeeds");
+
+            assert!(!draft.contours.is_empty());
+            assert_eq!(
+                draft.curve_audit.kink_count, 0,
+                "style {style} must have zero kinks: {:?}",
+                draft.curve_audit
+            );
+            assert_eq!(
+                draft.curve_audit.non_hv_extrema_count, 0,
+                "style {style} must have zero non-H/V extrema: {:?}",
+                draft.curve_audit
+            );
+            assert_eq!(
+                (draft.width as i64).rem_euclid(8),
+                0,
+                "style {style} advance width must be a multiple of 8, got {}",
+                draft.width
+            );
+            for pt in draft.contours.iter().flat_map(|c| &c.points) {
+                assert_eq!(pt.x.fract(), 0.0, "style {style} non-integer x {}", pt.x);
+                assert_eq!(pt.y.fract(), 0.0, "style {style} non-integer y {}", pt.y);
+                assert_eq!(
+                    (pt.x as i64).rem_euclid(2),
+                    0,
+                    "style {style} off_2 x {}",
+                    pt.x
+                );
+                assert_eq!(
+                    (pt.y as i64).rem_euclid(2),
+                    0,
+                    "style {style} off_2 y {}",
+                    pt.y
+                );
+            }
+        }
+
+        // Verify `apply_dyadic_chamfers` cleanly bevels a sharp 90-degree outer rectangle.
+        let sharp_rect = vec![DrawingContour {
+            points: vec![
+                DrawingPoint {
+                    x: 64.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Line,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 256.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Line,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 256.0,
+                    y: 768.0,
+                    kind: DrawingPointType::Line,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 64.0,
+                    y: 768.0,
+                    kind: DrawingPointType::Line,
+                    smooth: false,
+                },
+            ],
+        }];
+        let chamfered = apply_dyadic_chamfers(sharp_rect, 2.0, 16.0);
+        assert_eq!(chamfered[0].points.len(), 8);
+        for pt in &chamfered[0].points {
+            assert_eq!((pt.x as i64).rem_euclid(2), 0);
+            assert_eq!((pt.y as i64).rem_euclid(2), 0);
         }
     }
 }

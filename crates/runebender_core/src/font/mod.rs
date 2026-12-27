@@ -46,6 +46,7 @@ pub mod project;
 pub mod proposal;
 pub mod reference;
 pub mod source;
+pub mod standard;
 pub mod var_model;
 pub mod variable;
 

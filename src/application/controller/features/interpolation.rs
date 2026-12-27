@@ -966,6 +966,7 @@ pub(crate) fn command_allowed(action: crate::application::command::AppAction) ->
             | A::OpenFont
             | A::OpenFontFolder
             | A::NewFont
+            | A::Standard(_)
             | A::SaveAs
             | A::RevertToSaved
             | A::ExportFont

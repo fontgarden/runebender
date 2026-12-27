@@ -145,6 +145,8 @@ fn demo_state() -> Result<(AppState, MemoryBookkeeping), String> {
     workspace.note = "Browser session — Save As to keep an editable copy".into();
     let app = AppState {
         welcome_palette: workspace.palette.clone(),
+        standard: workspace.standard,
+        standard_overridden: false,
         workspace: Some(workspace),
         notice: None,
         running: true,

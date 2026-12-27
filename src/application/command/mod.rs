@@ -86,6 +86,8 @@ pub(crate) enum AppAction {
     DeselectAll,
     InvertSelection,
     NewFont,
+    /// Switch the active design standard (`font-garden` or `google-fonts`).
+    Standard(&'static str),
     CycleTheme,
     Theme(&'static str),
     /// Flip the native window blur the current theme asks for, without restarting.

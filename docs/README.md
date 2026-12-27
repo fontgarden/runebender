@@ -24,6 +24,7 @@
 - [Model packages](guides/LOCAL-MODELS.md)
 - [Virtua brush trial](guides/VIRTUA-REGULAR-TESTING.md)
 - [Script context registry](context/v1/index.json)
+- [Design standards registry](standards/v1/index.json)
 - [Local AI reference](LOCAL-AI.md)
 
 ## Development

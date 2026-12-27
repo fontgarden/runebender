@@ -1860,7 +1860,7 @@ fn new_font_replaces_a_clean_workspace_with_a_canonical_project() {
             .document_layer("space", &layer)
             .unwrap()
             .width(),
-        260.0
+        256.0
     );
     assert!(!workspace.font.source().exists());
     std::fs::remove_dir_all(directory).expect("the fixture directory is removed");

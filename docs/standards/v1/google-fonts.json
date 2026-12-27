@@ -1,0 +1,32 @@
+{
+  "id": "google-fonts",
+  "name": "Google Fonts",
+  "menu_title": "Google Fonts (1000 UPM)",
+  "upm": 1000,
+  "cap_height": 700,
+  "ascender": 800,
+  "x_height": 500,
+  "descender": -200,
+  "overshoot": 14,
+  "default_width": 600,
+  "space_width": 260,
+  "open_type_line_box": {
+    "typo_ascender": 800,
+    "typo_descender": -200,
+    "typo_line_gap": 0,
+    "hhea_ascender": 800,
+    "hhea_descender": -200,
+    "hhea_line_gap": 0,
+    "use_typo_metrics": true
+  },
+  "grid": {
+    "modulus": 1,
+    "width_step": 1,
+    "editor_grid_spacing": 1.0,
+    "shift_nudge": 4.0,
+    "command_nudge": 32.0,
+    "allow_off_grid_handles": false,
+    "continuity_default": "g2"
+  },
+  "prefer_lilufo_save": false
+}

@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "generated_for": "runebender-standards-v1",
+  "base_url": "https://runebender.org/standards/v1",
+  "standards": [
+    {
+      "id": "font-garden",
+      "name": "Font.Garden",
+      "menu_title": "Font.Garden (1024 UPM)",
+      "spec": {
+        "path": "font-garden.json",
+        "bytes": 763,
+        "sha256": "fa00eb514319508db77a1134ee10ddfc6020ed4311877368b8aa2283564ba02c"
+      },
+      "markdown": {
+        "path": "font-garden.context.md",
+        "bytes": 2458,
+        "sha256": "c4c8f5cf9b2199449a7dfbe395d58c5bc1a65b3fbaec1adcfc18279cb464abff"
+      }
+    },
+    {
+      "id": "google-fonts",
+      "name": "Google Fonts",
+      "menu_title": "Google Fonts (1000 UPM)",
+      "spec": {
+        "path": "google-fonts.json",
+        "bytes": 710,
+        "sha256": "0c17dd07d23924260d21a98dfe26b94a0060777b3858c54f67ef71db9d2af26f"
+      },
+      "markdown": {
+        "path": "google-fonts.context.md",
+        "bytes": 1659,
+        "sha256": "f784404b4cc926e406795cc35fd6b9fbdb771208eaed3a8c4f60212e665935be"
+      }
+    }
+  ]
+}

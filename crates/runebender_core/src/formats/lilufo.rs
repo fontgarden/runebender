@@ -6721,6 +6721,19 @@ pub fn export_project_lilufo_assets(
         }
     }
 
+    let standard = crate::font::standard::DesignStandard::detect_for_project(project);
+    if design.is_none() {
+        design = Some(standard.to_lilufo_design_system(font_info));
+    }
+    if design_md.is_none() {
+        design_md = Some(standard.context_markdown().to_owned());
+    }
+    if font.vendor_id.is_none()
+        && let Some(vendor) = &standard.spec().open_type_line_box.vendor_id
+    {
+        font.vendor_id = Some(vendor.clone());
+    }
+
     let mut doc = lilufo::Document {
         font,
         axes: axes_doc,
@@ -11161,5 +11174,62 @@ mod tests {
             kerning: BTreeMap::new(),
             glyphs: BTreeMap::from([("A".into(), glyph_a)]),
         }
+    }
+
+    #[test]
+    fn save_as_lilufo_stamps_standard_design_system_and_markdown() {
+        use crate::font::standard::DesignStandard;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let fg_path = scratch.path().join("GardenTest.lilufo");
+        let mut fg_project = Project::new_font_with_standard(
+            scratch.path().join("GardenTest.ufo"),
+            DesignStandard::FontGarden,
+        );
+        fg_project.save_as(&fg_path).unwrap();
+        let fg_doc = lilufo::load_path(&fg_path).unwrap();
+        assert_eq!(fg_doc.font.upm, 1024);
+        assert_eq!(fg_doc.font.vendor_id.as_deref(), Some("FGDN"));
+        let fg_design = fg_doc.design.as_ref().expect("design.json stamped");
+        let fg_grid = fg_design.grid.as_ref().expect("grid stamped");
+        assert_eq!(fg_grid.structure_step, Some(8));
+        assert_eq!(fg_grid.optical_step, Some(2));
+        assert_eq!(fg_grid.modulus, None);
+        assert!(!fg_grid.allow_off_grid_handles);
+        assert_eq!(fg_design.continuity_default.as_deref(), Some("g2"));
+        let fg_latn = fg_design.scripts.get("latn").expect("latn zones stamped");
+        assert_eq!(fg_latn.zones["cap_height"].y, 768.0);
+        assert_eq!(fg_latn.zones["cap_height"].overshoot, 16.0);
+        assert_eq!(fg_latn.zones["x_height"].y, 576.0);
+        assert_eq!(fg_latn.zones["descender"].y, -256.0);
+        assert!(
+            fg_doc
+                .design_md
+                .as_deref()
+                .is_some_and(|md| md.contains("Font.Garden"))
+        );
+
+        let gf_path = scratch.path().join("GoogleTest.lilufo");
+        let mut gf_project = Project::new_font_with_standard(
+            scratch.path().join("GoogleTest.ufo"),
+            DesignStandard::GoogleFonts,
+        );
+        gf_project.save_as(&gf_path).unwrap();
+        let gf_doc = lilufo::load_path(&gf_path).unwrap();
+        assert_eq!(gf_doc.font.upm, 1000);
+        let gf_design = gf_doc.design.as_ref().expect("design.json stamped");
+        let gf_grid = gf_design.grid.as_ref().expect("grid stamped");
+        assert_eq!(gf_grid.modulus, Some(1));
+        assert_eq!(gf_grid.structure_step, None);
+        assert_eq!(gf_grid.optical_step, None);
+        let gf_latn = gf_design.scripts.get("latn").expect("latn zones stamped");
+        assert_eq!(gf_latn.zones["cap_height"].y, 700.0);
+        assert_eq!(gf_latn.zones["cap_height"].overshoot, 14.0);
+        assert!(
+            gf_doc
+                .design_md
+                .as_deref()
+                .is_some_and(|md| md.contains("Google Fonts"))
+        );
     }
 }

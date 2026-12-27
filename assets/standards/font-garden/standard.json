@@ -1,0 +1,34 @@
+{
+  "id": "font-garden",
+  "name": "Font.Garden",
+  "menu_title": "Font.Garden (1024 UPM)",
+  "upm": 1024,
+  "cap_height": 768,
+  "ascender": 768,
+  "x_height": 576,
+  "descender": -256,
+  "overshoot": 16,
+  "default_width": 640,
+  "space_width": 256,
+  "open_type_line_box": {
+    "typo_ascender": 1024,
+    "typo_descender": -256,
+    "typo_line_gap": 0,
+    "hhea_ascender": 1024,
+    "hhea_descender": -256,
+    "hhea_line_gap": 0,
+    "use_typo_metrics": true,
+    "vendor_id": "FGDN"
+  },
+  "grid": {
+    "structure_step": 8,
+    "optical_step": 2,
+    "width_step": 8,
+    "editor_grid_spacing": 2.0,
+    "shift_nudge": 8.0,
+    "command_nudge": 64.0,
+    "allow_off_grid_handles": false,
+    "continuity_default": "g2"
+  },
+  "prefer_lilufo_save": true
+}
