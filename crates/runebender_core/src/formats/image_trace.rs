@@ -1144,6 +1144,12 @@ pub struct CurveAuditReport {
     /// Number of cubic segments violating the Magic Triangle rule (crossed handles, tangent-apex overshoot, or retrograde handles).
     #[serde(default)]
     pub magic_triangle_violation_count: usize,
+    /// Number of smooth non-extremum on-curve nodes where both adjacent curves move monotonically in the same quadrant without an inflection.
+    #[serde(default)]
+    pub excess_quadrant_node_count: usize,
+    /// Number of smooth on-curve nodes creating multi-node baseline, top, or stem ripples near the contour bounding box.
+    #[serde(default)]
+    pub flat_ripple_node_count: usize,
 }
 
 /// One traced draft glyph ready to stage into a proposal layer.
@@ -2626,9 +2632,27 @@ fn prepare_mode_topology(contours: &mut [DrawingContour], quality: TraceQualityO
         if segs.len() < 2 {
             continue;
         }
+        // If `img2bez` already produced a smooth curved contour with no sharp (>= 70°) corners,
+        // leave its topology intact.
+        let has_sharp_turn = (0..segs.len()).any(|i| {
+            let prev = (i + segs.len() - 1) % segs.len();
+            segs[i].is_line
+                || angle_between_deg(incoming_tangent(&segs[prev]), outgoing_tangent(&segs[i]))
+                    >= 70.0
+        });
+        if !has_sharp_turn {
+            continue;
+        }
+        let mut area2 = 0.0_f64;
+        for i in 0..segs.len() {
+            let a = segs[i].p0;
+            let b = segs[(i + 1) % segs.len()].p0;
+            area2 += a.x * b.y - b.x * a.y;
+        }
+        let winding_sign = if area2 >= 0.0 { 1.0 } else { -1.0 };
 
-        // 1. Confine sharp turns adjacent to straight `LineTo` edges into a compact corner arc
-        //    so `smoothify` never rotates a 100+ u straight-line handle by 45 degrees.
+        // 1. Confine sharp convex turns adjacent to straight `LineTo` edges into a compact corner
+        //    arc so `smoothify` never rotates a 100+ u straight-line handle by 45 degrees.
         if segs.len() >= 3 {
             let mut idx = 0;
             while idx < segs.len() {
@@ -2636,17 +2660,23 @@ fn prepare_mode_topology(contours: &mut [DrawingContour], quality: TraceQualityO
                 let prev = (idx + cur_len - 1) % cur_len;
                 let seg_a = segs[prev];
                 let seg_b = segs[idx];
-                let turn = angle_between_deg(incoming_tangent(&seg_a), outgoing_tangent(&seg_b));
+                let d_in = incoming_tangent(&seg_a);
+                let d_out = outgoing_tangent(&seg_b);
+                let turn = angle_between_deg(d_in, d_out);
+                let is_concave = cross2(d_in, d_out) * winding_sign < 0.0;
+                if is_concave && turn >= 68.0 {
+                    idx += 1;
+                    continue;
+                }
                 let is_nearly_straight = |s: &CubicSeg| -> bool {
                     if s.is_line {
                         return true;
                     }
                     let chord = s.p3 - s.p0;
-                    angle_between_deg(outgoing_tangent(s), chord) <= 18.0
-                        && angle_between_deg(incoming_tangent(s), chord) <= 18.0
+                    angle_between_deg(outgoing_tangent(s), chord) <= 28.0
+                        && angle_between_deg(incoming_tangent(s), chord) <= 28.0
                 };
-                if !seg_b.start_smooth
-                    && turn >= 15.0
+                if turn >= 70.0
                     && turn <= keep_corner_deg
                     && (is_nearly_straight(&seg_a) || is_nearly_straight(&seg_b))
                 {
@@ -2654,7 +2684,7 @@ fn prepare_mode_topology(contours: &mut [DrawingContour], quality: TraceQualityO
                     let bez_b = CubicBez::new(seg_b.p0, seg_b.h1, seg_b.h2, seg_b.p3);
                     let arc_a = bez_a.arclen(0.25);
                     let arc_b = bez_b.arclen(0.25);
-                    let r = 12.0_f64.min(0.24 * arc_a).min(0.24 * arc_b);
+                    let r = 16.0_f64.min(0.24 * arc_a).min(0.24 * arc_b);
                     if r >= 11.0 {
                         let find_tail = |bez: CubicBez, target: f64| -> f64 {
                             let (mut lo, mut hi) = (0.50_f64, 0.99_f64);
@@ -2736,8 +2766,8 @@ fn prepare_mode_topology(contours: &mut [DrawingContour], quality: TraceQualityO
             }
         }
 
-        // 2. Apply `img2bez`'s exact `smoothify` tangent alignment at vertices within
-        //    `keep_corner_deg`.
+        // 2. Apply `img2bez`'s exact `smoothify` tangent alignment at vertices with a sharp turn
+        //    within `keep_corner_deg` (preserving sharp concave cut-in notches/crotches >= 55°).
         let n = segs.len();
         for i in 0..n {
             let prev = (i + n - 1) % n;
@@ -2746,6 +2776,15 @@ fn prepare_mode_topology(contours: &mut [DrawingContour], quality: TraceQualityO
             let d_out = segs[i].h1 - p;
             let (lin, lout) = (d_in.hypot(), d_out.hypot());
             if lin < 1e-6 || lout < 1e-6 {
+                continue;
+            }
+            let turn = angle_between_deg(d_in, d_out);
+            if segs[i].start_smooth && turn < 1.0 && !segs[prev].is_line && !segs[i].is_line {
+                continue;
+            }
+            let is_concave = cross2(d_in, d_out) * winding_sign < 0.0;
+            if is_concave && turn >= 68.0 {
+                segs[i].start_smooth = false;
                 continue;
             }
             let cos_turn = (d_in / lin).dot(d_out / lout);
@@ -2778,7 +2817,8 @@ fn prepare_mode_topology(contours: &mut [DrawingContour], quality: TraceQualityO
 }
 
 /// Insert missing on-curve X/Y extrema via lossless De Casteljau subdivision whenever a cubic
-/// segment bows `>= 2.0 u` outside its endpoint box and both sub-chords stay `>= 16.0 u`.
+/// segment's true Bezier bounding box protrudes `> 1.5 u` outside its endpoint box and both
+/// sub-chords stay `>= 16.0 u`. Monotonic arches are never split.
 fn insert_missing_hv_extrema(contours: &mut [DrawingContour]) {
     use kurbo::{CubicBez, ParamCurve as _, ParamCurveExtrema as _};
 
@@ -2799,16 +2839,18 @@ fn insert_missing_hv_extrema(contours: &mut [DrawingContour]) {
             let max_x = seg.p0.x.max(seg.p3.x);
             let min_y = seg.p0.y.min(seg.p3.y);
             let max_y = seg.p0.y.max(seg.p3.y);
+            let chord = seg.p0.distance(seg.p3);
+            let min_protrusion = (0.08 * chord).max(12.0);
             let split_t = bez.extrema().into_iter().find(|&t| {
                 if !(0.06..=0.94).contains(&t) {
                     return false;
                 }
                 let pt = bez.eval(t);
-                let protrudes = pt.x < min_x - 2.0
-                    || pt.x > max_x + 2.0
-                    || pt.y < min_y - 2.0
-                    || pt.y > max_y + 2.0;
-                protrudes && seg.p0.distance(pt) >= 16.0 && pt.distance(seg.p3) >= 16.0
+                let protrudes = pt.x < min_x - min_protrusion
+                    || pt.x > max_x + min_protrusion
+                    || pt.y < min_y - min_protrusion
+                    || pt.y > max_y + min_protrusion;
+                protrudes && seg.p0.distance(pt) >= 22.0 && pt.distance(seg.p3) >= 22.0
             });
             if let Some(t) = split_t {
                 let left = bez.subsegment(0.0..t);
@@ -2882,7 +2924,21 @@ fn register_contours_to_metric_bands(
         return ((None, None), None);
     }
 
-    let min_y = samples.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    let sample_min_y = samples.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+    let on_curve_min_y = contours
+        .iter()
+        .flat_map(|c| &c.points)
+        .filter(|p| p.kind != DrawingPointType::Offcurve)
+        .map(|p| p.y)
+        .fold(f64::INFINITY, f64::min);
+    let min_y = if on_curve_min_y.is_finite()
+        && on_curve_min_y > sample_min_y + 12.0
+        && (-18.0..=14.0).contains(&on_curve_min_y)
+    {
+        on_curve_min_y
+    } else {
+        sample_min_y
+    };
     let max_y = samples
         .iter()
         .map(|p| p.y)
@@ -2945,9 +3001,11 @@ fn register_contours_to_metric_bands(
     };
 
     let bot_s2 = band_x_span(min_y - 0.5, min_y + 3.0);
+    let bot_s12 = band_x_span(min_y - 0.5, min_y + 12.0);
     let bot_multi = has_disconnected_x_peaks(min_y - 0.5, min_y + 16.0);
     let snap_bottom = (-4.5..=14.0).contains(&min_y)
-        || ((-18.0..-4.5).contains(&min_y) && is_flat_or_multi_band(bot_s2, bot_multi));
+        || ((-18.0..-4.5).contains(&min_y)
+            && (is_flat_or_multi_band(bot_s2, bot_multi) || bot_s12 >= 240.0));
     let new_min_y = if snap_bottom { 0.0 } else { min_y };
 
     if !snap_top && !snap_bottom {
@@ -3020,15 +3078,30 @@ fn snap_contours_preserving_img2bez(
                 return contour;
             }
 
-            // 1. Normalize smooth flags (`Organic` / `SmoothG2` at `180°` keeps all points smooth;
-            //    `Balanced` preserves corners exceeding `smooth_keep_corner_deg`).
+            // 1. Normalize smooth flags (`Organic` / `SmoothG2` at `180°` keeps convex/gentle
+            //    turns smooth while preserving sharp concave cut-in corners so notches and
+            //    stem-crossbar crotches never twist into self-intersecting loops; `Balanced`
+            //    preserves corners exceeding `smooth_keep_corner_deg`).
             let n0 = segs.len();
+            let mut area2 = 0.0_f64;
             for i in 0..n0 {
+                let a = segs[i].p0;
+                let b = segs[(i + 1) % n0].p0;
+                area2 += a.x * b.y - b.x * a.y;
+            }
+            let winding_sign = if area2 >= 0.0 { 1.0 } else { -1.0 };
+            for i in 0..n0 {
+                let prev = (i + n0 - 1) % n0;
                 if force_all_smooth {
-                    segs[i].start_smooth = true;
                     segs[i].is_line = false;
+                    let d_in = incoming_tangent(&segs[prev]);
+                    let d_out = outgoing_tangent(&segs[i]);
+                    let turn = angle_between_deg(d_in, d_out);
+                    let is_concave = cross2(d_in, d_out) * winding_sign < 0.0;
+                    // Preserve sharp concave notches/crotches (>= 88°) as clean corners while
+                    // keeping smooth pinched waists (such as figure-8) smooth.
+                    segs[i].start_smooth = !(is_concave && turn >= 88.0);
                 } else if segs[i].start_smooth {
-                    let prev = (i + n0 - 1) % n0;
                     if segs[prev].is_line || segs[i].is_line {
                         segs[i].start_smooth = false;
                     } else {
@@ -3077,8 +3150,22 @@ fn snap_contours_preserving_img2bez(
                 }
             }
 
-            // 3. Collapse only bunched smooth micro-chords (`< 15.2 u`) if grid rounding brought
-            //    two adjacent smooth nodes closer than `audit_drawing_contours`'s 15 u threshold.
+            // 3. Collapse bunched smooth micro-chords matching `audit_drawing_contours`'s
+            //    contour-size-aware threshold (`21.2 u` on large contours, `15.2 u` on small).
+            let (mut c_x0, mut c_y0, mut c_x1, mut c_y1) = (
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            );
+            for s in &segs {
+                c_x0 = c_x0.min(s.p0.x);
+                c_y0 = c_y0.min(s.p0.y);
+                c_x1 = c_x1.max(s.p0.x);
+                c_y1 = c_y1.max(s.p0.y);
+            }
+            let contour_max_dim = (c_x1 - c_x0).max(c_y1 - c_y0);
+            let bunch_limit = if contour_max_dim >= 80.0 { 21.2 } else { 15.2 };
             while segs.len() > 3 {
                 let len = segs.len();
                 let mut merge_target: Option<(usize, CubicSeg)> = None;
@@ -3088,10 +3175,10 @@ fn snap_contours_preserving_img2bez(
                     }
                     let prev = (curr + len - 1) % len;
                     let next = (curr + 1) % len;
-                    let bunched_prev =
-                        segs[prev].start_smooth && segs[prev].p0.distance(segs[curr].p0) < 15.2;
-                    let bunched_curr =
-                        segs[next].start_smooth && segs[curr].p0.distance(segs[curr].p3) < 15.2;
+                    let bunched_prev = segs[prev].start_smooth
+                        && segs[prev].p0.distance(segs[curr].p0) < bunch_limit;
+                    let bunched_curr = segs[next].start_smooth
+                        && segs[curr].p0.distance(segs[curr].p3) < bunch_limit;
                     if !bunched_prev && !bunched_curr {
                         continue;
                     }
@@ -3121,6 +3208,219 @@ fn snap_contours_preserving_img2bez(
                 }
             }
 
+            // 3b. Collapse shallow flat-baseline / flat-top / straight-wall redundant smooth
+            //     ripples when a single merged cubic fits within `3.5 u` without Magic Triangle
+            //     violations or self-intersections.
+            while segs.len() > 4 {
+                let len = segs.len();
+                let (mut bx0, mut by0, mut bx1, mut by1) = (
+                    f64::INFINITY,
+                    f64::INFINITY,
+                    f64::NEG_INFINITY,
+                    f64::NEG_INFINITY,
+                );
+                for s in &segs {
+                    bx0 = bx0.min(s.p0.x);
+                    by0 = by0.min(s.p0.y);
+                    bx1 = bx1.max(s.p0.x);
+                    by1 = by1.max(s.p0.y);
+                }
+                let mut best_merge: Option<(usize, CubicSeg, f64)> = None;
+                for curr in 0..len {
+                    if !segs[curr].start_smooth {
+                        continue;
+                    }
+                    let prev = (curr + len - 1) % len;
+                    if segs[prev].is_line || segs[curr].is_line {
+                        continue;
+                    }
+                    let p_prev = segs[prev].p0;
+                    let p = segs[curr].p0;
+                    let p_next = segs[curr].p3;
+                    let chord = p_next - p_prev;
+                    let chord_len = chord.hypot();
+                    if chord_len < 12.0 || (p - p_prev).dot(p_next - p) <= 0.0 {
+                        continue;
+                    }
+                    let near_bot = p_prev.y <= by0 + 16.0
+                        && p.y <= by0 + 16.0
+                        && p_next.y <= by0 + 16.0
+                        && (p.y - p_prev.y).abs() <= 8.0
+                        && (p_next.y - p.y).abs() <= 8.0
+                        && (p_next.y - p_prev.y).abs() <= 8.0
+                        && (p.x - p_prev.x) * (p_next.x - p.x) > 0.0;
+                    let near_top = p_prev.y >= by1 - 16.0
+                        && p.y >= by1 - 16.0
+                        && p_next.y >= by1 - 16.0
+                        && (p.y - p_prev.y).abs() <= 8.0
+                        && (p_next.y - p.y).abs() <= 8.0
+                        && (p_next.y - p_prev.y).abs() <= 8.0
+                        && (p.x - p_prev.x) * (p_next.x - p.x) > 0.0;
+                    let perp_dev = cross2(p - p_prev, chord).abs() / chord_len;
+                    let near_left = p_prev.x <= bx0 + 12.0
+                        && p.x <= bx0 + 12.0
+                        && p_next.x <= bx0 + 12.0
+                        && perp_dev <= 4.0
+                        && (p.y - p_prev.y) * (p_next.y - p.y) > 0.0;
+                    let near_right = p_prev.x >= bx1 - 12.0
+                        && p.x >= bx1 - 12.0
+                        && p_next.x >= bx1 - 12.0
+                        && perp_dev <= 4.0
+                        && (p.y - p_prev.y) * (p_next.y - p.y) > 0.0;
+                    let straight_wall = perp_dev <= 4.0
+                        && angle_between_deg(outgoing_tangent(&segs[prev]), chord) <= 22.0
+                        && angle_between_deg(incoming_tangent(&segs[curr]), chord) <= 22.0;
+                    if !(near_bot || near_top || near_left || near_right || straight_wall) {
+                        continue;
+                    }
+                    if let Some((merged, err)) = fit_merged_cubic(&segs[prev], &segs[curr])
+                        && err <= 3.5
+                        && !cubic_seg_violates_magic_triangle(&merged)
+                        && !cubic_seg_has_intra_loop(&merged)
+                        && !seg_crosses_ring(&segs, prev, &merged, curr, &merged)
+                        && best_merge.is_none_or(|(_, _, be)| err < be)
+                    {
+                        best_merge = Some((curr, merged, err));
+                    }
+                }
+                let Some((curr, merged, _)) = best_merge else {
+                    break;
+                };
+                let prev = (curr + len - 1) % len;
+                if prev < curr {
+                    segs[prev] = merged;
+                    segs.remove(curr);
+                } else {
+                    segs[prev] = merged;
+                    segs.remove(0);
+                }
+            }
+
+            // 3c. Pre-quantization Magic Triangle & collapsed-handle hygiene: pull back handles
+            //     that cross or overshoot the tangent apex, and lift severely collapsed handles
+            //     (`< 0.12 * chord` on `chord >= 24 u`, or `> 3.5:1` smooth-node ratio) along
+            //     their exact tangent direction without introducing Magic Triangle violations.
+            for seg in &mut segs {
+                if seg.is_line {
+                    continue;
+                }
+                let chord = seg.p0.distance(seg.p3);
+                if chord >= 24.0 {
+                    let min_h = (0.145 * chord).max(fine_step * 2.0);
+                    let u1 = seg.h1 - seg.p0;
+                    let l1 = u1.hypot();
+                    if l1 > 1e-6 && l1 < min_h {
+                        let cand_h1 = seg.p0 + (u1 / l1) * min_h;
+                        let mut cand = *seg;
+                        cand.h1 = cand_h1;
+                        if !cubic_seg_violates_magic_triangle(&cand)
+                            && !cubic_seg_has_intra_loop(&cand)
+                        {
+                            seg.h1 = cand_h1;
+                        }
+                    }
+                    let u2 = seg.h2 - seg.p3;
+                    let l2 = u2.hypot();
+                    if l2 > 1e-6 && l2 < min_h {
+                        let cand_h2 = seg.p3 + (u2 / l2) * min_h;
+                        let mut cand = *seg;
+                        cand.h2 = cand_h2;
+                        if !cubic_seg_violates_magic_triangle(&cand)
+                            && !cubic_seg_has_intra_loop(&cand)
+                        {
+                            seg.h2 = cand_h2;
+                        }
+                    }
+                }
+            }
+            let pre_len = segs.len();
+            for i in 0..pre_len {
+                let prev = (i + pre_len - 1) % pre_len;
+                if !segs[i].start_smooth || segs[prev].is_line || segs[i].is_line {
+                    continue;
+                }
+                let p = segs[i].p0;
+                let u_in = p - segs[prev].h2;
+                let u_out = segs[i].h1 - p;
+                let l_in = u_in.hypot();
+                let l_out = u_out.hypot();
+                let min_l = l_in.min(l_out);
+                let max_l = l_in.max(l_out);
+                let prev_chord = segs[prev].p0.distance(segs[prev].p3).max(1.0);
+                let curr_chord = segs[i].p0.distance(segs[i].p3).max(1.0);
+                if min_l > 1e-6
+                    && max_l / min_l > 3.2
+                    && (l_in / prev_chord).min(l_out / curr_chord) < 0.25
+                {
+                    let target_min = (max_l / 3.1).min(0.55 * prev_chord.min(curr_chord));
+                    if l_in < l_out && target_min > l_in {
+                        let cand_h2 = p - (u_in / l_in) * target_min;
+                        let mut cand = segs[prev];
+                        cand.h2 = cand_h2;
+                        if !cubic_seg_violates_magic_triangle(&cand)
+                            && !cubic_seg_has_intra_loop(&cand)
+                        {
+                            segs[prev].h2 = cand_h2;
+                        }
+                    } else if l_out < l_in && target_min > l_out {
+                        let cand_h1 = p + (u_out / l_out) * target_min;
+                        let mut cand = segs[i];
+                        cand.h1 = cand_h1;
+                        if !cubic_seg_violates_magic_triangle(&cand)
+                            && !cubic_seg_has_intra_loop(&cand)
+                        {
+                            segs[i].h1 = cand_h1;
+                        }
+                    }
+                }
+            }
+            for i in 0..pre_len {
+                if segs[i].is_line {
+                    continue;
+                }
+                let next = (i + 1) % pre_len;
+                let mut attempts = 0;
+                while attempts < 8
+                    && (cubic_seg_violates_magic_triangle(&segs[i])
+                        || cubic_seg_has_intra_loop(&segs[i]))
+                {
+                    attempts += 1;
+                    let chord = segs[i].p3 - segs[i].p0;
+                    let chord_len = chord.hypot();
+                    let u1 = segs[i].h1 - segs[i].p0;
+                    let u2 = segs[i].h2 - segs[i].p3;
+                    let l1 = u1.hypot();
+                    let l2 = u2.hypot();
+                    let retro1 = l1 >= 2.0 && u1.dot(chord) < -0.25 * l1 * chord_len;
+                    let retro2 = l2 >= 2.0 && (-u2).dot(chord) < -0.25 * l2 * chord_len;
+                    if retro1 {
+                        let prev = (i + pre_len - 1) % pre_len;
+                        let turn = angle_between_deg(
+                            incoming_tangent(&segs[prev]),
+                            outgoing_tangent(&segs[i]),
+                        );
+                        segs[i].h1 = segs[i].p0.lerp(segs[i].p3, 0.25);
+                        if turn >= 70.0 {
+                            segs[i].start_smooth = false;
+                        }
+                        continue;
+                    }
+                    if retro2 {
+                        let turn = angle_between_deg(
+                            incoming_tangent(&segs[i]),
+                            outgoing_tangent(&segs[next]),
+                        );
+                        segs[i].h2 = segs[i].p3.lerp(segs[i].p0, 0.25);
+                        if turn >= 70.0 {
+                            segs[next].start_smooth = false;
+                        }
+                        continue;
+                    }
+                    segs[i].h1 = segs[i].p0 + u1 * 0.78;
+                    segs[i].h2 = segs[i].p3 + u2 * 0.78;
+                }
+            }
+
             // 4. Quantize off-curve handles onto `fine_step` closest to `img2bez`'s exact handles
             //    while preserving G1 collinearity (`<= 0.45°`) and H/V extremum locks.
             let len = segs.len();
@@ -3129,11 +3429,20 @@ fn snap_contours_preserving_img2bez(
                 let prev = (i + len - 1) % len;
                 let p = segs[i].p0;
                 if !segs[i].start_smooth {
+                    let clamp_y = |mut pt: Point| -> Point {
+                        if let Some(lo) = metric_y_clamp.0 {
+                            pt.y = pt.y.max(lo);
+                        }
+                        if let Some(hi) = metric_y_clamp.1 {
+                            pt.y = pt.y.min(hi);
+                        }
+                        pt
+                    };
                     if !segs[prev].is_line {
-                        segs[prev].h2 = quantize_point(segs[prev].h2, fine_step);
+                        segs[prev].h2 = clamp_y(quantize_point(segs[prev].h2, fine_step));
                     }
                     if !segs[i].is_line {
-                        segs[i].h1 = quantize_point(segs[i].h1, fine_step);
+                        segs[i].h1 = clamp_y(quantize_point(segs[i].h1, fine_step));
                     }
                     continue;
                 }
@@ -3197,16 +3506,16 @@ fn snap_contours_preserving_img2bez(
                         let mut q_out = quantize_scalar(lout, fine_step).max(fine_step);
                         if let Some(lo) = metric_y_clamp.0 {
                             if sign > 0.0 {
-                                q_in = q_in.min((p.y - lo).max(fine_step));
+                                q_in = q_in.min((p.y - lo).max(0.0));
                             } else {
-                                q_out = q_out.min((p.y - lo).max(fine_step));
+                                q_out = q_out.min((p.y - lo).max(0.0));
                             }
                         }
                         if let Some(hi) = metric_y_clamp.1 {
                             if sign > 0.0 {
-                                q_out = q_out.min((hi - p.y).max(fine_step));
+                                q_out = q_out.min((hi - p.y).max(0.0));
                             } else {
-                                q_in = q_in.min((hi - p.y).max(fine_step));
+                                q_in = q_in.min((hi - p.y).max(0.0));
                             }
                         }
                         segs[prev].h2 = Point::new(p.x, p.y - sign * q_in);
@@ -3355,6 +3664,16 @@ fn snap_contours_preserving_img2bez(
                                     )
                                 };
                             }
+                            if !in_metric_y(p - iv) || !in_metric_y(p + iv) {
+                                iv.y = 0.0;
+                                if iv.x.abs() < fine_step {
+                                    iv.x = if mid_v.x >= 0.0 {
+                                        fine_step
+                                    } else {
+                                        -fine_step
+                                    };
+                                }
+                            }
                             segs[prev].h2 = p - iv;
                             segs[i].h1 = p + iv;
                         }
@@ -3364,7 +3683,7 @@ fn snap_contours_preserving_img2bez(
 
             // 5. Post-quantization H/V lock consistency pass: if lattice rounding nudged an
             //    unlocked node's tangent inside `classify_smooth_hv_extremum`'s H/V cone, align
-            //    its handles onto the H/V axis on `fine_step`.
+            //    its handles onto the H/V axis on `fine_step`, respecting `metric_y_clamp`.
             for i in 0..len {
                 if !segs[i].start_smooth || locks[i] != ExtremumLock::None {
                     continue;
@@ -3377,10 +3696,24 @@ fn snap_contours_preserving_img2bez(
                     ExtremumLock::VerticalX => {
                         let sign_y = (segs[i].h1.y - segs[prev].h2.y).signum();
                         let sign = if sign_y == 0.0 { 1.0 } else { sign_y };
-                        let q_in = quantize_scalar((p.y - segs[prev].h2.y).abs(), fine_step)
+                        let mut q_in = quantize_scalar((p.y - segs[prev].h2.y).abs(), fine_step)
                             .max(fine_step);
-                        let q_out =
+                        let mut q_out =
                             quantize_scalar((segs[i].h1.y - p.y).abs(), fine_step).max(fine_step);
+                        if let Some(lo) = metric_y_clamp.0 {
+                            if sign > 0.0 {
+                                q_in = q_in.min((p.y - lo).max(0.0));
+                            } else {
+                                q_out = q_out.min((p.y - lo).max(0.0));
+                            }
+                        }
+                        if let Some(hi) = metric_y_clamp.1 {
+                            if sign > 0.0 {
+                                q_out = q_out.min((hi - p.y).max(0.0));
+                            } else {
+                                q_in = q_in.min((hi - p.y).max(0.0));
+                            }
+                        }
                         segs[prev].h2 = Point::new(p.x, p.y - sign * q_in);
                         segs[i].h1 = Point::new(p.x, p.y + sign * q_out);
                         locks[i] = ExtremumLock::VerticalX;
@@ -3397,6 +3730,64 @@ fn snap_contours_preserving_img2bez(
                         locks[i] = ExtremumLock::HorizontalY;
                     }
                     ExtremumLock::None => {}
+                }
+            }
+
+            // 5b. Post-quantization Magic Triangle & intra-cubic loop guard: only shorten along
+            //     exact primitive grid-collinear rays (`g > 1`) so G1 collinearity (`<= 0.45°`) is
+            //     never disturbed; if a handle is genuinely retrograde, convert its node to a corner.
+            for i in 0..len {
+                if segs[i].is_line {
+                    continue;
+                }
+                let next = (i + 1) % len;
+                let mut attempts = 0;
+                while attempts < 8
+                    && (cubic_seg_violates_magic_triangle(&segs[i])
+                        || cubic_seg_has_intra_loop(&segs[i]))
+                {
+                    attempts += 1;
+                    let chord = segs[i].p3 - segs[i].p0;
+                    let chord_len = chord.hypot();
+                    let u1 = segs[i].h1 - segs[i].p0;
+                    let u2 = segs[i].h2 - segs[i].p3;
+                    let l1 = u1.hypot();
+                    let l2 = u2.hypot();
+                    let retro1 = l1 >= 2.0 && u1.dot(chord) < -0.25 * l1 * chord_len;
+                    let retro2 = l2 >= 2.0 && (-u2).dot(chord) < -0.25 * l2 * chord_len;
+                    if retro1 {
+                        segs[i].h1 = quantize_point(segs[i].p0.lerp(segs[i].p3, 0.25), fine_step);
+                        segs[i].start_smooth = false;
+                        continue;
+                    }
+                    if retro2 {
+                        segs[i].h2 = quantize_point(segs[i].p3.lerp(segs[i].p0, 0.25), fine_step);
+                        segs[next].start_smooth = false;
+                        continue;
+                    }
+                    let shrink_on_ray = |anchor: Point, handle: Point| -> Point {
+                        let dx = ((handle.x - anchor.x) / fine_step).round() as i32;
+                        let dy = ((handle.y - anchor.y) / fine_step).round() as i32;
+                        let g = gcd_i32(dx, dy);
+                        if g > 1 {
+                            let step_x = f64::from(dx / g) * fine_step;
+                            let step_y = f64::from(dy / g) * fine_step;
+                            let new_k = ((f64::from(g) * 0.78).floor() as i32).max(1);
+                            Point::new(
+                                anchor.x + step_x * f64::from(new_k),
+                                anchor.y + step_y * f64::from(new_k),
+                            )
+                        } else {
+                            handle
+                        }
+                    };
+                    let next_h1 = shrink_on_ray(segs[i].p0, segs[i].h1);
+                    let next_h2 = shrink_on_ray(segs[i].p3, segs[i].h2);
+                    if next_h1 == segs[i].h1 && next_h2 == segs[i].h2 {
+                        break;
+                    }
+                    segs[i].h1 = next_h1;
+                    segs[i].h2 = next_h2;
                 }
             }
 
@@ -3913,7 +4304,8 @@ pub fn audit_drawing_contours(contours: &[DrawingContour]) -> CurveAuditReport {
             }
 
             let p = b.p0;
-            match classify_smooth_hv_extremum(a.p0, p, b.p3, d_in, d_out) {
+            let hv_lock = classify_smooth_hv_extremum(a.p0, p, b.p3, d_in, d_out);
+            match hv_lock {
                 ExtremumLock::VerticalX => {
                     if (a.h2.x - p.x).abs() > 0.5 || (b.h1.x - p.x).abs() > 0.5 {
                         report.non_hv_extrema_count += 1;
@@ -3924,7 +4316,78 @@ pub fn audit_drawing_contours(contours: &[DrawingContour]) -> CurveAuditReport {
                         report.non_hv_extrema_count += 1;
                     }
                 }
-                ExtremumLock::None => {}
+                ExtremumLock::None => {
+                    // Excess quadrant node: smooth non-extremum node where both adjacent curves
+                    // move monotonically in the same (sign(dx), sign(dy)) quadrant without a
+                    // curvature sign change (unnecessary intermediate slope node inside a single
+                    // convex/concave arch).
+                    if !a.is_line && !b.is_line {
+                        let c_in = p - a.p0;
+                        let c_out = b.p3 - p;
+                        let same_quadrant = c_in.x * c_out.x > 0.0
+                            && c_in.y * c_out.y > 0.0
+                            && c_in.x.abs() >= 1.0
+                            && c_out.x.abs() >= 1.0
+                            && c_in.y.abs() >= 1.0
+                            && c_out.y.abs() >= 1.0;
+                        let same_curvature_sign =
+                            k_in * k_out > 0.0 && k_in.abs() >= 1e-5 && k_out.abs() >= 1e-5;
+                        if same_quadrant && same_curvature_sign {
+                            report.excess_quadrant_node_count += 1;
+                        }
+                    }
+                }
+            }
+
+            // Flat-ripple node: consecutive smooth on-curve nodes within <= 10.0 u in Y near
+            // min_y / max_y (or <= 6.0 u in X near min_x / max_x) creating multi-node baseline,
+            // top, or stem ripples.
+            if n >= 4 && (max_x - min_x) >= 20.0 && (max_y - min_y) >= 20.0 {
+                let next_idx = (i + 1) % n;
+                let p_prev = a.p0;
+                let p_next = b.p3;
+                let prev_smooth = a.start_smooth;
+                let next_smooth = segs[next_idx].start_smooth;
+                let is_band_ripple = |val_prev: f64,
+                                      val: f64,
+                                      val_next: f64,
+                                      h1_val: f64,
+                                      h2_val: f64,
+                                      in_band: fn(f64, f64, f64) -> bool,
+                                      limit_lo: f64,
+                                      limit_hi: f64,
+                                      tol: f64|
+                 -> bool {
+                    if !in_band(val, limit_lo, limit_hi) {
+                        return false;
+                    }
+                    let triple_in_band = prev_smooth
+                        && next_smooth
+                        && in_band(val_prev, limit_lo, limit_hi)
+                        && in_band(val_next, limit_lo, limit_hi);
+                    let wobbly_pair = next_smooth
+                        && !b.is_line
+                        && in_band(val_next, limit_lo, limit_hi)
+                        && (val - val_next).abs() <= tol
+                        && ((val - val_next).abs() > 0.5
+                            || (h1_val - val).abs() > 0.5
+                            || (h2_val - val_next).abs() > 0.5);
+                    triple_in_band || wobbly_pair
+                };
+                let near_lo = |v: f64, lo: f64, tol: f64| v <= lo + tol;
+                let near_hi = |v: f64, hi: f64, tol: f64| v >= hi - tol;
+                let has_ripple = is_band_ripple(
+                    p_prev.y, p.y, p_next.y, b.h1.y, b.h2.y, near_lo, min_y, 10.0, 10.0,
+                ) || is_band_ripple(
+                    p_prev.y, p.y, p_next.y, b.h1.y, b.h2.y, near_hi, max_y, 10.0, 10.0,
+                ) || is_band_ripple(
+                    p_prev.x, p.x, p_next.x, b.h1.x, b.h2.x, near_lo, min_x, 6.0, 6.0,
+                ) || is_band_ripple(
+                    p_prev.x, p.x, p_next.x, b.h1.x, b.h2.x, near_hi, max_x, 6.0, 6.0,
+                );
+                if has_ripple {
+                    report.flat_ripple_node_count += 1;
+                }
             }
         }
     }
@@ -4181,30 +4644,6 @@ fn point_in_polygon(pt: kurbo::Point, poly: &[kurbo::Point]) -> bool {
     inside
 }
 
-fn normalize_winding_by_depth(contours: &mut [Vec<kurbo::Point>]) {
-    let n = contours.len();
-    let mut depths = vec![0_usize; n];
-    for i in 0..n {
-        let Some(&probe) = contours[i].first() else {
-            continue;
-        };
-        let mut depth = 0_usize;
-        for (j, other) in contours.iter().enumerate() {
-            if i != j && point_in_polygon(probe, other) {
-                depth += 1;
-            }
-        }
-        depths[i] = depth;
-    }
-    for (contour, depth) in contours.iter_mut().zip(depths) {
-        let area = signed_polygon_area(contour);
-        let want_ccw = depth.is_multiple_of(2);
-        if (want_ccw && area < 0.0) || (!want_ccw && area > 0.0) {
-            contour.reverse();
-        }
-    }
-}
-
 fn point_to_segment_dist_sq(p: kurbo::Point, a: kurbo::Point, b: kurbo::Point) -> f64 {
     let ab = b - a;
     let len2 = ab.hypot2();
@@ -4455,1402 +4894,6 @@ fn audit_contours_against_raster_xy(
     report
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum AnchorKind {
-    ExtremumX,
-    ExtremumY,
-    Corner,
-    Free,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct SmoothAnchor {
-    idx: usize,
-    kind: AnchorKind,
-    /// Incoming tangent direction at `idx` (equals `out_tangent` for smooth anchors).
-    tangent: kurbo::Vec2,
-    /// Outgoing tangent direction at `idx` (independent of `tangent` for `Corner` anchors).
-    out_tangent: kurbo::Vec2,
-}
-
-fn resample_closed_ring(pts: &[kurbo::Point], min_samples: usize) -> Vec<kurbo::Point> {
-    let n = pts.len();
-    if n < 3 {
-        return pts.to_vec();
-    }
-    let mut cum = Vec::with_capacity(n + 1);
-    cum.push(0.0_f64);
-    for i in 0..n {
-        let d = pts[i].distance(pts[(i + 1) % n]);
-        cum.push(cum[i] + d);
-    }
-    let perim = cum[n];
-    if perim <= 1e-6 {
-        return pts.to_vec();
-    }
-    let ds = (perim / 32.0).clamp(0.75, 2.0);
-    let count = ((perim / ds).round() as usize).max(min_samples);
-    let step = perim / count as f64;
-    let mut out = Vec::with_capacity(count);
-    let mut seg = 0_usize;
-    for k in 0..count {
-        let target = k as f64 * step;
-        while seg + 1 < n && cum[seg + 1] < target {
-            seg += 1;
-        }
-        let seg_len = (cum[seg + 1] - cum[seg]).max(1e-9);
-        let t = ((target - cum[seg]) / seg_len).clamp(0.0, 1.0);
-        out.push(pts[seg].lerp(pts[(seg + 1) % n], t));
-    }
-    out
-}
-
-fn taubin_smooth_ring(orig: &[kurbo::Point], max_disp: f64) -> Vec<kurbo::Point> {
-    let n = orig.len();
-    if n < 4 {
-        return orig.to_vec();
-    }
-    let mut pts = orig.to_vec();
-    let mut tmp = vec![kurbo::Point::ZERO; n];
-    let clamp_to_orig = |candidate: kurbo::Point, anchor: kurbo::Point| -> kurbo::Point {
-        let delta = candidate - anchor;
-        let len = delta.hypot();
-        if len > max_disp && len > 1e-9 {
-            anchor + delta * (max_disp / len)
-        } else {
-            candidate
-        }
-    };
-    for _ in 0..8 {
-        for i in 0..n {
-            let prev = pts[(i + n - 1) % n];
-            let next = pts[(i + 1) % n];
-            let lap = prev.midpoint(next) - pts[i];
-            tmp[i] = clamp_to_orig(pts[i] + lap * 0.45, orig[i]);
-        }
-        for i in 0..n {
-            let prev = tmp[(i + n - 1) % n];
-            let next = tmp[(i + 1) % n];
-            let lap = prev.midpoint(next) - tmp[i];
-            pts[i] = clamp_to_orig(tmp[i] + lap * (-0.473), orig[i]);
-        }
-    }
-    pts
-}
-
-fn compute_ring_tangents(pts: &[kurbo::Point]) -> Vec<kurbo::Vec2> {
-    let n = pts.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    let w1 = (n / 20).clamp(1, 2);
-    let w2 = (w1 * 2).min((n / 6).max(1)).max(w1);
-    let mut tangents = Vec::with_capacity(n);
-    for k in 0..n {
-        let v1 = pts[(k + w1) % n] - pts[(k + n - w1) % n];
-        let v2 = pts[(k + w2) % n] - pts[(k + n - w2) % n];
-        let v = v1 + v2 * 0.5;
-        let len = v.hypot();
-        if len > 1e-9 {
-            tangents.push(v / len);
-        } else {
-            let fb = pts[(k + 1) % n] - pts[(k + n - 1) % n];
-            let fl = fb.hypot();
-            tangents.push(if fl > 1e-9 {
-                fb / fl
-            } else {
-                kurbo::Vec2::new(1.0, 0.0)
-            });
-        }
-    }
-    tangents
-}
-
-/// Cyclic 1D topological persistence pruning of local minima and maxima.
-fn cyclic_prominent_extrema(vals: &[f64], prominence: f64) -> Vec<(usize, bool)> {
-    let n = vals.len();
-    if n < 4 {
-        return Vec::new();
-    }
-
-    // Compress consecutive near-equal plateaus into runs `(start_idx, len, val)`.
-    let mut runs: Vec<(usize, usize, f64)> = Vec::new();
-    for (i, &v) in vals.iter().enumerate() {
-        if let Some(last) = runs.last_mut()
-            && (v - last.2).abs() <= 1e-9
-        {
-            last.1 += 1;
-        } else {
-            runs.push((i, 1, v));
-        }
-    }
-    if runs.len() > 1 && (runs[0].2 - runs[runs.len() - 1].2).abs() <= 1e-9 {
-        let tail = runs.pop().expect("non-empty");
-        runs[0].0 = tail.0;
-        runs[0].1 += tail.1;
-    }
-    let m = runs.len();
-    if m < 2 {
-        return Vec::new();
-    }
-
-    let mut extrema: Vec<(usize, f64, bool)> = Vec::new();
-    for r in 0..m {
-        let prev_v = runs[(r + m - 1) % m].2;
-        let cur_v = runs[r].2;
-        let next_v = runs[(r + 1) % m].2;
-        let mid_idx = (runs[r].0 + runs[r].1 / 2) % n;
-        if cur_v > prev_v && cur_v > next_v {
-            extrema.push((mid_idx, cur_v, true));
-        } else if cur_v < prev_v && cur_v < next_v {
-            extrema.push((mid_idx, cur_v, false));
-        }
-    }
-
-    while extrema.len() > 2 {
-        let len = extrema.len();
-        let mut best_i = 0_usize;
-        let mut best_amp = f64::INFINITY;
-        for i in 0..len {
-            let next = (i + 1) % len;
-            let amp = (extrema[i].1 - extrema[next].1).abs();
-            if amp < best_amp {
-                best_amp = amp;
-                best_i = i;
-            }
-        }
-        if best_amp >= prominence {
-            break;
-        }
-        let next = (best_i + 1) % len;
-        let prev = (best_i + len - 1) % len;
-        let after = (next + 1) % len;
-        // When canceling a shallow dimple between two nearly-level twin lobes, center the
-        // surviving extremum across the plateau rather than leaving it lopsided on one side.
-        if len >= 4 {
-            let (lobe_keep, lobe_drop, span_from_keep) = if extrema[best_i].2 {
-                // `best_i` is max (`v_max`), flanked by two mins `prev` and `next`: `prev` survives.
-                let dist = (extrema[next].0 + n - extrema[prev].0) % n;
-                (prev, next, dist)
-            } else {
-                // `next` is max (`v_max`), flanked by two mins `best_i` and `after`: `after` survives.
-                let dist = (extrema[after].0 + n - extrema[best_i].0) % n;
-                (after, best_i, dist)
-            };
-            if (extrema[lobe_keep].1 - extrema[lobe_drop].1).abs() <= prominence * 0.65
-                && span_from_keep < n / 2
-            {
-                let start = if lobe_keep == prev {
-                    extrema[prev].0
-                } else {
-                    extrema[best_i].0
-                };
-                let mid = (start + span_from_keep / 2) % n;
-                extrema[lobe_keep].0 = mid;
-                extrema[lobe_keep].1 = vals[mid];
-            }
-        }
-        if best_i < next {
-            extrema.remove(next);
-            extrema.remove(best_i);
-        } else {
-            extrema.remove(best_i);
-            extrema.remove(0);
-        }
-    }
-
-    extrema
-        .into_iter()
-        .map(|(idx, _, is_max)| (idx, is_max))
-        .collect()
-}
-
-fn snap_unit_tangent_hv(v: kurbo::Vec2, snap_deg: f64) -> kurbo::Vec2 {
-    let len = v.hypot();
-    if len <= 1e-9 {
-        return kurbo::Vec2::new(1.0, 0.0);
-    }
-    let u = v / len;
-    let tan_lim = snap_deg.to_radians().tan();
-    if u.x.abs() <= u.y.abs() * tan_lim {
-        kurbo::Vec2::new(0.0, if u.y >= 0.0 { 1.0 } else { -1.0 })
-    } else if u.y.abs() <= u.x.abs() * tan_lim {
-        kurbo::Vec2::new(if u.x >= 0.0 { 1.0 } else { -1.0 }, 0.0)
-    } else {
-        u
-    }
-}
-
-fn signed_turn_deg(a: kurbo::Vec2, b: kurbo::Vec2) -> f64 {
-    let la = a.hypot();
-    let lb = b.hypot();
-    if la < 1e-9 || lb < 1e-9 {
-        return 0.0;
-    }
-    let ua = a / la;
-    let ub = b / lb;
-    cross2(ua, ub).atan2(ua.dot(ub)).to_degrees()
-}
-
-/// Detect localized sharp concave corners (ink on the left => negative signed turn) along a
-/// resampled boundary ring, returning `Corner` anchors with independent incoming/outgoing tangents.
-fn detect_concave_corner_anchors(
-    pts: &[kurbo::Point],
-    perim: f64,
-    bbox_max: f64,
-    is_clean_profile: bool,
-) -> Vec<SmoothAnchor> {
-    let n = pts.len();
-    if n < 12 || bbox_max < 55.0 || perim < 140.0 {
-        return Vec::new();
-    }
-    let avg_ds = (perim / n as f64).max(0.5);
-    let w_arc = if is_clean_profile { 16.0 } else { 20.0 };
-    let w = ((w_arc / avg_ds).round() as usize).clamp(2, (n / 8).max(2));
-    let w_tight = (w / 2).max(1);
-    let concave_deg = if is_clean_profile { 64.0 } else { 62.0 };
-    let tight_min_deg = if is_clean_profile { 46.0 } else { 44.0 };
-
-    let mut theta = vec![0.0_f64; n];
-    let mut theta_tight = vec![0.0_f64; n];
-    for k in 0..n {
-        let v_in = pts[k] - pts[(k + n - w) % n];
-        let v_out = pts[(k + w) % n] - pts[k];
-        theta[k] = signed_turn_deg(v_in, v_out);
-
-        let vt_in = pts[k] - pts[(k + n - w_tight) % n];
-        let vt_out = pts[(k + w_tight) % n] - pts[k];
-        theta_tight[k] = signed_turn_deg(vt_in, vt_out);
-    }
-
-    let mut is_cand = vec![false; n];
-    let mut score = vec![0.0_f64; n];
-    for k in 0..n {
-        let th = theta[k];
-        let th_t = theta_tight[k];
-        let flank_prev = (-theta[(k + n - w) % n]).max(0.0);
-        let flank_next = (-theta[(k + w) % n]).max(0.0);
-        let flank_ratio = (flank_prev + flank_next) / (-th).max(1e-6);
-        let ratio = (-th_t) / (-th).max(1e-6);
-        // A true sharp corner concentrates most of its bend inside the tight half-window
-        // (`ratio >= 0.68`), whereas a smooth round waist spreads curvature evenly (`ratio ≈ 0.50`).
-        // Also catch crisp serif-to-stem junctions (`>= 50°`, `ratio >= 0.70`, flat flanks `<= 0.42`).
-        let sharp_crotch = th <= -concave_deg
-            && flank_ratio < 0.95
-            && ((th_t <= -tight_min_deg && ratio >= 0.68)
-                || (th <= -92.0 && th_t <= -42.0 && ratio >= 0.56));
-        let crisp_serif_junction = is_clean_profile
-            && th <= -50.0
-            && th_t <= -35.0
-            && ratio >= 0.70
-            && flank_ratio <= 0.42;
-        if !(sharp_crotch || crisp_serif_junction) {
-            continue;
-        }
-        is_cand[k] = true;
-        score[k] = (-th_t) + 0.6 * (-th);
-    }
-
-    // Non-maximum suppression within `±(w + 2)` samples around the cyclic ring.
-    let nms_rad = w + 2;
-    let mut peaks = Vec::new();
-    for k in 0..n {
-        if !is_cand[k] {
-            continue;
-        }
-        let mut is_best = true;
-        for off in 1..=nms_rad {
-            let l = (k + n - off) % n;
-            let r = (k + off) % n;
-            if (is_cand[l] && score[l] > score[k]) || (is_cand[r] && score[r] >= score[k]) {
-                is_best = false;
-                break;
-            }
-        }
-        if is_best {
-            let off_lo = (w / 4).max(1);
-            let off_hi = w.max(off_lo + 2).min(n / 4);
-            let raw_in = pts[(k + n - off_lo) % n] - pts[(k + n - off_hi) % n];
-            let raw_out = pts[(k + off_hi) % n] - pts[(k + off_lo) % n];
-            let t_in = snap_unit_tangent_hv(raw_in, 7.0);
-            let t_out = snap_unit_tangent_hv(raw_out, 7.0);
-            peaks.push(SmoothAnchor {
-                idx: k,
-                kind: AnchorKind::Corner,
-                tangent: t_in,
-                out_tangent: t_out,
-            });
-        }
-    }
-    peaks
-}
-
-fn span_straight_corridor_dev(pts: &[kurbo::Point], start: usize, end: usize) -> Option<f64> {
-    let n = pts.len();
-    let steps = if end > start {
-        end - start
-    } else {
-        n - start + end
-    };
-    if steps < 2 {
-        return Some(0.0);
-    }
-    let a = pts[start];
-    let b = pts[end];
-    let ab = b - a;
-    let len = ab.hypot();
-    if len < 1e-6 {
-        return None;
-    }
-    let dir = ab / len;
-    let mut prev_proj = 0.0_f64;
-    let mut max_perp = 0.0_f64;
-    for s in 1..steps {
-        let p = pts[(start + s) % n];
-        let rel = p - a;
-        let proj = rel.dot(dir);
-        if proj < prev_proj - 4.0 || proj < -4.0 || proj > len + 4.0 {
-            return None;
-        }
-        prev_proj = prev_proj.max(proj);
-        let perp = cross2(rel, dir).abs();
-        max_perp = max_perp.max(perp);
-    }
-    Some(max_perp)
-}
-
-fn select_smooth_anchors(
-    pts: &[kurbo::Point],
-    tangents: &[kurbo::Vec2],
-    is_clean_profile: bool,
-    preserve_concave_corners: bool,
-) -> Vec<SmoothAnchor> {
-    let n = pts.len();
-    if n < 4 {
-        return Vec::new();
-    }
-    let (x0, y0, x1, y1) = polygon_bbox(pts);
-    let bbox_w = (x1 - x0).max(1.0);
-    let bbox_h = (y1 - y0).max(1.0);
-    let bbox_max = bbox_w.max(bbox_h);
-
-    let mut cum = vec![0.0_f64; n + 1];
-    for i in 0..n {
-        cum[i + 1] = cum[i] + pts[i].distance(pts[(i + 1) % n]);
-    }
-    let perim = cum[n].max(1.0);
-    let cyclic_arc_dist = |a: usize, b: usize| -> f64 {
-        if b >= a {
-            cum[b] - cum[a]
-        } else {
-            (perim - cum[a]) + cum[b]
-        }
-    };
-
-    let xs: Vec<f64> = pts.iter().map(|p| p.x).collect();
-    let ys: Vec<f64> = pts.iter().map(|p| p.y).collect();
-    let (min_prom, max_prom, prom_frac) = if bbox_max < 80.0 {
-        (3.0, 10.0, 0.038)
-    } else if is_clean_profile {
-        (5.5, 16.0, 0.042)
-    } else {
-        (7.5, 24.0, 0.045)
-    };
-    let prom_x = (prom_frac * bbox_w).clamp(min_prom, max_prom);
-    let prom_y = (prom_frac * bbox_h).clamp(min_prom, max_prom);
-
-    let make_x_anchor = |idx: usize| -> SmoothAnchor {
-        let t = tangents[idx];
-        let sy = if t.y.abs() >= 1e-6 {
-            t.y.signum()
-        } else {
-            (pts[(idx + 2) % n].y - pts[(idx + n - 2) % n].y).signum()
-        };
-        let axis = kurbo::Vec2::new(0.0, if sy == 0.0 { 1.0 } else { sy });
-        if angle_between_deg(t, axis) <= 35.0 {
-            SmoothAnchor {
-                idx,
-                kind: AnchorKind::ExtremumX,
-                tangent: axis,
-                out_tangent: axis,
-            }
-        } else {
-            SmoothAnchor {
-                idx,
-                kind: AnchorKind::Free,
-                tangent: t,
-                out_tangent: t,
-            }
-        }
-    };
-    let make_y_anchor = |idx: usize| -> SmoothAnchor {
-        let t = tangents[idx];
-        let sx = if t.x.abs() >= 1e-6 {
-            t.x.signum()
-        } else {
-            (pts[(idx + 2) % n].x - pts[(idx + n - 2) % n].x).signum()
-        };
-        let axis = kurbo::Vec2::new(if sx == 0.0 { 1.0 } else { sx }, 0.0);
-        if angle_between_deg(t, axis) <= 35.0 {
-            SmoothAnchor {
-                idx,
-                kind: AnchorKind::ExtremumY,
-                tangent: axis,
-                out_tangent: axis,
-            }
-        } else {
-            SmoothAnchor {
-                idx,
-                kind: AnchorKind::Free,
-                tangent: t,
-                out_tangent: t,
-            }
-        }
-    };
-
-    let mut anchors: Vec<SmoothAnchor> = Vec::new();
-    if preserve_concave_corners {
-        anchors.extend(detect_concave_corner_anchors(
-            pts,
-            perim,
-            bbox_max,
-            is_clean_profile,
-        ));
-    }
-    for (idx, _) in cyclic_prominent_extrema(&xs, prom_x) {
-        anchors.push(make_x_anchor(idx));
-    }
-    for (idx, _) in cyclic_prominent_extrema(&ys, prom_y) {
-        anchors.push(make_y_anchor(idx));
-    }
-    anchors.sort_by_key(|a| a.idx);
-
-    // Deduplicate identical sample indices (Corner takes precedence).
-    let mut dedup: Vec<SmoothAnchor> = Vec::with_capacity(anchors.len());
-    for a in anchors {
-        if let Some(last) = dedup.last_mut()
-            && last.idx == a.idx
-        {
-            if a.kind == AnchorKind::Corner {
-                *last = a;
-            } else if last.kind != AnchorKind::Corner {
-                last.kind = AnchorKind::Free;
-                last.tangent = tangents[a.idx];
-                last.out_tangent = tangents[a.idx];
-            }
-        } else {
-            dedup.push(a);
-        }
-    }
-    let mut anchors = dedup;
-
-    // Coalesce close anchors (Corner always absorbs nearby redundant extrema within `22 u`).
-    let min_anchor_dist = if perim < 120.0 {
-        (0.22 * perim).min(18.0)
-    } else {
-        18.0
-    };
-    let corner_absorb_dist = 22.0_f64.min(0.20 * perim);
-    let min_chord_large = if bbox_max >= 80.0 { 21.5 } else { 0.0 };
-    let avg_ds = (perim / n as f64).max(0.5);
-    let turn_half_win = ((14.0 / avg_ds).round() as usize).clamp(2, n / 4);
-
-    while anchors.len() > 4 {
-        let len = anchors.len();
-        let mut merge_pos: Option<usize> = None;
-        let mut best_dist = f64::INFINITY;
-        for i in 0..len {
-            let next = (i + 1) % len;
-            let arc_d = cyclic_arc_dist(anchors[i].idx, anchors[next].idx);
-            let chord_d = pts[anchors[i].idx].distance(pts[anchors[next].idx]);
-            let either_corner =
-                anchors[i].kind == AnchorKind::Corner || anchors[next].kind == AnchorKind::Corner;
-            let both_corner =
-                anchors[i].kind == AnchorKind::Corner && anchors[next].kind == AnchorKind::Corner;
-            let close = if both_corner {
-                arc_d < 10.0 || chord_d < 8.0
-            } else if either_corner {
-                arc_d < corner_absorb_dist || chord_d < corner_absorb_dist
-            } else {
-                arc_d < min_anchor_dist || chord_d < min_chord_large
-            };
-            if close && arc_d < best_dist {
-                best_dist = arc_d;
-                merge_pos = Some(i);
-            }
-        }
-        let Some(i) = merge_pos else {
-            break;
-        };
-        let next = (i + 1) % len;
-        let a = anchors[i];
-        let b = anchors[next];
-        let steps_between = (b.idx + n - a.idx) % n;
-        let mid_idx = (a.idx + steps_between / 2) % n;
-        let t_before = tangents[(mid_idx + n - turn_half_win) % n];
-        let t_after = tangents[(mid_idx + turn_half_win) % n];
-        let local_turn = angle_between_deg(t_before, t_after);
-
-        let mixed_hv = matches!(
-            (a.kind, b.kind),
-            (AnchorKind::ExtremumX, AnchorKind::ExtremumY)
-                | (AnchorKind::ExtremumY, AnchorKind::ExtremumX)
-        );
-        let replacement = if a.kind == AnchorKind::Corner && b.kind != AnchorKind::Corner {
-            a
-        } else if b.kind == AnchorKind::Corner && a.kind != AnchorKind::Corner {
-            b
-        } else if mixed_hv && local_turn > 60.0 {
-            let mut best_k = mid_idx;
-            let mut best_curv = -1.0_f64;
-            let cw = 2.min(n / 6).max(1);
-            for step in 0..=steps_between {
-                let k = (a.idx + step) % n;
-                let curv = angle_between_deg(tangents[(k + n - cw) % n], tangents[(k + cw) % n]);
-                if curv > best_curv {
-                    best_curv = curv;
-                    best_k = k;
-                }
-            }
-            SmoothAnchor {
-                idx: best_k,
-                kind: AnchorKind::Free,
-                tangent: tangents[best_k],
-                out_tangent: tangents[best_k],
-            }
-        } else if a.kind != AnchorKind::Free && b.kind == AnchorKind::Free {
-            a
-        } else if b.kind != AnchorKind::Free && a.kind == AnchorKind::Free {
-            b
-        } else {
-            let err_a = angle_between_deg(tangents[a.idx], a.tangent);
-            let err_b = angle_between_deg(tangents[b.idx], b.tangent);
-            if err_a <= err_b { a } else { b }
-        };
-
-        if i < next {
-            anchors[i] = replacement;
-            anchors.remove(next);
-        } else {
-            anchors[i] = replacement;
-            anchors.remove(0);
-        }
-        anchors.sort_by_key(|a| a.idx);
-    }
-
-    // Collapse consecutive same-axis flat-floor / flat-wall extrema ripples (`<= 8.5 u` amplitude),
-    // such as `eight`'s 2-node flat base or 3-node flat counter floor, into 1 centered extremum.
-    let flat_ripple_tol = 8.5;
-    while anchors.len() > 4 {
-        let len = anchors.len();
-        let mut collapse: Option<(usize, usize, SmoothAnchor)> = None;
-        for i in 0..len {
-            let next = (i + 1) % len;
-            let a = anchors[i];
-            let b = anchors[next];
-            if a.kind != b.kind
-                || !matches!(a.kind, AnchorKind::ExtremumX | AnchorKind::ExtremumY)
-                || a.tangent.dot(b.tangent) < 0.85
-            {
-                continue;
-            }
-            let pa = pts[a.idx];
-            let pb = pts[b.idx];
-            let same_level = match a.kind {
-                AnchorKind::ExtremumY => (pa.y - pb.y).abs() <= flat_ripple_tol,
-                AnchorKind::ExtremumX => (pa.x - pb.x).abs() <= flat_ripple_tol,
-                _ => false,
-            };
-            if !same_level {
-                continue;
-            }
-            // Check every intermediate boundary sample stays within `flat_ripple_tol` of the line.
-            let steps = (b.idx + n - a.idx) % n;
-            if steps >= n / 2 {
-                continue;
-            }
-            let ref_coord = match a.kind {
-                AnchorKind::ExtremumY => 0.5 * (pa.y + pb.y),
-                AnchorKind::ExtremumX => 0.5 * (pa.x + pb.x),
-                _ => 0.0,
-            };
-            let stays_flat = (0..=steps).all(|s| {
-                let pt = pts[(a.idx + s) % n];
-                match a.kind {
-                    AnchorKind::ExtremumY => (pt.y - ref_coord).abs() <= flat_ripple_tol,
-                    AnchorKind::ExtremumX => (pt.x - ref_coord).abs() <= flat_ripple_tol,
-                    _ => false,
-                }
-            });
-            if stays_flat {
-                let mid_idx = (a.idx + steps / 2) % n;
-                let merged = SmoothAnchor {
-                    idx: mid_idx,
-                    kind: a.kind,
-                    tangent: a.tangent,
-                    out_tangent: a.tangent,
-                };
-                collapse = Some((i, next, merged));
-                break;
-            }
-        }
-        let Some((i, next, merged)) = collapse else {
-            break;
-        };
-        if i < next {
-            anchors[i] = merged;
-            anchors.remove(next);
-        } else {
-            anchors[i] = merged;
-            anchors.remove(0);
-        }
-        anchors.sort_by_key(|a| a.idx);
-    }
-
-    // Straight-corridor pruning: drop intermediate micro-extrema along straight stems, counter
-    // walls, and flat baselines (`span >= 48 u`, max perpendicular deviation `<= straight_tol`).
-    let straight_tol = if is_clean_profile { 6.5 } else { 7.5 };
-    while anchors.len() > 4 {
-        let len = anchors.len();
-        let mut drop_pos: Option<usize> = None;
-        let mut best_dev = f64::INFINITY;
-        for i in 0..len {
-            if anchors[i].kind == AnchorKind::Corner {
-                continue;
-            }
-            let prev = (i + len - 1) % len;
-            let next = (i + 1) % len;
-            let a = anchors[prev];
-            let b = anchors[next];
-            let p_a = pts[a.idx];
-            let p_b = pts[b.idx];
-            let chord = p_b - p_a;
-            if chord.hypot() < 48.0 {
-                continue;
-            }
-            if a.kind != AnchorKind::Corner && angle_between_deg(a.out_tangent, chord) > 22.0 {
-                continue;
-            }
-            if b.kind != AnchorKind::Corner && angle_between_deg(b.tangent, chord) > 22.0 {
-                continue;
-            }
-            if let Some(dev) = span_straight_corridor_dev(pts, a.idx, b.idx)
-                && dev <= straight_tol
-                && dev < best_dev
-            {
-                best_dev = dev;
-                drop_pos = Some(i);
-            }
-        }
-        let Some(pos) = drop_pos else {
-            break;
-        };
-        anchors.remove(pos);
-    }
-
-    // Guarantee at least 4 anchors (top/right/bottom/left for tiny circular eyelets).
-    if anchors.len() < 4 {
-        let min_x_i = (0..n)
-            .min_by(|&a, &b| pts[a].x.total_cmp(&pts[b].x))
-            .unwrap_or(0);
-        let max_x_i = (0..n)
-            .max_by(|&a, &b| pts[a].x.total_cmp(&pts[b].x))
-            .unwrap_or(n / 2);
-        let min_y_i = (0..n)
-            .min_by(|&a, &b| pts[a].y.total_cmp(&pts[b].y))
-            .unwrap_or(n / 4);
-        let max_y_i = (0..n)
-            .max_by(|&a, &b| pts[a].y.total_cmp(&pts[b].y))
-            .unwrap_or((3 * n) / 4);
-        let mut fallback = vec![
-            make_x_anchor(min_x_i),
-            make_x_anchor(max_x_i),
-            make_y_anchor(min_y_i),
-            make_y_anchor(max_y_i),
-        ];
-        fallback.sort_by_key(|a| a.idx);
-        fallback.dedup_by_key(|a| a.idx);
-        if fallback.len() >= 4 {
-            anchors = fallback;
-        } else {
-            anchors = (0..4)
-                .map(|q| {
-                    let idx = (q * n) / 4;
-                    SmoothAnchor {
-                        idx,
-                        kind: AnchorKind::Free,
-                        tangent: tangents[idx],
-                        out_tangent: tangents[idx],
-                    }
-                })
-                .collect();
-        }
-    }
-
-    // Reconcile surviving anchor kinds and tangents with actual neighbor chords after coalescing
-    // so a merged V-crotch or bay apex never keeps a stale backward-pointing tangent.
-    if anchors.len() >= 3 {
-        let len = anchors.len();
-        for i in 0..len {
-            if anchors[i].kind == AnchorKind::Corner {
-                continue;
-            }
-            let prev_a = anchors[(i + len - 1) % len];
-            let next_a = anchors[(i + 1) % len];
-            let idx = anchors[i].idx;
-            let back_steps = ((idx + n - prev_a.idx) % n).max(1);
-            let fwd_steps = ((next_a.idx + n - idx) % n).max(1);
-            let probe_back = (back_steps / 3).clamp(1, 8.min(back_steps));
-            let probe_fwd = (fwd_steps / 3).clamp(1, 8.min(fwd_steps));
-            let p = pts[idx];
-            let p_in = pts[(idx + n - probe_back) % n];
-            let p_out = pts[(idx + probe_fwd) % n];
-            let p_prev_anchor = pts[prev_a.idx];
-            let p_next_anchor = pts[next_a.idx];
-            let v_in = p - p_in;
-            let v_out = p_out - p;
-            let u_in = if v_in.hypot() > 1e-6 {
-                v_in / v_in.hypot()
-            } else {
-                tangents[idx]
-            };
-            let u_out = if v_out.hypot() > 1e-6 {
-                v_out / v_out.hypot()
-            } else {
-                tangents[idx]
-            };
-            let chord_across = p_next_anchor - p_prev_anchor;
-            let bis_raw = u_in + u_out;
-            let bis = if bis_raw.hypot() > 0.25 {
-                bis_raw / bis_raw.hypot()
-            } else if chord_across.hypot() > 1e-6 {
-                chord_across / chord_across.hypot()
-            } else {
-                u_out
-            };
-
-            let dy_in = p.y - p_prev_anchor.y;
-            let dy_out = p_next_anchor.y - p.y;
-            let dx_in = p.x - p_prev_anchor.x;
-            let dx_out = p_next_anchor.x - p.x;
-
-            match anchors[i].kind {
-                AnchorKind::ExtremumX => {
-                    let mono_y = dy_in * dy_out > 0.0 && v_in.y * v_out.y >= -1e-6;
-                    let sy = if dy_out.abs() >= 1e-6 {
-                        dy_out.signum()
-                    } else {
-                        bis.y.signum()
-                    };
-                    let axis = kurbo::Vec2::new(0.0, if sy == 0.0 { 1.0 } else { sy });
-                    if mono_y && angle_between_deg(bis, axis) <= 42.0 {
-                        anchors[i].tangent = axis;
-                    } else if dx_in * dx_out > 0.0 {
-                        let sx = dx_out.signum();
-                        let h_axis = kurbo::Vec2::new(if sx == 0.0 { 1.0 } else { sx }, 0.0);
-                        if angle_between_deg(bis, h_axis) <= 42.0 {
-                            anchors[i].kind = AnchorKind::ExtremumY;
-                            anchors[i].tangent = h_axis;
-                        } else {
-                            anchors[i].kind = AnchorKind::Free;
-                            anchors[i].tangent = bis;
-                        }
-                    } else {
-                        anchors[i].kind = AnchorKind::Free;
-                        anchors[i].tangent = bis;
-                    }
-                    anchors[i].out_tangent = anchors[i].tangent;
-                }
-                AnchorKind::ExtremumY => {
-                    let mono_x = dx_in * dx_out > 0.0 && v_in.x * v_out.x >= -1e-6;
-                    let sx = if dx_out.abs() >= 1e-6 {
-                        dx_out.signum()
-                    } else {
-                        bis.x.signum()
-                    };
-                    let axis = kurbo::Vec2::new(if sx == 0.0 { 1.0 } else { sx }, 0.0);
-                    if mono_x && angle_between_deg(bis, axis) <= 42.0 {
-                        anchors[i].tangent = axis;
-                    } else if dy_in * dy_out > 0.0 {
-                        let sy = dy_out.signum();
-                        let v_axis = kurbo::Vec2::new(0.0, if sy == 0.0 { 1.0 } else { sy });
-                        if angle_between_deg(bis, v_axis) <= 42.0 {
-                            anchors[i].kind = AnchorKind::ExtremumX;
-                            anchors[i].tangent = v_axis;
-                        } else {
-                            anchors[i].kind = AnchorKind::Free;
-                            anchors[i].tangent = bis;
-                        }
-                    } else {
-                        anchors[i].kind = AnchorKind::Free;
-                        anchors[i].tangent = bis;
-                    }
-                    anchors[i].out_tangent = anchors[i].tangent;
-                }
-                AnchorKind::Free => {
-                    if anchors[i].tangent.dot(bis) < 0.35
-                        || anchors[i].tangent.dot(u_out) < -0.25
-                        || anchors[i].tangent.dot(u_in) < -0.25
-                    {
-                        anchors[i].tangent = bis;
-                    }
-                    if chord_across.hypot() > 1e-6 && anchors[i].tangent.dot(chord_across) <= 0.0 {
-                        anchors[i].tangent = chord_across / chord_across.hypot();
-                    }
-                    anchors[i].out_tangent = anchors[i].tangent;
-                }
-                AnchorKind::Corner => {}
-            }
-        }
-    }
-
-    anchors
-}
-
-fn eval_single_cubic_fit(
-    p_a: kurbo::Point,
-    t_a: kurbo::Vec2,
-    p_b: kurbo::Point,
-    t_b: kurbo::Vec2,
-    kind_a: AnchorKind,
-    kind_b: AnchorKind,
-    span_pts: &[kurbo::Point],
-    span_bbox: (f64, f64, f64, f64),
-    alpha: f64,
-    beta: f64,
-) -> (f64, f64, bool) {
-    use kurbo::{CubicBez, ParamCurve as _, Shape as _};
-
-    let c = CubicBez::new(p_a, p_a + t_a * alpha, p_b - t_b * beta, p_b);
-    let mut c_poly = [kurbo::Point::ZERO; 18];
-    for (k, slot) in c_poly.iter_mut().enumerate() {
-        *slot = c.eval(k as f64 / 17.0);
-    }
-    let m = span_pts.len();
-    let step = (m / 32).max(1);
-    let mut max_d = 0.0_f64;
-    let mut sum_s_sq = 0.0_f64;
-    let mut count_s = 0_usize;
-    let mut idx = 0_usize;
-    while idx < m {
-        let d = point_to_polyline_dist(span_pts[idx], &c_poly, false);
-        max_d = max_d.max(d);
-        sum_s_sq += d * d;
-        count_s += 1;
-        idx += step;
-    }
-    let mut sum_c_sq = 0.0_f64;
-    for &pt in &c_poly[1..17] {
-        let d = point_to_polyline_dist(pt, span_pts, false);
-        max_d = max_d.max(d);
-        sum_c_sq += d * d;
-    }
-    let rms = ((sum_s_sq / count_s.max(1) as f64) * 0.5 + (sum_c_sq / 16.0) * 0.5).sqrt();
-    let ratio = alpha.max(beta) / alpha.min(beta).max(1e-6);
-    let excess_ratio = (ratio - 2.5).max(0.0);
-
-    let bb = c.bounding_box();
-    let (sx0, sy0, sx1, sy1) = span_bbox;
-    let mut protrudes = false;
-    let mut protr_pen = 0.0_f64;
-    if kind_a == AnchorKind::ExtremumX || kind_b == AnchorKind::ExtremumX {
-        let over_x = (sx0 - bb.x0).max(0.0).max((bb.x1 - sx1).max(0.0));
-        if over_x > 1.5 {
-            protrudes = true;
-            protr_pen += over_x * 4.0;
-        }
-    }
-    if kind_a == AnchorKind::ExtremumY || kind_b == AnchorKind::ExtremumY {
-        let over_y = (sy0 - bb.y0).max(0.0).max((bb.y1 - sy1).max(0.0));
-        if over_y > 1.5 {
-            protrudes = true;
-            protr_pen += over_y * 4.0;
-        }
-    }
-    let score = max_d + 0.35 * rms + 0.4 * excess_ratio * excess_ratio + protr_pen;
-    (score, max_d, protrudes)
-}
-
-fn fit_single_cubic_span(
-    a: SmoothAnchor,
-    b: SmoothAnchor,
-    span_pts: &[kurbo::Point],
-    span_tangents: &[kurbo::Vec2],
-    fine_step: f64,
-    single_tol: f64,
-    straight_tol: f64,
-) -> Option<CubicSeg> {
-    let m = span_pts.len();
-    if m < 2 {
-        return None;
-    }
-    let p_a = span_pts[0];
-    let p_b = span_pts[m - 1];
-    let chord_vec = p_b - p_a;
-    let chord = chord_vec.hypot();
-    if chord < 4.0 {
-        return None;
-    }
-
-    // Straight-corridor fast path: consolidate straight vertical stems, inner counter walls,
-    // and flat baselines into 1 single clean 2-point cubic segment (handles at 1/3 and 2/3).
-    if chord >= 48.0 {
-        let chord_dir = chord_vec / chord;
-        let mut prev_proj = 0.0_f64;
-        let mut mono = true;
-        let mut max_perp = 0.0_f64;
-        for &pt in &span_pts[1..m - 1] {
-            let rel = pt - p_a;
-            let proj = rel.dot(chord_dir);
-            if proj < prev_proj - 4.0 || proj < -4.0 || proj > chord + 4.0 {
-                mono = false;
-                break;
-            }
-            prev_proj = prev_proj.max(proj);
-            max_perp = max_perp.max(cross2(rel, chord_dir).abs());
-        }
-        let a_ok =
-            a.kind == AnchorKind::Corner || angle_between_deg(a.out_tangent, chord_dir) <= 12.0;
-        let b_ok = b.kind == AnchorKind::Corner || angle_between_deg(b.tangent, chord_dir) <= 12.0;
-        if mono && max_perp <= straight_tol && a_ok && b_ok {
-            let u_a = if a.kind == AnchorKind::Corner {
-                snap_unit_tangent_hv(chord_dir, 3.5)
-            } else {
-                a.out_tangent
-            };
-            let u_b = if b.kind == AnchorKind::Corner {
-                snap_unit_tangent_hv(chord_dir, 3.5)
-            } else {
-                b.tangent
-            };
-            let third = (chord / 3.0).max(fine_step);
-            let seg = CubicSeg {
-                p0: p_a,
-                h1: p_a + u_a * third,
-                h2: p_b - u_b * third,
-                p3: p_b,
-                start_smooth: a.kind != AnchorKind::Corner,
-                is_line: false,
-            };
-            if !cubic_seg_has_intra_loop(&seg) && !cubic_seg_violates_magic_triangle(&seg) {
-                return Some(seg);
-            }
-        }
-    }
-
-    let t_start = a.out_tangent;
-    let t_end = b.tangent;
-
-    // Measure single-sign tangent winding along the span (reject > 135-degree U-turns).
-    let mut pos_turn = 0.0_f64;
-    let mut neg_turn = 0.0_f64;
-    let mut prev_t = t_start;
-    for &t in span_tangents.iter().skip(1) {
-        let cross = prev_t.x * t.y - prev_t.y * t.x;
-        let dot = prev_t.dot(t);
-        let ang = cross.atan2(dot).to_degrees();
-        if ang > 0.0 {
-            pos_turn += ang;
-        } else {
-            neg_turn += -ang;
-        }
-        prev_t = t;
-    }
-    let end_cross = prev_t.x * t_end.y - prev_t.y * t_end.x;
-    let end_ang = end_cross.atan2(prev_t.dot(t_end)).to_degrees();
-    if end_ang > 0.0 {
-        pos_turn += end_ang;
-    } else {
-        neg_turn += -end_ang;
-    }
-    if pos_turn.max(neg_turn) > 135.0 {
-        return None;
-    }
-
-    let mut cum = Vec::with_capacity(m);
-    cum.push(0.0_f64);
-    for k in 0..m - 1 {
-        cum.push(cum[k] + span_pts[k].distance(span_pts[k + 1]));
-    }
-    let arc_len = cum[m - 1].max(chord);
-    let min_h = (0.18 * chord).max(fine_step);
-    let max_h = (0.80 * arc_len).max(min_h + fine_step);
-
-    // Arc-length parameterized least-squares initial guess for (alpha, beta).
-    let t0 = t_start;
-    let t1 = -t_end;
-    let (mut a00, mut a01, mut a11, mut rhs0, mut rhs1) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for k in 1..m - 1 {
-        let u = cum[k] / arc_len;
-        let v = 1.0 - u;
-        let b0 = v * v * v + 3.0 * v * v * u;
-        let b3 = 3.0 * v * u * u + u * u * u;
-        let base = kurbo::Point::new(b0 * p_a.x + b3 * p_b.x, b0 * p_a.y + b3 * p_b.y);
-        let diff = span_pts[k] - base;
-        let e1 = t0 * (3.0 * v * v * u);
-        let e2 = t1 * (3.0 * v * u * u);
-        a00 += e1.dot(e1);
-        a01 += e1.dot(e2);
-        a11 += e2.dot(e2);
-        rhs0 += e1.dot(diff);
-        rhs1 += e2.dot(diff);
-    }
-    let det = a00 * a11 - a01 * a01;
-    let (mut alpha, mut beta) = if det.abs() >= 1e-9 {
-        let al = (a11 * rhs0 - a01 * rhs1) / det;
-        let be = (a00 * rhs1 - a01 * rhs0) / det;
-        if al.is_finite() && be.is_finite() {
-            (al.clamp(min_h, max_h), be.clamp(min_h, max_h))
-        } else {
-            (
-                (arc_len / 3.0).clamp(min_h, max_h),
-                (arc_len / 3.0).clamp(min_h, max_h),
-            )
-        }
-    } else {
-        (
-            (arc_len / 3.0).clamp(min_h, max_h),
-            (arc_len / 3.0).clamp(min_h, max_h),
-        )
-    };
-
-    let span_bbox = polygon_bbox(span_pts);
-    let (mut best_score, mut best_max, mut best_protr) = eval_single_cubic_fit(
-        p_a, t_start, p_b, t_end, a.kind, b.kind, span_pts, span_bbox, alpha, beta,
-    );
-
-    // 2D coordinate/pattern search refining (alpha, beta).
-    for &step in &[16.0_f64, 8.0, 4.0, 2.0] {
-        for _ in 0..3 {
-            let mut improved = false;
-            for &(da, db) in &[
-                (step, 0.0),
-                (-step, 0.0),
-                (0.0, step),
-                (0.0, -step),
-                (step, step),
-                (-step, -step),
-                (step, -step),
-                (-step, step),
-            ] {
-                let ca = (alpha + da).clamp(min_h, max_h);
-                let cb = (beta + db).clamp(min_h, max_h);
-                let (sc, md, pr) = eval_single_cubic_fit(
-                    p_a, t_start, p_b, t_end, a.kind, b.kind, span_pts, span_bbox, ca, cb,
-                );
-                if sc + 1e-6 < best_score {
-                    alpha = ca;
-                    beta = cb;
-                    best_score = sc;
-                    best_max = md;
-                    best_protr = pr;
-                    improved = true;
-                }
-            }
-            if !improved {
-                break;
-            }
-        }
-    }
-
-    if best_max <= single_tol && !best_protr {
-        let seg = CubicSeg {
-            p0: p_a,
-            h1: p_a + t_start * alpha,
-            h2: p_b - t_end * beta,
-            p3: p_b,
-            start_smooth: a.kind != AnchorKind::Corner,
-            is_line: false,
-        };
-        if !cubic_seg_has_intra_loop(&seg) && !cubic_seg_violates_magic_triangle(&seg) {
-            return Some(seg);
-        }
-    }
-    None
-}
-
-fn fit_span_with_kurbo_simplify(
-    a: SmoothAnchor,
-    b: SmoothAnchor,
-    span_pts: &[kurbo::Point],
-    span_tangents: &[kurbo::Vec2],
-    contour_perim: f64,
-    fine_step: f64,
-    sub_tol: f64,
-) -> Vec<(CubicSeg, AnchorKind)> {
-    use kurbo::simplify::{SimplifyOptLevel, SimplifyOptions, simplify_bezpath};
-    use kurbo::{BezPath, PathEl, QuadBez};
-
-    let m = span_pts.len();
-    let p_a = span_pts[0];
-    let p_b = span_pts[m - 1];
-    let stride = ((m - 1) / 14).max(1);
-    let mut dec_idx: Vec<usize> = (0..m - 1).step_by(stride).collect();
-    if *dec_idx.last().unwrap_or(&0) != m - 1 {
-        dec_idx.push(m - 1);
-    }
-    let dm = dec_idx.len();
-    let mut hermite = BezPath::new();
-    hermite.move_to(p_a);
-    for w in 0..dm - 1 {
-        let i0 = dec_idx[w];
-        let i1 = dec_idx[w + 1];
-        let q0 = span_pts[i0];
-        let q1 = span_pts[i1];
-        let d = q0.distance(q1);
-        let t0 = if w == 0 {
-            a.out_tangent
-        } else {
-            span_tangents[i0]
-        };
-        let t1 = if w + 1 == dm - 1 {
-            b.tangent
-        } else {
-            span_tangents[i1]
-        };
-        hermite.curve_to(q0 + t0 * (d / 3.0), q1 - t1 * (d / 3.0), q1);
-    }
-
-    let opts = SimplifyOptions::default().opt_level(SimplifyOptLevel::Subdivide);
-    let simplified = simplify_bezpath(hermite, sub_tol, &opts);
-
-    let mut segs: Vec<CubicSeg> = Vec::new();
-    let mut cur = p_a;
-    for el in simplified.elements() {
-        match *el {
-            PathEl::MoveTo(pt) => cur = pt,
-            PathEl::LineTo(pt) => {
-                if cur.distance(pt) > 1e-6 {
-                    segs.push(CubicSeg {
-                        p0: cur,
-                        h1: cur.lerp(pt, 1.0 / 3.0),
-                        h2: cur.lerp(pt, 2.0 / 3.0),
-                        p3: pt,
-                        start_smooth: true,
-                        is_line: false,
-                    });
-                    cur = pt;
-                }
-            }
-            PathEl::QuadTo(c1, pt) => {
-                let raised = QuadBez::new(cur, c1, pt).raise();
-                segs.push(CubicSeg {
-                    p0: raised.p0,
-                    h1: raised.p1,
-                    h2: raised.p2,
-                    p3: raised.p3,
-                    start_smooth: true,
-                    is_line: false,
-                });
-                cur = pt;
-            }
-            PathEl::CurveTo(h1, h2, pt) => {
-                segs.push(CubicSeg {
-                    p0: cur,
-                    h1,
-                    h2,
-                    p3: pt,
-                    start_smooth: true,
-                    is_line: false,
-                });
-                cur = pt;
-            }
-            PathEl::ClosePath => {}
-        }
-    }
-    if segs.is_empty() {
-        let chord = p_a.distance(p_b).max(fine_step * 3.0);
-        let h_len = (chord / 3.0).max(fine_step);
-        segs.push(CubicSeg {
-            p0: p_a,
-            h1: p_a + a.out_tangent * h_len,
-            h2: p_b - b.tangent * h_len,
-            p3: p_b,
-            start_smooth: a.kind != AnchorKind::Corner,
-            is_line: false,
-        });
-    }
-
-    // Restore exact endpoint positions and anchor tangents without shooting backward on tight hairpins.
-    let first = &mut segs[0];
-    first.p0 = p_a;
-    first.start_smooth = a.kind != AnchorKind::Corner;
-    let c0 = first.p0.distance(first.p3).max(fine_step);
-    let min_l0 = if (first.p3 - p_a).dot(a.out_tangent) > 0.12 * c0 {
-        (0.16 * c0).max(fine_step)
-    } else {
-        fine_step
-    };
-    let max_l0 = if (first.p3 - p_a).dot(a.out_tangent) > 0.0 {
-        (0.80 * c0).max(fine_step * 2.0)
-    } else {
-        (0.12 * c0).clamp(fine_step, 8.0)
-    };
-    let l0 = ((first.h1 - p_a).dot(a.out_tangent)).clamp(min_l0, max_l0.max(min_l0));
-    first.h1 = p_a + a.out_tangent * l0;
-
-    let last_idx = segs.len() - 1;
-    let last = &mut segs[last_idx];
-    last.p3 = p_b;
-    let cl = last.p0.distance(last.p3).max(fine_step);
-    let min_ll = if (p_b - last.p0).dot(b.tangent) > 0.12 * cl {
-        (0.16 * cl).max(fine_step)
-    } else {
-        fine_step
-    };
-    let max_ll = if (p_b - last.p0).dot(b.tangent) > 0.0 {
-        (0.80 * cl).max(fine_step * 2.0)
-    } else {
-        (0.12 * cl).clamp(fine_step, 8.0)
-    };
-    let ll = ((p_b - last.h2).dot(b.tangent)).clamp(min_ll, max_ll.max(min_ll));
-    last.h2 = p_b - b.tangent * ll;
-
-    // Smooth internal junctions between simplified sub-cubics with forward-chord guard.
-    for i in 1..segs.len() {
-        let p = segs[i].p0;
-        let d_in = incoming_tangent(&segs[i - 1]);
-        let d_out = outgoing_tangent(&segs[i]);
-        let l_in = (p - segs[i - 1].h2).hypot().max(fine_step);
-        let l_out = (segs[i].h1 - p).hypot().max(fine_step);
-        let u_in = if d_in.hypot() > 1e-6 {
-            d_in / d_in.hypot()
-        } else {
-            kurbo::Vec2::new(1.0, 0.0)
-        };
-        let u_out = if d_out.hypot() > 1e-6 {
-            d_out / d_out.hypot()
-        } else {
-            u_in
-        };
-        let sum = u_in + u_out;
-        let mut dir = if sum.hypot() > 1e-6 {
-            sum / sum.hypot()
-        } else {
-            u_out
-        };
-        let across = segs[i].p3 - segs[i - 1].p0;
-        if across.hypot() > 1e-6 && dir.dot(across) <= 0.0 {
-            dir = across / across.hypot();
-        }
-        let max_in = (0.70 * segs[i - 1].p0.distance(p)).max(fine_step);
-        let max_out = (0.70 * p.distance(segs[i].p3)).max(fine_step);
-        segs[i - 1].h2 = p - dir * l_in.min(max_in);
-        segs[i].h1 = p + dir * l_out.min(max_out);
-    }
-
-    // Merge any short sub-chord `< 22.0 u` on large contours (`perim >= 120 u`).
-    if contour_perim >= 120.0 {
-        while segs.len() > 1 {
-            let short_pos = segs
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.p0.distance(s.p3) < 22.0)
-                .min_by(|(_, a), (_, b)| a.p0.distance(a.p3).total_cmp(&b.p0.distance(b.p3)))
-                .map(|(idx, _)| idx);
-            let Some(pos) = short_pos else {
-                break;
-            };
-            let merge_left = if pos == 0 {
-                false
-            } else if pos + 1 == segs.len() {
-                true
-            } else {
-                segs[pos - 1].p0.distance(segs[pos - 1].p3)
-                    <= segs[pos + 1].p0.distance(segs[pos + 1].p3)
-            };
-            let merge_idx = if merge_left { pos - 1 } else { pos };
-            let mut merged = fit_merged_cubic(&segs[merge_idx], &segs[merge_idx + 1])
-                .map(|(m, _)| m)
-                .unwrap_or(CubicSeg {
-                    p0: segs[merge_idx].p0,
-                    h1: segs[merge_idx].h1,
-                    h2: segs[merge_idx + 1].h2,
-                    p3: segs[merge_idx + 1].p3,
-                    start_smooth: segs[merge_idx].start_smooth,
-                    is_line: false,
-                });
-            if cubic_seg_has_intra_loop(&merged) || cubic_seg_violates_magic_triangle(&merged) {
-                let c_len = merged.p0.distance(merged.p3).max(fine_step * 3.0);
-                let t0 = outgoing_tangent(&segs[merge_idx]);
-                let t1 = incoming_tangent(&segs[merge_idx + 1]);
-                let u0 = if t0.hypot() > 1e-6 && t0.dot(merged.p3 - merged.p0) > 0.0 {
-                    t0 / t0.hypot()
-                } else {
-                    (merged.p3 - merged.p0) / c_len
-                };
-                let u1 = if t1.hypot() > 1e-6 && t1.dot(merged.p3 - merged.p0) > 0.0 {
-                    t1 / t1.hypot()
-                } else {
-                    (merged.p3 - merged.p0) / c_len
-                };
-                merged.h1 = merged.p0 + u0 * (c_len / 3.0);
-                merged.h2 = merged.p3 - u1 * (c_len / 3.0);
-            }
-            segs[merge_idx] = merged;
-            segs.remove(merge_idx + 1);
-        }
-    }
-
-    // Ensure every sub-cubic handle length is `>= (0.16 * chord).max(fine_step)` and non-crossing.
-    for seg in &mut segs {
-        let chord_v = seg.p3 - seg.p0;
-        let chord = chord_v.hypot();
-        let min_h = (0.16 * chord).max(fine_step);
-        let v1 = seg.h1 - seg.p0;
-        let l1 = v1.hypot();
-        if l1 < min_h {
-            let dir = if l1 > 1e-6 {
-                v1 / l1
-            } else if chord > 1e-6 {
-                chord_v / chord
-            } else {
-                kurbo::Vec2::new(1.0, 0.0)
-            };
-            seg.h1 = seg.p0 + dir * min_h;
-        }
-        let v2 = seg.p3 - seg.h2;
-        let l2 = v2.hypot();
-        if l2 < min_h {
-            let dir = if l2 > 1e-6 {
-                v2 / l2
-            } else if chord > 1e-6 {
-                chord_v / chord
-            } else {
-                kurbo::Vec2::new(1.0, 0.0)
-            };
-            seg.h2 = seg.p3 - dir * min_h;
-        }
-        if cubic_seg_has_intra_loop(seg) || cubic_seg_violates_magic_triangle(seg) {
-            let c_len = chord.max(fine_step * 3.0);
-            let h1_dir = seg.h1 - seg.p0;
-            let h2_dir = seg.p3 - seg.h2;
-            let u1 = if h1_dir.hypot() > 1e-6 && h1_dir.dot(chord_v) > 0.0 {
-                h1_dir / h1_dir.hypot()
-            } else if chord > 1e-6 {
-                chord_v / chord
-            } else {
-                kurbo::Vec2::new(1.0, 0.0)
-            };
-            let u2 = if h2_dir.hypot() > 1e-6 && h2_dir.dot(chord_v) > 0.0 {
-                h2_dir / h2_dir.hypot()
-            } else if chord > 1e-6 {
-                chord_v / chord
-            } else {
-                kurbo::Vec2::new(1.0, 0.0)
-            };
-            let cap = (c_len * 0.33).max(min_h);
-            seg.h1 = seg.p0 + u1 * cap;
-            seg.h2 = seg.p3 - u2 * cap;
-        }
-    }
-
-    segs.into_iter()
-        .enumerate()
-        .map(|(i, s)| (s, if i == 0 { a.kind } else { AnchorKind::Free }))
-        .collect()
-}
-
 fn cubic_handles_self_cross(
     p0: kurbo::Point,
     h1: kurbo::Point,
@@ -5870,1255 +4913,6 @@ fn cubic_handles_self_cross(
         }
     }
     false
-}
-
-fn seg_error_against_slice(seg: &CubicSeg, ref_slice: &[kurbo::Point]) -> (f64, f64) {
-    use kurbo::{CubicBez, ParamCurve as _};
-
-    if ref_slice.is_empty() {
-        return (0.0, 0.0);
-    }
-    let bez = CubicBez::new(seg.p0, seg.h1, seg.h2, seg.p3);
-    let mut bez_poly = [kurbo::Point::ZERO; 15];
-    for (k, slot) in bez_poly.iter_mut().enumerate() {
-        *slot = bez.eval(k as f64 / 14.0);
-    }
-    let mut max_d = 0.0_f64;
-    let mut sum_c_sq = 0.0_f64;
-    for &pt in &bez_poly[1..14] {
-        let d = point_to_polyline_dist(pt, ref_slice, false);
-        max_d = max_d.max(d);
-        sum_c_sq += d * d;
-    }
-    let m = ref_slice.len();
-    let step = (m / 16).max(1);
-    let mut sum_r_sq = 0.0_f64;
-    let mut count_r = 0_usize;
-    let mut idx = 0_usize;
-    while idx < m {
-        let d = point_to_polyline_dist(ref_slice[idx], &bez_poly, false);
-        max_d = max_d.max(d);
-        sum_r_sq += d * d;
-        count_r += 1;
-        idx += step;
-    }
-    let rms = ((sum_c_sq / 13.0) * 0.5 + (sum_r_sq / count_r.max(1) as f64) * 0.5).sqrt();
-    (rms, max_d)
-}
-
-fn extract_cyclic_ref_slices(
-    segs: &[CubicSeg],
-    ref_poly: &[kurbo::Point],
-) -> (Vec<Vec<kurbo::Point>>, Vec<f64>) {
-    let m = ref_poly.len();
-    let n = segs.len();
-    if m < 3 || n == 0 {
-        return (vec![Vec::new(); n], vec![0.0; n]);
-    }
-    let mut cum = vec![0.0_f64; m + 1];
-    for i in 0..m {
-        cum[i + 1] = cum[i] + ref_poly[i].distance(ref_poly[(i + 1) % m]);
-    }
-    let perim = cum[m].max(1.0);
-    let mut node_ref_idx = Vec::with_capacity(n);
-
-    let ref_tangent = |idx: usize| -> kurbo::Vec2 {
-        let v = ref_poly[(idx + 1) % m] - ref_poly[(idx + m - 1) % m];
-        let l = v.hypot();
-        if l > 1e-9 { v / l } else { kurbo::Vec2::ZERO }
-    };
-
-    // Find closest vertex on `ref_poly` to `segs[0].p0` with matching travel direction so thin
-    // stems never jump onto the opposite stroke wall, then advance monotonically around the ring.
-    let seg_dir = |seg: &CubicSeg| -> kurbo::Vec2 {
-        let v = outgoing_tangent(seg);
-        let l = v.hypot();
-        if l > 1e-9 { v / l } else { kurbo::Vec2::ZERO }
-    };
-    let dir0 = seg_dir(&segs[0]);
-    let start_idx = (0..m)
-        .filter(|&idx| dir0 == kurbo::Vec2::ZERO || ref_tangent(idx).dot(dir0) >= -0.25)
-        .min_by(|&a, &b| {
-            ref_poly[a]
-                .distance_squared(segs[0].p0)
-                .total_cmp(&ref_poly[b].distance_squared(segs[0].p0))
-        })
-        .unwrap_or_else(|| {
-            (0..m)
-                .min_by(|&a, &b| {
-                    ref_poly[a]
-                        .distance_squared(segs[0].p0)
-                        .total_cmp(&ref_poly[b].distance_squared(segs[0].p0))
-                })
-                .unwrap_or(0)
-        });
-    node_ref_idx.push(start_idx);
-    let mut prev_offset = 0_usize;
-    for seg in segs.iter().skip(1) {
-        let dir = seg_dir(seg);
-        let mut best_off = prev_offset;
-        let mut best_d2 = f64::INFINITY;
-        let mut found_aligned = false;
-        for off in prev_offset..m {
-            let idx = (start_idx + off) % m;
-            if dir != kurbo::Vec2::ZERO && ref_tangent(idx).dot(dir) < -0.25 {
-                continue;
-            }
-            let d2 = ref_poly[idx].distance_squared(seg.p0);
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best_off = off;
-                found_aligned = true;
-            }
-        }
-        if !found_aligned {
-            for off in prev_offset..m {
-                let idx = (start_idx + off) % m;
-                let d2 = ref_poly[idx].distance_squared(seg.p0);
-                if d2 < best_d2 {
-                    best_d2 = d2;
-                    best_off = off;
-                }
-            }
-        }
-        prev_offset = best_off;
-        node_ref_idx.push((start_idx + best_off) % m);
-    }
-
-    let mut slices = Vec::with_capacity(n);
-    let mut arcs = Vec::with_capacity(n);
-    for i in 0..n {
-        let a = node_ref_idx[i];
-        let b = node_ref_idx[(i + 1) % n];
-        let steps = if b >= a { b - a } else { m - a + b };
-        let mut slice = Vec::with_capacity(steps + 1);
-        let mut arc = 0.0_f64;
-        if steps == 0 {
-            slice.push(segs[i].p0);
-            slice.push(segs[i].p3);
-            arc = segs[i].p0.distance(segs[i].p3);
-        } else {
-            for s in 0..=steps {
-                let pt = ref_poly[(a + s) % m];
-                if let Some(&prev) = slice.last() {
-                    arc += prev.distance(pt);
-                }
-                slice.push(pt);
-            }
-        }
-        arcs.push(arc.min(perim));
-        slices.push(slice);
-    }
-    (slices, arcs)
-}
-
-fn relax_smooth_contour_on_grid(
-    contour: &DrawingContour,
-    anchor_kinds_in: &[AnchorKind],
-    ref_poly: &[kurbo::Point],
-    fine_step: f64,
-    metric_y_clamp: (Option<f64>, Option<f64>),
-    profile: TraceProfile,
-) -> DrawingContour {
-    use crate::outline::curve_ops::{curvature_end, curvature_start};
-    use kurbo::{Point, Vec2};
-
-    let Some(mut segs) = contour_to_cubic_ring(contour) else {
-        return contour.clone();
-    };
-    if segs.len() < 2 {
-        return contour.clone();
-    }
-    let mut kinds: Vec<AnchorKind> = if anchor_kinds_in.len() == segs.len() {
-        anchor_kinds_in.to_vec()
-    } else {
-        vec![AnchorKind::Free; segs.len()]
-    };
-
-    let gcd_i32 = |mut a: i32, mut b: i32| -> i32 {
-        a = a.abs();
-        b = b.abs();
-        while b != 0 {
-            let t = a % b;
-            a = b;
-            b = t;
-        }
-        a
-    };
-
-    let (raw_rx0, raw_ry0, raw_rx1, raw_ry1) = if ref_poly.is_empty() {
-        polygon_bbox(&segs.iter().map(|s| s.p0).collect::<Vec<_>>())
-    } else {
-        polygon_bbox(ref_poly)
-    };
-    let box_x0 = quantize_scalar(raw_rx0, fine_step);
-    let box_x1 = quantize_scalar(raw_rx1, fine_step);
-    let box_y0 = metric_y_clamp
-        .0
-        .unwrap_or_else(|| quantize_scalar(raw_ry0, fine_step));
-    let box_y1 = metric_y_clamp
-        .1
-        .unwrap_or_else(|| quantize_scalar(raw_ry1, fine_step));
-
-    // 1. Snap on-curve points onto `fine_step`, clamping to `ref_poly` bounds and metric bands.
-    let n0 = segs.len();
-    for i in 0..n0 {
-        let prev = (i + n0 - 1) % n0;
-        let old_p = segs[i].p0;
-        let mut new_p = quantize_point(old_p, fine_step);
-        new_p.x = new_p.x.clamp(box_x0, box_x1);
-        new_p.y = new_p.y.clamp(box_y0, box_y1);
-        if let Some(lo) = metric_y_clamp.0
-            && (new_p.y - lo).abs() <= fine_step
-        {
-            new_p.y = lo;
-        }
-        if let Some(hi) = metric_y_clamp.1
-            && (new_p.y - hi).abs() <= fine_step
-        {
-            new_p.y = hi;
-        }
-        let dp = new_p - old_p;
-        segs[i].p0 = new_p;
-        segs[prev].p3 = new_p;
-        segs[i].h1 += dp;
-        segs[prev].h2 += dp;
-        segs[i].start_smooth = kinds[i] != AnchorKind::Corner;
-        segs[i].is_line = false;
-    }
-
-    // 2. Collapse any bunched smooth micro-chords created by grid rounding (preserving Corner
-    //    nodes), then merge redundant `Free` nodes and shallow flat-floor/wall extrema ripples
-    //    when one cubic fits within `econ_tol`.
-    let (bx0, by0, bx1, by1) = polygon_bbox(&segs.iter().map(|s| s.p0).collect::<Vec<_>>());
-    let bbox_max = (bx1 - bx0).max(by1 - by0);
-    let min_chord = if bbox_max >= 80.0 { 23.0 } else { 15.5 };
-    while segs.len() > 4 {
-        let len = segs.len();
-        let short_pos = (0..len)
-            .filter(|&i| {
-                let next = (i + 1) % len;
-                let d = segs[i].p0.distance(segs[i].p3);
-                if kinds[i] == AnchorKind::Corner || kinds[next] == AnchorKind::Corner {
-                    d < 4.0
-                } else {
-                    d < min_chord
-                }
-            })
-            .min_by(|&a, &b| {
-                segs[a]
-                    .p0
-                    .distance(segs[a].p3)
-                    .total_cmp(&segs[b].p0.distance(segs[b].p3))
-            });
-        let Some(curr) = short_pos else {
-            break;
-        };
-        let next = (curr + 1) % len;
-        let merged = fit_merged_cubic(&segs[curr], &segs[next])
-            .map(|(m, _)| m)
-            .unwrap_or(CubicSeg {
-                p0: segs[curr].p0,
-                h1: segs[curr].h1,
-                h2: segs[next].h2,
-                p3: segs[next].p3,
-                start_smooth: segs[curr].start_smooth,
-                is_line: false,
-            });
-        if curr < next {
-            segs[curr] = merged;
-            segs.remove(next);
-            kinds.remove(next);
-        } else {
-            segs[curr] = merged;
-            segs.remove(0);
-            kinds.remove(0);
-        }
-    }
-
-    let econ_tol = if matches!(profile, TraceProfile::Clean) {
-        4.5
-    } else {
-        9.0
-    };
-    let merge_straight_tol = if matches!(profile, TraceProfile::Clean) {
-        6.2
-    } else {
-        7.5
-    };
-    while segs.len() > 4 {
-        let len = segs.len();
-        let (tmp_slices, _) = extract_cyclic_ref_slices(&segs, ref_poly);
-        let mut best_merge: Option<(usize, CubicSeg, f64)> = None;
-        for curr in 0..len {
-            if kinds[curr] == AnchorKind::Corner {
-                continue;
-            }
-            let prev = (curr + len - 1) % len;
-            let next = (curr + 1) % len;
-            let p_prev = segs[prev].p0;
-            let p = segs[curr].p0;
-            let p_next = segs[curr].p3;
-
-            let across = p_next - p_prev;
-            let across_len = across.hypot();
-            let on_straight_wall = across_len >= 48.0 && {
-                let dir = across / across_len;
-                let rel = p - p_prev;
-                let proj = rel.dot(dir);
-                let perp = cross2(rel, dir).abs();
-                let t_in = incoming_tangent(&segs[prev]);
-                let t_out = outgoing_tangent(&segs[curr]);
-                proj > 12.0
-                    && proj < across_len - 12.0
-                    && perp <= merge_straight_tol
-                    && angle_between_deg(t_in, dir) <= 18.0
-                    && angle_between_deg(t_out, dir) <= 18.0
-            };
-
-            let flat_y_ripple = kinds[curr] == AnchorKind::ExtremumY
-                && ((kinds[prev] == AnchorKind::ExtremumY && (p.y - p_prev.y).abs() <= 8.5)
-                    || (kinds[next] == AnchorKind::ExtremumY && (p.y - p_next.y).abs() <= 8.5));
-            let flat_x_ripple = kinds[curr] == AnchorKind::ExtremumX
-                && ((kinds[prev] == AnchorKind::ExtremumX && (p.x - p_prev.x).abs() <= 8.5)
-                    || (kinds[next] == AnchorKind::ExtremumX && (p.x - p_next.x).abs() <= 8.5));
-            if kinds[curr] != AnchorKind::Free
-                && !flat_y_ripple
-                && !flat_x_ripple
-                && !on_straight_wall
-            {
-                continue;
-            }
-            if kinds[curr] == AnchorKind::Free
-                && !on_straight_wall
-                && (is_local_x_extremum(p_prev, p, p_next)
-                    || is_local_y_extremum(p_prev, p, p_next))
-            {
-                continue;
-            }
-            let mut combined = tmp_slices[prev].clone();
-            if tmp_slices[curr].len() > 1 {
-                combined.extend_from_slice(&tmp_slices[curr][1..]);
-            }
-            let candidate_merged = if on_straight_wall {
-                let dir = across / across_len;
-                let u_a = if segs[prev].start_smooth {
-                    let t0 = outgoing_tangent(&segs[prev]);
-                    if t0.hypot() > 1e-6 && angle_between_deg(t0, dir) <= 14.0 {
-                        t0 / t0.hypot()
-                    } else {
-                        snap_unit_tangent_hv(dir, 3.5)
-                    }
-                } else {
-                    snap_unit_tangent_hv(dir, 3.5)
-                };
-                let u_b = if segs[next].start_smooth {
-                    let t1 = incoming_tangent(&segs[curr]);
-                    if t1.hypot() > 1e-6 && angle_between_deg(t1, dir) <= 14.0 {
-                        t1 / t1.hypot()
-                    } else {
-                        snap_unit_tangent_hv(dir, 3.5)
-                    }
-                } else {
-                    snap_unit_tangent_hv(dir, 3.5)
-                };
-                let third = (across_len / 3.0).max(fine_step);
-                let straight = CubicSeg {
-                    p0: p_prev,
-                    h1: p_prev + u_a * third,
-                    h2: p_next - u_b * third,
-                    p3: p_next,
-                    start_smooth: segs[prev].start_smooth,
-                    is_line: false,
-                };
-                let (_, straight_ref) = seg_error_against_slice(&straight, &combined);
-                if straight_ref <= merge_straight_tol {
-                    Some((straight, straight_ref))
-                } else {
-                    fit_merged_cubic(&segs[prev], &segs[curr])
-                }
-            } else {
-                fit_merged_cubic(&segs[prev], &segs[curr])
-            };
-            let Some((merged, curve_err)) = candidate_merged else {
-                continue;
-            };
-            let effective_tol = if on_straight_wall || flat_y_ripple || flat_x_ripple {
-                merge_straight_tol
-            } else {
-                econ_tol
-            };
-            if curve_err > effective_tol
-                || cubic_seg_has_intra_loop(&merged)
-                || cubic_seg_violates_magic_triangle(&merged)
-            {
-                continue;
-            }
-            let (_, ref_max) = seg_error_against_slice(&merged, &combined);
-            if ref_max <= effective_tol && best_merge.is_none_or(|(_, _, b)| ref_max < b) {
-                best_merge = Some((curr, merged, ref_max));
-            }
-        }
-        let Some((curr, merged, _)) = best_merge else {
-            break;
-        };
-        let prev = (curr + len - 1) % len;
-        if prev < curr {
-            segs[prev] = merged;
-            segs.remove(curr);
-            kinds.remove(curr);
-        } else {
-            segs[prev] = merged;
-            segs.remove(0);
-            kinds.remove(0);
-        }
-    }
-
-    // 2b. Flat-floor/top pair centering: if two consecutive smooth H/V extrema sit on a nearly
-    //     flat floor or arch (`|dy| <= 4.5 u`) flanked by segments curving away on the same side
-    //     (like `eight`'s `(236,0) -> (442,0)` bottom), replace the pair with 1 centered extremum
-    //     when both flanking cubics fit `ref_poly` within `econ_tol + 1.5`.
-    while segs.len() > 4 {
-        let len = segs.len();
-        let (tmp_slices, _) = extract_cyclic_ref_slices(&segs, ref_poly);
-        let mut centered: Option<(usize, CubicSeg, CubicSeg)> = None;
-        for i in 0..len {
-            let next = (i + 1) % len;
-            let prev = (i + len - 1) % len;
-            if kinds[i] == AnchorKind::Corner || kinds[next] == AnchorKind::Corner {
-                continue;
-            }
-            if !segs[i].start_smooth || !segs[next].start_smooth {
-                continue;
-            }
-            let p_a = segs[i].p0;
-            let p_b = segs[next].p0;
-            let p_prev = segs[prev].p0;
-            let p_next2 = segs[next].p3;
-            if p_a.distance(p_b) < 16.0 {
-                continue;
-            }
-            let is_horiz_pair = (p_a.y - p_b.y).abs() <= 4.5
-                && (p_a.y - p_prev.y) * (p_b.y - p_next2.y) > 0.0
-                && (p_a.y - p_prev.y).abs() >= 18.0
-                && (p_b.y - p_next2.y).abs() >= 18.0
-                && (p_a.x - p_prev.x) * (p_b.x - p_a.x) > 0.0
-                && (p_next2.x - p_b.x) * (p_b.x - p_a.x) > 0.0;
-            if !is_horiz_pair {
-                continue;
-            }
-            let sign_x = (p_b.x - p_a.x).signum();
-            let mid_x = quantize_scalar(0.5 * (p_a.x + p_b.x), fine_step);
-            let mid_y = if p_a.y < p_prev.y {
-                p_a.y.min(p_b.y)
-            } else {
-                p_a.y.max(p_b.y)
-            };
-            let p_mid = Point::new(mid_x, mid_y);
-            let h_tan = Vec2::new(sign_x, 0.0);
-
-            let mut left_ref = tmp_slices[prev].clone();
-            let half_mid = tmp_slices[i].len() / 2;
-            if tmp_slices[i].len() > 1 {
-                left_ref.extend_from_slice(&tmp_slices[i][1..=half_mid]);
-            }
-            let mut right_ref = if half_mid < tmp_slices[i].len() {
-                tmp_slices[i][half_mid..].to_vec()
-            } else {
-                vec![p_mid]
-            };
-            if tmp_slices[next].len() > 1 {
-                right_ref.extend_from_slice(&tmp_slices[next][1..]);
-            }
-
-            let t_prev = outgoing_tangent(&segs[prev]);
-            let u_prev = if t_prev.hypot() > 1e-6 {
-                t_prev / t_prev.hypot()
-            } else {
-                (p_mid - p_prev) / p_mid.distance(p_prev).max(1.0)
-            };
-            let t_next2 = incoming_tangent(&segs[next]);
-            let u_next2 = if t_next2.hypot() > 1e-6 {
-                t_next2 / t_next2.hypot()
-            } else {
-                (p_next2 - p_mid) / p_next2.distance(p_mid).max(1.0)
-            };
-
-            let fit_pair_half = |q0: Point,
-                                 u0: Vec2,
-                                 q3: Point,
-                                 u3: Vec2,
-                                 slice: &[Point],
-                                 smooth0: bool|
-             -> Option<CubicSeg> {
-                let c_len = q0.distance(q3);
-                if c_len < 12.0 {
-                    return None;
-                }
-                let mut best: Option<(CubicSeg, f64)> = None;
-                for &fa in &[0.35_f64, 0.50, 0.65, 0.78] {
-                    for &fb in &[0.35_f64, 0.50, 0.65, 0.78] {
-                        let cand = CubicSeg {
-                            p0: q0,
-                            h1: q0 + u0 * (c_len * fa),
-                            h2: q3 - u3 * (c_len * fb),
-                            p3: q3,
-                            start_smooth: smooth0,
-                            is_line: false,
-                        };
-                        if cubic_seg_has_intra_loop(&cand)
-                            || cubic_seg_violates_magic_triangle(&cand)
-                        {
-                            continue;
-                        }
-                        let (_, err) = seg_error_against_slice(&cand, slice);
-                        if best.is_none_or(|(_, be)| err < be) {
-                            best = Some((cand, err));
-                        }
-                    }
-                }
-                best.and_then(|(s, err)| (err <= econ_tol + 1.5).then_some(s))
-            };
-
-            let Some(seg_l) = fit_pair_half(
-                p_prev,
-                u_prev,
-                p_mid,
-                h_tan,
-                &left_ref,
-                segs[prev].start_smooth,
-            ) else {
-                continue;
-            };
-            let Some(seg_r) = fit_pair_half(p_mid, h_tan, p_next2, u_next2, &right_ref, true)
-            else {
-                continue;
-            };
-            centered = Some((i, seg_l, seg_r));
-            break;
-        }
-        let Some((i, seg_l, seg_r)) = centered else {
-            break;
-        };
-        let next = (i + 1) % len;
-        let prev = (i + len - 1) % len;
-        segs[prev] = seg_l;
-        segs[i] = seg_r;
-        kinds[i] = AnchorKind::ExtremumY;
-        segs.remove(next);
-        kinds.remove(next);
-    }
-
-    let n = segs.len();
-    let (ref_slices, ref_arcs) = extract_cyclic_ref_slices(&segs, ref_poly);
-    let in_metric_y = |c: Point| -> bool {
-        metric_y_clamp.0.is_none_or(|lo| c.y >= lo - 0.01)
-            && metric_y_clamp.1.is_none_or(|hi| c.y <= hi + 0.01)
-            && c.x >= box_x0 - 0.01
-            && c.x <= box_x1 + 0.01
-            && c.y >= box_y0 - 0.01
-            && c.y <= box_y1 + 0.01
-    };
-
-    // 3. Lock discrete tangent step vectors `in_step_vecs[i]` and `out_step_vecs[i]` on the grid:
-    //    smooth nodes share one vector for exact `0.000°` G1 collinearity; `Corner` nodes keep
-    //    independent incoming/outgoing stroke directions.
-    let mut in_step_vecs = vec![Vec2::new(fine_step, 0.0); n];
-    let mut out_step_vecs = vec![Vec2::new(fine_step, 0.0); n];
-    let mut k_ins = vec![1_i32; n];
-    let mut k_outs = vec![1_i32; n];
-    let mut k_in_bounds = vec![(1_i32, 1_i32); n];
-    let mut k_out_bounds = vec![(1_i32, 1_i32); n];
-    let mut max_k_ratios = vec![3_i32; n];
-
-    let pick_grid_sv = |dir: Vec2, target_len: f64, max_sv_len: f64| -> Vec2 {
-        let dir = snap_unit_tangent_hv(dir, 6.0);
-        if dir.x.abs() < 1e-9 {
-            return Vec2::new(0.0, dir.y.signum() * fine_step);
-        }
-        if dir.y.abs() < 1e-9 {
-            return Vec2::new(dir.x.signum() * fine_step, 0.0);
-        }
-        let mut best_sv: Option<(Vec2, f64)> = None;
-        for ux in -16_i32..=16 {
-            for uy in -16_i32..=16 {
-                if (ux == 0 && uy == 0) || gcd_i32(ux, uy) != 1 {
-                    continue;
-                }
-                let cand = Vec2::new(f64::from(ux) * fine_step, f64::from(uy) * fine_step);
-                if cand.dot(dir) <= 0.0 {
-                    continue;
-                }
-                let cand_len = cand.hypot();
-                if cand_len > max_sv_len {
-                    continue;
-                }
-                let ang = angle_between_deg(cand, dir);
-                if ang > 18.0 {
-                    continue;
-                }
-                let k = (target_len / cand_len).round().max(1.0);
-                let len_err = (k * cand_len - target_len).abs();
-                let score = ang * 2.5 + len_err * 0.20 + cand_len * 0.12;
-                if best_sv.is_none_or(|(_, bs)| score < bs) {
-                    best_sv = Some((cand, score));
-                }
-            }
-        }
-        best_sv.map(|(v, _)| v).unwrap_or_else(|| {
-            if dir.x.abs() >= dir.y.abs() {
-                Vec2::new(dir.x.signum() * fine_step, 0.0)
-            } else {
-                Vec2::new(0.0, dir.y.signum() * fine_step)
-            }
-        })
-    };
-
-    for i in 0..n {
-        let prev = (i + n - 1) % n;
-        let p = segs[i].p0;
-        let p_prev = segs[prev].p0;
-        let p_next = segs[i].p3;
-        let d_in = incoming_tangent(&segs[prev]);
-        let d_out = outgoing_tangent(&segs[i]);
-        let lin_raw = (p - segs[prev].h2).hypot().max(fine_step);
-        let lout_raw = (segs[i].h1 - p).hypot().max(fine_step);
-        let chord_prev = segs[prev].p0.distance(segs[prev].p3);
-        let chord_curr = segs[i].p0.distance(segs[i].p3);
-        let arc_prev = ref_arcs[prev].max(chord_prev);
-        let arc_curr = ref_arcs[i].max(chord_curr);
-        let min_in = if chord_prev < 24.0 {
-            (0.22 * chord_prev).max(fine_step)
-        } else {
-            (0.16 * chord_prev).max(fine_step)
-        };
-        let min_out = if chord_curr < 24.0 {
-            (0.22 * chord_curr).max(fine_step)
-        } else {
-            (0.16 * chord_curr).max(fine_step)
-        };
-        let max_in = (0.80 * arc_prev).max(min_in + fine_step);
-        let max_out = (0.80 * arc_curr).max(min_out + fine_step);
-
-        if !segs[i].start_smooth {
-            // Corner point: optimize incoming and outgoing handle directions independently.
-            let c_in = p - p_prev;
-            let c_out = p_next - p;
-            let dir_in = if d_in.hypot() > 1e-6 && d_in.dot(c_in) > 0.0 {
-                d_in / d_in.hypot()
-            } else if c_in.hypot() > 1e-6 {
-                c_in / c_in.hypot()
-            } else {
-                Vec2::new(1.0, 0.0)
-            };
-            let dir_out = if d_out.hypot() > 1e-6 && d_out.dot(c_out) > 0.0 {
-                d_out / d_out.hypot()
-            } else if c_out.hypot() > 1e-6 {
-                c_out / c_out.hypot()
-            } else {
-                Vec2::new(1.0, 0.0)
-            };
-            let max_sv_in = (0.45 * chord_prev)
-                .min(1.25 * lin_raw.max(fine_step * 4.0))
-                .max(fine_step * 2.0);
-            let max_sv_out = (0.45 * chord_curr)
-                .min(1.25 * lout_raw.max(fine_step * 4.0))
-                .max(fine_step * 2.0);
-            let sv_in = pick_grid_sv(dir_in, lin_raw, max_sv_in);
-            let sv_out = pick_grid_sv(dir_out, lout_raw, max_sv_out);
-            let sv_in_len = sv_in.hypot().max(fine_step);
-            let sv_out_len = sv_out.hypot().max(fine_step);
-
-            let mut kin_lo = (min_in / sv_in_len).ceil().max(1.0) as i32;
-            let mut kin_hi = (max_in / sv_in_len).floor().max(f64::from(kin_lo)) as i32;
-            let mut kout_lo = (min_out / sv_out_len).ceil().max(1.0) as i32;
-            let mut kout_hi = (max_out / sv_out_len).floor().max(f64::from(kout_lo)) as i32;
-            while kin_hi > 1 && !in_metric_y(p - sv_in * f64::from(kin_hi)) {
-                kin_hi -= 1;
-            }
-            kin_lo = kin_lo.min(kin_hi);
-            while kout_hi > 1 && !in_metric_y(p + sv_out * f64::from(kout_hi)) {
-                kout_hi -= 1;
-            }
-            kout_lo = kout_lo.min(kout_hi);
-
-            let ki = ((lin_raw / sv_in_len).round() as i32).clamp(kin_lo, kin_hi);
-            let ko = ((lout_raw / sv_out_len).round() as i32).clamp(kout_lo, kout_hi);
-
-            in_step_vecs[i] = sv_in;
-            out_step_vecs[i] = sv_out;
-            k_ins[i] = ki;
-            k_outs[i] = ko;
-            k_in_bounds[i] = (kin_lo, kin_hi);
-            k_out_bounds[i] = (kout_lo, kout_hi);
-            segs[prev].h2 = p - sv_in * f64::from(ki);
-            segs[i].h1 = p + sv_out * f64::from(ko);
-            continue;
-        }
-
-        let u_in = if d_in.hypot() > 1e-6 {
-            d_in / d_in.hypot()
-        } else {
-            Vec2::new(1.0, 0.0)
-        };
-        let u_out = if d_out.hypot() > 1e-6 {
-            d_out / d_out.hypot()
-        } else {
-            u_in
-        };
-        let sum = u_in + u_out;
-        let mut dir = if sum.hypot() > 1e-6 {
-            sum / sum.hypot()
-        } else {
-            u_out
-        };
-        // Forward-direction guard: never lock a smooth tangent 180 degrees opposite the across-chord.
-        let across = p_next - p_prev;
-        if across.hypot() > 1e-6 && dir.dot(across) <= 0.0 {
-            dir = across / across.hypot();
-        }
-
-        let mono_y = (p.y - p_prev.y) * (p_next.y - p.y) > 0.0;
-        let mono_x = (p.x - p_prev.x) * (p_next.x - p.x) > 0.0;
-        let spans_x = (p_next.x - p_prev.x).abs() >= fine_step
-            && (p.x - p_prev.x) * (p_next.x - p.x) >= -1e-6;
-        let on_snapped_top = metric_y_clamp.1.is_some_and(|hi| {
-            (p.y - hi).abs() < 1e-6 && spans_x && p.y >= p_prev.y && p.y >= p_next.y
-        });
-        let on_snapped_bot = metric_y_clamp.0.is_some_and(|lo| {
-            (p.y - lo).abs() < 1e-6 && spans_x && p.y <= p_prev.y && p.y <= p_next.y
-        });
-
-        let mut lock = if on_snapped_top || on_snapped_bot {
-            ExtremumLock::HorizontalY
-        } else {
-            let auto_lock = classify_smooth_hv_extremum(p_prev, p, p_next, dir, dir);
-            match auto_lock {
-                ExtremumLock::VerticalX if mono_y => ExtremumLock::VerticalX,
-                ExtremumLock::HorizontalY if mono_x => ExtremumLock::HorizontalY,
-                _ => match kinds[i] {
-                    AnchorKind::ExtremumX
-                        if mono_y && dir.x.abs() <= dir.y.abs() * 35.0_f64.to_radians().tan() =>
-                    {
-                        ExtremumLock::VerticalX
-                    }
-                    AnchorKind::ExtremumY
-                        if mono_x && dir.y.abs() <= dir.x.abs() * 35.0_f64.to_radians().tan() =>
-                    {
-                        ExtremumLock::HorizontalY
-                    }
-                    _ => ExtremumLock::None,
-                },
-            }
-        };
-
-        let make_hv_sv = |lk: ExtremumLock| -> Vec2 {
-            match lk {
-                ExtremumLock::VerticalX => {
-                    let sign = if (p_next.y - p.y).abs() >= 1.0 && mono_y {
-                        (p_next.y - p.y).signum()
-                    } else if (p_next.y - p_prev.y).abs() >= 1.0 {
-                        (p_next.y - p_prev.y).signum()
-                    } else if dir.y >= 0.0 {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    Vec2::new(0.0, sign * fine_step)
-                }
-                ExtremumLock::HorizontalY => {
-                    let sign = if (p_next.x - p.x).abs() >= 1.0 && mono_x {
-                        (p_next.x - p.x).signum()
-                    } else if (p_next.x - p_prev.x).abs() >= 1.0 {
-                        (p_next.x - p_prev.x).signum()
-                    } else if dir.x >= 0.0 {
-                        1.0
-                    } else {
-                        -1.0
-                    };
-                    Vec2::new(sign * fine_step, 0.0)
-                }
-                ExtremumLock::None => Vec2::new(fine_step, 0.0),
-            }
-        };
-
-        let sv = if lock != ExtremumLock::None {
-            make_hv_sv(lock)
-        } else {
-            let max_sv_len = (0.55 * chord_prev.max(chord_curr))
-                .min(1.25 * lin_raw.max(lout_raw).max(fine_step * 4.0))
-                .max(fine_step * 2.0);
-            let mut best_sv: Option<(Vec2, f64)> = None;
-            for ux in -16_i32..=16 {
-                for uy in -16_i32..=16 {
-                    if (ux == 0 && uy == 0) || gcd_i32(ux, uy) != 1 {
-                        continue;
-                    }
-                    let cand = Vec2::new(f64::from(ux) * fine_step, f64::from(uy) * fine_step);
-                    if cand.dot(dir) <= 0.0 {
-                        continue;
-                    }
-                    let cand_len = cand.hypot();
-                    if cand_len > max_sv_len {
-                        continue;
-                    }
-                    let ang = angle_between_deg(cand, dir);
-                    if ang > 18.0 {
-                        continue;
-                    }
-                    let req_ki = (min_in / cand_len).ceil().max(1.0);
-                    let req_ko = (min_out / cand_len).ceil().max(1.0);
-                    let box_choked =
-                        !in_metric_y(p - cand * req_ki) || !in_metric_y(p + cand * req_ko);
-                    let ki = (lin_raw / cand_len).round().max(1.0);
-                    let ko = (lout_raw / cand_len).round().max(1.0);
-                    let len_err =
-                        (ki * cand_len - lin_raw).abs() + (ko * cand_len - lout_raw).abs();
-                    let choke_pen = if box_choked { 40.0 } else { 0.0 };
-                    let score = ang * 2.5 + len_err * 0.20 + cand_len * 0.12 + choke_pen;
-                    if best_sv.is_none_or(|(_, bs)| score < bs) {
-                        best_sv = Some((cand, score));
-                    }
-                }
-            }
-            let chosen = best_sv.map(|(v, _)| v).unwrap_or_else(|| {
-                if dir.x.abs() >= dir.y.abs() {
-                    Vec2::new(dir.x.signum() * fine_step, 0.0)
-                } else {
-                    Vec2::new(0.0, dir.y.signum() * fine_step)
-                }
-            });
-            // If lattice quantization nudged the diagonal vector into the H/V cone, promote to
-            // exact H/V right now when monotonic so optimization and auditing stay 100% consistent.
-            let check = classify_smooth_hv_extremum(p_prev, p, p_next, chosen, chosen);
-            if (check == ExtremumLock::VerticalX && mono_y)
-                || (check == ExtremumLock::HorizontalY && mono_x)
-            {
-                lock = check;
-                make_hv_sv(lock)
-            } else {
-                chosen
-            }
-        };
-
-        // If a diagonal corner node sits directly on the contour's outer bounding box edge
-        // (such as a sharp 90-degree rectangle corner), nudge it slightly inward onto the corner
-        // fillet so neither collinear handle pokes outside `[box_x0, box_x1] x [box_y0, box_y1]`.
-        let mut p = p;
-        if lock == ExtremumLock::None
-            && sv.x != 0.0
-            && sv.y != 0.0
-            && (!in_metric_y(p - sv) || !in_metric_y(p + sv))
-            && (box_x1 - box_x0) >= 8.0 * fine_step
-            && (box_y1 - box_y0) >= 8.0 * fine_step
-        {
-            let margin_x = sv.x.abs().max(2.0 * fine_step);
-            let margin_y = sv.y.abs().max(2.0 * fine_step);
-            let mut nudged = p;
-            if (p - sv).x < box_x0 - 0.01 || (p + sv).x < box_x0 - 0.01 {
-                nudged.x = nudged.x.max(box_x0 + margin_x);
-            }
-            if (p - sv).x > box_x1 + 0.01 || (p + sv).x > box_x1 + 0.01 {
-                nudged.x = nudged.x.min(box_x1 - margin_x);
-            }
-            if (p - sv).y < box_y0 - 0.01 || (p + sv).y < box_y0 - 0.01 {
-                nudged.y = nudged.y.max(box_y0 + margin_y);
-            }
-            if (p - sv).y > box_y1 + 0.01 || (p + sv).y > box_y1 + 0.01 {
-                nudged.y = nudged.y.min(box_y1 - margin_y);
-            }
-            nudged = quantize_point(nudged, fine_step);
-            if nudged != p
-                && nudged.distance(p_prev) >= min_chord
-                && nudged.distance(p_next) >= min_chord
-            {
-                p = nudged;
-                segs[i].p0 = p;
-                segs[prev].p3 = p;
-            }
-        }
-
-        let sv_len = sv.hypot().max(fine_step);
-        let mut kin_lo = (min_in / sv_len).ceil().max(1.0) as i32;
-        let mut kin_hi = (max_in / sv_len).floor().max(f64::from(kin_lo)) as i32;
-        let mut kout_lo = (min_out / sv_len).ceil().max(1.0) as i32;
-        let mut kout_hi = (max_out / sv_len).floor().max(f64::from(kout_lo)) as i32;
-
-        let chord_asym =
-            (chord_prev.max(chord_curr) / chord_prev.min(chord_curr).max(16.0)).clamp(1.0, 3.2);
-        let max_r = ((3.2 * chord_asym).ceil() as i32).clamp(3, 10);
-        max_k_ratios[i] = max_r;
-
-        // Shrink bounds down to `1` if contour/metric box restricts handle travel.
-        while kin_hi > 1 && !in_metric_y(p - sv * f64::from(kin_hi)) {
-            kin_hi -= 1;
-        }
-        kin_lo = kin_lo.min(kin_hi);
-        while kout_hi > 1 && !in_metric_y(p + sv * f64::from(kout_hi)) {
-            kout_hi -= 1;
-        }
-        kout_lo = kout_lo.min(kout_hi);
-        if kin_lo > max_r * kout_hi {
-            kin_lo = (max_r * kout_hi).max(1);
-            kin_hi = kin_hi.max(kin_lo);
-        }
-        if kout_lo > max_r * kin_hi {
-            kout_lo = (max_r * kin_hi).max(1);
-            kout_hi = kout_hi.max(kout_lo);
-        }
-
-        let mut ki = ((lin_raw / sv_len).round() as i32).clamp(kin_lo, kin_hi);
-        let mut ko = ((lout_raw / sv_len).round() as i32).clamp(kout_lo, kout_hi);
-        if ki > max_r * ko {
-            let mid = ((ki + ko * max_r) / (max_r + 1)).clamp(kout_lo, kout_hi);
-            ko = mid;
-            ki = ki.clamp(kin_lo, (max_r * ko).min(kin_hi).max(kin_lo));
-        } else if ko > max_r * ki {
-            let mid = ((ko + ki * max_r) / (max_r + 1)).clamp(kin_lo, kin_hi);
-            ki = mid;
-            ko = ko.clamp(kout_lo, (max_r * ki).min(kout_hi).max(kout_lo));
-        }
-
-        in_step_vecs[i] = sv;
-        out_step_vecs[i] = sv;
-        k_ins[i] = ki;
-        k_outs[i] = ko;
-        k_in_bounds[i] = (kin_lo, kin_hi);
-        k_out_bounds[i] = (kout_lo, kout_hi);
-        segs[prev].h2 = p - sv * f64::from(ki);
-        segs[i].h1 = p + sv * f64::from(ko);
-    }
-
-    // 4. Joint G2 Curvature + Boundary Fidelity + Zero-Self-Intersection Handle Optimization.
-    let max_cap = if matches!(profile, TraceProfile::Clean) {
-        5.5
-    } else {
-        8.0
-    };
-    let g2_rel = |s_prev: &CubicSeg, s_curr: &CubicSeg| -> f64 {
-        let k_in = curvature_end(s_prev.p0, s_prev.h1, s_prev.h2, s_prev.p3);
-        let k_out = curvature_start(s_curr.p0, s_curr.h1, s_curr.h2, s_curr.p3);
-        (k_in - k_out).abs() / k_in.abs().max(k_out.abs()).max(5e-4)
-    };
-
-    for _sweep in 0..4 {
-        for i in 0..n {
-            let prev = (i + n - 1) % n;
-            let prev2 = (i + n - 2) % n;
-            let next = (i + 1) % n;
-            let p = segs[i].p0;
-            let sv_in = in_step_vecs[i];
-            let sv_out = out_step_vecs[i];
-            let (kin_lo, kin_hi) = k_in_bounds[i];
-            let (kout_lo, kout_hi) = k_out_bounds[i];
-            let max_r = max_k_ratios[i];
-            let cap_prev = max_cap;
-            let cap_curr = max_cap;
-            let is_smooth = segs[i].start_smooth;
-            let chord_prev = segs[prev].p0.distance(segs[prev].p3).max(16.0);
-            let chord_curr = segs[i].p0.distance(segs[i].p3).max(16.0);
-
-            let eval_pair = |ki: i32, ko: i32| -> Option<(f64, f64)> {
-                if ki < kin_lo || ki > kin_hi || ko < kout_lo || ko > kout_hi {
-                    return None;
-                }
-                if is_smooth && ki.max(ko) > max_r * ki.min(ko) {
-                    return None;
-                }
-                let h2_cand = p - sv_in * f64::from(ki);
-                let h1_cand = p + sv_out * f64::from(ko);
-                if !in_metric_y(h2_cand) || !in_metric_y(h1_cand) {
-                    return None;
-                }
-                let mut sp = segs[prev];
-                let mut sc = segs[i];
-                sp.h2 = h2_cand;
-                sc.h1 = h1_cand;
-                if cubic_seg_has_intra_loop(&sp)
-                    || cubic_seg_has_intra_loop(&sc)
-                    || cubic_seg_violates_magic_triangle(&sp)
-                    || cubic_seg_violates_magic_triangle(&sc)
-                    || (sp.h2 - sp.h1).dot(sp.p3 - sp.p0)
-                        < -fine_step * sp.p0.distance(sp.p3) * 0.05
-                    || (sc.h2 - sc.h1).dot(sc.p3 - sc.p0)
-                        < -fine_step * sc.p0.distance(sc.p3) * 0.05
-                    || seg_crosses_ring(&segs, prev, &sp, i, &sc)
-                    || seg_crosses_ring(&segs, i, &sc, prev, &sp)
-                {
-                    return None;
-                }
-                let (rms_p, max_p) = seg_error_against_slice(&sp, &ref_slices[prev]);
-                let (rms_c, max_c) = seg_error_against_slice(&sc, &ref_slices[i]);
-                let g2_prev = if segs[prev].start_smooth {
-                    g2_rel(&segs[prev2], &sp)
-                } else {
-                    0.0
-                };
-                let g2_next = if segs[next].start_smooth {
-                    g2_rel(&sc, &segs[next])
-                } else {
-                    0.0
-                };
-                let obj = if is_smooth {
-                    let g2_i = g2_rel(&sp, &sc);
-                    let rel_in = (f64::from(ki) * sv_in.hypot()) / chord_prev;
-                    let rel_out = (f64::from(ko) * sv_out.hypot()) / chord_curr;
-                    let ratio_ln = (rel_out / rel_in.max(1e-3)).ln();
-                    rms_p * rms_p
-                        + rms_c * rms_c
-                        + 120.0 * (g2_i * g2_i + 0.5 * g2_prev * g2_prev + 0.5 * g2_next * g2_next)
-                        + 1.5 * ratio_ln * ratio_ln
-                } else {
-                    rms_p * rms_p + rms_c * rms_c + 60.0 * (g2_prev * g2_prev + g2_next * g2_next)
-                };
-                let max_over = (max_p - cap_prev).max(0.0).max((max_c - cap_curr).max(0.0));
-                Some((obj, max_over))
-            };
-
-            let mut best_ki = k_ins[i];
-            let mut best_ko = k_outs[i];
-            let (mut best_obj, mut best_over) = if let Some(pair) = eval_pair(best_ki, best_ko) {
-                pair
-            } else {
-                let mut fallback: Option<(i32, i32, f64, f64)> = None;
-                let max_probe = 12_i32;
-                for ti in 0..=max_probe {
-                    let c_ki = kin_lo + ((kin_hi - kin_lo) * ti) / max_probe;
-                    for to in 0..=max_probe {
-                        let c_ko = kout_lo + ((kout_hi - kout_lo) * to) / max_probe;
-                        if let Some((obj, over)) = eval_pair(c_ki, c_ko)
-                            && fallback.is_none_or(|(_, _, bo, bv)| {
-                                over + 1e-6 < bv || ((over - bv).abs() <= 1e-6 && obj + 1e-6 < bo)
-                            })
-                        {
-                            fallback = Some((c_ki, c_ko, obj, over));
-                        }
-                    }
-                }
-                let Some((f_ki, f_ko, f_obj, f_over)) = fallback else {
-                    continue;
-                };
-                best_ki = f_ki;
-                best_ko = f_ko;
-                (f_obj, f_over)
-            };
-
-            for &step in &[16_i32, 6, 2, 1] {
-                for _iter in 0..4 {
-                    let mut improved = false;
-                    let base_ki = best_ki;
-                    let base_ko = best_ko;
-                    for d_in in [-2 * step, -step, 0, step, 2 * step] {
-                        for d_out in [-2 * step, -step, 0, step, 2 * step] {
-                            if d_in == 0 && d_out == 0 {
-                                continue;
-                            }
-                            let c_ki = (base_ki + d_in).clamp(kin_lo, kin_hi);
-                            let c_ko = (base_ko + d_out).clamp(kout_lo, kout_hi);
-                            let Some((obj, over)) = eval_pair(c_ki, c_ko) else {
-                                continue;
-                            };
-                            let better = if best_over > 1e-6 {
-                                over + 1e-6 < best_over
-                                    || ((over - best_over).abs() <= 1e-6 && obj + 1e-6 < best_obj)
-                            } else {
-                                over <= 1e-6 && obj + 1e-6 < best_obj
-                            };
-                            if better {
-                                best_ki = c_ki;
-                                best_ko = c_ko;
-                                best_obj = obj;
-                                best_over = over;
-                                improved = true;
-                            }
-                        }
-                    }
-                    if !improved {
-                        break;
-                    }
-                }
-            }
-
-            k_ins[i] = best_ki;
-            k_outs[i] = best_ko;
-            segs[prev].h2 = p - sv_in * f64::from(best_ki);
-            segs[i].h1 = p + sv_out * f64::from(best_ko);
-        }
-    }
-
-    // 4b. Post-relaxation safety retraction: if any tight corner/hairpin still crosses or
-    //     violates the Magic Triangle, retract offending handles down cleanly.
-    for _pass in 0..8 {
-        let crossings = count_ring_self_intersections(&segs, 16);
-        let mt_bad: Vec<usize> = (0..n)
-            .filter(|&idx| cubic_seg_violates_magic_triangle(&segs[idx]))
-            .collect();
-        if crossings.is_empty() && mt_bad.is_empty() {
-            break;
-        }
-        let mut retracted = false;
-        for (sa, sb) in &crossings {
-            for &idx in &[*sa, *sb] {
-                let next = (idx + 1) % n;
-                if k_outs[idx] > 1 {
-                    k_outs[idx] = (k_outs[idx] / 2).max(1);
-                    segs[idx].h1 = segs[idx].p0 + out_step_vecs[idx] * f64::from(k_outs[idx]);
-                    retracted = true;
-                }
-                if k_ins[next] > 1 {
-                    k_ins[next] = (k_ins[next] / 2).max(1);
-                    segs[idx].h2 = segs[idx].p3 - in_step_vecs[next] * f64::from(k_ins[next]);
-                    retracted = true;
-                }
-            }
-        }
-        for &idx in &mt_bad {
-            let next = (idx + 1) % n;
-            let prev = (idx + n - 1) % n;
-            if k_outs[idx] > 1 {
-                k_outs[idx] = ((k_outs[idx] * 3) / 4).max(1).min(k_outs[idx] - 1);
-                segs[idx].h1 = segs[idx].p0 + out_step_vecs[idx] * f64::from(k_outs[idx]);
-                if segs[idx].start_smooth && k_ins[idx] > 3 * k_outs[idx] {
-                    k_ins[idx] = (3 * k_outs[idx]).max(1);
-                    segs[prev].h2 = segs[idx].p0 - in_step_vecs[idx] * f64::from(k_ins[idx]);
-                }
-                retracted = true;
-            }
-            if k_ins[next] > 1 {
-                k_ins[next] = ((k_ins[next] * 3) / 4).max(1).min(k_ins[next] - 1);
-                segs[idx].h2 = segs[idx].p3 - in_step_vecs[next] * f64::from(k_ins[next]);
-                if segs[next].start_smooth && k_outs[next] > 3 * k_ins[next] {
-                    k_outs[next] = (3 * k_ins[next]).max(1);
-                    segs[next].h1 = segs[next].p0 + out_step_vecs[next] * f64::from(k_outs[next]);
-                }
-                retracted = true;
-            }
-        }
-        if !retracted {
-            if !crossings.is_empty() {
-                // Last-resort straighten crossing segments to clean 1/3-2/3 chord cubics.
-                for (sa, sb) in crossings {
-                    for idx in [sa, sb] {
-                        let next = (idx + 1) % n;
-                        segs[idx].h1 =
-                            quantize_point(segs[idx].p0.lerp(segs[idx].p3, 1.0 / 3.0), fine_step);
-                        segs[idx].h2 =
-                            quantize_point(segs[idx].p0.lerp(segs[idx].p3, 2.0 / 3.0), fine_step);
-                        segs[idx].start_smooth = false;
-                        segs[next].start_smooth = false;
-                    }
-                }
-            }
-            break;
-        }
-    }
-
-    // 5. Post-relaxation H/V extremum lock consistency pass so nudged nodes never leave a
-    //    non-H/V extremum handle (only when monotonic and non-crossing).
-    for i in 0..n {
-        if !segs[i].start_smooth {
-            continue;
-        }
-        let prev = (i + n - 1) % n;
-        let p = segs[i].p0;
-        let p_prev = segs[prev].p0;
-        let p_next = segs[i].p3;
-        let d_in = incoming_tangent(&segs[prev]);
-        let d_out = outgoing_tangent(&segs[i]);
-        match classify_smooth_hv_extremum(p_prev, p, p_next, d_in, d_out) {
-            ExtremumLock::VerticalX
-                if (p.y - p_prev.y) * (p_next.y - p.y) > 0.0
-                    && ((segs[prev].h2.x - p.x).abs() > 0.5
-                        || (segs[i].h1.x - p.x).abs() > 0.5) =>
-            {
-                let sign_y = (p_next.y - p.y).signum();
-                let sign = if sign_y == 0.0 { 1.0 } else { sign_y };
-                let q_in = quantize_scalar((p.y - segs[prev].h2.y).abs(), fine_step).max(fine_step);
-                let q_out = quantize_scalar((segs[i].h1.y - p.y).abs(), fine_step).max(fine_step);
-                let mut sp = segs[prev];
-                let mut sc = segs[i];
-                sp.h2 = Point::new(p.x, p.y - sign * q_in);
-                sc.h1 = Point::new(p.x, p.y + sign * q_out);
-                if !seg_crosses_ring(&segs, prev, &sp, i, &sc)
-                    && !seg_crosses_ring(&segs, i, &sc, prev, &sp)
-                    && !cubic_seg_violates_magic_triangle(&sp)
-                    && !cubic_seg_violates_magic_triangle(&sc)
-                {
-                    segs[prev] = sp;
-                    segs[i] = sc;
-                }
-            }
-            ExtremumLock::HorizontalY
-                if (p.x - p_prev.x) * (p_next.x - p.x) > 0.0
-                    && ((segs[prev].h2.y - p.y).abs() > 0.5
-                        || (segs[i].h1.y - p.y).abs() > 0.5) =>
-            {
-                let sign_x = (p_next.x - p.x).signum();
-                let sign = if sign_x == 0.0 { 1.0 } else { sign_x };
-                let q_in = quantize_scalar((p.x - segs[prev].h2.x).abs(), fine_step).max(fine_step);
-                let q_out = quantize_scalar((segs[i].h1.x - p.x).abs(), fine_step).max(fine_step);
-                let mut sp = segs[prev];
-                let mut sc = segs[i];
-                sp.h2 = Point::new(p.x - sign * q_in, p.y);
-                sc.h1 = Point::new(p.x + sign * q_out, p.y);
-                if !seg_crosses_ring(&segs, prev, &sp, i, &sc)
-                    && !seg_crosses_ring(&segs, i, &sc, prev, &sp)
-                    && !cubic_seg_violates_magic_triangle(&sp)
-                    && !cubic_seg_violates_magic_triangle(&sc)
-                {
-                    segs[prev] = sp;
-                    segs[i] = sc;
-                }
-            }
-            _ => {}
-        }
-    }
-
-    mixed_ring_to_contour(&segs)
-}
-
-/// Filter tiny accidental ink-bleed pinholes (`area < 180 sq fu`) adjacent to deep outer
-/// concave corners/bays (`<= 24 u` from centroid) on `Photo`/`Wild` scans while preserving
-/// deliberate decorative eyelets (`area >= 180 sq fu`).
-fn filter_accidental_notch_pinholes(ref_contours: &mut Vec<Vec<kurbo::Point>>) {
-    if ref_contours.len() <= 1 {
-        return;
-    }
-    let mut concave_bays: Vec<kurbo::Point> = Vec::new();
-    for poly in ref_contours.iter() {
-        if signed_polygon_area(poly) <= 0.0 || poly.len() < 12 {
-            continue;
-        }
-        let resampled = resample_closed_ring(poly, 24);
-        let n = resampled.len();
-        let perim: f64 = (0..n)
-            .map(|i| resampled[i].distance(resampled[(i + 1) % n]))
-            .sum();
-        let avg_ds = (perim / n as f64).max(0.5);
-        let w = ((14.0 / avg_ds).round() as usize).clamp(2, (n / 8).max(2));
-        for k in 0..n {
-            let v_in = resampled[k] - resampled[(k + n - w) % n];
-            let v_out = resampled[(k + w) % n] - resampled[k];
-            if signed_turn_deg(v_in, v_out) <= -48.0 {
-                concave_bays.push(resampled[k]);
-            }
-        }
-    }
-    if concave_bays.is_empty() {
-        return;
-    }
-    ref_contours.retain(|poly| {
-        let area = signed_polygon_area(poly);
-        if area >= 0.0 || area.abs() >= 180.0 || poly.is_empty() {
-            return true;
-        }
-        let cx = poly.iter().map(|p| p.x).sum::<f64>() / poly.len() as f64;
-        let cy = poly.iter().map(|p| p.y).sum::<f64>() / poly.len() as f64;
-        let centroid = kurbo::Point::new(cx, cy);
-        !concave_bays
-            .iter()
-            .any(|&bay| centroid.distance(bay) <= 24.0)
-    });
 }
 
 /// Strip secondary ink components touching the left (`x == 0`) or right (`x == w - 1`) crop
@@ -7241,299 +5035,6 @@ fn strip_border_sliver_components(sub: &image::GrayImage, invert: bool) -> image
     out
 }
 
-/// First-principles economical smooth sub-pixel boundary fitter for `Organic` and `SmoothG2`
-/// traces (`smooth_keep_corner_deg >= 179.5`, non-`Chamfered`).
-fn trace_smooth_subpixel_contours(
-    sub: &image::GrayImage,
-    calibration: TraceCalibration,
-    downsample_x_correction: f64,
-    orig_fupp: f64,
-    x_reg: Option<HorizontalRegistration>,
-    profile: TraceProfile,
-    invert: bool,
-    quality: TraceQualityOptions,
-) -> Result<(Vec<DrawingContour>, Option<VerticalAffine>), String> {
-    use img2bez::image::imageops;
-    use kurbo::Point;
-
-    let ink_gray = orient_ink_gray(sub, invert);
-    let threshold = compute_ink_threshold(&ink_gray);
-    let (w_in, h_in) = ink_gray.dimensions();
-    let up: u32 = if w_in.max(h_in) < 384 && !quality.recover_valleys {
-        (384 / w_in.max(h_in)).clamp(2, 4)
-    } else {
-        1
-    };
-    let upscaled = if up > 1 {
-        imageops::resize(
-            &ink_gray,
-            w_in * up,
-            h_in * up,
-            imageops::FilterType::CatmullRom,
-        )
-    } else {
-        ink_gray
-    };
-    let sigma = if quality.recover_valleys {
-        0.55 * up as f32
-    } else if matches!(profile, TraceProfile::Clean) {
-        0.45 * up as f32
-    } else {
-        0.85 * up as f32
-    };
-    let blurred = imageops::blur(&upscaled, sigma);
-    let iso = f64::from(threshold) + 0.5;
-    let raw_loops = extract_marching_squares_loops(&blurred, iso);
-
-    let fupp_up = calibration.font_units_per_pixel / f64::from(up);
-    let baseline_y_up = calibration.pixel_baseline_y * f64::from(up);
-    let map_pt = |p: Point| -> Point {
-        let corrected_x = p.x * fupp_up * downsample_x_correction;
-        let fx = if let Some(reg) = x_reg {
-            let px_in_orig_crop = corrected_x / orig_fupp.max(1e-9);
-            reg.raw_left_fu
-                + (px_in_orig_crop - reg.restored_left_in_crop_px)
-                    * (reg.raw_width_fu / reg.restored_width_px.max(1e-6))
-        } else {
-            calibration.font_x_at_left + corrected_x
-        };
-        let fy = calibration.font_baseline_y + fupp_up * (baseline_y_up - p.y);
-        Point::new(fx, fy)
-    };
-
-    let all_font_loops: Vec<Vec<Point>> = raw_loops
-        .into_iter()
-        .map(|pts| pts.into_iter().map(map_pt).collect())
-        .collect();
-    if all_font_loops.is_empty() {
-        return Ok((Vec::new(), None));
-    }
-    let mut ref_contours: Vec<Vec<Point>> = all_font_loops
-        .iter()
-        .filter(|pts| {
-            let (x0, y0, x1, y1) = polygon_bbox(pts);
-            (x1 - x0) >= 4.0 && (y1 - y0) >= 4.0 && signed_polygon_area(pts).abs() >= 12.0
-        })
-        .cloned()
-        .collect();
-    if ref_contours.is_empty()
-        && let Some(largest) = all_font_loops.into_iter().max_by(|a, b| {
-            signed_polygon_area(a)
-                .abs()
-                .total_cmp(&signed_polygon_area(b).abs())
-        })
-    {
-        ref_contours.push(largest);
-    }
-    normalize_winding_by_depth(&mut ref_contours);
-    if !matches!(profile, TraceProfile::Clean) {
-        filter_accidental_notch_pinholes(&mut ref_contours);
-    }
-
-    let is_font_garden = quality.standard == crate::font::standard::DesignStandard::FontGarden;
-    let fine_step = if is_font_garden { 2.0 } else { 1.0 };
-    let is_clean = matches!(profile, TraceProfile::Clean);
-    let preserve_concave_corners = !matches!(quality.mode, TraceModeChoice::SmoothG2);
-    let max_disp = if is_clean { 1.2 } else { 2.2 };
-    let single_tol = if is_clean { 4.2 } else { 8.0 };
-    let sub_tol = if is_clean { 2.4 } else { 4.6 };
-    let straight_tol = if is_clean { 6.0 } else { 7.5 };
-    let internal_extrema_tol = if is_clean { 8.5 } else { 14.0 };
-
-    let mut contours: Vec<DrawingContour> = Vec::with_capacity(ref_contours.len());
-    let mut all_anchor_kinds: Vec<Vec<AnchorKind>> = Vec::with_capacity(ref_contours.len());
-    let mut kept_refs: Vec<Vec<Point>> = Vec::with_capacity(ref_contours.len());
-
-    for ref_poly in ref_contours {
-        let resampled = resample_closed_ring(&ref_poly, 24);
-        let smoothed = taubin_smooth_ring(&resampled, max_disp);
-        let tangents = compute_ring_tangents(&smoothed);
-        let anchors =
-            select_smooth_anchors(&smoothed, &tangents, is_clean, preserve_concave_corners);
-        if anchors.len() < 2 {
-            continue;
-        }
-        let n = smoothed.len();
-        let perim: f64 = (0..n)
-            .map(|i| smoothed[i].distance(smoothed[(i + 1) % n]))
-            .sum();
-
-        let mut fitted_segs: Vec<CubicSeg> = Vec::new();
-        let mut fitted_kinds: Vec<AnchorKind> = Vec::new();
-        let na = anchors.len();
-        for i in 0..na {
-            let a = anchors[i];
-            let b = anchors[(i + 1) % na];
-            let steps = if b.idx > a.idx {
-                b.idx - a.idx
-            } else {
-                n - a.idx + b.idx
-            };
-            let mut span_pts = Vec::with_capacity(steps + 1);
-            let mut span_tangents = Vec::with_capacity(steps + 1);
-            for s in 0..=steps {
-                let idx = (a.idx + s) % n;
-                span_pts.push(smoothed[idx]);
-                span_tangents.push(tangents[idx]);
-            }
-            if let Some(seg) = fit_single_cubic_span(
-                a,
-                b,
-                &span_pts,
-                &span_tangents,
-                fine_step,
-                single_tol,
-                straight_tol,
-            ) {
-                fitted_segs.push(seg);
-                fitted_kinds.push(a.kind);
-            } else {
-                for (seg, kind) in fit_span_with_kurbo_simplify(
-                    a,
-                    b,
-                    &span_pts,
-                    &span_tangents,
-                    perim,
-                    fine_step,
-                    sub_tol,
-                ) {
-                    fitted_segs.push(seg);
-                    fitted_kinds.push(kind);
-                }
-            }
-        }
-        if fitted_segs.len() >= 2 {
-            // Subdivide missing H/V extrema in lockstep with `fitted_kinds`, guarding against
-            // baking overshooting Bezier loops into bogus reversed Extremum nodes.
-            {
-                use kurbo::{CubicBez, ParamCurve as _, ParamCurveExtrema as _};
-                let (gx0, gy0, gx1, gy1) =
-                    polygon_bbox(&fitted_segs.iter().map(|s| s.p0).collect::<Vec<_>>());
-                let max_segs = fitted_segs.len().saturating_mul(3).saturating_add(8);
-                let boundary_guard = single_tol.max(6.0);
-                let mut idx = 0;
-                while idx < fitted_segs.len() && fitted_segs.len() < max_segs {
-                    let seg = fitted_segs[idx];
-                    let bez = CubicBez::new(seg.p0, seg.h1, seg.h2, seg.p3);
-                    let min_x = seg.p0.x.min(seg.p3.x);
-                    let max_x = seg.p0.x.max(seg.p3.x);
-                    let min_y = seg.p0.y.min(seg.p3.y);
-                    let max_y = seg.p0.y.max(seg.p3.y);
-                    let mut saw_overshoot = false;
-                    let split = bez.extrema().into_iter().find_map(|t| {
-                        if !(0.06..=0.94).contains(&t) {
-                            return None;
-                        }
-                        let pt = bez.eval(t);
-                        let global_x = pt.x < gx0 - 2.0 || pt.x > gx1 + 2.0;
-                        let global_y = pt.y < gy0 - 2.0 || pt.y > gy1 + 2.0;
-                        let local_x = pt.x < min_x - internal_extrema_tol
-                            || pt.x > max_x + internal_extrema_tol;
-                        let local_y = pt.y < min_y - internal_extrema_tol
-                            || pt.y > max_y + internal_extrema_tol;
-                        if !(global_x || local_x || global_y || local_y) {
-                            return None;
-                        }
-                        // Reject overshoot extrema that leave the real ink boundary.
-                        if point_to_polyline_dist(pt, &smoothed, true) > boundary_guard {
-                            saw_overshoot = true;
-                            return None;
-                        }
-                        if seg.p0.distance(pt) < 18.0 || pt.distance(seg.p3) < 18.0 {
-                            return None;
-                        }
-                        if global_x || local_x {
-                            Some((t, AnchorKind::ExtremumX))
-                        } else {
-                            Some((t, AnchorKind::ExtremumY))
-                        }
-                    });
-                    if saw_overshoot {
-                        let chord = seg.p0.distance(seg.p3).max(fine_step * 3.0);
-                        let cap = chord * 0.35;
-                        let v1 = seg.h1 - seg.p0;
-                        let v2 = seg.p3 - seg.h2;
-                        if v1.hypot() > cap {
-                            fitted_segs[idx].h1 = seg.p0 + (v1 / v1.hypot()) * cap;
-                        }
-                        if v2.hypot() > cap {
-                            fitted_segs[idx].h2 = seg.p3 - (v2 / v2.hypot()) * cap;
-                        }
-                        idx += 1;
-                        continue;
-                    }
-                    if let Some((t, new_kind)) = split {
-                        let left = bez.subsegment(0.0..t);
-                        let right = bez.subsegment(t..1.0);
-                        fitted_segs[idx] = CubicSeg {
-                            p0: left.p0,
-                            h1: left.p1,
-                            h2: left.p2,
-                            p3: left.p3,
-                            start_smooth: seg.start_smooth,
-                            is_line: false,
-                        };
-                        fitted_segs.insert(
-                            idx + 1,
-                            CubicSeg {
-                                p0: right.p0,
-                                h1: right.p1,
-                                h2: right.p2,
-                                p3: right.p3,
-                                start_smooth: true,
-                                is_line: false,
-                            },
-                        );
-                        fitted_kinds.insert(idx + 1, new_kind);
-                        continue;
-                    }
-                    idx += 1;
-                }
-            }
-            contours.push(mixed_ring_to_contour(&fitted_segs));
-            all_anchor_kinds.push(fitted_kinds);
-            kept_refs.push(ref_poly);
-        }
-    }
-
-    let (metric_y_clamp, applied_v_aff) = if quality.snap_to_metrics {
-        let (clamp, v_aff) = register_contours_to_metric_bands(
-            &mut contours,
-            quality.target_x_height,
-            quality.target_cap_height,
-            is_font_garden,
-        );
-        if let Some(aff) = v_aff {
-            for ref_poly in &mut kept_refs {
-                for pt in ref_poly {
-                    pt.y = aff.new_min_y + (pt.y - aff.min_y) * aff.scale_y;
-                }
-            }
-        }
-        (clamp, v_aff)
-    } else {
-        ((None, None), None)
-    };
-
-    let relaxed: Vec<DrawingContour> = contours
-        .iter()
-        .zip(all_anchor_kinds.iter())
-        .zip(kept_refs.iter())
-        .map(|((contour, kinds), ref_poly)| {
-            relax_smooth_contour_on_grid(
-                contour,
-                kinds,
-                ref_poly,
-                fine_step,
-                metric_y_clamp,
-                profile,
-            )
-        })
-        .collect();
-
-    Ok((relaxed, applied_v_aff))
-}
-
 #[derive(Clone, Copy, Debug)]
 struct HorizontalRegistration {
     raw_left_fu: f64,
@@ -7631,80 +5132,80 @@ fn trace_cropped_subimage_registered(
 
     let is_font_garden = quality.standard == crate::font::standard::DesignStandard::FontGarden;
     let fine_step = if is_font_garden { 2.0 } else { 1.0 };
-    let use_smooth_subpixel_fitter = matches!(
-        quality.mode,
-        TraceModeChoice::Organic | TraceModeChoice::SmoothG2
-    ) && quality.smooth_keep_corner_deg >= 179.5
-        && quality.design_style != crate::font::standard::DesignStyle::Chamfered;
+    let true_em_height = (f64::from(height) * calibration.font_units_per_pixel).max(16.0);
 
-    let (contours, applied_v_aff) = if use_smooth_subpixel_fitter {
-        trace_smooth_subpixel_contours(
-            &sub,
-            calibration,
-            downsample_x_correction,
-            orig_fupp,
-            x_reg,
-            profile,
-            invert,
-            quality,
-        )?
+    let mut options = img2bez::TraceOptions::for_profile(profile.to_img2bez());
+    options.verbose = false;
+    options.invert = invert;
+    options.em_height = true_em_height;
+    options.cleanup_max_deviation = Some(4.5);
+    options.mode = match quality.mode {
+        TraceModeChoice::Organic => img2bez::TraceMode::Smooth,
+        TraceModeChoice::Balanced => img2bez::TraceMode::Default,
+        other => other.to_img2bez(),
+    };
+    if options.mode == img2bez::TraceMode::Smooth {
+        // Keep >= 85-degree corners un-ballooned inside img2bez so long straight stems never
+        // puff outward by 45-degree rotated handles; `prepare_mode_topology` then adds compact
+        // in-box corner fillets when `Organic` requests `smooth_keep_corner_deg >= 179.5`.
+        options.smooth_keep_corner_deg = quality.smooth_keep_corner_deg.clamp(15.0, 85.0);
+    }
+    if is_font_garden {
+        options.grid = 2;
+        options.structure_grid = 8;
     } else {
-        let true_em_height = (f64::from(height) * calibration.font_units_per_pixel).max(16.0);
-
-        let mut options = img2bez::TraceOptions::for_profile(profile.to_img2bez());
-        options.verbose = false;
-        options.invert = invert;
-        options.em_height = true_em_height;
-        options.cleanup_max_deviation = Some(4.5);
-        options.mode = match quality.mode {
-            TraceModeChoice::Organic | TraceModeChoice::Balanced => img2bez::TraceMode::Default,
-            other => other.to_img2bez(),
-        };
-        if is_font_garden {
-            options.grid = 2;
-            options.structure_grid = 8;
+        options.grid = i32::from(!quality.allow_off_grid_handles);
+        options.structure_grid = 0;
+    }
+    if quality.recover_valleys {
+        options.auto_pre_blur = false;
+        options.pre_blur = 0.65;
+        if upscale_factor > 1 {
+            options.min_contour_area = 25.0 * f64::from(upscale_factor * upscale_factor);
+        }
+    } else if matches!(profile, TraceProfile::Photo) {
+        options.auto_pre_blur = false;
+        let max_orig_dim = orig_cw.max(orig_ch);
+        if max_orig_dim < 180 {
+            // Low-res scan crop where img2bez internally 4x upscales: gentle 0.85 pre-blur
+            // recovers accurate 50%-ink counter/outer areas (~95%+ IoU) with compact extrema
+            // (~16-18 nodes on `8`), paired with tiny interior eyelet rescue below.
+            options.pre_blur = 0.85;
         } else {
-            options.grid = i32::from(!quality.allow_off_grid_handles);
-            options.structure_grid = 0;
+            // Medium/high-res scan or Nano Banana restored image: smooth 2-4 px AI diffusion
+            // edge wobble before iso-contour fitting.
+            options.pre_blur = (0.013 * f64::from(max_orig_dim)).clamp(2.4, 3.6);
         }
-        if quality.recover_valleys {
-            options.auto_pre_blur = false;
-            options.pre_blur = 0.65;
-            if upscale_factor > 1 {
-                options.min_contour_area = 25.0 * f64::from(upscale_factor * upscale_factor);
-            }
-        } else if matches!(profile, TraceProfile::Photo) {
-            // Gentle resolution-aware Gaussian de-texturing (`~1.4 px` after `img2bez`'s low-res
-            // 4x upscale) clears scan/paper grain without blurring shut 2-pixel decorative eyelets.
-            options.auto_pre_blur = false;
-            options.pre_blur =
-                (0.0038 * f64::from(orig_cw.max(orig_ch)).max(368.0)).clamp(1.35, 2.2);
-        }
+    }
 
-        let outline = img2bez::trace_gray(width, height, sub.into_raw(), &options)
-            .map_err(|error| format!("img2bez trace failed: {error}"))?;
-        let factor = (f64::from(height) * calibration.font_units_per_pixel) / true_em_height;
-        let vertical_offset = calibration.font_baseline_y
-            + calibration.font_units_per_pixel * (calibration.pixel_baseline_y - f64::from(height));
-        let run_grid_snap = matches!(
-            quality.mode,
-            TraceModeChoice::Organic | TraceModeChoice::Balanced
-        ) || (matches!(quality.mode, TraceModeChoice::SmoothG2)
-            && (!quality.allow_off_grid_handles || is_font_garden));
-        let round_immediately =
-            !run_grid_snap && (!quality.allow_off_grid_handles || is_font_garden);
-        let map_x = |raw_x: f64| -> f64 {
-            let corrected = raw_x * factor * downsample_x_correction;
-            if let Some(reg) = x_reg {
-                let px_in_orig_crop = corrected / orig_fupp.max(1e-9);
-                reg.raw_left_fu
-                    + (px_in_orig_crop - reg.restored_left_in_crop_px)
-                        * (reg.raw_width_fu / reg.restored_width_px.max(1e-6))
-            } else {
-                calibration.font_x_at_left + corrected
-            }
-        };
-        let mut contours = outline
+    let raw_gray = sub.into_raw();
+    let run_eyelet_rescue = options.pre_blur >= 2.2
+        || (matches!(profile, TraceProfile::Photo) && options.pre_blur >= 0.8);
+    let rescue_gray = run_eyelet_rescue.then(|| raw_gray.clone());
+    let outline = img2bez::trace_gray(width, height, raw_gray, &options)
+        .map_err(|error| format!("img2bez trace failed: {error}"))?;
+    let factor = (f64::from(height) * calibration.font_units_per_pixel) / true_em_height;
+    let vertical_offset = calibration.font_baseline_y
+        + calibration.font_units_per_pixel * (calibration.pixel_baseline_y - f64::from(height));
+    let run_grid_snap = matches!(
+        quality.mode,
+        TraceModeChoice::Organic | TraceModeChoice::Balanced
+    ) || (matches!(quality.mode, TraceModeChoice::SmoothG2)
+        && (!quality.allow_off_grid_handles || is_font_garden));
+    let round_immediately = !run_grid_snap && (!quality.allow_off_grid_handles || is_font_garden);
+    let map_x = |raw_x: f64| -> f64 {
+        let corrected = raw_x * factor * downsample_x_correction;
+        if let Some(reg) = x_reg {
+            let px_in_orig_crop = corrected / orig_fupp.max(1e-9);
+            reg.raw_left_fu
+                + (px_in_orig_crop - reg.restored_left_in_crop_px)
+                    * (reg.raw_width_fu / reg.restored_width_px.max(1e-6))
+        } else {
+            calibration.font_x_at_left + corrected
+        }
+    };
+    let convert_outline = |traced: img2bez::Outline| -> Vec<DrawingContour> {
+        let mut out = traced
             .contours
             .into_iter()
             .map(|contour| DrawingContour {
@@ -7738,9 +5239,8 @@ fn trace_cropped_subimage_registered(
                     .collect(),
             })
             .collect::<Vec<_>>();
-
         // Drop invalid `< 2`-on-curve degenerate dots emitted by raw bitmap tracing across all modes.
-        contours.retain(|contour| {
+        out.retain(|contour| {
             contour
                 .points
                 .iter()
@@ -7748,64 +5248,189 @@ fn trace_cropped_subimage_registered(
                 .count()
                 >= 2
         });
+        out
+    };
 
-        prepare_mode_topology(&mut contours, quality);
-        if matches!(
-            quality.mode,
-            TraceModeChoice::Organic | TraceModeChoice::Balanced | TraceModeChoice::SmoothG2
-        ) {
-            insert_missing_hv_extrema(&mut contours);
-        }
+    let mut contours = convert_outline(outline);
 
-        insert_missing_hv_extrema(&mut contours);
-
-        let (metric_y_clamp, v_aff) = if quality.snap_to_metrics {
-            register_contours_to_metric_bands(
-                &mut contours,
-                quality.target_x_height,
-                quality.target_cap_height,
-                is_font_garden,
-            )
-        } else {
-            ((None, None), None)
-        };
-
-        if run_grid_snap {
-            contours = snap_contours_preserving_img2bez(contours, quality, metric_y_clamp);
-            if quality.design_style == crate::font::standard::DesignStyle::Chamfered {
-                let chamfer_size = if is_font_garden { 16.0 } else { 14.0 };
-                contours = apply_dyadic_chamfers(contours, fine_step, chamfer_size);
-            }
-            // Drop only sub-pixel zero-area slivers (`< 4 u`) while keeping genuine decorative eyelets.
-            if contours.len() > 1 {
-                let kept: Vec<DrawingContour> = contours
+    // Tiny interior counter / eyelet rescue: strong de-wobble `pre_blur >= 2.2` smooths outer
+    // bowls cleanly but can blur shut or collapse tiny `<= 12 px` interior decorative eyelets.
+    // Drop any zero-area collapsed ghost contours before checking which holes were lost, then
+    // run a fast secondary `pre_blur = 0.9` pass and append any lost interior hole contour.
+    if let Some(rescue_bytes) = rescue_gray
+        && !contours.is_empty()
+    {
+        let sample_contour_poly = |contour: &DrawingContour| -> Vec<kurbo::Point> {
+            use kurbo::{CubicBez, ParamCurve as _};
+            let Some(segs) = contour_to_cubic_ring(contour) else {
+                return contour
+                    .points
                     .iter()
-                    .filter(|contour| {
-                        let (mut x0, mut y0, mut x1, mut y1) = (
-                            f64::INFINITY,
-                            f64::INFINITY,
-                            f64::NEG_INFINITY,
-                            f64::NEG_INFINITY,
-                        );
-                        for p in &contour.points {
-                            if p.kind != DrawingPointType::Offcurve {
-                                x0 = x0.min(p.x);
-                                y0 = y0.min(p.y);
-                                x1 = x1.max(p.x);
-                                y1 = y1.max(p.y);
-                            }
-                        }
-                        (x1 - x0) >= 4.0 && (y1 - y0) >= 4.0
-                    })
-                    .cloned()
+                    .filter(|p| p.kind != DrawingPointType::Offcurve)
+                    .map(|p| kurbo::Point::new(p.x, p.y))
                     .collect();
-                if !kept.is_empty() {
-                    contours = kept;
+            };
+            let mut pts = Vec::with_capacity(segs.len() * 8);
+            for seg in &segs {
+                if seg.is_line {
+                    pts.push(seg.p0);
+                } else {
+                    let bez = CubicBez::new(seg.p0, seg.h1, seg.h2, seg.p3);
+                    for step in 0..8_u32 {
+                        pts.push(bez.eval(f64::from(step) / 8.0));
+                    }
+                }
+            }
+            pts
+        };
+        if contours.len() > 1 {
+            let non_degenerate: Vec<DrawingContour> = contours
+                .iter()
+                .filter(|c| signed_polygon_area(&sample_contour_poly(c)).abs() >= 20.0)
+                .cloned()
+                .collect();
+            if !non_degenerate.is_empty() {
+                contours = non_degenerate;
+            }
+        }
+        let mut light_opts = img2bez::TraceOptions::for_profile(img2bez::Profile::Clean);
+        light_opts.verbose = false;
+        light_opts.invert = options.invert;
+        light_opts.em_height = options.em_height;
+        light_opts.mode = options.mode;
+        light_opts.smooth_keep_corner_deg = options.smooth_keep_corner_deg;
+        light_opts.grid = 0;
+        light_opts.structure_grid = 0;
+        light_opts.auto_pre_blur = false;
+        light_opts.pre_blur = if orig_cw.max(orig_ch) < 180 { 0.0 } else { 0.9 };
+        light_opts.min_contour_area = 4.0;
+        if let Ok(light_outline) = img2bez::trace_gray(width, height, rescue_bytes, &light_opts) {
+            let light_contours = convert_outline(light_outline);
+            let primary_polys: Vec<_> = contours
+                .iter()
+                .map(|c| {
+                    let poly = sample_contour_poly(c);
+                    let area = signed_polygon_area(&poly);
+                    let bbox = polygon_bbox(&poly);
+                    (poly, area, bbox)
+                })
+                .collect();
+            if let Some(&(_, max_area, _)) = primary_polys
+                .iter()
+                .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+                && max_area.abs() > 1e-6
+            {
+                let outer_sign = max_area.signum();
+                let primary_outers: Vec<&[kurbo::Point]> = primary_polys
+                    .iter()
+                    .filter(|(_, area, _)| area.signum() == outer_sign)
+                    .map(|(poly, _, _)| poly.as_slice())
+                    .collect();
+                let mut existing_hole_bboxes: Vec<(f64, f64, f64, f64)> = primary_polys
+                    .iter()
+                    .filter(|(_, area, _)| area.signum() != outer_sign)
+                    .map(|(_, _, bbox)| *bbox)
+                    .collect();
+                let bboxes_disjoint = |a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)| -> bool {
+                    a.2 < b.0 || b.2 < a.0 || a.3 < b.1 || b.3 < a.1
+                };
+                for cand in light_contours {
+                    let c_poly = sample_contour_poly(&cand);
+                    if c_poly.len() < 3 {
+                        continue;
+                    }
+                    let c_area = signed_polygon_area(&c_poly);
+                    if c_area.signum() == outer_sign || c_area.abs() < 120.0 {
+                        continue;
+                    }
+                    let cx = c_poly.iter().map(|p| p.x).sum::<f64>() / c_poly.len() as f64;
+                    let cy = c_poly.iter().map(|p| p.y).sum::<f64>() / c_poly.len() as f64;
+                    let centroid = kurbo::Point::new(cx, cy);
+                    let inside_outer = primary_outers
+                        .iter()
+                        .any(|outer| point_in_polygon(centroid, outer));
+                    if !inside_outer {
+                        continue;
+                    }
+                    let c_bbox = polygon_bbox(&c_poly);
+                    if existing_hole_bboxes
+                        .iter()
+                        .all(|&hb| bboxes_disjoint(c_bbox, hb))
+                    {
+                        existing_hole_bboxes.push(c_bbox);
+                        contours.push(cand);
+                    }
                 }
             }
         }
-        (contours, v_aff)
+    }
+
+    prepare_mode_topology(&mut contours, quality);
+    // For native `img2bez::TraceMode::Smooth`, preserve `img2bez`'s parsimonious extrema on
+    // normal contours while still splitting 2-node circles/eyelets into 4-extremum ovals.
+    if matches!(
+        quality.mode,
+        TraceModeChoice::Organic | TraceModeChoice::Balanced | TraceModeChoice::SmoothG2
+    ) {
+        if options.mode != img2bez::TraceMode::Smooth {
+            insert_missing_hv_extrema(&mut contours);
+        } else {
+            for contour in &mut contours {
+                let on_count = contour
+                    .points
+                    .iter()
+                    .filter(|p| p.kind != DrawingPointType::Offcurve)
+                    .count();
+                if on_count < 4 {
+                    insert_missing_hv_extrema(std::slice::from_mut(contour));
+                }
+            }
+        }
+    }
+
+    let (metric_y_clamp, applied_v_aff) = if quality.snap_to_metrics {
+        register_contours_to_metric_bands(
+            &mut contours,
+            quality.target_x_height,
+            quality.target_cap_height,
+            is_font_garden,
+        )
+    } else {
+        ((None, None), None)
     };
+
+    if run_grid_snap {
+        contours = snap_contours_preserving_img2bez(contours, quality, metric_y_clamp);
+        if quality.design_style == crate::font::standard::DesignStyle::Chamfered {
+            let chamfer_size = if is_font_garden { 16.0 } else { 14.0 };
+            contours = apply_dyadic_chamfers(contours, fine_step, chamfer_size);
+        }
+        // Drop only sub-pixel zero-area slivers (`< 4 u`) while keeping genuine decorative eyelets.
+        if contours.len() > 1 {
+            let kept: Vec<DrawingContour> = contours
+                .iter()
+                .filter(|contour| {
+                    let (mut x0, mut y0, mut x1, mut y1) = (
+                        f64::INFINITY,
+                        f64::INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    );
+                    for p in &contour.points {
+                        x0 = x0.min(p.x);
+                        y0 = y0.min(p.y);
+                        x1 = x1.max(p.x);
+                        y1 = y1.max(p.y);
+                    }
+                    (x1 - x0) >= 4.0 && (y1 - y0) >= 4.0
+                })
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                contours = kept;
+            }
+        }
+    }
 
     let generated = contours.iter().map(Into::into).collect::<Vec<_>>();
     crate::font::generated::validate_contours(&generated)
@@ -8363,7 +5988,7 @@ pub fn trace_specimen_crop_draft(
         let (contours, mut returned_restored_cal, v_aff) = trace_cropped_subimage_registered(
             rsub.clone(),
             rcal,
-            TraceProfile::Clean,
+            options.profile,
             options.invert,
             restored_quality,
             Some(x_reg),
@@ -9675,6 +7300,393 @@ mod draft_tests {
         assert!(
             twisted_audit.magic_triangle_violation_count >= 1,
             "twisted B ear loop must trigger magic_triangle_violation_count >= 1: {twisted_audit:?}"
+        );
+    }
+
+    #[test]
+    fn parsimony_audit_flags_excess_quadrant_and_flat_ripple_nodes_on_lumpy_contours() {
+        use kurbo::{CubicBez, ParamCurve as _, Point};
+
+        let kappa = 0.552_284_749_8_f64;
+        let rx = 200.0;
+        let ry = 300.0;
+        let kx = rx * kappa;
+        let ky = ry * kappa;
+        let cx = 300.0;
+        let cy = 400.0;
+
+        // 1. Clean 4-extremum oval (N -> W -> S -> E -> N).
+        let clean_oval = vec![DrawingContour {
+            points: vec![
+                DrawingPoint {
+                    x: cx,
+                    y: cy + ry,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: cx - kx,
+                    y: cy + ry,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx - rx,
+                    y: cy + ky,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx - rx,
+                    y: cy,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: cx - rx,
+                    y: cy - ky,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx - kx,
+                    y: cy - ry,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx,
+                    y: cy - ry,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: cx + kx,
+                    y: cy - ry,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx + rx,
+                    y: cy - ky,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx + rx,
+                    y: cy,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: cx + rx,
+                    y: cy + ky,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx + kx,
+                    y: cy + ry,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+            ],
+        }];
+        let clean_audit = audit_drawing_contours(&clean_oval);
+        assert_eq!(clean_audit.excess_quadrant_node_count, 0, "{clean_audit:?}");
+        assert_eq!(clean_audit.flat_ripple_node_count, 0, "{clean_audit:?}");
+
+        // 2. Lumpy 3-node quarter-oval: subdivide the NW quadrant cubic into 3 monotonic pieces
+        //    (inserting 2 unnecessary intermediate smooth slope nodes inside one convex arch).
+        let nw = CubicBez::new(
+            Point::new(cx, cy + ry),
+            Point::new(cx - kx, cy + ry),
+            Point::new(cx - rx, cy + ky),
+            Point::new(cx - rx, cy),
+        );
+        let q1 = nw.subsegment(0.0..0.33);
+        let q2 = nw.subsegment(0.33..0.67);
+        let q3 = nw.subsegment(0.67..1.0);
+        let lumpy_oval = vec![DrawingContour {
+            points: vec![
+                DrawingPoint {
+                    x: q1.p0.x,
+                    y: q1.p0.y,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: q1.p1.x,
+                    y: q1.p1.y,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: q1.p2.x,
+                    y: q1.p2.y,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: q2.p0.x,
+                    y: q2.p0.y,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: q2.p1.x,
+                    y: q2.p1.y,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: q2.p2.x,
+                    y: q2.p2.y,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: q3.p0.x,
+                    y: q3.p0.y,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: q3.p1.x,
+                    y: q3.p1.y,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: q3.p2.x,
+                    y: q3.p2.y,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx - rx,
+                    y: cy,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: cx - rx,
+                    y: cy - ky,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx - kx,
+                    y: cy - ry,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx,
+                    y: cy - ry,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: cx + kx,
+                    y: cy - ry,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx + rx,
+                    y: cy - ky,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx + rx,
+                    y: cy,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: cx + rx,
+                    y: cy + ky,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: cx + kx,
+                    y: cy + ry,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+            ],
+        }];
+        let lumpy_audit = audit_drawing_contours(&lumpy_oval);
+        assert!(
+            lumpy_audit.excess_quadrant_node_count >= 1,
+            "3-node quarter-oval must report excess_quadrant_node_count >= 1: {lumpy_audit:?}"
+        );
+
+        // 3. Flat baseline ripple: three consecutive smooth nodes undulating within <= 10 u near min_y.
+        let ripple = vec![DrawingContour {
+            points: vec![
+                DrawingPoint {
+                    x: 80.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: 130.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 170.0,
+                    y: 6.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 220.0,
+                    y: 6.0,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: 270.0,
+                    y: 6.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 310.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 360.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: 420.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 420.0,
+                    y: 500.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 220.0,
+                    y: 500.0,
+                    kind: DrawingPointType::Curve,
+                    smooth: true,
+                },
+                DrawingPoint {
+                    x: 20.0,
+                    y: 500.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+                DrawingPoint {
+                    x: 20.0,
+                    y: 0.0,
+                    kind: DrawingPointType::Offcurve,
+                    smooth: false,
+                },
+            ],
+        }];
+        let ripple_audit = audit_drawing_contours(&ripple);
+        assert!(
+            ripple_audit.flat_ripple_node_count >= 1,
+            "rippled baseline must report flat_ripple_node_count >= 1: {ripple_audit:?}"
+        );
+    }
+
+    #[test]
+    fn high_res_photo_trace_rescues_tiny_interior_eyelet_while_keeping_compact_bowls() {
+        // High-res 360x400 synthetic `B`-like render (>= 180 px, triggers strong de-wobble
+        // `pre_blur >= 2.4` plus fast secondary `pre_blur = 0.9` eyelet rescue) with a tiny
+        // 8x8 upper-left decorative eyelet alongside the main lower counter.
+        let mut img = image::GrayImage::from_pixel(360, 400, image::Luma([255_u8]));
+        for y in 40..360_u32 {
+            for x in 55..135_u32 {
+                img.put_pixel(x, y, image::Luma([0_u8]));
+            }
+        }
+        for y in 40..205_u32 {
+            for x in 115..295_u32 {
+                let dx = (f64::from(x) - 175.0) / 115.0;
+                let dy = (f64::from(y) - 122.0) / 82.0;
+                if dx * dx + dy * dy <= 1.0 {
+                    img.put_pixel(x, y, image::Luma([0_u8]));
+                }
+            }
+        }
+        for y in 190..360_u32 {
+            for x in 115..315_u32 {
+                let dx = (f64::from(x) - 185.0) / 128.0;
+                let dy = (f64::from(y) - 275.0) / 85.0;
+                if dx * dx + dy * dy <= 1.0 {
+                    img.put_pixel(x, y, image::Luma([0_u8]));
+                }
+            }
+        }
+        // Main lower bowl counter.
+        for y in 230..320_u32 {
+            for x in 135..245_u32 {
+                let dx = (f64::from(x) - 190.0) / 50.0;
+                let dy = (f64::from(y) - 275.0) / 40.0;
+                if dx * dx + dy * dy <= 1.0 {
+                    img.put_pixel(x, y, image::Luma([255_u8]));
+                }
+            }
+        }
+        // Tiny 16x16 (~36 fu, ~5% of cap height) upper decorative eyelet that strong
+        // `pre_blur = 3.6` shrinks/collapses while the secondary `pre_blur = 0.9` rescue pass
+        // recovers it cleanly as a 4-node oval (`abs_area >= 120.0`).
+        for y in 112..128_u32 {
+            for x in 172..188_u32 {
+                img.put_pixel(x, y, image::Luma([255_u8]));
+            }
+        }
+        let mut png = Vec::new();
+        img.write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+            .expect("encode high-res B png");
+
+        let draft = trace_specimen_crop_draft(
+            &png,
+            "B",
+            &SpecimenCropOptions {
+                crop_px: [0, 0, 360, 400],
+                pixel_baseline_y_in_sheet: 360.0,
+                px_per_upm: 320.0 / 720.0,
+                lsb: 48.0,
+                rsb: 48.0,
+                ..Default::default()
+            },
+        )
+        .expect("trace high-res B");
+
+        assert_eq!(
+            draft.contours.len(),
+            3,
+            "expected outer + lower counter + rescued tiny upper eyelet, got {}",
+            draft.contours.len()
+        );
+        assert_eq!(draft.curve_audit.kink_count, 0);
+        assert_eq!(draft.curve_audit.self_intersection_count, 0);
+        assert_eq!(draft.curve_audit.magic_triangle_violation_count, 0);
+        assert!(
+            draft.curve_audit.on_curve_count <= 26,
+            "expected parsimonious native img2bez node count on high-res B (<= 26), got {}",
+            draft.curve_audit.on_curve_count
         );
     }
 }

@@ -246,7 +246,9 @@ pub fn analyze_project_font(
     let mut glyphs_with_bunched = 0_usize;
     let mut glyphs_with_self_intersections = 0_usize;
     let mut glyphs_with_magic_triangle = 0_usize;
-    let mut handle_issues = Vec::<(usize, usize, usize, usize, String)>::new();
+    let mut glyphs_with_excess_quadrant_nodes = 0_usize;
+    let mut glyphs_with_flat_ripple_nodes = 0_usize;
+    let mut handle_issues = Vec::<(usize, usize, usize, usize, usize, usize, String)>::new();
     let mut glyphs_with_underlay = 0_usize;
     let mut underlay_mismatches = Vec::<UnderlayMismatchSummary>::new();
     let mut stems = [Vec::<(i64, String)>::new(), Vec::new(), Vec::new()];
@@ -306,6 +308,8 @@ pub fn analyze_project_font(
         let bunched = count(&["handle_health", "bunched_count"]);
         let self_intersections = count(&["handle_health", "self_intersection_count"]);
         let magic_triangle = count(&["handle_health", "magic_triangle_violation_count"]);
+        let excess_quadrant = count(&["handle_health", "excess_quadrant_node_count"]);
+        let flat_ripple = count(&["handle_health", "flat_ripple_node_count"]);
         if collapsed > 0 {
             glyphs_with_collapsed += 1;
         }
@@ -318,12 +322,22 @@ pub fn analyze_project_font(
         if magic_triangle > 0 {
             glyphs_with_magic_triangle += 1;
         }
-        if collapsed + bunched + self_intersections + magic_triangle > 0 {
+        if excess_quadrant > 0 {
+            glyphs_with_excess_quadrant_nodes += 1;
+        }
+        if flat_ripple > 0 {
+            glyphs_with_flat_ripple_nodes += 1;
+        }
+        if collapsed + bunched + self_intersections + magic_triangle + excess_quadrant + flat_ripple
+            > 0
+        {
             handle_issues.push((
                 self_intersections,
                 magic_triangle,
                 collapsed,
                 bunched,
+                excess_quadrant,
+                flat_ripple,
                 name.to_owned(),
             ));
         }
@@ -376,10 +390,10 @@ pub fn analyze_project_font(
     joins.sort_by(|a, b| (b.0 + b.1).cmp(&(a.0 + a.1)).then_with(|| a.2.cmp(&b.2)));
     handle_issues.sort_by(|a, b| {
         b.0.cmp(&a.0)
-            .then_with(|| (b.1 + b.2 + b.3).cmp(&(a.1 + a.2 + a.3)))
+            .then_with(|| (b.1 + b.2 + b.3 + b.4 + b.5).cmp(&(a.1 + a.2 + a.3 + a.4 + a.5)))
             .then_with(|| b.1.cmp(&a.1))
             .then_with(|| b.2.cmp(&a.2))
-            .then_with(|| a.4.cmp(&b.4))
+            .then_with(|| a.6.cmp(&b.6))
     });
     underlay_mismatches.sort_by(|a, b| {
         b.max_boundary_error_units
@@ -457,13 +471,17 @@ pub fn analyze_project_font(
             "glyphs_with_magic_triangle_violations": glyphs_with_magic_triangle,
             "glyphs_with_collapsed_handles": glyphs_with_collapsed,
             "glyphs_with_bunched_nodes": glyphs_with_bunched,
-            "worst": handle_issues.iter().take(limit).map(|(sx, mt, collapsed, bunched, name)| {
+            "glyphs_with_excess_quadrant_nodes": glyphs_with_excess_quadrant_nodes,
+            "glyphs_with_flat_ripple_nodes": glyphs_with_flat_ripple_nodes,
+            "worst": handle_issues.iter().take(limit).map(|(sx, mt, collapsed, bunched, excess, ripple, name)| {
                 json!({
                     "glyph": name,
                     "self_intersections": sx,
                     "magic_triangle_violations": mt,
                     "collapsed_handles": collapsed,
                     "bunched_smooth_nodes": bunched,
+                    "excess_quadrant_nodes": excess,
+                    "flat_ripple_nodes": ripple,
                 })
             }).collect::<Vec<_>>(),
         },
@@ -682,6 +700,19 @@ struct MagicTriangleViolation {
     reason: &'static str,
 }
 
+struct ExcessQuadrantNode {
+    contour: usize,
+    segment: usize,
+    at: Point,
+}
+
+struct FlatRippleNode {
+    contour: usize,
+    segment: usize,
+    at: Point,
+    band: &'static str,
+}
+
 struct UnderlayMismatchSummary {
     glyph: String,
     iou_permille: u64,
@@ -867,6 +898,8 @@ fn analyze_handle_health(cubics: &[Vec<curve::Cubic>]) -> Value {
     let mut bunched = Vec::<BunchedSmoothNode>::new();
     let mut self_intersections = Vec::<SelfIntersection>::new();
     let mut magic_violations = Vec::<MagicTriangleViolation>::new();
+    let mut excess_quadrant_nodes = Vec::<ExcessQuadrantNode>::new();
+    let mut flat_ripple_nodes = Vec::<FlatRippleNode>::new();
 
     for (contour_idx, segments) in cubics.iter().enumerate() {
         let n = segments.len();
@@ -1048,6 +1081,110 @@ fn analyze_handle_health(cubics: &[Vec<curve::Cubic>]) -> Value {
                     });
                 }
             }
+
+            // Excess quadrant node: smooth non-extremum node where both adjacent curves move
+            // monotonically in the same (sign(dx), sign(dy)) quadrant without an inflection.
+            if joined_prev && seg.start_smooth && !prev.straight && !seg.straight {
+                let p = seg.p0;
+                let c_in = p - prev.p0;
+                let c_out = seg.p3 - p;
+                let same_quadrant = c_in.x * c_out.x > 0.0
+                    && c_in.y * c_out.y > 0.0
+                    && c_in.x.abs() >= 1.0
+                    && c_out.x.abs() >= 1.0
+                    && c_in.y.abs() >= 1.0
+                    && c_out.y.abs() >= 1.0;
+                if same_quadrant {
+                    let d_in = p - prev.p2;
+                    let d_out = seg.p1 - p;
+                    let l_in = d_in.hypot();
+                    let l_out = d_out.hypot();
+                    let avg = if l_in > 1e-6 && l_out > 1e-6 {
+                        d_in / l_in + d_out / l_out
+                    } else {
+                        c_in + c_out
+                    };
+                    let hv_tol_tan = 8.0_f64.to_radians().tan();
+                    let near_hv = avg.x.abs() <= avg.y.abs() * hv_tol_tan
+                        || avg.y.abs() <= avg.x.abs() * hv_tol_tan;
+                    let k_in = curve::curvature_end(prev.p0, prev.p1, prev.p2, prev.p3);
+                    let k_out = curve::curvature_start(seg.p0, seg.p1, seg.p2, seg.p3);
+                    let same_curvature_sign =
+                        k_in * k_out > 0.0 && k_in.abs() >= 1e-5 && k_out.abs() >= 1e-5;
+                    if !near_hv && same_curvature_sign {
+                        excess_quadrant_nodes.push(ExcessQuadrantNode {
+                            contour: contour_idx,
+                            segment: seg_idx,
+                            at: p,
+                        });
+                    }
+                }
+            }
+
+            // Flat-ripple node: consecutive smooth on-curve nodes within <= 10.0 u in Y near
+            // min_y / max_y (or <= 6.0 u in X near min_x / max_x) creating baseline/top/stem ripples.
+            if n >= 4 && seg.start_smooth && bbox.width() >= 20.0 && bbox.height() >= 20.0 {
+                let p_prev = prev.p0;
+                let p = seg.p0;
+                let p_next = seg.p3;
+                let is_band_ripple = |val_prev: f64,
+                                      val: f64,
+                                      val_next: f64,
+                                      h1_val: f64,
+                                      h2_val: f64,
+                                      in_band: fn(f64, f64, f64) -> bool,
+                                      limit: f64,
+                                      tol: f64|
+                 -> bool {
+                    if !in_band(val, limit, tol) {
+                        return false;
+                    }
+                    let triple_in_band = joined_prev
+                        && joined_next
+                        && prev.start_smooth
+                        && next.start_smooth
+                        && in_band(val_prev, limit, tol)
+                        && in_band(val_next, limit, tol);
+                    let wobbly_pair = joined_next
+                        && next.start_smooth
+                        && !seg.straight
+                        && in_band(val_next, limit, tol)
+                        && (val - val_next).abs() <= tol
+                        && ((val - val_next).abs() > 0.5
+                            || (h1_val - val).abs() > 0.5
+                            || (h2_val - val_next).abs() > 0.5);
+                    triple_in_band || wobbly_pair
+                };
+                let near_lo = |v: f64, lo: f64, tol: f64| v <= lo + tol;
+                let near_hi = |v: f64, hi: f64, tol: f64| v >= hi - tol;
+                let band = if is_band_ripple(
+                    p_prev.y, p.y, p_next.y, seg.p1.y, seg.p2.y, near_lo, bbox.y0, 10.0,
+                ) {
+                    Some("bottom")
+                } else if is_band_ripple(
+                    p_prev.y, p.y, p_next.y, seg.p1.y, seg.p2.y, near_hi, bbox.y1, 10.0,
+                ) {
+                    Some("top")
+                } else if is_band_ripple(
+                    p_prev.x, p.x, p_next.x, seg.p1.x, seg.p2.x, near_lo, bbox.x0, 6.0,
+                ) {
+                    Some("left")
+                } else if is_band_ripple(
+                    p_prev.x, p.x, p_next.x, seg.p1.x, seg.p2.x, near_hi, bbox.x1, 6.0,
+                ) {
+                    Some("right")
+                } else {
+                    None
+                };
+                if let Some(band) = band {
+                    flat_ripple_nodes.push(FlatRippleNode {
+                        contour: contour_idx,
+                        segment: seg_idx,
+                        at: p,
+                        band,
+                    });
+                }
+            }
         }
     }
 
@@ -1076,11 +1213,19 @@ fn analyze_handle_health(cubics: &[Vec<curve::Cubic>]) -> Value {
     let magic_triangle_violation_count = magic_violations.len();
     magic_violations.truncate(MAX_HANDLE_HEALTH_ENTRIES);
 
+    let excess_quadrant_node_count = excess_quadrant_nodes.len();
+    excess_quadrant_nodes.truncate(MAX_HANDLE_HEALTH_ENTRIES);
+
+    let flat_ripple_node_count = flat_ripple_nodes.len();
+    flat_ripple_nodes.truncate(MAX_HANDLE_HEALTH_ENTRIES);
+
     json!({
         "self_intersection_count": self_intersection_count,
         "magic_triangle_violation_count": magic_triangle_violation_count,
         "collapsed_count": collapsed_count,
         "bunched_count": bunched_count,
+        "excess_quadrant_node_count": excess_quadrant_node_count,
+        "flat_ripple_node_count": flat_ripple_node_count,
         "self_intersections": self_intersections.iter().map(|entry| {
             json!({
                 "contour": entry.contour,
@@ -1114,6 +1259,21 @@ fn analyze_handle_health(cubics: &[Vec<curve::Cubic>]) -> Value {
                 "from": [entry.from.x, entry.from.y],
                 "to": [entry.to.x, entry.to.y],
                 "chord": round_1(entry.chord),
+            })
+        }).collect::<Vec<_>>(),
+        "excess_quadrant_nodes": excess_quadrant_nodes.iter().map(|entry| {
+            json!({
+                "contour": entry.contour,
+                "segment": entry.segment,
+                "at": [round_1(entry.at.x), round_1(entry.at.y)],
+            })
+        }).collect::<Vec<_>>(),
+        "flat_ripple_nodes": flat_ripple_nodes.iter().map(|entry| {
+            json!({
+                "contour": entry.contour,
+                "segment": entry.segment,
+                "at": [round_1(entry.at.x), round_1(entry.at.y)],
+                "band": entry.band,
             })
         }).collect::<Vec<_>>(),
     })
@@ -2084,6 +2244,129 @@ mod tests {
         assert_eq!(
             clean_report["handle_health"]["magic_triangle_violation_count"].as_u64(),
             Some(0)
+        );
+        assert_eq!(
+            clean_report["handle_health"]["excess_quadrant_node_count"].as_u64(),
+            Some(0)
+        );
+        assert_eq!(
+            clean_report["handle_health"]["flat_ripple_node_count"].as_u64(),
+            Some(0)
+        );
+    }
+
+    #[test]
+    fn handle_health_flags_excess_quadrant_nodes_and_clean_oval_reports_zero() {
+        use kurbo::ParamCurve as _;
+
+        let mut project = Project::load(&fonts::designspace()).expect("the designspace loads");
+        let source = project.document_sources().next().unwrap().id();
+        let default = project.document_source(source).unwrap().default_layer();
+
+        let kappa = 0.552_284_749_8_f64;
+        let rx = 200.0;
+        let ry = 300.0;
+        let kx = rx * kappa;
+        let ky = ry * kappa;
+        let cx = 300.0;
+        let cy = 400.0;
+
+        // Clean 4-extremum oval must report 0 excess quadrant nodes and 0 flat ripple nodes.
+        let clean_oval = cubic_contour(&[
+            (
+                Point::new(cx - kx, cy + ry),
+                Point::new(cx - rx, cy + ky),
+                Point::new(cx - rx, cy),
+            ),
+            (
+                Point::new(cx - rx, cy - ky),
+                Point::new(cx - kx, cy - ry),
+                Point::new(cx, cy - ry),
+            ),
+            (
+                Point::new(cx + kx, cy - ry),
+                Point::new(cx + rx, cy - ky),
+                Point::new(cx + rx, cy),
+            ),
+            (
+                Point::new(cx + rx, cy + ky),
+                Point::new(cx + kx, cy + ry),
+                Point::new(cx, cy + ry),
+            ),
+        ]);
+        project
+            .edit_document_layer("O", &default, |draft| {
+                draft.replace_generated_contours(&[clean_oval])?;
+                Ok(())
+            })
+            .expect("install clean oval");
+        let clean_report =
+            analyze_project_glyph(&project, source, "O", None).expect("analyze clean oval");
+        assert_eq!(
+            clean_report["handle_health"]["excess_quadrant_node_count"].as_u64(),
+            Some(0),
+            "{clean_report}"
+        );
+        assert_eq!(
+            clean_report["handle_health"]["flat_ripple_node_count"].as_u64(),
+            Some(0),
+            "{clean_report}"
+        );
+
+        // Lumpy 3-node quarter-oval (NW quadrant split into 3 monotonic cubics).
+        let nw = CubicBez::new(
+            Point::new(cx, cy + ry),
+            Point::new(cx - kx, cy + ry),
+            Point::new(cx - rx, cy + ky),
+            Point::new(cx - rx, cy),
+        );
+        let q1 = nw.subsegment(0.0..0.33);
+        let q2 = nw.subsegment(0.33..0.67);
+        let q3 = nw.subsegment(0.67..1.0);
+        let lumpy_oval = cubic_contour(&[
+            (q1.p1, q1.p2, q1.p3),
+            (q2.p1, q2.p2, q2.p3),
+            (q3.p1, q3.p2, q3.p3),
+            (
+                Point::new(cx - rx, cy - ky),
+                Point::new(cx - kx, cy - ry),
+                Point::new(cx, cy - ry),
+            ),
+            (
+                Point::new(cx + kx, cy - ry),
+                Point::new(cx + rx, cy - ky),
+                Point::new(cx + rx, cy),
+            ),
+            (
+                Point::new(cx + rx, cy + ky),
+                Point::new(cx + kx, cy + ry),
+                Point::new(cx, cy + ry),
+            ),
+        ]);
+        project
+            .edit_document_layer("O", &default, |draft| {
+                draft.replace_generated_contours(&[lumpy_oval])?;
+                Ok(())
+            })
+            .expect("install lumpy oval");
+        let lumpy_report =
+            analyze_project_glyph(&project, source, "O", None).expect("analyze lumpy oval");
+        assert!(
+            lumpy_report["handle_health"]["excess_quadrant_node_count"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "lumpy 3-node quarter-oval must report excess_quadrant_node_count >= 1: {}",
+            lumpy_report["handle_health"]
+        );
+        let font_audit = analyze_project_font(&project, source, 10).expect("audit font");
+        assert!(
+            font_audit["handle_health"]["glyphs_with_excess_quadrant_nodes"]
+                .as_u64()
+                .unwrap_or(0)
+                >= 1,
+            "font audit must aggregate glyphs_with_excess_quadrant_nodes: {}",
+            font_audit["handle_health"]
         );
     }
 }
