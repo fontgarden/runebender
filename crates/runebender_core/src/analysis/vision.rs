@@ -360,6 +360,7 @@ pub fn scene<'a>(
         occupied: vec![],
     };
     let mut transforms = Vec::new();
+    let mut underlays = Vec::new();
     for group in 0..groups {
         let range = if reading {
             0..drawings.len()
@@ -421,6 +422,19 @@ pub fn scene<'a>(
                 base
             };
             let current = translate * affine;
+            if options.annotate.contains(&Annotation::Underlay)
+                && let Some(layer_image) = drawing.layer.image()
+                && let Some(bytes) = project.document_source_image(source, layer_image.file_name())
+            {
+                use base64::Engine as _;
+
+                let image_to_scene = current * layer_image.transform();
+                underlays.push(json!({
+                    "cell": [inspected.x0, inspected.y0, inspected.x1, inspected.y1],
+                    "image_to_scene": image_to_scene.as_coeffs(),
+                    "bytes_base64": base64::engine::general_purpose::STANDARD.encode(bytes.as_ref()),
+                }));
+            }
             let ink = if options.compare_overlay.is_some() {
                 proof::CURRENT
             } else {
@@ -492,7 +506,12 @@ pub fn scene<'a>(
     if page.paths.len() > 4096 || page.labels.len() > 512 {
         return Err("proof exceeds the renderer limit; request fewer glyphs or annotations".into());
     }
-    Ok(json!({"version":1,"width":width,"height":height,"paths":page.paths,"labels":page.labels}))
+    let mut result =
+        json!({"version":1,"width":width,"height":height,"paths":page.paths,"labels":page.labels});
+    if !underlays.is_empty() {
+        result["underlays"] = Value::Array(underlays);
+    }
+    Ok(result)
 }
 
 fn read_drawing<'a>(
@@ -691,5 +710,128 @@ mod tests {
             assert_ne!(png, previous);
             previous = png;
         }
+    }
+
+    #[test]
+    fn underlay_annotation_renders_smooth_grayscale_with_exact_vertical_orientation() {
+        let mut project = Project::load(&crate::testing::fonts::regular_ufo()).unwrap();
+        let source = project.source_id(0).unwrap();
+        let layer = project.document_source(source).unwrap().default_layer();
+
+        // Build a 20x20 RGBA test image:
+        // - Top-left (u < 10, v < 10): solid black (0)
+        // - Top-right (u >= 10, v < 10): smooth mid-gray (128)
+        // - Bottom half (v >= 10): pure white (255)
+        let mut img = image::RgbaImage::new(20, 20);
+        for v in 0..20 {
+            for u in 0..20 {
+                let luma = if v >= 10 {
+                    255
+                } else if u < 10 {
+                    0
+                } else {
+                    128
+                };
+                img.put_pixel(u, v, image::Rgba([luma, luma, luma, 255]));
+            }
+        }
+        let mut png_bytes = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+
+        let file_name = std::path::PathBuf::from("underlay-orientation-test.png");
+        project
+            .install_document_source_image(source, file_name.clone(), png_bytes)
+            .unwrap();
+        // Place the 20x20 image over x=[0, 600], y=[0, 700] in UFO y-up coordinates.
+        let image_transform = Affine::new([30.0, 0.0, 0.0, 35.0, 0.0, 0.0]);
+        let layer_image = crate::font::LayerImage::new(file_name, None, image_transform).unwrap();
+        project
+            .edit_document_layer("space", &layer, |draft| {
+                draft.set_width(600.0)?;
+                draft.set_image(Some(layer_image));
+                Ok(())
+            })
+            .unwrap();
+
+        let plain_scene = scene(
+            &project,
+            source,
+            None,
+            None,
+            Subject::Glyphs(&["space".into()]),
+            &VisionOptions {
+                annotate: vec![Annotation::Metrics],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(plain_scene.get("underlays").is_none());
+
+        let underlay_scene = scene(
+            &project,
+            source,
+            None,
+            None,
+            Subject::Glyphs(&["space".into()]),
+            &VisionOptions {
+                annotate: vec![Annotation::Underlay],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let underlays = underlay_scene["underlays"].as_array().unwrap();
+        assert_eq!(underlays.len(), 1);
+        let coeffs: [f64; 6] = underlays[0]["image_to_scene"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_f64().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let image_to_scene = Affine::new(coeffs);
+
+        let png = crate::formats::designbot::render(&underlay_scene, false).unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(
+            png,
+            crate::formats::designbot::render(&underlay_scene, false).unwrap(),
+            "underlay proofs must be deterministic"
+        );
+
+        let rendered = image::load_from_memory(&png).unwrap().to_rgba8();
+        let scene_h = underlay_scene["height"].as_f64().unwrap();
+        let sample_at_ufo = |ix: f64, iy: f64| {
+            let scene_pt = image_to_scene * Point::new(ix, iy);
+            let px = scene_pt.x.floor() as u32;
+            let py = (scene_h - scene_pt.y).floor() as u32;
+            let [r, g, b, _] = rendered.get_pixel(px, py).0;
+            (u16::from(r) + u16::from(g) + u16::from(b)) / 3
+        };
+        // In UFO image coordinates (y-up): iy=15 is in the TOP half (v=5), iy=5 is in the BOTTOM half (v=15).
+        let top_left = sample_at_ufo(5.0, 15.0);
+        let top_right = sample_at_ufo(15.0, 15.0);
+        let bottom = sample_at_ufo(5.0, 5.0);
+
+        assert!(
+            top_left < top_right && top_right < bottom,
+            "expected smooth grayscale top_left ({top_left}) < top_right ({top_right}) < bottom ({bottom})"
+        );
+        assert!(
+            (140..=165).contains(&top_left),
+            "black scan ink should map to ~150 gray, got {top_left}"
+        );
+        assert!(
+            (190..=215).contains(&top_right),
+            "mid-gray scan ink should stay smooth mid-gray (~203), got {top_right}"
+        );
+        assert!(
+            bottom >= 245,
+            "white scan paper should remain near-white, got {bottom}"
+        );
     }
 }

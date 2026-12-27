@@ -241,16 +241,27 @@ pub(in crate::cli) fn collapse_metaballs(args: &CollapseMetaballsArgs) -> Comman
 pub(in crate::cli) struct TraceArgs {
     /// Local raster image (PNG/JPEG/WebP, up to 16 MiB).
     image: PathBuf,
-    /// Tracing mode: `single`, `strip`, or `sheet`.
+    /// Tracing mode: `single`, `strip`, `sheet`, or `specimen`.
     #[arg(long, default_value = "single")]
     mode: String,
-    /// Target glyph name (required for `single` and `strip` modes).
+    /// Target glyph name (required for `single`, `strip`, and `specimen` modes).
     #[arg(long)]
     glyph: Option<String>,
+    /// Tracing profile: `clean`, `wild`, or `photo`.
+    #[arg(long, default_value = "clean")]
+    profile: String,
+    /// Additional calibration, specimen, sheet, and output flags.
+    #[command(flatten)]
+    extra: Box<TraceExtraArgs>,
+}
+
+/// Secondary options of `trace`, boxed to keep the top-level CLI `Command` enum compact.
+#[derive(clap::Args)]
+struct TraceExtraArgs {
     /// Optional font (UFO or designspace) used to read reference glyph vertical bounds.
     #[arg(long)]
     font: Option<PathBuf>,
-    /// Stable source ID when `--font` is a multi-master family.
+    /// Stable source ID when `--font` or `--write-font` is a multi-master family.
     #[arg(long, default_value_t = 0)]
     source: usize,
     /// Left flanking reference glyph name in `strip` mode (e.g. `H` or `n`).
@@ -271,6 +282,30 @@ pub(in crate::cli) struct TraceArgs {
     /// Optional reference cell `row:col:glyph` inside the sheet for exact calibration.
     #[arg(long)]
     reference_cell: Option<String>,
+    /// Pixel crop rectangle `X,Y,W,H` on the specimen sheet in `specimen` mode.
+    #[arg(long)]
+    crop: Option<String>,
+    /// Repeatable neighbor glyph rectangle `X,Y,W,H` whose leaked ink is masked out in `specimen` mode.
+    #[arg(long = "sibling-box")]
+    sibling_boxes: Vec<String>,
+    /// Pixel y coordinate of the baseline on the full specimen sheet in `specimen` mode.
+    #[arg(long)]
+    baseline_y_px: Option<f64>,
+    /// Specimen scale in pixels per font unit in `specimen` mode (e.g. `0.1286`).
+    #[arg(long)]
+    px_per_upm: Option<f64>,
+    /// Curve topology mode: `default`, `organic`, `smooth-g2`, or `line-only`.
+    #[arg(long)]
+    trace_mode: Option<String>,
+    /// Minimum turn angle in degrees that keeps a sharp corner in `organic` trace mode (`180` = all smooth).
+    #[arg(long, default_value_t = 180.0)]
+    keep_corner_deg: f64,
+    /// Enable optical valley deconvolution (defaults to enabled in `specimen` mode).
+    #[arg(long, conflicts_with = "no_recover_valleys")]
+    recover_valleys: bool,
+    /// Disable optical valley deconvolution even in `specimen` mode.
+    #[arg(long, conflicts_with = "recover_valleys")]
+    no_recover_valleys: bool,
     /// Bottom font y in `single` mode.
     #[arg(long, default_value_t = 0.0)]
     band_bottom: f64,
@@ -283,30 +318,378 @@ pub(in crate::cli) struct TraceArgs {
     /// Default right sidebearing in font units.
     #[arg(long, default_value_t = 64.0)]
     rsb: f64,
-    /// Tracing profile: `clean`, `wild`, or `photo`.
-    #[arg(long, default_value = "clean")]
-    profile: String,
     /// Trace light pixels as ink.
     #[arg(long)]
     invert: bool,
     /// Keep colored pixels instead of stripping non-ink guide lines.
     #[arg(long)]
     keep_colored_guides: bool,
+    /// Optional high-resolution restored master image (e.g. Nano Banana 1024px PNG/JPEG) calibrated to `--crop`.
+    #[arg(long)]
+    restored_image: Option<PathBuf>,
+    /// Optional `.ufo` or `.lilufo` path to create or update with traced outlines and specimen underlays.
+    #[arg(long)]
+    write_font: Option<PathBuf>,
+    /// Units per em to set on `--write-font`.
+    #[arg(long)]
+    upm: Option<f64>,
+    /// Ascender in font units to set on `--write-font`.
+    #[arg(long)]
+    ascender: Option<f64>,
+    /// Descender in font units to set on `--write-font`.
+    #[arg(long, allow_hyphen_values = true)]
+    descender: Option<f64>,
+    /// Cap height in font units to set on `--write-font` and use for metric alignment.
+    #[arg(long)]
+    cap_height: Option<f64>,
+    /// X-height in font units to set on `--write-font` and use for metric alignment.
+    #[arg(long)]
+    x_height: Option<f64>,
+    /// Family name to set on `--write-font`.
+    #[arg(long)]
+    family: Option<String>,
 }
 
-/// Trace a single glyph, calibrated 3-glyph strip, or batch contact sheet with `img2bez`.
+/// Parse a `X,Y,W,H` pixel rectangle string.
+fn parse_pixel_rect(spec: &str, flag: &str) -> Result<[u32; 4], CliError> {
+    let parts: Vec<&str> = spec.split(',').map(str::trim).collect();
+    if parts.len() != 4 {
+        return Err(CliError::usage(format!(
+            "invalid {flag} '{spec}'; expected X,Y,W,H"
+        )));
+    }
+    let mut values = [0_u32; 4];
+    for (slot, raw) in values.iter_mut().zip(parts) {
+        *slot = raw
+            .parse::<u32>()
+            .map_err(|_| CliError::usage(format!("invalid integer '{raw}' in {flag} '{spec}'")))?;
+    }
+    Ok(values)
+}
+
+/// Infer a Unicode scalar value from a single-character or standard AGL glyph name.
+fn infer_glyph_unicode(name: &str) -> Option<u32> {
+    let mut chars = name.chars();
+    if let (Some(ch), None) = (chars.next(), chars.next()) {
+        return Some(u32::from(ch));
+    }
+    if let Some(hex) = name.strip_prefix("uni")
+        && hex.len() == 4
+        && let Ok(code) = u32::from_str_radix(hex, 16)
+        && char::from_u32(code).is_some()
+    {
+        return Some(code);
+    }
+    if let Some(hex) = name.strip_prefix('u')
+        && (4..=6).contains(&hex.len())
+        && hex.chars().all(|c| c.is_ascii_hexdigit())
+        && let Ok(code) = u32::from_str_radix(hex, 16)
+        && char::from_u32(code).is_some()
+    {
+        return Some(code);
+    }
+    let ch = match name {
+        "space" => ' ',
+        "exclam" => '!',
+        "quotedbl" => '"',
+        "numbersign" => '#',
+        "dollar" => '$',
+        "percent" => '%',
+        "ampersand" => '&',
+        "quotesingle" => '\'',
+        "parenleft" => '(',
+        "parenright" => ')',
+        "asterisk" => '*',
+        "plus" => '+',
+        "comma" => ',',
+        "hyphen" => '-',
+        "period" => '.',
+        "slash" => '/',
+        "zero" => '0',
+        "one" => '1',
+        "two" => '2',
+        "three" => '3',
+        "four" => '4',
+        "five" => '5',
+        "six" => '6',
+        "seven" => '7',
+        "eight" => '8',
+        "nine" => '9',
+        "colon" => ':',
+        "semicolon" => ';',
+        "less" => '<',
+        "equal" => '=',
+        "greater" => '>',
+        "question" => '?',
+        "at" => '@',
+        "bracketleft" => '[',
+        "backslash" => '\\',
+        "bracketright" => ']',
+        "asciicircum" => '^',
+        "underscore" => '_',
+        "grave" => '`',
+        "braceleft" => '{',
+        "bar" => '|',
+        "braceright" => '}',
+        "asciitilde" => '~',
+        "AE" => '\u{00C6}',
+        "ae" => '\u{00E6}',
+        "OE" => '\u{0152}',
+        "oe" => '\u{0153}',
+        "germandbls" => '\u{00DF}',
+        "Adieresis" => '\u{00C4}',
+        "Odieresis" => '\u{00D6}',
+        "Udieresis" => '\u{00DC}',
+        "adieresis" => '\u{00E4}',
+        "odieresis" => '\u{00F6}',
+        "udieresis" => '\u{00FC}',
+        "endash" => '\u{2013}',
+        "emdash" => '\u{2014}',
+        "quoteleft" => '\u{2018}',
+        "quoteright" => '\u{2019}',
+        "quotedblleft" => '\u{201C}',
+        "quotedblright" => '\u{201D}',
+        "guillemotleft" => '\u{00AB}',
+        "guillemotright" => '\u{00BB}',
+        "ellipsis" => '\u{2026}',
+        _ => return None,
+    };
+    Some(u32::from(ch))
+}
+
+fn sanitize_trace_image_filename(glyph: &str) -> PathBuf {
+    let mut stem = String::with_capacity(glyph.len() + 6);
+    stem.push_str("trace-");
+    for ch in glyph.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+            stem.push(ch);
+        } else {
+            stem.push_str(&format!("u{:04x}", u32::from(ch)));
+        }
+    }
+    stem.push_str(".png");
+    PathBuf::from(stem)
+}
+
+fn is_lilufo_path(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    name.ends_with(".lilufo") || name.ends_with(".lilufo.json") || name.ends_with(".lilufo.jsonl")
+}
+
+/// Optional font-info overrides applied when writing traced drafts to a font.
+#[derive(Clone, Copy, Debug, Default)]
+struct TraceFontInfoOverrides<'a> {
+    family: Option<&'a str>,
+    upm: Option<f64>,
+    ascender: Option<f64>,
+    descender: Option<f64>,
+    cap_height: Option<f64>,
+    x_height: Option<f64>,
+}
+
+impl TraceFontInfoOverrides<'_> {
+    fn has_any(self) -> bool {
+        self.family.is_some()
+            || self.upm.is_some()
+            || self.ascender.is_some()
+            || self.descender.is_some()
+            || self.cap_height.is_some()
+            || self.x_height.is_some()
+    }
+}
+
+/// Options for writing traced drafts and calibrated grayscale underlays to a font.
+#[derive(Clone, Copy, Debug)]
+struct TraceFontWriteOptions<'a> {
+    source_index: usize,
+    image_bytes: &'a [u8],
+    sibling_boxes_px: &'a [[u32; 4]],
+    filter_colored_guides: bool,
+    invert: bool,
+    font_info: TraceFontInfoOverrides<'a>,
+}
+
+/// Write traced drafts and calibrated grayscale underlay images into a `.ufo` or `.lilufo` font.
+fn write_traced_drafts_to_font(
+    path: &Path,
+    options: &TraceFontWriteOptions<'_>,
+    drafts: &[runebender::formats::image_trace::TracedGlyphDraft],
+) -> Result<(), CliError> {
+    use runebender::font::LayerImage;
+    use runebender::formats::image_trace::extract_calibrated_crop_png_masked;
+    use runebender::formats::ufo::decode_drawing_contours;
+
+    let existed = path.exists();
+    let mut project = if existed {
+        open_project(path)?
+    } else {
+        Project::new_font(path.to_path_buf())
+    };
+    let source_id = project.source_id(options.source_index).ok_or_else(|| {
+        CliError::usage(format!("source {} does not exist", options.source_index))
+    })?;
+    if options.font_info.has_any() {
+        project
+            .edit_document_source_metadata(source_id, |draft| {
+                let mut info = draft.font_info().clone();
+                if let Some(family) = options.font_info.family {
+                    info.names.family_name = Some(family.to_owned());
+                }
+                if let Some(upm) = options.font_info.upm {
+                    info.metrics.units_per_em = Some(upm);
+                }
+                if let Some(ascender) = options.font_info.ascender {
+                    info.metrics.ascender = Some(ascender);
+                }
+                if let Some(descender) = options.font_info.descender {
+                    info.metrics.descender = Some(descender);
+                }
+                if let Some(cap_height) = options.font_info.cap_height {
+                    info.metrics.cap_height = Some(cap_height);
+                }
+                if let Some(x_height) = options.font_info.x_height {
+                    info.metrics.x_height = Some(x_height);
+                }
+                draft.set_font_info(info);
+                Ok(())
+            })
+            .map_err(|error| CliError::failed(error.to_string()))?;
+    }
+    let layer_id = project
+        .document_source(source_id)
+        .ok_or_else(|| CliError::failed("missing document source"))?
+        .default_layer();
+
+    for draft in drafts {
+        let unicode = infer_glyph_unicode(&draft.glyph);
+        if project.document_layer(&draft.glyph, &layer_id).is_none() {
+            project
+                .add_document_glyph(&draft.glyph, draft.width, unicode)
+                .map_err(|error| CliError::failed(error.to_string()))?;
+        }
+        let crop_png = extract_calibrated_crop_png_masked(
+            options.image_bytes,
+            draft.cell_bounds_px,
+            options.sibling_boxes_px,
+            options.filter_colored_guides,
+            options.invert,
+        )
+        .map_err(CliError::failed)?;
+        let file_name = sanitize_trace_image_filename(&draft.glyph);
+        project
+            .install_document_source_image(source_id, file_name.clone(), crop_png)
+            .map_err(CliError::failed)?;
+        let layer_image = LayerImage::new(file_name, None, draft.layer_image_transform())
+            .map_err(|error| CliError::failed(error.to_string()))?;
+        let imported = decode_drawing_contours(&draft.contours).map_err(CliError::failed)?;
+
+        project
+            .edit_document_layer(&draft.glyph, &layer_id, |layer_draft| {
+                layer_draft.replace_imported_contours(imported)?;
+                layer_draft.set_width(draft.width)?;
+                layer_draft.set_image(Some(layer_image));
+                if let Some(code) = unicode
+                    && let Some(ch) = char::from_u32(code)
+                    && layer_draft.view().codepoints().next().is_none()
+                {
+                    layer_draft.set_codepoints([ch]);
+                }
+                Ok(())
+            })
+            .map_err(|error| CliError::failed(error.to_string()))?;
+    }
+
+    if existed {
+        project
+            .save()
+            .map_err(|error| CliError::failed(error.to_string()))?;
+    } else if is_lilufo_path(path) {
+        project
+            .save_as(path)
+            .map_err(|error| CliError::failed(error.to_string()))?;
+    } else {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(|error| CliError::failed(error.to_string()))?;
+        }
+        project
+            .save()
+            .map_err(|error| CliError::failed(error.to_string()))?;
+    }
+    Ok(())
+}
+
+/// Trace a single glyph, calibrated 3-glyph strip, contact sheet, or specimen crop with `img2bez`.
 pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
     use runebender::font::variable::SourceId;
     use runebender::formats::image_trace::{
         ContactSheetTraceOptions, ReferenceVerticalBounds, SheetCellSpec, SingleTraceOptions,
-        StripTraceOptions, TraceProfile, read_draft_image_bytes, trace_calibrated_strip_draft,
-        trace_contact_sheet_drafts, trace_single_glyph_draft,
+        SpecimenCropOptions, StripTraceOptions, TraceModeChoice, TraceProfile, TraceQualityOptions,
+        read_draft_image_bytes, trace_calibrated_strip_draft_with_quality,
+        trace_contact_sheet_drafts_with_quality, trace_single_glyph_draft_with_quality,
+        trace_specimen_crop_draft,
     };
 
+    let extra = &args.extra;
     let profile = TraceProfile::from_name(&args.profile).map_err(CliError::usage)?;
-    let filter_colored_guides = !args.keep_colored_guides;
-    let project = args.font.as_deref().map(open_project).transpose()?;
-    let source = SourceId(args.source);
+    let filter_colored_guides = !extra.keep_colored_guides;
+    let project = extra.font.as_deref().map(open_project).transpose()?;
+    let source = SourceId(extra.source);
+
+    let explicit_trace_mode = extra
+        .trace_mode
+        .as_deref()
+        .map(TraceModeChoice::from_name)
+        .transpose()
+        .map_err(CliError::usage)?;
+
+    let existing_write_project = if project.is_none() {
+        extra
+            .write_font
+            .as_deref()
+            .filter(|path| path.exists())
+            .map(open_project)
+            .transpose()?
+    } else {
+        None
+    };
+    let metric_project = project.as_ref().or(existing_write_project.as_ref());
+    let font_metrics = metric_project
+        .and_then(|p| p.document_font_info(source))
+        .map(|info| &info.metrics);
+    let target_x_height = extra
+        .x_height
+        .or_else(|| font_metrics.and_then(|m| m.x_height));
+    let target_cap_height = extra
+        .cap_height
+        .or_else(|| font_metrics.and_then(|m| m.cap_height));
+
+    let resolve_quality = |is_specimen: bool| -> TraceQualityOptions {
+        let mut quality = if is_specimen {
+            TraceQualityOptions::specimen_default()
+        } else {
+            TraceQualityOptions::legacy_for_profile(profile)
+        };
+        if let Some(mode) = explicit_trace_mode {
+            quality.mode = mode;
+            quality.allow_off_grid_handles =
+                matches!(mode, TraceModeChoice::Organic | TraceModeChoice::SmoothG2);
+        }
+        quality.smooth_keep_corner_deg = extra.keep_corner_deg;
+        if extra.recover_valleys {
+            quality.recover_valleys = true;
+        } else if extra.no_recover_valleys {
+            quality.recover_valleys = false;
+        }
+        if is_specimen {
+            quality.target_x_height = target_x_height;
+            quality.target_cap_height = target_cap_height;
+        }
+        quality
+    };
 
     let read_ref_bounds = |name: &str| -> Result<ReferenceVerticalBounds, CliError> {
         let project = project
@@ -332,75 +715,93 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
         Ok(ReferenceVerticalBounds { min_y, max_y })
     };
 
-    let cap_height = project
-        .as_ref()
-        .and_then(|p| p.document_font_info(source))
-        .and_then(|info| info.metrics.cap_height.or(info.metrics.ascender))
+    let cap_height = target_cap_height
+        .or_else(|| font_metrics.and_then(|m| m.ascender))
         .unwrap_or(700.0);
 
+    let mut parsed_sibling_boxes_px = Vec::new();
+    for raw in &extra.sibling_boxes {
+        for piece in raw.split(';') {
+            let trimmed = piece.trim();
+            if !trimmed.is_empty() {
+                parsed_sibling_boxes_px.push(parse_pixel_rect(trimmed, "--sibling-box")?);
+            }
+        }
+    }
+
     let bytes = read_draft_image_bytes(&args.image).map_err(CliError::usage)?;
-    let drafts =
+    let (drafts, used_quality) =
         match args.mode.as_str() {
             "single" => {
                 let glyph = args
                     .glyph
                     .as_deref()
                     .ok_or_else(|| CliError::usage("--glyph is required for single mode"))?;
-                vec![
-                    trace_single_glyph_draft(
-                        &bytes,
-                        glyph,
-                        &SingleTraceOptions {
-                            profile,
-                            invert: args.invert,
-                            filter_colored_guides,
-                            band_bottom: args.band_bottom,
-                            band_top: args.band_top.unwrap_or(cap_height),
-                            lsb: args.lsb,
-                            rsb: args.rsb,
-                        },
-                    )
-                    .map_err(CliError::failed)?,
-                ]
+                let quality = resolve_quality(false);
+                (
+                    vec![
+                        trace_single_glyph_draft_with_quality(
+                            &bytes,
+                            glyph,
+                            &SingleTraceOptions {
+                                profile,
+                                invert: extra.invert,
+                                filter_colored_guides,
+                                band_bottom: extra.band_bottom,
+                                band_top: extra.band_top.unwrap_or(cap_height),
+                                lsb: extra.lsb,
+                                rsb: extra.rsb,
+                            },
+                            quality,
+                        )
+                        .map_err(CliError::failed)?,
+                    ],
+                    quality,
+                )
             }
             "strip" => {
                 let glyph = args
                     .glyph
                     .as_deref()
                     .ok_or_else(|| CliError::usage("--glyph is required for strip mode"))?;
-                let left = args.left_reference.as_deref().ok_or_else(|| {
+                let left = extra.left_reference.as_deref().ok_or_else(|| {
                     CliError::usage("--left-reference is required for strip mode")
                 })?;
-                let right = args.right_reference.as_deref().ok_or_else(|| {
+                let right = extra.right_reference.as_deref().ok_or_else(|| {
                     CliError::usage("--right-reference is required for strip mode")
                 })?;
                 let left_reference = read_ref_bounds(left)?;
                 let right_reference = read_ref_bounds(right)?;
-                vec![
-                    trace_calibrated_strip_draft(
-                        &bytes,
-                        glyph,
-                        &StripTraceOptions {
-                            profile,
-                            invert: args.invert,
-                            filter_colored_guides,
-                            lsb: args.lsb,
-                            rsb: args.rsb,
-                            left_reference,
-                            right_reference,
-                        },
-                    )
-                    .map_err(CliError::failed)?,
-                ]
+                let quality = resolve_quality(false);
+                (
+                    vec![
+                        trace_calibrated_strip_draft_with_quality(
+                            &bytes,
+                            glyph,
+                            &StripTraceOptions {
+                                profile,
+                                invert: extra.invert,
+                                filter_colored_guides,
+                                lsb: extra.lsb,
+                                rsb: extra.rsb,
+                                left_reference,
+                                right_reference,
+                            },
+                            quality,
+                        )
+                        .map_err(CliError::failed)?,
+                    ],
+                    quality,
+                )
             }
             "sheet" => {
-                let rows = args
+                let rows = extra
                     .rows
                     .ok_or_else(|| CliError::usage("--rows is required for sheet mode"))?;
-                let cols = args
+                let cols = extra
                     .cols
                     .ok_or_else(|| CliError::usage("--cols is required for sheet mode"))?;
-                if args.cells.is_empty() {
+                if extra.cells.is_empty() {
                     return Err(CliError::usage(
                         "--cells row:col:glyph is required for sheet mode",
                     ));
@@ -420,63 +821,148 @@ pub(in crate::cli) fn trace(args: &TraceArgs) -> CommandResult {
                         .map_err(|_| CliError::usage(format!("invalid col in '{spec}'")))?;
                     Ok((row, col, parts[2].to_owned()))
                 };
-                let mut cells = Vec::with_capacity(args.cells.len());
-                for item in &args.cells {
+                let mut cells = Vec::with_capacity(extra.cells.len());
+                for item in &extra.cells {
                     let (row, col, glyph) = parse_triple(item)?;
                     cells.push(SheetCellSpec {
                         row,
                         col,
                         glyph,
-                        lsb: args.lsb,
-                        rsb: args.rsb,
+                        lsb: extra.lsb,
+                        rsb: extra.rsb,
                     });
                 }
-                let reference_cell = if let Some(ref_spec) = &args.reference_cell {
+                let reference_cell = if let Some(ref_spec) = &extra.reference_cell {
                     let (row, col, glyph) = parse_triple(ref_spec)?;
                     Some((row, col, read_ref_bounds(&glyph)?))
                 } else {
                     None
                 };
-                trace_contact_sheet_drafts(
-                    &bytes,
-                    &cells,
-                    &ContactSheetTraceOptions {
-                        profile,
-                        invert: args.invert,
-                        filter_colored_guides,
-                        rows,
-                        cols,
-                        cap_height,
-                        reference_cell,
-                        ..Default::default()
-                    },
+                let quality = resolve_quality(false);
+                (
+                    trace_contact_sheet_drafts_with_quality(
+                        &bytes,
+                        &cells,
+                        &ContactSheetTraceOptions {
+                            profile,
+                            invert: extra.invert,
+                            filter_colored_guides,
+                            rows,
+                            cols,
+                            cap_height,
+                            reference_cell,
+                            ..Default::default()
+                        },
+                        quality,
+                    )
+                    .map_err(CliError::failed)?,
+                    quality,
                 )
-                .map_err(CliError::failed)?
+            }
+            "specimen" => {
+                let glyph = args
+                    .glyph
+                    .as_deref()
+                    .ok_or_else(|| CliError::usage("--glyph is required for specimen mode"))?;
+                let crop_spec = extra.crop.as_deref().ok_or_else(|| {
+                    CliError::usage("--crop X,Y,W,H is required for specimen mode")
+                })?;
+                let crop_px = parse_pixel_rect(crop_spec, "--crop")?;
+                let baseline_y_px = extra.baseline_y_px.ok_or_else(|| {
+                    CliError::usage("--baseline-y-px is required for specimen mode")
+                })?;
+                let px_per_upm = extra
+                    .px_per_upm
+                    .ok_or_else(|| CliError::usage("--px-per-upm is required for specimen mode"))?;
+                let restored_image_bytes = extra
+                    .restored_image
+                    .as_deref()
+                    .map(read_draft_image_bytes)
+                    .transpose()
+                    .map_err(CliError::usage)?;
+                let quality = resolve_quality(true);
+                (
+                    vec![
+                        trace_specimen_crop_draft(
+                            &bytes,
+                            glyph,
+                            &SpecimenCropOptions {
+                                profile,
+                                invert: extra.invert,
+                                filter_colored_guides,
+                                crop_px,
+                                sibling_boxes_px: parsed_sibling_boxes_px.clone(),
+                                pixel_baseline_y_in_sheet: baseline_y_px,
+                                px_per_upm,
+                                lsb: extra.lsb,
+                                rsb: extra.rsb,
+                                quality,
+                                restored_image_bytes,
+                            },
+                        )
+                        .map_err(CliError::failed)?,
+                    ],
+                    quality,
+                )
             }
             other => {
                 return Err(CliError::usage(format!(
-                    "unknown --mode '{other}'; expected single, strip, or sheet"
+                    "unknown --mode '{other}'; expected single, strip, sheet, or specimen"
                 )));
             }
         };
 
+    if let Some(write_path) = extra.write_font.as_deref() {
+        let write_options = TraceFontWriteOptions {
+            source_index: extra.source,
+            image_bytes: &bytes,
+            sibling_boxes_px: &parsed_sibling_boxes_px,
+            filter_colored_guides,
+            invert: extra.invert,
+            font_info: TraceFontInfoOverrides {
+                family: extra.family.as_deref(),
+                upm: extra.upm,
+                ascender: extra.ascender,
+                descender: extra.descender,
+                cap_height: extra.cap_height,
+                x_height: extra.x_height,
+            },
+        };
+        write_traced_drafts_to_font(write_path, &write_options, &drafts)?;
+    }
+
     let mut text = String::new();
     for draft in &drafts {
         let points: usize = draft.contours.iter().map(|c| c.points.len()).sum();
+        let audit = &draft.curve_audit;
         push_line!(
             text,
-            "{}: {} contours, {} points, advance {:.0}",
+            "{}: {} contours, {} points ({} on, {} off), lines={}, corners={}, kinks={}, g1_jumps={}, bunched={}, non_hv={}, advance {:.0}",
             draft.glyph,
             draft.contours.len(),
             points,
+            audit.on_curve_count,
+            audit.off_curve_count,
+            audit.line_segment_count,
+            audit.corner_count,
+            audit.kink_count,
+            audit.g1_jump_count,
+            audit.bunched_node_count,
+            audit.non_hv_extrema_count,
             draft.width
         );
+    }
+    if let Some(write_path) = extra.write_font.as_deref() {
+        push_line!(text, "wrote {}", write_path.display());
     }
     Ok(CommandOutput::new(
         json!({
             "ok": true,
             "mode": args.mode,
             "profile": profile.name().to_ascii_lowercase(),
+            "trace_mode": used_quality.mode.name(),
+            "recover_valleys": used_quality.recover_valleys,
+            "written_font": extra.write_font,
             "glyphs": drafts,
         }),
         text,

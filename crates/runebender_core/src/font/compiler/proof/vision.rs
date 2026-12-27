@@ -28,6 +28,8 @@ pub enum Annotation {
     Curvature,
     /// Join continuity classification.
     Continuity,
+    /// Smooth grayscale background image attached to the glyph layer.
+    Underlay,
 }
 
 /// Arrangement of the reference drawing and inspected drawing at a shared scale.

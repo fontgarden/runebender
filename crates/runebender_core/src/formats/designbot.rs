@@ -155,11 +155,25 @@ pub fn render(scene: &Value, pdf: bool) -> Result<Vec<u8>, String> {
 /// Uses `DESIGNBOT_BIN` or `designbot` on PATH. Times out after 30 seconds;
 /// temporary inputs and output are removed on success or failure.
 pub fn render_with_identity(scene: &Value, pdf: bool) -> Result<RenderedScene, String> {
+    use std::borrow::Cow;
     use std::io::{Read as _, Write as _};
     use std::{
         fs,
         process::Stdio,
         time::{Duration, Instant},
+    };
+    let underlays = scene
+        .get("underlays")
+        .and_then(Value::as_array)
+        .filter(|items| !items.is_empty());
+    let designbot_scene: Cow<'_, Value> = if underlays.is_some() {
+        let mut clean = scene.clone();
+        if let Some(object) = clean.as_object_mut() {
+            object.remove("underlays");
+        }
+        Cow::Owned(clean)
+    } else {
+        Cow::Borrowed(scene)
     };
     let temporary = TemporaryDirectory::new("runebender-render").map_err(|e| e.to_string())?;
     let input = temporary.path().join("scene.json");
@@ -167,7 +181,7 @@ pub fn render_with_identity(scene: &Value, pdf: bool) -> Result<RenderedScene, S
         .path()
         .join(if pdf { "proof.pdf" } else { "proof.png" });
     let errors = temporary.path().join("errors.txt");
-    let data = serde_json::to_vec(scene).map_err(|e| e.to_string())?;
+    let data = serde_json::to_vec(designbot_scene.as_ref()).map_err(|e| e.to_string())?;
     if data.len() > 8 * 1024 * 1024 {
         return Err("scene exceeds 8 MiB".into());
     }
@@ -206,9 +220,12 @@ pub fn render_with_identity(scene: &Value, pdf: bool) -> Result<RenderedScene, S
         }
     }
     let file = fs::File::open(output).map_err(|error| error.to_string())?;
-    let bytes = helper_process::read_output(file, 32 * 1024 * 1024, "proof exceeds 32 MiB")?;
+    let mut bytes = helper_process::read_output(file, 32 * 1024 * 1024, "proof exceeds 32 MiB")?;
     if hash_executable(&executable)? != executable_sha256 {
         return Err("Designbot executable changed during rendering".into());
+    }
+    if !pdf && let Some(underlays) = underlays {
+        bytes = composite_grayscale_underlays(&bytes, scene, underlays)?;
     }
     Ok(RenderedScene {
         bytes,
@@ -223,6 +240,187 @@ pub fn render_with_identity(scene: &Value, pdf: bool) -> Result<RenderedScene, S
             .into(),
         },
     })
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped non-negative pixel coordinates and 8-bit channels"
+)]
+fn composite_grayscale_underlays(
+    png_bytes: &[u8],
+    scene: &Value,
+    underlays: &[Value],
+) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+
+    const MAX_UNDERLAY_BYTES: usize = 16 * 1024 * 1024;
+    let mut canvas = image::load_from_memory(png_bytes)
+        .map_err(|error| format!("decode Designbot PNG: {error}"))?
+        .to_rgba8();
+    let (out_w, out_h) = canvas.dimensions();
+    if out_w == 0 || out_h == 0 {
+        return Ok(png_bytes.to_vec());
+    }
+    let scene_w = scene
+        .get("width")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(f64::from(out_w));
+    let scene_h = scene
+        .get("height")
+        .and_then(Value::as_f64)
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(f64::from(out_h));
+    let px_to_scene_x = scene_w / f64::from(out_w);
+    let px_to_scene_y = scene_h / f64::from(out_h);
+    let scene_to_px_x = f64::from(out_w) / scene_w;
+    let scene_to_px_y = f64::from(out_h) / scene_h;
+
+    for underlay in underlays {
+        let Some(cell) = underlay.get("cell").and_then(Value::as_array) else {
+            continue;
+        };
+        if cell.len() != 4 {
+            continue;
+        }
+        let Some(cx0) = cell[0].as_f64() else {
+            continue;
+        };
+        let Some(cy0) = cell[1].as_f64() else {
+            continue;
+        };
+        let Some(cx1) = cell[2].as_f64() else {
+            continue;
+        };
+        let Some(cy1) = cell[3].as_f64() else {
+            continue;
+        };
+        let Some(coeffs) = underlay.get("image_to_scene").and_then(Value::as_array) else {
+            continue;
+        };
+        if coeffs.len() != 6 {
+            continue;
+        }
+        let mut matrix = [0.0; 6];
+        let mut valid_matrix = true;
+        for (slot, value) in matrix.iter_mut().zip(coeffs) {
+            let Some(number) = value.as_f64().filter(|n| n.is_finite()) else {
+                valid_matrix = false;
+                break;
+            };
+            *slot = number;
+        }
+        if !valid_matrix {
+            continue;
+        }
+        let image_to_scene = kurbo::Affine::new(matrix);
+        if image_to_scene.determinant().abs() <= 1e-12 {
+            continue;
+        }
+        let scene_to_image = image_to_scene.inverse();
+        let Some(encoded) = underlay.get("bytes_base64").and_then(Value::as_str) else {
+            continue;
+        };
+        if encoded.len() > (MAX_UNDERLAY_BYTES / 3 + 2) * 4 {
+            return Err("underlay image exceeds 16 MiB".into());
+        }
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|error| format!("decode underlay base64: {error}"))?;
+        if raw.len() > MAX_UNDERLAY_BYTES {
+            return Err("underlay image exceeds 16 MiB".into());
+        }
+        let source = image::load_from_memory(&raw)
+            .map_err(|error| format!("decode underlay image: {error}"))?
+            .to_rgba8();
+        let (src_w, src_h) = source.dimensions();
+        if src_w == 0 || src_h == 0 {
+            continue;
+        }
+        let src_w_f = f64::from(src_w);
+        let src_h_f = f64::from(src_h);
+
+        let px_min = (cx0.min(cx1) * scene_to_px_x)
+            .floor()
+            .clamp(0.0, f64::from(out_w)) as u32;
+        let px_max = (cx0.max(cx1) * scene_to_px_x)
+            .ceil()
+            .clamp(0.0, f64::from(out_w)) as u32;
+        let py_min = ((scene_h - cy0.max(cy1)) * scene_to_px_y)
+            .floor()
+            .clamp(0.0, f64::from(out_h)) as u32;
+        let py_max = ((scene_h - cy0.min(cy1)) * scene_to_px_y)
+            .ceil()
+            .clamp(0.0, f64::from(out_h)) as u32;
+
+        for py in py_min..py_max {
+            let sy = scene_h - (f64::from(py) + 0.5) * px_to_scene_y;
+            if sy < cy0.min(cy1) || sy > cy0.max(cy1) {
+                continue;
+            }
+            for px in px_min..px_max {
+                let sx = (f64::from(px) + 0.5) * px_to_scene_x;
+                if sx < cx0.min(cx1) || sx > cx0.max(cx1) {
+                    continue;
+                }
+                let ufo_pt = scene_to_image * kurbo::Point::new(sx, sy);
+                let u = ufo_pt.x;
+                let v = src_h_f - ufo_pt.y;
+                if u < 0.0 || u >= src_w_f || v < 0.0 || v >= src_h_f {
+                    continue;
+                }
+                let sample_luma = sample_bilinear_luma(&source, u, v);
+                let pixel = canvas.get_pixel_mut(px, py);
+                let [dr, dg, db, da] = pixel.0;
+                let max_c = dr.max(dg).max(db);
+                let min_c = dr.min(dg).min(db);
+                let chroma = max_c - min_c;
+                let neutral = (1.0 - f64::from(chroma) / 32.0).clamp(0.0, 1.0);
+                let scan_t = (sample_luma / 255.0).clamp(0.0, 1.0);
+                let target_factor = (150.0 + scan_t * 105.0) / 255.0;
+                let factor = 1.0 - neutral * (1.0 - target_factor);
+                pixel.0 = [
+                    (f64::from(dr) * factor).round().clamp(0.0, 255.0) as u8,
+                    (f64::from(dg) * factor).round().clamp(0.0, 255.0) as u8,
+                    (f64::from(db) * factor).round().clamp(0.0, 255.0) as u8,
+                    da,
+                ];
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    canvas
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .map_err(|error| format!("encode composited PNG: {error}"))?;
+    Ok(out)
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped non-negative raster coordinates"
+)]
+fn sample_bilinear_luma(img: &image::RgbaImage, u: f64, v: f64) -> f64 {
+    let (w, h) = img.dimensions();
+    let fx = (u - 0.5).clamp(0.0, f64::from(w - 1));
+    let fy = (v - 0.5).clamp(0.0, f64::from(h - 1));
+    let x0 = fx.floor() as u32;
+    let y0 = fy.floor() as u32;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx - f64::from(x0);
+    let ty = fy - f64::from(y0);
+    let luma = |x: u32, y: u32| {
+        let [r, g, b, a] = img.get_pixel(x, y).0;
+        let gray = 0.299 * f64::from(r) + 0.587 * f64::from(g) + 0.114 * f64::from(b);
+        let alpha = f64::from(a) / 255.0;
+        255.0 * (1.0 - alpha) + gray * alpha
+    };
+    let top = luma(x0, y0) * (1.0 - tx) + luma(x1, y0) * tx;
+    let bottom = luma(x0, y1) * (1.0 - tx) + luma(x1, y1) * tx;
+    top * (1.0 - ty) + bottom * ty
 }
 
 fn resolve_executable() -> Result<std::path::PathBuf, String> {
