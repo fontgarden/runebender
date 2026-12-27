@@ -255,6 +255,8 @@ fn composite_grayscale_underlays(
     use base64::Engine as _;
 
     const MAX_UNDERLAY_BYTES: usize = 16 * 1024 * 1024;
+    const MAX_UNDERLAY_DIMENSION: u32 = 16_384;
+    const MAX_UNDERLAY_PIXELS: u64 = 64_000_000;
     let mut canvas = image::load_from_memory(png_bytes)
         .map_err(|error| format!("decode Designbot PNG: {error}"))?
         .to_rgba8();
@@ -331,13 +333,25 @@ fn composite_grayscale_underlays(
         if raw.len() > MAX_UNDERLAY_BYTES {
             return Err("underlay image exceeds 16 MiB".into());
         }
-        let source = image::load_from_memory(&raw)
-            .map_err(|error| format!("decode underlay image: {error}"))?
-            .to_rgba8();
-        let (src_w, src_h) = source.dimensions();
+        let (src_w, src_h) = image::ImageReader::new(std::io::Cursor::new(&raw))
+            .with_guessed_format()
+            .map_err(|error| format!("probe underlay image format: {error}"))?
+            .into_dimensions()
+            .map_err(|error| format!("read underlay image dimensions: {error}"))?;
         if src_w == 0 || src_h == 0 {
             continue;
         }
+        if src_w > MAX_UNDERLAY_DIMENSION
+            || src_h > MAX_UNDERLAY_DIMENSION
+            || u64::from(src_w) * u64::from(src_h) > MAX_UNDERLAY_PIXELS
+        {
+            return Err(format!(
+                "underlay image dimensions {src_w}x{src_h} exceed safety limit"
+            ));
+        }
+        let source = image::load_from_memory(&raw)
+            .map_err(|error| format!("decode underlay image: {error}"))?
+            .to_rgba8();
         let src_w_f = f64::from(src_w);
         let src_h_f = f64::from(src_h);
 
@@ -712,5 +726,68 @@ mod tests {
         assert!((x(&after) - x(&before) + 40.0 * 18.0 / 1000.0).abs() < 1e-6);
         assert_eq!(before["width"], 612);
         assert_eq!(before["height"], 792);
+    }
+
+    #[test]
+    fn composite_grayscale_underlays_rejects_png_decompression_bomb_header() {
+        use base64::Engine as _;
+
+        // Build a valid tiny base canvas PNG (4x4 white).
+        let mut base_png = Vec::new();
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 255, 255, 255]));
+        img.write_to(
+            &mut std::io::Cursor::new(&mut base_png),
+            image::ImageFormat::Png,
+        )
+        .expect("encode base PNG");
+
+        // Build a tiny valid PNG claiming 50,000 x 50,000 dimensions (2.5 billion pixels).
+        let png_chunk = |kind: &[u8; 4], data: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(12 + data.len());
+            out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            out.extend_from_slice(kind);
+            out.extend_from_slice(data);
+            let mut crc = 0xFFFF_FFFF_u32;
+            for &byte in kind.iter().chain(data) {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    crc = if (crc & 1) != 0 {
+                        (crc >> 1) ^ 0xEDB8_8320
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            out.extend_from_slice(&(!crc).to_be_bytes());
+            out
+        };
+        let mut bomb_png = Vec::new();
+        bomb_png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr = Vec::with_capacity(13);
+        ihdr.extend_from_slice(&50_000_u32.to_be_bytes());
+        ihdr.extend_from_slice(&50_000_u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 0, 0, 0, 0]); // 8-bit grayscale
+        bomb_png.extend_from_slice(&png_chunk(b"IHDR", &ihdr));
+        bomb_png.extend_from_slice(&png_chunk(
+            b"IDAT",
+            &[
+                0x78, 0x01, 0x01, 0x00, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x01,
+            ],
+        ));
+        bomb_png.extend_from_slice(&png_chunk(b"IEND", &[]));
+
+        let scene = json!({"width": 4.0, "height": 4.0});
+        let underlays = vec![json!({
+            "cell": [0.0, 0.0, 4.0, 4.0],
+            "image_to_scene": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            "bytes_base64": base64::engine::general_purpose::STANDARD.encode(&bomb_png),
+        })];
+
+        let err = composite_grayscale_underlays(&base_png, &scene, &underlays)
+            .expect_err("must reject 50000x50000 PNG before decoding");
+        assert!(
+            err.contains("exceed safety limit"),
+            "expected dimension limit error, got: {err}"
+        );
     }
 }

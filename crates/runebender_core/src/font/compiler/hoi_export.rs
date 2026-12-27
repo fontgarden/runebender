@@ -3,7 +3,7 @@
 
 //! Disposable glyph-local HOI samples and directly evaluated static compiler snapshots.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use babelfont::LayerType;
 use fontdrasil::coords::{DesignCoord, DesignLocation};
@@ -575,12 +575,47 @@ impl Project {
         interpolate_static_metrics(&font, &model, location, &mut master)?;
         interpolate_static_kerning(&font, &locations, default, location, &mut master)?;
         master.location = DesignLocation::default();
+        let default_stroke = self.document_default_stroke();
+        let mut static_strokes: BTreeMap<
+            String,
+            BTreeMap<String, Vec<crate::font::model::contour_strokes::ContourStroke>>,
+        > = BTreeMap::new();
         for glyph in font.glyphs.0.iter_mut().filter(|glyph| glyph.exported) {
             let mut layer = self.evaluated_backend_layer(&glyph.name, location)?;
+            let layer_key = layer
+                .id
+                .clone()
+                .unwrap_or_else(|| format!("static::{}", glyph.name));
+            layer.id = Some(layer_key.clone());
+            let glyph_sources = self.glyph_sources(&glyph.name)?;
+            let stroke_sources: Vec<_> = glyph_sources
+                .iter()
+                .filter_map(|source| {
+                    let view = self.document_layer(&glyph.name, &source.layer)?;
+                    let items = view.contour_strokes();
+                    (!items.is_empty()).then_some((source.location.clone(), items))
+                })
+                .collect();
+            if !stroke_sources.is_empty() {
+                let interpolated = source::interpolate_static_glyph_strokes(
+                    &stroke_sources,
+                    default_stroke.as_ref(),
+                    location,
+                )?;
+                if !interpolated.is_empty() {
+                    static_strokes
+                        .entry(glyph.name.to_string())
+                        .or_default()
+                        .insert(layer_key, interpolated);
+                }
+            }
             layer.location = None;
             layer.master = LayerType::DefaultForMaster(master.id.clone());
             glyph.layers = vec![layer];
         }
+        font.format_specific.remove(source::CONTOUR_STROKES_KEY);
+        source::attach_contour_strokes(&mut font, &static_strokes, default_stroke.as_ref())?;
+        propagate_static_component_anchors(&mut font);
         font.masters = vec![master];
         if let Some(designspace) = self.document_designspace() {
             metadata::static_rules(designspace, location, authored, &mut font)?;
@@ -929,4 +964,238 @@ fn interpolate_static_kerning(
             .insert(pair.clone(), metadata::kerning(adjustment)?);
     }
     Ok(())
+}
+
+fn propagate_static_component_anchors(font: &mut babelfont::Font) {
+    fn resolve_anchors(
+        font: &babelfont::Font,
+        index_by_name: &HashMap<&str, usize>,
+        glyph_index: usize,
+        depth: usize,
+    ) -> Vec<(String, kurbo::Point)> {
+        let Some(glyph) = font.glyphs.0.get(glyph_index) else {
+            return Vec::new();
+        };
+        let Some(layer) = glyph.layers.first() else {
+            return Vec::new();
+        };
+        if !layer.anchors.is_empty() || depth > 8 {
+            return layer
+                .anchors
+                .iter()
+                .filter(|anchor| !anchor.name.is_empty())
+                .map(|anchor| (anchor.name.clone(), kurbo::Point::new(anchor.x, anchor.y)))
+                .collect();
+        }
+        let components: Vec<&babelfont::Component> = layer
+            .shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                babelfont::Shape::Component(component) => Some(component),
+                babelfont::Shape::Path(_) | babelfont::Shape::FormatSpecific(_) => None,
+            })
+            .collect();
+        if components.is_empty() {
+            return Vec::new();
+        }
+        let has_paths = layer
+            .shapes
+            .iter()
+            .any(|shape| matches!(shape, babelfont::Shape::Path(_)));
+        let mut mark_stack = glyph.codepoints.is_empty() && !has_paths && components.len() >= 2;
+        let mut anchors: Vec<(String, kurbo::Point)> = Vec::new();
+        for (index, component) in components.iter().enumerate() {
+            let Some(&base_idx) = index_by_name.get(component.reference.as_str()) else {
+                mark_stack = false;
+                continue;
+            };
+            let inherited = resolve_anchors(font, index_by_name, base_idx, depth + 1);
+            mark_stack &= inherited.iter().any(|(name, _)| name.starts_with('_'));
+            let affine = component.transform.as_affine();
+            for (name, point) in inherited {
+                if name.starts_with('_') && !(mark_stack && index == 0) {
+                    continue;
+                }
+                let point = affine * point;
+                anchors.retain(|(candidate, _)| candidate != &name);
+                anchors.push((name, point));
+            }
+        }
+        if !mark_stack {
+            anchors.retain(|(name, _)| !name.starts_with('_'));
+        }
+        anchors
+    }
+
+    let updates: Vec<(usize, Vec<babelfont::Anchor>)> = {
+        let index_by_name: HashMap<&str, usize> = font
+            .glyphs
+            .0
+            .iter()
+            .enumerate()
+            .map(|(idx, glyph)| (glyph.name.as_str(), idx))
+            .collect();
+        font.glyphs
+            .0
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, glyph)| {
+                let layer = glyph.layers.first()?;
+                if !layer.anchors.is_empty()
+                    || !layer
+                        .shapes
+                        .iter()
+                        .any(|shape| matches!(shape, babelfont::Shape::Component(_)))
+                {
+                    return None;
+                }
+                let propagated = resolve_anchors(font, &index_by_name, idx, 0);
+                (!propagated.is_empty()).then(|| {
+                    let converted = propagated
+                        .into_iter()
+                        .map(|(name, point)| babelfont::Anchor {
+                            x: point.x,
+                            y: point.y,
+                            name,
+                            ..babelfont::Anchor::default()
+                        })
+                        .collect();
+                    (idx, converted)
+                })
+            })
+            .collect()
+    };
+    for (idx, anchors) in updates {
+        if let Some(layer) = font.glyphs.0[idx].layers.first_mut() {
+            layer.anchors = anchors;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::font::model::contour_strokes::ContourStroke;
+    use kurbo::Shape as _;
+
+    #[test]
+    fn static_snapshot_interpolates_live_stroke_widths_between_light_and_bold() {
+        let scratch =
+            crate::helper_process::TemporaryDirectory::new("rb-static-stroke").expect("tempdir");
+        let ds_path = scratch.path().join("Stroked.designspace");
+        let light_ufo = scratch.path().join("Light.ufo");
+        let bold_ufo = scratch.path().join("Bold.ufo");
+
+        let make_ufo = |style: &str, stroke_width: f64| {
+            let mut font = norad::Font::new();
+            font.font_info.family_name = Some("Stroked".into());
+            font.font_info.style_name = Some(style.into());
+            font.font_info.units_per_em = Some(1000_u32.into());
+            font.font_info.ascender = Some(800.0);
+            font.font_info.descender = Some(-200.0);
+
+            let mut notdef = norad::Glyph::new(".notdef");
+            notdef.width = 500.0;
+            font.default_layer_mut().insert_glyph(notdef);
+
+            let mut glyph = norad::Glyph::new("I");
+            glyph.width = 400.0;
+            glyph.codepoints.insert('I');
+            glyph.contours.push(norad::Contour::new(
+                vec![
+                    norad::ContourPoint::new(200.0, 0.0, norad::PointType::Move, false, None, None),
+                    norad::ContourPoint::new(
+                        200.0,
+                        700.0,
+                        norad::PointType::Line,
+                        false,
+                        None,
+                        None,
+                    ),
+                ],
+                None,
+            ));
+            ContourStroke::write_to_lib(
+                &[ContourStroke {
+                    contour_index: 0,
+                    inherit: false,
+                    width: Some(stroke_width),
+                    height: None,
+                    angle: None,
+                    position: None,
+                    start_cap: Some(crate::outline::effects::StrokeCap::Butt),
+                    end_cap: Some(crate::outline::effects::StrokeCap::Butt),
+                    join: Some(crate::outline::effects::StrokeJoin::Miter),
+                    miter_limit: None,
+                    remove_overlap: Some(true),
+                }],
+                &mut glyph.lib,
+            );
+            font.default_layer_mut().insert_glyph(glyph);
+            font
+        };
+
+        make_ufo("Light", 40.0)
+            .save(&light_ufo)
+            .expect("save light");
+        make_ufo("Bold", 160.0).save(&bold_ufo).expect("save bold");
+        std::fs::write(
+            &ds_path,
+            r#"<designspace format="5.0">
+  <axes>
+    <axis tag="wght" name="Weight" minimum="300" default="300" maximum="700"/>
+  </axes>
+  <sources>
+    <source filename="Light.ufo" name="Light" familyname="Stroked" stylename="Light">
+      <location><dimension name="Weight" xvalue="300"/></location>
+    </source>
+    <source filename="Bold.ufo" name="Bold" familyname="Stroked" stylename="Bold">
+      <location><dimension name="Weight" xvalue="700"/></location>
+    </source>
+  </sources>
+</designspace>"#,
+        )
+        .expect("write designspace");
+
+        let project = Project::load(&ds_path).expect("load stroked designspace");
+        let light_loc = Location::from([("Weight".to_owned(), 0.0)]);
+        let mid_loc = Location::from([("Weight".to_owned(), 0.5)]);
+        let bold_loc = Location::from([("Weight".to_owned(), 1.0)]);
+
+        let light_compiled = project.compile_static(&light_loc).expect("compile Light");
+        let mid_compiled = project.compile_static(&mid_loc).expect("compile Mid");
+        let bold_compiled = project.compile_static(&bold_loc).expect("compile Bold");
+
+        let light_w = light_compiled
+            .outline("I", &[])
+            .unwrap()
+            .unwrap()
+            .bounding_box()
+            .width();
+        let mid_w = mid_compiled
+            .outline("I", &[])
+            .unwrap()
+            .unwrap()
+            .bounding_box()
+            .width();
+        let bold_w = bold_compiled
+            .outline("I", &[])
+            .unwrap()
+            .unwrap()
+            .bounding_box()
+            .width();
+
+        assert!(
+            (light_w - 40.0).abs() < 3.0,
+            "expected Light stroke width ~40, got {light_w}"
+        );
+        assert!(
+            (mid_w - 100.0).abs() < 3.0,
+            "expected midpoint stroke width ~100, got {mid_w}"
+        );
+        assert!(
+            (bold_w - 160.0).abs() < 3.0,
+            "expected Bold stroke width ~160, got {bold_w}"
+        );
+    }
 }

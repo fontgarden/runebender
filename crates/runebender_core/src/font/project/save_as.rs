@@ -1260,10 +1260,19 @@ glyphs = ({
             "reopened .lilufo.json preserves feature text"
         );
 
-        let collision = project.save_as(&json_target).unwrap_err();
+        // Native Save As dialogs confirm replacement before returning the path; overwriting an
+        // existing `.lilufo.json` succeeds atomically.
+        project
+            .save_as(&json_target)
+            .expect("overwrites existing .lilufo.json atomically");
+
+        // Refuses overwriting an existing non-lilufo directory with a `.lilufo.json` file.
+        let blocking_dir = scratch.0.join("Blocking.lilufo.json");
+        std::fs::create_dir(&blocking_dir).expect("create blocking directory");
+        let dir_collision = project.save_as(&blocking_dir).unwrap_err();
         assert!(
-            collision.to_string().contains("already exists"),
-            "refuses overwriting existing .lilufo.json: {collision}"
+            dir_collision.to_string().contains("directory"),
+            "refuses overwriting directory with single lilufo file: {dir_collision}"
         );
 
         let dir_target = scratch.0.join("Exported.lilufo");
@@ -1271,6 +1280,10 @@ glyphs = ({
             .save_as(&dir_target)
             .expect("save project as .lilufo directory");
         assert!(dir_target.is_dir(), ".lilufo directory package created");
+        // Overwriting an existing `.lilufo` package directory also succeeds atomically.
+        project
+            .save_as(&dir_target)
+            .expect("overwrites existing .lilufo directory atomically");
         assert!(
             dir_target.join("font.json").is_file(),
             ".lilufo directory contains font.json"

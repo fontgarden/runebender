@@ -135,7 +135,11 @@ pub(super) fn upgrade_source(font: GlyphsFont) -> GlyphsFont {
     for (master, original) in upgraded.masters.iter_mut().zip(&legacy.masters) {
         master.axes_values.truncate(count);
         if implicit_width {
-            master.axes_values[0] = original.width_value as f32;
+            if let Some(first) = master.axes_values.first_mut() {
+                *first = original.width_value as f32;
+            } else {
+                master.axes_values.push(original.width_value as f32);
+            }
         }
         if !original.name.is_empty() {
             master.name.clone_from(&original.name);
@@ -2911,5 +2915,36 @@ unitsPerEm = 1000;
         assert_eq!(corners[0].contour_index, 0);
         assert_eq!(corners[0].point_index, 0);
         assert_eq!(corners[0].scale, (-1.0, 1.0));
+    }
+
+    #[test]
+    fn glyphs2_implicit_width_master_with_empty_axes_values_does_not_panic() {
+        let narrow = glyphslib::glyphs2::Master {
+            id: "m-narrow".into(),
+            name: "Condensed".into(),
+            width_value: 75,
+            ..Default::default()
+        };
+        let normal = glyphslib::glyphs2::Master {
+            id: "m-normal".into(),
+            name: "Regular".into(),
+            width_value: 100,
+            ..Default::default()
+        };
+        let legacy = glyphslib::glyphs2::Glyphs2 {
+            family_name: "WidthOnly".into(),
+            masters: vec![narrow, normal],
+            ..Default::default()
+        };
+
+        let upgraded = upgrade_source(GlyphsFont::Glyphs2(legacy));
+        let GlyphsFont::Glyphs3(font) = upgraded else {
+            panic!("expected Glyphs3 after upgrade");
+        };
+        assert_eq!(font.axes.len(), 1);
+        assert_eq!(font.axes[0].tag, "wdth");
+        assert_eq!(font.masters.len(), 2);
+        assert_eq!(font.masters[0].axes_values, vec![75.0]);
+        assert_eq!(font.masters[1].axes_values, vec![100.0]);
     }
 }

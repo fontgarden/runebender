@@ -237,13 +237,40 @@ impl Project {
         self.save_inner(None).map_err(SourceError::Save)
     }
 
+    fn foreign_revision_path(foreign: &ForeignSource) -> PathBuf {
+        let path = &foreign.path;
+        let style_dir = if path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("style.json"))
+        {
+            path.parent()
+        } else {
+            Some(path.as_path())
+        };
+        if let Some(styles_parent) = style_dir.and_then(Path::parent)
+            && styles_parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("styles"))
+            && let Some(package_root) = styles_parent.parent()
+            && package_root
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("lilufo"))
+        {
+            return package_root.to_path_buf();
+        }
+        path.clone()
+    }
+
     /// Capture the native files on disk before asking the user to approve an overwrite.
     pub fn review_disk_changes(&self) -> Result<ReviewedDiskChanges, SourceError> {
         let mut revisions = Revisions::new();
         if let Some(foreign) = &self.foreign_source {
+            let revision_path = Self::foreign_revision_path(foreign);
             revisions.insert(
-                foreign.path.clone(),
-                disk_revision(&foreign.path).map_err(SourceError::Save)?,
+                revision_path.clone(),
+                disk_revision(&revision_path).map_err(SourceError::Save)?,
             );
             return Ok(ReviewedDiskChanges(revisions));
         }
@@ -274,10 +301,31 @@ impl Project {
     }
 
     fn save_inner(&mut self, reviewed: Option<Revisions>) -> Result<(), String> {
-        if self.foreign_source.is_some() {
+        if let Some(foreign) = self.foreign_source.clone() {
             let changed = self.ds_dirty || self.sources.iter().any(|source| source.dirty);
-            let mut document = self.foreign_document.clone();
-            document.save_project(self.foreign_source.as_ref(), self, changed)?;
+            let is_overwrite = reviewed.is_some();
+            let mut document = if let Some(reviewed) = reviewed {
+                let revision_path = Self::foreign_revision_path(&foreign);
+                let expected = reviewed.get(&revision_path).ok_or_else(|| {
+                    format!(
+                        "{} was not included in the reviewed disk changes.",
+                        revision_path.display()
+                    )
+                })?;
+                let current = disk_revision(&revision_path)?;
+                if &current != expected {
+                    return Err(format!(
+                        "{} changed again outside Runebender after review. Review the newer changes before overwriting.",
+                        revision_path.display()
+                    ));
+                }
+                let (_, refreshed) = ForeignDocument::bind_direct(&foreign.path)?;
+                refreshed
+            } else {
+                self.foreign_document.clone()
+            };
+            let force_write = changed || self.foreign_document.needs_write_back() || is_overwrite;
+            document.save_project(Some(&foreign), self, force_write)?;
             self.foreign_document = document;
             self.mark_saved();
             return Ok(());
@@ -444,5 +492,92 @@ impl Project {
             source.dirty = false;
         }
         self.ds_dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_overwriting_disk_changes_succeeds_on_externally_edited_lilufo() {
+        let scratch = crate::helper_process::TemporaryDirectory::new("rb-lilufo-overwrite")
+            .expect("temp dir");
+        let path = scratch.path().join("Conflict.lilufo.json");
+        let mut initial = Project::from_source(SourceInput::from_font(
+            {
+                let mut font = norad::Font::new();
+                font.font_info.family_name = Some("Conflict".into());
+                font.font_info.style_name = Some("Regular".into());
+                font.font_info.units_per_em = Some(1000_u32.into());
+                let mut glyph = norad::Glyph::new("A");
+                glyph.width = 600.0;
+                glyph.codepoints.insert('A');
+                font.default_layer_mut().insert_glyph(glyph);
+                font
+            },
+            "Conflict.ufo".into(),
+        ))
+        .expect("project");
+        initial.save_as(&path).expect("save as lilufo.json");
+
+        let mut project = Project::load(&path).expect("open lilufo.json");
+        let layer = project.document_sources().next().unwrap().default_layer();
+        project
+            .edit_document_layer("A", &layer, |draft| {
+                draft.set_width(720.0)?;
+                Ok(())
+            })
+            .expect("edit A width in Runebender");
+
+        // Simulate an external edit to the same .lilufo.json on disk.
+        let mut disk_doc = lilufo::load_path(&path).expect("load disk lilufo");
+        disk_doc.glyphs.get_mut("A").expect("glyph A").origin.width = 510.0;
+        lilufo::save_single_file(&disk_doc, &path).expect("write external edit");
+
+        // Regular save must refuse to clobber external changes.
+        let err = project
+            .save()
+            .expect_err("save must detect external change");
+        assert!(
+            err.to_string().contains("changed outside Runebender"),
+            "unexpected error: {err}"
+        );
+
+        // Reviewing and explicitly overwriting must succeed and persist Runebender's width.
+        let reviewed = project.review_disk_changes().expect("review disk changes");
+        project
+            .save_overwriting_disk_changes(reviewed)
+            .expect("overwrite external lilufo changes");
+        assert!(!project.is_modified());
+
+        let reloaded = Project::load(&path).expect("reload overwritten lilufo");
+        let reloaded_layer = reloaded.document_sources().next().unwrap().default_layer();
+        assert_eq!(
+            reloaded
+                .document_layer("A", &reloaded_layer)
+                .unwrap()
+                .width(),
+            720.0
+        );
+
+        // Subsequent normal saves must keep working with the refreshed disk stamp.
+        project
+            .edit_document_layer("A", &layer, |draft| {
+                draft.set_width(740.0)?;
+                Ok(())
+            })
+            .expect("second edit");
+        project.save().expect("follow-up save succeeds");
+        let reloaded_again = Project::load(&path).expect("reload after follow-up save");
+        let layer2 = reloaded_again
+            .document_sources()
+            .next()
+            .unwrap()
+            .default_layer();
+        assert_eq!(
+            reloaded_again.document_layer("A", &layer2).unwrap().width(),
+            740.0
+        );
     }
 }

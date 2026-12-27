@@ -3,7 +3,7 @@
 
 //! Complete the Babelfont IR source with UFO classes, instance names and Designspace substitutions.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::mpsc;
 
 use super::metadata::{FONT_INFO_OVERRIDES_KEY, FontInfoOverrides};
@@ -190,6 +190,156 @@ pub(super) fn attach_contour_strokes(
     Ok(())
 }
 
+/// Interpolate resolved per-contour live strokes at a normalized target location.
+fn interpolate_compiler_strokes(
+    samples: &[(crate::font::var_model::Location, Vec<CompilerContourStroke>)],
+    target: &crate::font::var_model::Location,
+) -> Result<Vec<CompilerContourStroke>, String> {
+    let Some((_, default_items)) = samples
+        .iter()
+        .find(|(loc, _)| loc.values().all(|value| value.abs() < 1e-9))
+        .or_else(|| samples.first())
+    else {
+        return Ok(Vec::new());
+    };
+    if samples.len() <= 1 {
+        return Ok(default_items.clone());
+    }
+
+    let mut out = Vec::with_capacity(default_items.len());
+    for base in default_items {
+        let mut locs = Vec::new();
+        let mut vals = Vec::new();
+        for (loc, items) in samples {
+            if let Some(item) = items
+                .iter()
+                .find(|candidate| candidate.contour_index == base.contour_index)
+            {
+                locs.push(loc.clone());
+                vals.push(vec![
+                    item.width,
+                    item.height,
+                    item.angle,
+                    item.position,
+                    item.miter_limit,
+                ]);
+            }
+        }
+        if locs.len() <= 1 {
+            out.push(base.clone());
+            continue;
+        }
+        let interpolated =
+            crate::font::var_model::VariationModel::new(&locs)?.interpolate(&vals, target)?;
+        out.push(CompilerContourStroke {
+            contour_index: base.contour_index,
+            width: interpolated[0].max(0.01),
+            height: interpolated[1].max(0.01),
+            angle: interpolated[2],
+            position: interpolated[3].clamp(-1.0, 1.0),
+            start_cap: base.start_cap,
+            end_cap: base.end_cap,
+            join: base.join,
+            miter_limit: interpolated[4].max(1.0),
+            remove_overlap: base.remove_overlap,
+        });
+    }
+    Ok(out)
+}
+
+/// Interpolate a glyph's resolved live contour strokes at `target` for static instance export.
+pub(super) fn interpolate_static_glyph_strokes(
+    sources: &[(crate::font::var_model::Location, Vec<ContourStroke>)],
+    default_stroke: Option<&DefaultStrokeSpec>,
+    target: &crate::font::var_model::Location,
+) -> Result<Vec<ContourStroke>, String> {
+    let samples: Vec<(crate::font::var_model::Location, Vec<CompilerContourStroke>)> = sources
+        .iter()
+        .filter_map(|(loc, items)| {
+            let resolved: Vec<CompilerContourStroke> = items
+                .iter()
+                .filter_map(|item| {
+                    item.resolve(default_stroke).map(|style| {
+                        CompilerContourStroke::from_resolved(item.contour_index, style)
+                    })
+                })
+                .collect();
+            (!resolved.is_empty()).then_some((loc.clone(), resolved))
+        })
+        .collect();
+    if samples.is_empty() {
+        return Ok(Vec::new());
+    }
+    let interpolated = interpolate_compiler_strokes(&samples, target)?;
+    Ok(interpolated
+        .into_iter()
+        .map(|item| {
+            let style = item.to_stroke_style();
+            ContourStroke {
+                contour_index: item.contour_index,
+                inherit: false,
+                width: Some(style.width),
+                height: Some(style.height),
+                angle: Some(style.angle),
+                position: Some(style.position),
+                start_cap: Some(style.start_cap),
+                end_cap: Some(style.end_cap),
+                join: Some(style.join),
+                miter_limit: Some(style.miter_limit),
+                remove_overlap: Some(style.remove_overlap),
+            }
+        })
+        .collect())
+}
+
+fn babelfont_axis_user_to_design(axis: &babelfont::Axis, user: f64) -> f64 {
+    let Some(map) = axis.map.as_ref().filter(|pairs| !pairs.is_empty()) else {
+        return user;
+    };
+    if user <= map[0].0.to_f64() {
+        return map[0].1.to_f64();
+    }
+    for window in map.windows(2) {
+        let (u0, d0) = (window[0].0.to_f64(), window[0].1.to_f64());
+        let (u1, d1) = (window[1].0.to_f64(), window[1].1.to_f64());
+        if user <= u1 {
+            if (u1 - u0).abs() <= 1e-12 {
+                return d1;
+            }
+            return d0 + (user - u0) / (u1 - u0) * (d1 - d0);
+        }
+    }
+    map.last().map_or(user, |(_, design)| design.to_f64())
+}
+
+fn babelfont_design_to_normalized(
+    axes: &[babelfont::Axis],
+    design: &fontdrasil::coords::DesignLocation,
+) -> crate::font::var_model::Location {
+    let mut loc = crate::font::var_model::Location::new();
+    for axis in axes {
+        let Some(name) = axis
+            .name
+            .get_default()
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .or_else(|| Some(axis.tag.to_string()))
+        else {
+            continue;
+        };
+        let min_u = axis.min.map_or(0.0, |v| v.to_f64());
+        let def_u = axis.default.map_or(min_u, |v| v.to_f64());
+        let max_u = axis.max.map_or(def_u, |v| v.to_f64());
+        let min_d = babelfont_axis_user_to_design(axis, min_u);
+        let def_d = babelfont_axis_user_to_design(axis, def_u);
+        let max_d = babelfont_axis_user_to_design(axis, max_u);
+        let coord = design.get(axis.tag).map_or(def_d, |v| v.to_f64());
+        let normalized = crate::font::var_model::normalize_value(coord, min_d, def_d, max_d);
+        loc.insert(name, normalized);
+    }
+    loc
+}
+
 /// Expand live contour strokes on every layer into closed TrueType/CFF-compatible outlines.
 pub(super) fn expand_live_strokes(font: &mut babelfont::Font) -> Result<(), String> {
     let Some(raw) = font.format_specific.remove(CONTOUR_STROKES_KEY) else {
@@ -201,6 +351,12 @@ pub(super) fn expand_live_strokes(font: &mut babelfont::Font) -> Result<(), Stri
         return Ok(());
     }
     let default_master_id = font.default_master().map(|master| master.id.clone());
+    let master_locations: HashMap<String, fontdrasil::coords::DesignLocation> = font
+        .masters
+        .iter()
+        .map(|master| (master.id.clone(), master.location.clone()))
+        .collect();
+    let axes = font.axes.clone();
     for glyph in &mut font.glyphs.0 {
         let Some(layer_map) = attachments.get(glyph.name.as_str()) else {
             continue;
@@ -220,22 +376,64 @@ pub(super) fn expand_live_strokes(font: &mut babelfont::Font) -> Result<(), Stri
                 .and_then(|id| layer_map.get(id))
                 .cloned()
         });
+        let authored_stroke_samples: Vec<(
+            crate::font::var_model::Location,
+            Vec<CompilerContourStroke>,
+        )> = glyph
+            .layers
+            .iter()
+            .filter(|layer| {
+                !layer.is_background
+                    && !layer
+                        .id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with("runebender-hoi-sample-"))
+            })
+            .filter_map(|layer| {
+                let items = layer.id.as_deref().and_then(|id| layer_map.get(id))?;
+                let design_loc = layer.location.as_ref().or_else(|| match &layer.master {
+                    babelfont::LayerType::DefaultForMaster(id) => master_locations.get(id),
+                    _ => None,
+                })?;
+                Some((
+                    babelfont_design_to_normalized(&axes, design_loc),
+                    items.clone(),
+                ))
+            })
+            .collect();
         for layer in &mut glyph.layers {
             if layer.is_background {
                 continue;
             }
+            let interpolated_hoi_items = if layer
+                .id
+                .as_deref()
+                .is_some_and(|id| id.starts_with("runebender-hoi-sample-"))
+                && layer
+                    .id
+                    .as_deref()
+                    .and_then(|id| layer_map.get(id))
+                    .is_none()
+            {
+                if let Some(design_loc) = layer.location.as_ref()
+                    && authored_stroke_samples.len() > 1
+                {
+                    let target = babelfont_design_to_normalized(&axes, design_loc);
+                    Some(interpolate_compiler_strokes(
+                        &authored_stroke_samples,
+                        &target,
+                    )?)
+                } else {
+                    default_items.clone()
+                }
+            } else {
+                None
+            };
             let items = layer
                 .id
                 .as_deref()
                 .and_then(|id| layer_map.get(id))
-                .or_else(|| {
-                    layer
-                        .id
-                        .as_deref()
-                        .is_some_and(|id| id.starts_with("runebender-hoi-sample-"))
-                        .then_some(default_items.as_ref())
-                        .flatten()
-                });
+                .or(interpolated_hoi_items.as_ref());
             let Some(items) = items else {
                 continue;
             };

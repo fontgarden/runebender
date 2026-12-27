@@ -210,15 +210,19 @@ pub(super) fn build_project_in_memory(
     let is_static_single = !has_axes && master_locs.len() <= 1;
 
     // Single-style evaluation wrapper matching `export_designspace_masters_only`.
-    // Clear `avar2` on the evaluation copy because masters live in already-mapped post-coupling
-    // designspace when `<mappings>` is present.
+    // Clear `avar2` on both root and per-style axes of the evaluation copy because masters live in
+    // pre-coupling designspace coordinates when `<mappings>` is present.
+    let mut eval_style = style_info.clone();
+    if let Some(style_axes) = eval_style.axes.as_mut() {
+        style_axes.avar2.clear();
+    }
     let mut eval_doc = doc.clone();
     eval_doc.axes = axes.cloned().map(|mut a| {
         a.avar2.clear();
         a
     });
     eval_doc.styles.clear();
-    eval_doc.style = Some(style_info.clone());
+    eval_doc.style = Some(eval_style);
     eval_doc.glyphs = export_glyphs.clone();
 
     // 3. Build each master `norad::Font` directly in memory.

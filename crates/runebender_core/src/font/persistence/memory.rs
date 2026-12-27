@@ -754,10 +754,31 @@ pub fn open_memory_project(
             .insert(source_path.clone(), decoded.preserved);
         Ok(SourceInput::from_font(decoded.font, source_path))
     };
+    if let Some(name) = ufo_name
+        && (!safe_relative_path(name) || name.contains('/'))
+    {
+        return Err(format!("unsafe UFO name {name:?}"));
+    }
+    let has_designspace = ufo_name.is_none()
+        && files
+            .iter()
+            .any(|(path, _)| !path.contains('/') && path.ends_with(".designspace"));
+    let has_ufo = ufo_name.is_none()
+        && files
+            .iter()
+            .any(|(path, _)| first_component(path).to_lowercase().ends_with(".ufo"));
+    if !has_designspace
+        && !has_ufo
+        && let Some((mut project, export_source)) =
+            crate::formats::lilufo::try_open_memory_bundle(ufo_name, files)?
+    {
+        project.export_source = Some(export_source);
+        return Ok(MemoryProject {
+            project,
+            bookkeeping,
+        });
+    }
     if let Some(name) = ufo_name {
-        if !safe_relative_path(name) || name.contains('/') {
-            return Err(format!("unsafe UFO name {name:?}"));
-        }
         let input = decode_ufo(PathBuf::from(name), "", &mut bookkeeping)?;
         let mut project = Project::from_source(input).map_err(|error| error.to_string())?;
         project.export_source = Some(PathBuf::from(name));
@@ -1699,6 +1720,133 @@ mod tests {
                 .style_name
                 .as_deref(),
             Some("Heavy")
+        );
+    }
+
+    #[test]
+    fn open_memory_project_loads_lilufo_json_jsonl_and_directory_bundles() {
+        let mut font = Font::new();
+        font.font_info.family_name = Some("MemLilufo".into());
+        font.font_info.style_name = Some("Regular".into());
+        font.font_info.units_per_em = Some(1000_u32.into());
+        let mut glyph = Glyph::new("A");
+        glyph.width = 620.0;
+        glyph.codepoints.insert('A');
+        font.default_layer_mut().insert_glyph(glyph);
+
+        let project = Project::from_source(crate::font::project::SourceInput::from_font(
+            font,
+            "MemLilufo.ufo".into(),
+        ))
+        .expect("project");
+        let (doc, _) =
+            crate::formats::lilufo::export_project_lilufo_assets(&project).expect("export lilufo");
+
+        // 1. Single-file `.lilufo.json` bundle.
+        let json_bytes = lilufo::to_canonical_json(&doc)
+            .expect("canonical json")
+            .into_bytes();
+        let opened_json =
+            open_memory_project(None, &[("MemLilufo.lilufo.json".into(), json_bytes)])
+                .expect("open .lilufo.json from memory");
+        let layer = opened_json
+            .project
+            .document_sources()
+            .next()
+            .unwrap()
+            .default_layer();
+        assert_eq!(
+            opened_json
+                .project
+                .document_layer("A", &layer)
+                .unwrap()
+                .width(),
+            620.0
+        );
+
+        // 2. Streaming `.lilufo.jsonl` bundle.
+        let scratch = tempfile::tempdir().expect("tempdir");
+        let jsonl_path = scratch.path().join("MemLilufo.lilufo.jsonl");
+        lilufo::save_jsonl(&doc, &jsonl_path).expect("save jsonl");
+        let jsonl_bytes = std::fs::read(&jsonl_path).expect("read jsonl");
+        let opened_jsonl =
+            open_memory_project(None, &[("MemLilufo.lilufo.jsonl".into(), jsonl_bytes)])
+                .expect("open .lilufo.jsonl from memory");
+        let layer = opened_jsonl
+            .project
+            .document_sources()
+            .next()
+            .unwrap()
+            .default_layer();
+        assert_eq!(
+            opened_jsonl
+                .project
+                .document_layer("A", &layer)
+                .unwrap()
+                .width(),
+            620.0
+        );
+
+        // 3. `.lilufo/` directory bundle (both folder-wrapped and direct root name).
+        let dir_path = scratch.path().join("MemLilufo.lilufo");
+        lilufo::save_dir(&doc, &dir_path).expect("save dir");
+        fn collect_dir(root: &Path, cur: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+            for entry in std::fs::read_dir(cur).expect("read dir") {
+                let entry = entry.expect("entry");
+                let path = entry.path();
+                if path.is_dir() {
+                    collect_dir(root, &path, prefix, out);
+                } else {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    out.push((format!("{prefix}{rel}"), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut wrapped_files = Vec::new();
+        collect_dir(
+            &dir_path,
+            &dir_path,
+            "MemLilufo.lilufo/",
+            &mut wrapped_files,
+        );
+        let opened_dir = open_memory_project(None, &wrapped_files)
+            .expect("open wrapped .lilufo/ dir from memory");
+        let layer = opened_dir
+            .project
+            .document_sources()
+            .next()
+            .unwrap()
+            .default_layer();
+        assert_eq!(
+            opened_dir
+                .project
+                .document_layer("A", &layer)
+                .unwrap()
+                .width(),
+            620.0
+        );
+
+        let mut root_files = Vec::new();
+        collect_dir(&dir_path, &dir_path, "", &mut root_files);
+        let opened_root = open_memory_project(Some("MemLilufo.lilufo"), &root_files)
+            .expect("open direct .lilufo/ dir from memory");
+        let layer = opened_root
+            .project
+            .document_sources()
+            .next()
+            .unwrap()
+            .default_layer();
+        assert_eq!(
+            opened_root
+                .project
+                .document_layer("A", &layer)
+                .unwrap()
+                .width(),
+            620.0
         );
     }
 }

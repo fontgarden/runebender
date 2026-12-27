@@ -649,6 +649,10 @@ pub(crate) fn open_babelfont_json(
     };
 
     let features_text = bf.features.to_fea();
+    let default_master_index = bf
+        .default_master()
+        .and_then(|default| bf.masters.iter().position(|m| m.id == default.id))
+        .unwrap_or(0);
     let mut master_id_to_index: BTreeMap<String, usize> = BTreeMap::new();
     let mut sources: Vec<(String, Font, std::path::PathBuf)> = Vec::with_capacity(bf.masters.len());
     let mut sparse_layers_seen: HashSet<(usize, String)> = HashSet::new();
@@ -719,7 +723,7 @@ pub(crate) fn open_babelfont_json(
             }
         }
 
-        if index == 0 && !features_text.is_empty() {
+        if index == default_master_index && !features_text.is_empty() {
             ufo.features = features_text.clone();
         }
         for (group, members) in &bf.first_kern_groups {
@@ -1312,5 +1316,74 @@ mod tests {
             .compile()
             .expect("compile reopened .babelfont variable font");
         assert!(!compiled.bytes.is_empty());
+    }
+
+    #[test]
+    fn babelfont_json_attaches_features_to_non_zero_default_master() {
+        use fontdrasil::coords::{DesignCoord, DesignLocation, UserCoord};
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("DefaultSecond.babelfont");
+
+        let mut bf = babelfont::Font::new();
+        bf.names.family_name = "DefaultSecond".into();
+        bf.upm = 1000;
+        let wght = babelfont::Tag::new(b"wght");
+        let mut axis = babelfont::Axis::new("Weight".to_owned(), wght);
+        axis.min = Some(UserCoord::new(200.0));
+        axis.default = Some(UserCoord::new(400.0));
+        axis.max = Some(UserCoord::new(700.0));
+        bf.axes.push(axis);
+
+        let mut light = babelfont::Master::new(
+            "Light",
+            "m-light",
+            DesignLocation::from(vec![(wght, DesignCoord::new(200.0))]),
+        );
+        light.metrics.insert(babelfont::MetricType::Ascender, 800);
+        light.metrics.insert(babelfont::MetricType::Descender, -200);
+        let mut regular = babelfont::Master::new(
+            "Regular",
+            "m-regular",
+            DesignLocation::from(vec![(wght, DesignCoord::new(400.0))]),
+        );
+        regular.metrics.insert(babelfont::MetricType::Ascender, 800);
+        regular
+            .metrics
+            .insert(babelfont::MetricType::Descender, -200);
+        bf.masters = vec![light, regular];
+        bf.features = babelfont::Features::from_fea("feature ss01 { sub a by a.alt; } ss01;\n");
+
+        for gname in ["a", "a.alt"] {
+            let mut glyph = babelfont::Glyph::new(gname);
+            for master in &bf.masters {
+                let mut layer = babelfont::Layer::new(500.0);
+                layer.master = babelfont::LayerType::DefaultForMaster(master.id.clone());
+                glyph.layers.push(layer);
+            }
+            bf.glyphs.push(glyph);
+        }
+
+        std::fs::write(&path, serde_json::to_vec(&bf).expect("serialize"))
+            .expect("write babelfont");
+
+        let (project, _warnings) = open_babelfont_json(&path).expect("open babelfont");
+        let default_idx = project.default_source_index();
+        assert_eq!(
+            default_idx, 1,
+            "Regular at index 1 must be the default source"
+        );
+        let default_id = project.source_id(default_idx).expect("default source id");
+        let fea = project
+            .document_feature_text(default_id)
+            .expect("default master must receive imported features");
+        assert!(fea.contains("feature ss01"), "unexpected features: {fea}");
+        let light_id = project.source_id(0).expect("light source id");
+        assert!(
+            project
+                .document_feature_text(light_id)
+                .is_none_or(|t| t.trim().is_empty()),
+            "non-default masters[0] should not receive the shared .fea block"
+        );
     }
 }

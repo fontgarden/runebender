@@ -15,6 +15,7 @@ pub mod vision;
 use std::sync::Arc;
 
 use crate::formats::designbot::render_with_identity;
+use crate::formats::specimen_script::SpecimenScript;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
@@ -683,7 +684,7 @@ pub struct CompiledProofRecipe {
     pub vision: Option<vision::VisionRecipe>,
     /// Drawing code that paints the whole proof in place of the shaped text, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub specimen_script: Option<crate::formats::specimen_script::SpecimenScript>,
+    pub specimen_script: Option<SpecimenScript>,
 }
 
 /// A selected shaped occurrence that must survive compilation of both proof branches.
@@ -1504,7 +1505,7 @@ fn prove_with_hinting(
 /// Render a recipe's specimen script: designer code draws the whole page with the compiled font.
 fn prove_specimen_script(
     snapshot: &CompiledProofSnapshot,
-    script: crate::formats::specimen_script::SpecimenScript,
+    script: SpecimenScript,
     recipe: CompiledProofRecipe,
 ) -> Result<CompiledProof, ProofError> {
     let rendered = crate::formats::specimen_script::render(&script, &snapshot.font.bytes)
